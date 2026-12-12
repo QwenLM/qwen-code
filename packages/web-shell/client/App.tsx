@@ -326,6 +326,14 @@ import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
+import {
+  SessionPrHeaderStatus,
+  useHeaderPrSession,
+} from './components/SessionPrHeaderStatus';
+import {
+  restoreSessionStatusSummary,
+  useSessionPrHeaderSync,
+} from './hooks/use-session-pr-header-sync';
 import { WelcomeHeader } from './components/WelcomeHeader';
 import {
   useWelcomeSuggestions,
@@ -576,6 +584,10 @@ import { getDaemonDiskCopy } from './components/dialogs/daemon-disk-copy';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
+import {
+  mobileDrawerBlocksTouchScroll,
+  mobileDrawerKeepsEscape,
+} from './components/sidebar/sidebar-drawer-overlays';
 import {
   isAgentCollaborationEnabledForWorkspace,
   workspaceLabel,
@@ -2076,6 +2088,7 @@ const EMPTY_ADDITIONAL_SLASH_COMMANDS: readonly CommandInfo[] = [];
 const DEFAULT_CHAT_MAX_WIDTH = 1000;
 const DEFAULT_CHAT_HEADER_ITEMS: readonly WebShellChatHeaderItem[] = [
   'title',
+  'sessionPr',
   'environment',
   'rightPanel',
   'scheduledTasks',
@@ -4162,6 +4175,7 @@ export function App({
   const chatHeaderEnabled =
     chatHeaderItems.length > 0 && Boolean(header || renderChatHeader);
   const titleHeaderItemVisible = chatHeaderItems.includes('title');
+  const sessionPrHeaderItemVisible = chatHeaderItems.includes('sessionPr');
   const environmentHeaderItemVisible = chatHeaderItems.includes('environment');
   const rightPanelHeaderItemVisible = chatHeaderItems.includes('rightPanel');
   const scheduledTasksHeaderItemVisible =
@@ -4264,41 +4278,14 @@ export function App({
     if (!mobileDrawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (isWebTerminalTarget(e)) return;
-      // A pending tool/permission approval owns Escape (it rejects the call),
-      // so don't let the drawer swallow it while a prompt is visible.
-      if (pendingApprovalRef.current) return;
-      // The fullscreen artifact surface owns Escape too (it shrinks back);
-      // a force-hidden drawer must not swallow the key first.
-      if (artifactPanelFullscreenRef.current) return;
-      // An open session action sheet or sidebar dropdown menu portals outside
-      // [data-sidebar-shell] and may leave focus on the underlying trigger, so
-      // let Escape dismiss the overlay first instead of closing the drawer.
-      const sidebarRoot = sidebarLayoutRef.current?.getRootNode();
-      const openOverlaySelector =
-        '[data-web-shell-session-action-sheet][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"]';
       if (
-        document.querySelector(openOverlaySelector) !== null ||
-        (sidebarRoot instanceof ShadowRoot &&
-          sidebarRoot.querySelector(openOverlaySelector) !== null)
-      ) {
-        return;
-      }
-      const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      if (
-        target instanceof Element &&
-        target.closest(
-          '[data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
-        )
-      ) {
-        return;
-      }
-      // Only let an editable element keep Escape for itself when it lives
-      // outside the drawer; the drawer's own search input should still close
-      // the drawer on the first Escape.
-      if (
-        isEditableTarget(target) &&
-        !target?.closest('[data-sidebar-shell]')
+        mobileDrawerKeepsEscape(e, {
+          sidebarRoot: sidebarLayoutRef.current?.getRootNode(),
+          pendingApproval: Boolean(pendingApprovalRef.current),
+          artifactFullscreen: Boolean(artifactPanelFullscreenRef.current),
+          isWebTerminalTarget,
+          isEditableTarget,
+        })
       ) {
         return;
       }
@@ -4309,28 +4296,9 @@ export function App({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const preventScroll = (e: TouchEvent) => {
-      // Allow native scrolling inside the drawer panel (e.g. the session list).
-      // The dim backdrop also lives under [data-sidebar-shell], so exclude it:
-      // a touchmove starting on the backdrop must still be blocked, otherwise
-      // iOS Safari scrolls the page behind the open drawer.
-      const el = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      // Dialogs and dropdown menus portal outside the drawer subtree but stack
-      // above it. They must keep native touch scrolling over the drawer.
-      if (
-        el instanceof Element &&
-        el.closest(
-          '[data-web-shell-dialog], [data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
-        )
-      ) {
-        return;
+      if (mobileDrawerBlocksTouchScroll(e, styles.mobileBackdrop)) {
+        e.preventDefault();
       }
-      if (
-        el?.closest('[data-sidebar-shell]') &&
-        !el.closest(`.${styles.mobileBackdrop}`)
-      ) {
-        return;
-      }
-      e.preventDefault();
     };
     document.addEventListener('touchmove', preventScroll, { passive: false });
     window.addEventListener('keydown', onKey, true);
@@ -5303,129 +5271,51 @@ export function App({
     connection.workspaceCwd,
     connection.sessionContext?.kind,
   ]);
+  const {
+    refresh: refreshCurrentSessionStatus,
+    worktreeResolvedSessionId,
+    setWorktreeResolvedSessionId,
+  } = useSessionPrHeaderSync({
+    client: workspace.client,
+    sessionId: connection.sessionId,
+    workspaceCwd: connection.workspaceCwd,
+    sessionContextKind: connection.sessionContext?.kind,
+    logicalSessionKey,
+    canRefresh:
+      connection.status === 'connected' &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
+    sessionOwnerGuard,
+    sessionStatusRequestRef,
+    worktreeSessionKeyRef,
+    setCurrentSessionSummary,
+    setSessionWorktree,
+    setSessionBranch,
+    setSessionStatusDisplayName,
+  });
   // Restore worktree info from the server when switching to an existing
   // session. The effect intentionally does NOT cancel in-flight fetches on
   // cleanup: connection.sessionId can cycle through several sessions during
   // the DaemonSessionProvider reconnection loop, and cancelling would
   // discard the one response we actually need.
   useEffect(() => {
-    const sid = connection.sessionId;
-    const sessionKey = logicalSessionKey;
-    const owner = sessionOwnerGuard.capture();
-    const requestId = ++sessionStatusRequestRef.current;
-    worktreeSessionKeyRef.current = sessionKey;
-    if (!sid) {
-      setSessionWorktree(undefined);
-      setSessionBranch(undefined);
-      setSessionStatusDisplayName(undefined);
-      setCurrentSessionSummary(undefined);
-      return;
-    }
-    if (
-      connection.status !== 'connected' ||
-      connection.loadingTranscript ||
-      connection.catchingUp
-    ) {
-      return;
-    }
-    if (connection.sessionContext?.kind === 'standalone') {
-      workspace.client
-        .getStandaloneSession(sid)
-        .then((summary) => {
-          if (
-            'state' in summary ||
-            sessionStatusRequestRef.current !== requestId ||
-            worktreeSessionKeyRef.current !== sessionKey ||
-            !owner.isCurrent()
-          ) {
-            return;
-          }
-          setSessionWorktree(undefined);
-          setSessionBranch(undefined);
-          setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-          setCurrentSessionSummary(summary);
-        })
-        .catch(() => {
-          if (
-            sessionStatusRequestRef.current === requestId &&
-            worktreeSessionKeyRef.current === sessionKey &&
-            owner.isCurrent()
-          ) {
-            // A failed refresh must not blank a title the catalog already
-            // resolved.
-            setCurrentSessionSummary(undefined);
-          }
-        });
-      return;
-    }
-    workspace.client
-      .sessionStatus(sid)
-      .then((summary) => {
-        if (connection.sessionContext?.kind === 'live') {
-          if (
-            sessionStatusRequestRef.current === requestId &&
-            worktreeSessionKeyRef.current === sessionKey &&
-            owner.isCurrent()
-          ) {
-            setSessionWorktree(undefined);
-            setSessionBranch(undefined);
-            setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-            setCurrentSessionSummary(summary);
-          }
-          return;
-        }
-        if (
-          sessionStatusRequestRef.current === requestId &&
-          worktreeSessionKeyRef.current === sessionKey &&
-          owner.isCurrent()
-        ) {
-          setSessionWorktree(summary.worktree);
-          setSessionBranch(summary.branch);
-          setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-          setCurrentSessionSummary(summary);
-        }
-        return loadSessionCatalogOnce(
-          workspace.client,
-          {
-            routeKind: 'legacy',
-            workspaceCwd: summary.workspaceCwd,
-            options: { pageSize: 200 },
-          },
-          { fresh: true },
-        )
-          .then((page) => {
-            if (
-              worktreeSessionKeyRef.current !== sessionKey ||
-              sessionStatusRequestRef.current !== requestId ||
-              !owner.isCurrent()
-            ) {
-              return;
-            }
-            const listedSession = page.sessions.find(
-              (session) => session.sessionId === sid,
-            );
-            setSessionStatusDisplayName(
-              (prev) =>
-                listedSession?.displayName ?? summary.displayName ?? prev,
-            );
-            setCurrentSessionSummary(listedSession ?? summary);
-          })
-          .catch(() => undefined);
-      })
-      .catch(() => {
-        if (
-          sessionStatusRequestRef.current === requestId &&
-          worktreeSessionKeyRef.current === sessionKey &&
-          owner.isCurrent()
-        ) {
-          // The live summary does not carry a history session's name, and a
-          // failed refresh must not blank a title the catalog already
-          // resolved.
-          setSessionWorktree(undefined);
-          setSessionBranch(undefined);
-          setCurrentSessionSummary(undefined);
-        }
-      });
+    restoreSessionStatusSummary({
+      client: workspace.client,
+      sessionId: connection.sessionId,
+      sessionContextKind: connection.sessionContext?.kind,
+      logicalSessionKey,
+      connectionStatus: connection.status,
+      loadingTranscript: connection.loadingTranscript,
+      catchingUp: connection.catchingUp,
+      sessionOwnerGuard,
+      sessionStatusRequestRef,
+      worktreeSessionKeyRef,
+      setCurrentSessionSummary,
+      setSessionWorktree,
+      setSessionBranch,
+      setSessionStatusDisplayName,
+      setWorktreeResolvedSessionId,
+    });
   }, [
     connection.catchingUp,
     connection.clientId,
@@ -5437,6 +5327,7 @@ export function App({
     logicalSessionKey,
     sessionOwnerGuard,
     sessionHasActivePrompt,
+    setWorktreeResolvedSessionId,
     workspace.client,
   ]);
   // Active workspace: the connected workspace session's workspace, else the
@@ -5901,7 +5792,7 @@ export function App({
       '',
     connection.sessionId,
     connection.workspaceCwd &&
-      currentSessionSummary?.sessionId === connection.sessionId
+      worktreeResolvedSessionId === connection.sessionId
       ? (sessionWorktree?.path ?? connection.workspaceCwd)
       : connection.workspaceCwd
         ? undefined
@@ -27104,6 +26995,26 @@ export function App({
     ],
   );
 
+  const {
+    activeSession: activeHeaderPrSession,
+    headerSession: headerPrSession,
+    openable: headerPrOpenable,
+  } = useHeaderPrSession({
+    summary: currentSessionSummary,
+    sessionId: connection.sessionId,
+    hasActivePrompt: sessionHasActivePrompt,
+    mainView,
+    isChatEmptyState,
+    sessionPrHeaderItemVisible,
+    compactShell,
+    sidebarEnabled: sidebarOptions.enabled,
+    sidebarCollapsed: sidebarCollapsedEffective,
+    sidebarRailLayout: sidebarRailEnabled,
+    sidebarPage,
+  });
+  const headerPrLabel = sessionDisplayName ?? t('session.new');
+  const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
+
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
   // same reason WebShellPortalRootContext below carries one.
@@ -28209,6 +28120,12 @@ export function App({
                           showMobileAccess && workspaceContextActive
                             ? handleOpenLocalControlSettings
                             : undefined,
+                        ...(activeHeaderPrSession
+                          ? {
+                              sessionPrs: headerPrOpenable,
+                              onRefreshSessionPrs: refreshCurrentSessionStatus,
+                            }
+                          : {}),
                       })}
                     </div>
                   ) : (
@@ -28225,6 +28142,17 @@ export function App({
                         titleHeaderItemVisible && !isChatEmptyState
                           ? (sessionDisplayName ?? t('session.new'))
                           : null
+                      }
+                      secondaryContent={
+                        !compactShell && headerPrSession ? (
+                          <SessionPrHeaderStatus
+                            key={headerPrSession.sessionId}
+                            session={headerPrSession}
+                            label={headerPrLabel}
+                            compact={false}
+                            onOpen={refreshCurrentSessionStatus}
+                          />
+                        ) : undefined
                       }
                       parentSession={headerParentSession}
                       workspaceName={headerWorkspaceName}
@@ -28303,12 +28231,28 @@ export function App({
                       }
                       {...artifactsHeaderEntry}
                       renderLeadingAction={
-                        showMobileAccess && workspaceContextActive
+                        (compactShell && headerPrSession) || hasLeadingQrAction
                           ? (actionClassName) => (
-                              <LocalControlQrButton
-                                onOpenSettings={handleOpenLocalControlSettings}
-                                className={actionClassName}
-                              />
+                              <>
+                                {compactShell && headerPrSession ? (
+                                  <SessionPrHeaderStatus
+                                    key={headerPrSession.sessionId}
+                                    session={headerPrSession}
+                                    label={headerPrLabel}
+                                    compact
+                                    actionClassName={actionClassName}
+                                    onOpen={refreshCurrentSessionStatus}
+                                  />
+                                ) : null}
+                                {hasLeadingQrAction ? (
+                                  <LocalControlQrButton
+                                    onOpenSettings={
+                                      handleOpenLocalControlSettings
+                                    }
+                                    className={actionClassName}
+                                  />
+                                ) : null}
+                              </>
                             )
                           : undefined
                       }
