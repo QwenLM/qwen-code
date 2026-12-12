@@ -1,0 +1,169 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Real-loader counterpart to workspace-settings.tighten-only.test.ts: that file
+// mocks loadSettings, so its clear cases only prove the branch against an object
+// they built themselves. This one writes real settings files and lets the real
+// loader decide, pinning the premise the clear branch depends on — the raw
+// workspace scope still carries a key the merge has already stripped.
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import express from 'express';
+import request from 'supertest';
+import { registerWorkspaceSettingsRoutes } from './workspace-settings.js';
+import { SettingScope, SETTINGS_VERSION } from '../../config/settings.js';
+
+describe('tighten-only clear against the real settings loader', () => {
+  let root: string;
+  let home: string;
+  let workspace: string;
+  let workspaceFile: string;
+  let previousQwenHome: string | undefined;
+
+  function seed(user: object, workspaceSettings: object): void {
+    // Seed the current version so the real loader's version normalization is a
+    // no-op: the byte-exact "nothing was written" assertion must be about the
+    // route, not about migration metadata.
+    mkdirSync(join(home, '.qwen'), { recursive: true });
+    writeFileSync(
+      join(home, '.qwen', 'settings.json'),
+      JSON.stringify({ $version: SETTINGS_VERSION, ...user }),
+    );
+    mkdirSync(join(workspace, '.qwen'), { recursive: true });
+    writeFileSync(
+      workspaceFile,
+      JSON.stringify({ $version: SETTINGS_VERSION, ...workspaceSettings }),
+    );
+  }
+
+  function makeRealApp() {
+    const app = express();
+    app.use(express.json());
+    const persistSetting = vi.fn(
+      async (
+        cwd: string,
+        _scope: SettingScope,
+        key: string,
+        value: unknown,
+      ) => {
+        const file = join(cwd, '.qwen', 'settings.json');
+        const json = JSON.parse(readFileSync(file, 'utf8')) as Record<
+          string,
+          Record<string, unknown>
+        >;
+        const section = key.slice(0, key.lastIndexOf('.'));
+        const leaf = key.slice(key.lastIndexOf('.') + 1);
+        if (value === undefined) {
+          delete json[section]?.[leaf];
+        } else {
+          json[section] = { ...(json[section] ?? {}), [leaf]: value };
+        }
+        writeFileSync(file, JSON.stringify(json, null, 2));
+      },
+    );
+    registerWorkspaceSettingsRoutes(app, {
+      boundWorkspace: workspace,
+      isWorkspaceTrusted: () => true,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) =>
+        req.body && typeof req.body === 'object' ? req.body : {},
+      persistSetting,
+      syncImageModel: vi.fn().mockResolvedValue({ status: 'applied' }),
+      updateSessionWorkflow: vi.fn().mockResolvedValue(undefined),
+      updateSiblingSessionWorkflows: vi.fn().mockResolvedValue(undefined),
+      broadcastSettingsChanged: vi.fn(),
+      parseAndValidateClientId: () => undefined,
+      includeLiveVoice: true,
+    });
+    return { app, persistSetting };
+  }
+
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'qwen-tighten-real-'));
+    home = join(root, 'home');
+    workspace = join(root, 'ws');
+    workspaceFile = join(workspace, '.qwen', 'settings.json');
+    // QWEN_HOME rather than a mocked os.homedir: Storage reads the env first, so
+    // the isolation holds across the built core package too.
+    previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = join(home, '.qwen');
+  });
+
+  afterAll(() => {
+    if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+    else process.env['QWEN_HOME'] = previousQwenHome;
+  });
+
+  it('clears a stored override the merge strips because User already sets it', async () => {
+    // User true + workspace true: the workspace value cannot tighten, so the
+    // merge drops the workspace contribution while the raw workspace scope
+    // keeps it. The write must clear that stored override, not persist a dead
+    // key the merge keeps stripping.
+    seed(
+      { tools: { workflowNameOnly: true } },
+      { tools: { workflowNameOnly: true } },
+    );
+    const { app, persistSetting } = makeRealApp();
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ unset: true });
+    expect(persistSetting).toHaveBeenCalledWith(
+      workspace,
+      SettingScope.Workspace,
+      'tools.workflowNameOnly',
+      undefined,
+    );
+    const after = JSON.parse(readFileSync(workspaceFile, 'utf8'));
+    expect(after.tools?.workflowNameOnly).toBeUndefined();
+  });
+
+  it('clears a stored override when the incoming value only matches the default', async () => {
+    // The stored value equals the default, so the merge strips it and `merged`
+    // carries no workflowNameOnly at all — a branch reading `merged` would see
+    // no override and trap the key, while the raw workspace scope still has it.
+    seed({}, { tools: { workflowNameOnly: false } });
+    const { app } = makeRealApp();
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: false,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ unset: true });
+    const after = JSON.parse(readFileSync(workspaceFile, 'utf8'));
+    expect(after.tools?.workflowNameOnly).toBeUndefined();
+  });
+
+  it('still refuses a loosening write and leaves the file untouched', async () => {
+    seed(
+      { tools: { workflowNameOnly: true } },
+      { tools: { workflowNameOnly: true } },
+    );
+    const before = readFileSync(workspaceFile, 'utf8');
+    const { app, persistSetting } = makeRealApp();
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: false,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('workspace_tighten_only_setting');
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(readFileSync(workspaceFile, 'utf8')).toBe(before);
+  });
+});

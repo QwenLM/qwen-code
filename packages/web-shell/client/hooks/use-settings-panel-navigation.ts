@@ -147,8 +147,14 @@ export function dispatchSettingsSubDialog(
     deps.setModelSettingWorkspaceCwd(deps.settingsWorkspaceCwd);
   }
   if (key === 'advisorModel' || key === 'imageModel') {
-    if (key === 'advisorModel' && !deps.settingsWorkspaceCwd) {
-      // With a Settings workspace selected the scoped catalogs load themselves.
+    if (
+      key === 'advisorModel' &&
+      !(deps.settingsWorkspaceCwd && scope === 'workspace')
+    ) {
+      // Only a workspace-scope pick with a Settings workspace selected reads the
+      // scoped catalogs, which load themselves. Advisor is user-only, so it
+      // normally opens at user scope and reads the session catalogs — those must
+      // be refreshed here even when a Settings workspace is selected.
       void deps.reloadModelConfigurations();
       void deps.reloadProviders();
     }

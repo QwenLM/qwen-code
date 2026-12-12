@@ -286,6 +286,7 @@ type MockConnection = {
     id: string;
     label?: string;
     baseModelId?: string;
+    disabled?: boolean;
     reasoningPreview?: {
       enabled: boolean;
       effort: string;
@@ -1227,6 +1228,8 @@ const {
       >,
       providersLoading: false,
       providersError: undefined as Error | undefined,
+      providersLoadingByWorkspace: {} as Record<string, boolean>,
+      providersErrorByWorkspace: {} as Record<string, Error | undefined>,
       workspaceEventSignals: {
         artifactsVersion: 0,
         sourcesVersion: 0,
@@ -1550,13 +1553,24 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
       } else {
         testState.latestProvidersHookOptions = options;
       }
+      const scopedCwd = options?.workspaceCwd;
       return {
-        providers: options?.workspaceCwd
-          ? (testState.providersByWorkspace[options.workspaceCwd] ?? [])
+        providers: scopedCwd
+          ? (testState.providersByWorkspace[scopedCwd] ?? [])
           : testState.providers,
         current: undefined,
-        loading: testState.providersLoading,
-        error: testState.providersError,
+        // Per-workspace so a test can make the scoped catalogue unresolved while
+        // the session one has settled; a shared flag would hide that difference.
+        loading:
+          scopedCwd && scopedCwd in testState.providersLoadingByWorkspace
+            ? testState.providersLoadingByWorkspace[scopedCwd]
+            : testState.providersLoading,
+        // `in` rather than `??`: an explicit undefined means "this workspace has
+        // no error", which must not fall back to the session's error.
+        error:
+          scopedCwd && scopedCwd in testState.providersErrorByWorkspace
+            ? testState.providersErrorByWorkspace[scopedCwd]
+            : testState.providersError,
         reload: vi.fn().mockResolvedValue(undefined),
       };
     },
@@ -2225,6 +2239,8 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
       models?: Array<{ id: string; disabled?: boolean }>;
       onSelect?: (id: string) => void;
       currentModelId?: string;
+      loading?: boolean;
+      error?: Error;
     }) =>
       React.createElement(
         'button',
@@ -2240,20 +2256,25 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
           ...(props.currentModelId !== undefined
             ? { 'data-current-model-id': props.currentModelId }
             : {}),
+          'data-loading': props.loading ? 'true' : 'false',
+          'data-error': props.error?.message ?? '',
           onClick: () => {
+            // Mirror the real confirm(): it refuses while the catalogue is
+            // unresolved and never selects a disabled row, so the click must not
+            // fall back to a pinned disabled entry.
+            if (props.loading || props.error) return;
             // Same effective list the data-models attribute exposes: an
             // undefined models prop means the dialog offers the session's ACP
             // models, so the selection must come from that list too.
             const offered = props.models ?? mockConnection.models ?? [];
+            const enabled = offered.find((m) => m.id !== '' && !m.disabled)?.id;
             const id =
+              props.mode === 'image' ||
+              props.mode === 'advisor' ||
+              props.mode === 'vision' ||
               props.mode === 'voice'
-                ? props.models?.[0]?.id
-                : props.mode === 'image' ||
-                    props.mode === 'advisor' ||
-                    props.mode === 'vision'
-                  ? (offered.find((m) => m.id !== '' && !m.disabled)?.id ??
-                    offered[0]?.id)
-                  : 'fast-model-x';
+                ? enabled
+                : 'fast-model-x';
             if (id !== undefined) props.onSelect?.(id);
           },
         },
@@ -4438,6 +4459,8 @@ beforeEach(() => {
   testState.providersByWorkspace = {};
   testState.providersLoading = false;
   testState.providersError = undefined;
+  testState.providersLoadingByWorkspace = {};
+  testState.providersErrorByWorkspace = {};
   testState.latestSettingsState = null;
   testState.latestSettingsWorkspaceControl = null;
   testState.latestSettingsWorkspaceDirectoriesSection = null;

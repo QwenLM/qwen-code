@@ -74,7 +74,11 @@ afterEach(() => {
   fs.rmSync(rootDir, { recursive: true, force: true });
 });
 
-function makeApp(opts?: { closedSecondary?: boolean }) {
+function makeApp(opts?: {
+  closedSecondary?: boolean;
+  secondaryEnv?: Record<string, string>;
+  daemonEnv?: Record<string, string>;
+}) {
   const runtime = (
     workspaceId: string,
     workspaceCwd: string,
@@ -87,7 +91,12 @@ function makeApp(opts?: { closedSecondary?: boolean }) {
       workspaceCwd,
       trusted,
       primary,
-      env: { mode: 'runtime-overlay', effectiveEnv: {}, overlayKeys: [] },
+      env: {
+        mode: 'runtime-overlay',
+        effectiveEnv:
+          workspaceId === 'secondary' ? (opts?.secondaryEnv ?? {}) : {},
+        overlayKeys: [],
+      },
       generationGuard: {
         assertOpen: () => {
           if (closed) {
@@ -110,7 +119,7 @@ function makeApp(opts?: { closedSecondary?: boolean }) {
   registerWorkspaceModelsRoutes(app, {
     boundWorkspace: primaryCwd,
     workspaceRegistry: registry,
-    env: { QWEN_HOME: homeDir },
+    env: { QWEN_HOME: homeDir, ...(opts?.daemonEnv ?? {}) },
     isWorkspaceTrusted: () => true,
     mutate,
     safeBody: (req) =>
@@ -135,6 +144,41 @@ describe('GET /workspaces/:workspace/models', () => {
       (m) => m.modelId,
     );
     expect(ids).toEqual(['secondary-model']);
+  });
+
+  it('resolves ${VAR} through the selected runtime overlay, not the daemon environment', async () => {
+    writeSettings(path.join(secondaryCwd, '.qwen'), {
+      modelProviders: {
+        openai: [{ id: 'secondary-model', baseUrl: '${SECONDARY_BASE_URL}' }],
+      },
+    });
+    const app = makeApp({
+      secondaryEnv: {
+        SECONDARY_BASE_URL: 'https://secondary-runtime.example/v1',
+      },
+      // The daemon holds the same variable with a different value; reading
+      // through process.env would leak the primary endpoint into this answer.
+      daemonEnv: { SECONDARY_BASE_URL: 'https://primary-daemon.example/v1' },
+    });
+
+    const res = await request(app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    expect(res.body.models[0].baseUrl).toBe(
+      'https://secondary-runtime.example/v1',
+    );
+  });
+
+  it('does not rewrite a corrupt settings file just because someone listed models', async () => {
+    const file = path.join(secondaryCwd, '.qwen', 'settings.json');
+    const corrupt = '{ "modelProviders": { broken';
+    fs.writeFileSync(file, corrupt);
+    const app = makeApp();
+
+    await request(app).get('/workspaces/secondary/models').expect(500);
+
+    expect(fs.readFileSync(file, 'utf8')).toBe(corrupt);
+    expect(fs.existsSync(`${file}.corrupted`)).toBe(false);
   });
 
   it('refuses unknown, untrusted, and draining workspaces without falling back to primary', async () => {

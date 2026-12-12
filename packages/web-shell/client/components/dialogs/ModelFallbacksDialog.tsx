@@ -77,17 +77,18 @@ export function ModelFallbacksDialog({
         className={styles.list}
         role="group"
         aria-label={t('settings.models.fallbacks.title')}
+        aria-busy={loading || undefined}
       >
-        {loading || error ? (
+        {/* A background refresh keeps the previous rows, so the placeholder only
+            belongs in the slot when there is nothing to show yet. */}
+        {rows.length === 0 && (
           <div className={styles.empty} {...(error ? { role: 'alert' } : {})}>
-            {error ? error.message : t('settings.models.loading')}
+            {error
+              ? error.message
+              : loading
+                ? t('settings.models.loading')
+                : t('settings.models.fallbacks.empty')}
           </div>
-        ) : (
-          rows.length === 0 && (
-            <div className={styles.empty}>
-              {t('settings.models.fallbacks.empty')}
-            </div>
-          )
         )}
         {rows.map((model) => {
           const order = selected.indexOf(model.baseId);

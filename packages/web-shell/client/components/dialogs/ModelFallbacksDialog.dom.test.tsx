@@ -165,6 +165,21 @@ describe('ModelFallbacksDialog', () => {
     expect(props.onConfirm).not.toHaveBeenCalled();
   });
 
+  it('keeps retained rows visible during a background refresh instead of claiming no models', () => {
+    const { container } = renderDialog({ loading: true });
+    // useDaemonResource retains data while reloading, so rows stay populated.
+    expect(container.querySelectorAll('button[aria-pressed]').length).toBe(4);
+    expect(container.textContent).not.toContain('Loading models…');
+    expect(container.textContent).not.toContain('No selectable models.');
+    expect(
+      container.querySelector('[role="group"]')?.getAttribute('aria-busy'),
+    ).toBe('true');
+    const confirm = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.trim() === 'Confirm')!;
+    expect(confirm.disabled).toBe(true);
+  });
+
   it('surfaces a catalog error as an alert and blocks Confirm', () => {
     const { container, props } = renderDialog({
       models: [],

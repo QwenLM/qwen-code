@@ -899,6 +899,9 @@ export function SettingsMessage({
       // A manual click consumes any pending initialCategory so async loads
       // cannot snap the selection back to the initial deep link.
       appliedInitialCategoryRef.current = initialCategory;
+      // A manually chosen category survives a scope switch that still offers
+      // it, instead of being re-derived and re-emitted to the host.
+      hasManualCategorySelectionRef.current = true;
       setActiveCategory(categoryId);
       // A category switch leaves the cross-category filter behind, so the
       // destination shows its own rows rather than an empty filtered view.
@@ -1843,7 +1846,11 @@ export function SettingsMessage({
     ) : null;
 
     return (
-      <div key={setting.key}>
+      // Scope-keyed so a scope switch remounts the row: a rollback restores the
+      // snapshot of the scope that started the write, and reusing the input
+      // across scopes would copy that value into the other scope's field.
+      // Saving alone must not remount it — that would drop the draft.
+      <div key={`${scope}:${setting.key}`}>
         {separator}
         <SettingsRow
           title={label}
@@ -1944,9 +1951,10 @@ export function SettingsMessage({
           // initialScope does not trigger the deep-link clamp on a deliberate
           // manual switch (e.g. inspecting Workspace settings in standalone).
           appliedInitialScopeRef.current = nextScope;
-          // Errors are scoped, but a deliberate switch also discards the ones
-          // left behind so returning to a scope never resurrects a stale failure.
-          setFieldErrors({});
+          // No bulk error clear here: errors are keyed by the scope that issued
+          // the write, so they cannot bleed into the other scope's rows, and a
+          // failure that lands after the user left must still be visible when
+          // they come back rather than being silently discarded.
           setScope(nextScope);
           const nextCategories = buildCategories(nextScope);
           if (

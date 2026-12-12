@@ -2203,6 +2203,18 @@ describe('DaemonClient', () => {
         'http://daemon/workspaces/secondary/image-models',
       ]);
     });
+    it('requests configured-model catalogs for the selected workspace without primary fallback', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { models: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.modelConfigurations();
+      await client.workspaceById('secondary').modelConfigurations();
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://daemon/workspace/models',
+        'http://daemon/workspaces/secondary/models',
+      ]);
+    });
     it('loads configured models and patches a window reset as null', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { updated: true, requiresRestart: true }),

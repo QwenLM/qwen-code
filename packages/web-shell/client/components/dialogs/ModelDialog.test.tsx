@@ -383,4 +383,29 @@ describe('ModelDialog vision highlight', () => {
     );
     expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-1');
   });
+
+  it('does not describe a pinned disabled row as text-only with an unknown context', () => {
+    // The stored vision model is no longer in the catalogue, so it is pinned as
+    // a disabled row and highlighted on open. It carries no modality facts;
+    // claiming "text only / unknown" would contradict what is configured.
+    const onSelect = vi.fn();
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={onSelect}
+        currentModelId="openai:old-vision"
+        models={[
+          { id: 'other(openai)', authType: 'openai' },
+          { id: 'openai:old-vision', label: 'old-vision', disabled: true },
+        ]}
+      />,
+    );
+    const list = container!.querySelector<HTMLElement>(
+      '[aria-activedescendant]',
+    );
+    expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-1');
+    expect(container!.textContent).not.toContain('Modality');
+    expect(container!.textContent).not.toContain('Context Window');
+    expect(container!.textContent).not.toContain('text-only');
+  });
 });

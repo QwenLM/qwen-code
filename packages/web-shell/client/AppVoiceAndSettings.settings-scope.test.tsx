@@ -441,7 +441,10 @@ describe('Settings model pickers honour the persist scope', () => {
 
   it('disables the fallbacks Confirm while the scoped catalog is loading', async () => {
     twoWorkspaces();
-    testState.providersLoading = true;
+    // Asymmetric on purpose: the session catalogue has settled, so feeding the
+    // dialog the session state instead of the scoped one must fail this case.
+    testState.providersLoading = false;
+    testState.providersLoadingByWorkspace['/work/secondary'] = true;
     const { container } = renderApp();
     await openSettingsOnSecondary(container);
 
@@ -455,7 +458,10 @@ describe('Settings model pickers honour the persist scope', () => {
 
   it('surfaces a scoped catalog error in the fallbacks dialog and blocks Confirm', async () => {
     twoWorkspaces();
-    testState.providersError = new Error('catalog unavailable');
+    testState.providersError = undefined;
+    testState.providersErrorByWorkspace['/work/secondary'] = new Error(
+      'catalog unavailable',
+    );
     const { container } = renderApp();
     await openSettingsOnSecondary(container);
 
@@ -469,6 +475,11 @@ describe('Settings model pickers honour the persist scope', () => {
 
   it('keeps the fallbacks Confirm enabled once the scoped catalog settles', async () => {
     twoWorkspaces();
+    // The session catalogue is still unresolved; only the scoped one settled.
+    testState.providersLoading = true;
+    testState.providersError = new Error('session catalogue down');
+    testState.providersLoadingByWorkspace['/work/secondary'] = false;
+    testState.providersErrorByWorkspace['/work/secondary'] = undefined;
     const { container } = renderApp();
     await openSettingsOnSecondary(container);
 
@@ -481,7 +492,36 @@ describe('Settings model pickers honour the persist scope', () => {
     expect(confirm.disabled).toBe(false);
   });
 
-  it('refreshes the secondary snapshot after a User-tab fast pick made from it', async () => {
+  it('cannot select the pinned disabled vision row when no enabled row is offered', async () => {
+    twoWorkspaces();
+    // Empty catalogue: the only offered row is the stored value, pinned and
+    // disabled. The real confirm() refuses it, so the click must write nothing.
+    testState.providersByWorkspace['/work/secondary'] = [];
+    testState.settingsByWorkspace['/work/secondary'] = [
+      setting('visionModel', {
+        effective: 'openai:old-vision',
+        workspace: 'openai:old-vision',
+      }),
+    ];
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    qualifiedSetWorkspaceSetting.mockClear();
+    await click(container, 'open-visionModel-workspace');
+    const picker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    )!;
+    const offered = JSON.parse(
+      picker.getAttribute('data-models') ?? '[]',
+    ) as Array<{ id: string; disabled?: boolean }>;
+    expect(offered.length).toBeGreaterThan(0);
+    expect(offered.every((m) => m.disabled)).toBe(true);
+
+    await click(container, 'model-select');
+    expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+  });
+
+  it('does not reload the unmounted secondary bridge after a User-tab fast pick', async () => {
     twoWorkspaces();
     const { container } = renderApp();
     await openSettingsOnSecondary(container);
@@ -491,11 +531,16 @@ describe('Settings model pickers honour the persist scope', () => {
     await click(container, 'open-fast-model-user');
     await click(container, 'model-select');
 
-    // The global write still goes through the live turn, but the secondary
-    // Settings row must not keep the pre-save value until a manual refresh.
+    // The global write goes through the live turn and closes the panel, which
+    // unmounts the bridge owning the secondary reload. Calling that captured
+    // reload would only setState on an unmounted resource and spend a GET;
+    // reopening Settings remounts the bridge and refetches.
     expect(mockSessionActions.sendPrompt.mock.calls[0]?.[0]).toBe(
       '/model --fast fast-model-x --global',
     );
-    expect(secondarySettingsReload).toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="settings-message"]'),
+    ).toBeNull();
+    expect(secondarySettingsReload).not.toHaveBeenCalled();
   });
 });

@@ -138,6 +138,10 @@ function renderPanel(
     initialCategory: string;
     presentation: WebShellSettingsOptions;
     workspaceSettingsWritable: boolean;
+    onNavigationChange: (nav: {
+      scope?: 'workspace' | 'user';
+      category?: string;
+    }) => void;
   }> = {},
 ): HTMLElement {
   return render(
@@ -154,6 +158,7 @@ function renderPanel(
         chatWidthMode="1000"
         onChatWidthModeChange={noop}
         workspaceSettingsWritable={overrides.workspaceSettingsWritable}
+        onNavigationChange={overrides.onNavigationChange}
       />
     </I18nProvider>,
   );
@@ -744,17 +749,93 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
         .querySelector('[role="alert"]'),
     ).toBeNull();
 
-    // Returning to the workspace must not resurrect the discarded failure.
+    // Returning to the workspace must still surface the failure: it landed
+    // after the user left, and discarding it would hide a silently failed save.
     clickWorkspaceTab(container);
     const returnedInput = container.querySelector<HTMLInputElement>(
       'input[name="worktree.root"]',
     )!;
     expect(returnedInput.disabled).toBe(false);
+    expect(returnedInput.value).toBe('.qwen/worktrees');
     expect(
       returnedInput
         .closest('[data-slot="field"]')!
-        .querySelector('[role="alert"]'),
-    ).toBeNull();
+        .querySelector('[role="alert"]')?.textContent,
+    ).toBe('Path must stay inside repository');
+  });
+
+  it('does not copy a rolled-back workspace value into the same key’s User field', async () => {
+    const pending = deferredPromise<DaemonSettingUpdateResult>();
+    const setValue = vi.fn(() => pending.promise);
+    const numeric: DaemonSettingDescriptor = {
+      key: 'tools.webSearch.maxPerSession',
+      type: 'integer',
+      label: 'Max Searches per Session',
+      category: 'Tools',
+      requiresRestart: false,
+      default: 200,
+      values: { effective: 5, workspace: 5, user: 10 },
+    };
+    const container = renderPanel(makeState([numeric], setValue), {
+      initialCategory: 'Tools',
+    });
+
+    const workspaceInput = container.querySelector<HTMLInputElement>(
+      'input[name="tools.webSearch.maxPerSession"]',
+    )!;
+    setInputValueAndBlur(workspaceInput, '7');
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'tools.webSearch.maxPerSession',
+      7,
+    );
+
+    // Leave before the rejection lands: the User row must keep its own value.
+    clickUserTab(container);
+    const userInput = container.querySelector<HTMLInputElement>(
+      'input[name="tools.webSearch.maxPerSession"]',
+    )!;
+    expect(userInput.value).toBe('10');
+
+    await act(async () => {
+      pending.reject(new Error('daemon rejected'));
+      await Promise.resolve();
+    });
+    const afterReject = container.querySelector<HTMLInputElement>(
+      'input[name="tools.webSearch.maxPerSession"]',
+    )!;
+    expect(afterReject.value).toBe('10');
+
+    // A blur on the User row must not write the workspace snapshot back.
+    setValue.mockClear();
+    await act(async () => {
+      afterReject.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(setValue).not.toHaveBeenCalled();
+  });
+
+  it('keeps a manually chosen category across a scope switch that still offers it', () => {
+    const onNavigationChange = vi.fn();
+    const container = renderPanel(
+      makeState([integerSetting(), boolSetting()], vi.fn()),
+      { onNavigationChange },
+    );
+
+    const toolsNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('Tools'))!;
+    act(() => toolsNav.click());
+    expect(toolsNav.getAttribute('aria-current')).toBe('page');
+    onNavigationChange.mockClear();
+
+    // The host does not echo the category back into initialCategory.
+    clickUserTab(container);
+    const toolsAfter = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('Tools'))!;
+    expect(toolsAfter.getAttribute('aria-current')).toBe('page');
+    expect(onNavigationChange).toHaveBeenCalledWith({ scope: 'user' });
   });
 
   it('tracks busyKeys independently across concurrent boolean toggles', async () => {

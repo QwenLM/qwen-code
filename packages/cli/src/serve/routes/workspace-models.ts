@@ -269,15 +269,18 @@ export function registerWorkspaceModelsRoutes(
     res: Response,
     workspaceCwd: string,
     trusted: boolean | undefined,
+    environment: Readonly<NodeJS.ProcessEnv>,
     assertOpen: () => void,
     routeLabel: string,
   ) => {
     try {
       assertOpen();
-      const loaded = loadSettings(workspaceCwd, {
-        skipLoadEnvironment: true,
-        skipWorkspaceSettings: trusted === false,
-        workspaceTrusted: trusted,
+      // Snapshot read, like the image-models sibling: it resolves ${VAR}
+      // against the runtime's environment and never rewrites a corrupt
+      // settings.json on a GET.
+      const loaded = readSettingsSnapshot(workspaceCwd, {
+        environment,
+        workspaceTrusted: trusted !== false,
       });
       res.json({ models: listModelConfigurations(loaded) });
     } catch (error) {
@@ -292,6 +295,7 @@ export function registerWorkspaceModelsRoutes(
       res,
       boundWorkspace,
       deps.isWorkspaceTrusted?.(),
+      deps.env ?? {},
       assertOpen,
       'GET /workspace/models',
     );
@@ -308,6 +312,7 @@ export function registerWorkspaceModelsRoutes(
         res,
         runtime.workspaceCwd,
         runtime.trusted,
+        runtime.env.effectiveEnv ?? {},
         () => runtime.generationGuard?.assertOpen(),
         'GET /workspaces/:workspace/models',
       );
