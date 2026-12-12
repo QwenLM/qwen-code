@@ -310,11 +310,12 @@ to the product and reviewed by humans. The publisher validates shape, not
 semantics.
 
 The deny list backs the skill's no-PR-code rule as a speed bump:
-interpreters/build tools, shells, exec wrappers, network binaries, path
-execution, and the `git`/`gh` subcommands that execute configured commands or
-materialize PR code. Prefix match is word-boundary (`"npm"` blocks `npm test`,
-not `npmx`). Blocking `node` structurally prevents the agent from running the
-publisher itself in CI mode.
+interpreters/build tools, shells, exec wrappers (including the container's
+`qwen-apt-retry` and `/usr/local/bin/qwen-apt-retry` wrapper alongside `apt` /
+`apt-get`), network binaries, path execution, and the `git`/`gh` subcommands
+that execute configured commands or materialize PR code. Prefix match is
+word-boundary (`"npm"` blocks `npm test`, not `npmx`). Blocking `node`
+structurally prevents the agent from running the publisher itself in CI mode.
 
 ## Key design decisions
 

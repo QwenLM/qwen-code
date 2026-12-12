@@ -807,18 +807,20 @@ jobs:
               *) break ;;
             esac
           done
+          err_log="$(mktemp)"
+          trap 'rm -f "$err_log"' EXIT
           for attempt in 1 2 3; do
             rc=0
-            apt-get "$@" || rc=$?
+            apt-get "$@" 2>&1 | tee "$err_log" || rc=$?
             [ "$rc" -eq 0 ] && exit 0
             [ "$attempt" -eq 3 ] && exit "$rc"
             sleep "$delay"
             if [ "$attempt" -eq 2 ]; then
-              if [ -f "$orig" ]; then
+              if [ -f "$orig" ] && [ -f "$sources" ] && grep -q 'mirrors\.cloud\.aliyuncs\.com' "$sources" && grep -qE '^(Err:|E:|W:).*mirrors\.cloud\.aliyuncs\.com' "$err_log"; then
                 echo '::warning::apt-get failed on mirrors.cloud.aliyuncs.com; falling back to default Debian sources.'
-                mv -f "$orig" "$sources"
+                cp -pf "$orig" "$sources"
                 if [ "$is_update" -eq 0 ]; then
-                  apt-get update || { sleep "$delay"; apt-get update; }
+                  apt-get update || { sleep "$delay"; apt-get update || true; }
                 fi
               elif [ "$is_update" -eq 0 ]; then
                 apt-get update || true
@@ -1176,6 +1178,8 @@ jobs:
                   "run_shell_command(podman)",
                   "run_shell_command(apt)",
                   "run_shell_command(apt-get)",
+                  "run_shell_command(qwen-apt-retry)",
+                  "run_shell_command(/usr/local/bin/qwen-apt-retry)",
                   "run_shell_command(chmod)",
                   "run_shell_command(chown)",
                   "run_shell_command(crontab)",
@@ -1551,7 +1555,7 @@ jobs:
           fi
 
           # Pause workflow-command parsing around streamed agent stdout so
-          # quoted workflow markers cannot fail the step (docs/design/2026-11-30-verify-publish-report-recovery.md §1.).
+          # quoted workflow markers cannot fail the step (docs/design/2026-11-30-verify-publish-report-recovery.md §7.).
           stop_token="qwen-triage-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e
@@ -2200,18 +2204,20 @@ jobs:
               *) break ;;
             esac
           done
+          err_log="$(mktemp)"
+          trap 'rm -f "$err_log"' EXIT
           for attempt in 1 2 3; do
             rc=0
-            apt-get "$@" || rc=$?
+            apt-get "$@" 2>&1 | tee "$err_log" || rc=$?
             [ "$rc" -eq 0 ] && exit 0
             [ "$attempt" -eq 3 ] && exit "$rc"
             sleep "$delay"
             if [ "$attempt" -eq 2 ]; then
-              if [ -f "$orig" ]; then
+              if [ -f "$orig" ] && [ -f "$sources" ] && grep -q 'mirrors\.cloud\.aliyuncs\.com' "$sources" && grep -qE '^(Err:|E:|W:).*mirrors\.cloud\.aliyuncs\.com' "$err_log"; then
                 echo '::warning::apt-get failed on mirrors.cloud.aliyuncs.com; falling back to default Debian sources.'
-                mv -f "$orig" "$sources"
+                cp -pf "$orig" "$sources"
                 if [ "$is_update" -eq 0 ]; then
-                  apt-get update || { sleep "$delay"; apt-get update; }
+                  apt-get update || { sleep "$delay"; apt-get update || true; }
                 fi
               elif [ "$is_update" -eq 0 ]; then
                 apt-get update || true
@@ -2832,7 +2838,7 @@ jobs:
           fi
 
           # Pause workflow-command parsing around streamed agent stdout
-          # (docs/design/2026-11-30-verify-publish-report-recovery.md §1.).
+          # (docs/design/2026-11-30-verify-publish-report-recovery.md §7.).
           stop_token="qwen-tmux-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e
@@ -3394,18 +3400,20 @@ jobs:
               *) break ;;
             esac
           done
+          err_log="$(mktemp)"
+          trap 'rm -f "$err_log"' EXIT
           for attempt in 1 2 3; do
             rc=0
-            apt-get "$@" || rc=$?
+            apt-get "$@" 2>&1 | tee "$err_log" || rc=$?
             [ "$rc" -eq 0 ] && exit 0
             [ "$attempt" -eq 3 ] && exit "$rc"
             sleep "$delay"
             if [ "$attempt" -eq 2 ]; then
-              if [ -f "$orig" ]; then
+              if [ -f "$orig" ] && [ -f "$sources" ] && grep -q 'mirrors\.cloud\.aliyuncs\.com' "$sources" && grep -qE '^(Err:|E:|W:).*mirrors\.cloud\.aliyuncs\.com' "$err_log"; then
                 echo '::warning::apt-get failed on mirrors.cloud.aliyuncs.com; falling back to default Debian sources.'
-                mv -f "$orig" "$sources"
+                cp -pf "$orig" "$sources"
                 if [ "$is_update" -eq 0 ]; then
-                  apt-get update || { sleep "$delay"; apt-get update; }
+                  apt-get update || { sleep "$delay"; apt-get update || true; }
                 fi
               elif [ "$is_update" -eq 0 ]; then
                 apt-get update || true
@@ -6171,7 +6179,7 @@ jobs:
           # global threshold and be mislabeled a configured timeout.
           AGENT_START=$SECONDS
           # Pause workflow-command parsing around streamed agent stdout
-          # (docs/design/2026-11-30-verify-publish-report-recovery.md §1.).
+          # (docs/design/2026-11-30-verify-publish-report-recovery.md §7.).
           stop_token="qwen-verify-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e

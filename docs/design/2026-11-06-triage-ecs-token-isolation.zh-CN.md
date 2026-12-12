@@ -250,9 +250,11 @@ agent 在 `--approval-mode yolo` 下运行，因此除命中 `permissions.deny` 
 这一暴露面属于产品固有面并由人工把关。publisher 校验的是结构形状，而非语义。
 
 denylist 作为减速带支撑 skill 的「不执行 PR 代码」规则：拦截解释器/构建工具、
-shell、exec 包装器、网络二进制、路径执行，以及会执行配置命令或物化 PR 代码的
-`git`/`gh` 子命令。前缀匹配按词边界生效（`"npm"` 拦截 `npm test`，不拦截
-`npmx`）。拦截 `node` 在结构上防止 agent 在 CI 模式下自行调用 publisher。
+shell、exec 包装器（包括容器内与 `apt`/`apt-get` 同列的 `qwen-apt-retry` 及
+`/usr/local/bin/qwen-apt-retry` 包装器）、网络二进制、路径执行，以及会执行配置
+命令或物化 PR 代码的 `git`/`gh` 子命令。前缀匹配按词边界生效（`"npm"` 拦截
+`npm test`，不拦截 `npmx`）。拦截 `node` 在结构上防止 agent 在 CI 模式下自行
+调用 publisher。
 
 ## 关键设计决策
 
