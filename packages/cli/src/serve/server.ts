@@ -1879,11 +1879,20 @@ export function createServeApp(
   // opts in (plan decision 5: being a runtime is independent of the flag).
   const readAgentCollaborationSetting =
     createAgentCollaborationSettingsReader();
-  const isAgentCollaborationEnabledFor = (workspaceCwd: string): boolean => {
-    if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
-      return true;
-    return readAgentCollaborationSetting(workspaceCwd);
-  };
+  const isAgentCollaborationEnabledFor = Object.assign(
+    (workspaceCwd: string): boolean => {
+      if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
+        return true;
+      return readAgentCollaborationSetting(workspaceCwd);
+    },
+    {
+      forPass: (): ((workspaceCwd: string) => boolean) => {
+        if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
+          return () => true;
+        return readAgentCollaborationSetting.forPass();
+      },
+    },
+  );
   // `experimental.agentChainLimit` for session agents, read per use like the
   // opt-in above. Unreadable settings fall back to the default (unlimited).
   const agentChainLimitFor = (workspaceCwd: string): number => {
@@ -1922,14 +1931,12 @@ export function createServeApp(
   // Only trusted workspaces count: an untrusted one cannot use collaboration,
   // and reading its settings is itself something untrusted access must not do
   // (the loader writes debug logs).
-  const anyAgentCollaborationEnabled = () =>
-    workspaceRegistry
+  const anyAgentCollaborationEnabled = () => {
+    const enabledFor = isAgentCollaborationEnabledFor.forPass();
+    return workspaceRegistry
       .listAll()
-      .some(
-        (runtime) =>
-          runtime.trusted &&
-          isAgentCollaborationEnabledFor(runtime.workspaceCwd),
-      );
+      .some((runtime) => runtime.trusted && enabledFor(runtime.workspaceCwd));
+  };
 
   const liveConfigAtBoot = liveSettingsAtBoot
     ? readLiveVoiceConfiguration(liveSettingsAtBoot)
@@ -3066,9 +3073,17 @@ export function createServeApp(
     sessionRestoreTimeoutMs,
     languageCodes,
     daemonEnv: daemonEnvAtBoot,
-    agentCollaborationEnabledFor: (workspaceCwd) =>
-      agentCollaborationRoutesMounted &&
-      isAgentCollaborationEnabledFor(workspaceCwd),
+    agentCollaborationEnabledFor: Object.assign(
+      (workspaceCwd: string) =>
+        agentCollaborationRoutesMounted &&
+        isAgentCollaborationEnabledFor(workspaceCwd),
+      {
+        forPass: (): ((workspaceCwd: string) => boolean) =>
+          agentCollaborationRoutesMounted
+            ? isAgentCollaborationEnabledFor.forPass()
+            : () => false,
+      },
+    ),
   });
   registerBrandRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,

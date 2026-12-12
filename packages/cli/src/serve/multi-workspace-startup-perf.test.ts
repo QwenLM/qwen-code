@@ -56,11 +56,13 @@ import './server.js';
 import './core-runtime.js';
 import './workspace-service/index.js';
 import { SETTINGS_VERSION, SETTINGS_VERSION_KEY } from '../config/settings.js';
+import { resetTrustedFoldersForTesting } from '../config/trustedFolders.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
 import * as recoveryTracker from './branch-worktree-recovery-tracker.js';
 import * as workspaceSkillsStatus from './workspace-skills-status.js';
 import * as workspaceProvidersStatus from './workspace-providers-status.js';
 import * as daemonStatusProvider from './daemon-status-provider.js';
+import * as statCacheUtils from './stat-cache-utils.js';
 import * as worktreeRetention from './server/worktree-retention.js';
 import { resetHomeEnvBootstrapForTesting } from '../config/environment.js';
 import { runQwenServe } from './run-qwen-serve.js';
@@ -120,6 +122,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       'missing-defaults.json',
     );
     resetHomeEnvBootstrapForTesting();
+    resetTrustedFoldersForTesting();
   });
 
   afterEach(() => {
@@ -134,6 +137,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       else process.env[key] = value;
     }
     resetHomeEnvBootstrapForTesting();
+    resetTrustedFoldersForTesting();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
@@ -729,5 +733,85 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     // overhead is 3 at both 4 and 6 workspaces, so it is boot-path constant;
     // dropping one loop's snapshot reports 15 here, not 6.
     expect(readsMany - readsOne).toBeLessThanOrEqual(3);
+  });
+
+  it('hoists global collaboration fingerprint stats on GET /capabilities across trusted workspaces via server.ts', async () => {
+    const userSettingsPath = path.join(qwenHome, 'settings.json');
+    fs.writeFileSync(
+      userSettingsPath,
+      JSON.stringify({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        security: { folderTrust: { enabled: true } },
+      }),
+    );
+    // Enable agentCollaboration on the LAST workspace so both
+    // anyAgentCollaborationEnabled() and GET /capabilities must walk all 4
+    // trusted workspaces instead of short-circuiting on index 0.
+    const workspaces = ['cap-ws-0', 'cap-ws-1', 'cap-ws-2', 'cap-ws-3'].map(
+      (name, idx) => {
+        const dir = path.join(tmpRoot, name);
+        fs.mkdirSync(path.join(dir, '.qwen'), { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, '.qwen', 'settings.json'),
+          JSON.stringify({
+            [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+            ...(idx === 3
+              ? { experimental: { agentCollaboration: true } }
+              : {}),
+          }),
+        );
+        return dir;
+      },
+    );
+    const trusted: Record<string, string> = {};
+    for (const dir of workspaces) trusted[dir] = 'TRUST_FOLDER';
+    fs.writeFileSync(
+      path.join(qwenHome, 'trustedFolders.json'),
+      JSON.stringify(trusted),
+    );
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: workspaces,
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        daemonLogBaseDir: path.join(tmpRoot, 'logs-cap-forpass'),
+      },
+    );
+    const statSpy = vi.spyOn(statCacheUtils, 'statSig');
+    const countUserStats = () =>
+      statSpy.mock.calls.filter(([p]) => p === userSettingsPath).length;
+    try {
+      await handle.runtimeReady;
+      // Warm cache once, then measure a steady-state GET /capabilities request.
+      const warm = await fetch(`${handle.url}/capabilities`);
+      expect(warm.status).toBe(200);
+
+      statSpy.mockClear();
+      const res = await fetch(`${handle.url}/capabilities`);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        features: string[];
+        workspaces: Array<{ agentCollaborationEnabled?: boolean }>;
+      };
+      expect(body.features).toContain('agent_collaboration_v1');
+      expect(body.workspaces.map((w) => w.agentCollaborationEnabled)).toEqual([
+        false,
+        false,
+        false,
+        true,
+      ]);
+      // 1 pass in anyAgentCollaborationEnabled() + 1 pass in GET /capabilities
+      // = 2 global stat passes total (dropping forPass in either server.ts
+      // wrapper or capabilities.ts jumps this to 5 or 8).
+      expect(countUserStats()).toBe(2);
+    } finally {
+      await handle.close();
+    }
   });
 });

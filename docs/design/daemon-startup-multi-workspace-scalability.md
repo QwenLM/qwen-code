@@ -133,8 +133,11 @@ retention PRs (`#19834` / `#19873`), this change intentionally does **not**:
        and
     4. `packages/cli/src/serve/server/agent-collaboration-settings.ts` via a
        stat-fingerprint-validated global layers cache (re-read automatically on
-       any global file change, cleared on errors, and calling `loadSettings`
-       with `skipLoadEnvironment: true`).
+       any global file change, cleared on errors, calling `loadSettings` with
+       `skipLoadEnvironment: true`, and exposing `.forPass()` so `GET /capabilities`
+       and `anyAgentCollaborationEnabled()` compute the workspace-invariant
+       global stat fingerprint once per evaluation pass instead of once per
+       workspace while keeping per-workspace stat validation immediate).
 
 ### 2. Secondary Workspace Lightweight Construction & Shared Session Reaper
 

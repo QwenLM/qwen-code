@@ -17,6 +17,7 @@ import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
 import { loadSettings, SETTINGS_VERSION } from '../../config/settings.js';
 import { getOperatorSettingsPaths } from '../../config/execution-sandbox-settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
+import * as statCacheUtils from '../stat-cache-utils.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
@@ -68,16 +69,20 @@ function makeRuntime(
 
 function createCapabilitiesApp(options?: {
   workspaceCount?: number;
+  workspaceCwds?: string[];
   features?: () => string[];
-  agentCollaborationEnabledFor?: (cwd: string) => boolean;
+  agentCollaborationEnabledFor?: ((cwd: string) => boolean) & {
+    forPass?: () => (cwd: string) => boolean;
+  };
 }) {
-  const count = options?.workspaceCount ?? 17;
-  const runtimes = Array.from({ length: count }, (_, i) =>
-    makeRuntime(
-      `ws-${String(i + 1).padStart(2, '0')}`,
-      `/tmp/qwen-cap-ws-${String(i + 1).padStart(2, '0')}`,
-      i === 0,
-    ),
+  const cwds =
+    options?.workspaceCwds ??
+    Array.from(
+      { length: options?.workspaceCount ?? 17 },
+      (_, i) => `/tmp/qwen-cap-ws-${String(i + 1).padStart(2, '0')}`,
+    );
+  const runtimes = cwds.map((cwd, i) =>
+    makeRuntime(`ws-${String(i + 1).padStart(2, '0')}`, cwd, i === 0),
   );
   const workspaceRegistry = createWorkspaceRegistry(runtimes);
   const currentServeFeatures = vi.fn(
@@ -576,6 +581,173 @@ describe('GET /capabilities caching and ETag / 304', () => {
       expect(globalLayersCapture.calls).toBe(2);
       expect(readCollab(wsB)).toBe(true);
       expect(globalLayersCapture.calls).toBe(2);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('hoists the global stat fingerprint to once per pass while keeping per-workspace and next-pass invalidation immediate', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-collab-pass-'));
+    const home = path.join(tmp, 'home');
+    const wsDirs = ['ws-a', 'ws-b', 'ws-c'].map((name) => {
+      const dir = path.join(tmp, name);
+      fs.mkdirSync(path.join(dir, '.qwen'), { recursive: true });
+      return dir;
+    });
+    fs.mkdirSync(home, { recursive: true });
+    const userSettings = path.join(home, 'settings.json');
+    let mtimeStep = 2_000;
+    const writeJson = (file: string, obj: unknown) => {
+      fs.writeFileSync(file, JSON.stringify(obj));
+      mtimeStep += 2_000;
+      const t = new Date(Date.now() + mtimeStep);
+      fs.utimesSync(file, t, t);
+    };
+    writeJson(userSettings, {
+      $version: SETTINGS_VERSION,
+      experimental: { agentCollaboration: false },
+    });
+    const trusted: Record<string, string> = {};
+    for (const dir of wsDirs) trusted[dir] = 'TRUST_FOLDER';
+    writeJson(path.join(home, 'trustedFolders.json'), trusted);
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    const statSpy = vi.spyOn(statCacheUtils, 'statSig');
+    const realpathSpy = vi.spyOn(statCacheUtils, 'realpathOr');
+    const countStat = (target: string) =>
+      statSpy.mock.calls.filter(([p]) => p === target).length;
+    const countRealpath = (target: string) =>
+      realpathSpy.mock.calls.filter(([p]) => p === target).length;
+
+    try {
+      const readCollab = createAgentCollaborationSettingsReader();
+
+      // An unused pass (e.g. zero trusted workspaces) must perform zero stats.
+      statSpy.mockClear();
+      realpathSpy.mockClear();
+      readCollab.forPass();
+      expect(statSpy).not.toHaveBeenCalled();
+      expect(realpathSpy).not.toHaveBeenCalled();
+
+      // Cold pass across 3 workspaces: global fingerprint computed once.
+      globalLayersCapture.calls = 0;
+      const pass1 = readCollab.forPass();
+      expect(wsDirs.map((d) => pass1(d))).toEqual([false, false, false]);
+      expect(countStat(userSettings)).toBe(1);
+      expect(countRealpath(os.homedir())).toBe(1);
+      for (const dir of wsDirs) {
+        expect(countStat(path.join(dir, '.qwen', 'settings.json'))).toBe(1);
+      }
+      expect(globalLayersCapture.calls).toBe(1);
+
+      // Warm cache-hit pass across 3 workspaces: still 1 global stat, 0 loads.
+      statSpy.mockClear();
+      realpathSpy.mockClear();
+      const pass2 = readCollab.forPass();
+      expect(wsDirs.map((d) => pass2(d))).toEqual([false, false, false]);
+      expect(countStat(userSettings)).toBe(1);
+      expect(countRealpath(os.homedir())).toBe(1);
+      expect(globalLayersCapture.calls).toBe(1);
+
+      // Per-workspace edit is observed on the very next pass (same tick).
+      writeJson(path.join(wsDirs[1]!, '.qwen', 'settings.json'), {
+        $version: SETTINGS_VERSION,
+        experimental: { agentCollaboration: true },
+      });
+      const pass3 = readCollab.forPass();
+      expect(wsDirs.map((d) => pass3(d))).toEqual([false, true, false]);
+
+      // Global edit is observed on the very next pass (same tick).
+      writeJson(userSettings, {
+        $version: SETTINGS_VERSION,
+        experimental: { agentCollaboration: true },
+      });
+      const pass4 = readCollab.forPass();
+      expect(wsDirs.map((d) => pass4(d))).toEqual([true, true, true]);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /capabilities stats global settings once per request across multiple trusted workspaces', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-cap-pass-'));
+    const home = path.join(tmp, 'home');
+    const wsDirs = ['ws-1', 'ws-2', 'ws-3'].map((name) => {
+      const dir = path.join(tmp, name);
+      fs.mkdirSync(path.join(dir, '.qwen'), { recursive: true });
+      return dir;
+    });
+    fs.mkdirSync(home, { recursive: true });
+    const userSettings = path.join(home, 'settings.json');
+    let mtimeStep = 2_000;
+    const writeUser = (enabled: boolean) => {
+      fs.writeFileSync(
+        userSettings,
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          experimental: { agentCollaboration: enabled },
+        }),
+      );
+      mtimeStep += 2_000;
+      const t = new Date(Date.now() + mtimeStep);
+      fs.utimesSync(userSettings, t, t);
+    };
+    writeUser(false);
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    const statSpy = vi.spyOn(statCacheUtils, 'statSig');
+    const countUserStats = () =>
+      statSpy.mock.calls.filter(([p]) => p === userSettings).length;
+
+    try {
+      const { app } = createCapabilitiesApp({
+        workspaceCwds: wsDirs,
+        features: () => ['agent_collaboration_v1'],
+        agentCollaborationEnabledFor: createAgentCollaborationSettingsReader(),
+      });
+
+      // Cold request across 3 trusted workspaces: 1 global stat, not 3.
+      statSpy.mockClear();
+      const res1 = await request(app).get('/capabilities');
+      expect(res1.status).toBe(200);
+      expect(
+        res1.body.workspaces.map(
+          (w: { agentCollaborationEnabled?: boolean }) =>
+            w.agentCollaborationEnabled,
+        ),
+      ).toEqual([false, false, false]);
+      expect(countUserStats()).toBe(1);
+
+      // Warm cache-hit request across 3 trusted workspaces: still 1 global stat.
+      statSpy.mockClear();
+      const res2 = await request(app).get('/capabilities');
+      expect(res2.status).toBe(200);
+      expect(res2.headers['etag']).toBe(res1.headers['etag']);
+      expect(countUserStats()).toBe(1);
+
+      // Global on-disk edit invalidates on the immediately following request.
+      writeUser(true);
+      statSpy.mockClear();
+      const res3 = await request(app).get('/capabilities');
+      expect(res3.status).toBe(200);
+      expect(res3.headers['etag']).not.toBe(res1.headers['etag']);
+      expect(
+        res3.body.workspaces.map(
+          (w: { agentCollaborationEnabled?: boolean }) =>
+            w.agentCollaborationEnabled,
+        ),
+      ).toEqual([true, true, true]);
+      expect(countUserStats()).toBe(1);
     } finally {
       if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = prevQwenHome;

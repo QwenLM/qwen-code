@@ -53,7 +53,7 @@
     1. `resolveChannelWorkspaceGroupsAtListen()` 覆盖全部 `N` 个非 SSH 工作区（包含任意 `N > 1` 启用 channel 时的监听期无条件调用，以及 `N > 25` 时的预监听容量校验）；
     2. `buildRuntime()` 的 primary 与 `workspaceInputs.slice(1)` 循环（同时复用 `operatorSandboxSettings`，消除 `N - 1` 次 `readOperatorSandboxSettings()` 调用）；
     3. 运行期 `resolveChannelWorkspaceGroups` 的多工作区校验循环；
-    4. `packages/cli/src/serve/server/agent-collaboration-settings.ts` 中通过基于全局文件 stat 指纹校验的全局层缓存复用（任一全局文件变更立即失效、出错不锁死缓存，并启用 `skipLoadEnvironment: true`）。
+    4. `packages/cli/src/serve/server/agent-collaboration-settings.ts` 中通过基于全局文件 stat 指纹校验的全局层缓存复用（任一全局文件变更立即失效、出错不锁死缓存、启用 `skipLoadEnvironment: true`，并提供 `.forPass()` 使 `GET /capabilities` 与 `anyAgentCollaborationEnabled()` 每次遍历只计算一次工作区无关的全局 stat 指纹，同时保留逐工作区 stat 实时校验）。
 
 ### 2. 副工作区轻量化构造与共享 Session Reaper
 

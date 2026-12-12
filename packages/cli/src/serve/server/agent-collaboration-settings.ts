@@ -47,7 +47,7 @@ function globalSettingsFingerprint(): string | null {
     // resolves its user scope through the lite storage helper rather than
     // getUserSettingsPath(); validate the reader's own paths so an operator
     // policy edit cannot slip past a global-cache hit. Deduplicated because
-    // statSig is an uncached statSync and this runs per workspace per request.
+    // statSig is an uncached statSync.
     const paths = [
       ...new Set([
         getSystemSettingsPath(),
@@ -88,6 +88,20 @@ function settingsFingerprint(
   }
 }
 
+export type AgentCollaborationSettingsReader = ((
+  workspaceCwd: string,
+) => boolean) & {
+  /**
+   * Returns a reader scoped to one synchronous evaluation pass (for example a
+   * single `GET /capabilities` request). The workspace-invariant global
+   * fingerprint is computed lazily on the first workspace checked in that pass
+   * and reused for the remaining workspaces; per-workspace stat validation
+   * still runs for every workspace, and the next pass re-stats global files
+   * fresh.
+   */
+  forPass: () => (workspaceCwd: string) => boolean;
+};
+
 /**
  * Stat-validated reader for `experimental.agentCollaboration`.
  *
@@ -100,14 +114,12 @@ function settingsFingerprint(
  */
 export function createAgentCollaborationSettingsReader(
   settingsLoader: typeof loadSettings = loadSettings,
-): (workspaceCwd: string) => boolean {
+): AgentCollaborationSettingsReader {
   const lastKnown = new Map<string, boolean>();
   const cache = new Map<string, CachedSetting>();
   let cachedGlobal: CachedGlobalLayers | undefined;
 
-  return (workspaceCwd: string): boolean => {
-    preResolveHomeEnvOverrides();
-    const globalFp = globalSettingsFingerprint();
+  const evaluate = (workspaceCwd: string, globalFp: string | null): boolean => {
     const fingerprint = settingsFingerprint(workspaceCwd, globalFp);
     if (fingerprint !== null) {
       const hit = cache.get(workspaceCwd);
@@ -159,4 +171,24 @@ export function createAgentCollaborationSettingsReader(
       return lastKnown.get(workspaceCwd) ?? false;
     }
   };
+
+  const readDirect = (workspaceCwd: string): boolean => {
+    preResolveHomeEnvOverrides();
+    return evaluate(workspaceCwd, globalSettingsFingerprint());
+  };
+
+  return Object.assign(readDirect, {
+    forPass: (): ((workspaceCwd: string) => boolean) => {
+      let computed = false;
+      let passGlobalFp: string | null = null;
+      return (workspaceCwd: string): boolean => {
+        if (!computed) {
+          preResolveHomeEnvOverrides();
+          passGlobalFp = globalSettingsFingerprint();
+          computed = true;
+        }
+        return evaluate(workspaceCwd, passGlobalFp);
+      };
+    },
+  });
 }
