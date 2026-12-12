@@ -218,3 +218,21 @@ export function validateStartupPlanMode(req: {
     throw new Error('`planMode` cannot be combined with sessionScope "single"');
   }
 }
+
+export function resolveStartupScope(
+  req: {
+    sessionId?: string;
+    planMode?: unknown;
+    sessionScope?: string;
+    approvalMode?: string;
+  },
+  startupConfig: SessionStartupConfig | undefined,
+  defaultScope: 'single' | 'thread',
+): 'single' | 'thread' {
+  validateStartupPlanMode(req);
+  return req.sessionId !== undefined ||
+    startupConfig !== undefined ||
+    req.planMode !== undefined
+    ? 'thread'
+    : ((req.sessionScope as 'single' | 'thread' | undefined) ?? defaultScope);
+}

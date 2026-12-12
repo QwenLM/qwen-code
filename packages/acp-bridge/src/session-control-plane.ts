@@ -9,7 +9,7 @@ import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   applySessionStartupConfig,
   parseSessionStartupConfig,
-  validateStartupPlanMode,
+  resolveStartupScope,
   type SessionStartupConfig,
 } from './session-startup-config.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
@@ -5768,9 +5768,8 @@ export function createSessionControlPlane(
     startupConfig?: SessionStartupConfig,
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
-    planMode?: boolean,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown } = worktreeInit ?? {};
+    const { initialCwd, onFailedSpawnTeardown, planMode } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -11288,13 +11287,11 @@ export function createSessionControlPlane(
         throw new InvalidSessionScopeError(req.sessionScope);
       }
       const startupConfig = parseSessionStartupConfig(req.startupConfig, req);
-      validateStartupPlanMode(req);
-      const effectiveScope =
-        req.sessionId !== undefined ||
-        startupConfig !== undefined ||
-        req.planMode !== undefined
-          ? 'thread'
-          : (req.sessionScope ?? defaultSessionScope);
+      const effectiveScope = resolveStartupScope(
+        req,
+        startupConfig,
+        defaultSessionScope,
+      );
       const source = parseSessionSource(req.sourceType, req.sourceId);
       if ('error' in source) {
         throw new InvalidSessionMetadataError('sourceType', source.error);
@@ -11663,7 +11660,6 @@ export function createSessionControlPlane(
         startupConfig,
         req.mcpServers,
         req,
-        req.planMode,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel
