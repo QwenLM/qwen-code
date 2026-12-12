@@ -541,6 +541,98 @@ describe('indexAutofixPrWatches and helpers', () => {
     ).toEqual({ status: 'needsHuman', needsHumanCount: 2 });
   });
 
+  it('pins every adjacent SESSION_PRIORITY edge, clone order determinism, and terminal wins', () => {
+    const mk = (n: number, over: Partial<DaemonAutofixPrWatch> = {}) =>
+      watch({ pr: n, url: `https://github.com/o/r/pull/${n}`, ...over });
+    const pending = mk(10, { checkedRecently: false, lastCheck: null });
+    const watching = mk(11);
+    const fixing = mk(12, {
+      fix: { fresh: true, attempt: '0123456789ab', startedAt: null },
+    });
+    const overdue = mk(13, {
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const retrying = mk(14, {
+      fix: { fresh: false, attempt: null, startedAt: null },
+    });
+    const needsHuman = mk(15, {
+      needsHuman: [{ sha: 'a', at: 'now', text: 'inspect' }],
+    });
+    const pairStatus = (a: DaemonAutofixPrWatch, b: DaemonAutofixPrWatch) =>
+      summarizeSessionPrWatchStatus(
+        indexAutofixPrWatches(
+          new Map([['m', { available: true, root: '/a', watches: [a, b] }]]),
+        ),
+        [a, b],
+      )?.status;
+    // Pin every adjacent edge: needsHuman > retrying > overdue > fixing > watching > pending.
+    expect(pairStatus(retrying, needsHuman)).toBe('needsHuman');
+    expect(pairStatus(overdue, retrying)).toBe('retrying');
+    expect(pairStatus(fixing, overdue)).toBe('overdue');
+    expect(pairStatus(watching, fixing)).toBe('fixing');
+    expect(pairStatus(pending, watching)).toBe('watching');
+
+    const twoClones = (a: DaemonAutofixPrWatch, b: DaemonAutofixPrWatch) =>
+      [
+        [a, b],
+        [b, a],
+      ].map(([x, y]) =>
+        indexAutofixPrWatches(
+          new Map([
+            ['w1', { available: true, root: '/c1', watches: [x!] }],
+            ['w2', { available: true, root: '/c2', watches: [y!] }],
+          ]),
+        ),
+      );
+    // Two idle clones of one PR yield overdue in either lists order.
+    const idleOverdue = mk(20, {
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const idlePending = mk(20, { checkedRecently: false, lastCheck: null });
+    for (const idx of twoClones(idleOverdue, idlePending)) {
+      expect(summarizeSessionPrWatchStatus(idx, [idlePending])).toEqual({
+        status: 'overdue',
+        needsHumanCount: 0,
+      });
+    }
+    // Non-idle clones (ended / one-off) must not poison an idle pending watch.
+    const freshPending = mk(21, { checkedRecently: false, lastCheck: null });
+    const endedOld = mk(21, {
+      ended: { at: '2026-01-01T00:00:00Z', reason: 'stopped' },
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const onceOld = mk(21, {
+      watch: null,
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    for (const nonIdle of [endedOld, onceOld]) {
+      for (const idx of twoClones(nonIdle, freshPending)) {
+        expect(summarizeSessionPrWatchStatus(idx, [freshPending])).toEqual({
+          status: 'pending',
+          needsHumanCount: 0,
+        });
+      }
+    }
+    // Terminal clone suppresses overdue and clears idleCheckedOnce in either order.
+    const closedClone = { ...idleOverdue, stopped: 'closed' as const };
+    for (const idx of twoClones(closedClone, idleOverdue)) {
+      expect(findWatchForPr(idx, idleOverdue.url)?.idleCheckedOnce).toBe(false);
+      expect(summarizeSessionPrWatchStatus(idx, [idleOverdue])).toBeNull();
+    }
+    // Linked checkouts share root (deduplicated); distinct clones sum needsHumanCount.
+    const lists = new Map([
+      ['c1', { available: true, root: '/c', watches: [needsHuman] }],
+      ['c2', { available: true, root: '/c', watches: [needsHuman] }],
+      ['d1', { available: true, root: '/d', watches: [needsHuman] }],
+    ]);
+    expect(
+      summarizeSessionPrWatchStatus(indexAutofixPrWatches(lists), [needsHuman]),
+    ).toEqual({ status: 'needsHuman', needsHumanCount: 2 });
+  });
+
   it('resolves session-owned autofix actions consistently across fresh start, resume, restart, ownership, and unavailable rows', () => {
     const url = 'https://github.com/o/r/pull/12';
     const emptyList = { available: true, watches: [] };
