@@ -764,6 +764,33 @@ function transcriptionAbortSignal(abortSignal?: AbortSignal): AbortSignal {
 }
 
 /**
+ * Request-side prep shared by both batch transports: the 10 MB / 5 minutes audio
+ * cap, the base64 data URL and the JSON headers with the bearer token.
+ */
+function prepareAudioTranscriptionRequest(
+  audio: RecordedVoiceAudio,
+  voiceConfig: VoiceTranscriptionConfig,
+  extraHeaders?: Record<string, string>,
+): { dataUrl: string; headers: Record<string, string> } {
+  if (audio.data.byteLength > MAX_AUDIO_BYTES) {
+    throw new Error(
+      'Recording is too long for transcription (max ~5 minutes / 10 MB). Try a shorter dictation.',
+    );
+  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...extraHeaders,
+  };
+  if (voiceConfig.apiKey) {
+    headers['Authorization'] = `Bearer ${voiceConfig.apiKey}`;
+  }
+  return {
+    dataUrl: `data:${audio.mimeType};base64,${Buffer.from(audio.data).toString('base64')}`,
+    headers,
+  };
+}
+
+/**
  * Transcribe via the DashScope/Qwen-ASR OpenAI-compatible protocol: the audio
  * is sent as an `input_audio` chat message and the transcript comes back as the
  * assistant message content. (DashScope does NOT serve the Whisper-style
@@ -782,12 +809,10 @@ async function transcribeViaQwenAsr(
   },
   fetchFn: typeof fetch,
 ): Promise<string> {
-  if (audio.data.byteLength > MAX_AUDIO_BYTES) {
-    throw new Error(
-      'Recording is too long for transcription (max ~5 minutes / 10 MB). Try a shorter dictation.',
-    );
-  }
-  const dataUrl = `data:${audio.mimeType};base64,${Buffer.from(audio.data).toString('base64')}`;
+  const { dataUrl, headers } = prepareAudioTranscriptionRequest(
+    audio,
+    voiceConfig,
+  );
 
   const messages: unknown[] = [];
   if (options.keytermsContext) {
@@ -812,13 +837,6 @@ async function transcribeViaQwenAsr(
   const asrOptions: Record<string, unknown> = { enable_itn: true };
   if (options.language) {
     asrOptions['language'] = options.language;
-  }
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (voiceConfig.apiKey) {
-    headers['Authorization'] = `Bearer ${voiceConfig.apiKey}`;
   }
 
   const body = JSON.stringify({
@@ -901,6 +919,143 @@ async function transcribeViaQwenAsr(
   return text;
 }
 
+// DashScope-native route for the qwen-audio-*-asr-flash family. It has no
+// OpenAI-compatible chat/completions route, so the baseUrl path is ignored and
+// only the origin is reused.
+const MULTIMODAL_ASR_PATH =
+  '/api/v1/services/aigc/multimodal-generation/generation';
+const DEFAULT_AUDIO_SAMPLE_RATE = 16_000;
+
+interface MultimodalAsrResponse {
+  output?: { text?: unknown };
+  text?: unknown;
+}
+
+/** Sample rate from a RIFF/WAVE container, walking chunks until `fmt `. */
+function readWavSampleRate(data: Uint8Array): number | undefined {
+  const header = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (
+    header.subarray(0, 4).toString('latin1') !== 'RIFF' ||
+    header.subarray(8, 12).toString('latin1') !== 'WAVE'
+  ) {
+    return undefined;
+  }
+  // Chunks follow the 12-byte header as (id, uint32LE size) with a pad byte on
+  // odd sizes, so `fmt ` is not necessarily the first one.
+  let offset = 12;
+  while (offset + 8 <= header.length) {
+    const id = header.subarray(offset, offset + 4).toString('latin1');
+    const size = header.readUInt32LE(offset + 4);
+    const body = offset + 8;
+    if (id === 'fmt ') {
+      // A PCM fmt body is 16 bytes and the sample rate sits 4 bytes into it.
+      if (size < 16 || body + 8 > header.length) {
+        return undefined;
+      }
+      const sampleRate = header.readUInt32LE(body + 4);
+      return sampleRate > 0 ? sampleRate : undefined;
+    }
+    offset = body + size + (size % 2);
+  }
+  return undefined;
+}
+
+/**
+ * Transcribe via the DashScope-native multimodal-generation endpoint: the audio
+ * is sent as an `input_audio` content part inside `input.messages`, format and
+ * sample rate go in `parameters`, and the transcript is the `text` string inside
+ * the `output` envelope (a top-level `text` is accepted too). Unlike the chat
+ * transport there is no keyterm bias or language option documented for this
+ * family, so none is sent.
+ */
+async function transcribeViaDashScopeMultimodalAsr(
+  audio: RecordedVoiceAudio,
+  voiceConfig: VoiceTranscriptionConfig,
+  options: {
+    abortSignal?: AbortSignal;
+    onEgress?: () => void;
+  },
+  fetchFn: typeof fetch,
+): Promise<string> {
+  const { dataUrl, headers } = prepareAudioTranscriptionRequest(
+    audio,
+    voiceConfig,
+    {
+      'X-DashScope-SSE': 'disable',
+    },
+  );
+  const sampleRate = readWavSampleRate(audio.data) ?? DEFAULT_AUDIO_SAMPLE_RATE;
+
+  let response: Response;
+  try {
+    options.onEgress?.();
+    response = await fetchFn(
+      `${new URL(voiceConfig.baseUrl).origin}${MULTIMODAL_ASR_PATH}`,
+      {
+        method: 'POST',
+        headers,
+        redirect: 'manual',
+        body: JSON.stringify({
+          model: voiceConfig.model,
+          input: {
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'input_audio',
+                    input_audio: { data: dataUrl },
+                  },
+                ],
+              },
+            ],
+          },
+          parameters: {
+            format: inputAudioFormat(audio.mimeType),
+            sample_rate: String(sampleRate),
+          },
+        }),
+        signal: transcriptionAbortSignal(options.abortSignal),
+      },
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error(
+        `Voice transcription timed out after ${INFERENCE_TIMEOUT_MS / 1000}s. Check ASR service health and retry.`,
+      );
+    }
+    throw error;
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error('Voice transcription request redirected.');
+  }
+
+  if (!response.ok) {
+    let details = '';
+    try {
+      details = sanitizeVoiceErrorMessage(
+        await response.text(),
+        voiceConfig.apiKey,
+      );
+    } catch {
+      details = '';
+    }
+    const suffix = details ? `: ${details}` : '';
+    throw new Error(
+      `Voice transcription request failed (${response.status} ${response.statusText})${suffix}`,
+    );
+  }
+
+  const json = (await response.json()) as MultimodalAsrResponse;
+  const transcript =
+    typeof json.output?.text === 'string' ? json.output.text : json.text;
+  if (typeof transcript !== 'string') {
+    throw new Error('Voice transcription response did not include text.');
+  }
+  return transcript.trim();
+}
+
 export async function transcribeVoiceAudio(
   audio: RecordedVoiceAudio,
   args: TranscribeVoiceAudioArgs,
@@ -929,6 +1084,16 @@ export async function transcribeVoiceAudio(
           abortSignal: args.abortSignal,
           ...(args.onEgress ? { onEgress: args.onEgress } : {}),
           ...(args.onUsage ? { onUsage: args.onUsage } : {}),
+        },
+        fetchFn,
+      );
+    case 'dashscope-multimodal-asr':
+      return transcribeViaDashScopeMultimodalAsr(
+        audio,
+        voiceConfig,
+        {
+          abortSignal: args.abortSignal,
+          ...(args.onEgress ? { onEgress: args.onEgress } : {}),
         },
         fetchFn,
       );

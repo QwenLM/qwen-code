@@ -3435,7 +3435,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.purpose.imageHint':
     'استخدم نقطة نهاية توليد صور HTTPS متوافقة مع DashScope أو MiniMax دون استعلام أو جزء مجزأ. إضافة هذا النموذج تحفظ نموذج المحادثة الحالي.',
   'auth.purpose.voiceHint':
-    'استخدم OpenAI Chat Completions مع qwen3-asr-flash أو qwen3-asr-flash-realtime أو fun-asr-realtime أو paraformer-realtime. إضافة هذا النموذج تحفظ نموذج المحادثة الحالي.',
+    'استخدم OpenAI Chat Completions مع qwen3-asr-flash أو qwen3-asr-flash-realtime أو fun-asr-realtime أو paraformer-realtime؛ أما qwen-audio-3.0-asr-flash فيستخدم نقطة النهاية الأصلية متعددة الوسائط في DashScope. إضافة هذا النموذج تحفظ نموذج المحادثة الحالي.',
   'model.setAdvisor': 'تعيين نموذج المستشار',
   'model.setImage': 'تعيين نموذج الصور',
   'model.useMain': 'استخدام النموذج الرئيسي',
