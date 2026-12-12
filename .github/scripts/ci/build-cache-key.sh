@@ -2,6 +2,7 @@
 # The base push saves under its exact tree key. GitHub's prefix restore
 # otherwise takes the newest entry, which can be many commits away.
 set -euo pipefail
+: "${GITHUB_OUTPUT:?}" "${RUNNER_OS:?}"
 family="$(node scripts/ci-build-cache.mjs family)"
 key="$(QWEN_CI_KEYS_OUTPUT="$GITHUB_OUTPUT" node scripts/ci-build-cache.mjs key)"
 prefix="qwen-build-v4-$RUNNER_OS-$family-"
@@ -11,6 +12,7 @@ echo "key=$prefix$key" >> "$GITHUB_OUTPUT"
 if [[ -n "${QWEN_CI_WORKSPACE:-}" ]]; then exit 0; fi
 
 # Keep fallback archives disjoint even if the workspace cache step times out.
+: "${GITHUB_ENV:?}"
 echo 'QWEN_CI_DIST_HITS=none' >> "$GITHUB_ENV"
 
 # A different global digest invalidates every workspace. Never fall back
