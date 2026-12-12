@@ -25,8 +25,7 @@ import {
 } from '../../utils/runtimeFetchOptions.js';
 
 const MAX_REJECTION_REASON_LENGTH = 400;
-// Single-edge caps (2000px, 4096px, 8000px, ...) stay <= 65,536 while total-area
-// pixel caps (e.g. 14,745,600 pixels) are orders of magnitude larger.
+// A small unqualified cap can describe either an edge or the total area.
 const MAX_SINGLE_EDGE_PIXEL_LIMIT = 65_536;
 
 export interface ImageDimensions {
@@ -342,6 +341,7 @@ export function selectRejectedMediaParts(
 
   const areaPixelLimits: number[] = [];
   const edgePixelLimits: EdgePixelLimit[] = [];
+  let fallbackAreaLimit = Infinity;
   for (const regex of [
     /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;]*?\b(\d[\d,_]*)\s*(?:pixels?|px)\b/gi,
     /\b(\d[\d,_]*)\s*(?:pixels?|px)\b[^.\n;]*?\b(?:limit|max(?:imum)?)\b/gi,
@@ -358,10 +358,10 @@ export function selectRejectedMediaParts(
         clauseStart + 1,
         (match.index ?? 0) + match[0].length,
       );
-      if (
-        limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT ||
-        /\b(?:width|height|dimensions?|edge|side)\b/i.test(clause)
-      ) {
+      const edge = /\b(?:width|height|dimensions?|edge|side)\b/i.test(clause);
+      const area = /\b(?:area|total)\b/i.test(clause);
+      if (edge || (!area && limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT)) {
+        if (!edge) fallbackAreaLimit = Math.min(fallbackAreaLimit, limit);
         const byWidth = /\bwidth\b/i.test(clause);
         const byHeight = /\bheight\b/i.test(clause);
         edgePixelLimits.push({
@@ -471,6 +471,7 @@ export function selectRejectedMediaParts(
     edgePixelLimits.length > 0 ||
     areaPixelLimits.length > 0;
   const matched = new Set<Part>();
+  const areaFallback = new Set<Part>();
 
   for (const candidate of candidates) {
     const topType = candidate.mimeType.split('/')[0]!;
@@ -517,6 +518,9 @@ export function selectRejectedMediaParts(
         const exceedsAreaLimit = areaPixelLimits.some(
           (limit) => dims.width * dims.height > limit,
         );
+        if (dims.width * dims.height > fallbackAreaLimit) {
+          areaFallback.add(candidate.part);
+        }
         if (
           matchesReported ||
           exceedsDimLimit ||
@@ -529,7 +533,9 @@ export function selectRejectedMediaParts(
     }
   }
 
-  return matched.size > 0 && matched.size < candidates.length
-    ? matched
+  // Preserve explicit matches and prefer an edge violation when possible.
+  const rejected = matched.size ? matched : areaFallback;
+  return rejected.size > 0 && rejected.size < candidates.length
+    ? rejected
     : undefined;
 }

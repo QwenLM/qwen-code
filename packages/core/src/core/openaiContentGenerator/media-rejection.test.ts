@@ -274,6 +274,20 @@ describe('selectRejectedMediaParts', () => {
     expect(byHeight?.has(landscape)).toBe(false);
   });
 
+  it('tries a small bare pixel cap as area only when no edge exceeds it', async () => {
+    const small = await makeImagePart(100, 100, 'png', 'small.png');
+    const large = await makeImagePart(300, 300, 'png', 'large.png');
+    const select = (limit: string) =>
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [small, large] }],
+        { image: true },
+        new Error(`400 image exceeds maximum ${limit} pixels`),
+      );
+    expect(select('40000')).toEqual(new Set([large]));
+    expect(select('width 40000')).toBeUndefined();
+    expect(select('total 40000')).toEqual(new Set([large]));
+  });
+
   it('compares single-edge pixel limits against width/height rather than total pixel area', async () => {
     const icon = await makeImagePart(64, 64, 'png', 'icon.png');
     const screenshot = await makeImagePart(1512, 794, 'jpeg', 'screen.jpg');
@@ -291,6 +305,13 @@ describe('selectRejectedMediaParts', () => {
     expect(selected?.has(wide)).toBe(true);
     expect(selected?.has(screenshot)).toBe(false);
     expect(selected?.has(icon)).toBe(false);
+    expect(
+      selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error('400 image exceeds maximum 8000 pixels'),
+      ),
+    ).toEqual(new Set([wide]));
   });
 
   it('distinguishes rejected MIME types from allow-listed MIME types in 400 errors', async () => {
