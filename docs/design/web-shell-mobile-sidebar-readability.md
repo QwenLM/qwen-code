@@ -174,8 +174,11 @@ Shell mobile sidebar drawer:
   than filtered out by the caller.
 - On `onFocusCapture`, only show the hint when the button matches
   `:focus-visible` (guarded for environments without `:focus-visible` support).
-  **Measured boundary:** in the real app the rail label does not surface on
-  keyboard focus on _either_ pointer type. A three-arm probe on a real daemon
+  **Measured boundary:** on a real daemon the rail label does not surface on
+  keyboard focus in **Chromium**, on either pointer type. **WebKit does render
+  it** (`keyboardTooltip: 1` in the latest real-daemon run), so the gap is
+  engine-specific, not universal; an earlier run recorded 0 on WebKit too, so
+  neither direction is stable enough to claim as a guarantee. A three-arm probe on a real daemon
   (coarse keyboard, coarse pointer, fine-pointer desktop keyboard) showed the
   predicate deciding `true` with `:focus-visible` matching at event time, while
   no popover renders — a pre-existing limitation independent of this change.

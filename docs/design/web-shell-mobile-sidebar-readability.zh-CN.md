@@ -137,8 +137,9 @@ Web Shell 移动端侧栏抽屉存在 8 项影响可读性、视觉对齐与 iOS
   展示面；事件处理器改为委托 helper，不再重复同一谓词——包括指针类型判定，
   因此 pen 悬停由 helper 的 `pointerType !== 'touch'` 分支决定，而不是被调用方过滤掉。
 - `onFocusCapture` 仅在按钮匹配 `:focus-visible` 时显示提示（对不支持该伪类的测试环境
-  做好降级保护）。**实测边界：** 真实应用中，rail 标签在**两种指针类型**下都不会因键盘
-  聚焦而出现。在真实 daemon 上的三臂探针（coarse 键盘、coarse 指针、fine-pointer 桌面
+  做好降级保护）。**实测边界：** 真实 daemon 上，**Chromium** 在两种指针类型下都不会因
+  键盘聚焦显示 rail 标签；**WebKit 则会渲染**（最新一次真实跑 `keyboardTooltip: 1`），
+  故该缺口是引擎相关而非普遍。更早一次 WebKit 也记为 0，两个方向都不宜当作保证。在真实 daemon 上的三臂探针（coarse 键盘、coarse 指针、fine-pointer 桌面
   键盘）显示：谓词判定为 `true` 且事件时刻 `:focus-visible` 已匹配，但弹层始终不渲染
   ——这是与本次改动无关的既有限制。本次改动可证明恢复的是 coarse 停靠宿主上的**指针**
   路径：鼠标悬停 rail 按钮重新显示标签，Chromium 与 WebKit 双引擎均实测通过。谓词本身由
