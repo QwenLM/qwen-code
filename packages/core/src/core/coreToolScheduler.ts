@@ -15,6 +15,16 @@ export {
   TOOL_INTERRUPTED_FOR_USER_MESSAGE,
   TOOL_DISCARDED_FOR_USER_MESSAGE,
 } from './tool-interruption.js';
+import {
+  INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE,
+  RETRY_LOOP_STOP_DIRECTIVE,
+  TRUNCATION_RETRY_LOOP_DIRECTIVE,
+  VALIDATION_RETRY_LOOP_THRESHOLD,
+} from './retry-loop-directives.js';
+export {
+  INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE,
+  TRUNCATION_RETRY_LOOP_DIRECTIVE,
+} from './retry-loop-directives.js';
 
 import {
   attachToolOutputRecovery,
@@ -1219,8 +1229,6 @@ function toParts(input: PartListUnion): Part[] {
   return parts;
 }
 
-const VALIDATION_RETRY_LOOP_THRESHOLD = 3;
-
 type SchedulerToolCallRequestInfo = ToolCallRequestInfo & {
   modelFacingName?: string;
   modelFacingArgs?: Record<string, unknown>;
@@ -1236,29 +1244,6 @@ function getModelFacingToolName(request: ToolCallRequestInfo): string {
     (request as SchedulerToolCallRequestInfo).modelFacingName ?? request.name
   );
 }
-
-// NOTE: the `⚠` in this and the other RETRY LOOP directives below is part of
-// an LLM-facing prompt directive (injected into the model prompt, not rendered
-// in the TUI). The width-1 glyph rationale used elsewhere in this change does
-// not apply here — these are not terminal strings to "fix" for column width.
-/** Directive injected when a tool call repeatedly fails validation. */
-const RETRY_LOOP_STOP_DIRECTIVE =
-  '\n\n⚠ RETRY LOOP DETECTED: This tool call has failed validation multiple times with the same error. ' +
-  'STOP retrying the same approach. Re-examine the tool schema and parameter requirements, then try a ' +
-  'fundamentally different approach. If you cannot resolve the validation error, explain the issue to the user ' +
-  'instead of retrying.';
-
-/** Directive injected when a truncated file-modifying call repeats. */
-export const TRUNCATION_RETRY_LOOP_DIRECTIVE =
-  '\n\n⚠ RETRY LOOP DETECTED: The same truncated file write has been rejected multiple times. ' +
-  'STOP resending the same large content. Either split it into smaller write_file + incremental edit calls, ' +
-  'or explain to the user that the content is too large to write safely in one call.';
-
-/** Directive injected when an incomplete-args file-modifying call repeats. */
-export const INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE =
-  '\n\n⚠ RETRY LOOP DETECTED: The same incomplete file write has been rejected multiple times. ' +
-  'STOP resending the entire content in a single call. Write a skeleton first and fill in the rest with ' +
-  'incremental edit calls, or explain to the user why the content cannot be written safely.';
 
 const createErrorResponse = (
   request: ToolCallRequestInfo,
@@ -1592,6 +1577,8 @@ interface CoreToolSchedulerOptions {
     timeoutMs: number,
   ) => void;
   onManagedToolExecutionSettled?: (callId: string) => void;
+  /** Retry counts from earlier schedulers, so a retry loop spans batches. */
+  validationRetryCounts?: Map<string, number>;
   config: Config;
   outputUpdateHandler?: OutputUpdateHandler;
   onAllToolCallsComplete?: AllToolCallsCompleteHandler;
@@ -1898,7 +1885,7 @@ export class CoreToolScheduler {
   private postToolBatchSpanCallId: string | undefined;
   private postToolBatchConfigWarned = false;
   private isScheduling = false;
-  private validationRetryCounts = new Map<string, number>();
+  private validationRetryCounts: Map<string, number>;
   private autoModeFallbackCallIds = new Set<string>();
   // Tool span lifecycle now spans validating → awaiting_approval → executing
   // → terminal, so we hold the span across method boundaries by callId.
@@ -2023,6 +2010,7 @@ export class CoreToolScheduler {
   constructor(options: CoreToolSchedulerOptions) {
     this.schedulerOptions = options;
     this.config = options.config;
+    this.validationRetryCounts = options.validationRetryCounts ?? new Map();
     this.outputUpdateHandler = options.outputUpdateHandler;
     this.onAllToolCallsComplete = options.onAllToolCallsComplete;
     this.onToolCallsUpdate = options.onToolCallsUpdate;
@@ -2045,6 +2033,7 @@ export class CoreToolScheduler {
       isFinished,
       modToolCheck: undefined,
       beforeToolLaunch: undefined,
+      validationRetryCounts: undefined,
       outputUpdateHandler: this.outputUpdateHandler
         ? (callId, output) => {
             if (!isFinished()) this.outputUpdateHandler?.(callId, output);

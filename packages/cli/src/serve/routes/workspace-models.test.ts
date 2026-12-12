@@ -13,7 +13,11 @@ import request from 'supertest';
 import type { WorkspaceSettingsWrite } from '../workspace-service/types.js';
 import { registerWorkspaceModelsRoutes } from './workspace-models.js';
 import { updateModelContextWindow } from '../model-configuration.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+  SETTINGS_VERSION,
+} from '../../config/settings.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import {
   WorkspaceGenerationClosedError,
@@ -415,6 +419,10 @@ describe('DELETE /workspace/models', () => {
           : 'https://two:secret@api.example/v1?token=two',
       };
       writeUserSettings({
+        // Already at the current version: a GET no longer normalizes version
+        // metadata on disk, so the byte-exact "a 409 changed nothing" assertion
+        // below must not be satisfied by a migration write instead.
+        $version: SETTINGS_VERSION,
         providerProtocol: { alternate: 'openai' },
         modelProviders: separateProviders
           ? { openai: [first], alternate: [second] }

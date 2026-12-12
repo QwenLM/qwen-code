@@ -252,7 +252,7 @@ import {
   DAEMON_ACP_NDJSON_LIMITS,
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
-import { createAcpOutput } from './acp-output.js';
+import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
   CHANNEL_PROMPT_META_KEY,
@@ -3364,16 +3364,8 @@ export async function runAcpAgent(
   } finally {
     endAcpBootstrapConfigProfiling();
   }
-  // The ACP path exits llm.tsx before its startup-warning printing runs,
-  // so config warnings (including initialize-time ones like the WebSearch
-  // enablement notice) would otherwise vanish. stderr lands in the client's
-  // logs without interfering with the ACP protocol on stdout.
-  // Defensive `typeof` for tests that stub Config without getWarnings.
-  const startupWarnings =
-    typeof config.getWarnings === 'function' ? config.getWarnings() : [];
-  for (const warning of startupWarnings) {
-    process.stderr.write(`${warning}\n`);
-  }
+  // Surface initialize-time config warnings to stderr (stdout carries ACP frames).
+  emitAcpConfigWarnings(config);
   const eventLoopMonitor = startEventLoopLagMonitor({
     suspendThresholdMs: ACP_EVENT_LOOP_STALL_RESTART_MS,
     onNewMaxStall: (maxMs) => {
@@ -4161,6 +4153,7 @@ async function assertManagedConversationDirectoryIdentity(
 
 class QwenAgent implements Agent {
   private readonly workspaceSettings: LoadedSettings;
+  private emittedConfigWarnings?: Set<string>;
   private readonly turnSkillLeases = new TurnSkillLeases();
   private sessions: Map<string, Session> = new Map();
   /**
@@ -18066,6 +18059,11 @@ class QwenAgent implements Agent {
           ? undefined
           : this.buildClientMcpSender(wiredSessionId),
       });
+      this.emittedConfigWarnings = emitAcpConfigWarnings(
+        config,
+        this.emittedConfigWarnings,
+        this.config,
+      );
       // initialize() creates the definition manager. Resolve the identity
       // afterwards, but before publishing or prompting this session.
       if (sessionSource?.sourceType === AGENT_SESSION_SOURCE_TYPE) {
