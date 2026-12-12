@@ -87,6 +87,7 @@ jobs:
               ],
               recovery: [
                 /^packages\/cli\/src\/ui\/.*(session|resume|rewind|restore|checkpoint|history|item-projection|exit-|backgroundWork|useBranchCommand|commands\/(clear|quit))/i,
+                /^packages\/serve\/src\/support\/ui\/voice\/.*session/i,
                 /^packages\/core\/src\/(core\/session-recovery|services\/(session|chatRecording|fileHistory|chatCompression|visionBridge)|config\/storage|tools\/(edit|write-file)|utils\/(api-history-metadata|transcript-records|conversation-chain|jsonl-utils|sessionStorageUtils|atomicFileWrite|paths))/i,
                 /^integration-tests\/interactive\/tui-(session-recovery|checkpoint-restore)/i,
               ],
