@@ -2234,11 +2234,14 @@ button.livePendingSession:hover {
     pointer-events: none;
   }
 
-  /* Keep this complementary to the wide action-sheet rule so its padding
-     cannot override the tighter spacing on ultra-narrow drawers. */
+  /* Complementary to the wide `[data-action-sheet]:not([data-ultra-narrow])`
+     toggle rule below, which owns every roomier drawer at 40px. Keying both on
+     the same attribute keeps them mutually exclusive so ultra-narrow (<=280px)
+     drawers retain their compact 24px height. */
   .sidebar.mobileOpen[data-ultra-narrow]
     .sessionRow:not(.archivedRow)
     .sessionTreeToggle {
+    min-height: 24px;
     padding-inline: 6px 4px;
   }
 
@@ -2306,14 +2309,11 @@ button.livePendingSession:hover {
   user-select: none;
 }
 
-.sidebar[data-action-sheet] .sessionRow:not(.archivedRow) .sessionTreeToggle {
-  min-height: var(--sidebar-touch-target);
-  min-width: var(--sidebar-touch-target);
-}
-
 .sidebar[data-action-sheet]:not([data-ultra-narrow])
   .sessionRow:not(.archivedRow)
   .sessionTreeToggle {
+  min-height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
   padding-inline: 8px 6px;
   gap: 4px;
   font-size: 12px;

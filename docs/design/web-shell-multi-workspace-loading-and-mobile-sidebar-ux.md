@@ -128,19 +128,23 @@ Furthermore:
      the root pages even if live-state already settled.
    - Preserve the Home sidebar Activity bell dot (`[data-activity-attention]`)
      when Activity is closed. The primary and secondary loaded pages are
-     evaluated by `hasLoadedSidebarActivityAttention`. A separate bounded
-     compatibility source has one unfiltered root-page subscription per
-     workspace (up to 100 rows, with no closed-Activity cursor chain) only when
-     workspace live state is unavailable or
-     the selected source filter would otherwise hide attention. It polls every
-     30s only on legacy daemons, remains unloaded while Activity is open (the
-     panel's own catalog supplies the entries), and is absent on the default
-     unfiltered live-state path, which therefore keeps its zero-request closed
-     behavior. The compatibility root and the Activity catalog share the
-     `SessionCatalogStore` entry when their keys match. The unfiltered root joins
-     the initial refresh. Subscribing after the primary page settles would
-     trigger another full refresh of every workspace, including its groups.
-     Closed attention does not follow pagination cursors.
+     evaluated by `hasLoadedSidebarActivityAttention`, scoped to the sidebar's
+     displayed workspaces (`allowedWorkspaceCwds`) so foreign-workspace
+     live-merged rows cannot raise a dot that vanishes when Activity opens.
+     On legacy daemons without workspace live state, a separate bounded
+     compatibility source holds one unfiltered root-page subscription per
+     workspace (up to 100 rows, 30s polling, no closed-Activity cursor chain).
+     On live-state daemons — including hosts with `session_source_metadata` —
+     `useClosedActivityAttention` reads the store's `liveSessionsByWorkspace`
+     (which already carries `isWaitingForPermission`, `isWaitingForUserQuestion`
+     and `hasTurnError` across every source and collapse state) and subscribes
+     an unfiltered `pageSize: 100` root **only** for a specific workspace that
+     reports an unloaded attention session after its active catalog pages have
+     settled. Idle and already-loaded workspaces issue zero closed-Activity
+     `/sessions?size=100` requests. When a compatibility root is fetched, it
+     filters out foreign-workspace and archived rows, shares the exact
+     `SessionCatalogStore` entry with the Activity panel on open, and unloads
+     automatically once Activity opens or live-state attention clears.
 2. **Query-key alignment (`WebShellSidebar.tsx`)**:
    - Pass `...(sessionSortSupported ? { sortBy: sessionSort } : {})` in
      `secondaryActiveQueries` so its `getSessionCatalogQueryKey` matches
@@ -221,6 +225,12 @@ Furthermore:
      `truncate` path eliminating `break-all` orphan wraps) and all workspace
      actions in a scrollable container with `min-h-11` `[role="menuitem"]`
      controls and safe closing before opening modal dialogs.
+   - Both sheets restore keyboard focus to their own trigger on dismissal
+     (rather than dropping to `document.body` via Vaul's `null` `triggerRef`),
+     skip trigger focus when a sheet action has been invoked, forward
+     `contentStyle` and `onCloseAutoFocus`, and mark `WorkspaceMenuSheet`'s
+     programmatic focus restoration so `WorkspaceDetailsTooltip`'s focus-open
+     anchor does not reopen the details popover 300ms later.
    - Both sheets attach `data-web-shell-session-action-sheet=""` alongside their
      specific markers (`data-web-shell-session-sort-sheet=""` and
      `data-web-shell-workspace-menu-sheet=""`) so `App.tsx`'s existing Escape
@@ -243,7 +253,7 @@ Furthermore:
        `min-height: 40px`, 13px text and comfortable block padding without
        shifting the text onto a different inline axis.
      - `.sessionTreeToggle`: preserve the inline pill after the title and make
-       its own hit box at least 40×40px, with the same custom property used by
+       its own hit box at least 40×40px under `:not([data-ultra-narrow])` (320px/390px phone drawers and coarse tablets) while keeping the compact 24px height on ultra-narrow (`<=280px`) drawers, with the same custom property used by
        the other targets. After the upstream tree alignment change, the existing
        high-specificity mobile selectors are sized directly; no pseudo-element
        reaches backwards over the title. Measured hit-testing confirms the

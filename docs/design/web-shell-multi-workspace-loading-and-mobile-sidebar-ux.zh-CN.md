@@ -59,7 +59,7 @@
    - 将查询订阅与 `autoLoad` 门控在 `const queriesActive = enabled && open`。
    - 当 `open === false`（Activity 面板与 Activity Date 分组均关闭）时，传 `EMPTY_QUERIES`（0 个 `/sessions?size=100` 请求）。
    - 当 `open` 切换为 `true` 时，`autoLoad: queriesActive` 立即按需拉取根页，即使 `live-state` 已完成首轮也不会空白。
-   - 关闭 Activity 时的首页铃铛红点（`[data-activity-attention]`）由 `hasLoadedSidebarActivityAttention` 检查主与副 workspace 的已加载页面。若 workspace live-state 不可用，或会话来源筛选会把需要注意的会话排除在这些页面之外，则额外启用独立的有界兼容订阅：每个受影响的 workspace 仅有一份不带来源过滤的根页订阅（最多 100 条，不在关闭 Activity 时继续分页链），legacy daemon 以 30 秒轮询。Activity 打开时该订阅卸载，由面板自身目录提供条目；默认无来源过滤的 live-state daemon 完全不启用它，因此仍保持关闭态零目录请求。兼容根页与 Activity 目录的 key 相同时共享 `SessionCatalogStore` entry；无过滤根页加入首轮刷新，若等主工作区页面返回后才订阅，会导致每个工作区连同分组再做一次完整刷新。关闭态提醒不追踪分页游标。
+   - 关闭 Activity 时的首页铃铛红点（`[data-activity-attention]`）由 `hasLoadedSidebarActivityAttention` 检查主与副 workspace 的已加载页面，并按当前侧栏展示的 workspace 集合（`allowedWorkspaceCwds`）过滤，避免跨 workspace live-merged 行误点红点后打开 Activity 却找不到对应项。在无 `workspace_session_live_state` 的旧 daemon 上，独立兼容订阅为每个 workspace 保留一份不带来源过滤的百条根页（30 秒轮询，不在关闭态延续分页链）。在支持 live-state 的现代 daemon（含开启 `session_source_metadata` 的宿主）上，`useClosedActivityAttention` 直接订阅 `SessionCatalogStore` 既有的 `liveSessionsByWorkspace`（已无过滤地覆盖全部来源与折叠工作区的 `isWaitingForPermission` / `isWaitingForUserQuestion` / `hasTurnError`），仅在某个具体 workspace 出现未落入当前已加载页的待关注会话且其活跃页已落定后，才按需仅为该单个 workspace 订阅无过滤 `pageSize: 100` 根页；空闲或已加载的 workspace 保持关闭态零 `/sessions?size=100` 请求。兼容根页同样过滤跨 workspace 与归档行，打开 Activity 时复用同一 `SessionCatalogStore` entry，并在打开面板或待关注态清除后自动卸载。
 2. **对齐查询键（`WebShellSidebar.tsx`）**：
    - 在 `secondaryActiveQueries` 中补传 `...(sessionSortSupported ? { sortBy: sessionSort } : {})`，使其 `getSessionCatalogQueryKey` 与 `WorkspaceSection.sessionsQuery` 完全一致，两路消费者共享同一份 `SessionCatalogStore` 缓存页。
 3. **从活跃会话页派生 Pinned 会话（`WebShellSidebar.tsx`）**：
@@ -86,13 +86,14 @@
    - 在 `<SessionSortMenu>` 调用处传入 `touchFriendly={isTouchActions}`（桌面端 `DropdownMenu` 保持原样）。
    - `touchFriendly` 为真时，`SessionSortMenu` 委托渲染基于 `ui/drawer` 的 `SessionSortSheet`（`max-h-[85dvh]`、`pb-[max(1rem,env(safe-area-inset-bottom))]`、`touch-action: pan-y`、内部 `overflow-y-auto overscroll-contain` 与 `data-vaul-no-drag`）。主视图直接提供 `min-h-11` 的 Group by 与 Sort by 单选组、可页内切换的 Workspace 筛选子页以及重置按钮。
    - `touchFriendly` 为真时，`WorkspaceMenu` 委托渲染同规范的 `WorkspaceMenuSheet`，展示 summary 卡片（保留 `data-web-shell-workspace-menu-summary`，路径改为单行 `truncate` 消除 `break-all` 孤字母换行）与全部可滚动的 `min-h-11` `[role="menuitem"]` 操作项，并在触发弹窗操作前安全关闭抽屉。
+   - 两个抽屉关闭时显式将键盘焦点归还给自身触发按钮（避免 Vaul 因 `triggerRef` 为空而将焦点落回 `document.body`），触发菜单操作后不抢回新弹窗/输入框焦点，转发 `contentStyle` 与 `onCloseAutoFocus`，并在 `WorkspaceMenuSheet` 程序化恢复焦点时标记抑制 `WorkspaceDetailsTooltip` 的焦点打开，防止关闭抽屉 300ms 后详情浮层自行重开。
    - 两个抽屉同时挂上专属标识（`data-web-shell-session-sort-sheet=""` / `data-web-shell-workspace-menu-sheet=""`）与既有 `data-web-shell-session-action-sheet=""`，零改动 `App.tsx` 即可兼容其 Escape 与 `preventScroll` 守卫。
    - 桌面与移动端 `WorkspaceMenu` 路径统一改为单行 `truncate`（完整路径保留在 `title`）。
 2. **触控目标放大（`WebShellSidebar.module.css`、`WorkspaceSection.module.css`、`SessionDetailsTooltip.tsx`）**：
    - 在 `@media (pointer: coarse)` / `.sidebar.mobileOpen` 下：
      - `Workspaces` 工具栏按钮（`.projectsHeaderAction`）与 `No-workspace` / `Recent` 的 `+` 按钮（`.projectsHeaderActions .workspaceHeaderAction`）统一放大至 `40×40px`（`flex: 0 0 40px`）、间距 `4px`；`.projectsHeader` 设为 `height: auto; flex-wrap: wrap` 且 `.projectsHeaderToggle` 设 `flex: 1 0 auto; white-space: nowrap`，使 4 个工具栏按钮在 320px/390px 下优雅换至第二行零重叠零溢出，而单个 `+` 按钮（如 `No-workspace +`）仍保持单行。
      - `.showAllSessions` 保留与真实会话行一致的 30px 逻辑起始缩进，宽度扣除该缩进（`width: calc(100% - 30px); align-self: stretch`），并设 `min-height: 40px`、13px 字体及不含左右内边距的舒适行内留白，触控热区放大但文案轴不偏移。
-     - `.sessionTreeToggle` 保留上游标题后的 inline pill，自身命中盒至少 40×40px，与其它目标共用同一自定义属性。按上游树对齐后的既有高特异度移动选择器直接给定尺寸，不用伪元素向左覆盖标题。双视口实测点击标题仍打开会话、点击 pill 仍展开/折叠子会话。
+     - `.sessionTreeToggle` 保留上游标题后的 inline pill，在 `:not([data-ultra-narrow])` 宽带（320px/390px 手机抽屉与粗指针平板）上自身命中盒至少 40×40px，与其它目标共用同一自定义属性，同时保持超窄抽屉（`<=280px`）的 24px 紧凑高度。按上游树对齐后的既有高特异度移动选择器直接给定尺寸，不用伪元素向左覆盖标题。双视口实测点击标题仍打开会话、点击 pill 仍展开/折叠子会话。
      - Workspace 标题行与标题按钮（`.headerRow`、`.header`）统一 `min-height: 44px`，右侧操作按钮 `40×40px`。
      - `SessionDetailsTooltip` 的 sheet 变体（`isSheet`）增加外层样式类 `styles.sessionDetailsSheet`，向 `AutofixPrActionButton` 传入 `compact={!isSheet}`，并将 sheet 内 PR/Issue 链接与行内操作按钮（Autofix / 刷新，排除方形复制按钮）放大至 `min-height: 44px`，保持桌面 hover tooltip 尺寸不变。
 3. **长列表 Sticky Workspace Header（`WorkspaceSection.tsx`、`WorkspaceSection.module.css`）**：

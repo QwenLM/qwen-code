@@ -296,8 +296,8 @@ describe('activity controller', () => {
       expect.objectContaining({ enabled: true, autoLoad: true }),
     );
   });
-  it('forwards changes to the source filter while Activity is closed', async () => {
-    let sourceFiltered = false;
+  it('forwards activity enable and open flags to closed attention', async () => {
+    let activityEnabled = false;
     const attention = vi.mocked(useClosedActivityAttention);
     attention.mockClear();
     const client = { workspaceByCwd: vi.fn() } as unknown as DaemonClient;
@@ -305,10 +305,11 @@ describe('activity controller', () => {
       useActivityCatalog({
         client,
         workspaceCwds: ['/work'],
-        enabled: true,
+        enabled: activityEnabled,
         open: false,
-        closedAttention: sourceFiltered,
         liveStateEnabled: true,
+        recencySortSupported: true,
+        onArchivedCurrent: vi.fn(),
       });
       return null;
     }
@@ -321,15 +322,16 @@ describe('activity controller', () => {
     await render();
     expect(attention).toHaveBeenCalled();
     expect(
-      attention.mock.calls.every(([input]) => input.sourceFiltered === false),
+      attention.mock.calls.every(([input]) => input.activityEnabled === false),
     ).toBe(true);
-    sourceFiltered = true;
+    activityEnabled = true;
     await render();
     expect(attention.mock.lastCall?.[0]).toEqual(
       expect.objectContaining({
+        activityEnabled: true,
         activityOpen: false,
         liveStateEnabled: true,
-        sourceFiltered: true,
+        recencySortSupported: true,
       }),
     );
   });

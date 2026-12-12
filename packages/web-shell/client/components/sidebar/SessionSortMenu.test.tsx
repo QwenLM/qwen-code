@@ -520,8 +520,12 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
         .dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
-      await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-web-shell-session-sort-sheet]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
   });
 });

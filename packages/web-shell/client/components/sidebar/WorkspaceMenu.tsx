@@ -173,7 +173,9 @@ export function WorkspaceMenu({
         summary={summary}
         disabled={disabled}
         triggerClassName={triggerClassName}
+        contentStyle={contentStyle}
         onOpenChange={handleOpenChange}
+        onCloseAutoFocus={onCloseAutoFocus}
       />
     );
   }

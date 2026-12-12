@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactNode } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import {
   WorkspaceMenu,
   hasWorkspaceMenuActions,
@@ -507,16 +508,102 @@ describe('WorkspaceMenu', () => {
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('restores focus to the touch-sheet trigger after Escape', async () => {
+  it('restores focus to the touch-sheet trigger after Escape without reopening details tooltip', async () => {
+    await render(
+      <WorkspaceDetailsTooltip label="api-service" cwd={workspace.cwd}>
+        <div>
+          <WorkspaceMenu
+            workspace={workspace}
+            actions={{ copyPath: vi.fn() }}
+            contentStyle={{ zIndex: 99 }}
+            touchFriendly
+          />
+        </div>
+      </WorkspaceDetailsTooltip>,
+    );
+    await open();
+    const sheet = document.querySelector<HTMLElement>(
+      '[data-web-shell-workspace-menu-sheet]',
+    );
+    expect(sheet?.style.zIndex).toBe('99');
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Workspace actions"]',
+    )!;
+    await act(async () => {
+      sheet?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+    // Wait past WorkspaceDetailsTooltip's 300ms focus-open delay: restoring
+    // focus from the dismissed sheet must not reopen the details popover.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+
+    // Positive control: a normal subsequent keyboard focus still opens the
+    // details popover after the 300ms delay.
+    await act(async () => {
+      trigger.blur();
+      trigger.focus();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(
+      document.querySelector('[data-slot="popover-content"]'),
+    ).not.toBeNull();
+  });
+
+  it('honors caller onCloseAutoFocus and does not steal focus after invoking a sheet action', async () => {
+    const outsideTarget = document.createElement('input');
+    document.body.appendChild(outsideTarget);
+    const rename = vi.fn(() => {
+      // Mimics a follow-up dialog focusing its own field after the close
+      // state update commits; the closing sheet must not steal focus back.
+      queueMicrotask(() => outsideTarget.focus());
+    });
     await render(
       <WorkspaceMenu
         workspace={workspace}
-        actions={{ copyPath: vi.fn() }}
+        actions={{ rename }}
         touchFriendly
       />,
     );
     await open();
     const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Workspace actions"]',
+    )!;
+    const renameBtn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((btn) => btn.textContent?.includes('Rename'));
+    expect(renameBtn).toBeDefined();
+    await act(async () => {
+      renameBtn!.click();
+    });
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
+      ).toBeNull();
+    });
+    expect(document.activeElement).not.toBe(trigger);
+    outsideTarget.remove();
+
+    const preventCloseFocus = vi.fn((event: Event) => event.preventDefault());
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ copyPath: vi.fn() }}
+        onCloseAutoFocus={preventCloseFocus}
+        touchFriendly
+      />,
+    );
+    await open();
+    const suppressedTrigger = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Workspace actions"]',
     )!;
     await act(async () => {
@@ -525,8 +612,13 @@ describe('WorkspaceMenu', () => {
         ?.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
-      await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
+      ).toBeNull();
+      expect(preventCloseFocus).toHaveBeenCalledOnce();
+    });
+    expect(document.activeElement).not.toBe(suppressedTrigger);
   });
 });

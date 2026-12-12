@@ -406,6 +406,12 @@ export function WorkspaceDetailsTooltip({
           const pointerType = lastPointerDownTypeRef.current;
           lastPointerDownTypeRef.current = null;
           if (pointerType === 'touch') return;
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.dataset.webShellSuppressTooltipFocus === '1'
+          ) {
+            return;
+          }
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay(false);
           }

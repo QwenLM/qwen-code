@@ -209,6 +209,7 @@ export interface LoadedActivityAttentionInput {
   sessions: readonly DaemonSessionSummary[];
   secondaryActiveSessions: readonly DaemonSessionSummary[];
   attentionFallbackSessions?: readonly DaemonSessionSummary[];
+  allowedWorkspaceCwds?: ReadonlySet<string>;
   preferences: ActivityPreferences;
   completedUnreadIds: ReadonlySet<string>;
   getIdentityForSession: (session: DaemonSessionSummary) => string;
@@ -219,6 +220,7 @@ export function hasLoadedSidebarActivityAttention({
   sessions,
   secondaryActiveSessions,
   attentionFallbackSessions = [],
+  allowedWorkspaceCwds,
   preferences,
   completedUnreadIds,
   getIdentityForSession,
@@ -228,6 +230,13 @@ export function hasLoadedSidebarActivityAttention({
   const check = (list: readonly DaemonSessionSummary[]): boolean => {
     for (const session of list) {
       if (session.isArchived) continue;
+      if (
+        allowedWorkspaceCwds !== undefined &&
+        (!session.workspaceCwd ||
+          !allowedWorkspaceCwds.has(session.workspaceCwd))
+      ) {
+        continue;
+      }
       const identity = getIdentityForSession(session);
       if (seen.has(identity)) continue;
       seen.add(identity);

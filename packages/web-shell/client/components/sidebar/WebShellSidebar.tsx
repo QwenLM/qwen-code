@@ -2067,10 +2067,6 @@ export function WebShellSidebar({
     () => new Set(liveStateWorkspaceCwds),
     [liveStateWorkspaceCwds],
   );
-  const liveStateGroupWorkspaceCwds =
-    organizationEnabled && !channelGroupingEnabled
-      ? liveStateWorkspaceCwds
-      : [];
   const workspaceSessionLiveStateEnabled =
     workspaceSessionLiveStateSupported && liveStateWorkspaceCwds.length > 0;
   const primaryWorkspaceSessionLiveStateEnabled = Boolean(
@@ -2078,11 +2074,10 @@ export function WebShellSidebar({
       primaryWorkspaceCwd &&
       liveStateWorkspaceCwdSet.has(primaryWorkspaceCwd),
   );
-  const primaryWorkspaceLiveStateGroupsEnabled = Boolean(
+  const primaryWorkspaceLiveStateGroupsEnabled =
     primaryWorkspaceSessionLiveStateEnabled &&
-      primaryWorkspaceCwd &&
-      liveStateGroupWorkspaceCwds.includes(primaryWorkspaceCwd),
-  );
+    organizationEnabled &&
+    !channelGroupingEnabled;
   const secondaryWorkspaceCwds = useMemo(
     () =>
       displayedWorkspaces
@@ -2849,7 +2844,6 @@ export function WebShellSidebar({
     workspaceCwds: liveStateWorkspaceCwds,
     enabled: activityEnabled,
     open: activityOpen || activityDateMode,
-    closedAttention: Boolean(selectedSessionSource),
     liveStateEnabled: workspaceSessionLiveStateEnabled,
     recencySortSupported,
     currentKey: activityCurrentKey,
@@ -10675,6 +10669,7 @@ export function WebShellSidebar({
                                   secondaryPinnedSessions,
                                   activity.attentionFallbackSessions ?? [],
                                 ),
+                              allowedWorkspaceCwds: liveStateWorkspaceCwdSet,
                               preferences: activityPreferences,
                               completedUnreadIds,
                               getIdentityForSession,
@@ -11779,16 +11774,14 @@ export function WebShellSidebar({
                                             onPointerDownOutside={
                                               handleSessionMenuPointerDownOutside
                                             }
-                                            onCloseAutoFocus={(event) => {
-                                              // Radix restores focus to the
-                                              // trigger, which lives inside the
-                                              // details popover's focus-open
-                                              // anchor — without suppression the
-                                              // popover reopens 300 ms after
-                                              // every menu close and never
-                                              // closes.
-                                              event.preventDefault();
-                                            }}
+                                            onCloseAutoFocus={
+                                              isTouchActions
+                                                ? undefined
+                                                : (event) => {
+                                                    // Suppress desktop focus return so the details popover does not reopen 300ms later.
+                                                    event.preventDefault();
+                                                  }
+                                            }
                                           />
                                         )}
                                       </div>

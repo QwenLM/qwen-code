@@ -378,7 +378,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(touchMedia).toMatch(
       /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
     );
-    const toggle = declsOf(`${ACTION_SHEET} ${ROW} .sessionTreeToggle`);
+    const toggle = declsOf(`${WIDE} ${ROW} .sessionTreeToggle`);
     expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
     expect(toggle.get('min-width')).toBe('var(--sidebar-touch-target)');
     const more = declsOf('.sidebar.mobileOpen .showAllSessions');
@@ -664,7 +664,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: true,
         actionSheet: true,
       },
-      'var(--sidebar-touch-target)',
+      '24px',
     ],
     [
       'coarse 260px ultra-narrow docked',
@@ -675,7 +675,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: true,
         actionSheet: true,
       },
-      'var(--sidebar-touch-target)',
+      undefined,
     ],
   ];
 
@@ -694,7 +694,7 @@ describe('session tree toggle cascade', () => {
       Object.fromEntries(states.map(([name, , expected]) => [name, expected])),
     );
     // Both bands must actually be exercised, or the table proves nothing.
-    expect(Object.values(resolved)).toContain(undefined);
+    expect(Object.values(resolved)).toContain('24px');
     expect(Object.values(resolved)).toContain('var(--sidebar-touch-target)');
   });
 });

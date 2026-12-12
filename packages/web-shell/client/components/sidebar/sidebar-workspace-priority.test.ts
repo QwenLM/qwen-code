@@ -441,11 +441,31 @@ describe('sidebar-workspace-priority', () => {
             isWaitingForPermission: true,
           }),
         ],
+        allowedWorkspaceCwds: new Set(['/work/a', '/work/b']),
         preferences: basePreferences,
         completedUnreadIds: new Set(),
         getIdentityForSession: getId,
         isCurrentSession: () => false,
       }),
     ).toBe(true);
+
+    // Foreign-workspace rows merged into any loaded or fallback list cannot
+    // raise the bell dot for a workspace the sidebar is not displaying.
+    const foreign = makeSession('foreign', '/work/other', {
+      isWaitingForPermission: true,
+    });
+    const allowed = new Set(['/work/a', '/work/b']);
+    expect(
+      hasLoadedSidebarActivityAttention({
+        sessions: [foreign],
+        secondaryActiveSessions: [foreign],
+        attentionFallbackSessions: [foreign],
+        allowedWorkspaceCwds: allowed,
+        preferences: basePreferences,
+        completedUnreadIds: new Set(),
+        getIdentityForSession: getId,
+        isCurrentSession: () => false,
+      }),
+    ).toBe(false);
   });
 });

@@ -67,5 +67,12 @@ test('returns real keyboard focus after sheet navigation and Escape @smoke', asy
     page.locator('[data-web-shell-workspace-menu-sheet]'),
   ).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(
+    page.locator('[data-web-shell-workspace-menu-sheet]'),
+  ).toHaveCount(0);
   await expect(trigger).toBeFocused();
+  // Wait past WorkspaceDetailsTooltip's 300ms focus-open timer to verify
+  // restoring focus to the trigger does not reopen the details popover.
+  await page.waitForTimeout(450);
+  await expect(page.locator('[data-slot="popover-content"]')).toHaveCount(0);
 });

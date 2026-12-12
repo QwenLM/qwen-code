@@ -1518,6 +1518,8 @@ describe('WebShellSidebar workspace removal', () => {
     const closedActivityCalls = listSecondarySessions.mock.calls.filter(
       ([options]) => options?.pageSize === 100,
     );
+    // Legacy daemon without workspace_session_live_state retains one bounded
+    // unfiltered root for closed-Activity attention.
     expect(closedActivityCalls).toHaveLength(1);
     const activityButton = container.querySelector<HTMLButtonElement>(
       'button[aria-label="View activity"]',

@@ -959,6 +959,60 @@ export class SessionCatalogStore {
     return this.liveSessionRevisions.get(workspaceCwd);
   }
 
+  getWorkspaceLiveSessions(
+    workspaceCwd: string,
+  ): ReadonlyMap<string, DaemonSessionLiveState> | undefined {
+    return this.liveSessionsByWorkspace.get(workspaceCwd);
+  }
+
+  hasLoadedSessionOutsideKey(
+    workspaceCwd: string,
+    sessionId: string,
+    excludedKey: string,
+  ): boolean {
+    for (const entry of this.entries.values()) {
+      if (
+        entry.key === excludedKey ||
+        entry.query.workspaceCwd !== workspaceCwd ||
+        entry.query.options.archiveState === 'archived' ||
+        entry.subscribers.size === 0 ||
+        !entry.snapshot.page
+      ) {
+        continue;
+      }
+      if (
+        entry.snapshot.page.sessions.some(
+          (session) =>
+            session.workspaceCwd === workspaceCwd &&
+            !session.isArchived &&
+            session.sessionId === sessionId,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  hasPendingCatalogPageOutsideKey(
+    workspaceCwd: string,
+    excludedKey: string,
+  ): boolean {
+    for (const entry of this.entries.values()) {
+      if (
+        entry.key !== excludedKey &&
+        entry.query.workspaceCwd === workspaceCwd &&
+        entry.query.options.archiveState !== 'archived' &&
+        entry.subscribers.size > 0 &&
+        entry.snapshot.page === undefined &&
+        !entry.snapshot.error
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Drop the retained live-state snapshot after its channel has failed for
    * long enough that the snapshot can no longer be called current. Readers
@@ -1284,12 +1338,16 @@ export class SessionCatalogStore {
       // Scope the failure to the entry whose own fetch rejected; entries
       // that already staged successfully keep their old page and commit on
       // the next reconcile.
-      this.setSnapshot(result.entry, {
-        ...result.entry.snapshot,
-        loading: false,
-        stale: true,
-        error: result.error,
-      });
+      this.setSnapshot(
+        result.entry,
+        {
+          ...result.entry.snapshot,
+          loading: false,
+          stale: true,
+          error: result.error,
+        },
+        { notifyWorkspacePages: true },
+      );
       this.rejectWaiters(result.entry, result.revision, result.error);
     }
     if (firstFailure) {
@@ -1765,12 +1823,16 @@ export class SessionCatalogStore {
     );
     if (entry.snapshot === next) return;
     const pageChanged = entry.snapshot.page !== next.page;
+    const errorChanged = entry.snapshot.error !== next.error;
     if (options.notifyWorkspacePages === true && pageChanged) {
       entry.lastCommittedSeq = ++this.commitSeq;
     }
     entry.snapshot = next;
     for (const subscriber of entry.subscribers) subscriber.listener();
-    if (options.notifyWorkspacePages === true && pageChanged) {
+    if (
+      options.notifyWorkspacePages === true &&
+      (pageChanged || errorChanged)
+    ) {
       this.notifyWorkspacePageListeners(entry.query.workspaceCwd);
     }
   }

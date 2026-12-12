@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   ArrowDownIcon,
@@ -54,7 +61,9 @@ export interface WorkspaceMenuSheetProps {
   summary?: WorkspaceMenuSummary;
   disabled?: boolean;
   triggerClassName?: string;
+  contentStyle?: CSSProperties;
   onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: ComponentProps<typeof DrawerContent>['onCloseAutoFocus'];
 }
 
 export function WorkspaceMenuSheet({
@@ -64,11 +73,14 @@ export function WorkspaceMenuSheet({
   summary,
   disabled = false,
   triggerClassName,
+  contentStyle,
   onOpenChange,
+  onCloseAutoFocus,
 }: WorkspaceMenuSheetProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
+  const actionInvokedRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const onOpenChangeRef = useRef(onOpenChange);
@@ -82,12 +94,14 @@ export function WorkspaceMenuSheet({
   );
 
   const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) actionInvokedRef.current = false;
     openRef.current = nextOpen;
     setOpen(nextOpen);
     onOpenChange?.(nextOpen);
   };
 
   const runAction = (action: () => void) => {
+    actionInvokedRef.current = true;
     handleOpenChange(false);
     action();
   };
@@ -376,7 +390,7 @@ export function WorkspaceMenuSheet({
           data-web-shell-session-action-sheet=""
           data-web-shell-workspace-menu-sheet=""
           overlayProps={{ className: SHEET_Z_CLASS }}
-          style={{ touchAction: 'pan-y' }}
+          style={{ ...contentStyle, touchAction: 'pan-y' }}
           className={`${SHEET_Z_CLASS} max-h-[85dvh] pb-[max(1rem,env(safe-area-inset-bottom))] outline-none sm:mx-auto sm:max-w-md sm:rounded-t-2xl`}
           onClick={(event) => event.stopPropagation()}
           onDoubleClick={(event) => event.stopPropagation()}
@@ -385,8 +399,23 @@ export function WorkspaceMenuSheet({
             contentRef.current?.focus({ preventScroll: true });
           }}
           onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            if (event.defaultPrevented || actionInvokedRef.current) {
+              event.preventDefault();
+              return;
+            }
             event.preventDefault();
-            triggerRef.current?.focus({ preventScroll: true });
+            const trigger = triggerRef.current;
+            if (!trigger) return;
+            // The trigger sits inside WorkspaceDetailsTooltip's focus-open
+            // anchor; mark programmatic sheet focus restoration so the details
+            // popover does not reopen 300 ms after dismissing the sheet.
+            trigger.dataset.webShellSuppressTooltipFocus = '1';
+            try {
+              trigger.focus({ preventScroll: true });
+            } finally {
+              delete trigger.dataset.webShellSuppressTooltipFocus;
+            }
           }}
         >
           <div className="flex items-start gap-2 px-3 pt-1 pb-2">

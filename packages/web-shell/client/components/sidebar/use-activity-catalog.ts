@@ -73,7 +73,6 @@ interface ActivityCatalogOptions {
   workspaceCwds: readonly string[];
   enabled: boolean;
   open: boolean;
-  closedAttention?: boolean;
   liveStateEnabled: boolean;
   recencySortSupported?: boolean;
   currentKey?: string;
@@ -85,7 +84,6 @@ export function useActivityCatalog({
   workspaceCwds,
   enabled,
   open,
-  closedAttention = false,
   liveStateEnabled,
   recencySortSupported = false,
   currentKey,
@@ -206,7 +204,6 @@ export function useActivityCatalog({
     activityEnabled: enabled,
     activityOpen: open,
     liveStateEnabled,
-    sourceFiltered: closedAttention,
     recencySortSupported,
   });
   const mutateArchive = useCallback(

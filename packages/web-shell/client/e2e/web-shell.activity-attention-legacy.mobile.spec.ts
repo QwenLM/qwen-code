@@ -76,11 +76,10 @@ async function mountAttention(
   await expect(
     page.getByRole('dialog', { name: 'Workspace sidebar', exact: true }),
   ).toBeVisible();
-  const attentionRoots = () =>
+  const attentionRoots = (cwd = collapsed) =>
     requests.filter(
       (url) =>
-        decodeURIComponent(url.pathname) ===
-          `/workspaces/${collapsed}/sessions` &&
+        decodeURIComponent(url.pathname) === `/workspaces/${cwd}/sessions` &&
         url.searchParams.get('size') === '100',
     );
   return { requests, attentionRoots };
@@ -96,7 +95,7 @@ test('shows waiting attention in a collapsed workspace without live state @smoke
   expect(attentionRoots()[0]!.searchParams.has('sourceType')).toBe(false);
 });
 
-test('keeps a session outside the Tasks source filter observable @smoke', async ({
+test('keeps a session outside the Tasks source filter observable without fanning out to idle workspaces @smoke', async ({
   page,
 }, testInfo) => {
   const { requests, attentionRoots } = await mountAttention(page, testInfo, [
@@ -112,7 +111,9 @@ test('keeps a session outside the Tasks source filter observable @smoke', async 
         url.searchParams.get('sourceType') === 'default',
     ),
   ).toBe(true);
-  const closedRoots = attentionRoots();
+  // Idle primary workspace must not receive an unfiltered size=100 root.
+  expect(attentionRoots(primary)).toHaveLength(0);
+  const closedRoots = attentionRoots(collapsed);
   expect(closedRoots.length).toBeGreaterThanOrEqual(1);
   expect(closedRoots.every((url) => !url.searchParams.has('sourceType'))).toBe(
     true,
@@ -123,21 +124,23 @@ test('keeps a session outside the Tasks source filter observable @smoke', async 
   await expect(
     page.getByText('Collapsed approval request', { exact: true }),
   ).toBeVisible();
-  expect(attentionRoots()).toHaveLength(closedRoots.length);
+  expect(attentionRoots(collapsed)).toHaveLength(closedRoots.length);
 });
 
-test('does not add the compatibility root without source filtering @smoke', async ({
+test('sends zero closed-Activity compatibility roots on modern daemons with source filtering when no unloaded session needs attention @smoke', async ({
   page,
 }, testInfo) => {
   const { attentionRoots } = await mountAttention(
     page,
     testInfo,
-    ['workspace_session_live_state'],
+    ['session_source_metadata', 'workspace_session_live_state'],
     false,
   );
   await expect(
     page.getByRole('button', { name: 'View activity', exact: true }),
   ).toBeVisible();
+  await expect(page.getByText('Current chat', { exact: true })).toBeVisible();
   await expect(page.locator('[data-activity-attention]')).toHaveCount(0);
-  expect(attentionRoots()).toHaveLength(0);
+  expect(attentionRoots(primary)).toHaveLength(0);
+  expect(attentionRoots(collapsed)).toHaveLength(0);
 });
