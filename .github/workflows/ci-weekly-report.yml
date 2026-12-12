@@ -9,6 +9,7 @@ permissions:
   actions: 'read'
   checks: 'read'
   contents: 'read'
+  pull-requests: 'read'
 
 concurrency:
   group: 'ci-weekly-report'

@@ -368,6 +368,9 @@ suite_args=("$@")
     npm run test:standalone:runtimes:ci
     standalone_rc=$?
   fi
+  if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+    suite_args+=(--reporter=default --reporter=junit --outputFile.junit=scripts/tests/junit.xml)
+  fi
   VITEST_MAX_FORKS="$side_forks" VITEST_MAX_THREADS="$side_threads" \
     run_suite npm run test:scripts:unit -- "${suite_args[@]}"
   scripts_rc=$?

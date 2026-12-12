@@ -25,6 +25,7 @@ it('only summarizes from main with read permissions and no PR checkout', () => {
     actions: 'read',
     checks: 'read',
     contents: 'read',
+    'pull-requests': 'read',
   });
   const job = workflow.jobs.report;
   expect(job.if).toContain("github.ref == 'refs/heads/main'");
@@ -53,10 +54,24 @@ with tempfile.TemporaryDirectory() as tmp:
     path = Path('packages/core/junit.xml')
     path.parent.mkdir(parents=True)
     path.write_text('<testsuites><testsuite name="src/slow.test.ts" time="91.5"/></testsuites>')
+    for directory, name in [('scripts/tests', 'scripts/tests/slow.test.js'),
+                            ('packages/web-shell', 'components/Dialog.test.tsx')]:
+        report = Path(directory) / 'junit.xml'
+        report.parent.mkdir(parents=True)
+        report.write_text(f'<testsuites><testsuite name="{name}" time="82"/></testsuites>')
     slow = json.dumps(list(m['slow_tests']().items()) + [['<img>', 600]])
     path.write_text('<!DOCTYPE x><testsuites/>')
-    assert not m['slow_tests']()
+    assert 'packages/core/src/slow.test.ts' not in m['slow_tests']()
 assert len(m['top20']({str(x): x for x in range(22)})) == 20
+run = dict(head_sha='a'*40, head_branch='fix', head_repository={'full_name':'owner/repo'},
+           pull_requests=[], created_at='2026-12-09T00:00:00Z')
+pr = dict(head=dict(sha=run['head_sha'], ref='fix', repo=run['head_repository']),
+          base={'ref':'main'}, created_at='2026-12-08T00:00:00Z', closed_at='2026-12-10T00:00:00Z')
+assert m['targets_main'](run, lambda _: [pr])
+for candidates in ([pr, pr], [dict(pr, base={'ref':'release'})],
+                   [dict(pr, head=dict(pr['head'], sha='b'*40))],
+                   [dict(pr, closed_at='2026-12-08T12:00:00Z')]):
+    assert not m['targets_main'](run, lambda _: candidates)
 def cache_note(text):
     return dict(annotation_level='notice', title='CI workspace cache', message=text)
 hit = cache_note('core=1 cli=0 web-shell=1')
@@ -69,9 +84,11 @@ def get(path):
         runs = []
         if 'pull_request' in path and '2026-12-09' in path:
             runs = [dict(id=i, conclusion='success', pull_requests=[{'base': {'ref': 'main'}}],
-                         created_at='2026-12-09T00:00:00Z') for i in (1, 2)]
+                         created_at='2026-12-09T00:00:00Z') for i in (1, 2, 3)]
         return dict(total_count=len(runs), workflow_runs=runs)
     if '/annotations?' in path:
+        if '/5/' in path:
+            return [dict(annotation_level='notice', title='CI RPC retry seconds', message='90')]
         if '/3/' in path:
             return [hit]
         assert '/4/' not in path, 'skipped workspace restores have no measurements'
@@ -92,9 +109,20 @@ def get(path):
         if name in m['NO_AK']:
             job['steps'] = [dict(name='Run required no-AK integration gate',
                                  conclusion='skipped' if '/runs/2/' in path else 'success')]
+        if '/runs/3/' in path:
+            if name == m['BUILD']:
+                job.update(conclusion='failure', steps=[dict(name='Build', conclusion='skipped')])
+            elif name == m['INTEGRATION']:
+                job.update(conclusion='failure')
+            elif name != 'Classify PR':
+                continue
         if name == m['LINT']:
             jobs.append(dict(job, conclusion='failure'))
             job['run_attempt'] = 2
+        if name == sorted(m['SHARDS'])[0] and '/runs/1/' in path:
+            for attempt in (1, 2):
+                jobs.append(dict(job, run_attempt=attempt, conclusion='failure', check_run_url='checks/5'))
+            job['run_attempt'] = 3
         jobs.append(job)
     return dict(total_count=len(jobs), jobs=jobs)
 m['report'](date(2026,12,10), get)
@@ -114,7 +142,13 @@ m['report'](date(2026,12,10), get)
     expect(pr).toContain('Web Shell dist cache: 1/1 (100%)');
     expect(push).not.toContain('dist cache');
     expect(pr).toContain('archive cache: 2/2 (100%)');
-    expect(pr).toContain('4.00 runner-min');
+    expect(pr).toContain('Incomplete or failed gate samples: 1');
+    expect(pr).toContain('8.00 runner-min');
+    expect(pr).toContain('worker RPC retries: 3.00 min');
+    expect(pr).toContain('82.00s `scripts/tests/slow.test.js`');
+    expect(pr).toContain(
+      '82.00s `packages/web-shell/client/components/Dialog.test.tsx`',
+    );
     expect(pr).toContain('91.50s `packages/core/src/slow.test.ts`');
     expect(pr).not.toContain('<img>');
     expect(push).toContain('disabled on push');

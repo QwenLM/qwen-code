@@ -21,7 +21,7 @@ INTEGRATION = "Integration Tests (no-AK, No Sandbox)"
 REQUIRED = {"Classify PR", LINT, UNIT, INTEGRATION}
 SHARDS = {f"Linux unit tests (shard {i}/2)" for i in (1, 2)}
 NO_AK = {f"Integration Tests (no-AK, shard {i}/2)" for i in (1, 2)}
-TEST_PATH = re.compile(r"(?:packages|integrations)/[a-zA-Z0-9_./-]{1,180}\.(?:test|spec)\.[cm]?[jt]sx?")
+TEST_PATH = re.compile(r"(?:packages|integrations|scripts/tests)/[a-zA-Z0-9_./-]{1,180}\.(?:test|spec)\.[cm]?[jt]sx?")
 
 
 def slow_tests():
@@ -30,6 +30,7 @@ def slow_tests():
     peaks = {}
     remaining = 128 * 1024 * 1024
     for pattern in (
+        "scripts/tests",
         "packages/*",
         "packages/channels/*",
         "packages/cua-driver/typescript",
@@ -47,11 +48,17 @@ def slow_tests():
                     return peaks
                 if len(data) > limit or b"<!DOCTYPE" in data or b"\x00" in data:
                     continue
+                # Vitest names suites relative to its root, not the XML output.
+                root = path.parent
+                if root == Path("scripts/tests"):
+                    root = Path(".")
+                elif root == Path("packages/web-shell"):
+                    root /= "client"
                 for suite in ET.fromstring(data.decode("utf-8")).findall("testsuite"):
-                    key = f"{path.parent}/{suite.get('name', '')}"
+                    key = str(root / suite.get("name", ""))
                     seconds = float(suite.get("time", "0"))
-                    if TEST_PATH.fullmatch(key) and 0 < seconds <= 3600:
-                        peaks[key] = max(peaks.get(key, 0), round(seconds, 2))
+                    if TEST_PATH.fullmatch(key) and ".." not in key and 0 < seconds <= 3600:
+                        peaks[key] = max(peaks.get(key, 0), round(seconds, 3))
             except (OSError, ET.ParseError, ValueError):
                 continue
     return peaks
@@ -126,6 +133,32 @@ def step_results(job):
     return {step["name"]: step["conclusion"] for step in job.get("steps", [])}
 
 
+def targets_main(run, get):
+    prs = run["pull_requests"]
+    if not prs:
+        # The run can lose its PR association after merge. Do not infer its
+        # target from the branch name or a commit that other PRs also contain.
+        sha = run["head_sha"]
+        repo = (run.get("head_repository") or {}).get("full_name")
+        if not repo or not re.fullmatch("[0-9a-f]{40}", sha):
+            return False
+        try:
+            candidates = get(f"commits/{sha}/pulls?per_page=100")
+        except (subprocess.SubprocessError, ValueError):
+            return False
+        if len(candidates) >= 100:
+            return False
+        prs = [
+            pr for pr in candidates
+            if pr["head"]["sha"] == sha
+            and pr["head"]["ref"] == run["head_branch"]
+            and (pr["head"]["repo"] or {}).get("full_name") == repo
+            and pr["created_at"] <= run["created_at"]
+            and (not pr["closed_at"] or run["created_at"] <= pr["closed_at"])
+        ]
+    return len(prs) == 1 and prs[0]["base"]["ref"] == "main"
+
+
 def summarize(event, days, rules, get):
     durations = defaultdict(list)
     peaks, build_hits, lint_hits = {}, [], []
@@ -151,7 +184,7 @@ def summarize(event, days, rules, get):
                 incomplete += 1
                 continue
             sampled += 1
-            latest, failed = {}, set()
+            latest, retry_seconds, earlier_shards = {}, {}, []
             for job in sorted(result["jobs"], key=lambda j: j["run_attempt"]):
                 name = job["name"]
                 if (
@@ -161,14 +194,17 @@ def summarize(event, days, rules, get):
                     or not re.fullmatch(r"[a-zA-Z0-9 ._&()/,-]{1,100}", name)
                 ):
                     continue
+                if name in SHARDS and name in latest:
+                    earlier_shards.append(latest[name])
                 latest[name] = job
                 seconds = elapsed(job["started_at"], job["completed_at"])
                 durations[name].append(seconds)
-                if job["conclusion"] != "success":
-                    failed.add(name)
-                elif name in failed:
-                    recovered += seconds
-                    failed.remove(name)
+                if name in retry_seconds:
+                    retry_seconds[name] += seconds
+                    if job["conclusion"] == "success":
+                        recovered += retry_seconds.pop(name)
+                elif job["conclusion"] != "success":
+                    retry_seconds[name] = 0
 
             build = latest.get(BUILD, {})
             steps = step_results(build)
@@ -184,8 +220,12 @@ def summarize(event, days, rules, get):
                         for index, samples in enumerate(workspace_hits.values()):
                             samples.append(hits[index])
 
-            for name in (SHARDS | {LINT}) & latest.keys():
-                for title, message in measurements(latest[name], get):
+            # Include the two most recent superseded shard attempts for RPC
+            # retries, without making annotation lookups grow with rerun count.
+            observed = [latest[name] for name in (SHARDS | {LINT}) & latest.keys()]
+            for job in observed + earlier_shards[-2:]:
+                name = job["name"]
+                for title, message in measurements(job, get):
                     if name == LINT:
                         if title == "CI linter archive" and message in ("hit", "miss"):
                             lint_hits.append(message == "hit")
@@ -198,28 +238,26 @@ def summarize(event, days, rules, get):
             if event == "pull_request":
                 # Skip fast profiles and drafts. Include queue time and any
                 # reruns by measuring from creation to the last required check.
-                targets_main = any(pr["base"]["ref"] == "main" for pr in run["pull_requests"])
                 # Reduced profiles can pass both shard jobs and the aggregate
                 # without running the integration gate in either shard.
                 integration = {
                     step_results(latest.get(name, {})).get("Run required no-AK integration gate")
                     for name in NO_AK
                 }
-                if (
-                    not targets_main
-                    or INTEGRATION not in latest
-                    or steps.get("Build") == "skipped"
-                    or (
-                        integration == {"skipped"}
-                        and all(latest[name]["conclusion"] == "success" for name in NO_AK)
-                    )
+                if INTEGRATION not in latest or not targets_main(run, get):
+                    skipped += 1
+                elif any(
+                    latest[name]["conclusion"] != "success"
+                    for name in (SHARDS | NO_AK | REQUIRED | {BUILD}) & latest.keys()
                 ):
+                    # A failed prerequisite can also leave the Build step skipped.
+                    incomplete += 1
+                elif steps.get("Build") == "skipped" or integration == {"skipped"}:
                     skipped += 1
                 elif (
                     steps.get("Build") != "success"
                     or integration != {"success"}
                     or not (SHARDS | REQUIRED) <= latest.keys()
-                    or any(latest[key]["conclusion"] != "success" for key in SHARDS | REQUIRED)
                 ):
                     incomplete += 1
                 else:
@@ -244,10 +282,10 @@ def summarize(event, days, rules, get):
             print(f"- {workspace} dist cache: {rate(samples)}")
     print("- Verified lint tool archive cache: " + rate(lint_hits))
     print(
-        f"- Suspected flaky rerun cost: {recovered / 60:.2f} runner-min on successful repeats of failed jobs."
+        f"- Suspected flaky rerun cost: {recovered / 60:.2f} runner-min on repeat attempts of jobs that recovered."
     )
     print(
-        f"- Observed worker RPC retries: {rpc / 60:.2f} min. May overlap job reruns and concurrent lanes."
+        f"- Observed worker RPC retries: {rpc / 60:.2f} min. Includes up to two earlier shard attempts per run. May overlap job reruns and concurrent lanes."
     )
     print(
         f"- Slow-test reports received: {observed_shards}. Missing notices do not establish zero retries."
