@@ -962,13 +962,36 @@ describe('collectContextData (contextCommand)', () => {
       );
     });
 
-    it('charges a top-level media part at the flat image budget', async () => {
-      // Pasted screenshots and the images core re-embeds after compaction ride
-      // as top-level `inlineData` parts, not nested in a tool response. With no
-      // arm for that shape the image contributed zero — in the API branch its
-      // cost leaked to `unattributed`, and in the estimated branch it vanished
-      // from `rawContent`, which `freeSpace` and `tierTokens` read.
-      const imageTokens = resolveSlimmingConfig(undefined).imageTokenEstimate;
+    // The head of a 1920×1080 PNG: signature, IHDR, width, height.
+    const png = Buffer.alloc(33);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    png.writeUInt32BE(13, 8);
+    png.write('IHDR', 12);
+    png.writeUInt32BE(1_920, 16);
+    png.writeUInt32BE(1_080, 20);
+
+    // Pasted screenshots and the images core re-embeds after compaction ride
+    // as top-level `inlineData` parts, not nested in a tool response. With no
+    // arm for that shape the image contributed zero — in the API branch its
+    // cost leaked to `unattributed`, and in the estimated branch it vanished
+    // from `rawContent`, which `freeSpace` and `tierTokens` read.
+    it.each([
+      // Bytes no parser accepts stay at the flat per-image budget.
+      {
+        name: 'at the flat image budget',
+        image: 'A'.repeat(400_000),
+        tokens: resolveSlimmingConfig(undefined).imageTokenEstimate,
+      },
+      // The same estimator the gate uses charges a 1920×1080 PNG
+      // ceil(1920 × 1080 / 2048) = 1013 tokens. `/context` must charge what
+      // the gate charges, or the tier it shows disagrees with the one the
+      // gate acts on (#17321).
+      {
+        name: 'by its resolution, as the compaction gate does',
+        image: png.toString('base64'),
+        tokens: 1013,
+      },
+    ])('charges a top-level media part $name', async ({ image, tokens }) => {
       const data = await collectContextData(
         makeChatConfig({
           total: 100_000,
@@ -978,12 +1001,7 @@ describe('collectContextData (contextCommand)', () => {
               role: 'user',
               parts: [
                 { text: 'a'.repeat(400) },
-                {
-                  inlineData: {
-                    mimeType: 'image/png',
-                    data: 'A'.repeat(400_000),
-                  },
-                },
+                { inlineData: { mimeType: 'image/png', data: image } },
               ],
             } as unknown as Content,
           ],
@@ -992,43 +1010,8 @@ describe('collectContextData (contextCommand)', () => {
       );
 
       // An exact delta, not an upper bound: the text part is 400 ASCII chars
-      // (100 tokens) and the image is billed at the flat per-image budget.
-      expect(data.breakdown.messages).toBe(100 + imageTokens);
-    });
-
-    it('prices a parseable image by its resolution, as the compaction gate does', async () => {
-      // The same estimator the gate uses charges a 1920×1080 PNG
-      // ceil(1920 × 1080 / 2048) = 1013 tokens. `/context` must charge what
-      // the gate charges, or the tier it shows disagrees with the one the
-      // gate acts on (#17321).
-      const png = Buffer.alloc(33);
-      png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
-      png.writeUInt32BE(13, 8);
-      png.write('IHDR', 12);
-      png.writeUInt32BE(1_920, 16);
-      png.writeUInt32BE(1_080, 20);
-      const data = await collectContextData(
-        makeChatConfig({
-          total: 100_000,
-          history: [
-            prelude,
-            {
-              role: 'user',
-              parts: [
-                { text: 'a'.repeat(400) },
-                {
-                  inlineData: {
-                    mimeType: 'image/png',
-                    data: png.toString('base64'),
-                  },
-                },
-              ],
-            } as unknown as Content,
-          ],
-        }),
-        false,
-      );
-      expect(data.breakdown.messages).toBe(100 + 1013);
+      // (100 tokens) and the image is billed as the gate bills it.
+      expect(data.breakdown.messages).toBe(100 + tokens);
     });
 
     it('does not deflate rows when the total is itself a char/4 estimate', async () => {
