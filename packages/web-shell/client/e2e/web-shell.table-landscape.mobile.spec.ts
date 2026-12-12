@@ -20,7 +20,7 @@ const SUMMARY_TABLE_MARKDOWN = [
 async function openTableSession(
   page: Page,
   testInfo: TestInfo,
-  options: { streaming?: boolean } = {},
+  options: { streaming?: boolean; theme?: 'light' | 'dark' } = {},
 ) {
   const events = options.streaming
     ? [userTextEvent('Summarize the split PRs.', { id: 1 })]
@@ -35,7 +35,9 @@ async function openTableSession(
     baseURL: String(testInfo.project.use.baseURL),
   });
   await page.goto(
-    `/session/${encodeURIComponent(scenario.sessionId)}?theme=light&lang=en`,
+    `/session/${encodeURIComponent(scenario.sessionId)}?theme=${
+      options.theme ?? 'light'
+    }&lang=en`,
   );
   await daemon.sse.waitForConnection(scenario.sessionId);
   await daemon.sendEvent(
@@ -78,6 +80,7 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
           );
           return {
             width: Math.round(header.getBoundingClientRect().width),
+            hasLabel: label !== null,
             truncated: label
               ? label.scrollWidth > label.clientWidth + 1
               : false,
@@ -86,6 +89,8 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
       );
 
     expect(headerMetrics).toHaveLength(4);
+    // A missing label must fail loudly instead of reading as "not truncated".
+    expect(headerMetrics.every((metric) => metric.hasLabel)).toBe(true);
     const [sliceCol, sessionCol, branchCol, scopeCol] = headerMetrics;
     // Narrow identifier columns stay compact (< 145px) and do not truncate their headers
     expect(sliceCol!.width).toBeLessThan(135);
@@ -137,8 +142,8 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
           '[data-overflow-tooltip="header"]',
         );
         return {
-          offsetWidth: header.offsetWidth,
           visualWidth: Math.round(header.getBoundingClientRect().height),
+          hasLabel: label !== null,
           truncated: label ? label.scrollWidth > label.clientWidth + 1 : false,
         };
       });
@@ -171,6 +176,9 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
       rotatedGeometry.scrollerClientWidth + 1,
     );
     expect(rotatedGeometry.headers).toHaveLength(4);
+    expect(rotatedGeometry.headers.every((header) => header.hasLabel)).toBe(
+      true,
+    );
     expect(rotatedGeometry.headers[0]!.visualWidth).toBeLessThan(135);
     expect(rotatedGeometry.headers[0]!.truncated).toBe(false);
     expect(rotatedGeometry.headers[1]!.truncated).toBe(false);
@@ -212,6 +220,26 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
         exact: true,
       }),
     ).toBeVisible();
+
+    // The nested cell-detail dialog is portalled into the rotated stage, whose
+    // transformed DialogContent is its containing block: it must stay inside
+    // the rotated frame rather than being centred on the physical viewport.
+    await dialog
+      .locator('td[data-row-index="0"][data-column-index="3"]')
+      .dblclick();
+    const cellDialog = page.getByRole('dialog').last();
+    await expect(cellDialog).toBeVisible();
+    await expect(cellDialog).toContainText('移动端两行会话布局');
+    const cellBox = await cellDialog.boundingBox();
+    expect(cellBox).not.toBeNull();
+    expect(cellBox!.x).toBeGreaterThanOrEqual(-1);
+    expect(cellBox!.y).toBeGreaterThanOrEqual(-1);
+    expect(cellBox!.x + cellBox!.width).toBeLessThanOrEqual(viewport.width + 2);
+    expect(cellBox!.y + cellBox!.height).toBeLessThanOrEqual(
+      viewport.height + 2,
+    );
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(1);
 
     // Physically rotating the phone to landscape clears CSS rotation so the
     // table never double-rotates.
@@ -337,5 +365,51 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
       );
     expect(headerWidths[0]!).toBeLessThan(135);
     expect(headerWidths[3]!).toBeGreaterThan(headerWidths[0]! * 2);
+  });
+
+  test('resolves the dark token set for menus portalled into the rotated landscape stage @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openTableSession(page, testInfo, { theme: 'dark' });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const dialog = page.getByRole('dialog', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    await expect(dialog).toHaveAttribute(
+      'data-table-fullscreen-landscape',
+      'true',
+    );
+    await dialog.getByRole('button', { name: 'Table density' }).click();
+    const densityMenu = page.getByRole('menu', { name: 'Table density' });
+    await expect(densityMenu).toBeVisible();
+
+    const tokens = await page.evaluate(() => {
+      const roots = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-web-shell-portal-root]'),
+      );
+      const landscape = roots[roots.length - 1]!;
+      const menu = document.querySelector<HTMLElement>(
+        '[role="menu"][aria-label="Table density"]',
+      )!;
+      return {
+        rootCount: roots.length,
+        landscapeHasDark: landscape.classList.contains('dark'),
+        landscapePopover: getComputedStyle(landscape)
+          .getPropertyValue('--popover')
+          .trim(),
+        outerPopover: getComputedStyle(roots[0]!)
+          .getPropertyValue('--popover')
+          .trim(),
+        menuBackground: getComputedStyle(menu).backgroundColor,
+      };
+    });
+
+    expect(tokens.rootCount).toBe(2);
+    // globals.css keys the dark token set on the scope element itself, so the
+    // rotated stage's own portal root must carry the class.
+    expect(tokens.landscapeHasDark).toBe(true);
+    expect(tokens.landscapePopover).toBe(tokens.outerPopover);
+    expect(tokens.menuBackground).not.toBe('rgb(255, 255, 255)');
   });
 });

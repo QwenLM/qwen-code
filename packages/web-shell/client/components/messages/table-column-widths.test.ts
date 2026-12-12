@@ -87,7 +87,8 @@ describe('computeAdaptiveColumnMetrics', () => {
       ],
       'standard',
     );
-    expect(twoRows[0]!.baseWidth).toBeGreaterThan(190);
+    expect(twoRows[0]!.baseWidth).toBe(201);
+    expect(twoRows[0]!.baseWidth).toBeGreaterThan(twoRows[0]!.headerFloor);
 
     const tenRowsWithOneOutlier = computeAdaptiveColumnMetrics(
       [
@@ -126,9 +127,56 @@ describe('computeAdaptiveColumnMetrics', () => {
     expect(compact[1]!.baseWidth).toBe(240);
     expect(standard[1]!.baseWidth).toBe(272);
     expect(comfortable[1]!.baseWidth).toBe(360);
-    expect(compact[0]!.autoFitWidth).toBeGreaterThanOrEqual(
-      MIN_RESIZED_COLUMN_WIDTH,
+  });
+
+  it('clamps autoFitWidth up to the resized minimum for a column whose natural width is below it', () => {
+    // An empty header leaves only the compact chrome (80px), which is exactly
+    // MIN_RESIZED_COLUMN_WIDTH; a lower floor would ship an unusable column.
+    const emptyHeader = computeAdaptiveColumnMetrics(
+      [{ headerText: '', cellTexts: ['1', '2'] }],
+      'compact',
     );
+    expect(emptyHeader[0]!.autoFitWidth).toBe(MIN_RESIZED_COLUMN_WIDTH);
+    expect(emptyHeader[0]!.baseWidth).toBe(MIN_RESIZED_COLUMN_WIDTH);
+  });
+
+  it('excludes blank cells from the percentile so a ragged column sizes to its real content', () => {
+    const wideCell = 'X'.repeat(40);
+    const ragged = computeAdaptiveColumnMetrics(
+      [
+        {
+          headerText: 'Code',
+          cellTexts: ['', '', '', '', '', '', '', '', '', wideCell],
+        },
+      ],
+      'standard',
+    );
+    const onlyWide = computeAdaptiveColumnMetrics(
+      [{ headerText: 'Code', cellTexts: [wideCell] }],
+      'standard',
+    );
+    // Nine zeros must not drag the P90 down to the padding-only floor.
+    expect(ragged[0]).toEqual(onlyWide[0]);
+    expect(ragged[0]!.baseWidth).toBe(202);
+  });
+
+  it('counts one rendered glyph per grapheme cluster and treats BMP emoji as wide', () => {
+    // A ZWJ family is a single wide glyph, not one contribution per component
+    // plus one per U+200D.
+    expect(estimateTextWidthPx('👨‍👩‍👧‍👦')).toBe(estimateTextWidthPx('👨'));
+    expect(estimateTextWidthPx('👨‍👩‍👧‍👦')).toBe(15);
+    for (const glyph of ['✅', '❌', '⭐', '⚠']) {
+      expect({ glyph, width: estimateTextWidthPx(glyph) }).toEqual({
+        glyph,
+        width: 15,
+      });
+    }
+    const emojiColumn = computeAdaptiveColumnMetrics(
+      [{ headerText: 'E', cellTexts: ['👨‍👩‍👧‍👦'.repeat(4)] }],
+      'standard',
+    );
+    expect(emojiColumn[0]!.unfulfilledDemand).toBe(0);
+    expect(emojiColumn[0]!.baseWidth).toBe(97);
   });
 });
 
@@ -180,6 +228,32 @@ describe('buildAdaptiveFlexibleWidths', () => {
         compressed[index]!.startsWith(`max(${floor}px, calc(${floor}px + `),
       ).toBe(true);
     }
+  });
+
+  it('gives a zero-demand medium column a compress share from its baseWidth surplus over headerFloor', () => {
+    const metrics = computeAdaptiveColumnMetrics(
+      [
+        { headerText: 'A', cellTexts: ['abcdefghijklmnop'] },
+        { headerText: '核心范围', cellTexts: ['长说明'.repeat(50)] },
+      ],
+      'standard',
+    );
+    // The medium column fits its content (zero demand) but is wider than its
+    // header floor, so only the surplus term can earn it a share.
+    expect(metrics[0]!.unfulfilledDemand).toBe(0);
+    expect(metrics[0]!.baseWidth).toBeGreaterThan(metrics[0]!.headerFloor);
+
+    const compressed = buildAdaptiveFlexibleWidths({
+      metrics,
+      visibleColumnIndexes: [0, 1],
+      manualWidths: {},
+      actionColumnWidth: 40,
+      compressToFit: true,
+    });
+    expect(compressed[0]).toBe(
+      `max(97px, calc(97px + (100cqw - 40px - 0px - 245px) * 0.1599))`,
+    );
+    expect(extractShare(compressed[0]!)).toBeGreaterThan(0);
   });
 
   it('keeps manual widths authoritative in compressToFit mode and subtracts them from the compressed flexible budget', () => {
@@ -264,6 +338,21 @@ describe('buildAdaptiveFlexibleWidths', () => {
     expect(widths[1]).toBe(`${metrics[1]!.baseWidth}px`);
     expect(widths[2]).toContain('100cqw - 40px - 0px');
     expect(widths[3]).toContain('100cqw - 40px - 0px');
+
+    // Outside compressToFit a wide column floors at baseWidth, not headerFloor,
+    // in both the max() lower bound and the growth base.
+    for (const index of [2, 3]) {
+      const base = metrics[index]!.baseWidth;
+      expect(base).toBeGreaterThan(metrics[index]!.headerFloor);
+      expect(
+        widths[index]!.startsWith(`max(${base}px, calc(${base}px + `),
+      ).toBe(true);
+    }
+    // The flexible-floor budget subtracted from 100cqw is summed from the same
+    // non-compress floors, not from headerFloor.
+    const sumBases = metrics.reduce((sum, metric) => sum + metric.baseWidth, 0);
+    expect(widths[2]).toContain(`100cqw - 40px - 0px - ${sumBases}px`);
+    expect(widths[3]).toContain(`100cqw - 40px - 0px - ${sumBases}px`);
 
     const share2 = extractShare(widths[2]!);
     const share3 = extractShare(widths[3]!);

@@ -72,6 +72,10 @@ function isWideCodePoint(codePoint: number): boolean {
     (codePoint <= 0x115f ||
       codePoint === 0x2329 ||
       codePoint === 0x232a ||
+      // BMP emoji and dingbats (✅ ❌ ⚠ ⭐) render at the same em width as the
+      // astral emoji above; without these ranges they fall to the narrow arm.
+      (codePoint >= 0x2600 && codePoint <= 0x27bf) ||
+      (codePoint >= 0x2b00 && codePoint <= 0x2bff) ||
       (codePoint >= 0x2e80 && codePoint <= 0xa4cf && codePoint !== 0x303f) ||
       (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
       (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
@@ -83,14 +87,17 @@ function isWideCodePoint(codePoint: number): boolean {
   );
 }
 
+// One rendered glyph per grapheme: a ZWJ family emoji is a single wide glyph,
+// not one contribution per component plus one per U+200D.
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, {
+  granularity: 'grapheme',
+});
+
 /**
  * Estimates the single-line rendered pixel width of text at the table font size.
  * Multi-line strings return the width of their widest individual line.
  */
-export function estimateTextWidthPx(
-  text: string,
-  fontSizePx = TABLE_FONT_SIZE_PX,
-): number {
+export function estimateTextWidthPx(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
   let maxLineWidth = 0;
@@ -98,18 +105,18 @@ export function estimateTextWidthPx(
     const line = rawLine.trim();
     if (!line) continue;
     let width = 0;
-    for (const ch of line) {
-      const codePoint = ch.codePointAt(0) ?? 0;
+    for (const { segment } of GRAPHEME_SEGMENTER.segment(line)) {
+      const codePoint = segment.codePointAt(0) ?? 0;
       if (isWideCodePoint(codePoint)) {
-        width += fontSizePx * 1.06;
-      } else if (NARROW_ASCII_RE.test(ch)) {
-        width += fontSizePx * 0.42;
-      } else if (WIDE_ASCII_RE.test(ch)) {
-        width += fontSizePx * 0.72;
-      } else if (UPPER_ASCII_RE.test(ch)) {
-        width += fontSizePx * 0.64;
+        width += TABLE_FONT_SIZE_PX * 1.06;
+      } else if (NARROW_ASCII_RE.test(segment)) {
+        width += TABLE_FONT_SIZE_PX * 0.42;
+      } else if (WIDE_ASCII_RE.test(segment)) {
+        width += TABLE_FONT_SIZE_PX * 0.72;
+      } else if (UPPER_ASCII_RE.test(segment)) {
+        width += TABLE_FONT_SIZE_PX * 0.64;
       } else {
-        width += fontSizePx * 0.56;
+        width += TABLE_FONT_SIZE_PX * 0.56;
       }
     }
     if (width > maxLineWidth) maxLineWidth = width;

@@ -271,6 +271,12 @@ test.describe('enhanced table fullscreen', () => {
         ),
       )
       .toBe(true);
+    // Measure the reachable extent explicitly so the assertion pins the
+    // table's real overflow rather than any maximum above the precondition.
+    const maxScrollLeft = await scroller.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    );
+    expect(maxScrollLeft).toBeGreaterThanOrEqual(before.left);
     const after = await scroller.evaluate((element) => {
       element.scrollLeft = Math.min(
         280,
@@ -282,6 +288,7 @@ test.describe('enhanced table fullscreen', () => {
         top: element.scrollTop,
       };
     });
+    expect(after.left).toBe(Math.min(280, maxScrollLeft));
     expect(after.left).toBeGreaterThan(before.left);
     expect(after.top).toBe(350);
     await page.screenshot({

@@ -10,9 +10,9 @@ export interface TablePointerPoint {
 }
 
 // Browsers report sub-pixel rounding differences between the click that opened
-// fullscreen and the synthetic mouseover the newly mounted cell receives, so a
-// 1px window keeps genuinely stationary pointers suppressed without swallowing
-// a deliberate hover one pixel away.
+// fullscreen and the synthetic mouseover the newly mounted cell receives, so an
+// inclusive 1px window keeps genuinely stationary pointers suppressed; a hover
+// two or more pixels away is deliberate and passes through.
 export const TABLE_POINTER_SUPPRESSION_TOLERANCE_PX = 1;
 
 /**

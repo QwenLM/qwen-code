@@ -289,6 +289,15 @@ function getLockableOrientation(): LockableScreenOrientation | undefined {
  *    90-degree rotated landscape stage with mapped safe-area insets.
  * 3. Automatically clears `isLandscapeRotated` if the device physically rotates
  *    to landscape, preventing double-rotation.
+ *
+ * Reachability of step 1: the package never enters the Fullscreen API, and the
+ * spec requires a fullscreen document for `lock()`. Chrome additionally permits
+ * it for an installed PWA, and `manifest.webmanifest` ships `display:
+ * standalone`, so the success path is reachable for installed Android PWAs —
+ * the target for a native lock. Every other host (iOS Safari, iOS PWA, desktop,
+ * Android browser tabs) takes the rejection path, where the CSS rotation in
+ * step 2 carries the feature alone. The ownership/unlock state and its tests
+ * guard both paths, not an unreachable one.
  */
 export function useTableLandscapeFullscreen(isFullscreen: boolean): {
   isLandscapeRotated: boolean;

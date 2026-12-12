@@ -6,6 +6,7 @@
  */
 
 import { act } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -38,10 +39,24 @@ const originalOrientation = Object.getOwnPropertyDescriptor(
   screen,
   'orientation',
 );
+const originalVisualViewport = Object.getOwnPropertyDescriptor(
+  window,
+  'visualViewport',
+);
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
+interface StubMediaList {
+  query: string;
+  matches: boolean;
+  listeners: Set<(event: { matches: boolean }) => void>;
+}
+const mediaLists = new Map<string, StubMediaList>();
+const visualViewportListeners = new Set<() => void>();
+let coarsePointer = false;
+
 function setViewport(width: number, height: number, coarse: boolean) {
+  coarsePointer = coarse;
   Object.defineProperty(window, 'innerWidth', {
     configurable: true,
     value: width,
@@ -50,16 +65,69 @@ function setViewport(width: number, height: number, coarse: boolean) {
     configurable: true,
     value: height,
   });
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: coarse && query.includes('pointer: coarse'),
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(),
-  }));
+  for (const list of mediaLists.values()) {
+    list.matches = coarse && list.query.includes('pointer: coarse');
+  }
+  // One stable MediaQueryList per query, so a test can fire its change
+  // handlers the way a real pointer-type change would. Re-reading the query
+  // must not reset a match a test has since flipped.
+  window.matchMedia = vi.fn().mockImplementation((query: string) => {
+    let list = mediaLists.get(query);
+    if (!list) {
+      list = {
+        query,
+        matches: coarsePointer && query.includes('pointer: coarse'),
+        listeners: new Set(),
+      };
+      mediaLists.set(query, list);
+    }
+    const stable = list;
+    return {
+      get matches() {
+        return stable.matches;
+      },
+      media: query,
+      onchange: null,
+      addEventListener: (
+        _type: string,
+        handler: (event: { matches: boolean }) => void,
+      ) => stable.listeners.add(handler),
+      removeEventListener: (
+        _type: string,
+        handler: (event: { matches: boolean }) => void,
+      ) => stable.listeners.delete(handler),
+      addListener: (handler: (event: { matches: boolean }) => void) =>
+        stable.listeners.add(handler),
+      removeListener: (handler: (event: { matches: boolean }) => void) =>
+        stable.listeners.delete(handler),
+      dispatchEvent: () => true,
+    };
+  });
+  Object.defineProperty(window, 'visualViewport', {
+    configurable: true,
+    value: {
+      addEventListener: (_type: string, handler: () => void) =>
+        visualViewportListeners.add(handler),
+      removeEventListener: (_type: string, handler: () => void) =>
+        visualViewportListeners.delete(handler),
+    },
+  });
+}
+
+function setCoarsePointer(next: boolean) {
+  for (const list of mediaLists.values()) {
+    list.matches = next && list.query.includes('pointer: coarse');
+  }
+}
+
+function fireMediaChange() {
+  for (const list of mediaLists.values()) {
+    for (const handler of list.listeners) handler({ matches: list.matches });
+  }
+}
+
+function fireVisualViewportResize() {
+  for (const handler of visualViewportListeners) handler();
 }
 
 function mountHook(isFullscreen: boolean) {
@@ -88,6 +156,19 @@ function mountHook(isFullscreen: boolean) {
         root.render(<Harness fullscreen={nextFullscreen} />);
       });
     },
+    // Reads the attribute in the first committed frame: flushSync runs layout
+    // effects synchronously while passive effects stay deferred to the end of
+    // act(), so a useEffect implementation is observable here.
+    firstFrameAfterRerender(nextFullscreen: boolean) {
+      let observed: string | null = null;
+      act(() => {
+        flushSync(() => {
+          root.render(<Harness fullscreen={nextFullscreen} />);
+        });
+        observed = container.querySelector('div')!.getAttribute('data-rotated');
+      });
+      return observed;
+    },
     unmount() {
       act(() => {
         root.unmount();
@@ -102,6 +183,13 @@ afterEach(() => {
     container.remove();
   }
   window.matchMedia = originalMatchMedia;
+  mediaLists.clear();
+  visualViewportListeners.clear();
+  if (originalVisualViewport) {
+    Object.defineProperty(window, 'visualViewport', originalVisualViewport);
+  } else {
+    Reflect.deleteProperty(window, 'visualViewport');
+  }
   if (originalInnerWidth) {
     Object.defineProperty(window, 'innerWidth', originalInnerWidth);
   }
@@ -117,6 +205,18 @@ afterEach(() => {
 });
 
 describe('shouldRotateTableFullscreen', () => {
+  it('pins the portrait width cap at 640 so tablets keep their base widths', () => {
+    expect(MOBILE_LANDSCAPE_MAX_PORTRAIT_WIDTH).toBe(640);
+    expect(
+      shouldRotateTableFullscreen({
+        isFullscreen: true,
+        isCoarsePointer: true,
+        viewportWidth: 768,
+        viewportHeight: 1024,
+      }),
+    ).toBe(false);
+  });
+
   it('activates only for fullscreen portrait coarse-pointer phones up to the portrait width cap', () => {
     expect(
       shouldRotateTableFullscreen({
@@ -467,6 +567,43 @@ describe('useTableLandscapeFullscreen', () => {
     hook.rerender(true);
     expect(hook.isLandscapeRotated).toBe(false);
   });
+
+  it('reports the rotated stage in the first committed frame, not after passive effects', () => {
+    setViewport(1280, 800, false);
+    const hook = mountHook(false);
+    expect(hook.isLandscapeRotated).toBe(false);
+
+    // The viewport becomes a portrait phone while fullscreen is closed, then
+    // fullscreen opens. The metrics effect runs on that transition; a passive
+    // effect would leave the first committed frame unrotated, which is the
+    // single-frame flash the layout effect exists to prevent.
+    setViewport(390, 844, true);
+    expect(hook.firstFrameAfterRerender(true)).toBe('true');
+  });
+
+  it('re-evaluates rotation when the pointer media query or the visual viewport changes', () => {
+    setViewport(390, 844, false);
+    const hook = mountHook(true);
+    expect(hook.isLandscapeRotated).toBe(false);
+
+    // Pointer type flips without any window resize event.
+    act(() => {
+      setCoarsePointer(true);
+      fireMediaChange();
+    });
+    expect(hook.isLandscapeRotated).toBe(true);
+
+    // A visual-viewport-only resize (virtual keyboard, browser chrome) must
+    // also re-read the metrics.
+    act(() => {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: 900,
+      });
+      fireVisualViewportResize();
+    });
+    expect(hook.isLandscapeRotated).toBe(false);
+  });
 });
 
 describe('rotated landscape coordinate helpers', () => {
@@ -511,9 +648,14 @@ describe('rotated landscape coordinate helpers', () => {
     expect(
       getFrozenShadowInlineOffset(shellRect, frozenHeader, 0, false, true),
     ).toBe(160);
+    // Non-zero shell top and clientLeft so dropping either subtraction reds.
+    const offsetShell = makeRect(0, 20, 352, 844);
     expect(
-      getFrozenShadowInlineOffset(shellRect, frozenHeader, 0, true, true),
-    ).toBe(26);
+      getFrozenShadowInlineOffset(offsetShell, frozenHeader, 3, false, true),
+    ).toBe(137);
+    expect(
+      getFrozenShadowInlineOffset(offsetShell, frozenHeader, 3, true, true),
+    ).toBe(3);
     expect(
       getFrozenShadowInlineOffset(
         makeRect(10, 0, 800, 400),
@@ -560,6 +702,21 @@ describe('rotated landscape coordinate helpers', () => {
     // Dragging near physical right (x=342, distance=10) scrolls visually up (-dy)
     expect(
       getAutoScrollDelta(rotatedRect, { x: 342, y: 400 }, 36, step, true),
+    ).toEqual({ dx: 0, dy: -26 });
+
+    // Standard frame (desktop drag-select): inline is physical X, block is
+    // physical Y, so the same edges drive dx and dy the other way round.
+    expect(
+      getAutoScrollDelta(rotatedRect, { x: 342, y: 400 }, 36, step, false),
+    ).toEqual({ dx: 26, dy: 0 });
+    expect(
+      getAutoScrollDelta(rotatedRect, { x: 10, y: 400 }, 36, step, false),
+    ).toEqual({ dx: -26, dy: 0 });
+    expect(
+      getAutoScrollDelta(rotatedRect, { x: 180, y: 830 }, 36, step, false),
+    ).toEqual({ dx: 0, dy: 22 });
+    expect(
+      getAutoScrollDelta(rotatedRect, { x: 180, y: 10 }, 36, step, false),
     ).toEqual({ dx: 0, dy: -26 });
   });
 
@@ -643,5 +800,89 @@ describe('rotated landscape coordinate helpers', () => {
       rotated: true,
     });
     expect(rtlClamped).toEqual({ x: 150, y: 41 });
+
+    // RTL bottom bound must pair the two cell bottoms by position: the DOM-last
+    // cell sits at the top here, so using its bottom alone would clamp to 239.
+    const rtlBottom = clampTableBodyHitTestPoint({
+      scrollerRect,
+      scrollerClientWidth: 844,
+      scrollerClientHeight: 337,
+      headerRect,
+      firstCellRect: makeRect(264, 724, 48, 120),
+      lastCellRect: makeRect(264, 40, 48, 200),
+      clientX: 150,
+      clientY: 900,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      rotated: true,
+    });
+    expect(rtlBottom).toEqual({ x: 150, y: 843 });
+
+    // When the content width is smaller than the scroller's AABB height, the
+    // inlineExtent term decides the bottom bound rather than the viewport.
+    const narrowContent = clampTableBodyHitTestPoint({
+      scrollerRect,
+      scrollerClientWidth: 829,
+      scrollerClientHeight: 337,
+      headerRect,
+      firstCellRect,
+      lastCellRect,
+      clientX: 150,
+      clientY: 900,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      rotated: true,
+    });
+    expect(narrowContent).toEqual({ x: 150, y: 828 });
+  });
+
+  it('returns null when the visible data body inverts in either frame', () => {
+    const makeRect = (
+      left: number,
+      top: number,
+      width: number,
+      height: number,
+    ) => ({
+      left,
+      top,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+    });
+    // Rotated: a thead thicker than the scroller's inline extent leaves no
+    // block-axis room, so a drag over the header band must resolve to no cell.
+    expect(
+      clampTableBodyHitTestPoint({
+        scrollerRect: makeRect(0, 0, 352, 844),
+        scrollerClientWidth: 844,
+        scrollerClientHeight: 337,
+        headerRect: makeRect(0, 0, 400, 844),
+        firstCellRect: makeRect(264, 40, 48, 120),
+        lastCellRect: makeRect(264, 644, 48, 200),
+        clientX: 150,
+        clientY: 400,
+        viewportWidth: 390,
+        viewportHeight: 844,
+        rotated: true,
+      }),
+    ).toBeNull();
+
+    // Standard: a header taller than the scroller inverts top/bottom.
+    expect(
+      clampTableBodyHitTestPoint({
+        scrollerRect: makeRect(0, 0, 800, 400),
+        scrollerClientWidth: 800,
+        scrollerClientHeight: 400,
+        headerRect: makeRect(0, 0, 800, 500),
+        firstCellRect: makeRect(0, 40, 120, 60),
+        lastCellRect: makeRect(680, 40, 120, 60),
+        clientX: 400,
+        clientY: 200,
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        rotated: false,
+      }),
+    ).toBeNull();
   });
 });

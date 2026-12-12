@@ -70,14 +70,26 @@ describe('frozen table shadow direction', () => {
 describe('EnhancedMarkdownTable CSS contracts', () => {
   it('uses a 12px shell radius with matching 11px inner chrome corners and theme variables', () => {
     const shellRules = findRules(css, '.tableShell');
-    expect(shellRules).toHaveLength(1);
-    const shell = shellRules[0]!;
+    const shell = shellRules.find((decls) => decls.has('border-radius'))!;
+    expect(shell).toBeDefined();
     expect(shell.get('border-radius')).toBe('12px');
     expect(shell.get('--table-row-hover-bg')).toContain('color-mix');
     expect(shell.get('--table-selected-border')).toBe(
       'var(--agent-blue-400, var(--agent-blue-500))',
     );
     expect(shell.get('--table-detail-bg')).toContain('color-mix');
+
+    // The rotated stage's portal root is a sibling of the shell, so it must
+    // declare the toolbar token itself or every var() read falls back.
+    const tokenScopes = shellRules.filter(
+      (decls) => decls.get('--toolbar-height') === '38px',
+    );
+    expect(tokenScopes).toHaveLength(1);
+    expect(
+      findRules(css, '.landscapePortalRoot').some(
+        (decls) => decls.get('--toolbar-height') === '38px',
+      ),
+    ).toBe(true);
 
     const toolbar = findRules(css, '.toolbar')[0]!;
     expect(toolbar.get('border-radius')).toBe('11px 11px 0 0');

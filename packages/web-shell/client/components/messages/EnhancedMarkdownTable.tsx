@@ -30,6 +30,7 @@ import {
   WebShellPortalRootContext,
 } from '../../portalRoot';
 import { getShadowAwareActiveElement } from '../../utils/dom';
+import { useTheme, WebShellThemeId } from '../../themeContext';
 import {
   warnClipboardWriteFailure,
   writeClipboardText,
@@ -227,6 +228,7 @@ const DEFAULT_COLUMN_WIDTH = 160;
 const MIN_COLUMN_WIDTH = MIN_RESIZED_COLUMN_WIDTH;
 const MAX_COLUMN_WIDTH = MAX_RESIZED_COLUMN_WIDTH;
 const KEYBOARD_COLUMN_RESIZE_STEP = 16;
+const COLUMN_RESIZE_DRAG_SLOP_PX = 2;
 const TOUCH_SELECTION_HOLD_MS = 300;
 const TOUCH_SCROLL_SLOP_PX = 8;
 const COLUMN_DRAG_MIME = 'application/x-qwen-web-shell-table-column';
@@ -646,15 +648,15 @@ function applyColumnWidth(
   current: Record<number, number>,
   columnIndex: number,
   nextWidth: number,
-  defaultWidth = DEFAULT_COLUMN_WIDTH,
+  options: { reset?: boolean } = {},
 ): Record<number, number> {
-  const currentWidth = current[columnIndex] ?? defaultWidth;
-  if (currentWidth === nextWidth) return current;
-  if (nextWidth === defaultWidth) {
+  if (options.reset) {
+    if (current[columnIndex] === undefined) return current;
     const next = { ...current };
     delete next[columnIndex];
     return next;
   }
+  if (current[columnIndex] === nextWidth) return current;
   return {
     ...current,
     [columnIndex]: nextWidth,
@@ -2221,6 +2223,7 @@ export function EnhancedTable({
   const { language, isRtl, t } = useI18n();
   const registerInteractionBlocker = useInteractionBlocker();
   const portalRoot = useWebShellPortalRoot();
+  const appTheme = useTheme();
   const tableId = useId();
   const [fullscreen, setFullscreen] = useState(false);
   const { isLandscapeRotated } = useTableLandscapeFullscreen(fullscreen);
@@ -2889,16 +2892,8 @@ export function EnhancedTable({
         resizeFrameRef.current = 0;
       }
       if (nextWidth === null) return;
-      const defaultWidth =
-        adaptiveColumnMetrics[resizingColumn.columnIndex]?.baseWidth ??
-        DEFAULT_COLUMN_WIDTH;
       setColumnWidths((current) =>
-        applyColumnWidth(
-          current,
-          resizingColumn.columnIndex,
-          nextWidth,
-          defaultWidth,
-        ),
+        applyColumnWidth(current, resizingColumn.columnIndex, nextWidth),
       );
     };
     const resizeColumn = (event: MouseEvent) => {
@@ -2906,6 +2901,10 @@ export function EnhancedTable({
       const deltaX = isRtl
         ? resizingColumn.startX - axisPos
         : axisPos - resizingColumn.startX;
+      // A double-click on the same handle carries a pixel or two of drift;
+      // committing it would freeze a flexible column and flip the auto-fit
+      // toggle into its reset branch before `dblclick` fires.
+      if (Math.abs(deltaX) <= COLUMN_RESIZE_DRAG_SLOP_PX) return;
       pendingResizeWidthRef.current = clampColumnWidth(
         resizingColumn.startWidth + deltaX,
       );
@@ -2934,7 +2933,7 @@ export function EnhancedTable({
       }
       pendingResizeWidthRef.current = null;
     };
-  }, [adaptiveColumnMetrics, isRtl, resizingColumn]);
+  }, [isRtl, resizingColumn]);
 
   useEffect(() => {
     if (detailRowKey && !visibleRows.some((row) => row.key === detailRowKey)) {
@@ -3138,9 +3137,12 @@ export function EnhancedTable({
     if (detailRowKey !== rowKey && rowElement) {
       detailToggleAnchorRef.current = {
         element: rowElement,
-        scrollContainer: findVerticalScrollContainer(
-          shell?.parentElement ?? null,
-        ),
+        // The delta is in logical block coordinates. Only the in-rotation
+        // scroller shares that axis; an ancestor outside the rotated dialog
+        // (or the window) would apply it to a physical axis instead.
+        scrollContainer: isLandscapeRotatedRef.current
+          ? containerRef.current
+          : findVerticalScrollContainer(shell?.parentElement ?? null),
         top: getLogicalBlockStart(
           rowElement.getBoundingClientRect(),
           isLandscapeRotatedRef.current,
@@ -3281,22 +3283,13 @@ export function EnhancedTable({
   const autoFitColumn = (columnIndex: number) => {
     const metric = adaptiveColumnMetrics[columnIndex];
     if (!metric) return;
-    setColumnWidths((current) => {
-      if (current[columnIndex] !== undefined) {
-        return applyColumnWidth(
-          current,
-          columnIndex,
-          metric.baseWidth,
-          metric.baseWidth,
-        );
-      }
-      return applyColumnWidth(
-        current,
-        columnIndex,
-        metric.autoFitWidth,
-        metric.baseWidth,
-      );
-    });
+    setColumnWidths((current) =>
+      current[columnIndex] !== undefined
+        ? applyColumnWidth(current, columnIndex, metric.baseWidth, {
+            reset: true,
+          })
+        : applyColumnWidth(current, columnIndex, metric.autoFitWidth),
+    );
   };
 
   const resizeColumnWithKeyboard = (
@@ -3333,7 +3326,7 @@ export function EnhancedTable({
         current[columnIndex] ??
         (renderedWidth ? Math.round(renderedWidth) : defaultWidth);
       const nextWidth = clampColumnWidth(width + delta);
-      return applyColumnWidth(current, columnIndex, nextWidth, defaultWidth);
+      return applyColumnWidth(current, columnIndex, nextWidth);
     });
   };
 
@@ -4333,7 +4326,10 @@ export function EnhancedTable({
           resizingColumn !== null ||
           openFilterMenu !== null ||
           columnContextMenu !== null ||
-          cellDialog !== null
+          cellDialog !== null ||
+          // Its Floating UI anchor is viewport-based, which cannot be correct
+          // inside the rotated frame; the cell detail dialog covers full text.
+          isLandscapeRotated
         }
         suppressedPointerRef={fullscreenClickPointerRef}
         resetKey={`${longTextExpanded ? 1 : 0}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}`}
@@ -4477,7 +4473,11 @@ export function EnhancedTable({
           <div
             ref={setLandscapePortalRoot}
             dir={isRtl ? 'rtl' : 'ltr'}
-            className={styles.landscapePortalRoot}
+            // globals.css keys the dark token set on this scope element itself
+            // carrying `.dark`, so inheriting from the outer root is not enough.
+            className={`${styles.landscapePortalRoot}${
+              appTheme === WebShellThemeId.Dark ? ' dark' : ''
+            }`}
             data-web-shell-portal-root=""
             data-web-shell-shadcn=""
           />

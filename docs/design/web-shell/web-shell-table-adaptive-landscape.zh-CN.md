@@ -51,8 +51,8 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
   - 正文目标宽：该列非空单元格宽度的 **P90 分位** + 当前密度的单元格左右内边距（P90 可避免单条极端长值把其余列压扁；对于 2–5 行的小表，P90 等价于最宽单元格）；
   - 超过各密度阈值采用亚线性增长（`threshold + round(sqrt((bodyTarget - threshold) * factor))`）并夹在密度上下界内（`compact`: `[72px, 240px]`，`standard`: `[84px, 272px]`，`comfortable`: `[92px, 360px]`），保证短列单行紧凑展示、长列获得明显更宽空间且不挤爆整表。
 - **基于 `100cqw` 的剩余空间分配：**
-  - 各弹性列的额外增长权重取自未满足的内容需求 `sqrt(max(0, rawBodyTarget - baseWidth))`；若所有弹性列单行均已容纳，则退化为按 `baseWidth` 比例分配，保证铺满 `100cqw` 无空白尾隙。
-  - 在手机旋转横屏全屏舞台内（`compressToFit: true`），允许宽列平滑回收到各自不截断表头的 `headerFloor`，从而在较短的手机横屏视口（如 664px 的 iPhone 13 Safari）内实现 4 列汇总表同框零裁切且表头不省略，同时在更宽的屏幕上继续自动扩展。
+  - 各弹性列的额外增长权重取自未满足需求 `demand = max(0, max(headerTarget, rawBodyTarget) - baseWidth)`：`demand > 0` 时权重为 `sqrt(demand)`，否则为 `0`，因此仅表头就超出 baseWidth 的列同样参与竞争；若所有弹性列权重均为 `0`，则退化为按 `baseWidth` 比例分配，保证铺满 `100cqw` 无空白尾隙。
+  - 在手机旋转横屏全屏舞台内（`compressToFit: true`），下限改为 `headerFloor`，权重改为 `max(0, baseWidth - headerFloor) + 3 * sqrt(demand)`（第二项仅在 `demand > 0` 时计入），允许宽列平滑回收至表头下限，从而在较短的手机横屏视口（如 664px 的 iPhone 13 Safari）内实现 4 列汇总表同框，同时在更宽的屏幕上继续自动扩展。表头不截断**以密度上限为界**：`headerFloor = clamp(max(minWidth, min(headerTarget, maxBaseWidth)))`，估算宽度超过 `240px` / `272px` / `360px` 的表头仍会被 `.headerText` 省略号裁剪。
   - 在当前可见且未手动调宽的弹性列集合内归一化份额 `share`，并确保份额总和严格 `<= 1`（杜绝浮点进位产生 `1px` 虚假滚动条）。
   - 为 `<col>` 输出纯 CSS 宽度表达式：
     - `share === 0` 时：`${floorWidth}px`（宽屏下当兄弟长列仍需空间时，短列保持紧凑不浪费空白）；
@@ -60,7 +60,7 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
 - **手动调宽与重置衔接：**
   - 手动拖拽/键盘调宽仍写入 `columnWidths[col]` 覆盖该列自适应宽度；
   - 双击列分隔线手柄可在该列自适应宽与 `computeAdaptiveColumnMetrics` 算出的 `autoFitWidth` 之间切换；
-  - 点击工具栏「重置」（`resetColumns`）一并清空 `columnWidths`，恢复自适应列宽；
+  - 点击工具栏「重置」（`resetColumns`）清空选区、活动列、已打开的筛选菜单、`columnOrder`、`hiddenColumns`、`detailColumns` 与 `columnWidths`，恢复自适应列宽；排序、已应用的筛选与冻结状态不由「重置」改动，它们由表格结构变化时的另一个 effect 清空；
   - 将 `.headerCell` / `.cell` 的 `--table-column-min-width` 默认回退值从 `120px` 降至 `80px`（与 `MIN_COLUMN_WIDTH` 对齐）并移除冲突的 `360px` 单元格 `max-width` 限制，使 `<col>` 成为列宽的唯一权威来源；
   - 指针点击全屏切换按钮后，记录该静止点击坐标并忽略新挂载单元格在同一坐标上合成的 `mouseover` 溢出提示，直到用户移动指针或再次切换全屏。
 
@@ -102,6 +102,7 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
 ## 约束与风险
 
 - **iOS Safari 方向锁限制：** iOS Safari / 主屏 PWA 不支持 `screen.orientation.lock('landscape')`，iPhone 上主路径为 CSS `rotate(90deg)` 横屏舞台。
+- **方向锁的可达性：** 本包从不调用 Fullscreen API（`requestFullscreen` / `fullscreenElement` 零调用点），而规范要求 `lock()` 时文档处于全屏态。Chrome 额外允许已安装 PWA 免全屏加锁，且 `client/public/manifest.webmanifest` 为 `display: standalone`，因此加锁成功路径在**已安装的 Android PWA** 下可达——这正是原生锁的目标场景。其余宿主（iOS Safari、iOS PWA、桌面、Android 浏览器标签页）走拒绝路径，仅靠 CSS 旋转承载功能。归属/解锁状态机及其用例覆盖两条路径；刻意不引入元素全屏，因为那会改变全屏 UX（浏览器 chrome、Escape 语义），超出本功能范围。
 - **Linux WebKit 与真实 iOS Safari 差异：** 本机 WebKit 验证在 Debian 12 容器（`devices['iPhone 13']`）内执行。Linux Playwright WebKit 中 `CSS.supports('-webkit-touch-callout', 'none')` 为 `false` 且 `navigator.maxTouchPoints` 为 `0`；本方案只依赖 `matchMedia('(hover: none) and (pointer: coarse)')`（在 Linux WebKit 与真机 iOS Safari 均成立），不依赖 `-webkit-touch-callout` 或 `maxTouchPoints`。真机 iOS Safari 的橡皮筋惯性滚动与实体灵动岛安全区仍建议合入后做真机抽检。
 - **体积与文件行数门禁：** 新增算法与 Hook 拆入独立同级模块（`table-column-widths.ts`、`use-table-landscape-fullscreen.ts`），新增测试放入独立测试文件，保证不触碰 `EnhancedMarkdownTable.tsx` 与 `EnhancedMarkdownTable.test.tsx` 的行数棘轮。
 
@@ -113,8 +114,8 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
    - `EnhancedMarkdownTable.adaptive-landscape.test.tsx`：覆盖流式 `PlainMarkdownTable` 固定布局 vs 静态 `basic` 自动布局、自适应 `<col>` 宽度、`resetColumns` 清空手动列宽、双击列手柄 AutoFit、竖屏手机点全屏启用 `data-table-fullscreen-landscape="true"` 与内部 portal root、物理转屏自动解除旋转、触屏滑动不触发框选、长按拖动多选。
    - 全量复跑既有 `EnhancedMarkdownTable.test.tsx`、`EnhancedMarkdownTable.css.test.ts`、`Markdown.css.test.ts` 与 `build-artifact.test.ts`。
 2. **浏览器 E2E 与双引擎视觉验证（Playwright）：**
-   - 既有桌面套件 `packages/web-shell/client/e2e/web-shell.table-fullscreen.spec.ts`（含 `390×844` 桌面窄侧栏用例，确认桌面细指针绝不旋转）。
-   - 新增移动端套件 `packages/web-shell/client/e2e/web-shell.table-landscape.mobile.spec.ts`，在 `mobile-chromium`（Pixel 7）与 `mobile-webkit`（Debian 12 容器 iPhone 13）双引擎实跑并产图，验证 4 列真实汇总表的自适应列宽比例、竖屏点左上角全屏进入横屏展示、工具栏与弹层可用、退出全屏恢复、物理横屏解除旋转以及触屏滑动滚动。
+   - 既有桌面套件 `packages/web-shell/client/e2e/web-shell.table-fullscreen.spec.ts`（工具栏可见性、对话框包围盒、shadow root 与 portal 归属，以及可达横向滚动范围）。粗指针门控本身由 jsdom 用例 `does not rotate narrow desktop fine-pointer viewports on fullscreen` 钉住：同一 `390×844` 视口下旋转舞台的 AABB 是完全相同的矩形，桌面 E2E 无法区分是否旋转。
+   - 新增移动端套件 `packages/web-shell/client/e2e/web-shell.table-landscape.mobile.spec.ts`，在 `mobile-chromium`（Pixel 7）与 `mobile-webkit`（Debian 12 容器 iPhone 13）双引擎实跑并产图，验证 4 列真实汇总表的自适应列宽比例、竖屏点左上角全屏进入横屏展示、工具栏与弹层可用、退出全屏恢复、物理横屏解除旋转、嵌套菜单与详情弹窗可用、旋转态上下文菜单锚定，以及旋转 portal 根的深色 token。表头截断测量先断言标签存在再读取，标签缺失会显式失败而不是被当成「未截断」。触屏滑动交接由 jsdom 单测覆盖，不在本套件范围内。
 3. **静态与构建门禁：** `npm run build`、`npm run typecheck`、ESLint、Prettier、`node scripts/ts-file-size-ratchet.mjs` 与 `node .github/scripts/check-test-file-size.mjs`。
 4. **跟进覆盖钉子（第 5 轮评审）：** 针对 P2/P3 评审线程与验证报告遗留建议新增四条判别用例并强化一条断言，每一项均已实测杀死对应变异：
    - `use-table-landscape-fullscreen.test.tsx`：进入 → 退出 → 再进入且两把锁都在 pending。过期的 `AbortError` 拒绝不得把归属令牌清零，因此较新那把锁 resolve 后仍保持横屏，退出时恰好一次 `unlock`（杀死「去掉 `.catch` 归属判断」的变异）。
@@ -125,6 +126,14 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
    - `EnhancedMarkdownTable.adaptive-landscape.test.tsx`：旋转态原点、按交换尺寸夹取、以及非旋转路径保持不变。
    - `web-shell.table-landscape.mobile.spec.ts`：在旋转舞台内对首个数据列表头派发 `contextmenu`，菜单必须锚定在指针处、保持在视口内且其动作可点击。
    - 已杀变异：舞台指针未映射、夹取尺寸未交换、`openColumnContextMenu` 中 `rotated` 未接线。
+6. **旋转舞台正确性与覆盖加固（第 7 轮评审）：** 针对旋转舞台与调宽机制提出的四条 Critical，每条均先复现再修复，并配只让自身用例变红的变异：
+   - **主题级联。** `globals.css` 的深色 token 集 keyed 在作用域元素自身携带 `.dark`，因此旋转舞台自己的 portal 根跟随 `useTheme()` 追加该类；否则深色表格上所有 portal 出来的菜单与单元格详情都解析成浅色 token。由 jsdom 深/浅两用例与一条深色移动端 E2E（对比两个 portal 根的 `--popover`）钉住。
+   - **行详情滚动落点。** 锚点位移属逻辑块坐标，旋转态必须落到随内容一起旋转的表格滚容器，而不是对话框外的祖先或 window。第 5 轮那条断言 `window.scrollBy(0, 30)` 的用例钉住了错误落点，已改为断言滚容器 `scrollTop`。
+   - **抖动下的双击。** `<= COLUMN_RESIZE_DRAG_SLOP_PX`（2px）的拖动不再提交手动宽度，普通双击抖动不会把自适应切换翻到重置分支，也不会把弹性列冻结成固定像素。
+   - **显式重置语义。** `applyColumnWidth` 改收 `{ reset?: boolean }`，不再把宽度参数重载为删除哨兵；拖拽与键盘路径始终持久化计算出的宽度，因此恰好落在 `baseWidth` 时保留覆盖值，零需求表格的首次双击也仍能钉住 `autoFitWidth`。
+   - **估算的字素处理。** `estimateTextWidthPx` 按字素簇（`Intl.Segmenter`）遍历并把 BMP emoji/装饰符号视为宽字符：ZWJ 家庭只计一次（15px，原 83px），✅/❌/⭐/⚠ 按宽字符计（15px，原 8px）。
+   - **旋转 popper 覆盖限定范围。** `!important` 的 wrapper 覆盖现在只匹配内含 `popover-content` 或 `dropdown-menu-content` 的 wrapper；单元格溢出提示同为 popper 但锚定被悬停单元格，故在旋转态禁用（其 Floating UI 锚点基于视口，在旋转框内不可能正确）。`--toolbar-height` 由 `.tableShell` 与 `.landscapePortalRoot` 共用一处声明。
+   - **覆盖加固。** 首帧提交即旋转（layout vs passive effect）、媒体查询与 `visualViewport` 重新求值、标准帧自动滚动方向、两帧命中测试 fail-closed 守卫、非零旋转阴影偏移、旋转下界的内容宽度项、RTL 配对下界、640px 上限值、旋转冻结阴影与键盘缩放接线、同视口只变指针的压缩对照、同一挂载树上的流式→落定、基础表格身份、低于上限的自适应宽、touchmove 监听移除同一性，以及 window `pointermove` 解除抑制序列。
 
 ## 验收标准
 

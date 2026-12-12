@@ -13,6 +13,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import {
+  ThemeProvider,
+  WebShellThemeId,
+  type WebShellTheme,
+} from '../../themeContext';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
 import { Markdown } from './Markdown';
 
@@ -65,7 +70,10 @@ function setViewport(width: number, height: number, coarse: boolean) {
   }));
 }
 
-function renderInShell(node: ReactNode) {
+function renderInShell(
+  node: ReactNode,
+  theme: WebShellTheme = WebShellThemeId.Dark,
+) {
   const container = document.createElement('div');
   const appRoot = document.createElement('div');
   appRoot.dataset.webShellAppRoot = '';
@@ -78,12 +86,28 @@ function renderInShell(node: ReactNode) {
   act(() => {
     root.render(
       <WebShellPortalRootContext.Provider value={portalRoot}>
-        <I18nProvider language="en">{node}</I18nProvider>
+        <ThemeProvider value={theme}>
+          <I18nProvider language="en">{node}</I18nProvider>
+        </ThemeProvider>
       </WebShellPortalRootContext.Provider>,
     );
   });
   mounted.push({ root, container, portalRoot });
-  return { container, portalRoot };
+  return {
+    container,
+    portalRoot,
+    rerender(next: ReactNode) {
+      act(() => {
+        root.render(
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <ThemeProvider value={theme}>
+              <I18nProvider language="en">{next}</I18nProvider>
+            </ThemeProvider>
+          </WebShellPortalRootContext.Provider>,
+        );
+      });
+    },
+  };
 }
 
 function touchEvent(
@@ -141,6 +165,10 @@ describe('streaming anti-flicker and settled adaptive columns', () => {
       />,
     );
     const streamingTable = streaming.container.querySelector('table');
+    // Pin that the plain table is what rendered: an advanced table would also
+    // lack the streaming marker, so the marker alone cannot catch it.
+    expect(streamingTable).not.toBeNull();
+    expect(streamingTable?.querySelectorAll('col')).toHaveLength(0);
     expect(streamingTable?.dataset.streamingTable).toBe('true');
     expect(streamingTable?.className).toContain('tableStreaming');
     expect(
@@ -155,8 +183,47 @@ describe('streaming anti-flicker and settled adaptive columns', () => {
       />,
     );
     const basicTable = staticBasic.container.querySelector('table');
+    expect(basicTable).not.toBeNull();
+    expect(basicTable?.querySelectorAll('col')).toHaveLength(0);
     expect(basicTable?.dataset.streamingTable).toBeUndefined();
     expect(basicTable?.className).not.toContain('tableStreaming');
+  });
+
+  it('upgrades the same mounted tree from the streaming table to adaptive columns when streaming settles', () => {
+    const tree = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={true}
+      />,
+    );
+    expect(tree.container.querySelector('table')?.className).toContain(
+      'tableStreaming',
+    );
+    expect(
+      tree.container.querySelector('button[aria-label="Fullscreen"]'),
+    ).toBeNull();
+
+    // Same root, same element identity: only isStreaming flips. Dropping
+    // effectiveTableMode from the components memo deps would freeze the
+    // finished message on the plain streaming table.
+    tree.rerender(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+    const settledTable = tree.container.querySelector('table');
+    expect(settledTable?.className).not.toContain('tableStreaming');
+    expect(settledTable?.dataset.streamingTable).toBeUndefined();
+    expect(
+      tree.container.querySelector('button[aria-label="Fullscreen"]'),
+    ).not.toBeNull();
+    const cols = Array.from(tree.container.querySelectorAll('col'));
+    expect(cols).toHaveLength(5);
+    expect(cols[3]?.style.width).toContain('100cqw');
+    expect(cols[4]?.style.width).toContain('100cqw');
   });
 
   it('sizes settled EnhancedMarkdownTable columns adaptively and resets manual widths via Reset', () => {
@@ -196,6 +263,21 @@ describe('streaming anti-flicker and settled adaptive columns', () => {
       scopeResize.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     });
     expect(cols()[4]?.style.width).toContain('100cqw');
+
+    // A column whose content fits below the cap must auto-fit to its own
+    // width, not to MAX_COLUMN_WIDTH: 640px alone cannot tell the two apart.
+    const branchResize = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize 目标分支"]',
+    )!;
+    act(() => {
+      branchResize.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(cols()[3]?.style.width).toBe('373px');
+    expect(Number.parseInt(cols()[3]!.style.width, 10)).toBeLessThan(640);
+    act(() => {
+      branchResize.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(cols()[3]?.style.width).toContain('100cqw');
 
     // Resize manually and verify Reset in Custom columns clears manual widths
     const baseScopeWidth = Number(scopeResize.getAttribute('aria-valuenow'));
@@ -272,7 +354,9 @@ describe('mobile portrait fullscreen landscape stage', () => {
 
   it('compresses wide columns to their header floor only inside the rotated stage', () => {
     const wideColumnFloors = (rotated: boolean) => {
-      setViewport(rotated ? 390 : 1280, rotated ? 844 : 800, rotated);
+      // Same viewport for both arms; only the pointer type varies, so a
+      // mis-wiring to the width or height input cannot stay green.
+      setViewport(390, 844, rotated);
       const { container, portalRoot } = renderInShell(
         <Markdown
           content={SUMMARY_TABLE_MARKDOWN}
@@ -303,7 +387,7 @@ describe('mobile portrait fullscreen landscape stage', () => {
     expect(rotated.scope).toBeLessThan(unrotated.scope);
   });
 
-  it('compensates scroll by the rotated right-edge delta when a row detail opens in the rotated stage', () => {
+  it('compensates the in-rotation scroller by the rotated right-edge delta when a row detail opens', () => {
     setViewport(390, 844, true);
     const { container, portalRoot } = renderInShell(
       <Markdown
@@ -316,12 +400,13 @@ describe('mobile portrait fullscreen landscape stage', () => {
     const dialog = portalRoot.querySelector<HTMLElement>(
       '[role="dialog"][data-table-fullscreen-landscape="true"]',
     )!;
-    // The anchor walks up from the shell, and the fullscreen dialog clips
-    // rather than scrolls, so the compensation takes the window fallback —
-    // same path as the unrotated stage.
     const scrollBySpy = vi
       .spyOn(window, 'scrollBy')
       .mockImplementation(() => {});
+    // The delta is in logical block coordinates, so only the scroller that
+    // rotates with the content may receive it; the window is a physical axis.
+    const scroller = dialog.querySelector<HTMLElement>('[tabindex="0"]')!;
+    scroller.scrollTop = 40;
 
     const detailsButton = dialog.querySelector<HTMLButtonElement>(
       'button[aria-label="View details for row 2"]',
@@ -340,13 +425,158 @@ describe('mobile portrait fullscreen landscape stage', () => {
       detailsButton.click();
     });
 
-    expect(scrollBySpy).toHaveBeenCalledWith(0, 30);
+    expect(scroller.scrollTop).toBe(70);
+    expect(scrollBySpy).not.toHaveBeenCalled();
     expect(detailsButton.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('mirrors the app theme onto the rotated stage portal root so portalled surfaces resolve the dark tokens', () => {
+    setViewport(390, 844, true);
+    const landscapeRootOf = (theme: WebShellTheme) => {
+      const { container, portalRoot } = renderInShell(
+        <Markdown
+          content={SUMMARY_TABLE_MARKDOWN}
+          tableMode="advanced"
+          isStreaming={false}
+        />,
+        theme,
+      );
+      clickButton(container, 'Fullscreen');
+      const root = portalRoot.querySelector<HTMLElement>(
+        '[data-web-shell-portal-root]',
+      )!;
+      expect(root.hasAttribute('data-web-shell-shadcn')).toBe(true);
+      return root;
+    };
+
+    // globals.css switches the token set only when this scope element itself
+    // carries `.dark`; inheriting from the outer root is not enough.
+    expect(
+      landscapeRootOf(WebShellThemeId.Dark).classList.contains('dark'),
+    ).toBe(true);
+    expect(
+      landscapeRootOf(WebShellThemeId.Light).classList.contains('dark'),
+    ).toBe(false);
+  });
+
+  it('auto-fits on double-click even when the resize gesture carries pointer drift', () => {
+    const { container } = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+    const cols = () => Array.from(container.querySelectorAll('col'));
+    const handle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize 核心范围"]',
+    )!;
+    const driftDoubleClick = () => {
+      act(() => {
+        handle.dispatchEvent(
+          new MouseEvent('mousedown', {
+            bubbles: true,
+            button: 0,
+            clientX: 200,
+          }),
+        );
+      });
+      act(() => {
+        window.dispatchEvent(
+          new MouseEvent('mousemove', { bubbles: true, clientX: 202 }),
+        );
+        window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+      act(() => {
+        handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      });
+    };
+
+    expect(cols()[4]?.style.width).toContain('100cqw');
+    driftDoubleClick();
+    expect(cols()[4]?.style.width).toBe('640px');
+    driftDoubleClick();
+    expect(cols()[4]?.style.width).toContain('100cqw');
+  });
+
+  it('does not freeze a flexible column when a plain click carries sub-slop drift', () => {
+    const { container } = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+    const handle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize 核心范围"]',
+    )!;
+    act(() => {
+      handle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 200 }),
+      );
+    });
+    act(() => {
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 201 }),
+      );
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    const cols = Array.from(container.querySelectorAll('col'));
+    expect(cols[4]?.style.width).toContain('100cqw');
+  });
+
+  it('persists a keyboard resize that lands exactly on baseWidth and pins auto-fit when it equals baseWidth', () => {
+    const { container } = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+    const cols = () => Array.from(container.querySelectorAll('col'));
+    const handle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize 核心范围"]',
+    )!;
+    // jsdom reports a zero header rect, so the keyboard path starts from the
+    // column's adaptive baseWidth: one step down and one back up lands on it.
+    act(() => {
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowLeft' }),
+      );
+    });
+    const shrunk = cols()[4]?.style.width;
+    expect(shrunk).toMatch(/^\d+px$/);
+    act(() => {
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
+      );
+    });
+    expect(cols()[4]?.style.width).toMatch(/^\d+px$/);
+    expect(cols()[4]?.style.width).not.toBe(shrunk);
+
+    // A table whose columns all fit has autoFitWidth === baseWidth; the first
+    // double-click must still pin a manual width rather than no-op.
+    const short = renderInShell(
+      <Markdown
+        content={'| A | B |\n| :-- | :-- |\n| x | y |'}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+    const shortHandle = short.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize A"]',
+    )!;
+    const shortCols = () => Array.from(short.container.querySelectorAll('col'));
+    expect(shortCols()[1]?.style.width).toContain('100cqw');
+    act(() => {
+      shortHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(shortCols()[1]?.style.width).toMatch(/^\d+px$/);
   });
 
   it('positions the first-column context menu on the rotated stage axes and clamps against the swapped extents', () => {
     const menuOrigin = (rotated: boolean, clientX: number, clientY: number) => {
-      setViewport(rotated ? 390 : 1280, rotated ? 844 : 800, rotated);
+      setViewport(390, 844, rotated);
       const { container, portalRoot } = renderInShell(
         <Markdown
           content={SUMMARY_TABLE_MARKDOWN}
@@ -381,9 +611,10 @@ describe('mobile portrait fullscreen landscape stage', () => {
     // The clamp runs against the stage's swapped extents (844 inline, 390
     // block), not the physical viewport's 390 x 844.
     expect(menuOrigin(true, 10, 800)).toEqual({ left: '618px', top: '312px' });
-    // Unrotated fullscreen keeps raw viewport coordinates and extents.
+    // Unrotated fullscreen keeps raw viewport coordinates and extents: at
+    // 390px wide the horizontal clamp bites first (390 - 220 - 6 = 164).
     expect(menuOrigin(false, 300, 200)).toEqual({
-      left: '300px',
+      left: '164px',
       top: '200px',
     });
   });
@@ -532,6 +763,78 @@ describe('mobile portrait fullscreen landscape stage', () => {
     });
     const cols = Array.from(dialog.querySelectorAll('col'));
     expect(cols[1]?.style.width).toBe('170px');
+
+    // Keyboard resize on an unresized column reads the header's rotated inline
+    // size (rect.height = 133), not rect.width (40).
+    const sessionHeader = dialog.querySelector<HTMLElement>(
+      'thead th:nth-child(3)',
+    )!;
+    vi.spyOn(sessionHeader, 'getBoundingClientRect').mockReturnValue(
+      rect(312, 160, 40, 133),
+    );
+    const sessionHandle = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize 子会话"]',
+    )!;
+    act(() => {
+      sessionHandle.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
+      );
+    });
+    expect(Array.from(dialog.querySelectorAll('col'))[2]?.style.width).toBe(
+      '149px',
+    );
+  });
+
+  it('positions the frozen-column shadow on the rotated block axis inside the rotated stage', () => {
+    setViewport(390, 844, true);
+    const { container, portalRoot } = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+    clickButton(container, 'Fullscreen');
+    const dialog = portalRoot.querySelector<HTMLElement>(
+      '[role="dialog"][data-table-fullscreen-landscape="true"]',
+    )!;
+    const shell = dialog.querySelector<HTMLElement>('[class*="tableShell"]')!;
+    const firstHeader = dialog.querySelectorAll<HTMLElement>('thead th')[1]!;
+    Object.defineProperty(shell, 'clientLeft', {
+      configurable: true,
+      value: 2,
+    });
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue({
+      top: 20,
+    } as DOMRect);
+    vi.spyOn(firstHeader, 'getBoundingClientRect').mockReturnValue({
+      top: 40,
+      bottom: 160,
+    } as DOMRect);
+
+    act(() => {
+      firstHeader.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 340,
+          clientY: 100,
+        }),
+      );
+    });
+    const freezeItem = Array.from(
+      dialog.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.includes('Freeze first column'))!;
+    act(() => {
+      freezeItem.click();
+    });
+
+    // Rotated: headerRect.bottom - shellRect.top - clientLeft = 160 - 20 - 2.
+    // Passing `false` for the rotated flag would use rect.right instead.
+    expect(
+      dialog.querySelector<HTMLElement>('[class*="frozenColumnShadow"]')?.style
+        .left,
+    ).toBe('138px');
   });
 
   it('suppresses stationary-pointer overflow tooltips after clicking Fullscreen until the pointer moves, but never for keyboard activation', () => {
@@ -585,7 +888,10 @@ describe('mobile portrait fullscreen landscape stage', () => {
     });
     expect(portalRoot.querySelector('[role="tooltip"]')).toBeNull();
 
-    // Moving the pointer clears suppression so hovering opens the tooltip
+    // Moving the pointer away clears suppression, then moving back to the
+    // click point and hovering there must open the tooltip: at that coordinate
+    // the mouseover handler's own tolerance check would keep it suppressed, so
+    // only the window pointermove listener can release the ref.
     act(() => {
       window.dispatchEvent(
         new MouseEvent('pointermove', {
@@ -594,10 +900,17 @@ describe('mobile portrait fullscreen landscape stage', () => {
           clientY: 180,
         }),
       );
+      window.dispatchEvent(
+        new MouseEvent('pointermove', {
+          bubbles: true,
+          clientX: 200,
+          clientY: 180,
+        }),
+      );
       overflowCell.dispatchEvent(
         new MouseEvent('mouseover', {
           bubbles: true,
-          clientX: 230,
+          clientX: 200,
           clientY: 180,
         }),
       );
@@ -818,6 +1131,8 @@ describe('touch scroll vs tap vs long-press range selection', () => {
 
     // Long press (300ms) enters drag range selection and attaches the
     // non-passive touchmove listener synchronously in the same act tick.
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
     const dragMove = touchEvent('touchmove', [{ clientX: 50, clientY: 50 }]);
     act(() => {
       first.dispatchEvent(
@@ -842,6 +1157,16 @@ describe('touch scroll vs tap vs long-press range selection', () => {
       window.dispatchEvent(afterEndMove);
     });
     expect(afterEndMove.defaultPrevented).toBe(false);
+
+    // defaultPrevented alone cannot tell cleanup from a cleared draggingRef:
+    // pin that the very handler that was attached is the one removed.
+    const added = addSpy.mock.calls.filter(([type]) => type === 'touchmove');
+    const removed = removeSpy.mock.calls.filter(
+      ([type]) => type === 'touchmove',
+    );
+    expect(added).toHaveLength(1);
+    expect(removed).toHaveLength(1);
+    expect(removed[0]![1]).toBe(added[0]![1]);
   });
 
   it('cancels a pending touch-hold timer on touchcancel, window blur, and hidden visibilitychange', () => {
@@ -978,5 +1303,69 @@ describe('CSS contracts for streaming table and landscape fullscreen', () => {
       deadMaxWidthProps.push(decl.value);
     });
     expect(deadMaxWidthProps).toEqual([]);
+  });
+
+  it('keeps settled basic tables auto-sized and scopes the rotated popper override to menu surfaces with !important', () => {
+    const markdownCss = postcss.parse(
+      readFileSync(resolve(__dirname, './Markdown.module.css'), 'utf8'),
+    );
+    let settledLayout: string | undefined;
+    markdownCss.walkRules((rule) => {
+      if (rule.selectors.includes('.table')) {
+        rule.walkDecls('table-layout', (decl) => {
+          settledLayout = decl.value;
+        });
+      }
+    });
+    // Acceptance criterion 1: settled basic tables and HTML exports stay
+    // auto-sized; only the streaming variant is fixed.
+    expect(settledLayout).toBe('auto');
+
+    const enhancedCss = postcss.parse(
+      readFileSync(
+        resolve(__dirname, './EnhancedMarkdownTable.module.css'),
+        'utf8',
+      ),
+    );
+    const popperRules: Array<{
+      selector: string;
+      decls: postcss.Declaration[];
+    }> = [];
+    enhancedCss.walkRules((rule) => {
+      if (rule.selector.includes('data-radix-popper-content-wrapper')) {
+        const decls: postcss.Declaration[] = [];
+        rule.walkDecls((decl) => decls.push(decl));
+        popperRules.push({ selector: rule.selector, decls });
+      }
+    });
+    expect(popperRules).toHaveLength(1);
+    const override = popperRules[0]!;
+    // Scoped to the menu surfaces: the cell overflow tooltip is a popper too
+    // and must not be pinned to the toolbar slot.
+    expect(override.selector).toContain("[data-slot='popover-content']");
+    expect(override.selector).toContain("[data-slot='dropdown-menu-content']");
+    expect(override.selector).not.toContain('tooltip-content');
+    // Floating UI writes inline styles, so every declaration must win.
+    const byProp = new Map(override.decls.map((d) => [d.prop, d]));
+    for (const prop of [
+      'position',
+      'top',
+      'right',
+      'left',
+      'bottom',
+      'transform',
+    ]) {
+      expect({ prop, important: byProp.get(prop)?.important }).toEqual({
+        prop,
+        important: true,
+      });
+    }
+    expect(byProp.get('position')?.value).toBe('fixed');
+    expect(byProp.get('transform')?.value).toBe('none');
+    expect(byProp.get('left')?.value).toBe('auto');
+    expect(byProp.get('bottom')?.value).toBe('auto');
+    expect(byProp.get('top')?.value).toContain('--toolbar-height');
+    expect(byProp.get('top')?.value).toContain('env(safe-area-inset-right');
+    expect(byProp.get('right')?.value).toContain('env(safe-area-inset-bottom');
   });
 });
