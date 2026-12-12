@@ -29,6 +29,9 @@ export function managedTrajectoryContribution(
         provider={host.provider}
         sessionId={host.sessionId}
         clientId={host.clientId}
+        session={
+          host.capabilities ? { capabilities: host.capabilities } : undefined
+        }
       />
     ),
   };

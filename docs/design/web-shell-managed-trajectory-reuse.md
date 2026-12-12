@@ -129,12 +129,13 @@ S1 extension contract; hosts whose stub provider lacks the transcript surface
 simply do not offer the entry). The contribution renders
 `ManagedTrajectoryView` with the neutral host's provider/sessionId/clientId.
 
-The shared host carries no session summary, so the view's `session` prop is
-optional: when omitted, the diagnostics capability gate falls back to the
-provider's diagnostics surface (`provider.diagnostics !== undefined`). Every
-read stays server-authorized; a denied or unavailable diagnostics read
-degrades to "no timing frames" exactly as with the summary-declared gate.
-Hosts that do have the summary should pass it for server-declared gating.
+The shared host carries the selected session's capability declarations
+(S1 `eb76300200f8`), and the contribution passes them to the view's optional
+`session` prop. While the summary is still loading the prop is absent and the
+diagnostics capability gate falls back to the provider's diagnostics surface
+(`provider.diagnostics !== undefined`). Every read stays server-authorized; a
+denied or unavailable diagnostics read degrades to "no timing frames" exactly
+as with the summary-declared gate.
 
 The entry title/hint reuse the daemon panel's existing i18n keys
 (`trajectory.title`, `trajectory.description`); no new locale keys are added.
@@ -224,9 +225,6 @@ The daemon wiring (`main.tsx` right-panel items, `openTrajectoryPanel`,
 
 ## Open questions
 
-- S1: whether the shared host should carry the selected session's capability
-  declarations so the diagnostics gate is server-declared rather than
-  provider-surface fallback (proposed; the fallback is safe and degrades).
 - S2: item-derived record identity stamping (row-key stability across page
   prepends); whether a future contract exposes historical execution starts
   for waterfall bars.

@@ -26,10 +26,10 @@ export interface ManagedTrajectoryViewProps {
   sessionId: string;
   clientId: string;
   /**
-   * The selected session's capability declarations; gates timing reads.
-   * Hosts without the summary (the shared right-panel host carries only the
-   * provider) may omit it: the diagnostics gate then falls back to the
-   * provider's diagnostics surface, and every read stays server-authorized.
+   * The selected session's capability declarations; gates timing reads. The
+   * shared right-panel host passes them once loaded; while absent (loading)
+   * the diagnostics gate falls back to the provider's diagnostics surface,
+   * and every read stays server-authorized.
    */
   session?: Pick<ManagedAgentSessionSummary, 'capabilities'>;
 }

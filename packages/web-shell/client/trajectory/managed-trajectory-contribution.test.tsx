@@ -222,6 +222,12 @@ describe('managedTrajectoryContribution in the shared right panel', () => {
           <ManagedRightPanel
             reader={reader}
             provider={provider}
+            capabilities={{
+              canSend: false,
+              canCancel: false,
+              diagnostics: true,
+            }}
+            running={false}
             sessionId="s1"
             clientId="client-1"
             onClose={vi.fn()}

@@ -109,11 +109,11 @@ contribution per slice here, from its own module」）。本切片只增一个 i
 provider 字段门控；stub provider 无转录面的宿主自然不出现该入口）。贡献项
 以中立 host 的 provider/sessionId/clientId 渲染 `ManagedTrajectoryView`。
 
-共享 host 不带会话 summary，因此视图的 `session` prop 可选：省略时
-diagnostics 能力门控回退到 provider 的 diagnostics 面
-（`provider.diagnostics !== undefined`）。每个读仍由服务端授权；被拒或不可用
-的 diagnostics 读与 summary 声明门控一样降级为「无计时帧」。持有 summary 的
-宿主应传入以做服务端声明门控。
+共享 host 携带所选会话的能力声明（S1 `eb76300200f8`），贡献项将其传给视图
+可选的 `session` prop。summary 仍在加载时 prop 缺席，diagnostics 能力门控
+回退到 provider 的 diagnostics 面（`provider.diagnostics !== undefined`）。
+每个读仍由服务端授权；被拒或不可用的 diagnostics 读与 summary 声明门控一样
+降级为「无计时帧」。
 
 入口 title/hint 复用 daemon 面板既有 i18n 键（`trajectory.title`、
 `trajectory.description`）；不新增 locale 键。daemon 接线（`main.tsx` 右栏
@@ -183,7 +183,5 @@ diagnostics 能力门控回退到 provider 的 diagnostics 面
 
 ## 开放问题
 
-- S1：共享 host 是否应携带所选会话的能力声明，使 diagnostics 门控为服务端
-  声明而非 provider 面回退（已提议；回退安全且可降级）。
 - S2：item 派生的记录身份打标（跨页前插的行键稳定性）；未来契约是否暴露历史
   执行起点以画瀑布条。
