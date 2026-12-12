@@ -347,7 +347,7 @@ fn last_recoverable_json_object(line: &[u8]) -> Result<Option<&[u8]>, ()> {
 
 /// Raw depth-1 timestamp extraction for an unrecoverable trailing line whose
 /// UTF-16 length exceeds JS's 64 KiB JSON.parse threshold.
-fn raw_last_top_level_timestamp(line: &[u8]) -> Option<String> {
+fn raw_last_top_level_timestamp(line: &[u8]) -> Result<Option<String>, ()> {
     let mut depth = 0i32;
     let mut last = None;
     let mut i = 0usize;
@@ -373,9 +373,16 @@ fn raw_last_top_level_timestamp(line: &[u8]) -> Option<String> {
                                 // or bad escapes) and fall back to raw text.
                                 let raw = &line[val_tok.token_start..val_tok.next];
                                 let value = if val_tok.has_escape {
-                                    JsonParser::new(raw).parse_string().unwrap_or_else(|_| {
-                                        String::from_utf8_lossy(&raw[1..raw.len() - 1]).into_owned()
-                                    })
+                                    match JsonParser::new(raw).parse_string() {
+                                        Ok(value) => value,
+                                        // JS can decode lone surrogates and replacement characters
+                                        // that Rust cannot represent or parse from the raw bytes.
+                                        Err(_) if JsonParser::new(raw).skip_string().is_ok() => {
+                                            return Err(())
+                                        }
+                                        Err(_) => String::from_utf8_lossy(&raw[1..raw.len() - 1])
+                                            .into_owned(),
+                                    }
                                 } else {
                                     String::from_utf8_lossy(&raw[1..raw.len() - 1]).into_owned()
                                 };
@@ -398,7 +405,7 @@ fn raw_last_top_level_timestamp(line: &[u8]) -> Option<String> {
         }
         i += 1;
     }
-    last
+    Ok(last)
 }
 
 fn recovered_object_timestamp(fragment: &[u8]) -> Result<Option<String>, ()> {
@@ -420,7 +427,7 @@ fn parse_malformed_usage_line(
     // readline segment (`raw_line`), before `.trim()`.
     let over_js_parse_limit = utf16_len_lossy_exceeds(raw_line, 64 * 1024);
     let top_timestamp = if over_js_parse_limit {
-        raw_last_top_level_timestamp(trimmed)
+        raw_last_top_level_timestamp(trimmed)?
     } else {
         recovered_tail
             .map(recovered_object_timestamp)
@@ -3742,7 +3749,17 @@ mod tests {
     }
 
     #[test]
+    fn usage_strings_round_trip_without_readline_separators() {
+        let value = "\\\"\u{2028}\u{2029}中文\\u2028";
+        let mut out = Vec::new();
+        write_json_str(&mut out, value).unwrap();
+        assert!(!has_unicode_line_sep(&out));
+        assert_eq!(JsonParser::new(&out).parse_string().unwrap(), value);
+    }
+
+    #[test]
     fn raw_large_tail_timestamp_matches_js_colon_spacing() {
+        assert!(raw_last_top_level_timestamp(br#"{"timestamp":"a\ud800","#).is_err());
         let pad = "x".repeat(64 * 1024);
         // JS `extractLastTopLevelTimestamp` skips spaces/tabs on both sides of
         // the colon, so every one of these must capture the depth-1 value.
@@ -3750,19 +3767,21 @@ mod tests {
             let input =
                 format!("{{\"timestamp\"{sep}:\"2026-12-01T10:00:00.000Z\",\"pad\":\"{pad}\",}}");
             assert_eq!(
-                raw_last_top_level_timestamp(input.as_bytes()).as_deref(),
+                raw_last_top_level_timestamp(input.as_bytes())
+                    .unwrap()
+                    .as_deref(),
                 Some("2026-12-01T10:00:00.000Z"),
                 "separator {sep:?}"
             );
         }
         // No colon: JS does not capture.
         let missing = format!("{{\"timestamp\" \"2026-12-01T10:00:00.000Z\",\"pad\":\"{pad}\",}}");
-        assert_eq!(raw_last_top_level_timestamp(missing.as_bytes()), None);
+        assert_eq!(raw_last_top_level_timestamp(missing.as_bytes()), Ok(None));
         // Depth-2 only: JS does not capture.
         let nested = format!(
             "{{\"payload\":{{\"timestamp\":\"2026-12-01T10:00:00.000Z\"}},\"pad\":\"{pad}\",}}"
         );
-        assert_eq!(raw_last_top_level_timestamp(nested.as_bytes()), None);
+        assert_eq!(raw_last_top_level_timestamp(nested.as_bytes()), Ok(None));
     }
 
     fn usage_result_bytes(result: &UsageFileResult) -> Vec<u8> {
@@ -4254,20 +4273,26 @@ mod tests {
             "{{\"timestamp\":\"2026-12-01T10:10:00.000Z\",\"pad\":\"{pad}\",\"timestamp\":\"2026\tbad\","
         );
         assert_eq!(
-            raw_last_top_level_timestamp(tab_line.as_bytes()).as_deref(),
+            raw_last_top_level_timestamp(tab_line.as_bytes())
+                .unwrap()
+                .as_deref(),
             Some("2026\tbad")
         );
         let esc_line = format!(
             "{{\"timestamp\":\"2026-12-01T10:10:00.000Z\",\"pad\":\"{pad}\",\"timestamp\":\"2026\\x41bad\","
         );
         assert_eq!(
-            raw_last_top_level_timestamp(esc_line.as_bytes()).as_deref(),
+            raw_last_top_level_timestamp(esc_line.as_bytes())
+                .unwrap()
+                .as_deref(),
             Some("2026\\x41bad")
         );
         let valid_u =
             format!("{{\"pad\":\"{pad}\",\"timestamp\":\"2026-12-01T10:15:00.000\\u005A\",");
         assert_eq!(
-            raw_last_top_level_timestamp(valid_u.as_bytes()).as_deref(),
+            raw_last_top_level_timestamp(valid_u.as_bytes())
+                .unwrap()
+                .as_deref(),
             Some("2026-12-01T10:15:00.000Z")
         );
     }

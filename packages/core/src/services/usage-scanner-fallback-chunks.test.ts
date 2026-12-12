@@ -427,6 +427,20 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     );
   });
 
+  it('defers unrepresentable escaped timestamps in large torn tails to JS', async () => {
+    const sessionId = '50000000-0000-4000-8000-000000000017';
+    const cwd = '/repo/surrogate';
+    const timestamp = '2026-12-01T10:00:00.000Z';
+    const file = transcript(sessionId, [
+      JSON.stringify({ sessionId, cwd, timestamp }),
+      apiLine(sessionId, cwd, timestamp),
+      `{"nested":{"timestamp":"2026-12-01T10:02:00.000Z"},"timestamp":"2026-12-01T10:05:00.000Z\\u0000\\ud800","pad":"${'x'.repeat(70_000)}",`,
+    ]);
+    const records = await expectNativeParity([file], [file]);
+    expect(records).toHaveLength(1);
+    expect(records[0]?.durationMs).toBe(300_000);
+  });
+
   it('honors the readline flag in both directions on any host', async () => {
     const sessionId = '50000000-0000-4000-8000-000000000013';
     const cwd = '/repo/forced-flag';
