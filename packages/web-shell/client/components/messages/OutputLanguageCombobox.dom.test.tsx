@@ -245,6 +245,14 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       typeDraft(input, '日本');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenLastCalledWith('Japanese');
+
+      // A prefix differing in case reaches the same branch through its value
+      // comparison, so normalization inside that branch is pinned too — the
+      // CJK prefix above survives it because case does not apply there. The
+      // target differs from every earlier commit so dedup cannot answer for it.
+      typeDraft(input, 'engl');
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenLastCalledWith('English');
     } finally {
       portalRoot.remove();
     }
