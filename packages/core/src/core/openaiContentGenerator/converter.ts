@@ -1362,7 +1362,13 @@ function convertOpenAITextToParts(
       const demoter = requestContext.leadingThinkingBlockDemoter;
       if (demoter) {
         requestContext.leadingThinkingBlockDemoter = undefined;
-        text = demoter.release() + text;
+        // Settle the held buffer as reasoning: `release()` would hand back the
+        // raw `<thinking>…</thinking>` bytes, which the later content-only
+        // guard rejects as a leak and which drops the answer this chunk
+        // carries. A buffer that never balanced still surfaces as a leak.
+        const settled = demoter.flush(true);
+        if (settled.unclosed) throwProtocolTagLeak(requestContext);
+        return [...settled.parts, ...(text ? [{ text }] : [])];
       }
     }
     return text ? [{ text }] : [];
@@ -1677,9 +1683,10 @@ export function convertOpenAIChunkToLlm(
       requestContext.hasStructuredReasoningContent !== true &&
       requestContext.hasThinkingTagInReasoning !== true;
     const blockOnlyIsReasoning =
-      choice.finish_reason === 'tool_calls' ||
-      Boolean(choice.delta?.tool_calls?.length) ||
-      toolCallParser.getCompletedToolCalls().length > 0;
+      Boolean(choice.finish_reason) &&
+      (choice.finish_reason === 'tool_calls' ||
+        Boolean(choice.delta?.tool_calls?.length) ||
+        toolCallParser.getCompletedToolCalls().length > 0);
     if (typeof choice.delta?.content === 'string') {
       const rawContent = choice.delta.content;
       const replayState = requestContext.textDeltaState;
@@ -1725,17 +1732,19 @@ export function convertOpenAIChunkToLlm(
         const drainedWhitespace =
           requestContext.trailingThinkingTagFilter?.drainWhitespace() ?? '';
         // A content-only hold from before the reasoning channel appeared is
-        // released ahead of the takeover; the tagged parser owns only what
-        // follows it.
-        const demotedLeadingText =
-          requestContext.leadingThinkingBlockDemoter?.release() ?? '';
+        // settled as reasoning ahead of the takeover; the tagged parser owns
+        // only what follows it. Handing the raw block over as visible text
+        // would trip the content-only leak guard and drop the answer.
+        const demoter = requestContext.leadingThinkingBlockDemoter;
         requestContext.leadingThinkingBlockDemoter = undefined;
+        const settled = demoter?.flush(true);
+        if (settled?.unclosed) throwProtocolTagLeak(requestContext);
         contentParts = requestContext.taggedThinkingParser.parse(
           drainedWhitespace + taggedThinkingCandidate,
           Boolean(choice.finish_reason),
         );
-        if (demotedLeadingText) {
-          contentParts.unshift({ text: demotedLeadingText });
+        if (settled?.parts.length) {
+          contentParts.unshift(...settled.parts);
         }
       } else if (normalizedContent || choice.finish_reason) {
         // Skip empty-string push mid-stream; still call on finish_reason to

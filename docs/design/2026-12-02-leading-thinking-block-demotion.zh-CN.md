@@ -55,8 +55,9 @@
    `PROTOCOL_TAG_LEAK`。短的未决 opening 前缀在 clean end 和非 streaming 下会报
    泄漏，但 finish 分片可能释放它；成对块之后被截断的后续块或前缀会原样释放，不报
    泄漏。
-4. **判定前释放**：本轮不再是 content-only（例如收到了 `reasoning_content`）；
-   缓冲区逐字交回。
+4. **作为推理结算**：本轮不再是 content-only（例如收到了 `reasoning_content`）；
+   已配对的保留块会作为 thought 部分交付，始终未配对的缓冲区仍抛出
+   `PROTOCOL_TAG_LEAK`。
 5. **capped prefix**：流仍未结束时，第一个块之前的未决 opening 前缀超过 128
    字节；缓冲区原样释放，不报泄漏，并放弃本回合的降级。最终 flush 时同一前缀会
    被判为 `unclosed`。

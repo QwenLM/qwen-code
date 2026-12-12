@@ -51,6 +51,13 @@ export class LeadingThinkingBlockDemoter {
   private pending = '';
   private decided = false;
   private unclosed = false;
+  /**
+   * Set when `unclosed` came from an unresolved opening prefix that a finish
+   * chunk already released as visible text. The converter keeps that release
+   * behaviour, so `flush()` must not turn the stale verdict back into a leak;
+   * a confirmed block that never balanced has no such release and still does.
+   */
+  private releasedPrefix = false;
   private demote = false;
   private hasAnswer = false;
   private leadingWhitespace: string[] = [];
@@ -93,32 +100,20 @@ export class LeadingThinkingBlockDemoter {
    * Flushes at a clean end. `unclosed` reports a leading block that never
    * balanced: the caller turns it into the same protocol leak the converter's
    * final pass raises on a finished stream, rather than releasing the raw tag
-   * as prose.
+   * as prose. A prefix a finish chunk already released, though, is settled:
+   * re-reading its old verdict here would reject a turn whose bytes were
+   * already delivered.
    */
   flush(blockOnlyIsReasoning = false): { parts: Part[]; unclosed: boolean } {
+    if (this.decided) {
+      return { parts: [], unclosed: this.unclosed && !this.releasedPrefix };
+    }
     const parts = this.parse('', true, blockOnlyIsReasoning);
     return { parts, unclosed: this.unclosed };
   }
 
   hasUnclosedBlock(): boolean {
     return this.unclosed;
-  }
-
-  /**
-   * Releases buffered text verbatim when the demoter is disabled mid-stream
-   * because the turn stopped being content-only.
-   */
-  release(): string {
-    const released = this.rawSegments.join('');
-    this.rawSegments = [];
-    this.rawLength = 0;
-    this.pending = '';
-    this.whitespaceRun = [];
-    this.decided = true;
-    debugLogger.debug(
-      `leading thinking block: released ${released.length} chars before a verdict`,
-    );
-    return released;
   }
 
   /**
@@ -208,6 +203,7 @@ export class LeadingThinkingBlockDemoter {
         if (!final) return false;
         if (this.thoughts.length === 0) {
           this.unclosed = true;
+          this.releasedPrefix = true;
         }
         this.decided = true;
         return true;

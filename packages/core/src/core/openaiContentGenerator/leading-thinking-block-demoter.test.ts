@@ -198,14 +198,6 @@ describe('LeadingThinkingBlockDemoter', () => {
     });
   });
 
-  it('releases buffered text verbatim on request', () => {
-    const demoter = new LeadingThinkingBlockDemoter();
-
-    expect(demoter.parse('<think>unfinished', false)).toEqual([]);
-    expect(demoter.release()).toBe('<think>unfinished');
-    expect(demoter.parse(' more', false)).toEqual([textPart(' more')]);
-  });
-
   it('discards buffered text on request', () => {
     const demoter = new LeadingThinkingBlockDemoter();
     const content = '<think>unfinished';

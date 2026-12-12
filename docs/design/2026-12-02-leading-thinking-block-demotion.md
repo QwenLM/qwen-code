@@ -68,8 +68,9 @@ the buffer instead:
    short unresolved prefix before the first block is a leak at a clean end and
    in non-streaming, but a finish chunk may release it; a later block or prefix
    truncated after a balanced one is released verbatim without a leak.
-4. **released before a verdict** — the turn stopped being content-only (for
-   example, `reasoning_content` arrived): the buffer is handed back verbatim.
+4. **settled as reasoning** — the turn stopped being content-only (for example,
+   `reasoning_content` arrived): a balanced held block is delivered as thought
+   parts, and a buffer that never balances raises `PROTOCOL_TAG_LEAK`.
 5. **capped prefix** — while the stream is still open, an unresolved opening
    prefix before the first block grows past 128 bytes: the buffer is released
    verbatim, no leak is raised, and demotion is abandoned for the turn. At a
