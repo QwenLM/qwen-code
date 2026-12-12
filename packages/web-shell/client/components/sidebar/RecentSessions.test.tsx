@@ -640,6 +640,67 @@ describe('recent sessions', () => {
     ]);
   });
 
+  it('replays the page sent with a validator even after another chunk evicts it', async () => {
+    vi.useFakeTimers();
+    const workspaces = Array.from({ length: 220 }, (_, i) => ({
+      id: `ws-${i}`,
+      cwd: `/ws-${i}`,
+      primary: i === 0,
+      trusted: true,
+    }));
+    listSessionsCatalog.mockImplementation(
+      async ({
+        workspaces,
+      }: {
+        workspaces: Array<{ workspace: string; etag?: string }>;
+      }) => ({
+        workspaces: workspaces.map(({ workspace, etag }) =>
+          etag
+            ? {
+                workspace,
+                cwd: workspace,
+                ok: true,
+                status: 304,
+                notModified: true,
+                etag,
+              }
+            : {
+                workspace,
+                cwd: workspace,
+                etag: `W/"${workspace}"`,
+                sessions:
+                  workspace === '/ws-20'
+                    ? [session('kept', '2026-10-20T12:00:00Z')]
+                    : [],
+              },
+        ),
+      }),
+    );
+    await render(
+      undefined,
+      false,
+      undefined,
+      undefined,
+      { workspaces, includeStandalone: false },
+      { batchCatalogEnabled: true },
+    );
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(11);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+
+    // The 200-page cache retained chunks 2–11. Chunk 1 completes first and
+    // evicts chunk 2 after its validators have already gone out.
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(22);
+    expect(listSessionsCatalog.mock.calls[11]![0].workspaces[0]).toEqual({
+      workspace: '/ws-0',
+    });
+    expect(listSessionsCatalog.mock.calls[12]![0].workspaces[0]).toEqual({
+      workspace: '/ws-20',
+      etag: 'W/"/ws-20"',
+    });
+    expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
+    expect(buttons().map((button) => button.title)).toEqual(['kept · ws-20']);
+  });
+
   it('clears cached validators and retries every chunk unconditionally on HTTP 400 from an older daemon', async () => {
     vi.useFakeTimers();
     const manyWorkspaces: DaemonWorkspaceCapability[] = Array.from(
