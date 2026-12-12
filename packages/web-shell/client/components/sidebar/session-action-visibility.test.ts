@@ -16,6 +16,7 @@ const DEFAULT_INLINE_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =
 /** Items that can never appear as inline buttons. */
 const DROPDOWN_ONLY_ITEMS: readonly WebShellSidebarSessionActionItem[] = [
   'archive',
+  'branch',
   'group',
   'split',
   'move',
@@ -76,6 +77,7 @@ describe('session action visibility matrix', () => {
       expect([...dropdown].sort()).toEqual([
         'archive',
         'bindPr',
+        'branch',
         'delete',
         'export',
         'group',
@@ -123,6 +125,7 @@ describe('session action visibility matrix', () => {
       expect([...dropdown].sort()).toEqual([
         'archive',
         'bindPr',
+        'branch',
         'export',
         'group',
         'move',

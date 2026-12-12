@@ -22,6 +22,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
     capabilities: {
       features: [
         'session_events',
+        'session_branch',
         'session_organization',
         'session_archive',
         'session_export',
@@ -155,6 +156,9 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await moreButton.tap();
   const sheet = page.locator('[data-web-shell-session-action-sheet]');
   await expect(sheet).toBeVisible();
+  await expect(
+    sheet.getByRole('button', { name: 'Branch chat' }),
+  ).toBeEnabled();
   await expect(sheet).toContainText(
     'Long title for touch sidebar actions testing',
   );
@@ -223,4 +227,52 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   const wsSummary = page.locator('[data-web-shell-workspace-menu-summary]');
   await expect(wsSummary).toBeVisible();
   await expect(wsSummary).toContainText(workspaceCwd);
+});
+
+test('branches the current chat and dismisses the mobile sidebar @smoke', async ({
+  page,
+}, testInfo) => {
+  const sessionId = 'mobile-branch-source';
+  const branchSessionId = 'mobile-branch-result';
+  const displayName = 'Current source chat';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId,
+    displayName,
+    capabilities: {
+      features: ['session_events', 'session_branch'],
+      workspaces: [
+        { id: 'primary', cwd: workspaceCwd, primary: true, trusted: true },
+      ],
+    },
+    branch: {
+      sessionId: branchSessionId,
+      clientId: 'mobile-branch-client',
+      displayName: 'Current source chat (Branch)',
+      events: [],
+    },
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${sessionId}?lang=en`);
+  await daemon.sse.waitForConnection(sessionId);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId }));
+  await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
+  const sidebar = page.locator('[data-sidebar-shell]');
+  await expect(sidebar).toHaveAttribute('role', 'dialog');
+  await sidebar
+    .locator('[class*="sessionRow"]')
+    .filter({ hasText: displayName })
+    .first()
+    .getByRole('button', { name: 'More actions', exact: true })
+    .tap();
+  await page
+    .locator('[data-web-shell-session-action-sheet]')
+    .getByRole('button', { name: 'Branch chat' })
+    .tap();
+  await expect(page).toHaveURL(
+    new RegExp(`/session/${branchSessionId}(?:[?#]|$)`),
+  );
+  await expect(sidebar).not.toHaveAttribute('role', 'dialog');
 });
