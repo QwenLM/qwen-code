@@ -1,0 +1,184 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import { SessionArchiveCoordinator } from './server/session-archive.js';
+
+const { stderrLines, updateSessionOrganization } = vi.hoisted(() => ({
+  stderrLines: [] as string[],
+  updateSessionOrganization: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('../utils/stdioHelpers.js', () => ({
+  writeStderrLine: (line: string) => stderrLines.push(line),
+}));
+vi.mock('./session-organization-helpers.js', () => ({
+  createSessionOrganizationService: () => ({ updateSessionOrganization }),
+}));
+
+const { createSubSessionLauncher } = await import('./create-sub-session.js');
+
+import {
+  chunk,
+  makeFakeBridge,
+  turnComplete,
+} from './__tests__/create-sub-session-fakes.js';
+
+describe('unattached sub-session permission bound (#19253)', () => {
+  const WS = '/tmp/ws-sub-session-perm';
+
+  it('threads personInitiated for regular and standalone /send spawns', async () => {
+    const fake = makeFakeBridge({
+      callerSourceTypes: { 'caller-standalone': 'standalone' },
+      restoredCallerParents: { kid: 'caller' },
+      approvalModes: { caller: 'default', kid: 'default' },
+      resumable: ['kid'],
+      events: (pid) => [chunk('done'), turnComplete(pid)],
+    });
+    const createChildWithInitialPrompt = vi.fn(
+      async (
+        request: {
+          sessionId: string;
+          parentSessionId: string;
+          promptId: string;
+          personInitiated?: boolean;
+        },
+        prompt: string,
+      ) => ({
+        session: {
+          sessionId: request.sessionId,
+          workspaceCwd: WS,
+          attached: false,
+          sourceType: 'standalone' as const,
+          sourcePersisted: true,
+          parentSessionPersisted: true,
+          modelApplied: false,
+        },
+        projectlessOutputDirectory: `${WS}/conversation-${request.sessionId}`,
+        workingDirectory: { state: 'ready' as const },
+        initialPrompt: {
+          promptId: request.promptId,
+          lastEventId: 37,
+          turn: Promise.resolve({ stopReason: 'end_turn' as const }),
+        },
+        prompt,
+      }),
+    );
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      getStandaloneSessionService: () => ({
+        createChildWithInitialPrompt,
+        resume: vi.fn(),
+        continueSession: vi.fn(async (_sessionId, dispatch) =>
+          dispatch({ bridge: fake.bridge } as never, 'caller-standalone'),
+        ),
+      }),
+    });
+
+    await launcher.launchForPerson({
+      prompt: 'human spawned',
+      callerSessionId: 'caller',
+    });
+    expect(fake.spawns[0]).toEqual(
+      expect.objectContaining({
+        parentSessionId: 'caller',
+        personInitiated: true,
+      }),
+    );
+
+    await launcher.launchForPerson({
+      prompt: 'human standalone spawned',
+      callerSessionId: 'caller-standalone',
+    });
+    expect(createChildWithInitialPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentSessionId: 'caller-standalone',
+        personInitiated: true,
+      }),
+      'human standalone spawned',
+    );
+  });
+
+  it('does not cancel a healthy streaming sub-session when first-turn or sent drain times out', async () => {
+    const fake = makeFakeBridge({
+      events: () => [chunk('still building...')],
+      blockAfterEvents: true,
+    });
+    const cancelled: string[] = [];
+    fake.bridge.cancelSession = (async (sessionId: string) => {
+      cancelled.push(sessionId);
+    }) as AcpSessionBridge['cancelSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 25,
+      sentModeDrainTimeoutMs: 25,
+    });
+
+    const first = await launcher.launch({
+      prompt: 'long build',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(first.stopReason).toBe('timeout');
+    expect(first.result).toBe('still building...');
+
+    await launcher.launch({
+      prompt: 'long background build',
+      completion: 'sent',
+      callerSessionId: 'caller',
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(cancelled).toEqual([]);
+    expect(fake.closes).toEqual([]);
+    expect(fake.kills).toEqual([]);
+  });
+
+  it('completes cleanly without cancelling when an unattended sub-session permission resolves as timeout cancellation', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [
+        {
+          v: 1,
+          type: 'permission_requested',
+          data: { sessionId: '', requestId: 'perm-1' },
+        },
+        {
+          v: 1,
+          type: 'permission_resolved',
+          data: {
+            sessionId: '',
+            requestId: 'perm-1',
+            outcome: { kind: 'cancelled', reason: 'timeout' },
+          },
+        },
+        chunk('continued after permission timeout'),
+        turnComplete(pid),
+      ],
+    });
+    const cancelled: string[] = [];
+    fake.bridge.cancelSession = (async (sessionId: string) => {
+      cancelled.push(sessionId);
+    }) as AcpSessionBridge['cancelSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 100,
+    });
+
+    const outcome = await launcher.launch({
+      prompt: 'trigger tool permission',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(outcome.stopReason).toBe('end_turn');
+    expect(outcome.result).toBe('continued after permission timeout');
+    expect(cancelled).toEqual([]);
+  });
+});
