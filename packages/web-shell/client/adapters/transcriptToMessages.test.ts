@@ -1351,12 +1351,15 @@ describe('transcriptBlocksToDaemonMessages', () => {
   });
 
   it('shows structured mid-turn inserted text without a status prefix', () => {
-    const messages = transcriptBlocksToDaemonMessages([
-      statusBlock('mid-1', '你好', 1, {
-        source: 'mid_turn_message_injected',
-        data: { sessionId: 's1', messages: ['你好'] },
-      }),
-    ]);
+    const messages = transcriptBlocksToDaemonMessages(
+      [
+        statusBlock('mid-1', '你好', 1, {
+          source: 'mid_turn_message_injected',
+          data: { sessionId: 's1', messages: ['你好'] },
+        }),
+      ],
+      { includeSourceIdentity: true },
+    );
 
     expect(messages).toEqual([
       expect.objectContaining({
@@ -1364,6 +1367,9 @@ describe('transcriptBlocksToDaemonMessages', () => {
         content: '你好',
         source: 'mid_turn_message_injected',
         data: { sessionId: 's1', messages: ['你好'] },
+        // The pinned-turn pill labels from this row, and rows only carry
+        // block ids through sourceBlockIds.
+        sourceBlockIds: ['mid-1'],
       }),
     ]);
   });

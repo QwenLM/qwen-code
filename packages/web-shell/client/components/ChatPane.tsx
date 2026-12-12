@@ -2715,6 +2715,7 @@ export function ChatPane({
                       sourceSessionId: connection.sessionId,
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
+                      pinnedPrompt: true,
                       transcriptActivity: store,
                       tailContent: followupTailContent,
                       tailKey: followupTailKey,

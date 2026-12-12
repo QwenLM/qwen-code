@@ -24,6 +24,8 @@ import {
   useDaemonConnection,
   useOptionalDaemonHistoryNavigationStore,
 } from '../daemon/session/DaemonSessionProvider';
+import { turnLabel } from '../daemon/session/turn-navigation-store';
+import type { Message } from '../adapters/types';
 import { useChatNavigationVisible } from '../hooks/useChatNavigationVisible';
 import { useI18n } from '../i18n';
 import { TurnCallsProvider, useOpenTurnCalls } from '../turnCallsContext';
@@ -33,6 +35,7 @@ import { findLatestHookStatisticsPrompt } from './messages/hook-statistics-turns
 import {
   followRangeFromRows,
   LiveTranscriptViewport,
+  readingLine,
   type TranscriptViewportProps,
   type TurnFollowRange,
 } from './TranscriptViewport';
@@ -42,6 +45,97 @@ interface ReadingAnchor {
   rowKey?: string;
   offset: number;
   callId?: string;
+}
+
+// The virtualizer remounts its rows after a seek or a resize, and a
+// measurement can land on that empty moment. Re-measure for a bounded
+// number of frames afterwards: without it the follow state (and the
+// pinned pill) would wait for an unrelated scroll to be recomputed.
+const EMPTY_MEASURE_RETRIES = 10;
+// The virtualizer also mounts its overscan rows a few frames after a seek
+// settles; re-measure while the mounted row set is still changing so the
+// late rows (the prompt row that feeds the pill's label) are not missed.
+const ROW_SETTLE_RETRIES = 8;
+
+// The prompt text of a user row by the shapes the transcript adapter emits:
+// a plain prompt (attachment-only prompts keep an empty string), a `!cmd`
+// shell prompt whose text lives in `command`, and a mid-turn insertion,
+// which the adapter emits as a system message with its text in `content`.
+const userText = (message: Message): string | undefined =>
+  message.role === 'user'
+    ? message.content
+    : message.role === 'user_shell'
+      ? message.command
+      : message.role === 'system' &&
+          message.source === 'mid_turn_message_injected'
+        ? message.content
+        : undefined;
+
+const sameSourceBlockIds = (previous: Message, next: Message): boolean => {
+  const before = previous.sourceBlockIds;
+  const after = next.sourceBlockIds;
+  if (before === after) return true;
+  if (!before || !after || before.length !== after.length) return false;
+  return before.every((id, index) => after[index] === id);
+};
+
+// The tail-rebuild predicates are module-level (not inline arrows in the
+// render body) so they keep a stable identity across renders:
+// useStableBlockMap re-runs its memo only when the messages or the key
+// actually change, not on every identical re-render.
+const turnOrdinalRebuilds = (previous: Message, next: Message): boolean =>
+  !sameSourceBlockIds(previous, next);
+const userTextRebuilds = (previous: Message, next: Message): boolean => {
+  const text = userText(next);
+  return text !== undefined && userText(previous) !== text;
+};
+
+interface BlockMapCache<V> {
+  key: unknown;
+  source: Message[];
+  map: Map<string, V>;
+}
+
+// The streamed fast path hands a new array for the transcript on every chunk,
+// replacing a single message: normally the tail, but
+// projectStreamingTailMessages also rewinds past trailing mod_log/status rows
+// to replace the streaming assistant message at a non-final index. Reusing
+// the previous map when everything else is reference-equal keeps the Map (and
+// every consumer keyed on its identity) stable across streamed renders, so
+// follow scheduling and the scroller's ResizeObserver are not rewired on
+// every chunk. The one differing message still goes through the caller's
+// predicate: a changed sourceBlockIds or user text forces a rebuild.
+function useStableBlockMap<V>(
+  enabled: boolean,
+  key: unknown,
+  messages: Message[],
+  rebuild: (source: Message[]) => Map<string, V>,
+  tailRebuilds: (previous: Message, next: Message) => boolean,
+): Map<string, V> | undefined {
+  const cache = useRef<BlockMapCache<V> | undefined>(undefined);
+  return useMemo(() => {
+    if (!enabled) {
+      cache.current = undefined;
+      return undefined;
+    }
+    const previous = cache.current;
+    let differing = -1;
+    for (let index = 0; index < messages.length; index += 1) {
+      if (previous?.source[index] === messages[index]) continue;
+      if (differing !== -1) break;
+      differing = index;
+    }
+    const reusable =
+      previous !== undefined &&
+      previous.key === key &&
+      previous.source.length > 0 &&
+      previous.source.length === messages.length &&
+      (differing === -1 ||
+        !tailRebuilds(previous.source[differing], messages[differing]));
+    const map = reusable ? previous.map : rebuild(messages);
+    cache.current = reusable ? previous : { key, source: messages, map };
+    return map;
+  }, [enabled, key, messages, rebuild, tailRebuilds]);
 }
 
 export const DaemonTranscriptViewport = forwardRef<
@@ -61,6 +155,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
 >(function DaemonSessionTranscriptViewport(
   {
     approvalOverlayActive,
+    pinnedPrompt,
     sessionViewportEnabled: _sessionViewportEnabled,
     sessionViewportComponent: _sessionViewportComponent,
     ...props
@@ -113,10 +208,12 @@ const DaemonSessionTranscriptViewport = forwardRef<
     selectSearchHit,
     continueLive,
   } = viewport;
+  const turnNavigation =
+    viewport.navigation.mode === 'ready' ||
+    viewport.navigation.mode === 'loading';
   const globalNavigation =
     !props.hideSessionTimeline &&
-    (viewport.navigation.mode === 'ready' ||
-      viewport.navigation.mode === 'loading') &&
+    turnNavigation &&
     viewport.navigation.effectiveTurnCount >=
       SESSION_TIMELINE_MIN_VISIBLE_ENTRIES;
   const root = useRef<HTMLDivElement>(null);
@@ -204,7 +301,8 @@ const DaemonSessionTranscriptViewport = forwardRef<
   };
 
   const blockOrdinal = useMemo(() => {
-    if (!globalNavigation) return undefined;
+    if (!globalNavigation && !(pinnedPrompt && turnNavigation))
+      return undefined;
     const navigation = viewport.navigation;
     const map = new Map<string, number>();
     for (const page of navigation.indexPages.values())
@@ -216,43 +314,190 @@ const DaemonSessionTranscriptViewport = forwardRef<
       if (turn.blockId) map.set(turn.blockId, navigation.totalTurns + index);
     });
     return map;
-  }, [globalNavigation, viewport.navigation]);
-  const [follow, setFollow] = useState<TurnFollowRange | undefined>(undefined);
+  }, [globalNavigation, pinnedPrompt, turnNavigation, viewport.navigation]);
+  // The prompt row of a long turn can leave the virtualizer's overscan, so the
+  // mounted rows alone cannot say which turn they belong to.
+  const rebuildTurnOrdinal = useCallback(
+    (source: Message[]) => {
+      const map = new Map<string, number>();
+      let ordinal: number | undefined;
+      for (const message of source) {
+        const ids = message.sourceBlockIds ?? [];
+        for (const id of ids) ordinal = blockOrdinal?.get(id) ?? ordinal;
+        if (ordinal !== undefined) for (const id of ids) map.set(id, ordinal);
+      }
+      return map;
+    },
+    [blockOrdinal],
+  );
+  const turnOrdinal = useStableBlockMap(
+    blockOrdinal !== undefined,
+    blockOrdinal,
+    messages,
+    rebuildTurnOrdinal,
+    turnOrdinalRebuilds,
+  );
+  // The pill's label source: each user message's text (mid-turn insertions
+  // included) by its source block id. A turn's later user message supersedes
+  // its opening prompt as the label.
+  const rebuildUserText = useCallback((source: Message[]) => {
+    const map = new Map<string, string>();
+    for (const message of source) {
+      const text = userText(message);
+      if (text !== undefined)
+        for (const id of message.sourceBlockIds ?? []) map.set(id, text);
+    }
+    return map;
+  }, []);
+  const userTextByBlock = useStableBlockMap(
+    Boolean(pinnedPrompt && turnNavigation),
+    pinnedPrompt,
+    messages,
+    rebuildUserText,
+    userTextRebuilds,
+  );
+  const [follow, setFollow] = useState<
+    | (TurnFollowRange & {
+        promptInView: boolean;
+        lastUserText?: string;
+      })
+    | undefined
+  >(undefined);
   const followFrame = useRef<number | undefined>(undefined);
+  const emptyMeasureStreak = useRef(0);
+  const lastRowSignature = useRef<string | undefined>(undefined);
+  const settleStreak = useRef(0);
   const updateFollow = useCallback(() => {
     const scroll = scroller();
-    if (!scroll || !blockOrdinal || !navigationVisible) {
+    if (
+      !scroll ||
+      !blockOrdinal ||
+      !turnOrdinal ||
+      !(navigationVisible || pinnedPrompt)
+    ) {
       setFollow(undefined);
       return;
     }
     const rect = scroll.getBoundingClientRect();
-    const next = followRangeFromRows(
-      rows().map((row) => {
-        let ordinal: number | undefined;
-        for (const id of row.dataset.sourceBlockIds?.split(',') ?? []) {
-          const mapped = blockOrdinal.get(id);
-          if (
-            mapped !== undefined &&
-            (ordinal === undefined || mapped < ordinal)
-          )
-            ordinal = mapped;
-        }
-        const bounds = row.getBoundingClientRect();
-        return { top: bounds.top, bottom: bounds.bottom, ordinal };
-      }),
-      rect.top,
-      rect.bottom,
-    );
+    const domRows = rows();
+    // The virtualizer mounts its overscan rows a few frames after a seek
+    // settles, so the row set can still be changing when the last scroll
+    // event's measurement runs. A signature change (count or end rows)
+    // marks the set as unsettled; the caller reschedules a bounded number
+    // of settle passes until it is stable.
+    const rowSignature = `${domRows.length}:${
+      domRows[0]?.dataset.sourceBlockIds ?? ''
+    }:${domRows[domRows.length - 1]?.dataset.sourceBlockIds ?? ''}`;
+    const rowsSettled = rowSignature === lastRowSignature.current;
+    lastRowSignature.current = rowSignature;
+    const measured = domRows.map((row) => {
+      const ids = row.dataset.sourceBlockIds?.split(',') ?? [];
+      let ordinal: number | undefined;
+      for (const id of ids) {
+        const mapped = turnOrdinal.get(id);
+        if (mapped !== undefined && (ordinal === undefined || mapped < ordinal))
+          ordinal = mapped;
+      }
+      const bounds = row.getBoundingClientRect();
+      return {
+        top: bounds.top,
+        bottom: bounds.bottom,
+        ordinal,
+        // A turn's collapse and outputs rows carry its prompt's block id too.
+        prompts: row.dataset.messageRowKey?.startsWith('msg:')
+          ? ids.map((id) => blockOrdinal.get(id))
+          : [],
+        userText:
+          row.dataset.messageRowKey?.startsWith('msg:') && userTextByBlock
+            ? ids
+                .map((id) => userTextByBlock.get(id))
+                .find((text) => text !== undefined)
+            : undefined,
+      };
+    });
+    // The virtualizer remounts its rows after a resize, a seek, or a
+    // pagination catch-up; an empty measurement is transient, so keep the
+    // previous follow instead of clearing it. Rows remounting fires no
+    // scroll event, so re-measure for a bounded number of frames: a
+    // settled transcript remounts within a few, and the streak stops the
+    // loop once rows come back (or gives up on a genuinely empty list).
+    if (measured.length === 0) {
+      if (
+        followFrame.current === undefined &&
+        emptyMeasureStreak.current < EMPTY_MEASURE_RETRIES
+      ) {
+        emptyMeasureStreak.current += 1;
+        followFrame.current = requestAnimationFrame(() => {
+          followFrame.current = undefined;
+          if (!restoring.current) updateFollowRef.current();
+        });
+      }
+      return;
+    }
+    emptyMeasureStreak.current = 0;
+    const range = followRangeFromRows(measured, rect.top, rect.bottom);
+    // The label is the last user message (mid-turn insertions included) whose
+    // row starts at or above the reading line — the same anchor the current
+    // turn is measured at. Only the current turn's own user row may supply
+    // the text, or a skipped prompt shape would print the previous turn's
+    // prompt under this turn's number.
+    const line = readingLine(rect.top, rect.bottom);
+    const lastUser = measured
+      .filter((row) => row.userText !== undefined && row.top <= line)
+      .pop();
+    const next = range && {
+      ...range,
+      promptInView:
+        measured.some(
+          (row) =>
+            row.prompts.includes(range.current) &&
+            row.bottom > rect.top &&
+            row.top < rect.bottom,
+        ) ||
+        (lastUser
+          ? lastUser.bottom > rect.top && lastUser.top < rect.bottom
+          : false),
+      lastUserText:
+        lastUser && lastUser.ordinal === range.current
+          ? lastUser.userText || undefined
+          : undefined,
+    };
     setFollow((previous) =>
       previous &&
       next &&
       previous.start === next.start &&
       previous.end === next.end &&
-      previous.current === next.current
+      previous.current === next.current &&
+      previous.promptInView === next.promptInView &&
+      previous.lastUserText === next.lastUserText
         ? previous
         : next,
     );
-  }, [scroller, rows, blockOrdinal, navigationVisible]);
+    // Re-measure for a bounded number of frames while the row set is still
+    // settling: the late-mounted rows above the viewport (the prompt row
+    // that feeds the label) would otherwise wait for an unrelated scroll.
+    if (
+      !rowsSettled &&
+      followFrame.current === undefined &&
+      settleStreak.current < ROW_SETTLE_RETRIES
+    ) {
+      settleStreak.current += 1;
+      followFrame.current = requestAnimationFrame(() => {
+        followFrame.current = undefined;
+        if (!restoring.current) updateFollowRef.current();
+      });
+    } else {
+      settleStreak.current = 0;
+    }
+  }, [
+    scroller,
+    rows,
+    blockOrdinal,
+    turnOrdinal,
+    userTextByBlock,
+    navigationVisible,
+    pinnedPrompt,
+  ]);
   const scheduleFollow = useCallback(() => {
     if (followFrame.current !== undefined) return;
     followFrame.current = requestAnimationFrame(() => {
@@ -319,7 +564,13 @@ const DaemonSessionTranscriptViewport = forwardRef<
         : undefined;
     appliedTarget.current = viewport.target?.token;
     if (!changedView && !changedMessages && !target) return;
-    if (changedView) anchor.current = undefined;
+    if (changedView) {
+      anchor.current = undefined;
+      // The navigation swapped views; clear the old view's follow so the
+      // pill cannot paint its prompt over the new one until the restore
+      // loop finishes and re-derives it.
+      setFollow(undefined);
+    }
     if (!historical && !target) return;
     restoring.current = true;
     let frame = 0;
@@ -395,6 +646,11 @@ const DaemonSessionTranscriptViewport = forwardRef<
       restoring.current = false;
     };
   }, [messages, viewKey, historical, viewport.target, capture, rows, scroller]);
+
+  const pinnedLabel =
+    pinnedPrompt && follow && !follow.promptInView
+      ? (follow.lastUserText ?? turnLabel(viewport.navigation, follow.current))
+      : undefined;
 
   const load = (direction: 'older' | 'newer') => {
     if (loadFrame.current !== undefined) return;
@@ -613,6 +869,21 @@ const DaemonSessionTranscriptViewport = forwardRef<
               />
             </ModRowsProvider>
           </TurnCallsProvider>
+          {pinnedLabel && (
+            <div
+              className={`${styles.pinnedPrompt} ${
+                loading || viewport.error ? styles.pinnedPromptLowered : ''
+              }`}
+              aria-hidden="true"
+            >
+              <div
+                className={styles.pinnedPromptText}
+                data-pinned-turn-prompt={follow?.current}
+              >
+                {pinnedLabel}
+              </div>
+            </div>
+          )}
           {deletion && !historical && (
             <MessageDeletionToolbar controls={deletion} />
           )}
