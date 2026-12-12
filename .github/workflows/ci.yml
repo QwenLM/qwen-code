@@ -221,6 +221,10 @@ jobs:
           DISPATCH_LINUX_RUNNER: '${{ github.event.inputs.linux_runner }}'
         run: |-
           ubuntu_runner='["ubuntu-latest"]'
+          # A fork can have same-repo PRs but cannot use the upstream pools.
+          if [[ "${GITHUB_REPOSITORY:-}" != "QwenLM/qwen-code" ]]; then
+            ECS_DISABLED=true
+          fi
           trusted_author=false
           case "${AUTHOR_ASSOCIATION}" in
             OWNER|MEMBER|COLLABORATOR) trusted_author=true ;;

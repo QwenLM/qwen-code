@@ -195,6 +195,7 @@ function evalRunsOn(expression, inputs) {
 // Executes the real pick_runner shell with the same inputs and returns the
 // selected runners exactly as CI would publish them.
 function runPickRunnerOutputs({
+  repoName = 'QwenLM/qwen-code',
   ecsDisabled,
   sameRepo,
   assoc,
@@ -206,6 +207,7 @@ function runPickRunnerOutputs({
   const outputFile = join(tmp, 'github_output');
   const result = spawnSync('bash', ['-c', pickRunner.run], {
     env: {
+      GITHUB_REPOSITORY: repoName,
       SAME_REPO: sameRepo ? 'true' : 'false',
       AUTHOR_ASSOCIATION: assoc,
       ECS_DISABLED: ecsDisabled ? 'true' : '',
@@ -428,6 +430,30 @@ describe('ci.yml classify_pr runner routing', () => {
       HOSTED,
       'kill-switch must revert even trusted runs to hosted',
     );
+  });
+
+  it('keeps all three downstream runners hosted inside a fork', () => {
+    const repoName = 'alice/qwen-code';
+    const all = (runner) => ({
+      ubuntuRunner: runner,
+      lintRunner: runner,
+      prTestRunner: runner,
+    });
+    for (const inputs of [
+      { eventName: 'pull_request', sameRepo: true, assoc: 'OWNER' },
+      { eventName: 'push' },
+      { eventName: 'merge_group' },
+      { eventName: 'workflow_dispatch', dispatch: 'self-hosted' },
+    ]) {
+      assert.deepEqual(runPickRunnerOutputs(inputs), all(ECS));
+      assert.deepEqual(
+        runPickRunnerOutputs({ ...inputs, repoName }),
+        all(HOSTED),
+        inputs.eventName,
+      );
+    }
+    const untrusted = { repoName, eventName: 'pull_request', assoc: 'NONE' };
+    assert.deepEqual(runPickRunnerOutputs(untrusted), all(HOSTED));
   });
 
   it('routes the push classifier and downstream jobs to the same pool', () => {
