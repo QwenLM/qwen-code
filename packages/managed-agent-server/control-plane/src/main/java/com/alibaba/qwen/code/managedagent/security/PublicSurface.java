@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.server.PathContainer;
 import org.springframework.web.util.ServletRequestPathUtils;
 
+import java.util.Enumeration;
 import java.util.regex.Pattern;
 
 /**
@@ -60,6 +61,9 @@ public final class PublicSurface {
     private static final Pattern TERMINAL_UPGRADE =
             Pattern.compile(TERMINAL_UPGRADE_PATH.replace("*", "[^/]+"));
 
+    /** Bearer subprotocol prefix shared by browser WebSocket ticket upgrades. */
+    public static final String BEARER_SUBPROTOCOL_PREFIX = "qwen-bearer.";
+
     /**
      * The terminal WebSocket upgrade authenticates with the single-use ticket
      * carried in the bearer subprotocol, not the tenant/signature headers a
@@ -72,5 +76,107 @@ public final class PublicSurface {
     public static boolean terminalUpgrade(HttpServletRequest request) {
         return "GET".equals(request.getMethod())
                 && TERMINAL_UPGRADE.matcher(pathWithinApplication(request)).matches();
+    }
+
+    /**
+     * Ticket-authenticated browser WebSocket upgrade on {@code GET /acp}.
+     * Plain {@code GET /acp} SSE streams (lacking {@code Sec-WebSocket-Key}),
+     * non-GET methods, and header-authenticated WebSocket upgrades (lacking a
+     * {@code qwen-bearer.*} subprotocol) remain on the authenticated header
+     * filter surface.
+     */
+    public static boolean acpTicketUpgrade(HttpServletRequest request) {
+        if (!"GET".equals(request.getMethod())
+                || !"/acp".equals(pathWithinApplication(request))) {
+            return false;
+        }
+        String wsKey = request.getHeader("Sec-WebSocket-Key");
+        String upgrade = request.getHeader("Upgrade");
+        if (wsKey == null || wsKey.isBlank()
+                || upgrade == null || !"websocket".equalsIgnoreCase(upgrade.trim())
+                || !hasUpgradeConnectionHeader(request)) {
+            return false;
+        }
+        return hasBearerSubprotocol(request);
+    }
+
+    /**
+     * Extracts the single non-blank ticket carried in
+     * {@code Sec-WebSocket-Protocol: qwen-bearer.<ticket>}. Returns {@code null}
+     * if missing, empty, duplicated, or containing whitespace.
+     */
+    public static String singleBearerSubprotocolTicket(HttpServletRequest request) {
+        Enumeration<String> headers = request.getHeaders("Sec-WebSocket-Protocol");
+        if (headers == null) {
+            return null;
+        }
+        String ticket = null;
+        while (headers.hasMoreElements()) {
+            String value = headers.nextElement();
+            if (value == null) {
+                continue;
+            }
+            for (String offered : value.split(",")) {
+                String trimmed = offered.trim();
+                if (trimmed.startsWith(BEARER_SUBPROTOCOL_PREFIX)) {
+                    if (ticket != null) {
+                        return null;
+                    }
+                    String candidate = trimmed.substring(BEARER_SUBPROTOCOL_PREFIX.length());
+                    if (candidate.isEmpty() || containsWhitespace(candidate)) {
+                        return null;
+                    }
+                    ticket = candidate;
+                }
+            }
+        }
+        return ticket;
+    }
+
+    private static boolean hasBearerSubprotocol(HttpServletRequest request) {
+        Enumeration<String> headers = request.getHeaders("Sec-WebSocket-Protocol");
+        if (headers == null) {
+            return false;
+        }
+        while (headers.hasMoreElements()) {
+            String value = headers.nextElement();
+            if (value == null) {
+                continue;
+            }
+            for (String offered : value.split(",")) {
+                if (offered.trim().startsWith(BEARER_SUBPROTOCOL_PREFIX)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasUpgradeConnectionHeader(HttpServletRequest request) {
+        Enumeration<String> headers = request.getHeaders("Connection");
+        if (headers == null) {
+            return false;
+        }
+        while (headers.hasMoreElements()) {
+            String value = headers.nextElement();
+            if (value == null) {
+                continue;
+            }
+            for (String token : value.split(",")) {
+                if ("upgrade".equalsIgnoreCase(token.trim())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsWhitespace(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            if (Character.isWhitespace(value.charAt(index))) {
+                return true;
+            }
+        }
+        return false;
     }
 }
