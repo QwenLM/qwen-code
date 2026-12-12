@@ -2095,6 +2095,10 @@ class ManagedAgentApiContractTest {
             String operation = "stats".equals(suffix) ? "SessionDiagnosticModelStatistics" : "SessionActivityStatistics";
             String path = "/v1/agents/sessions/{id}/" + suffix;
             String web = WEB_SHELL + "/session-" + suffix + "/query";
+            JsonNode nullScope = json(exchange(drift, "query" + operation, 200,
+                    post(web).header(TENANT, tenant).principal(principal),
+                    "{\"sessionId\":\"" + session + "\",\"includeChildren\":null}"));
+            assertThat(nullScope.has("rollup")).isFalse();
             for (boolean includeChildren : List.of(false, true)) {
                 JsonNode read = json(exchange(drift, "get" + operation, 200,
                         get(path, session).header(TENANT, tenant).principal(principal)

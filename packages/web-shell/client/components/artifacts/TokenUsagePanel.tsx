@@ -285,6 +285,7 @@ function toolAverage(tool: SessionUsageToolStats) {
 
 interface TimeBreakdown {
   incomplete: boolean;
+  apiTimeUnknown: boolean;
   toolTimeUnknown: boolean;
   apiMs: number;
   toolMs: number;
@@ -487,7 +488,9 @@ function useTimeBreakdown(
     }
   }
   return {
-    incomplete: hasUnallocated || !!status.tools.timingIncomplete,
+    incomplete:
+      !apiRows.length || hasUnallocated || !!status.tools.timingIncomplete,
+    apiTimeUnknown: !apiRows.length,
     toolTimeUnknown:
       !!status.tools.timingIncomplete && toolRows.length === 0 && !hasOverlap,
     apiMs: apiRows.reduce((sum, row) => sum + row.durationMs, 0),
@@ -632,7 +635,7 @@ function UsageRow({
   title: string;
   caption?: ReactNode;
   value: string;
-  share: number;
+  share: number | undefined;
   detail?: ReactNode;
   'data-source-id'?: string;
   'data-main-agent'?: true;
@@ -647,10 +650,14 @@ function UsageRow({
         {caption && <span className={styles.rowCaption}>{caption}</span>}
       </span>
       <span className={styles.rowValue}>{value}</span>
-      <span className={styles.rowShare}>{share.toFixed(1)}%</span>
-      <span className={styles.rowBar} aria-hidden="true">
-        <span style={{ width: `${Math.min(share, 100)}%` }} />
-      </span>
+      {share !== undefined && (
+        <>
+          <span className={styles.rowShare}>{share.toFixed(1)}%</span>
+          <span className={styles.rowBar} aria-hidden="true">
+            <span style={{ width: `${Math.min(share, 100)}%` }} />
+          </span>
+        </>
+      )}
     </>
   );
   const shared = {
@@ -828,7 +835,7 @@ function AgentRows({
   const mainRemainder = subagentEntries.reduce(
     (remaining, { tokens }) => ({
       prompt: Math.max(0, remaining.prompt - inputTokens(tokens)),
-      total: Math.max(0, remaining.total - totalTokens(tokens)),
+      total: remaining.total - totalTokens(tokens),
       cached: Math.max(0, remaining.cached - tokens.cached),
       thoughts: Math.max(0, remaining.thoughts - tokens.thoughts),
     }),
@@ -839,16 +846,22 @@ function AgentRows({
       thoughts: totals.thoughts,
     },
   );
-  const mainInput = Math.min(mainRemainder.prompt, mainRemainder.total);
-  const mainOutput = mainRemainder.total - mainInput;
+  const mainTotal = Math.max(0, mainRemainder.total);
+  const mainInput = Math.min(mainRemainder.prompt, mainTotal);
+  const mainOutput = mainTotal - mainInput;
   const mainTokens = status.mainTokens ?? {
     prompt: mainInput,
     // Normalized output keeps the legacy fallback from adding reasoning again.
     candidates: mainOutput,
-    total: mainRemainder.total,
+    total: mainTotal,
     cached: Math.min(mainRemainder.cached, mainInput),
     thoughts: Math.min(mainRemainder.thoughts, mainOutput),
   };
+  // Partial sources may use token fallbacks that the merged model did not.
+  const showShares =
+    status.mainTokens === undefined ||
+    mainRemainder.total ===
+      (status.mainTokens === null ? 0 : totalTokens(mainTokens));
   const mainName = t('tokenUsage.mainAgent');
   return (
     <>
@@ -858,7 +871,11 @@ function AgentRows({
           name={mainName}
           title={mainName}
           value={formatCompact(totalTokens(mainTokens))}
-          share={percentOf(totalTokens(mainTokens), grandTotal)}
+          share={
+            showShares
+              ? percentOf(totalTokens(mainTokens), grandTotal)
+              : undefined
+          }
           detail={
             <TokenDetails
               tokens={mainTokens}
@@ -884,7 +901,11 @@ function AgentRows({
                 : undefined
             }
             value={formatCompact(totalTokens(source.tokens))}
-            share={percentOf(totalTokens(source.tokens), grandTotal)}
+            share={
+              showShares
+                ? percentOf(totalTokens(source.tokens), grandTotal)
+                : undefined
+            }
             detail={
               <TokenDetails
                 tokens={source.tokens}
@@ -966,29 +987,38 @@ function TimeSection({
   const visible = showAll ? time.rows : time.rows.slice(0, TIME_ROW_LIMIT);
   const apiShare = percentOf(time.apiMs, total).toFixed(1);
   const toolShare = total > 0 ? (100 - Number(apiShare)).toFixed(1) : '0.0';
-  const compositionLabel = time.toolTimeUnknown
-    ? `API · ${formatDuration(time.apiMs)}`
-    : t('tokenUsage.timeComposition', {
-        api: apiShare,
-        tools: toolShare,
-      });
+  const showShares = !time.apiTimeUnknown && !time.toolTimeUnknown;
+  const compositionLabel = t('tokenUsage.timeComposition', {
+    api: apiShare,
+    tools: toolShare,
+  });
   return (
     <Section
       id="time"
       title={t('tokenUsage.time')}
       summary={
-        <span className={styles.timeComposition}>
-          <span className={styles.timeCompositionLabel} aria-hidden="true">
-            {compositionLabel}
+        time.apiTimeUnknown && time.toolTimeUnknown ? (
+          t('tokenUsage.incompleteTiming')
+        ) : !showShares ? (
+          time.apiTimeUnknown ? (
+            `${t('tokenUsage.tools')} · ${formatDuration(time.toolMs)}`
+          ) : (
+            `API · ${formatDuration(time.apiMs)}`
+          )
+        ) : (
+          <span className={styles.timeComposition}>
+            <span className={styles.timeCompositionLabel} aria-hidden="true">
+              {compositionLabel}
+            </span>
+            <CompositionBar
+              label={compositionLabel}
+              parts={[
+                { key: 'api', kind: 'api', share: time.apiMs },
+                { key: 'tools', kind: 'tools', share: time.toolMs },
+              ]}
+            />
           </span>
-          <CompositionBar
-            label={compositionLabel}
-            parts={[
-              { key: 'api', kind: 'api', share: time.apiMs },
-              { key: 'tools', kind: 'tools', share: time.toolMs },
-            ]}
-          />
-        </span>
+        )
       }
     >
       <div className={styles.bodyHeader}>
@@ -1001,22 +1031,22 @@ function TimeSection({
           )}
         </span>
       </div>
-      <ul className={styles.legend}>
-        <li data-kind="api">
-          {t('tokenUsage.apiTime', {
-            duration: formatDuration(time.apiMs),
-            percent: apiShare,
-          })}
-        </li>
-        {!time.toolTimeUnknown && (
+      {showShares && (
+        <ul className={styles.legend}>
+          <li data-kind="api">
+            {t('tokenUsage.apiTime', {
+              duration: formatDuration(time.apiMs),
+              percent: apiShare,
+            })}
+          </li>
           <li data-kind="tools">
             {t('tokenUsage.toolTime', {
               duration: formatDuration(time.toolMs),
               percent: toolShare,
             })}
           </li>
-        )}
-      </ul>
+        </ul>
+      )}
       <div className={styles.rows}>
         {visible.map((row) => (
           <UsageRow
@@ -1026,7 +1056,7 @@ function TimeSection({
             title={row.title}
             caption={row.caption}
             value={formatDuration(row.durationMs)}
-            share={percentOf(row.durationMs, total)}
+            share={showShares ? percentOf(row.durationMs, total) : undefined}
             detail={row.detail}
           />
         ))}

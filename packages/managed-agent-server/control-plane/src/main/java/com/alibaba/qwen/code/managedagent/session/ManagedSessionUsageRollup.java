@@ -37,7 +37,6 @@ final class ManagedSessionUsageRollup {
     private final Set<String> visited = new HashSet<>();
     private final Set<String> reasons = new LinkedHashSet<>();
     private int candidates;
-    private int scanned;
     private int omitted;
     private boolean truncated;
 
@@ -85,43 +84,32 @@ final class ManagedSessionUsageRollup {
     private List<Invocation> children(String parent, int depth) {
         List<Invocation> children = new ArrayList<>();
         Set<String> tasks = new HashSet<>();
-        Long time = null;
-        String cursor = null;
-        // listChildTasks is the agent trace query: its SQL excludes workflows.
-        while (true) {
-            var page = records.listTasks(tenant, parent, time, cursor, 64);
-            for (TaskRow task : page.tasks()) {
-                if (++scanned > 1024) {
-                    truncate();
-                    return children;
-                }
-                if (!"child_run".equals(task.domain()) || !("child_agent".equals(task.kind()) || "workflow".equals(task.kind()))) {
-                    continue;
-                }
-                if (!tasks.add(task.taskId())) {
-                    continue;
-                }
-                if (depth >= MAX_ROLLUP_DEPTH || candidates >= MAX_ROLLUP_SESSIONS) {
-                    truncate();
-                    return children;
-                }
-                candidates++;
-                SessionRecord child = readableChild(parent, task);
-                if (child == null) {
-                    omitted++;
-                    reasons.add("child_session_unavailable");
-                } else {
-                    visited.add(child.sessionId());
-                }
-                children.add(new Invocation(task, child));
-            }
-            if (!page.hasMore()) {
-                return children;
-            }
-            TaskRow last = page.tasks().getLast();
-            time = last.projection().createdAt();
-            cursor = last.taskId();
+        int remaining = MAX_ROLLUP_SESSIONS - candidates;
+        if (remaining == 0) {
+            // This parent's descendants were not checked, so coverage is uncertain.
+            truncate();
+            return children;
         }
+        int limit = depth >= MAX_ROLLUP_DEPTH ? 1 : remaining + 1;
+        for (TaskRow task : records.listUsageTasks(tenant, parent, limit)) {
+            if (!tasks.add(task.taskId())) {
+                continue;
+            }
+            if (depth >= MAX_ROLLUP_DEPTH || candidates >= MAX_ROLLUP_SESSIONS) {
+                truncate();
+                break;
+            }
+            candidates++;
+            SessionRecord child = readableChild(parent, task);
+            if (child == null) {
+                omitted++;
+                reasons.add("child_session_unavailable");
+            } else {
+                visited.add(child.sessionId());
+            }
+            children.add(new Invocation(task, child));
+        }
+        return children;
     }
 
     private void truncate() {
@@ -346,7 +334,8 @@ final class ManagedSessionUsageRollup {
             }
             for (Tool tool : wrappers.values()) {
                 tool.reconcileOutcomes();
-                tool.complete &= tool.samples.compareTo(tool.executed) >= 0 && tool.samples.compareTo(tool.count) <= 0;
+                tool.complete = tool.complete && tool.samples.compareTo(tool.executed) >= 0
+                        && tool.samples.compareTo(tool.count) <= 0;
                 tools.computeIfAbsent(tool.key, ignored -> new Tool(tool.key, tool.name)).merge(tool);
             }
             if (depth == 0 && observed && !ready) {
@@ -433,7 +422,7 @@ final class ManagedSessionUsageRollup {
             duration = duration.add(ms);
             samples = samples.add(measured);
             attributed = attributed.add(ms);
-            complete &= measured.compareTo(calls) >= 0;
+            complete = complete && measured.compareTo(calls) >= 0;
             return ms;
         }
 
@@ -452,11 +441,13 @@ final class ManagedSessionUsageRollup {
             // Task outcomes overlap projected execution outcomes; only fill unknown slots.
             BigInteger missingFailures = BigInteger.valueOf(failedTasks).subtract(executed.subtract(success)).max(BigInteger.ZERO);
             BigInteger missingSuccesses = BigInteger.valueOf(completedTasks).subtract(success).max(BigInteger.ZERO);
-            BigInteger missing = missingFailures.add(missingSuccesses);
-            if (missing.compareTo(projected ? unknown : count) <= 0) {
-                fail = fail.add(missingFailures);
-                success = success.add(missingSuccesses);
+            BigInteger slots = projected ? unknown : count;
+            if (failedTasks > 0 && completedTasks > 0 && missingFailures.add(missingSuccesses).compareTo(slots) > 0) {
+                // Competing outcomes cannot be matched to individual unknown calls.
+                return;
             }
+            fail = fail.add(missingFailures.min(slots));
+            success = success.add(missingSuccesses.min(slots));
         }
 
         BigInteger wall(TaskRow task, boolean measured, BigInteger childTime) {

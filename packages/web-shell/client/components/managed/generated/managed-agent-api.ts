@@ -3560,8 +3560,11 @@ export interface components {
         WebShellDiagnosticStatsRequest: {
             /** Format: uuid */
             sessionId: string;
-            /** @default false */
-            includeChildren?: boolean;
+            /**
+             * @description Only true requests a subtree rollup. Null and omission select self only.
+             * @default false
+             */
+            includeChildren?: boolean | null;
         };
         WebShellDiagnosticTraceRequest: {
             /** Format: uuid */

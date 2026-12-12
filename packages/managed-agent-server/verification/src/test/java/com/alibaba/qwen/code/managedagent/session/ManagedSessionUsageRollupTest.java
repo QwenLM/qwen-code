@@ -9,7 +9,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ModelDiagnostics;
-import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskPage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskTarget;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -24,9 +23,9 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -46,21 +45,17 @@ class ManagedSessionUsageRollupTest {
         empty = (ObjectNode) JSON.readTree(VerificationFixtures.moduleRoot()
                 .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v1.fixtures.json").toFile())
                 .at("/valid/0/body/statistics");
-        when(records.listTasks(eq("t"), anyString(), isNull(), isNull(), eq(64))).thenReturn(new TaskPage(List.of(), false));
         session("root", 10);
     }
 
     @Test
-    void optInOnlyAndBothKindsAcrossPagesWithOwnTokensRatherThanSubtreeTokens() {
+    void optInOnlyAndBothKindsWithOwnTokensRatherThanSubtreeTokens() {
         assertThat(service.statistics("t", "a", "root").has("rollup")).isFalse();
-        verify(records, never()).listTasks(eq("t"), anyString(), isNull(), isNull(), eq(64));
+        verify(records, never()).listUsageTasks(eq("t"), anyString(), anyInt());
         verifyNoInteractions(lineage);
         session("child", 20);
         session("grand", 30);
-        TaskRow shell = task("shell", "background_shell", 20L);
-        TaskRow workflow = link("root", "child", "w", "workflow", 1, 100L);
-        when(records.listTasks("t", "root", null, null, 64)).thenReturn(new TaskPage(List.of(shell), true));
-        when(records.listTasks("t", "root", 1L, shell.taskId(), 64)).thenReturn(new TaskPage(List.of(workflow), false));
+        tasks("root", link("root", "child", "w", "workflow", 1, 100L));
         tasks("child", link("child", "grand", "g", "child_agent", 2, 60L));
         JsonNode rollup = models();
         assertThat(rollup.path("availability").asText()).isEqualTo("available");
@@ -111,8 +106,28 @@ class ManagedSessionUsageRollupTest {
         assertThat(result.path("truncated").asBoolean()).isTrue();
         assertThat(result.path("childSessionsOmitted").asInt()).isEqualTo(63);
         assertThat(result.path("coverageReasons").toString()).contains("child_aggregation_truncated");
+        verify(records).listUsageTasks("t", "root", 65);
+        verify(records).listUsageTasks("t", "child", 64);
         verify(records).findTaskTargetByRecord("t", "child", "child_run", "bad62");
         verify(records, never()).findTaskTargetByRecord("t", "child", "child_run", "bad63");
+    }
+
+    @Test
+    void exhaustedBudgetStillCountsAcceptedChildrenButDoesNotQueryTheirDescendants() {
+        session("a", 20);
+        session("b", 30);
+        TaskRow[] rows = new TaskRow[64];
+        rows[0] = link("root", "a", "first", "child_agent", 1, 20L);
+        rows[1] = link("root", "b", "second", "workflow", 1, 30L);
+        for (int i = 2; i < rows.length; i++) {
+            rows[i] = task("bad" + i, "child_agent", 10L);
+        }
+        tasks("root", rows);
+        JsonNode result = models();
+        assertThat(result.path("truncated").asBoolean()).isTrue();
+        assertThat(result.at("/statistics/totals/tokens/total").asLong()).isEqualTo(60);
+        verify(records, never()).listUsageTasks(eq("t"), eq("a"), anyInt());
+        verify(records, never()).listUsageTasks(eq("t"), eq("b"), anyInt());
     }
 
     @Test
@@ -128,6 +143,7 @@ class ManagedSessionUsageRollupTest {
         JsonNode result = models();
         assertThat(result.path("childSessionsIncluded").asInt()).isEqualTo(8);
         assertThat(result.path("truncated").asBoolean()).isTrue();
+        verify(records).listUsageTasks("t", parent, 1);
         verify(records, never()).findTaskTargetByRecord("t", parent, "child_run", "ninth");
     }
 
@@ -247,6 +263,36 @@ class ManagedSessionUsageRollupTest {
         assertThat(result.path("totalFail").asText()).isEqualTo("3");
     }
 
+    @Test
+    void preservesKnownSuccessAndCapsUniformFailuresAtTheUnknownSlotCount() {
+        ObjectNode root = activity();
+        bucket(root, "wrapper", "hosted: agent", null);
+        var metrics = (ObjectNode) root.at("/toolBuckets/0/metrics");
+        metrics.put("requested", 2);
+        ((ObjectNode) metrics.path("execution")).put("unknown", 1);
+        ((ObjectNode) metrics.path("admission")).put("allowed", 2);
+        tasks("root", terminal("a", "failed"), terminal("b", "failed"));
+        JsonNode result = tools(root);
+        assertThat(result.path("totalCalls").asText()).isEqualTo("2");
+        assertThat(result.path("totalSuccess").asText()).isEqualTo("1");
+        assertThat(result.path("totalFail").asText()).isEqualTo("1");
+    }
+
+    @Test
+    void doesNotAssignOneUnknownSlotToCompetingTaskOutcomes() {
+        ObjectNode root = activity();
+        bucket(root, "wrapper", "hosted: agent", null);
+        var metrics = (ObjectNode) root.at("/toolBuckets/0/metrics");
+        metrics.put("requested", 2);
+        ((ObjectNode) metrics.path("execution")).put("unknown", 1);
+        ((ObjectNode) metrics.path("admission")).put("allowed", 2);
+        tasks("root", terminal("a", "completed"), terminal("b", "failed"), terminal("c", "failed"));
+        JsonNode result = tools(root);
+        assertThat(result.path("totalCalls").asText()).isEqualTo("2");
+        assertThat(result.path("totalSuccess").asText()).isEqualTo("1");
+        assertThat(result.path("totalFail").asText()).isEqualTo("0");
+    }
+
     private static TaskRow terminal(String id, String state) {
         var projection = new TaskProjection(state, "done", null, 1L, 0L, 10L);
         return new TaskRow("task_" + id, "child_agent", projection, "resource", "child_run", id);
@@ -299,6 +345,6 @@ class ManagedSessionUsageRollupTest {
     }
 
     private void tasks(String parent, TaskRow... rows) {
-        when(records.listTasks("t", parent, null, null, 64)).thenReturn(new TaskPage(List.of(rows), false));
+        when(records.listUsageTasks(eq("t"), eq(parent), anyInt())).thenReturn(List.of(rows));
     }
 }

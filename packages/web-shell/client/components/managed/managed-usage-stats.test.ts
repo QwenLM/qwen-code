@@ -158,6 +158,117 @@ describe('managedDiagnosticsToUsagePanelSnapshot', () => {
     expect(result.sources).toMatchObject([partial]);
   });
 
+  it.each([
+    [2, 2, 2, false, false],
+    [3, 3, 2, true, true],
+    [3, 2, 2, true, true],
+    [2, 2, 1, false, true],
+  ] as const)(
+    'requires subtree coverage for child breakdowns (%i requests, %i successes, %i totals)',
+    (total, success, totals, unknown, splitUnknown) => {
+      const metrics = {
+        ...bucket,
+        requests: {
+          ...bucket.requests,
+          total,
+          success,
+          error: total - success,
+        },
+        usageKnown: {
+          prompt: 2,
+          candidates: 2,
+          total: totals,
+          cached: 2,
+          thoughts: 1,
+        },
+        tokens: {
+          prompt: 200,
+          candidates: 20,
+          total: totals * 110,
+          cached: 40,
+          thoughts: 0,
+        },
+      };
+      const result = managedDiagnosticsToUsagePanelSnapshot(
+        {
+          ...diagnosticStats,
+          rollup: {
+            ...header,
+            availability: 'available',
+            coverageReasons: [],
+            childSessionsOmitted: 0,
+            truncated: false,
+            statistics: {
+              ...snapshot,
+              totals: metrics,
+              models: [{ ...snapshot.models[0]!, metrics }],
+            },
+            sources: [
+              {
+                id: 'child',
+                taskId: 'task',
+                name: 'research',
+                type: 'child_agent',
+                depth: 1,
+                sessionId: 'child',
+                availability: 'available',
+                tokens: bucket.tokens,
+                usageKnown: { ...bucket.usageKnown, thoughts: 1 },
+                latencyMs: 1000,
+              },
+            ],
+          },
+        },
+        undefined,
+        t,
+      );
+      expect(result.sources).toMatchObject([
+        {
+          cacheHitUnknown: unknown,
+          tokens: { splitUnknown, thoughtsUnknown: true },
+        },
+      ]);
+      expect(result.cacheHitUnknown).toBe(unknown);
+      expect(result.models['model-a']?.cacheHitUnknown).toBe(unknown);
+    },
+  );
+
+  it('does not subtract input from a different failed request’s total', () => {
+    const metrics = {
+      ...bucket,
+      requests: { ...bucket.requests, total: 2, success: 1, error: 1 },
+      tokens: {
+        prompt: 100,
+        candidates: 0,
+        total: 150,
+        cached: 0,
+        thoughts: 0,
+      },
+      usageKnown: {
+        prompt: 1,
+        candidates: 0,
+        total: 1,
+        cached: 0,
+        thoughts: 0,
+      },
+    };
+    const stats = {
+      ...diagnosticStats,
+      statistics: {
+        ...snapshot,
+        totals: metrics,
+        models: [{ ...snapshot.models[0]!, metrics }],
+      },
+    };
+    const panel = managedDiagnosticsToUsagePanelSnapshot(stats, undefined, t);
+    const partial = { total: 150, splitUnknown: true };
+    expect(panel.mainTokens).toMatchObject(partial);
+    expect(panel.models['model-a']?.tokens).toMatchObject(partial);
+    expect(
+      managedDiagnosticStatsToUsageSnapshot(stats).models.totals?.tokens,
+    ).toMatchObject(partial);
+  });
+
   it('does not count reasoning twice when only output was reported', () => {
     const metrics = {
       ...bucket,
@@ -237,6 +348,43 @@ describe('managedDiagnosticsToUsagePanelSnapshot', () => {
     },
   );
 
+  it.each(['partial', 'available'] as const)(
+    'distinguishes an empty %s activity rollup from missing measurements',
+    (availability) => {
+      const rebuilding = availability === 'partial';
+      const coverageReasons = rebuilding ? ['rebuilding'] : [];
+      const result = managedDiagnosticsToUsagePanelSnapshot(
+        diagnosticStats,
+        {
+          ...activityStatistics,
+          availability,
+          coverageReasons,
+          statistics: rebuilding ? null : activity,
+          rollup: {
+            scope: 'subtree',
+            availability,
+            coverageReasons,
+            childSessionsIncluded: 0,
+            childSessionsOmitted: 0,
+            truncated: false,
+            tools: [],
+            totalCalls: '0',
+            totalSuccess: '0',
+            totalFail: '0',
+            totalDurationMs: '0',
+            totalAttributedMs: '0',
+            totalOverlapMs: '0',
+          },
+        },
+        t,
+      );
+      expect(result.tools.byName).toEqual(rebuilding ? undefined : {});
+      expect(!!result.tools.timingIncomplete).toBe(rebuilding);
+      expect(result.notices?.includes('tokenUsage.incompleteTiming')).toBe(
+        rebuilding,
+      );
+    },
+  );
   it('uses rollup timing and does not lose colliding tool labels or otherTools', () => {
     const tool = {
       key: 'hosted:agent',

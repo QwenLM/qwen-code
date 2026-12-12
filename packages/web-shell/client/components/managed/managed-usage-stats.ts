@@ -64,12 +64,12 @@ function knownTokens({ usageKnown }: Pick<Bucket, 'usageKnown'>) {
 
 type Usage = Bucket | Schemas['ManagedDiagnosticAgentSource'];
 
-// Sources omit request counts. A reported counter can also cover failed calls.
+// Failed calls can report tokens too. For sources this is only a lower
+// bound, so their breakdowns also require full subtree coverage.
 function coverage(data: Usage) {
-  return Math.max(
-    'requests' in data ? data.requests.success : 0,
-    ...Object.values(data.usageKnown),
-  );
+  return 'requests' in data
+    ? data.requests.total
+    : Math.max(...Object.values(data.usageKnown));
 }
 
 function cacheUnknown(data: Usage) {
@@ -82,7 +82,13 @@ function cacheUnknown(data: Usage) {
   );
 }
 
-function tokensFor(data: Usage) {
+function tokensFor(
+  data: Usage,
+  subtree?: Pick<
+    SessionUsageModelMetrics['tokens'],
+    'splitUnknown' | 'thoughtsUnknown'
+  >,
+) {
   const { tokens, usageKnown } = data;
   const count = coverage(data);
   return {
@@ -90,9 +96,11 @@ function tokensFor(data: Usage) {
     // Managed candidates already include reasoning, unlike the daemon fallback.
     total: tokens.total || tokens.prompt + tokens.candidates,
     cached: usageKnown.cached ? tokens.cached : 0,
-    thoughtsUnknown: !count || usageKnown.thoughts !== count,
+    thoughtsUnknown:
+      subtree?.thoughtsUnknown || !count || usageKnown.thoughts !== count,
     // With no totals the shared calculator sums input and candidates instead.
     splitUnknown:
+      subtree?.splitUnknown ||
       !count ||
       usageKnown.prompt !== count ||
       (usageKnown.total || usageKnown.candidates) !== count,
@@ -260,6 +268,8 @@ function toolBreakdown(
       );
     }
   } else return { ...result, timingIncomplete: true };
+  if (!tools.size && activity?.rollup?.availability === 'partial')
+    return { ...result, timingIncomplete: true };
   result.byName = Object.fromEntries(tools);
   return result;
 }
@@ -307,6 +317,12 @@ export function managedDiagnosticsToUsagePanelSnapshot(
   if (snapshot?.samplesTruncated) notices.push(t('tokenUsage.recentOnly'));
   if (tools.timingIncomplete) notices.push(t('tokenUsage.incompleteTiming'));
   const main = stats.statistics?.totals;
+  // Equal child counters can describe a single sample out of many requests.
+  // Only the subtree provides the request count needed to prove coverage.
+  const subtreeTokens = snapshot
+    ? tokensFor(snapshot.totals)
+    : { splitUnknown: true, thoughtsUnknown: true };
+  const subtreeCacheUnknown = !snapshot || cacheUnknown(snapshot.totals);
   return {
     sessionId: stats.sessionId,
     promptCount: 0,
@@ -316,11 +332,10 @@ export function managedDiagnosticsToUsagePanelSnapshot(
       id: s.id,
       name: s.name,
       type: s.type,
-      tokens: tokensFor(s),
-      cacheHitUnknown: cacheUnknown(s),
+      tokens: tokensFor(s, subtreeTokens),
+      cacheHitUnknown: subtreeCacheUnknown || cacheUnknown(s),
     })),
-    cacheHitUnknown:
-      !snapshot || cacheUnknown(snapshot.totals) || !main || cacheUnknown(main),
+    cacheHitUnknown: subtreeCacheUnknown || !main || cacheUnknown(main),
     tools,
     toolTimeNote: 'executionOnly',
     notices,

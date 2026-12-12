@@ -15,7 +15,7 @@
 
 ## 后代会话的纳入条件
 
-每次汇总从已授权的会话出发。因为 `listChildTasks` 不含工作流，改用 `listTasks` 按创建时间和任务 ID 分页，每页 64 行。仅选取 `child_run` 中的 `child_agent` 和 `workflow`，在每个父会话内按任务 ID 去重。每次遍历最多处理 1024 行任务（含无关行）、64 个候选（含被拒绝者）和 8 层后代。超限时设置 `truncated` 并记录 `child_aggregation_truncated`。
+每次汇总从已授权的会话出发。`listUsageTasks` 在 SQL 中仅选取 `child_run` 中的 `child_agent` 和 `workflow`，按记录 ID 排序，最多返回剩余名额加一行以检测截断。按父会话内的任务 ID 去重，全局最多处理 64 个候选（含被拒绝者）和 8 层后代。深度到顶只探测一行；名额耗尽不再查询后代。发现超限或无法确认后代完整性时设置 `truncated` 并记录 `child_aggregation_truncated`。子树请求未全部报告输入和缓存数据时，隐藏各子代理的缓存命中率。
 
 `findTaskTargetByRecord` 从任务记录定位子会话，域、种类和记录 ID 必须一致。`findChildLineage` 返回的父会话、`parentChildRunId`（记录 ID 而非任务 ID）、根会话与深度必须与任务及其记录正文相符。子会话必须尚未访问，且在相同租户与操作者身份下通过 `requireReadableSession`。关联无效、重复或不可读时，不纳入子会话数据或来源行，递增 `childSessionsOmitted` 并记录 `child_session_unavailable`；父会话自身的包装工具仍可能可见。
 

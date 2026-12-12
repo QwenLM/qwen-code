@@ -163,6 +163,106 @@ describe('TokenUsagePanel loader', () => {
     ).not.toMatch(/Input|output/i);
     close();
   });
+  it.each([150, 250, 300])(
+    'shows agent shares only when source counts add up to %i',
+    async (total) => {
+      const model = snapshot.models.model!;
+      const tokens = { ...model.tokens, candidates: 0, splitUnknown: true };
+      const { container, render, close } = mount(async () => ({
+        ...snapshot,
+        models: { model: { ...model, tokens: { ...tokens, total } } },
+        mainTokens: { ...tokens, prompt: 0, total: 150 },
+        sources: [
+          {
+            id: 'child',
+            name: 'Research',
+            type: 'child_agent',
+            tokens: { ...tokens, total: 100 },
+          },
+        ],
+      }));
+      await render('s1');
+      const section = container.querySelector(
+        '[data-testid=token-usage-tokens]',
+      )!;
+      await act(async () =>
+        section
+          .querySelector<HTMLButtonElement>('button[aria-pressed=false]')!
+          .click(),
+      );
+      const main = section.querySelector('[data-main-agent]')!.textContent;
+      const child = section.querySelector(
+        '[data-source-id=child]',
+      )!.textContent;
+      expect(main).toContain('150');
+      expect(child).toContain('100');
+      if (total === 250) {
+        expect(main).toContain('60.0%');
+        expect(child).toContain('40.0%');
+      } else expect(section.textContent).not.toContain('%');
+      close();
+    },
+  );
+  it('keeps tool duration without API time or shares when models are unavailable', async () => {
+    const { container, render, close } = mount(async () => ({
+      ...snapshot,
+      models: {},
+      tools: {
+        totalCalls: 1,
+        totalSuccess: 1,
+        totalFail: 0,
+        totalDurationMs: 1500,
+        byName: {
+          read: {
+            count: 1,
+            success: 1,
+            fail: 0,
+            durationMs: 1500,
+            measuredCount: 1,
+            timing: { attributedMs: 1500, overlapMs: 0 },
+          },
+        },
+      },
+    }));
+    await render('s1');
+    const time = container.querySelector('[data-testid=token-usage-time]')!;
+    expect(time.querySelector('summary')?.textContent).toContain('1.5s');
+    expect(time.querySelector('[title=read]')?.textContent).toContain('1.5s');
+    expect(time.textContent).not.toMatch(/API|%/);
+    expect(time.querySelector('[role=img]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid=token-usage-hero]')?.textContent,
+    ).not.toContain('Total time');
+    close();
+  });
+  it('retains excluded wrapper time without claiming zero measured time', async () => {
+    const { container, render, close } = mount(async () => ({
+      ...snapshot,
+      models: {},
+      tools: {
+        totalCalls: 1,
+        totalSuccess: 0,
+        totalFail: 1,
+        totalDurationMs: 1500,
+        timingIncomplete: true,
+        byName: {
+          agent: {
+            count: 1,
+            success: 0,
+            fail: 1,
+            durationMs: 1500,
+            measuredCount: 0,
+            timing: { attributedMs: 0, overlapMs: 0 },
+          },
+        },
+      },
+    }));
+    await render('s1');
+    const time = container.querySelector('[data-testid=token-usage-time]')!;
+    expect(time.textContent).toContain('Unallocated: 1.5s');
+    expect(time.querySelector('summary')?.textContent).not.toMatch(/0s|%/);
+    close();
+  });
   it('does not show zero tool time when there is no activity data', async () => {
     const { container, render, close } = mount(async () => ({
       ...snapshot,
@@ -174,9 +274,13 @@ describe('TokenUsagePanel loader', () => {
       },
     }));
     await render('s1');
+    const time = container.querySelector('[data-testid=token-usage-time]')!;
+    expect(time.querySelector('summary')?.textContent).toContain('API · 2.5s');
+    expect(time.textContent).not.toMatch(/Tools|%/);
+    expect(time.querySelector('[role=img]')).toBeNull();
     expect(
-      container.querySelector('[data-testid=token-usage-time]')?.textContent,
-    ).not.toContain('Tools');
+      container.querySelector('[data-testid=token-usage-tools]'),
+    ).toBeNull();
     close();
   });
   it('aborts stale reads and ignores late results, polls while running and reloads on idle revisions', async () => {
