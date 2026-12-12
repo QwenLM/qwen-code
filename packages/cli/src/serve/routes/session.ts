@@ -153,6 +153,7 @@ import {
 } from './session-transcript-query.js';
 import {
   parseOptionalApprovalMode,
+  parseOptionalPlanMode,
   parseReplayMode,
   parseRequestedSessionSource,
   parseSessionRestoreFields,
@@ -3069,6 +3070,13 @@ export function registerSessionRoutes(
     }
     const approvalMode = parseOptionalApprovalMode(body, res);
     if (approvalMode === null) return;
+    const planMode = parseOptionalPlanMode(
+      body,
+      approvalMode,
+      sessionScope,
+      res,
+    );
+    if (planMode === null) return;
     const source = parseRequestedSessionSource(body, res);
     if (source === null) return;
     const clientId = parseClientIdHeader(req, res);
@@ -3522,6 +3530,7 @@ export function registerSessionRoutes(
         ...(clientId !== undefined ? { clientId } : {}),
         ...(sessionScope !== undefined ? { sessionScope } : {}),
         ...(approvalMode !== undefined ? { approvalMode } : {}),
+        ...(planMode !== undefined ? { planMode } : {}),
         ...(source.sourceType !== undefined
           ? { sourceType: source.sourceType }
           : {}),
@@ -11890,12 +11899,13 @@ export function registerSessionRoutes(
         if (
           sortBy !== undefined &&
           sortBy !== 'updatedAt' &&
+          sortBy !== 'createdAt' &&
           sortBy !== 'lastUserPromptAt' &&
           sortBy !== 'recencyAt'
         ) {
           res.status(400).json({
             error:
-              '`sortBy` must be "updatedAt", "lastUserPromptAt", or "recencyAt"',
+              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", or "recencyAt"',
             code: 'invalid_session_sort',
           });
           return;

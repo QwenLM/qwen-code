@@ -180,4 +180,4 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 ### Vendored 二进制同步说明
 
-本机（x64 Linux）已重编并同步 `x64-linux` 与 `riscv64-linux` 两枚二进制（源码生产前缀摘要 `cf30ea72dd89`）；`arm64-linux` 与 `arm64-darwin` 缺少本地交叉链接器，需由 `Verify Session Scan helper` CI 车道产物取回同步。
+本机（x64 Linux）已重编并同步 `x64-linux` 与 `riscv64-linux` 两枚二进制（源码生产前缀摘要 `cf93ab40e872`）；`arm64-linux` 与 `arm64-darwin` 缺少本地交叉链接器，需由 `Verify Session Scan helper` CI 车道产物取回同步。

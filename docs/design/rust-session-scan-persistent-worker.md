@@ -333,6 +333,6 @@ concurrent inner-thread oversubscription.
 ### Vendored Binary Synchronization Note
 
 `x64-linux` and `riscv64-linux` binaries are rebuilt locally and stamped with
-the exact production source digest (`cf30ea72dd89`). `arm64-linux` and
+the exact production source digest (`cf93ab40e872`). `arm64-linux` and
 `arm64-darwin` lack local cross-linkers on this x64 Linux host and are
 synchronized from the `Verify Session Scan helper` CI workflow artifacts.
