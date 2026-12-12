@@ -137,11 +137,10 @@ Furthermore:
      panel's own catalog supplies the entries), and is absent on the default
      unfiltered live-state path, which therefore keeps its zero-request closed
      behavior. The compatibility root and the Activity catalog share the
-     `SessionCatalogStore` entry when their keys match. The source-filtered form
-     waits for a settled primary page rather than racing that first render, and
-     a primary error does not settle it. Its first-page bound is an explicit
-     legacy trade-off rather than a claim to reinstate old eager Activity
-     pagination.
+     `SessionCatalogStore` entry when their keys match. The unfiltered root joins
+     the initial refresh. Subscribing after the primary page settles would
+     trigger another full refresh of every workspace, including its groups.
+     Closed attention does not follow pagination cursors.
 2. **Query-key alignment (`WebShellSidebar.tsx`)**:
    - Pass `...(sessionSortSupported ? { sortBy: sessionSort } : {})` in
      `secondaryActiveQueries` so its `getSessionCatalogQueryKey` matches

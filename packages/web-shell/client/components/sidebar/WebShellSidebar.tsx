@@ -2895,7 +2895,7 @@ export function WebShellSidebar({
     workspaceCwds: liveStateWorkspaceCwds,
     enabled: activityEnabled,
     open: activityOpen || activityDateMode,
-    closedAttention: sessionsCatalogReady && Boolean(selectedSessionSource),
+    closedAttention: Boolean(selectedSessionSource),
     liveStateEnabled: workspaceSessionLiveStateEnabled,
     recencySortSupported,
     currentKey: activityCurrentKey,

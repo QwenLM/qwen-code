@@ -59,7 +59,7 @@
    - 将查询订阅与 `autoLoad` 门控在 `const queriesActive = enabled && open`。
    - 当 `open === false`（Activity 面板与 Activity Date 分组均关闭）时，传 `EMPTY_QUERIES`（0 个 `/sessions?size=100` 请求）。
    - 当 `open` 切换为 `true` 时，`autoLoad: queriesActive` 立即按需拉取根页，即使 `live-state` 已完成首轮也不会空白。
-   - 关闭 Activity 时的首页铃铛红点（`[data-activity-attention]`）由 `hasLoadedSidebarActivityAttention` 检查主与副 workspace 的已加载页面。若 workspace live-state 不可用，或会话来源筛选会把需要注意的会话排除在这些页面之外，则额外启用独立的有界兼容订阅：每个受影响的 workspace 仅有一份不带来源过滤的根页订阅（最多 100 条，不在关闭 Activity 时继续分页链），legacy daemon 以 30 秒轮询。Activity 打开时该订阅卸载，由面板自身目录提供条目；默认无来源过滤的 live-state daemon 完全不启用它，因此仍保持关闭态零目录请求。兼容根页与 Activity 目录的 key 相同时共享 `SessionCatalogStore` entry；来源筛选产生的后备还要等待主 workspace 页面 settled 后才启用，错误不算 settled，避免与首页内容抢占。这里明确的取舍是旧 daemon 的首屏提醒只覆盖有界根页，不以恢复旧的 eager Activity 分页为代价。
+   - 关闭 Activity 时的首页铃铛红点（`[data-activity-attention]`）由 `hasLoadedSidebarActivityAttention` 检查主与副 workspace 的已加载页面。若 workspace live-state 不可用，或会话来源筛选会把需要注意的会话排除在这些页面之外，则额外启用独立的有界兼容订阅：每个受影响的 workspace 仅有一份不带来源过滤的根页订阅（最多 100 条，不在关闭 Activity 时继续分页链），legacy daemon 以 30 秒轮询。Activity 打开时该订阅卸载，由面板自身目录提供条目；默认无来源过滤的 live-state daemon 完全不启用它，因此仍保持关闭态零目录请求。兼容根页与 Activity 目录的 key 相同时共享 `SessionCatalogStore` entry；无过滤根页加入首轮刷新，若等主工作区页面返回后才订阅，会导致每个工作区连同分组再做一次完整刷新。关闭态提醒不追踪分页游标。
 2. **对齐查询键（`WebShellSidebar.tsx`）**：
    - 在 `secondaryActiveQueries` 中补传 `...(sessionSortSupported ? { sortBy: sessionSort } : {})`，使其 `getSessionCatalogQueryKey` 与 `WorkspaceSection.sessionsQuery` 完全一致，两路消费者共享同一份 `SessionCatalogStore` 缓存页。
 3. **从活跃会话页派生 Pinned 会话（`WebShellSidebar.tsx`）**：

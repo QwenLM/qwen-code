@@ -296,8 +296,8 @@ describe('activity controller', () => {
       expect.objectContaining({ enabled: true, autoLoad: true }),
     );
   });
-  it('forwards the primary-ready flag to filtered closed attention', async () => {
-    let primaryReady = false;
+  it('forwards changes to the source filter while Activity is closed', async () => {
+    let sourceFiltered = false;
     const attention = vi.mocked(useClosedActivityAttention);
     attention.mockClear();
     const client = { workspaceByCwd: vi.fn() } as unknown as DaemonClient;
@@ -307,7 +307,7 @@ describe('activity controller', () => {
         workspaceCwds: ['/work'],
         enabled: true,
         open: false,
-        closedAttention: primaryReady,
+        closedAttention: sourceFiltered,
         liveStateEnabled: true,
       });
       return null;
@@ -323,7 +323,7 @@ describe('activity controller', () => {
     expect(
       attention.mock.calls.every(([input]) => input.sourceFiltered === false),
     ).toBe(true);
-    primaryReady = true;
+    sourceFiltered = true;
     await render();
     expect(attention.mock.lastCall?.[0]).toEqual(
       expect.objectContaining({
