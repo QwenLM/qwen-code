@@ -3116,8 +3116,7 @@ export class Config {
   // lookup so every agent contributes to the same session budget.
   private readonly toolResultBudget = { bytesWritten: 0 };
   private fileHistoryService: FileHistoryService | undefined;
-  private commitAttributionService: CommitAttributionService =
-    new CommitAttributionService();
+  private commitAttributionService = new CommitAttributionService();
   private readonly proxy: string | undefined;
   private cwd: string;
   private readonly explicitIncludeDirectories: string[];
@@ -6217,7 +6216,6 @@ export class Config {
     const runtime = this.sessionRestoreRuntime;
     if (!runtime) return;
     this.sessionRestoreRuntime = undefined;
-
     if (runtime.attributionSnapshot) {
       try {
         this.getCommitAttributionService().restoreFromSnapshot(

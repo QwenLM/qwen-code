@@ -3221,7 +3221,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       if (!userModifiedSedContent) {
         try {
           this.config
-            .getCommitAttributionService()
+            .getCommitAttributionService?.()
             .recordEdit(edit.filePath, edit.originalContent, edit.newContent);
         } catch (err) {
           debugLogger.warn(
@@ -6063,9 +6063,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     const postHead = await this.getGitHead(cwd);
     const commitCreated = postHead !== null && postHead !== preHead;
-    const attributionService = this.config.getCommitAttributionService();
+    const attributionService = this.config.getCommitAttributionService?.();
 
-    if (!commitCreated) {
+    if (!commitCreated || !attributionService) {
       // HEAD didn't move in this cwd. Possible causes:
       //   1. Commit failed (hook rejected, nothing staged, etc.)
       //   2. User did `git commit && git reset HEAD~1` — HEAD reverted
@@ -6875,8 +6875,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       return command;
     }
 
-    const attributionService = this.config.getCommitAttributionService();
-    const shots = attributionService.getPromptsSinceLastCommit();
+    const attributionService = this.config.getCommitAttributionService?.();
+    const shots = attributionService?.getPromptsSinceLastCommit() ?? 0;
     const generator = gitCoAuthorSettings.name ?? 'Qwen-Coder';
 
     const attribution =

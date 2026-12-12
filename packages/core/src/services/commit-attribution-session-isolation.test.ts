@@ -434,4 +434,57 @@ describe('CommitAttributionService session isolation', () => {
     expect(lastB.promptCount).toBe(1);
     expect(Object.keys(lastB.fileStates)).toEqual([fileB]);
   });
+
+  it('tolerates partial Config mocks that omit getCommitAttributionService', async () => {
+    const config = makeConfig('partial-mock', dirA);
+    const partialConfig = Object.create(config) as Config;
+    Object.defineProperty(partialConfig, 'getCommitAttributionService', {
+      value: undefined,
+      configurable: true,
+    });
+    const recordAttributionSnapshot = vi.fn();
+    vi.spyOn(partialConfig, 'getChatRecordingService').mockReturnValue({
+      recordUserMessage: vi.fn(),
+      recordAttributionSnapshot,
+    } as unknown as ChatRecordingService);
+    const fakeGenerator = {
+      generateContentStream: vi.fn(async () => {
+        async function* stream(): AsyncGenerator<GenerateContentResponse> {
+          yield {
+            candidates: [
+              {
+                content: { role: 'model', parts: [{ text: 'ok' }] },
+                finishReason: 'STOP',
+              },
+            ],
+          } as unknown as GenerateContentResponse;
+        }
+        return stream();
+      }),
+      generateContent: vi.fn(),
+      countTokens: vi.fn(async () => ({ totalTokens: 0 })),
+      embedContent: vi.fn(),
+    } as unknown as ContentGenerator;
+    vi.spyOn(partialConfig, 'getContentGenerator').mockReturnValue(
+      fakeGenerator,
+    );
+
+    const filePath = path.join(dirA, 'partial.txt');
+    const writeRes = await new WriteFileTool(partialConfig)
+      .build({ file_path: filePath, content: 'hello\n' })
+      .execute(abortSignal);
+    expect(writeRes.error).toBeUndefined();
+
+    const client = new LlmClient(partialConfig);
+    client['chat'] = new LlmChat(partialConfig);
+    const stream = client.sendMessageStream(
+      [{ text: 'hi' }],
+      abortSignal,
+      'p-partial',
+    );
+    while (!(await stream.next()).done) {
+      // drain
+    }
+    expect(recordAttributionSnapshot).not.toHaveBeenCalled();
+  });
 });

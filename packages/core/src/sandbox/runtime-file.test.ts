@@ -13,7 +13,6 @@ import { Storage } from '../config/storage.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
 import { FileReadCache } from '../services/fileReadCache.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { WriteFileTool } from '../tools/write-file.js';
 import { EditTool } from '../tools/edit.js';
 import { ToolErrorType } from '../tools/tool-error.js';
@@ -39,7 +38,6 @@ describe('runtime file mutation routing', () => {
     );
     service = new StandardFileSystemService();
     cache = new FileReadCache();
-    const attribution = new CommitAttributionService();
     config = {
       storage: new Storage(root),
       getPlansDir: () => path.join(root, 'plans'),
@@ -57,7 +55,6 @@ describe('runtime file mutation routing', () => {
       getFileReadCache: () => cache,
       getFileReadCacheDisabled: () => false,
       getFileHistoryService: () => ({ trackEdit }),
-      getCommitAttributionService: () => attribution,
       getDefaultFileEncoding: () => 'utf-8',
       getDebugMode: () => false,
       isRecordArtifactEnabled: () => false,

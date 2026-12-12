@@ -935,7 +935,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       // Track AI contribution for commit attribution
       if (!mutation && !this.params.modified_by_user) {
         this.config
-          .getCommitAttributionService()
+          .getCommitAttributionService?.()
           .recordEdit(
             this.params.file_path,
             editData.currentContent,

@@ -644,7 +644,7 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       // an empty string means the file existed but was empty.
       if (!mutation && !modified_by_user) {
         this.config
-          .getCommitAttributionService()
+          .getCommitAttributionService?.()
           .recordEdit(file_path, fileExists ? originalContent : null, content);
       }
 

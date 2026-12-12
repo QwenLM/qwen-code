@@ -666,7 +666,7 @@ class NotebookEditInvocation extends BaseToolInvocation<
 
       if (!this.modifyMetadata?.modifiedByUser) {
         this.config
-          .getCommitAttributionService()
+          .getCommitAttributionService?.()
           .recordEdit(
             this.params.notebook_path,
             prepared.originalContent,

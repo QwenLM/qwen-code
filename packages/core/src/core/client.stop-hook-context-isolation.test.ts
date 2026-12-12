@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GenerateContentResponse } from '@google/genai';
 import { ApprovalMode, Config } from '../config/config.js';
 import type { ContentGenerator } from './contentGenerator.js';
-import { LlmClient } from './client.js';
+import { LlmClient, SendMessageType } from './client.js';
 import { LlmChat } from './llm-chat.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import {
@@ -124,6 +124,105 @@ describe('LlmClient Stop hook contextUsage isolation', () => {
       context_usage: 12_345 / 200_000,
     });
     // Passive read must not overwrite the process-global telemetry counter.
+    expect(uiTelemetryService.getLastPromptTokenCount()).toBe(99_999);
+  });
+
+  it('preserves Stop hook contextUsage on a per-turn modelOverride while staying isolated from global telemetry', async () => {
+    const config = new Config({
+      sessionId: 'session-stop-override',
+      cwd: tempDir,
+      targetDir: tempDir,
+      model: 'primary-model',
+      approvalMode: ApprovalMode.YOLO,
+      debugMode: false,
+      chatRecording: false,
+      usageStatisticsEnabled: false,
+      fileCheckpointingEnabled: false,
+      disableAllHooks: false,
+      overrideExtensions: [],
+    });
+
+    vi.spyOn(config, 'getContentGeneratorConfig').mockReturnValue({
+      model: 'primary-model',
+      contextWindowSize: 200_000,
+    });
+    vi.spyOn(config, 'hasHooksForEvent').mockImplementation(
+      (eventName) => eventName === 'Stop',
+    );
+
+    const stopRequests: HookExecutionRequest[] = [];
+    const mockMessageBus = {
+      request: vi.fn(async (req: HookExecutionRequest) => {
+        if (req.type === MessageBusType.HOOK_EXECUTION_REQUEST) {
+          stopRequests.push(req);
+        }
+        return {
+          type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+          correlationId: 'corr-override',
+          success: true,
+          stopHookCount: 1,
+        };
+      }),
+    } as unknown as MessageBus;
+    vi.spyOn(config, 'getMessageBus').mockReturnValue(mockMessageBus);
+
+    const fakeGenerator = {
+      generateContentStream: vi.fn(async () => {
+        async function* stream(): AsyncGenerator<GenerateContentResponse> {
+          yield {
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [{ text: 'done from override' }],
+                },
+                finishReason: 'STOP',
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 5_000,
+              candidatesTokenCount: 15,
+              totalTokenCount: 5_015,
+            },
+          } as unknown as GenerateContentResponse;
+          uiTelemetryService.setLastPromptTokenCount(99_999);
+        }
+        return stream();
+      }),
+      generateContent: vi.fn(),
+      countTokens: vi.fn(async () => ({ totalTokens: 0 })),
+      embedContent: vi.fn(),
+    } as unknown as ContentGenerator;
+
+    vi.spyOn(config, 'getContentGenerator').mockReturnValue(fakeGenerator);
+    const chat = new LlmChat(config, {}, [], undefined, uiTelemetryService);
+    const client = new LlmClient(config);
+    client['chat'] = chat;
+
+    const stream = client.sendMessageStream(
+      [{ text: 'inspect image' }],
+      new AbortController().signal,
+      'prompt-stop-override',
+      {
+        type: SendMessageType.UserQuery,
+        modelOverride: 'vision-override-model',
+      },
+    );
+    while (!(await stream.next()).done) {
+      // Drain turn events until Stop hook executes.
+    }
+
+    expect(stopRequests).toHaveLength(1);
+    expect(stopRequests[0]!.input).toMatchObject({
+      input_tokens: 5_000,
+      context_limit: 200_000,
+      context_usage: 5_000 / 200_000,
+    });
+    // Default active-route peek stays 0 when only the override route reported,
+    // while useLastRoute=true returns the override turn's count without reading
+    // or mutating the process-global telemetry counter.
+    expect(chat.peekLastPromptTokenCount()).toBe(0);
+    expect(chat.peekLastPromptTokenCount(true)).toBe(5_000);
     expect(uiTelemetryService.getLastPromptTokenCount()).toBe(99_999);
   });
 });
