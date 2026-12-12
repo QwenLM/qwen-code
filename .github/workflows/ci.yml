@@ -1570,7 +1570,7 @@ jobs:
       # Reuse the production extension from this build. The Linux zip
       # scan still runs on shard one whenever the tool is available.
       - name: 'Package and scan Chrome extension artifacts'
-        if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && needs.classify_pr.outputs.isolated_workspace == '' }}"
+        if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && (needs.classify_pr.outputs.isolated_workspace == '' || needs.classify_pr.outputs.isolated_workspace == 'packages/chrome-extension') }}"
         run: |-
           if ! command -v zip >/dev/null 2>&1; then
             echo "::warning::zip is not installed; skipping the Chrome extension artifact scan"

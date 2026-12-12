@@ -11,7 +11,11 @@ import { getWorkspacePackageJsonPaths } from '../../../scripts/workspaces.js';
 
 // A graph leaf alone is insufficient: no-AK, the CLI bundle and Web Shell
 // also load some workspaces by path. Only include audited standalone sources.
-const leaves = ['packages/channels/aone', 'packages/channels/msteams'];
+const leaves = [
+  'packages/channels/aone',
+  'packages/channels/msteams',
+  'packages/chrome-extension',
+];
 
 export function isolatedWorkspace(files, root) {
   // The compare API returns at most 300 files, even with pagination.

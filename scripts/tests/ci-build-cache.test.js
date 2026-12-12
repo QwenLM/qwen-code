@@ -127,6 +127,12 @@ describe('standalone workspace CI', () => {
     expect(select([changed('packages/channels/msteams/src/t.ts')])).toBe(
       'packages/channels/msteams',
     );
+    const chrome = 'packages/chrome-extension';
+    const worker = changed(chrome + '/src/background/service-worker.ts');
+    expect(select([worker])).toBe(chrome);
+    expect(select([worker, changed(chrome + '/public/manifest.json')])).toBe(
+      '',
+    );
     for (const other of [
       'packages/core/src/a.ts',
       'packages/channels/msteams/src/t.ts',
