@@ -14,6 +14,8 @@ export interface DaemonDiskSpaceMountSnapshot {
   paths: readonly string[];
   roles: readonly string[];
   level: DaemonDiskSpaceLevel;
+  /** Epoch ms when this mount was actually read. Optional for older daemons; carried mounts retain their original reading time. */
+  sampledAtMs?: number;
   /** `'bytes'`, `'inodes'`, `'both'`, or `null` when healthy (widened to string per SDK wire convention). */
   reason: string | null;
   freeBytes: number;
@@ -39,7 +41,7 @@ export interface DaemonDiskSpaceMountSnapshot {
 export interface DaemonDiskSpaceSnapshot {
   enabled: boolean;
   level: DaemonDiskSpaceLevel;
-  /** Epoch ms of last completed sample; 0 while the initial sample is in flight. */
+  /** Epoch ms of the last tick that read every monitored device; 0 until then. */
   sampledAtMs: number;
   mounts: readonly DaemonDiskSpaceMountSnapshot[];
 }

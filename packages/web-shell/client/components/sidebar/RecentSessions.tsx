@@ -3,6 +3,7 @@ import { ChevronDownIcon, ChevronRightIcon, SquarePenIcon } from 'lucide-react';
 import type {
   DaemonClient,
   DaemonSessionCatalogError,
+  DaemonSessionCatalogNotModified,
   DaemonSessionCatalogPage,
   DaemonSessionListPage,
   DaemonSessionListPageOptions,
@@ -20,6 +21,8 @@ import {
   readWorkspaceExpanded,
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
+import { SessionList } from './SessionList';
+import type { SessionSort } from './SessionSortMenu';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
@@ -36,7 +39,7 @@ export interface RecentSessionEntry {
 
 export function sortRecentSessions(
   entries: RecentSessionEntry[],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionSort,
 ) {
   const unique = new Map<string, RecentSessionEntry>();
   for (const entry of entries) {
@@ -58,8 +61,8 @@ export function sortRecentSessions(
       ? Number.isFinite(Date.parse(session.lastUserPromptAt ?? ''))
         ? Date.parse(session.lastUserPromptAt!)
         : Number.MIN_SAFE_INTEGER
-      : sortBy === 'recencyAt'
-        ? Date.parse(session.recencyAt ?? session.createdAt ?? '') || 0
+      : sortBy === 'recencyAt' || sortBy === 'createdAt'
+        ? Date.parse(session[sortBy] ?? session.createdAt ?? '') || 0
         : Math.max(
             Date.parse(session.updatedAt ?? '') || 0,
             Date.parse(session.createdAt ?? '') || 0,
@@ -68,6 +71,8 @@ export function sortRecentSessions(
     .sort(
       (a, b) =>
         activity(b.session) - activity(a.session) ||
+        (sortBy === 'createdAt' &&
+          a.session.sessionId.localeCompare(b.session.sessionId)) ||
         JSON.stringify([a.workspaceCwd, a.session.sessionId]).localeCompare(
           JSON.stringify([b.workspaceCwd, b.session.sessionId]),
         ),
@@ -78,7 +83,7 @@ export function sortRecentSessions(
 async function readRecentPage(
   load: (cursor?: string) => Promise<DaemonSessionListPage>,
   workspaceCwd?: string,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionSort,
   isDisposed?: () => boolean,
 ): Promise<RecentSessionEntry[]> {
   let cursor: string | undefined;
@@ -116,6 +121,20 @@ function isBatchCatalogUnsupportedError(error: unknown): boolean {
   );
 }
 
+function isBatchCatalogBadRequestError(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === 'object' &&
+    (error as { status?: unknown }).status === 400
+  );
+}
+
+function isBatchMemberNotModified(
+  member: BatchCatalogMember,
+): member is DaemonSessionCatalogNotModified {
+  return 'notModified' in member && member.notModified === true;
+}
+
 function isBatchMemberTooLargeError(
   error: DaemonSessionCatalogError['error'] | undefined,
 ): boolean {
@@ -135,11 +154,38 @@ interface BatchWorkspaceState {
   failed: boolean;
 }
 
+interface BatchCatalogCacheEntry {
+  etag: string;
+  page: DaemonSessionCatalogPage;
+}
+
+type BatchCatalogPageCache = Map<string, BatchCatalogCacheEntry>;
+type BatchCatalogMember =
+  | DaemonSessionCatalogPage
+  | DaemonSessionCatalogNotModified
+  | DaemonSessionCatalogError;
+
+const MAX_BATCH_PAGE_CACHE_ENTRIES = 200;
+
+function cacheBatchCatalogPage(
+  cache: BatchCatalogPageCache,
+  key: string,
+  entry: BatchCatalogCacheEntry,
+): void {
+  cache.delete(key);
+  cache.set(key, entry);
+  if (cache.size > MAX_BATCH_PAGE_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
 async function readBatchedWorkspacePages(
   client: DaemonClient,
   cwds: readonly string[],
   workspaceOptions: Omit<DaemonSessionListPageOptions, 'cursor' | 'liveOnly'>,
-  sortBy: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | undefined,
+  sortBy: SessionSort | undefined,
+  pageCache: BatchCatalogPageCache,
   onBatchUnsupported: () => void,
   readSingleWorkspace: (cwd: string) => Promise<RecentSessionEntry[]>,
   isDisposed: () => boolean,
@@ -171,6 +217,9 @@ async function readBatchedWorkspacePages(
     );
   };
   let batchUnsupported = false;
+  let retriedBadRequest = false;
+  const cacheKeyFor = (state: BatchWorkspaceState): string =>
+    JSON.stringify([state.cwd, state.cursor ?? '', workspaceOptions]);
 
   while (!batchUnsupported && !isDisposed()) {
     const active = states.filter((state) => !state.done && !state.failed);
@@ -185,19 +234,31 @@ async function readBatchedWorkspacePages(
       chunks.push(active.slice(i, i + RECENT_CATALOG_BATCH_MAX_WORKSPACES));
     }
 
+    let badRequestInIteration = false;
     await Promise.all(
       chunks.map(async (chunk) => {
         if (isDisposed()) return;
-        let members: Array<
-          DaemonSessionCatalogPage | DaemonSessionCatalogError
-        >;
+        let members: BatchCatalogMember[];
+        let sentConditional = false;
+        const sentEntries = new Map<
+          BatchWorkspaceState,
+          BatchCatalogCacheEntry
+        >();
         try {
           const result = await client.listSessionsCatalog(
             {
-              workspaces: chunk.map((state) => ({
-                workspace: state.cwd,
-                ...(state.cursor ? { cursor: state.cursor } : {}),
-              })),
+              workspaces: chunk.map((state) => {
+                const cached = pageCache.get(cacheKeyFor(state));
+                if (cached) {
+                  sentConditional = true;
+                  sentEntries.set(state, cached);
+                }
+                return {
+                  workspace: state.cwd,
+                  ...(state.cursor ? { cursor: state.cursor } : {}),
+                  ...(cached ? { etag: cached.etag } : {}),
+                };
+              }),
               options: workspaceOptions,
             },
             { signal },
@@ -218,6 +279,18 @@ async function readBatchedWorkspacePages(
             onBatchUnsupported();
             return;
           }
+          // An older daemon's strict selector schema rejects additive `etag`
+          // with HTTP 400; clear learned validators and retry unconditionally
+          // once instead of pinning the list to permanent 400 failures.
+          if (
+            sentConditional &&
+            !retriedBadRequest &&
+            isBatchCatalogBadRequestError(error)
+          ) {
+            badRequestInIteration = true;
+            pageCache.clear();
+            return;
+          }
           for (const state of chunk) {
             state.failed = true;
             state.done = true;
@@ -225,14 +298,8 @@ async function readBatchedWorkspacePages(
           return;
         }
 
-        const bySelector = new Map<
-          string,
-          DaemonSessionCatalogPage | DaemonSessionCatalogError
-        >();
-        const byCwd = new Map<
-          string,
-          DaemonSessionCatalogPage | DaemonSessionCatalogError
-        >();
+        const bySelector = new Map<string, BatchCatalogMember>();
+        const byCwd = new Map<string, BatchCatalogMember>();
         for (const member of members) {
           if (!member || typeof member !== 'object') continue;
           if (typeof member.workspace === 'string') {
@@ -243,17 +310,38 @@ async function readBatchedWorkspacePages(
           }
         }
 
-        const tooLargeStates: BatchWorkspaceState[] = [];
+        const fallbackStates: BatchWorkspaceState[] = [];
         for (const state of chunk) {
-          const member = bySelector.get(state.cwd) ?? byCwd.get(state.cwd);
+          const cacheKey = cacheKeyFor(state);
+          let member = bySelector.get(state.cwd) ?? byCwd.get(state.cwd);
           if (!member) {
+            pageCache.delete(cacheKey);
             state.failed = true;
             state.done = true;
             continue;
           }
+          if (isBatchMemberNotModified(member)) {
+            const cached = pageCache.get(cacheKey) ?? sentEntries.get(state);
+            if (cached && cached.etag === member.etag) {
+              member = cached.page;
+            } else if (!cached) {
+              // Protocol violation: notModified arrived for a selector that
+              // never sent an etag. Fall back to single-workspace GET so the
+              // workspace stays visible instead of disappearing.
+              pageCache.delete(cacheKey);
+              fallbackStates.push(state);
+              continue;
+            } else {
+              // Rotated validator: drop the entry so the next iteration sends
+              // no etag and the server answers with a full member.
+              pageCache.delete(cacheKey);
+              continue;
+            }
+          }
           if ('error' in member) {
             if (isBatchMemberTooLargeError(member.error)) {
-              tooLargeStates.push(state);
+              pageCache.delete(cacheKey);
+              fallbackStates.push(state);
             } else {
               state.failed = true;
               state.done = true;
@@ -261,9 +349,18 @@ async function readBatchedWorkspacePages(
             continue;
           }
           if (!Array.isArray(member.sessions)) {
+            pageCache.delete(cacheKey);
             state.failed = true;
             state.done = true;
             continue;
+          }
+          if (typeof member.etag === 'string') {
+            cacheBatchCatalogPage(pageCache, cacheKey, {
+              etag: member.etag,
+              page: member,
+            });
+          } else {
+            pageCache.delete(cacheKey);
           }
           state.entries.push(
             ...member.sessions.map((session) => ({
@@ -286,9 +383,12 @@ async function readBatchedWorkspacePages(
           }
         }
 
-        await rereadWorkspaces(tooLargeStates);
+        await rereadWorkspaces(fallbackStates);
       }),
     );
+    if (badRequestInIteration) {
+      retriedBadRequest = true;
+    }
   }
 
   if (batchUnsupported) {
@@ -302,7 +402,7 @@ async function readBatchedWorkspacePages(
 }
 
 interface RecentSessionsProps {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionSort;
   client: DaemonClient;
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
@@ -359,6 +459,7 @@ export function RecentSessions({
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const batchUnsupportedClientRef = useRef<DaemonClient | undefined>(undefined);
+  const batchPageCacheRef = useRef<BatchCatalogPageCache>(new Map());
   const reloadRequestRef = useRef<(() => void) | undefined>(undefined);
   const lastLiveStateTokenRef = useRef(liveStateChangeToken);
   if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
@@ -369,6 +470,13 @@ export function RecentSessions({
   );
 
   useEffect(() => {
+    if (!batchCatalogEnabled) {
+      batchPageCacheRef.current.clear();
+    }
+  }, [batchCatalogEnabled]);
+
+  useEffect(() => {
+    batchPageCacheRef.current.clear();
     setEntries([]);
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -509,6 +617,7 @@ export function RecentSessions({
               cwds,
               workspaceOptions,
               sortBy,
+              batchPageCacheRef.current,
               () => {
                 batchUnsupportedClientRef.current = client;
               },
@@ -684,7 +793,7 @@ export function RecentSessions({
         </div>
       </div>
       {expanded && (
-        <div className={styles.pinnedSessionList}>
+        <SessionList className={styles.pinnedSessionList} scope={sortBy}>
           {failed && (
             <button
               className={styles.retry}
@@ -726,7 +835,7 @@ export function RecentSessions({
               })}
             </button>
           )}
-        </div>
+        </SessionList>
       )}
     </section>
   );

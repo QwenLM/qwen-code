@@ -716,6 +716,9 @@ export default {
   'Stopped because': '停止原因',
   'Version:': '版本：',
   'Status:': '狀態：',
+  'Key:': '鍵：',
+  'Mute:': '靜音：',
+  'Health:': '健康：',
   'Are you sure you want to uninstall extension "{{name}}"?':
     '確定要卸載擴展 "{{name}}" 嗎？',
   'This action cannot be undone.': '此操作無法撤銷。',
@@ -732,7 +735,11 @@ export default {
   'disabled (not approved)': '已禁用（未核准）',
   'disabled (rejected)': '已禁用（已拒絕）',
   'disabled (folder not trusted)': '已禁用（資料夾未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（於設定中持續禁用，修改設定後重載恢復）',
   'disabled (turned off for this session)': '已禁用（本工作階段中已關閉）',
+  'disabled (auto-muted after repeated failures)':
+    '已禁用（連續失敗後本工作階段自動靜音）',
   'View Details': '查看詳情',
   'Update failed:': '更新失敗：',
   'Updating {{name}}...': '正在更新 {{name}}...',
@@ -2486,6 +2493,8 @@ export default {
   'Unable to check for updates: {{reason}}': '無法檢查更新：{{reason}}',
   'Update successful! The new version will be used on your next run.':
     '更新成功！新版本將在下次執行時生效。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新正在進行中。請在更新完成後重新啟動 Qwen Code。',
   'Update downloaded. It will be applied after you exit this session.':
     '更新已下載。將在結束目前工作階段後套用。',
   'Update failed: {{error}}': '更新失敗：{{error}}',
