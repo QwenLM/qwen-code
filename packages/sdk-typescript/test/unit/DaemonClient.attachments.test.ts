@@ -10,7 +10,10 @@ import {
   DaemonHttpError,
 } from '../../src/daemon/DaemonClient.js';
 import { DaemonAttachmentUploadError } from '../../src/daemon/DaemonAttachmentUploadError.js';
-import type { DaemonTransport } from '../../src/daemon/DaemonTransport.js';
+import {
+  DaemonTransportClosedError,
+  type DaemonTransport,
+} from '../../src/daemon/DaemonTransport.js';
 
 const CHUNK = 512 * 1024;
 const ID = '12345678-1234-4234-8234-123456789abc';
@@ -224,13 +227,13 @@ describe('session attachment chunk client', () => {
     const pending = upload();
     await vi.waitFor(() => expect(discoveries).toBe(1));
     client.dispose();
-    await upload();
+    await expect(upload()).rejects.toBeInstanceOf(DaemonTransportClosedError);
     resolveFirst(json({ features: ['session_attachment_chunk_upload'] }));
-    await pending;
-    await upload();
+    await expect(pending).rejects.toBeInstanceOf(DaemonAttachmentUploadError);
+    await expect(upload()).rejects.toBeInstanceOf(DaemonTransportClosedError);
 
-    expect(discoveries).toBe(2);
-    expect(calls.at(-1)!.url).toContain('/attachments?');
+    expect(discoveries).toBe(1);
+    expect(calls).toHaveLength(1);
     expect(transportFetch).not.toHaveBeenCalled();
   });
 

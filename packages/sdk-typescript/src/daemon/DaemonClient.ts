@@ -57,6 +57,7 @@ import type {
   DaemonSseConnectReason,
   DaemonTransport,
 } from './DaemonTransport.js';
+import { DaemonTransportClosedError } from './DaemonTransport.js';
 export type { DaemonSseConnectReason } from './DaemonTransport.js';
 import type {
   RestoreSessionRequest,
@@ -932,6 +933,8 @@ export class DaemonClient {
    * REST+SSE behavior with zero breaking changes.
    */
   readonly transport: DaemonTransport;
+  private disposed = false;
+  private readonly disposal = new AbortController();
   // Lazy singleton so clients that never touch auth pay no allocation cost.
   // Exposed via the readonly `auth` accessor below.
   private _authFlow?: DaemonAuthFlow;
@@ -1025,6 +1028,9 @@ export class DaemonClient {
     perCallTimeoutMs?: number,
     mode: 'transport' | 'rest' = 'transport',
   ): Promise<T> {
+    if (this.disposed) {
+      throw new DaemonTransportClosedError();
+    }
     // When `consume` is provided, the timer must remain
     // armed through the entire callback (body read + parse). The
     // previous `Response`-returning shape cleared the timer the
@@ -1300,6 +1306,7 @@ export class DaemonClient {
     workspaceSelector: string,
     opts: { signal?: AbortSignal; clientId?: string } = {},
   ): AsyncGenerator<DaemonWorkspaceArtifactLibraryStreamEvent> {
+    if (this.disposed) throw new DaemonTransportClosedError();
     const label = 'GET /workspaces/:workspace/artifact-library';
     const res = await this._fetch(
       `${this.baseUrl}/workspaces/${workspaceSelector}/artifact-library`,
@@ -2789,6 +2796,7 @@ export class DaemonClient {
     headers: Record<string, string>,
     parse: (body: unknown) => T,
   ): Promise<T> {
+    if (this.disposed) throw new DaemonTransportClosedError();
     if (typeof XMLHttpRequest === 'undefined') {
       throw new Error(
         `${label}: upload progress requires XMLHttpRequest (browser only)`,
@@ -5183,7 +5191,10 @@ export class DaemonClient {
   restPostContext() {
     return {
       baseUrl: this.baseUrl,
-      fetch: this._fetch,
+      fetch: async (url: string, init: RequestInit) => {
+        if (this.disposed) throw new DaemonTransportClosedError();
+        return this._fetch(url, init);
+      },
       headers: this.headers.bind(this),
       failOnError: this.failOnError.bind(this),
     };
@@ -5200,6 +5211,7 @@ export class DaemonClient {
     row: DaemonModRow,
     opts?: { signal?: AbortSignal; clientId?: string },
   ): Promise<DaemonModRowAnswer> {
+    if (this.disposed) throw new DaemonTransportClosedError();
     const res = await this._fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/mod-row`,
       {
@@ -5240,6 +5252,7 @@ export class DaemonClient {
     question: string,
     opts?: { signal?: AbortSignal; clientId?: string },
   ): AsyncGenerator<DaemonSessionBtwStreamEvent> {
+    if (this.disposed) throw new DaemonTransportClosedError();
     opts?.signal?.throwIfAborted();
     const requestId = createDaemonRequestId();
     const url = `${this.baseUrl}/session/${urlEncode(sessionId)}/btw/stream`;
@@ -5250,6 +5263,7 @@ export class DaemonClient {
     let lastReconnectError: unknown;
     try {
       while (true) {
+        if (this.disposed) throw new DaemonTransportClosedError();
         opts?.signal?.throwIfAborted();
         if (reconnectDeadline !== undefined && Date.now() >= reconnectDeadline)
           throw lastReconnectError;
@@ -5349,19 +5363,32 @@ export class DaemonClient {
           connection.abort();
         }
         await new Promise<void>((resolve, reject) => {
-          const onAbort = () => {
+          const cleanup = () => {
             clearTimeout(timer);
+            opts?.signal?.removeEventListener('abort', onAbort);
+            this.disposal.signal.removeEventListener('abort', onDispose);
+          };
+          const onAbort = () => {
+            cleanup();
             reject(opts?.signal?.reason);
+          };
+          const onDispose = () => {
+            cleanup();
+            resolve();
           };
           const timer = setTimeout(
             () => {
-              opts?.signal?.removeEventListener('abort', onAbort);
+              cleanup();
               resolve();
             },
             Math.min(retryDelay, Math.max(0, reconnectDeadline! - Date.now())),
           );
           opts?.signal?.addEventListener('abort', onAbort, { once: true });
+          this.disposal.signal.addEventListener('abort', onDispose, {
+            once: true,
+          });
           if (opts?.signal?.aborted) onAbort();
+          if (this.disposal.signal.aborted) onDispose();
         });
         retryDelay = Math.min(retryDelay * 2, 5_000);
       }
@@ -5405,6 +5432,7 @@ export class DaemonClient {
     opts?: SessionAttachmentUploadOptions,
   ): Promise<DaemonSessionAttachmentReference> {
     opts?.signal?.throwIfAborted();
+    if (this.disposed) throw new DaemonTransportClosedError();
     if (data.size > 8 * 1024 * 1024) {
       throw new RangeError('Session attachments must not exceed 8 MiB');
     }
@@ -5414,6 +5442,7 @@ export class DaemonClient {
         chunked = await this.supportsAttachmentChunks(opts?.signal);
       } catch (error) {
         opts?.signal?.throwIfAborted();
+        if (error instanceof DaemonTransportClosedError) throw error;
         throw new DaemonAttachmentUploadError(error);
       }
       if (chunked)
@@ -5703,18 +5732,12 @@ export class DaemonClient {
     } catch (error) {
       if (uploadId) {
         try {
-          await this.fetchWithTimeout(
-            `${base}/${urlEncode(uploadId)}`,
-            {
-              method: 'DELETE',
-              headers: this.headers({}, opts?.clientId),
-            },
-            async (res) => {
-              await res.body?.cancel();
-            },
-            2000,
-            'rest',
-          );
+          const res = await this._fetch(`${base}/${urlEncode(uploadId)}`, {
+            method: 'DELETE',
+            headers: this.headers({}, opts?.clientId),
+            signal: abortTimeout(2000),
+          });
+          await res.body?.cancel();
         } catch {
           /* Expiry cleans up when the daemon is unreachable. */
         }
@@ -8496,6 +8519,8 @@ export class DaemonClient {
    * on the underlying transport throw `DaemonTransportClosedError`.
    */
   dispose(): void {
+    this.disposed = true;
+    this.disposal.abort();
     resetCapabilitiesCache(this.capabilitiesCache);
     this.etagCache.clear();
     // Dropping in-flight entries makes the next workspace-providers call
