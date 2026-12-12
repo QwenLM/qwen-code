@@ -679,20 +679,30 @@ describe('standalone-update', () => {
         );
       }
       const archivePath = path.join(tempDir, 'release.tar.gz');
-      await tar.c({ gzip: true, cwd: fixture, file: archivePath }, [
-        'qwen-code',
-      ]);
-      const archive = fs.readFileSync(archivePath);
+      // Keep a real gzip stream without recompressing the host executable
+      // for every smoke case. Stream the larger fixture from disk.
+      await tar.c(
+        {
+          gzip: options.interpreterPath ? { level: 0 } : true,
+          cwd: fixture,
+          file: archivePath,
+        },
+        ['qwen-code'],
+      );
+      const hash = createHash('sha256');
+      for await (const chunk of fs.createReadStream(archivePath)) {
+        hash.update(chunk);
+      }
       const checksum = options.badChecksum
         ? '0'.repeat(64)
-        : createHash('sha256').update(archive).digest('hex');
+        : hash.digest('hex');
       // A release root hosts every flavor under one SHA256SUMS, so the
       // staged archive answers every candidate name; the updater requests the
       // one matching the installed runtime.
       const servedFilenames = [archiveFilename, filename, bunFilename];
       mockFetch.mockImplementation(async (url: string) => {
         if (servedFilenames.some((name) => url.endsWith(`/${name}`))) {
-          return new Response(new Uint8Array(archive));
+          return new Response(await fs.openAsBlob(archivePath));
         }
         if (url.endsWith('/SHA256SUMS')) {
           return new Response(
@@ -1702,7 +1712,7 @@ describe('standalone-update', () => {
             false,
           );
           expect(info.isStandalone).toBe(true);
-          expect(info.standaloneDir).toBe(standaloneDir);
+          expect(info.standaloneDir).toBe(fs.realpathSync(standaloneDir));
         } finally {
           process.argv = originalArgv;
         }
