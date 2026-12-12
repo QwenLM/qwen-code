@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Box } from 'ink';
 import stripAnsi from 'strip-ansi';
 import {
   MarkdownDisplay,
@@ -17,6 +18,7 @@ import { RenderModeProvider } from '../contexts/RenderModeContext.js';
 import { getScreenBuffer } from '../selection/screen-buffer.js';
 import { getSelectedText } from '../selection/selection-text.js';
 import { splitFencedMarkdown } from './markdown-utilities.js';
+import { pendingRenderedBudget } from './pending-rendered-height.js';
 
 function copiedFrame(stdout: NodeJS.WriteStream): string {
   const frame = getScreenBuffer(stdout)!.frame!;
@@ -52,6 +54,34 @@ describe('<MarkdownDisplay />', () => {
       <MarkdownDisplay {...baseProps} text={text} />,
     );
     expect(lastFrame()).toMatchSnapshot();
+  });
+
+  it('keeps a pending raw checklist within the rendered height budget', () => {
+    const text = Array.from(
+      { length: 8 },
+      (_, index) => `- [ ] ${index + 1}${'x'.repeat(72)}`,
+    ).join('\n');
+    const availableTerminalHeight = 14;
+    const { lastFrame } = renderWithProviders(
+      <RenderModeProvider
+        value={{ renderMode: 'raw', setRenderMode: () => undefined }}
+      >
+        <Box width={78}>
+          <MarkdownDisplay
+            text={text}
+            isPending={true}
+            contentWidth={78}
+            availableTerminalHeight={availableTerminalHeight}
+          />
+        </Box>
+      </RenderModeProvider>,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('[ ] 1');
+    expect(frame.split('\n').length).toBeLessThanOrEqual(
+      pendingRenderedBudget(availableTerminalHeight),
+    );
+    expect(frame).not.toContain('[ ] 8');
   });
 
   const lineEndings = [
