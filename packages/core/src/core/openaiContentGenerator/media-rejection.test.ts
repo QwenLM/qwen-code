@@ -1,0 +1,285 @@
+/**
+ * @license
+ * Copyright 2026 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { Content, Part } from '@google/genai';
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import {
+  formatMediaRejectionReason,
+  parseImageDimensions,
+  selectRejectedMediaParts,
+} from './media-rejection.js';
+
+async function makeImagePart(
+  width: number,
+  height: number,
+  format: 'jpeg' | 'png' | 'webp' | 'gif',
+  displayName: string,
+): Promise<Part> {
+  const bytes = await sharp({
+    create: { width, height, channels: 3, background: '#336699' },
+  })
+    [format]()
+    .toBuffer();
+  return {
+    inlineData: {
+      mimeType: `image/${format}`,
+      data: bytes.toString('base64'),
+      displayName,
+    },
+  };
+}
+
+describe('parseImageDimensions', () => {
+  it.each(['gif', 'png', 'jpeg', 'webp'] as const)(
+    'reads width and height from %s bytes',
+    async (format) => {
+      const bytes = await sharp({
+        create: { width: 320, height: 180, channels: 3, background: '#112233' },
+      })
+        [format]()
+        .toBuffer();
+      expect(parseImageDimensions(bytes)).toEqual({ width: 320, height: 180 });
+    },
+  );
+
+  it('reads dimensions from a 4618x3268 GIF header', async () => {
+    const bytes = await sharp({
+      create: { width: 4618, height: 3268, channels: 3, background: '#112233' },
+    })
+      .gif()
+      .toBuffer();
+    expect(parseImageDimensions(bytes)).toEqual({ width: 4618, height: 3268 });
+  });
+
+  it('returns null for truncated or non-image buffers', () => {
+    expect(parseImageDimensions(Buffer.from('not an image'))).toBeNull();
+    expect(parseImageDimensions(Buffer.alloc(0))).toBeNull();
+    expect(parseImageDimensions(Buffer.from('GIF89a'))).toBeNull();
+  });
+});
+
+describe('formatMediaRejectionReason', () => {
+  it('strips a redundant leading 400 prefix and collapses whitespace', () => {
+    const err = new Error(
+      '400 image is 4618x3268;\n  the limit before resizing is 14745600 pixels',
+    );
+    expect(formatMediaRejectionReason(err)).toBe(
+      'image is 4618x3268; the limit before resizing is 14745600 pixels',
+    );
+  });
+
+  it('redacts proxy credentials embedded in the error message or nested provider error', () => {
+    const err = new Error(
+      '400 proxy http://alice:super-secret@proxy.local:8080 rejected image',
+    );
+    expect(formatMediaRejectionReason(err)).not.toContain('super-secret');
+
+    const nestedErr = Object.assign(new Error('400 Bad Request'), {
+      error: {
+        message: 'upstream http://bob:nested-secret@proxy.local:8080 failed',
+      },
+    });
+    const formattedNested = formatMediaRejectionReason(nestedErr);
+    expect(formattedNested).not.toContain('nested-secret');
+    expect(formattedNested).toContain('<redacted>@proxy.local:8080');
+  });
+
+  it('bounds overly long error messages', () => {
+    const err = new Error(`400 ${'x'.repeat(1000)}`);
+    const formatted = formatMediaRejectionReason(err);
+    expect(formatted.length).toBeLessThanOrEqual(400);
+    expect(formatted.endsWith('...')).toBe(true);
+  });
+});
+
+describe('selectRejectedMediaParts', () => {
+  it('selects only the oversized GIF when a multi-image turn hits a pixel-limit 400', async () => {
+    const jpeg1 = await makeImagePart(1512, 794, 'jpeg', 'IMG_1170.jpg');
+    const jpeg2 = await makeImagePart(1307, 924, 'jpeg', 'g1kphss6k.jpg');
+    const oversizedGif = await makeImagePart(
+      4618,
+      3268,
+      'gif',
+      'HY3020e-1.gif',
+    );
+
+    const contents: Content[] = [
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'read_file',
+              response: { output: 'ok' },
+              parts: [jpeg1],
+            },
+          },
+          {
+            functionResponse: {
+              id: 'call-2',
+              name: 'read_file',
+              response: { output: 'ok' },
+              parts: [jpeg2],
+            },
+          },
+          {
+            functionResponse: {
+              id: 'call-3',
+              name: 'read_file',
+              response: { output: 'ok' },
+              parts: [oversizedGif],
+            },
+          },
+        ],
+      },
+    ];
+
+    const error = Object.assign(
+      new Error(
+        '400 image is 4618x3268; the limit before resizing is 14745600 pixels',
+      ),
+      { status: 400 },
+    );
+
+    const selected = selectRejectedMediaParts(contents, { image: true }, error);
+    expect(selected).toBeDefined();
+    expect(selected!.size).toBe(1);
+    expect(selected!.has(oversizedGif)).toBe(true);
+    expect(selected!.has(jpeg1)).toBe(false);
+    expect(selected!.has(jpeg2)).toBe(false);
+  });
+
+  it('selects oversized images by pixel limit even when WxH is absent', async () => {
+    const small = await makeImagePart(800, 600, 'jpeg', 'small.jpg');
+    const huge = await makeImagePart(4000, 4000, 'gif', 'huge.gif');
+    const contents: Content[] = [{ role: 'user', parts: [small, huge] }];
+    const error = new Error('400 image exceeds limit of 14,745,600 pixels');
+
+    const selected = selectRejectedMediaParts(contents, { image: true }, error);
+    expect(selected).toBeDefined();
+    expect(selected!.size).toBe(1);
+    expect(selected!.has(huge)).toBe(true);
+  });
+
+  it('selects parts matching an explicit MIME type or filename in the 400 message', async () => {
+    const jpeg = await makeImagePart(100, 100, 'jpeg', 'ok.jpg');
+    const gif = await makeImagePart(100, 100, 'gif', 'anim.gif');
+    const contents: Content[] = [{ role: 'user', parts: [jpeg, gif] }];
+
+    const byMime = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 unsupported media type: image/gif'),
+    );
+    expect(byMime?.has(gif)).toBe(true);
+    expect(byMime?.has(jpeg)).toBe(false);
+
+    const byName = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 failed to decode anim.gif'),
+    );
+    expect(byName?.has(gif)).toBe(true);
+    expect(byName?.has(jpeg)).toBe(false);
+  });
+
+  it('treats max WxH dimension limits (including <=) as upper bounds instead of matching valid images at the limit', async () => {
+    const atLimit = await makeImagePart(2048, 2048, 'jpeg', 'at-limit.jpg');
+    const overLimit = await makeImagePart(3000, 2000, 'gif', 'over-limit.gif');
+    const contents: Content[] = [{ role: 'user', parts: [atLimit, overLimit] }];
+
+    for (const msg of [
+      '400 image dimensions exceed maximum 2048x2048',
+      '400 image must be <= 2048x2048',
+      '400 image must be <=2048x2048',
+    ]) {
+      const selected = selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error(msg),
+      );
+      expect(selected?.size).toBe(1);
+      expect(selected?.has(overLimit)).toBe(true);
+      expect(selected?.has(atLimit)).toBe(false);
+    }
+  });
+
+  it('compares single-edge pixel limits against width/height rather than total pixel area', async () => {
+    const icon = await makeImagePart(64, 64, 'png', 'icon.png');
+    const screenshot = await makeImagePart(1512, 794, 'jpeg', 'screen.jpg');
+    const wide = await makeImagePart(9000, 500, 'gif', 'wide.gif');
+    const contents: Content[] = [
+      { role: 'user', parts: [icon, screenshot, wide] },
+    ];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image dimensions exceed max allowed size: 8000 pixels'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(wide)).toBe(true);
+    expect(selected?.has(screenshot)).toBe(false);
+    expect(selected?.has(icon)).toBe(false);
+  });
+
+  it('distinguishes rejected MIME types from allow-listed MIME types in 400 errors', async () => {
+    const jpeg = await makeImagePart(100, 100, 'jpeg', 'a.jpg');
+    const png = await makeImagePart(100, 100, 'png', 'b.png');
+    const gif = await makeImagePart(100, 100, 'gif', 'c.gif');
+    const contents: Content[] = [{ role: 'user', parts: [jpeg, png, gif] }];
+
+    for (const msg of [
+      '400 Unsupported media type image/gif; convert to image/jpeg',
+      '400 Unsupported image/gif. Supported: image/jpeg, image/png, image/webp',
+      '400 Unsupported image/gif (supported: image/jpeg, image/png)',
+      '400 Unsupported media type: image/gif (only image/jpeg is supported)',
+      '400 image/gif is not supported: only image/jpeg is supported',
+      '400 Unsupported image format; only image/jpeg and image/png are supported',
+    ]) {
+      const selected = selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error(msg),
+      );
+      expect(selected?.size).toBe(1);
+      expect(selected?.has(gif)).toBe(true);
+      expect(selected?.has(jpeg)).toBe(false);
+      expect(selected?.has(png)).toBe(false);
+    }
+  });
+
+  it('returns undefined for whole-route errors, single-media requests, or all-matching requests', async () => {
+    const jpeg1 = await makeImagePart(200, 200, 'jpeg', 'a.jpg');
+    const jpeg2 = await makeImagePart(200, 200, 'jpeg', 'b.jpg');
+
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [jpeg1, jpeg2] }],
+        { image: true },
+        new Error('400 用户没有正确设置模型参数'),
+      ),
+    ).toBeUndefined();
+
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [jpeg1] }],
+        { image: true },
+        new Error('400 image is 200x200'),
+      ),
+    ).toBeUndefined();
+
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [jpeg1, jpeg2] }],
+        { image: true },
+        new Error('400 image is 200x200'),
+      ),
+    ).toBeUndefined();
+  });
+});

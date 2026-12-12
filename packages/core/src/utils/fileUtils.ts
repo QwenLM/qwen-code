@@ -68,8 +68,11 @@ import {
   TEXT_RANGE_FAST_PATH_MAX_SIZE,
 } from './text-range-constants.js';
 import {
+  boundedSize,
+  fitsVisualBudget,
   IMAGE_MAX_SOURCE_BYTES,
   ImageViewError,
+  orientedSize,
   renderImageOverview,
   renderImageBufferOverview,
 } from './image-view.js';
@@ -1951,19 +1954,84 @@ export async function processSingleFileContent(
         if (contentBuffer === undefined) return mediaTooLarge();
         signal?.throwIfAborted();
         if (mediaMimeType === 'image/gif') {
-          // GIFs skip the overview renderer, so nothing has validated the
-          // bytes yet: a corrupt or mislabeled .gif would reach the provider
-          // and trip the same request-validation 400 that aborts the session
-          // (#9291). Validate decodability before forwarding; when sharp is
-          // unavailable, keep the legacy forward-verbatim behaviour.
+          // GIFs skip the canonical overview renderer (which rejects GIF so
+          // zoom_image never treats it as static crop-eligible media). Validate
+          // decodability here (#9291) and downscale oversized GIFs to the same
+          // visual budget as JPEG/PNG/WebP so a high-resolution GIF cannot
+          // exceed provider pixel limits and trigger a 400 (#20115). Small
+          // GIFs stay verbatim to preserve animation and original bytes; when
+          // sharp is unavailable, keep the legacy forward-verbatim behaviour.
           const sharpModule = await import('sharp').catch(() => undefined);
           if (sharpModule) {
             try {
-              await sharpModule
+              const metadata = await sharpModule
                 .default(contentBuffer, {
                   failOn: 'error',
                 })
                 .metadata();
+              const { width, height } = orientedSize(metadata);
+              if (
+                !preserveUnsupportedImage &&
+                width > 0 &&
+                height > 0 &&
+                !fitsVisualBudget({ width, height })
+              ) {
+                const target = boundedSize(width, height, 1);
+                const resized = await sharpModule
+                  .default(contentBuffer, {
+                    failOn: 'error',
+                    limitInputPixels: true,
+                  })
+                  .rotate()
+                  .resize(target.width, target.height, {
+                    fit: 'fill',
+                    kernel: sharpModule.default.kernel.lanczos3,
+                  })
+                  .flatten({ background: '#ffffff' })
+                  .jpeg({
+                    quality: 92,
+                    chromaSubsampling: '4:4:4',
+                  })
+                  .toBuffer();
+                signal?.throwIfAborted();
+                const resizedBase64 = resized.toString('base64');
+                if (
+                  mediaLimits &&
+                  resizedBase64.length > mediaLimits.maxInlineMediaBase64Bytes
+                ) {
+                  return mediaTooLarge();
+                }
+                const resizedSizeInMB = resizedBase64.length / (1024 * 1024);
+                if (resizedSizeInMB > 9.9) {
+                  return {
+                    llmContent: `File exceeds the 10MB data URI limit after base64 encoding (${resizedSizeInMB.toFixed(2)}MB encoded).`,
+                    returnDisplay: `File exceeds the 10MB data URI limit after base64 encoding.`,
+                    error: `File exceeds the 10MB data URI limit after base64 encoding: ${displayPath} (${resizedSizeInMB.toFixed(2)}MB encoded)`,
+                    errorType: ToolErrorType.FILE_TOO_LARGE,
+                  };
+                }
+                const frameNote =
+                  (metadata.pages ?? 1) > 1
+                    ? ' (first frame of animated GIF)'
+                    : '';
+                return {
+                  llmContent: [
+                    {
+                      text:
+                        `Image overview: ${target.width}x${target.height}; ` +
+                        `source: ${width}x${height}${frameNote}.`,
+                    },
+                    {
+                      inlineData: {
+                        data: resizedBase64,
+                        mimeType: 'image/jpeg',
+                        displayName,
+                      },
+                    },
+                  ],
+                  returnDisplay: `Read image file: ${relativePathForDisplay}`,
+                };
+              }
             } catch {
               signal?.throwIfAborted();
               if (!preserveUnsupportedImage) {

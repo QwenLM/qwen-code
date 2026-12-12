@@ -1,0 +1,472 @@
+/**
+ * @license
+ * Copyright 2026 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  Content,
+  ContentListUnion,
+  ContentUnion,
+  Part,
+  PartUnion,
+} from '@google/genai';
+import type { InputModalities } from '../contentGenerator.js';
+import { getErrorMessage } from '../../utils/errors.js';
+import {
+  normalizeMediaMimeType,
+  resolveAudioMimeAndFormat,
+  stripBase64DataUriPrefix,
+} from '../../utils/media-mime.js';
+import { getRateLimitErrorDetails } from '../../utils/rateLimit.js';
+import {
+  redactProxyCredentials,
+  redactProxyError,
+} from '../../utils/runtimeFetchOptions.js';
+
+const MAX_REJECTION_REASON_LENGTH = 400;
+// Single-edge caps (2000px, 4096px, 8000px, ...) stay <= 65,536 while total-area
+// pixel caps (e.g. 14,745,600 pixels) are orders of magnitude larger.
+const MAX_SINGLE_EDGE_PIXEL_LIMIT = 65_536;
+
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
+
+/**
+ * Parse pixel dimensions from GIF, PNG, WebP, or JPEG header bytes.
+ */
+export function parseImageDimensions(buffer: Buffer): ImageDimensions | null {
+  if (buffer.length >= 10) {
+    const gifHeader = buffer.toString('ascii', 0, 6);
+    if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') {
+      const width = buffer.readUInt16LE(6);
+      const height = buffer.readUInt16LE(8);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+  }
+
+  if (
+    buffer.length >= 24 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    const width = buffer.readUInt32BE(16);
+    const height = buffer.readUInt32BE(20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  if (
+    buffer.length >= 30 &&
+    buffer.toString('ascii', 0, 4) === 'RIFF' &&
+    buffer.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    const chunk = buffer.toString('ascii', 12, 16);
+    if (chunk === 'VP8X') {
+      const width = 1 + buffer.readUIntLE(24, 3);
+      const height = 1 + buffer.readUIntLE(27, 3);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (chunk === 'VP8L' && buffer[20] === 0x2f) {
+      const bits = buffer.readUInt32LE(21);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (
+      chunk === 'VP8 ' &&
+      buffer[23] === 0x9d &&
+      buffer[24] === 0x01 &&
+      buffer[25] === 0x2a
+    ) {
+      const width = buffer.readUInt16LE(26) & 0x3fff;
+      const height = buffer.readUInt16LE(28) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+  }
+
+  if (buffer.length >= 4 && buffer[0] === 0xff && buffer[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 1 < buffer.length) {
+      if (buffer[offset] !== 0xff) break;
+      while (offset < buffer.length && buffer[offset] === 0xff) {
+        offset++;
+      }
+      if (offset >= buffer.length) break;
+      const marker = buffer[offset++]!;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+      if (offset + 1 >= buffer.length) break;
+      const length = buffer.readUInt16BE(offset);
+      if (length < 2 || offset + length > buffer.length) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && length >= 7) {
+        const height = buffer.readUInt16BE(offset + 3);
+        const width = buffer.readUInt16BE(offset + 5);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      offset += length;
+    }
+  }
+
+  return null;
+}
+
+function parseBase64ImageDimensions(data: string): ImageDimensions | null {
+  try {
+    const raw = stripBase64DataUriPrefix(data);
+    return parseImageDimensions(Buffer.from(raw, 'base64'));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Redact and bound a provider HTTP 400 error so it can be surfaced safely in
+ * an in-band placeholder without leaking credentials or flooding context.
+ */
+export function formatMediaRejectionReason(error: unknown): string {
+  const redacted = redactProxyError(error);
+  const base = getErrorMessage(redacted)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^400\s+/, '');
+  const providerMessage = getRateLimitErrorDetails(redacted)
+    .providerMessage?.replace(/\s+/g, ' ')
+    .trim();
+  const combined =
+    providerMessage && !base.includes(providerMessage)
+      ? base
+        ? `${base}: ${providerMessage}`
+        : providerMessage
+      : base;
+  const cleaned = redactProxyCredentials(combined);
+  if (!cleaned) {
+    return 'HTTP 400';
+  }
+  if (cleaned.length > MAX_REJECTION_REASON_LENGTH) {
+    return `${cleaned.slice(0, MAX_REJECTION_REASON_LENGTH - 3)}...`;
+  }
+  return cleaned;
+}
+
+interface WireMediaCandidate {
+  part: Part;
+  mimeType: string;
+  displayName?: string;
+  inlineImageData?: string;
+}
+
+function toWireMediaCandidate(
+  part: Part,
+  modalities: InputModalities,
+): WireMediaCandidate | null {
+  let rawMimeType: string | undefined;
+  let displayName: string | undefined;
+  let inlineImageData: string | undefined;
+
+  if (part.inlineData?.mimeType && part.inlineData?.data) {
+    rawMimeType = part.inlineData.mimeType;
+    displayName = part.inlineData.displayName;
+    inlineImageData = part.inlineData.data;
+  } else if (part.fileData?.mimeType && part.fileData?.fileUri) {
+    rawMimeType = part.fileData.mimeType;
+    displayName = part.fileData.displayName;
+  } else {
+    return null;
+  }
+
+  const mimeType = normalizeMediaMimeType(rawMimeType) ?? rawMimeType;
+  if (mimeType.startsWith('image/')) {
+    return modalities.image
+      ? { part, mimeType, displayName, inlineImageData }
+      : null;
+  }
+  if (mimeType === 'application/pdf') {
+    return modalities.pdf ? { part, mimeType, displayName } : null;
+  }
+  if (mimeType.startsWith('video/')) {
+    return modalities.video ? { part, mimeType, displayName } : null;
+  }
+  if (mimeType.startsWith('audio/')) {
+    const resolved = resolveAudioMimeAndFormat(mimeType);
+    // Mirror converter.ts's getAudioFormat: webm is textified rather than sent
+    // as input_audio.
+    return modalities.audio && resolved && resolved.format !== 'webm'
+      ? { part, mimeType, displayName }
+      : null;
+  }
+  return null;
+}
+
+function isContentObject(value: ContentUnion | PartUnion): value is Content {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'role' in value &&
+    'parts' in value &&
+    Array.isArray(value.parts)
+  );
+}
+
+function collectWireMediaCandidates(
+  contents: ContentListUnion | undefined,
+  modalities: InputModalities,
+): WireMediaCandidate[] {
+  if (!contents) return [];
+  const items = Array.isArray(contents) ? contents : [contents];
+  const candidates: WireMediaCandidate[] = [];
+
+  for (const item of items) {
+    if (!isContentObject(item)) continue;
+    // Mirror converter.ts: only user-side content and tool responses emit wire media.
+    if (item.role === 'model') continue;
+
+    for (const part of item.parts ?? []) {
+      if (typeof part === 'string' || !part) continue;
+      const direct = toWireMediaCandidate(part, modalities);
+      if (direct) {
+        candidates.push(direct);
+      }
+      if (part.functionResponse?.parts) {
+        for (const nested of part.functionResponse.parts) {
+          if (typeof nested === 'string' || !nested) continue;
+          const nestedCandidate = toWireMediaCandidate(nested, modalities);
+          if (nestedCandidate) {
+            candidates.push(nestedCandidate);
+          }
+        }
+      }
+    }
+  }
+
+  return candidates;
+}
+
+function parsePositiveInt(raw: string): number {
+  const value = Number.parseInt(raw.replace(/[,_]/g, ''), 10);
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function mentionsFilename(errorText: string, displayName: string): boolean {
+  if (displayName.length < 4 || !displayName.includes('.')) return false;
+  if (displayName.includes('/')) return false;
+  const pattern = new RegExp(
+    `(?:^|[^a-zA-Z0-9._-])${escapeRegExp(displayName)}(?:$|[^a-zA-Z0-9._-])`,
+    'i',
+  );
+  return pattern.test(errorText);
+}
+
+/**
+ * When a multi-media request fails with HTTP 400 and the provider error
+ * identifies a strict subset of the request's media parts (by reported WxH
+ * dimensions, pixel limit, MIME type, or filename), return those specific
+ * `Part` references so the retry degrades only the offending part(s) and keeps
+ * valid media intact. Returns `undefined` when all media should be degraded.
+ */
+export function selectRejectedMediaParts(
+  contents: ContentListUnion | undefined,
+  modalities: InputModalities,
+  error: unknown,
+): ReadonlySet<Part> | undefined {
+  const candidates = collectWireMediaCandidates(contents, modalities);
+  if (candidates.length <= 1) {
+    return undefined;
+  }
+
+  const providerMessage = getRateLimitErrorDetails(error).providerMessage;
+  const errorText = providerMessage
+    ? `${getErrorMessage(error)} ${providerMessage}`
+    : getErrorMessage(error);
+  if (!errorText) {
+    return undefined;
+  }
+
+  const reportedDims: ImageDimensions[] = [];
+  const maxDimLimits: ImageDimensions[] = [];
+  for (const match of errorText.matchAll(
+    /\b(\d{1,6})\s*[x×]\s*(\d{1,6})\b/gi,
+  )) {
+    const width = parsePositiveInt(match[1]!);
+    const height = parsePositiveInt(match[2]!);
+    if (width <= 0 || height <= 0) continue;
+    const prefixStart = Math.max(0, (match.index ?? 0) - 32);
+    const prefix = errorText.slice(prefixStart, match.index ?? 0);
+    if (
+      /(?:(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b|<=?)[^.\n;]*$/i.test(
+        prefix,
+      )
+    ) {
+      maxDimLimits.push({ width, height });
+    } else {
+      reportedDims.push({ width, height });
+    }
+  }
+
+  const areaPixelLimits: number[] = [];
+  const edgePixelLimits: number[] = [];
+  for (const regex of [
+    /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;]*?\b(\d[\d,_]*)\s*(?:pixels?|px)\b/gi,
+    /\b(\d[\d,_]*)\s*(?:pixels?|px)\b[^.\n;]*?\b(?:limit|max(?:imum)?)\b/gi,
+  ]) {
+    for (const match of errorText.matchAll(regex)) {
+      const limit = parsePositiveInt(match[1]!);
+      if (limit <= 0) continue;
+      const clauseStart = Math.max(
+        errorText.lastIndexOf('.', match.index ?? 0),
+        errorText.lastIndexOf(';', match.index ?? 0),
+        errorText.lastIndexOf('\n', match.index ?? 0),
+      );
+      const clause = errorText.slice(
+        clauseStart + 1,
+        (match.index ?? 0) + match[0].length,
+      );
+      if (
+        limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT ||
+        /\b(?:width|height|dimensions?|edge|side)\b/i.test(clause)
+      ) {
+        edgePixelLimits.push(limit);
+      } else {
+        areaPixelLimits.push(limit);
+      }
+    }
+  }
+
+  const rejectedMimes = new Set<string>();
+  const rejectedTopTypes = new Set<string>();
+  const allowedMimesByType = new Map<string, Set<string>>();
+  for (const clause of errorText.split(/[.;()\n]+/)) {
+    const mimeMatches = Array.from(
+      clause.matchAll(/\b(?:image|audio|video|application)\/[a-z0-9.+-]+\b/gi),
+    );
+    if (mimeMatches.length === 0) continue;
+    for (const match of mimeMatches) {
+      const normalized =
+        normalizeMediaMimeType(match[0]) ?? match[0].toLowerCase();
+      const topType = normalized.split('/')[0]!;
+      const before = clause.slice(0, match.index ?? 0);
+      const after = clause.slice((match.index ?? 0) + match[0].length);
+      const isNegativeAfter =
+        /^\s*(?:is\s+)?(?:not\s+supported|unsupported|not\s+allowed|invalid)\b/i.test(
+          after,
+        );
+      let lastNegIdx = -1;
+      for (const neg of before.matchAll(
+        /\b(?:unsupported|invalid|not\s+supported|not\s+allowed|disallowed|rejected)\b/gi,
+      )) {
+        lastNegIdx = neg.index ?? lastNegIdx;
+      }
+      let lastAllowIdx = -1;
+      for (const allow of before.matchAll(
+        /\b(?:(?<!not\s+)supported|(?<!not\s+)allowed|valid|accepted|only|must\s+be|expected|convert\s+to|use)\b/gi,
+      )) {
+        lastAllowIdx = allow.index ?? lastAllowIdx;
+      }
+      const hasAllowAfter =
+        /\b(?:are|is)\s+(?:supported|allowed|accepted)\b/i.test(after);
+      const isAllowListCue =
+        !isNegativeAfter &&
+        (lastAllowIdx > lastNegIdx || (lastNegIdx === -1 && hasAllowAfter));
+      if (isAllowListCue) {
+        const allowSegment =
+          lastAllowIdx >= 0 ? before.slice(lastAllowIdx) : clause;
+        if (
+          /\b(?:supported|allowed|valid|accepted|only|must\s+be|expected)\b/i.test(
+            allowSegment,
+          ) ||
+          hasAllowAfter
+        ) {
+          let allowed = allowedMimesByType.get(topType);
+          if (!allowed) {
+            allowed = new Set<string>();
+            allowedMimesByType.set(topType, allowed);
+          }
+          allowed.add(normalized);
+        }
+      } else {
+        rejectedMimes.add(normalized);
+        rejectedTopTypes.add(topType);
+      }
+    }
+  }
+
+  const needsImageDims =
+    reportedDims.length > 0 ||
+    maxDimLimits.length > 0 ||
+    edgePixelLimits.length > 0 ||
+    areaPixelLimits.length > 0;
+  const matched = new Set<Part>();
+
+  for (const candidate of candidates) {
+    const topType = candidate.mimeType.split('/')[0]!;
+    if (rejectedMimes.has(candidate.mimeType)) {
+      matched.add(candidate.part);
+      continue;
+    }
+    const allowedForType = allowedMimesByType.get(topType);
+    if (
+      !rejectedTopTypes.has(topType) &&
+      allowedForType &&
+      allowedForType.size > 0 &&
+      !allowedForType.has(candidate.mimeType)
+    ) {
+      matched.add(candidate.part);
+      continue;
+    }
+    if (
+      candidate.displayName &&
+      mentionsFilename(errorText, candidate.displayName)
+    ) {
+      matched.add(candidate.part);
+      continue;
+    }
+    if (needsImageDims && candidate.inlineImageData) {
+      const dims = parseBase64ImageDimensions(candidate.inlineImageData);
+      if (dims) {
+        const matchesReported = reportedDims.some(
+          (reported) =>
+            (dims.width === reported.width &&
+              dims.height === reported.height) ||
+            (dims.width === reported.height && dims.height === reported.width),
+        );
+        const exceedsDimLimit = maxDimLimits.some(
+          (limit) => dims.width > limit.width || dims.height > limit.height,
+        );
+        const exceedsEdgeLimit = edgePixelLimits.some(
+          (limit) => Math.max(dims.width, dims.height) > limit,
+        );
+        const exceedsAreaLimit = areaPixelLimits.some(
+          (limit) => dims.width * dims.height > limit,
+        );
+        if (
+          matchesReported ||
+          exceedsDimLimit ||
+          exceedsEdgeLimit ||
+          exceedsAreaLimit
+        ) {
+          matched.add(candidate.part);
+        }
+      }
+    }
+  }
+
+  return matched.size > 0 && matched.size < candidates.length
+    ? matched
+    : undefined;
+}

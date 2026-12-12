@@ -6,8 +6,9 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Content, GenerateContentResponse } from '@google/genai';
+import type { Content, GenerateContentResponse, Part } from '@google/genai';
 import { OpenAIContentGenerator } from './openaiContentGenerator.js';
 import { DefaultOpenAICompatibleProvider } from './provider/default.js';
 import type {
@@ -18,6 +19,7 @@ import { AuthType } from '../../utils/auth-type.js';
 import type { Config } from '../../config/config.js';
 import { getErrorStatus } from '../../utils/errors.js';
 import { collect, userText } from '../../test-utils/model-fixtures.js';
+import { parseImageDimensions } from './media-rejection.js';
 
 /**
  * End-to-end repro for #10693: an OpenAI-compatible route that serves
@@ -100,6 +102,44 @@ function completion(object: string, choice: Record<string, unknown>) {
   };
 }
 
+const PIXEL_LIMIT = 14_745_600;
+
+function extractInlineImageUrls(body: Record<string, unknown>): string[] {
+  const messages = body['messages'];
+  if (!Array.isArray(messages)) return [];
+  const urls: string[] = [];
+  for (const message of messages) {
+    const content = (message as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      const imageUrl = (
+        part as { type?: unknown; image_url?: { url?: string } }
+      ).image_url?.url;
+      if (
+        (part as { type?: unknown }).type === 'image_url' &&
+        typeof imageUrl === 'string'
+      ) {
+        urls.push(imageUrl);
+      }
+    }
+  }
+  return urls;
+}
+
+function findOversizedImageError(body: Record<string, unknown>): string | null {
+  for (const url of extractInlineImageUrls(body)) {
+    const commaIdx = url.indexOf(',');
+    if (!url.startsWith('data:') || commaIdx < 0) continue;
+    const dims = parseImageDimensions(
+      Buffer.from(url.slice(commaIdx + 1), 'base64'),
+    );
+    if (dims && dims.width * dims.height > PIXEL_LIMIT) {
+      return `image is ${dims.width}x${dims.height}; the limit before resizing is ${PIXEL_LIMIT} pixels`;
+    }
+  }
+  return null;
+}
+
 beforeAll(async () => {
   // Same bootstrap as the app entrypoint: buildClient installs an undici
   // dispatcher, which requires the runtime fetch module to be preloaded.
@@ -122,7 +162,29 @@ beforeAll(async () => {
       const hasInlineMedia = requestHasInlineMedia(
         body as Record<string, unknown>,
       );
-      if (hasInlineMedia || serializedBody.includes('REJECT_ALWAYS_MARKER')) {
+      if (serializedBody.includes('PIXEL_LIMIT_ONLY_MARKER')) {
+        const pixelError = findOversizedImageError(
+          body as Record<string, unknown>,
+        );
+        if (pixelError) {
+          return respond(
+            400,
+            'application/json',
+            JSON.stringify({
+              error: { message: pixelError, type: 'invalid_request_error' },
+            }),
+          );
+        }
+        if (
+          hasInlineMedia &&
+          serializedBody.includes('FALLBACK_REJECT_REMAINING_MARKER')
+        ) {
+          return respond(400, 'application/json', GATEWAY_REJECTION);
+        }
+      } else if (
+        hasInlineMedia ||
+        serializedBody.includes('REJECT_ALWAYS_MARKER')
+      ) {
         return respond(400, 'application/json', GATEWAY_REJECTION);
       }
       if (serializedBody.includes('RETRY_429_MARKER')) {
@@ -237,7 +299,7 @@ function mediaBearingContents(
 
 function bodyHasPlaceholder(
   body: Record<string, unknown>,
-  placeholder = 'Unsupported image file',
+  placeholder = 'Omitted image file',
 ): boolean {
   return JSON.stringify(body).includes(placeholder);
 }
@@ -251,7 +313,7 @@ function bodyHasPartType(
 
 describe('issue #10693: gateway 400 on media-bearing OpenAI-compatible requests', () => {
   it.each(MEDIA_CASES)(
-    'recovers $name by retrying once with the media degraded to a placeholder',
+    'recovers $name by retrying once with the media degraded to a placeholder carrying the 400 reason',
     async (media) => {
       const response = await generate(
         media.modalities,
@@ -264,11 +326,14 @@ describe('issue #10693: gateway 400 on media-bearing OpenAI-compatible requests'
       expect(bodyHasPartType(receivedBodies[0]!, media.wireType)).toBe(true);
       expect(requestHasInlineMedia(receivedBodies[1]!)).toBe(false);
       expect(
-        bodyHasPlaceholder(
-          receivedBodies[1]!,
-          `Unsupported ${media.name} file`,
-        ),
+        bodyHasPlaceholder(receivedBodies[1]!, `Omitted ${media.name} file`),
       ).toBe(true);
+      expect(JSON.stringify(receivedBodies[1]!)).toContain(
+        '用户没有正确设置模型参数',
+      );
+      expect(JSON.stringify(receivedBodies[1]!)).not.toContain(
+        'does not support',
+      );
     },
   );
 
@@ -331,7 +396,12 @@ describe('issue #10693: gateway 400 on media-bearing OpenAI-compatible requests'
     expect(hasOkText(response)).toBe(true);
     expect(receivedBodies).toHaveLength(1);
     expect(requestHasInlineMedia(receivedBodies[0]!)).toBe(false);
-    expect(bodyHasPlaceholder(receivedBodies[0]!)).toBe(true);
+    expect(
+      bodyHasPlaceholder(receivedBodies[0]!, 'Unsupported image file'),
+    ).toBe(true);
+    expect(JSON.stringify(receivedBodies[0]!)).toContain(
+      'does not support image input',
+    );
   });
 
   it('surfaces non-media 400s unchanged, without a degradation retry', async () => {
@@ -346,5 +416,177 @@ describe('issue #10693: gateway 400 on media-bearing OpenAI-compatible requests'
     expect(caught).toBeDefined();
     expect(getErrorStatus(caught)).toBe(400);
     expect(receivedBodies).toHaveLength(1);
+  });
+});
+
+describe('issue #20115: targeted 400-media retry preserves valid images and surfaces real error', () => {
+  async function createImagePart(
+    width: number,
+    height: number,
+    format: 'jpeg' | 'gif',
+    displayName: string,
+  ): Promise<Part> {
+    const bytes = await sharp({
+      create: { width, height, channels: 3, background: '#336699' },
+    })
+      [format]()
+      .toBuffer();
+    return {
+      inlineData: {
+        mimeType: `image/${format}`,
+        data: bytes.toString('base64'),
+        displayName,
+      },
+    };
+  }
+
+  async function multiImageTurnContents(marker: string): Promise<Content[]> {
+    const jpeg1 = await createImagePart(1512, 794, 'jpeg', 'IMG_1170.jpg');
+    const jpeg2 = await createImagePart(1307, 924, 'jpeg', 'g1kphss6k.jpg');
+    const oversizedGif = await createImagePart(
+      4618,
+      3268,
+      'gif',
+      'HY3020e-1.gif',
+    );
+    return [
+      {
+        role: 'user',
+        parts: [{ text: `Read these three images (${marker})` }],
+      },
+      {
+        role: 'model',
+        parts: [
+          { functionCall: { id: 'c1', name: 'read_file', args: {} } },
+          { functionCall: { id: 'c2', name: 'read_file', args: {} } },
+          { functionCall: { id: 'c3', name: 'read_file', args: {} } },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'c1',
+              name: 'read_file',
+              response: { output: 'ok' },
+              parts: [jpeg1],
+            },
+          },
+          {
+            functionResponse: {
+              id: 'c2',
+              name: 'read_file',
+              response: { output: 'ok' },
+              parts: [jpeg2],
+            },
+          },
+          {
+            functionResponse: {
+              id: 'c3',
+              name: 'read_file',
+              response: { output: 'ok' },
+              parts: [oversizedGif],
+            },
+          },
+        ],
+      },
+    ];
+  }
+
+  it('degrades only the oversized GIF, keeps both valid JPEGs intact, and reports the pixel limit', async () => {
+    const response = await generate(
+      { image: true },
+      await multiImageTurnContents('PIXEL_LIMIT_ONLY_MARKER'),
+      'prompt-20115-targeted',
+    );
+
+    expect(hasOkText(response)).toBe(true);
+    expect(receivedBodies).toHaveLength(2);
+    expect(extractInlineImageUrls(receivedBodies[0]!)).toHaveLength(3);
+    const survivingUrls = extractInlineImageUrls(receivedBodies[1]!);
+    expect(survivingUrls).toHaveLength(2);
+    expect(
+      survivingUrls.every((url) => url.startsWith('data:image/jpeg;base64,')),
+    ).toBe(true);
+
+    const retryBody = JSON.stringify(receivedBodies[1]!);
+    expect(retryBody).toContain('Omitted image file: \\"HY3020e-1.gif\\"');
+    expect(retryBody).toContain(
+      'image is 4618x3268; the limit before resizing is 14745600 pixels',
+    );
+    expect(retryBody).not.toContain('IMG_1170.jpg');
+    expect(retryBody).not.toContain('g1kphss6k.jpg');
+    expect(retryBody).not.toContain('does not support image input');
+  });
+
+  it('preserves valid JPEGs on the streaming path too', async () => {
+    receivedBodies.length = 0;
+    const generator = createGenerator({ image: true });
+
+    const stream = await generator.generateContentStream(
+      {
+        model: MODEL,
+        contents: await multiImageTurnContents('PIXEL_LIMIT_ONLY_MARKER'),
+      },
+      'prompt-20115-stream',
+    );
+    const responses: GenerateContentResponse[] = await collect(stream);
+
+    expect(responses.some(hasOkText)).toBe(true);
+    expect(receivedBodies).toHaveLength(2);
+    expect(extractInlineImageUrls(receivedBodies[0]!)).toHaveLength(3);
+    expect(extractInlineImageUrls(receivedBodies[1]!)).toHaveLength(2);
+  });
+
+  it('reports the real 400 reason even when the oversized GIF is the only image', async () => {
+    const oversizedGif = await createImagePart(
+      4618,
+      3268,
+      'gif',
+      'HY3020e-1.gif',
+    );
+    const response = await generate(
+      { image: true },
+      [
+        {
+          role: 'user',
+          parts: [
+            { text: 'Describe this GIF (PIXEL_LIMIT_ONLY_MARKER)' },
+            oversizedGif,
+          ],
+        },
+      ],
+      'prompt-20115-single',
+    );
+
+    expect(hasOkText(response)).toBe(true);
+    expect(receivedBodies).toHaveLength(2);
+    expect(extractInlineImageUrls(receivedBodies[1]!)).toHaveLength(0);
+    const retryBody = JSON.stringify(receivedBodies[1]!);
+    expect(retryBody).toContain('Omitted image file: \\"HY3020e-1.gif\\"');
+    expect(retryBody).toContain(
+      'image is 4618x3268; the limit before resizing is 14745600 pixels',
+    );
+    expect(retryBody).not.toContain('does not support image input');
+  });
+
+  it('falls back once to degrading all remaining media when the targeted retry still returns 400', async () => {
+    const response = await generate(
+      { image: true },
+      await multiImageTurnContents(
+        'PIXEL_LIMIT_ONLY_MARKER FALLBACK_REJECT_REMAINING_MARKER',
+      ),
+      'prompt-20115-fallback',
+    );
+
+    expect(hasOkText(response)).toBe(true);
+    expect(receivedBodies).toHaveLength(3);
+    expect(extractInlineImageUrls(receivedBodies[0]!)).toHaveLength(3);
+    expect(extractInlineImageUrls(receivedBodies[1]!)).toHaveLength(2);
+    expect(extractInlineImageUrls(receivedBodies[2]!)).toHaveLength(0);
+    expect(JSON.stringify(receivedBodies[2]!)).toContain(
+      '用户没有正确设置模型参数',
+    );
   });
 });
