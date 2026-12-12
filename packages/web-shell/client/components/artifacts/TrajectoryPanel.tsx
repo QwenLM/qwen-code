@@ -123,6 +123,12 @@ export interface TrajectoryPanelProps {
    */
   loadPage?: TrajectoryPageLoader;
   historyGapRevision?: number;
+  /**
+   * Increment to re-read the current window in place. The Managed view bumps
+   * it when a turn settles so measured tool overlays land without a manual
+   * refresh; the daemon entry passes nothing and keeps its existing behavior.
+   */
+  refreshRevision?: number;
 }
 
 function usageSummary(usage: DaemonTurnUsage): string {
@@ -329,6 +335,7 @@ function hasAnyTiming(trajectory: Trajectory): boolean {
 export function TrajectoryPanel({
   loadPage,
   historyGapRevision = 0,
+  refreshRevision,
 }: TrajectoryPanelProps) {
   const { t, language, isRtl } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -425,6 +432,14 @@ export function TrajectoryPanel({
     pendingGapRefresh.current = { revision: historyGapRevision, trajectory };
     refreshWindow();
   }, [historyGapRevision, trajectory, refreshWindow]);
+  const lastRefreshRevision = useRef(refreshRevision);
+  useEffect(() => {
+    const previous = lastRefreshRevision.current;
+    lastRefreshRevision.current = refreshRevision;
+    if (refreshRevision === undefined || refreshRevision === previous) return;
+    // An in-flight read already settles the window; only re-read when idle.
+    if (status !== 'loading') refreshWindow();
+  }, [refreshRevision, status, refreshWindow]);
   const returnToLatest = useCallback(() => {
     if (!canRefresh) return;
     setFollowState({

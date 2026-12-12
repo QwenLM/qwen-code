@@ -1,0 +1,229 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { RightPanelShell, type RightPanelShellProps } from './RightPanelShell';
+
+describe('RightPanelShell', () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  let onSelectTab: ReturnType<typeof vi.fn>;
+  let onCloseTab: ReturnType<typeof vi.fn>;
+  let onClose: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    onSelectTab = vi.fn();
+    onCloseTab = vi.fn();
+    onClose = vi.fn();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+
+  async function render(props: Partial<RightPanelShellProps> = {}) {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <RightPanelShell
+            tabs={[
+              { id: 'tab-1', title: 'First tab', icon: <svg /> },
+              { id: 'tab-2', title: 'Second tab' },
+            ]}
+            activeTabId="tab-1"
+            onSelectTab={onSelectTab}
+            onCloseTab={onCloseTab}
+            onClose={onClose}
+            {...props}
+          >
+            <div data-testid="tab-content">content</div>
+          </RightPanelShell>
+        </I18nProvider>,
+      );
+      await flush();
+    });
+  }
+
+  function buttonByName(name: string) {
+    return [...document.body.querySelectorAll('button')].find(
+      (node) =>
+        node.getAttribute('aria-label') === name || node.textContent === name,
+    );
+  }
+
+  it('renders the tab strip and routes selection and close', async () => {
+    await render();
+    const tabs = [...document.body.querySelectorAll('[role="tab"]')];
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'First tab',
+      'Second tab',
+    ]);
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(tabs[1]?.getAttribute('aria-selected')).toBe('false');
+    await act(async () => {
+      tabs[1]!.click();
+      await flush();
+    });
+    expect(onSelectTab).toHaveBeenCalledWith('tab-2');
+    const close = buttonByName('Close First tab');
+    expect(close).toBeTruthy();
+    await act(async () => {
+      close!.click();
+      await flush();
+    });
+    expect(onCloseTab).toHaveBeenCalledWith('tab-1');
+    expect(
+      document.body.querySelector('[data-testid="tab-content"]'),
+    ).toBeTruthy();
+  });
+
+  it('omits the icon slot for icon-less tabs', async () => {
+    await render({
+      tabs: [{ id: 'tab-1', title: 'No icon' }],
+      activeTabId: 'tab-1',
+    });
+    const tab = document.body.querySelector('[role="tab"]')!;
+    expect(tab.querySelectorAll('span').length).toBe(2);
+  });
+
+  it('shows the add menu only with an active tab and entries', async () => {
+    const onSelect = vi.fn();
+    await render({
+      menuEntries: [
+        { key: 'a', label: 'Open A', onSelect },
+        { key: 'sep', separator: true },
+        { key: 'b', label: 'Open B', disabled: true },
+      ],
+    });
+    const add = buttonByName('Add panel');
+    expect(add).toBeTruthy();
+    await act(async () => {
+      add!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      await flush();
+    });
+    const items = [...document.body.querySelectorAll('[role="menuitem"]')];
+    expect(items.map((item) => item.textContent)).toEqual(['Open A', 'Open B']);
+    expect(items[1]?.getAttribute('data-disabled')).toBe('');
+    await act(async () => {
+      items[0]!.click();
+      await flush();
+    });
+    expect(onSelect).toHaveBeenCalled();
+
+    await render({ menuEntries: [] });
+    expect(buttonByName('Add panel')).toBeUndefined();
+    await render({
+      tabs: [],
+      activeTabId: null,
+      menuEntries: [{ key: 'a', label: 'Open A' }],
+    });
+    expect(buttonByName('Add panel')).toBeUndefined();
+  });
+
+  it('renders empty actions with disabled/busy states and custom nodes', async () => {
+    const onSelect = vi.fn();
+    await render({
+      tabs: [],
+      activeTabId: null,
+      emptyActions: [
+        {
+          key: 'a',
+          title: 'Open A',
+          hint: 'hint a',
+          testId: 'empty-a',
+          onSelect,
+        },
+        { key: 'b', title: 'Open B', disabled: true, busy: true },
+        { key: 'c', node: <button data-testid="custom-node">Custom</button> },
+      ],
+    });
+    expect(
+      document.body.querySelector('[data-testid="right-panel-empty-actions"]'),
+    ).toBeTruthy();
+    const a = document.body.querySelector('[data-testid="empty-a"]')!;
+    expect(a.textContent).toContain('hint a');
+    await act(async () => {
+      (a as HTMLButtonElement).click();
+      await flush();
+    });
+    expect(onSelect).toHaveBeenCalled();
+    const b = [...document.body.querySelectorAll('button')].find((node) =>
+      node.textContent?.startsWith('Open B'),
+    )!;
+    expect(b.disabled).toBe(true);
+    expect(b.getAttribute('aria-busy')).toBe('true');
+    expect(
+      document.body.querySelector('[data-testid="custom-node"]'),
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector('[data-testid="tab-content"]'),
+    ).toBeNull();
+  });
+
+  it('shows the restoring skeleton instead of empty actions', async () => {
+    await render({ tabs: [], activeTabId: null, restoring: true });
+    expect(
+      document.body.querySelector(
+        '[data-testid="right-panel-loading-skeleton"]',
+      ),
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector('[data-testid="right-panel-empty-actions"]'),
+    ).toBeNull();
+  });
+
+  it('routes fullscreen and close, and gates the banner by variant', async () => {
+    const onToggleFullscreen = vi.fn();
+    await render({
+      onToggleFullscreen,
+      banner: <div data-testid="banner">banner</div>,
+      explain: <div data-testid="explain">explain</div>,
+    });
+    expect(document.body.querySelector('[data-testid="banner"]')).toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="artifact-panel-explanation"]'),
+    ).toBeTruthy();
+    const fullscreen = buttonByName('Fullscreen');
+    expect(fullscreen?.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => {
+      fullscreen!.click();
+      await flush();
+    });
+    expect(onToggleFullscreen).toHaveBeenCalled();
+    const close = buttonByName('Toggle right panel');
+    await act(async () => {
+      close!.click();
+      await flush();
+    });
+    expect(onClose).toHaveBeenCalled();
+
+    await render({
+      variant: 'drawer',
+      banner: <div data-testid="banner">banner</div>,
+    });
+    expect(document.body.querySelector('[data-testid="banner"]')).toBeTruthy();
+    expect(document.body.querySelector('aside')?.className).toContain(
+      'panelDrawer',
+    );
+  });
+
+  it('applies the docked width only when not fullscreen', async () => {
+    await render({ panelWidth: 480 });
+    const aside = document.body.querySelector('aside')!;
+    expect(aside.style.width).toBe('480px');
+    expect(aside.style.flexBasis).toBe('480px');
+    await render({ panelWidth: 480, fullscreen: true });
+    expect(document.body.querySelector('aside')!.style.width).toBe('');
+  });
+});
