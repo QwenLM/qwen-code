@@ -30,12 +30,149 @@ const applicationYmlPath = fileURLToPath(
   ),
 );
 
-const renderNotes = async (args = [], baseInputs = inputs) => {
+const startMockKubeApi = async (t, extraRoutes = () => ({})) => {
+  const peer = createServer((request, response) => {
+    const routes = {
+      '/version': { major: '1', minor: '32', gitVersion: 'v1.32.0' },
+      '/api': { kind: 'APIVersions', versions: ['v1'] },
+      '/apis': {
+        kind: 'APIGroupList',
+        groups: [
+          {
+            name: 'apps',
+            versions: [{ groupVersion: 'apps/v1', version: 'v1' }],
+            preferredVersion: { groupVersion: 'apps/v1', version: 'v1' },
+          },
+        ],
+      },
+      '/api/v1': {
+        kind: 'APIResourceList',
+        groupVersion: 'v1',
+        resources: [
+          {
+            name: 'configmaps',
+            kind: 'ConfigMap',
+            namespaced: true,
+            verbs: ['get', 'list'],
+          },
+          {
+            name: 'namespaces',
+            kind: 'Namespace',
+            namespaced: false,
+            verbs: ['get', 'list'],
+          },
+          {
+            name: 'services',
+            kind: 'Service',
+            namespaced: true,
+            verbs: ['get', 'list'],
+          },
+          {
+            name: 'secrets',
+            kind: 'Secret',
+            namespaced: true,
+            verbs: ['get', 'list'],
+          },
+          {
+            name: 'persistentvolumeclaims',
+            kind: 'PersistentVolumeClaim',
+            namespaced: true,
+            verbs: ['get', 'list'],
+          },
+        ],
+      },
+      '/apis/apps/v1': {
+        kind: 'APIResourceList',
+        groupVersion: 'apps/v1',
+        resources: [
+          {
+            name: 'deployments',
+            kind: 'Deployment',
+            namespaced: true,
+            verbs: ['get', 'list'],
+          },
+          {
+            name: 'statefulsets',
+            kind: 'StatefulSet',
+            namespaced: true,
+            verbs: ['get', 'list'],
+          },
+        ],
+      },
+      '/api/v1/namespaces/test-space': {
+        apiVersion: 'v1',
+        kind: 'Namespace',
+        metadata: { name: 'test-space' },
+      },
+      '/api/v1/namespaces/test-space/secrets': {
+        apiVersion: 'v1',
+        kind: 'SecretList',
+        items: [],
+      },
+      '/api/v1/namespaces/test-space/configmaps': {
+        apiVersion: 'v1',
+        kind: 'ConfigMapList',
+        items: [],
+      },
+      ...extraRoutes(),
+    };
+    const value = routes[request.url?.split('?')[0]];
+    response.writeHead(value ? 200 : 404, {
+      'Content-Type': 'application/json',
+    });
+    response.end(
+      JSON.stringify(
+        value ?? {
+          kind: 'Status',
+          status: 'Failure',
+          reason: 'NotFound',
+          code: 404,
+        },
+      ),
+    );
+  });
+  await new Promise((ready) => peer.listen(0, '127.0.0.1', ready));
+  const temporary = await mkdtemp(join(tmpdir(), 'qwen-helm-rmq-api-'));
+  t.after(async () => {
+    peer.closeAllConnections();
+    await new Promise((done) => peer.close(done));
+    await rm(temporary, { recursive: true, force: true });
+  });
+  const kubeconfig = join(temporary, 'config');
+  await writeFile(
+    kubeconfig,
+    JSON.stringify({
+      apiVersion: 'v1',
+      kind: 'Config',
+      'current-context': 'fixture',
+      clusters: [
+        {
+          name: 'fixture',
+          cluster: { server: `http://127.0.0.1:${peer.address().port}` },
+        },
+      ],
+      contexts: [
+        { name: 'fixture', context: { cluster: 'fixture', user: 'fixture' } },
+      ],
+      users: [{ name: 'fixture', user: {} }],
+    }),
+    { mode: 0o600 },
+  );
+  return kubeconfig;
+};
+
+const renderNotes = async (t, args = [], baseInputs = inputs) => {
+  // Helm 3.x still contacts the configured API server during `helm install --dry-run=client`,
+  // so route through an in-process mock API server to stay offline across Helm 3.18+ and 4.x.
+  const kubeconfig = await startMockKubeApi(t);
   const { stdout } = await execute(helm, [
     'install',
     'fixture',
     chart,
     '--dry-run=client',
+    '--disable-openapi-validation',
+    '--kubeconfig',
+    kubeconfig,
     ...baseInputs,
     ...args,
   ]);
@@ -71,7 +208,7 @@ test('default render omits EventTransport env vars on server, harness, and web',
   }
 });
 
-test('multi-replica render with optional EventTransport injects server-only env vars and keeps readiness isolated', async () => {
+test('multi-replica render with optional EventTransport injects server-only env vars and keeps readiness isolated', async (t) => {
   const args = [
     '--set',
     'server.replicas=2',
@@ -185,7 +322,7 @@ test('multi-replica render with optional EventTransport injects server-only env 
   }
 
   // NOTES output documents EventTransport endpoints, topic, TLS mode, ACL rotation rollout, and uninspected external Secret.
-  const notes = await renderNotes(args);
+  const notes = await renderNotes(t, args);
   assert(notes.includes('rmq-proxy.rmq.svc.cluster.local:8081'));
   assert(notes.includes('qwen-events-prod'));
   assert(notes.includes('TLS: disabled'));
@@ -236,7 +373,7 @@ test('Helm EventTransport env vars match application.yml placeholders one-for-on
   assert.deepEqual(renderedEnvVars, expectedEnvVars);
 });
 
-test('EventTransport without namespace or existingSecret omits those env vars (including null overrides)', async () => {
+test('EventTransport without namespace or existingSecret omits those env vars (including null overrides)', async (t) => {
   for (const extraArgs of [
     [],
     [
@@ -277,7 +414,7 @@ test('EventTransport without namespace or existingSecret omits those env vars (i
       serverEnv.QWEN_MANAGED_AGENT_EVENT_TRANSPORT_SECRET_KEY,
       undefined,
     );
-    const notes = await renderNotes(args);
+    const notes = await renderNotes(t, args);
     assert(!notes.includes('<nil>'));
     assert(!notes.includes('could not inspect external EventTransport Secret'));
     assert(!notes.includes('rollout restart deployment/fixture'));
@@ -356,7 +493,7 @@ test('fails closed on invalid EventTransport values', async () => {
 });
 
 test('server-side Helm lookup validates eventTransport.existingSecret keys', async (t) => {
-  let aclSecret = {
+  const aclSecret = {
     apiVersion: 'v1',
     kind: 'Secret',
     metadata: { name: 'rmq-acl' },
@@ -365,112 +502,9 @@ test('server-side Helm lookup validates eventTransport.existingSecret keys', asy
       'secret-key': Buffer.from('sk-test').toString('base64'),
     },
   };
-  const peer = createServer((request, response) => {
-    const routes = {
-      '/version': { major: '1', minor: '32', gitVersion: 'v1.32.0' },
-      '/api': { kind: 'APIVersions', versions: ['v1'] },
-      '/apis': {
-        kind: 'APIGroupList',
-        groups: [
-          {
-            name: 'apps',
-            versions: [{ groupVersion: 'apps/v1', version: 'v1' }],
-            preferredVersion: { groupVersion: 'apps/v1', version: 'v1' },
-          },
-        ],
-      },
-      '/api/v1': {
-        kind: 'APIResourceList',
-        groupVersion: 'v1',
-        resources: [
-          {
-            name: 'configmaps',
-            kind: 'ConfigMap',
-            namespaced: true,
-            verbs: ['get', 'list'],
-          },
-          {
-            name: 'services',
-            kind: 'Service',
-            namespaced: true,
-            verbs: ['get', 'list'],
-          },
-          {
-            name: 'secrets',
-            kind: 'Secret',
-            namespaced: true,
-            verbs: ['get', 'list'],
-          },
-          {
-            name: 'persistentvolumeclaims',
-            kind: 'PersistentVolumeClaim',
-            namespaced: true,
-            verbs: ['get', 'list'],
-          },
-        ],
-      },
-      '/apis/apps/v1': {
-        kind: 'APIResourceList',
-        groupVersion: 'apps/v1',
-        resources: [
-          {
-            name: 'deployments',
-            kind: 'Deployment',
-            namespaced: true,
-            verbs: ['get', 'list'],
-          },
-          {
-            name: 'statefulsets',
-            kind: 'StatefulSet',
-            namespaced: true,
-            verbs: ['get', 'list'],
-          },
-        ],
-      },
-      '/api/v1/namespaces/test-space/secrets/rmq-acl': aclSecret,
-    };
-    const value = routes[request.url?.split('?')[0]];
-    response.writeHead(value ? 200 : 404, {
-      'Content-Type': 'application/json',
-    });
-    response.end(
-      JSON.stringify(
-        value ?? {
-          kind: 'Status',
-          status: 'Failure',
-          reason: 'NotFound',
-          code: 404,
-        },
-      ),
-    );
-  });
-  await new Promise((ready) => peer.listen(0, '127.0.0.1', ready));
-  const temporary = await mkdtemp(join(tmpdir(), 'qwen-helm-rmq-lookup-'));
-  t.after(async () => {
-    peer.closeAllConnections();
-    await new Promise((done) => peer.close(done));
-    await rm(temporary, { recursive: true, force: true });
-  });
-  const kubeconfig = join(temporary, 'config');
-  await writeFile(
-    kubeconfig,
-    JSON.stringify({
-      apiVersion: 'v1',
-      kind: 'Config',
-      'current-context': 'fixture',
-      clusters: [
-        {
-          name: 'fixture',
-          cluster: { server: `http://127.0.0.1:${peer.address().port}` },
-        },
-      ],
-      contexts: [
-        { name: 'fixture', context: { cluster: 'fixture', user: 'fixture' } },
-      ],
-      users: [{ name: 'fixture', user: {} }],
-    }),
-    { mode: 0o600 },
-  );
+  const kubeconfig = await startMockKubeApi(t, () => ({
+    '/api/v1/namespaces/test-space/secrets/rmq-acl': aclSecret,
+  }));
 
   const serverDryRun = [
     '--dry-run=server',
