@@ -9,7 +9,6 @@ import { createWriteStream, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   escapeXml,
-  SessionService,
   stripTerminalControlSequences,
   type SessionListItem,
 } from '@qwen-code/qwen-code-core';
@@ -44,12 +43,13 @@ import type {
   LiveSessionLocator,
 } from './types.js';
 import { buildRealtimeStartupContext } from './realtime-startup-context.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { LiveProviderCredential } from './provider-credentials.js';
 import {
   isCompatibleLiveSessionSource,
   LIVE_SESSION_SOURCE_PREFIX,
 } from '../../runtime/live-session-source.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { getErrorMessage } from '../../utils/errors.js';
 
 export { LIVE_SESSION_SOURCE_PREFIX } from '../../runtime/live-session-source.js';
@@ -769,7 +769,7 @@ export class LiveSessionCoordinator {
   private async findRecentCompatibleSession(
     runtime: WorkspaceRuntime,
   ): Promise<SessionListItem | undefined> {
-    const service = new SessionService(runtime.workspaceCwd);
+    const service = createWorkspaceRuntimeSessionService(runtime);
     let cursor: number | string | undefined;
     const seenCursors = new Set<number | string>();
     while (true) {
@@ -1088,6 +1088,24 @@ export class LiveSessionCoordinator {
           'Realtime input audio was dropped before reaching the provider.',
           undefined,
         );
+      },
+      onUsage: ({ usage, durationMs }) => {
+        const runtime = context.runtime;
+        const sessionId = context.coordinator?.sessionId;
+        const model = context.credential?.realtimeModel;
+        if (!runtime || !sessionId || !model) return;
+        runtime.bridge
+          .recordSessionModelUsage(sessionId, {
+            model,
+            source: 'live',
+            ...usage,
+            durationMs,
+          })
+          .catch((error: unknown) =>
+            diagnostic('usage_record_failed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
       },
       onResponseDone: ({ responseId, inputItemId, status }) => {
         if (!this.isCurrentSocket(context, generation)) return;
@@ -1769,8 +1787,8 @@ export class LiveSessionCoordinator {
     if (!sessionClosed) return;
     if (removeFreshTranscript) {
       try {
-        const transcriptRemoved = await new SessionService(
-          runtime.workspaceCwd,
+        const transcriptRemoved = await createWorkspaceRuntimeSessionService(
+          runtime,
         ).removeSession(session.sessionId);
         if (transcriptRemoved) bridge.markSessionCatalogChanged();
       } catch {
@@ -2037,9 +2055,10 @@ export class LiveSessionCoordinator {
     }
     context.pendingWorkerIds.add(sessionId);
     try {
-      const parentSessionId = await new SessionService(
-        runtime.workspaceCwd,
-      ).readParentSessionId(sessionId);
+      const parentSessionId =
+        await createWorkspaceRuntimeSessionService(runtime).readParentSessionId(
+          sessionId,
+        );
       if (
         !this.isActive(context) ||
         context.coordinator?.sessionId !== coordinatorId ||

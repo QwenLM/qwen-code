@@ -25,6 +25,7 @@ if [[ "${execution_backend}" == "eas-harbor" && -s "${model_env_file}" ]]; then
   set -a
   # This file contains only OPENAI_BASE_URL and OPENAI_MODEL; the API key is
   # deliberately stored in a separate 0600 file consumed by the Executor.
+  # shellcheck disable=SC1090  # path is intentionally dynamic: MODEL_ENV_FILE env override with a deployed-machine default
   source "${model_env_file}"
   set +a
 fi

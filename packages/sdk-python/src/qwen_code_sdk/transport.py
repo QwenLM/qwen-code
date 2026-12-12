@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
+import contextlib
 import errno
 import json
 import ntpath
@@ -11,6 +13,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from inspect import isasyncgen, isawaitable, iscoroutine
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +22,48 @@ from .json_lines import parse_json_line
 from .types import QueryOptions
 
 _PROCESS_STREAM_LIMIT = 4 * 1024 * 1024
+_STREAM_READ_CHUNK_SIZE = 64 * 1024
+_STDERR_MAX_LINE_LENGTH = 64 * 1024
+_SHUTDOWN_GRACE_SECONDS = 5.0
+
+
+async def _cancel_and_join_task(
+    task: asyncio.Task[Any] | None,
+    *,
+    cancel: bool = True,
+    timeout: float | None = None,
+) -> None:
+    if task is None or task is asyncio.current_task():
+        return
+    if cancel and not task.done():
+        task.cancel()
+    if not task.done():
+        if timeout is None:
+            await asyncio.wait([task])
+        else:
+            try:
+                await asyncio.wait_for(asyncio.wait([task]), timeout=timeout)
+            except asyncio.TimeoutError:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.wait([task])
+    if not task.cancelled():
+        exc = task.exception()
+        if exc is not None and not isinstance(exc, Exception):
+            raise exc
+
+
+async def _drain_stream(stream: Any) -> None:
+    read = getattr(stream, "read", None)
+    if read is None:
+        return
+    try:
+        while True:
+            chunk = await read(_STREAM_READ_CHUNK_SIZE)
+            if not chunk:
+                return
+    except Exception:
+        return
 
 
 def _resolve_windows_command(command: str, env: dict[str, str]) -> str:
@@ -79,7 +124,12 @@ class ProcessTransport:
         self._options = options
         self._process: asyncio.subprocess.Process | None = None
         self._stderr_task: asyncio.Task[None] | None = None
+        self._stdout_read_task: asyncio.Task[bytes] | None = None
+        self._stdout_drain_task: asyncio.Task[None] | None = None
+        self._start_lock = asyncio.Lock()
+        self._close_lock = asyncio.Lock()
         self._closed = False
+        self._close_completed = False
         self._input_closed = False
         self._exit_error: Exception | None = None
 
@@ -97,52 +147,121 @@ class ProcessTransport:
         if self._process is not None:
             return
 
-        spawn_info = prepare_spawn_info(self._options.path_to_qwen_executable)
-        env = {**os.environ, **(self._options.env or {})}
-        command = spawn_info.command
-        if sys.platform == "win32":
-            env = {key.upper(): value for key, value in os.environ.items()}
-            env.update(
-                {key.upper(): value for key, value in (self._options.env or {}).items()}
+        async with self._start_lock:
+            if self._closed:
+                raise RuntimeError("Transport is closed")
+            if self._process is not None:
+                return
+
+            spawn_info = prepare_spawn_info(self._options.path_to_qwen_executable)
+            env = {**os.environ, **(self._options.env or {})}
+            command = spawn_info.command
+            if sys.platform == "win32":
+                env = {key.upper(): value for key, value in os.environ.items()}
+                env.update(
+                    {
+                        key.upper(): value
+                        for key, value in (self._options.env or {}).items()
+                    }
+                )
+                command = _resolve_windows_command(command, env)
+            args = [*spawn_info.args, *build_cli_arguments(self._options)]
+            stderr_target = (
+                asyncio.subprocess.PIPE
+                if self._options.debug or self._options.stderr is not None
+                else subprocess.DEVNULL
             )
-            command = _resolve_windows_command(command, env)
-        args = [*spawn_info.args, *build_cli_arguments(self._options)]
-        stderr_target = (
-            asyncio.subprocess.PIPE
-            if self._options.debug or self._options.stderr is not None
-            else subprocess.DEVNULL
-        )
 
-        self._process = await asyncio.create_subprocess_exec(
-            command,
-            *args,
-            cwd=self._options.cwd,
-            env=env,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=stderr_target,
-            limit=_PROCESS_STREAM_LIMIT,
-        )
+            process = await asyncio.create_subprocess_exec(
+                command,
+                *args,
+                cwd=self._options.cwd,
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=stderr_target,
+                limit=_PROCESS_STREAM_LIMIT,
+            )
+            self._process = process
 
-        if self._options.debug or self._options.stderr is not None:
-            self._stderr_task = asyncio.create_task(self._forward_stderr())
+            if self._closed:
+                await self._terminate_and_cleanup_process()
+                self._close_completed = True
+                raise RuntimeError("Transport is closed")
+
+            if self._options.debug or self._options.stderr is not None:
+                self._stderr_task = asyncio.create_task(self._forward_stderr())
+
+    def _emit_stderr(self, text: str) -> None:
+        try:
+            if self._options.stderr is not None:
+                result = self._options.stderr(text)
+                if isawaitable(result) or isasyncgen(result):
+                    if iscoroutine(result):
+                        result.close()
+                    raise TypeError("stderr must be a sync callable")
+            elif self._options.debug:
+                print(text, file=sys.stderr)
+        except Exception:
+            print(text, file=sys.stderr)
+
+    def _emit_capped_stderr_line(self, line: str) -> None:
+        if not line:
+            self._emit_stderr("")
+            return
+        while len(line) > _STDERR_MAX_LINE_LENGTH:
+            self._emit_stderr(line[:_STDERR_MAX_LINE_LENGTH])
+            line = line[_STDERR_MAX_LINE_LENGTH:]
+        self._emit_stderr(line)
 
     async def _forward_stderr(self) -> None:
         if self._process is None or self._process.stderr is None:
             return
 
-        while True:
-            chunk = await self._process.stderr.readline()
-            if not chunk:
-                return
-            text = chunk.decode("utf-8", errors="replace").rstrip("\n")
-            try:
-                if self._options.stderr is not None:
-                    self._options.stderr(text)
-                elif self._options.debug:
-                    print(text, file=sys.stderr)
-            except Exception:
-                print(text, file=sys.stderr)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        pending = ""
+        flushed_long_line = False
+
+        def flush_pending() -> None:
+            nonlocal pending
+            tail = decoder.decode(b"", final=True)
+            if tail:
+                pending += tail
+            if pending:
+                self._emit_capped_stderr_line(pending)
+                pending = ""
+
+        try:
+            while True:
+                chunk = await self._process.stderr.read(_STREAM_READ_CHUNK_SIZE)
+                if not chunk:
+                    flush_pending()
+                    return
+
+                text = decoder.decode(chunk, final=False)
+                if not text:
+                    continue
+
+                parts = (pending + text).split("\n")
+                pending = parts.pop()
+
+                if flushed_long_line and parts:
+                    if parts[0] == "":
+                        parts.pop(0)
+                    flushed_long_line = False
+
+                for line in parts:
+                    self._emit_capped_stderr_line(line)
+
+                while len(pending) >= _STDERR_MAX_LINE_LENGTH:
+                    self._emit_stderr(pending[:_STDERR_MAX_LINE_LENGTH])
+                    pending = pending[_STDERR_MAX_LINE_LENGTH:]
+                    flushed_long_line = True
+        except asyncio.CancelledError:
+            flush_pending()
+            raise
+        except Exception:
+            return
 
     def write(self, data: str) -> None:
         if self._closed:
@@ -171,10 +290,24 @@ class ProcessTransport:
         if self._process is None or self._process.stdout is None:
             raise RuntimeError("Transport is not started")
 
-        while True:
-            line = await self._process.stdout.readline()
+        while not self._closed:
+            read_task = asyncio.create_task(self._process.stdout.readline())
+            self._stdout_read_task = read_task
+            try:
+                line = await read_task
+            except asyncio.CancelledError:
+                await _cancel_and_join_task(read_task)
+                if self._closed:
+                    return
+                raise
+            finally:
+                if self._stdout_read_task is read_task:
+                    self._stdout_read_task = None
+
             if not line:
                 break
+            if self._closed:
+                return
 
             raw = line.decode("utf-8", errors="replace").strip()
             if not raw:
@@ -184,12 +317,20 @@ class ProcessTransport:
             except json.JSONDecodeError:
                 continue
 
-        await self._finalize_exit()
+        if not self._closed:
+            await self._finalize_exit()
 
     async def wait_for_exit(self) -> None:
         if self._process is None:
             return
         await self._finalize_exit()
+
+    async def _join_pipe_task(self, task: asyncio.Task[None]) -> None:
+        await _cancel_and_join_task(
+            task,
+            cancel=False,
+            timeout=_SHUTDOWN_GRACE_SECONDS,
+        )
 
     async def _finalize_exit(self) -> None:
         if self._process is None:
@@ -205,26 +346,50 @@ class ProcessTransport:
                 exit_code=return_code,
             )
 
+        if self._stdout_drain_task is not None:
+            stdout_drain_task = self._stdout_drain_task
+            self._stdout_drain_task = None
+            await self._join_pipe_task(stdout_drain_task)
+
         if self._stderr_task is not None:
             stderr_task = self._stderr_task
             self._stderr_task = None
-            try:
-                await asyncio.wait_for(stderr_task, timeout=5.0)
-            except asyncio.TimeoutError:
-                pass
+            await self._join_pipe_task(stderr_task)
 
-    async def close(self) -> None:
-        if self._closed:
-            return
-
-        self._closed = True
-
+    async def _terminate_and_cleanup_process(self) -> None:
         if self._process is None:
             return
 
         if self._process.stdin is not None and not self._input_closed:
             self._process.stdin.close()
             self._input_closed = True
+
+        if self._stdout_read_task is not None:
+            read_task = self._stdout_read_task
+            self._stdout_read_task = None
+            await _cancel_and_join_task(read_task)
+
+        stdout = self._process.stdout
+        if (
+            stdout is not None
+            and (self._stdout_drain_task is None or self._stdout_drain_task.done())
+            and hasattr(stdout, "read")
+            and not (hasattr(stdout, "at_eof") and stdout.at_eof())
+        ):
+            if self._stdout_drain_task is not None:
+                await _cancel_and_join_task(self._stdout_drain_task)
+            self._stdout_drain_task = asyncio.create_task(_drain_stream(stdout))
+
+        stderr = self._process.stderr
+        if (
+            stderr is not None
+            and (self._stderr_task is None or self._stderr_task.done())
+            and hasattr(stderr, "read")
+            and not (hasattr(stderr, "at_eof") and stderr.at_eof())
+        ):
+            if self._stderr_task is not None:
+                await _cancel_and_join_task(self._stderr_task)
+            self._stderr_task = asyncio.create_task(_drain_stream(stderr))
 
         try:
             if self._process.returncode is None:
@@ -239,30 +404,45 @@ class ProcessTransport:
                             [str(taskkill), "/PID", str(self._process.pid), "/T", "/F"],
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
-                            timeout=5.0,
+                            timeout=_SHUTDOWN_GRACE_SECONDS,
                             creationflags=subprocess.CREATE_NO_WINDOW,
                         )
                         tree_killed = result.returncode == 0
                     except (OSError, subprocess.TimeoutExpired):
                         pass
                 if not tree_killed and self._process.returncode is None:
-                    self._process.terminate()
+                    with contextlib.suppress(ProcessLookupError):
+                        self._process.terminate()
                 try:
-                    await asyncio.wait_for(self._process.wait(), timeout=5.0)
+                    await asyncio.wait_for(
+                        self._process.wait(),
+                        timeout=_SHUTDOWN_GRACE_SECONDS,
+                    )
                 except asyncio.TimeoutError:
                     if self._process.returncode is None:
-                        self._process.kill()
-                    await asyncio.wait_for(self._process.wait(), timeout=5.0)
+                        with contextlib.suppress(ProcessLookupError):
+                            self._process.kill()
+                    await asyncio.wait_for(
+                        self._process.wait(),
+                        timeout=_SHUTDOWN_GRACE_SECONDS,
+                    )
 
             await self._finalize_exit()
         finally:
-            if self._stderr_task is not None:
-                self._stderr_task.cancel()
-                try:
-                    await self._stderr_task
-                except asyncio.CancelledError:
-                    pass
-                self._stderr_task = None
+            for attr in ("_stdout_drain_task", "_stderr_task"):
+                task = getattr(self, attr)
+                if task is not None:
+                    setattr(self, attr, None)
+                    await _cancel_and_join_task(task)
+
+    async def close(self) -> None:
+        self._closed = True
+        async with self._close_lock:
+            async with self._start_lock:
+                if self._close_completed:
+                    return
+                await self._terminate_and_cleanup_process()
+                self._close_completed = True
 
 
 def build_cli_arguments(options: QueryOptions) -> list[str]:

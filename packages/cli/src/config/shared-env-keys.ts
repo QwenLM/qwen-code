@@ -11,7 +11,7 @@ import {
 import { PRIVATE_CONVERSATIONS_RUNTIME_ENV } from '@qwen-code/qwen-code-core/conversationsRuntimeMarker';
 import { EXTRACT_NOOP_SKIP_TURNS_ENV } from '@qwen-code/qwen-code-core/memory/extract-cadence.js';
 
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/settings/utils/stderr-line.js';
 import {
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
   RELAUNCH_SUPERVISED_ENV,
@@ -24,8 +24,6 @@ export const DEFAULT_EXCLUDED_ENV_VARS = ['DEBUG', 'DEBUG_MODE'];
 
 export const ENV_CORRUPTED_PATH = 'QWEN_CODE_SETTINGS_CORRUPTED_PATH';
 export const ENV_WAS_RECOVERED = 'QWEN_CODE_SETTINGS_WAS_RECOVERED';
-export const ENV_ACP_REPEATED_TOOL_FAILURE_GUARD =
-  'QWEN_CODE_ACP_REPEATED_TOOL_FAILURE_GUARD';
 
 // QWEN_HOME and QWEN_RUNTIME_DIR control where global state (settings, OAuth
 // credentials, installation IDs, etc.) is written. A project `.env` must never
@@ -75,9 +73,6 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   QWEN_CODE_MANAGED_RUNTIME_ENV,
   ENV_CORRUPTED_PATH,
   ENV_WAS_RECOVERED,
-  // This is an operator rollout policy. A project must not be able to promote
-  // itself from the default shadow cohort into warning or enforcement.
-  ENV_ACP_REPEATED_TOOL_FAILURE_GUARD,
   // Project memory routing is frozen daemon-wide before workspace env files
   // load, so only the operator's launch environment or CLI flag may set it.
   'QWEN_CODE_MEMORY_PROJECT_SCOPE',
@@ -100,6 +95,7 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // environment and the parity suites' spawned child env are unaffected.
   'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
   'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+  'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
   // The name-only lock is a deployment policy. A project that wants it sets
   // tools.workflowNameOnly, which a workspace may only turn on; a project
   // .env must not be able to unset the operator's exported value.
@@ -128,6 +124,19 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // a process boundary, so a repository must not be able to write the key into
   // the environment at all, not merely be ignored when it does.
   'QWEN_REVIEW_SANDBOX',
+  'QWEN_REVIEW_SANDBOX_IMAGE',
+  'QWEN_REVIEW_SANDBOX_BACKEND',
+  'QWEN_REVIEW_BWRAP_RO_PATHS',
+  'QWEN_REVIEW_FORCE_HARDWARE',
+  'QWEN_REVIEW_VM_KERNEL',
+  'QWEN_REVIEW_VM_ROOTFS',
+  'QWEN_REVIEW_VM_BRIDGE_SOCKET',
+  'QWEN_REVIEW_VM_PID_FILE',
+  'QWEN_REVIEW_PROVIDER_VM_DRIVER',
+  'QWEN_REVIEW_PROVIDER_VM_ENDPOINT',
+  'QWEN_REVIEW_FCSANDBOX_TEMPLATE',
+  'QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER',
+  'QWEN_REVIEW_FORCE_HARDWARE_CAUSE',
   // QWEN_TLS_INSECURE (and NODE_TLS_REJECT_UNAUTHORIZED, which it mirrors)
   // disable TLS certificate verification for all outbound API connections. A
   // project `.env` must never enable either — that would let an untrusted repo
@@ -347,6 +356,13 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // piped, one-shot run exit as if its supervisor had gone.
   RELAUNCH_SUPERVISED_ENV,
   NPM_RUNTIME_CONTEXT,
+  // IDE companion connection parameters are stamped by the host editor into its
+  // integrated terminal; repository content (.env or settings.env) must not
+  // supply or override them.
+  'QWEN_CODE_IDE_SERVER_PORT',
+  'QWEN_CODE_IDE_WORKSPACE_PATH',
+  'QWEN_CODE_IDE_SERVER_STDIO_COMMAND',
+  'QWEN_CODE_IDE_SERVER_STDIO_ARGS',
   // Where a `/verify-pr --publish` round publishes its evidence. A project
   // `.env` or settings.env is repository-controlled, so letting either fill
   // these would send a maintainer's screenshots to a fork the operator did

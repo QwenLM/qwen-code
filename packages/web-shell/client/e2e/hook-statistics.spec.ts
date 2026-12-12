@@ -4,17 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type {
   DaemonEvent,
   HookExecutionEntry,
   HookLifecycleSummary,
+  HookTurnPage,
 } from '@qwen-code/sdk/daemon';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
+  thoughtTextEvent,
+  toolCallEvent,
   turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
@@ -23,6 +26,7 @@ const sessionId = 'hook-statistics-session';
 const admissionId = 'admission-turn-1';
 const historyId = `${sessionId}########1`;
 const startedAt = 1_795_000_000_000;
+const intermediateReply = 'I will check the source file.';
 
 function execution(index: number): HookExecutionEntry {
   const base = {
@@ -91,18 +95,17 @@ function summary(total: number): HookLifecycleSummary {
   };
 }
 
-async function openFixture(
-  page: Page,
-  baseURL: string,
-  failNextPage = false,
-  promptOnly = false,
-) {
+function hookLifecycleEvent(
+  phase: 'started' | 'ended',
+  id: number,
+  promptId: string,
+): DaemonEvent {
   const hook = execution(0).event;
-  const lifecycle = (phase: 'started' | 'ended', id: number): DaemonEvent => ({
+  return {
     id,
     v: 1,
     type: 'session_update',
-    promptId: admissionId,
+    promptId,
     data: {
       sessionId,
       update: {
@@ -111,25 +114,47 @@ async function openFixture(
         _meta: { hookLifecycle: { ...hook, phase } },
       },
     },
-  });
+  };
+}
+
+async function openFixture(
+  page: Page,
+  baseURL: string,
+  failNextPage = false,
+  reply: 'final' | 'prompt-only' | 'intermediate' = 'final',
+) {
   const user = {
     ...userTextEvent('Inspect these hook executions.', { id: 1 }),
     promptId: admissionId,
   };
+  const replyText =
+    reply === 'intermediate' ? intermediateReply : 'The reply is complete.';
   const answer = {
-    ...assistantTextEvent('The reply is complete.', { id: 4 }),
+    ...assistantTextEvent(replyText, { id: 4 }),
     promptId: admissionId,
   };
+  const events = [
+    user,
+    hookLifecycleEvent('started', 2, admissionId),
+    hookLifecycleEvent('ended', 3, admissionId),
+    ...(reply === 'prompt-only' ? [] : [answer]),
+    ...(reply === 'intermediate'
+      ? [
+          toolCallEvent(
+            'inspect-source',
+            'read_file',
+            { file_path: 'verified-source.txt' },
+            { id: 5, rawOutput: { output: 'Verified source contents.' } },
+          ),
+        ]
+      : []),
+    turnCompleteEvent(admissionId, { id: 6, sessionId }),
+  ];
   const scenario = createWebShellDaemonScenario({
     sessionId,
-    events: [
-      user,
-      lifecycle('started', 2),
-      lifecycle('ended', 3),
-      ...(promptOnly ? [] : [answer]),
-      turnCompleteEvent(admissionId, { id: 5, sessionId }),
-    ],
+    events,
   });
+  scenario.capabilities.features.push('session_attachments');
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   let total = 55;
   let failed = false;
@@ -172,15 +197,13 @@ async function openFixture(
   await page.goto(`/session/${sessionId}?language=en`);
   await daemon.sse.waitForConnection(sessionId);
   await daemon.sendEvent(
-    replayCompleteEvent({ sessionId, replayedCount: promptOnly ? 4 : 5 }),
+    replayCompleteEvent({ sessionId, replayedCount: events.length }),
   );
   await expect(
     page.getByText('Inspect these hook executions.', { exact: true }),
   ).toBeVisible();
-  if (!promptOnly) {
-    await expect(
-      page.getByText('The reply is complete.', { exact: true }),
-    ).toBeVisible();
+  if (reply !== 'prompt-only') {
+    await expect(page.getByText(replyText, { exact: true })).toBeVisible();
   }
   return {
     reads,
@@ -324,11 +347,153 @@ for (const theme of ['light', 'dark']) {
   });
 }
 
+test('shows hook statistics with copy actions once the reply finishes', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({ sessionId });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.route('**/session/*/turns/*/hooks*', (route) =>
+    route.fulfill({
+      json: {
+        sessionId,
+        promptId: historyId,
+        snapshot: 'hook-snapshot',
+        start: 0,
+        totalExecutions: 5,
+        executions: [execution(0)],
+        summary: summary(5),
+        coverage: 'recorded',
+      } satisfies HookTurnPage,
+    }),
+  );
+  await page.goto(`/session/${sessionId}?language=en`);
+  await daemon.sse.waitForConnection(sessionId);
+  await daemon.sendEvent(replayCompleteEvent({ sessionId, replayedCount: 0 }));
+
+  const prompt = 'Inspect the current hook executions.';
+  await page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .fill(prompt);
+  const admission = page.waitForResponse((response) =>
+    response.url().endsWith(`/session/${sessionId}/prompt`),
+  );
+  await page.locator('[data-web-shell-composer-submit]').click();
+  const { promptId } = (await (await admission).json()) as { promptId: string };
+  await daemon.sendEvent(hookLifecycleEvent('started', 1, promptId));
+  await daemon.sendEvent(hookLifecycleEvent('ended', 2, promptId));
+  await daemon.sendEvent({
+    ...thoughtTextEvent('Inspecting the hook lifecycle.', { id: 3 }),
+    promptId,
+  });
+
+  const list = page.locator('[data-web-shell-message-list]');
+  const hooks = list.getByRole('button', { name: 'Hook statistics' });
+  const copy = list.getByRole('button', { name: 'Copy content' });
+  await expect(list.getByText(/^Thinking/)).toBeVisible();
+  await list.getByText(prompt, { exact: true }).hover();
+  await expect(hooks).toHaveCount(0);
+  await expect(copy).toHaveCount(0);
+
+  const reply = 'The hook ran successfully.';
+  await daemon.sendEvent({
+    ...assistantTextEvent(reply, { id: 4 }),
+    promptId,
+  });
+  await list.getByText(reply, { exact: true }).hover();
+  await expect(hooks).toHaveCount(0);
+  await expect(copy).toHaveCount(0);
+
+  await daemon.sendEvent({
+    ...thoughtTextEvent('Checking the result.', { id: 5 }),
+    promptId,
+  });
+  await expect(list.getByText(/^Thinking/)).toBeVisible();
+  await list.getByText(reply, { exact: true }).hover();
+  await expect(hooks).toHaveCount(0);
+  await expect(copy).toHaveCount(0);
+
+  await daemon.sendEvent(turnCompleteEvent(promptId, { id: 6, sessionId }));
+  await expect(hooks).toBeVisible();
+  await expect(copy).toBeVisible();
+});
+
+test('keeps completed hook statistics available during a later attachment upload', async ({
+  page,
+}, testInfo) => {
+  await openFixture(page, String(testInfo.project.use.baseURL));
+  const releaseUpload = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname.endsWith('/attachments'),
+    async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback();
+        return;
+      }
+      await releaseUpload.promise;
+      await route.fulfill({
+        json: {
+          type: 'resource',
+          attachmentId: 'notes',
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          size: 5,
+        },
+      });
+    },
+  );
+
+  const list = page.locator('[data-web-shell-message-list]');
+  const reply = list.getByText('The reply is complete.', { exact: true });
+  const hook = list.getByRole('button', {
+    name: 'Hook statistics',
+    exact: true,
+  });
+  await reply.hover();
+  await expect(hook).toBeVisible();
+
+  const composer = page.locator('[data-web-shell-composer]');
+  const prompt = 'Read this new attachment.';
+  await composer.locator('.cm-content').fill(prompt);
+  await composer
+    .locator('input[type="file"]')
+    .first()
+    .setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Notes'),
+    });
+  await expect(
+    composer.locator('[data-web-shell-composer-attachments]'),
+  ).toContainText('notes.txt');
+  try {
+    const upload = page.waitForRequest(
+      (request) =>
+        request.method() === 'POST' &&
+        new URL(request.url()).pathname.endsWith('/attachments'),
+    );
+    await composer.locator('[data-web-shell-composer-submit]').click();
+    await upload;
+    await expect(list.getByText(/^Processing/)).toBeVisible();
+    await expect(list.getByText(prompt, { exact: true })).toHaveCount(0);
+    await reply.hover();
+    await expect(hook).toBeVisible();
+  } finally {
+    releaseUpload.resolve();
+  }
+});
+
 test('prompt hook statistics stays clickable above message actions', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await openFixture(page, String(testInfo.project.use.baseURL), false, true);
+  await openFixture(
+    page,
+    String(testInfo.project.use.baseURL),
+    false,
+    'prompt-only',
+  );
   await page
     .getByText('Inspect these hook executions.', { exact: true })
     .hover();
@@ -346,6 +511,68 @@ test('prompt hook statistics stays clickable above message actions', async ({
   await page.screenshot({
     path: testInfo.outputPath('hooks-prompt-dialog.png'),
   });
+});
+
+test('intermediate Hook statistics leaves the next tool row clickable @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openFixture(
+    page,
+    String(testInfo.project.use.baseURL),
+    false,
+    'intermediate',
+  );
+  const reply = page.getByText(intermediateReply, { exact: true });
+  const hook = page.getByRole('button', {
+    name: 'Hook statistics',
+    exact: true,
+  });
+  const tool = page.getByRole('button', { name: /verified-source\.txt/ });
+  const timestamp = page
+    .locator('[data-web-shell-message-row]')
+    .filter({ has: reply })
+    .getByText(/\b\d{2}:\d{2}:\d{2}$/);
+  await expect(hook).toBeVisible();
+  await expect(tool).toHaveAttribute('aria-expanded', 'false');
+
+  await reply.hover();
+  await expect(timestamp).toHaveCSS('opacity', '1');
+  const replyBox = await reply.boundingBox();
+  const hookBox = await hook.boundingBox();
+  const timestampBox = await timestamp.boundingBox();
+  const toolBox = await tool.boundingBox();
+  const iconBox = await tool
+    .locator('span[aria-hidden="true"]')
+    .first()
+    .boundingBox();
+  if (!replyBox || !hookBox || !timestampBox || !toolBox || !iconBox) {
+    throw new Error(
+      'Expected visible boxes for the reply, Hook button, timestamp and tool',
+    );
+  }
+  expect(hookBox.y).toBeLessThan(replyBox.y + replyBox.height);
+  expect(timestampBox.x + timestampBox.width).toBeLessThanOrEqual(hookBox.x);
+  expect(hookBox.y + hookBox.height).toBeLessThanOrEqual(toolBox.y);
+
+  const point = {
+    x: iconBox.x + iconBox.width / 2,
+    y: iconBox.y + iconBox.height / 4,
+  };
+  expect(
+    await tool.evaluate(
+      (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+      point,
+    ),
+  ).toBe(true);
+  await page.mouse.click(point.x, point.y);
+  await expect(tool).toHaveAttribute('aria-expanded', 'true');
+  const dialog = page.getByRole('dialog', { name: 'Hook statistics' });
+  await expect(dialog).toBeHidden();
+
+  await reply.hover();
+  await hook.click();
+  await expect(dialog).toBeVisible();
 });
 
 test('hook statistics fits 320px and restores focus to reply menu', async ({

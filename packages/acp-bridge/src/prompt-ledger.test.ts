@@ -4,15 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  type BigIntStats,
+} from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import * as noFollowOpen from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
+import { UNVERIFIABLE_IDENTITY_CODE } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import {
   appendPromptLedgerRecord,
   danglingInFlightPromptIds,
   isPromptLedgerTerminalRecord,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
   type PromptLedgerRecord,
 } from './prompt-ledger.js';
@@ -22,12 +33,16 @@ afterAll(() => {
   rmSync(tmpRoot, { recursive: true, force: true });
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 function ledgerPath(name: string): string {
   return path.join(tmpRoot, `${name}.ledger.jsonl`);
 }
 
-describe('appendPromptLedgerRecord + readPromptLedgerRecords', () => {
-  it('round-trips the in_flight dispatch marker, dropping invalid ones', () => {
+describe('appendPromptLedgerRecord + readPromptLedgerRecordsAsync', () => {
+  it('round-trips the in_flight dispatch marker, dropping invalid ones', async () => {
     const filePath = ledgerPath('marker');
     appendPromptLedgerRecord(filePath, {
       v: 1,
@@ -42,13 +57,13 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecords', () => {
       `${JSON.stringify({ v: 1, promptId: 'p2', state: 'in_flight', tailUuid: 42, at: 2 })}\n`,
       { flag: 'a' },
     );
-    expect(readPromptLedgerRecords(filePath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(filePath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', tailUuid: 'rec-tail', at: 1 },
       { v: 1, promptId: 'p2', state: 'in_flight', at: 2 },
     ]);
   });
 
-  it('round-trips in_flight and terminal records in order', () => {
+  it('round-trips in_flight and terminal records in order', async () => {
     const filePath = ledgerPath('roundtrip');
     appendPromptLedgerRecord(filePath, {
       v: 1,
@@ -70,7 +85,7 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecords', () => {
       code: 'daemon_shutdown',
       at: 3,
     });
-    expect(readPromptLedgerRecords(filePath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(filePath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       {
         v: 1,
@@ -89,7 +104,7 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecords', () => {
     ]);
   });
 
-  it('creates the parent directory on first append', () => {
+  it('creates the parent directory on first append', async () => {
     const filePath = path.join(
       tmpRoot,
       'nested',
@@ -103,7 +118,7 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecords', () => {
       state: 'in_flight',
       at: 1,
     });
-    expect(readPromptLedgerRecords(filePath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(filePath)).toHaveLength(1);
   });
 
   it('creates the ledger owner-only, not umask-default', () => {
@@ -121,11 +136,13 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecords', () => {
     expect(statSync(filePath).mode & 0o777).toBe(0o600);
   });
 
-  it('treats a missing file as an empty ledger', () => {
-    expect(readPromptLedgerRecords(ledgerPath('missing'))).toEqual([]);
+  it('treats a missing file as an empty ledger', async () => {
+    expect(await readPromptLedgerRecordsAsync(ledgerPath('missing'))).toEqual(
+      [],
+    );
   });
 
-  it('drops a torn tail and malformed lines, keeps valid ones', () => {
+  it('drops a torn tail and malformed lines, keeps valid ones', async () => {
     const filePath = ledgerPath('torn-tail');
     writeFileSync(
       filePath,
@@ -151,11 +168,11 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecords', () => {
       ].join('\n'),
       'utf8',
     );
-    const records = readPromptLedgerRecords(filePath);
+    const records = await readPromptLedgerRecordsAsync(filePath);
     expect(records.map((record) => record.promptId)).toEqual(['p1', 'p2']);
   });
 
-  it('seals a torn tail so the next appended record survives', () => {
+  it('seals a torn tail so the next appended record survives', async () => {
     const filePath = ledgerPath('torn-tail-seal');
     // Production crash shape: a complete record, then an append torn
     // mid-line (no trailing newline).
@@ -175,14 +192,14 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecords', () => {
     // Without the seal the new record would fuse with the torn fragment
     // into one unparseable line and BOTH would be lost; with it the torn
     // fragment stays droppable and p2's complete record survives.
-    const records = readPromptLedgerRecords(filePath);
+    const records = await readPromptLedgerRecordsAsync(filePath);
     expect(records).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       { v: 1, promptId: 'p2', terminal: 'completed', at: 2 },
     ]);
   });
 
-  it('does not add a seal when the tail is already newline-terminated', () => {
+  it('does not add a seal when the tail is already newline-terminated', async () => {
     const filePath = ledgerPath('torn-tail-clean');
     appendPromptLedgerRecord(filePath, {
       v: 1,
@@ -210,15 +227,15 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecords', () => {
           .length +
         1,
     );
-    expect(readPromptLedgerRecords(filePath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(filePath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       { v: 1, promptId: 'p2', terminal: 'completed', at: 2 },
     ]);
   });
 });
 
-describe('readPromptLedgerRecords tail window', () => {
-  it('returns all records when the file fits inside the window', () => {
+describe('readPromptLedgerRecordsAsync tail window', () => {
+  it('returns all records when the file fits inside the window', async () => {
     const filePath = ledgerPath('tail-fits');
     appendPromptLedgerRecord(filePath, {
       v: 1,
@@ -233,13 +250,15 @@ describe('readPromptLedgerRecords tail window', () => {
       at: 2,
     });
 
-    expect(readPromptLedgerRecords(filePath, { tailBytes: 4096 })).toEqual([
+    expect(
+      await readPromptLedgerRecordsAsync(filePath, { tailBytes: 4096 }),
+    ).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       { v: 1, promptId: 'p1', terminal: 'completed', at: 2 },
     ]);
   });
 
-  it('reads only the trailing window and drops the torn first line', () => {
+  it('reads only the trailing window and drops the torn first line', async () => {
     const filePath = ledgerPath('tail-window');
     const lines: string[] = [];
     for (let i = 0; i < 6; i += 1) {
@@ -260,13 +279,15 @@ describe('readPromptLedgerRecords tail window', () => {
     // The window starts 10 bytes into p3's line (torn) and must still yield
     // the two fully-contained trailing records.
     const tailBytes = lineLength * 2 + 10;
-    expect(readPromptLedgerRecords(filePath, { tailBytes })).toEqual([
-      { v: 1, promptId: 'p4', state: 'in_flight', at: 4 },
-      { v: 1, promptId: 'p5', state: 'in_flight', at: 5 },
-    ]);
+    expect(await readPromptLedgerRecordsAsync(filePath, { tailBytes })).toEqual(
+      [
+        { v: 1, promptId: 'p4', state: 'in_flight', at: 4 },
+        { v: 1, promptId: 'p5', state: 'in_flight', at: 5 },
+      ],
+    );
   });
 
-  it('drops the first window line even when the window starts on a line boundary', () => {
+  it('drops the first window line even when the window starts on a line boundary', async () => {
     const filePath = ledgerPath('tail-window-aligned');
     const lines: string[] = [];
     for (let i = 0; i < 4; i += 1) {
@@ -285,8 +306,156 @@ describe('readPromptLedgerRecords tail window', () => {
     // The window aligns exactly with p2's line start; p2 is dropped anyway
     // per the documented "always drop the first window line" contract.
     expect(
-      readPromptLedgerRecords(filePath, { tailBytes: lineLength * 2 }),
+      await readPromptLedgerRecordsAsync(filePath, {
+        tailBytes: lineLength * 2,
+      }),
     ).toEqual([{ v: 1, promptId: 'p3', state: 'in_flight', at: 3 }]);
+  });
+});
+
+describe('readPromptLedgerRecordsAsync maxBytes', () => {
+  async function importWithMockedStatSize(getSize: () => number): Promise<{
+    readPromptLedgerRecordsAsync: typeof readPromptLedgerRecordsAsync;
+    restore: () => void;
+  }> {
+    vi.resetModules();
+    vi.doMock('@qwen-code/qwen-code-core/utils/no-follow-open.js', async () => {
+      const actual = await vi.importActual<
+        typeof import('@qwen-code/qwen-code-core/utils/no-follow-open.js')
+      >('@qwen-code/qwen-code-core/utils/no-follow-open.js');
+      return {
+        ...actual,
+        openNoFollow: async (
+          p: Parameters<typeof actual.openNoFollow>[0],
+          opts?: Parameters<typeof actual.openNoFollow>[1],
+        ) => {
+          const handle = await actual.openNoFollow(p, opts);
+          const origStat = handle.stat.bind(handle);
+          return new Proxy(handle, {
+            get(target, prop, receiver) {
+              if (prop === 'stat') {
+                return async () => {
+                  const st = await origStat();
+                  const fake = Object.create(Object.getPrototypeOf(st));
+                  Object.assign(fake, st, { size: getSize() });
+                  return fake;
+                };
+              }
+              const value = Reflect.get(target, prop, receiver);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+        },
+      };
+    });
+    const mod = await import('./prompt-ledger.js');
+    return {
+      readPromptLedgerRecordsAsync: mod.readPromptLedgerRecordsAsync,
+      restore: () => {
+        vi.doUnmock('@qwen-code/qwen-code-core/utils/no-follow-open.js');
+        vi.resetModules();
+      },
+    };
+  }
+
+  it('accepts a ledger exactly at maxBytes and rejects size > maxBytes with EFBIG', async () => {
+    const filePath = ledgerPath('max-bytes');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1,
+    });
+    const exactSize = statSync(filePath).size;
+
+    expect(
+      await readPromptLedgerRecordsAsync(filePath, { maxBytes: exactSize }),
+    ).toEqual([{ v: 1, promptId: 'p1', state: 'in_flight', at: 1 }]);
+
+    const readRangeSpy = vi.spyOn(noFollowOpen, 'readRangeAsync');
+    await expect(
+      readPromptLedgerRecordsAsync(filePath, { maxBytes: exactSize - 1 }),
+    ).rejects.toMatchObject({ code: 'EFBIG' });
+    // Pre-read stat.size guard must fail closed before issuing any readRangeAsync call.
+    expect(readRangeSpy).not.toHaveBeenCalled();
+
+    const emptyPath = ledgerPath('max-bytes-empty');
+    writeFileSync(emptyPath, '', 'utf8');
+    expect(
+      await readPromptLedgerRecordsAsync(emptyPath, { maxBytes: 0 }),
+    ).toEqual([]);
+    await expect(
+      readPromptLedgerRecordsAsync(filePath, { maxBytes: 0 }),
+    ).rejects.toMatchObject({ code: 'EFBIG' });
+  });
+
+  it('rejects concurrent growth past maxBytes during chunked reads', async () => {
+    const filePath = ledgerPath('max-bytes-growth');
+    for (let i = 0; i < 10; i += 1) {
+      appendPromptLedgerRecord(filePath, {
+        v: 1,
+        promptId: `p${i}`,
+        state: 'in_flight',
+        at: i,
+      });
+    }
+    const realSize = statSync(filePath).size;
+    const maxBytes = Math.floor(realSize / 2);
+
+    const { readPromptLedgerRecordsAsync: readGrowing, restore } =
+      await importWithMockedStatSize(() => Math.floor(maxBytes / 2));
+    try {
+      await expect(readGrowing(filePath, { maxBytes })).rejects.toMatchObject({
+        code: 'EFBIG',
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it('reassembles all records across multiple chunks when a file grows under maxBytes and handles truncation to 0 bytes', async () => {
+    const filePath = ledgerPath('max-bytes-multichunk-ok');
+    for (let i = 0; i < 10; i += 1) {
+      appendPromptLedgerRecord(filePath, {
+        v: 1,
+        promptId: `mc-${i}`,
+        state: 'in_flight',
+        at: i + 1,
+      });
+    }
+    const expected = await readPromptLedgerRecordsAsync(filePath);
+    expect(expected).toHaveLength(10);
+    const realSize = statSync(filePath).size;
+
+    const truncatedPath = ledgerPath('max-bytes-truncated');
+    writeFileSync(truncatedPath, '', 'utf8');
+
+    let fakeStatSize = Math.floor(realSize / 3);
+    const { readPromptLedgerRecordsAsync: readChunked, restore } =
+      await importWithMockedStatSize(() => fakeStatSize);
+    try {
+      // Multi-chunk success: fake stat.size < realSize <= maxBytes so chunk 0
+      // fills completely (stat.size + 1) and chunk 1 reads the remaining tail
+      // (short read trimmed via subarray), exercising Buffer.concat(chunks, total).
+      fakeStatSize = Math.floor(realSize / 3);
+      const concatSpy = vi.spyOn(Buffer, 'concat');
+      const actual = await readChunked(filePath, { maxBytes: realSize * 2 });
+      expect(actual).toEqual(expected);
+      expect(concatSpy).toHaveBeenCalledTimes(1);
+      const [passedChunks, passedTotal] = concatSpy.mock.calls[0]!;
+      expect(passedChunks.length).toBeGreaterThan(1);
+      expect(passedTotal).toBe(realSize);
+      expect(passedChunks.reduce((sum, buf) => sum + buf.length, 0)).toBe(
+        realSize,
+      );
+
+      // Truncated-before-read: stat reports non-zero size while descriptor is
+      // now 0 bytes -> exits cleanly and returns [].
+      fakeStatSize = 128;
+      expect(await readChunked(truncatedPath, { maxBytes: 1024 })).toEqual([]);
+    } finally {
+      restore();
+    }
   });
 });
 
@@ -354,5 +523,123 @@ describe('recentPromptTerminalRecords', () => {
     expect(terminals).toHaveLength(64);
     expect(terminals[0]?.promptId).toBe('p6');
     expect(terminals[63]?.promptId).toBe('p69');
+  });
+});
+
+describe('readPromptLedgerRecordsAsync safety and cancellation', () => {
+  it('rejects a directory path instead of returning records', async () => {
+    const dirPath = path.join(tmpRoot, 'async-dir.ledger.jsonl');
+    mkdirSync(dirPath, { recursive: true });
+    await expect(readPromptLedgerRecordsAsync(dirPath)).rejects.toMatchObject({
+      code: 'EISDIR',
+    });
+  });
+
+  it('refuses a symlink without reading its target', async () => {
+    if (process.platform === 'win32') return;
+    const target = ledgerPath('symlink-target');
+    appendPromptLedgerRecord(target, {
+      v: 1,
+      promptId: 'secret',
+      state: 'in_flight',
+      at: 1,
+    });
+    const link = ledgerPath('symlink-ledger');
+    symlinkSync(target, link);
+    await expect(readPromptLedgerRecordsAsync(link)).rejects.toThrow();
+  });
+
+  it('refuses a FIFO without blocking', async () => {
+    if (process.platform === 'win32') return;
+    const fifoPath = ledgerPath('fifo-ledger');
+    execFileSync('mkfifo', [fifoPath]);
+    await expect(readPromptLedgerRecordsAsync(fifoPath)).rejects.toMatchObject({
+      code: 'EINVAL',
+    });
+  });
+
+  it('aborts promptly when the caller signal is already aborted on non-empty and empty ledgers', async () => {
+    const filePath = ledgerPath('async-aborted');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1,
+    });
+    const emptyPath = ledgerPath('async-aborted-empty');
+    writeFileSync(emptyPath, '', 'utf8');
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    controller.abort(reason);
+    await expect(
+      readPromptLedgerRecordsAsync(filePath, { signal: controller.signal }),
+    ).rejects.toBe(reason);
+    await expect(
+      readPromptLedgerRecordsAsync(emptyPath, { signal: controller.signal }),
+    ).rejects.toBe(reason);
+  });
+
+  it('refuses inode-0 volumes and lstat-to-open swaps via openNoFollow when O_NOFOLLOW is unavailable', async () => {
+    const filePath = ledgerPath('fallback-unverifiable');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'secret',
+      state: 'in_flight',
+      at: 1,
+    });
+
+    let mode: 'zero-ino' | 'swap-ino' = 'zero-ino';
+    vi.resetModules();
+    vi.doMock('node:fs', async () => {
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const { O_NOFOLLOW: _omitted, ...restConstants } = actual.constants;
+      const modified = {
+        ...actual,
+        constants: restConstants,
+        promises: {
+          ...actual.promises,
+          lstat: (async (
+            p: Parameters<typeof actual.promises.lstat>[0],
+            opts?: Parameters<typeof actual.promises.lstat>[1],
+          ) => {
+            const real = (await actual.promises.lstat(p, opts)) as BigIntStats;
+            const patched = Object.create(Object.getPrototypeOf(real));
+            Object.assign(patched, real, {
+              ino:
+                mode === 'zero-ino'
+                  ? typeof real.ino === 'bigint'
+                    ? 0n
+                    : 0
+                  : typeof real.ino === 'bigint'
+                    ? real.ino + 1n
+                    : real.ino + 1,
+            });
+            return patched;
+          }) as typeof actual.promises.lstat,
+        },
+      };
+      return { ...modified, default: modified };
+    });
+
+    try {
+      const { readPromptLedgerRecordsAsync: readFallback } = await import(
+        './prompt-ledger.js'
+      );
+
+      // 1) Volume reporting ino === 0n (e.g. FAT/exFAT/SMB) fails closed with EUNVERIFIABLE.
+      mode = 'zero-ino';
+      await expect(readFallback(filePath)).rejects.toMatchObject({
+        code: UNVERIFIABLE_IDENTITY_CODE,
+      });
+
+      // 2) Path swapped between lstat and open (dev/ino mismatch) fails closed with ELOOP.
+      mode = 'swap-ino';
+      await expect(readFallback(filePath)).rejects.toMatchObject({
+        code: 'ELOOP',
+      });
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
   });
 });

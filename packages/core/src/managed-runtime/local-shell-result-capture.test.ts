@@ -19,6 +19,7 @@ import { LocalToolResultSegmentStore } from './local-managed-tool-result-store.j
 import { LocalShellResultCapture } from './local-shell-result-capture.js';
 import { parseToolResultManifestBytes } from './managed-tool-result.js';
 import type { ToolResultSegmentStore } from './managed-tool-result-store.js';
+import { detectEncodingFromBuffer } from '../utils/systemEncoding.js';
 
 const sessionKey = {
   tenantId: 'tenant-a',
@@ -492,4 +493,156 @@ describe('foreground Shell local result capture', () => {
       }
     },
   );
+
+  it('settles UTF-32LE stdout/stderr previews without crashing and keeps raw bytes exact across consecutive runs', async () => {
+    const { root, lease, store, resources } = await createStore();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const utf32Bytes = Buffer.from([
+        0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00,
+        0x43, 0x00, 0x00, 0x00,
+      ]);
+      expect(detectEncodingFromBuffer(utf32Bytes)).toBe('utf-32le');
+
+      // Run 1: large UTF-8 stdout followed by UTF-32LE stderr once stdout drains
+      // past the binary sniff window, exercising decodePreviewTail on both tails.
+      const expectedStdout = Buffer.concat([
+        Buffer.from('HEAD\n'),
+        Buffer.alloc(128 * 1024, 0x78),
+        utf32Bytes,
+      ]);
+      const expectedStderr = utf32Bytes;
+      const firstCapture = new LocalShellResultCapture(
+        store,
+        resources,
+        identity,
+      );
+      const firstHandle = await ShellExecutionService.executeLaunch(
+        {
+          executable: process.execPath,
+          args: [
+            '-e',
+            `const utf32 = Buffer.from([0xff,0xfe,0x00,0x00,0x41,0x00,0x00,0x00,0x42,0x00,0x00,0x00,0x43,0x00,0x00,0x00]);
+             const stdout = Buffer.concat([Buffer.from('HEAD\\n'), Buffer.alloc(128 * 1024, 0x78), utf32]);
+             process.stdout.write(stdout, () => {
+               process.stderr.write(utf32);
+             });`,
+          ],
+          cwd: root,
+          env: {},
+        },
+        () => {},
+        new AbortController().signal,
+        false,
+        { maxBufferedOutputBytes: 64 * 1024 },
+        { rawCapture: firstCapture },
+      );
+      firstCapture.setStarted(firstHandle.pid!);
+      const firstResult = await firstHandle.result;
+      firstCapture.setProcessResult(firstResult);
+      const firstEnvelope = await firstCapture.finalize('success', []);
+
+      expect(firstResult.exitCode).toBe(0);
+      expect(firstResult.error).toBeNull();
+      expect(firstResult.output).toContain('HEAD');
+      expect(firstResult.output).toContain('[Recent stderr]');
+      expect(firstEnvelope.capture?.captureStatus).toBe('complete');
+
+      const manifest = parseToolResultManifestBytes(
+        await resources.read(firstEnvelope.capture!.manifest!),
+      );
+      const stdoutDesc = manifest.contents.find(
+        (item) => item.streamId === 'stdout',
+      )!;
+      const stderrDesc = manifest.contents.find(
+        (item) => item.streamId === 'stderr',
+      )!;
+      expect(stdoutDesc.byteLength).toBe(expectedStdout.byteLength);
+      expect(stdoutDesc.digest).toBe(
+        createHash('sha256').update(expectedStdout).digest('hex'),
+      );
+      expect(stderrDesc.byteLength).toBe(expectedStderr.byteLength);
+      expect(stderrDesc.digest).toBe(
+        createHash('sha256').update(expectedStderr).digest('hex'),
+      );
+
+      // Run 2: exact synthetic UTF-32LE-only stdout fixture.
+      const utf32OnlyCapture = new LocalShellResultCapture(store, resources, {
+        ...identity,
+        captureId: 'capture-utf32-only',
+        executionCallId: 'execution-utf32-only',
+        callId: 'call-utf32-only',
+      });
+      const utf32OnlyHandle = await ShellExecutionService.executeLaunch(
+        {
+          executable: process.execPath,
+          args: [
+            '-e',
+            'process.stdout.write(Buffer.from([0xff,0xfe,0x00,0x00,0x41,0x00,0x00,0x00,0x42,0x00,0x00,0x00,0x43,0x00,0x00,0x00]));',
+          ],
+          cwd: root,
+          env: {},
+        },
+        () => {},
+        new AbortController().signal,
+        false,
+        { maxBufferedOutputBytes: 64 * 1024 },
+        { rawCapture: utf32OnlyCapture },
+      );
+      utf32OnlyCapture.setStarted(utf32OnlyHandle.pid!);
+      const utf32OnlyResult = await utf32OnlyHandle.result;
+      utf32OnlyCapture.setProcessResult(utf32OnlyResult);
+      const utf32OnlyEnvelope = await utf32OnlyCapture.finalize('success', []);
+      expect(utf32OnlyResult.exitCode).toBe(0);
+      expect(utf32OnlyResult.error).toBeNull();
+      expect(utf32OnlyEnvelope.capture?.captureStatus).toBe('complete');
+      const utf32OnlyManifest = parseToolResultManifestBytes(
+        await resources.read(utf32OnlyEnvelope.capture!.manifest!),
+      );
+      const utf32OnlyStdout = utf32OnlyManifest.contents.find(
+        (item) => item.streamId === 'stdout',
+      )!;
+      expect(utf32OnlyStdout.byteLength).toBe(utf32Bytes.byteLength);
+      expect(utf32OnlyStdout.digest).toBe(
+        createHash('sha256').update(utf32Bytes).digest('hex'),
+      );
+
+      // Run 3: verify a subsequent foreground command still runs cleanly.
+      const secondCapture = new LocalShellResultCapture(store, resources, {
+        ...identity,
+        captureId: 'capture-b',
+        executionCallId: 'execution-b',
+        callId: 'call-b',
+      });
+      const secondHandle = await ShellExecutionService.executeLaunch(
+        {
+          executable: process.execPath,
+          args: ['-e', "process.stdout.write('still-alive\\n')"],
+          cwd: root,
+          env: {},
+        },
+        () => {},
+        new AbortController().signal,
+        false,
+        { maxBufferedOutputBytes: 64 * 1024 },
+        { rawCapture: secondCapture },
+      );
+      secondCapture.setStarted(secondHandle.pid!);
+      const secondResult = await secondHandle.result;
+      secondCapture.setProcessResult(secondResult);
+      const secondEnvelope = await secondCapture.finalize('success', []);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(unhandled).toEqual([]);
+      expect(secondResult.exitCode).toBe(0);
+      expect(secondResult.output).toBe('still-alive');
+      expect(secondEnvelope.capture?.captureStatus).toBe('complete');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await store.close();
+      await lease.release();
+    }
+  });
 });

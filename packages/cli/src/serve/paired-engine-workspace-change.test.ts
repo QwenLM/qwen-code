@@ -114,6 +114,14 @@ function engineChannel(agent: EngineAgent): AcpChannel {
   };
 }
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 describe('paired Bridge workspace changes through the workspace routes', () => {
   let workspaceCwd: string;
   let bridge: AcpSessionBridge | undefined;
@@ -151,10 +159,12 @@ describe('paired Bridge workspace changes through the workspace routes', () => {
       mode: 'http-bridge',
       workspace: workspaceCwd,
       token: TOKEN,
+      experimentalPairedEngines: true,
     };
     const app = createServeApp(opts, undefined, {
       bridge: paired,
       primaryWorkspaceTrusted: true,
+      persistSetting: vi.fn(async () => undefined),
     });
     const post = (route: string, body: Record<string, unknown>) =>
       request(app)
@@ -246,5 +256,44 @@ describe('paired Bridge workspace changes through the workspace routes', () => {
     expect(managed.changes).toMatchObject([
       { kind: 'settings', tightening: true },
     ]);
+  });
+
+  it('does not send a Generated UI settings change to a busy Managed engine', async () => {
+    const { paired, legacy, managed, managedSession, post, prompt } =
+      await harness(true);
+    const legacyCommand = vi.spyOn(legacy, 'extMethod');
+    const started = deferred();
+    const finish = deferred();
+    vi.spyOn(managed, 'prompt').mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+      return { stopReason: 'end_turn' };
+    });
+
+    try {
+      expect((await prompt(managedSession.sessionId)).status).toBe(202);
+      await started.promise;
+
+      const res = await post('/workspace/settings', {
+        scope: 'workspace',
+        key: 'experimental.generatedUi',
+        value: false,
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.requiresRestart).toBe(false);
+      expect(legacyCommand).toHaveBeenCalled();
+      expect(managed.changes).toEqual([]);
+      expect(
+        paired.getSessionSummary(managedSession.sessionId).hasActivePrompt,
+      ).toBe(true);
+    } finally {
+      finish.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(
+        paired.getSessionSummary(managedSession.sessionId).hasActivePrompt,
+      ).toBe(false),
+    );
   });
 });

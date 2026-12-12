@@ -338,6 +338,18 @@ class ManagedUserMessageStoreTest {
     }
 
     @Test
+    void claimWithNothingQueuedAnswersWithoutTouchingTheQueue() {
+        String prompt = turn("RUNNING");
+
+        assertThat(messages.claim(TENANT, session, prompt, true)).isEmpty();
+        assertThat(messages.claim(TENANT, session, prompt, false)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message_queue WHERE tenant_id = ? AND session_id = ?",
+                Integer.class, TENANT, session)).isZero();
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        assertCode("session_not_active", () -> messages.claim(TENANT, session, prompt, false));
+    }
+
+    @Test
     void leavesUnclaimedInputQueuedWhenOnlyACompletedTurnExists() {
         Message first = command("first", submit("first")).messages().getFirst();
         String prompt = turn("COMPLETED");
@@ -729,9 +741,8 @@ class ManagedUserMessageStoreTest {
     }
 
     private void seedConversationBoundary() {
-        String scope = com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(TENANT, session);
-        jdbc.update("INSERT INTO ma_session_record (record_key,tenant_id,session_id,domain,record_id,"
-                        + "revision,record_kind,options_json,gmt_create) VALUES (?,?,?,?,?,1,'CONVERSATION',?,1)", com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(scope, "side_query_conversation"),
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,session_id,domain,record_id,"
+                        + "revision,record_kind,options_json,gmt_create) VALUES (?,?,?,?,1,'CONVERSATION',?,1)",
                 TENANT, session, "side_query_conversation", "side_query_conversation", "{\"mainInputBoundary\":0}");
     }
 

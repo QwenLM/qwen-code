@@ -72,6 +72,12 @@ import {
   type ToolBatchResult,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
+import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
+import {
+  runUserPromptSubmit,
+  type UserPromptSubmitDecision,
+} from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import type { DualOutputBridge } from '../../dualOutput/DualOutputBridge.js';
 import { buildPermissionSuggestions } from '../../nonInteractive/permission-suggestions.js';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
@@ -135,6 +141,7 @@ const liveLogger = createDebugLogger('OPENTUI_LIVE');
 
 export interface OpenTuiSteeringSubmission extends OpenTuiInputSubmission {
   content: PartListUnion;
+  promptHook?: UserPromptSubmitDecision;
 }
 
 export interface PreparedLiveRequest {
@@ -204,6 +211,7 @@ export interface LivePromptOptions {
    * documented rule that continuations carry no provenance.
    */
   submittedPrompt?: string;
+  promptHook?: UserPromptSubmitDecision;
   humanInput?: HumanPromptInput;
   workflowModeEligible?: boolean;
   /** Context the Mods' `prompt.submit` hooks added; rides the first send. */
@@ -600,12 +608,8 @@ interface SteeredPromptResolution {
    * steer survives /resume. Empty when the hop is restored.
    */
   recordings: SteeredMessageRecording[];
-  /**
-   * Texts to put back at the front of the queue. All of them or none: ink
-   * discards the resolved parts when an abort lands, so nothing can go out
-   * twice.
-   */
-  restore: OpenTuiSteeringSubmission[];
+  /** Submissions to put back at the front of the queue on an aborted hop. */
+  restore?: OpenTuiSteeringSubmission[];
   accepted: OpenTuiSteeringSubmission[];
 }
 
@@ -629,16 +633,17 @@ async function resolveSteeredPromptParts(
   signal: AbortSignal,
   turnModel: TurnModelOverride,
 ): Promise<SteeredPromptResolution> {
+  const blocked = new Set<OpenTuiSteeringSubmission>();
+  const declinedEvents: OpenTuiStreamEvent[] = [];
   const restore = (): SteeredPromptResolution => ({
     parts: [],
     events: [],
-    declinedEvents: [],
+    declinedEvents,
     recordings: [],
-    restore: [...submissions],
+    restore: submissions.filter((submission) => !blocked.has(submission)),
     accepted: [],
   });
   const events: OpenTuiStreamEvent[] = [];
-  const declinedEvents: OpenTuiStreamEvent[] = [];
   const segments: Part[][] = [];
   const recordings: SteeredMessageRecording[] = [];
   const accepted: OpenTuiSteeringSubmission[] = [];
@@ -693,8 +698,36 @@ async function resolveSteeredPromptParts(
       declinedEvents.push(...messageEvents);
       continue;
     }
+    let decision = submission.promptHook;
+    try {
+      decision ??= await runUserPromptSubmit(
+        config,
+        message,
+        submission.submittedPrompt,
+        signal,
+      );
+    } catch (error) {
+      decision = signal.aborted
+        ? undefined
+        : { blockReason: getErrorMessage(error) };
+    }
+    if (decision && !signal.aborted) submission.promptHook = decision;
+    if (decision?.blockReason !== undefined) {
+      blocked.add(submission);
+      declinedEvents.push({
+        type: 'warning',
+        text: `UserPromptSubmit blocked: ${decision.blockReason}`,
+      });
+      continue;
+    }
+    if (signal.aborted) return restore();
     events.push(...messageEvents);
     const messageParts = normalizeParts(bridged.parts);
+    if (decision?.additionalContext) {
+      messageParts.push(
+        createUserPromptSubmitContextPart(decision.additionalContext),
+      );
+    }
     // U-27 (ink :3313-3327): the steering hop checks the resolved parts too.
     if (hasUnsupportedImageFormat(messageParts)) {
       events.push(imageFormatWarningEvent());
@@ -715,7 +748,7 @@ async function resolveSteeredPromptParts(
     if (parts.length > 0) parts.push({ text: '\n\n' });
     parts.push(...segment);
   }
-  return { parts, events, declinedEvents, recordings, restore: [], accepted };
+  return { parts, events, declinedEvents, recordings, accepted };
 }
 
 /**
@@ -1031,6 +1064,9 @@ export async function* livePromptEvents(
         }
       },
     };
+    const promptContext = options?.promptHook?.additionalContext
+      ? [...(options.promptContext ?? []), options.promptHook.additionalContext]
+      : options?.promptContext;
     const sendOptions = first
       ? {
           type: options?.retry
@@ -1049,8 +1085,11 @@ export async function* livePromptEvents(
           ...(!options?.retry && options?.submittedPrompt
             ? { submittedPrompt: options.submittedPrompt }
             : {}),
-          ...(!options?.retry && options?.promptContext?.length
-            ? { promptContext: options.promptContext }
+          ...(!options?.retry && options?.promptHook
+            ? { skipUserPromptSubmit: true as const }
+            : {}),
+          ...(!options?.retry && promptContext?.length
+            ? { promptContext }
             : {}),
           ...(!options?.retry && options?.modPrompt
             ? {
@@ -1108,46 +1147,37 @@ export async function* livePromptEvents(
       // before then closes the shared round.
       let roundRead = false;
       try {
-        // On the shared agent loop (`experimental.unifiedAgentLoop`), the
-        // round and its batch run in one `runAgentLoop` call.
-        const onSharedLoop =
-          config.isUnifiedAgentLoopEnabled?.('opentui') === true;
+        // The round and its batch run in one `runAgentLoop` call on the
+        // shared agent loop.
         logAgentLoopEntry(config, 'opentui');
         // Seeded before the turn's first round is sent, so the calls it
         // makes are not taken for replays.
-        if (onSharedLoop && !duplicates)
-          duplicates = {
-            handled: new Map(client.getHistoryToolCallFingerprints()),
-            responded: new Set<string>(),
-          };
-        const roundDuplicates = duplicates;
+        const roundDuplicates = (duplicates ??= {
+          handled: new Map(client.getHistoryToolCallFingerprints()),
+          responded: new Set<string>(),
+        });
         const useEventBus =
           config.isEventBusAgentLoopEnabled?.('opentui') === true;
-        sharedRound =
-          onSharedLoop && roundDuplicates
-            ? sharedModelRound(
-                client,
-                { parts: nextPrompt, promptId, options: sendOptions },
-                abort,
-                {
-                  config,
-                  duplicates: roundDuplicates,
-                  useEventBus,
-                  beforeBatch: () => {
-                    if (sendOptions.type === SendMessageType.Retry)
-                      admitRetriedResults(client, roundDuplicates, nextPrompt);
-                  },
-                },
-              )
-            : undefined;
-        if (sharedRound)
-          liveLogger.debug(
-            `model round on the shared agent loop (prompt ${promptId})`,
-          );
-        const stream =
-          sharedRound?.events ??
-          client.sendMessageStream(nextPrompt, abort, promptId, sendOptions);
-        for await (const ev of stream) {
+        sharedRound = sharedModelRound(
+          client,
+          { parts: nextPrompt, promptId, options: sendOptions },
+          abort,
+          {
+            config,
+            duplicates: roundDuplicates,
+            useEventBus,
+            streamingToolDispatch:
+              !getInteractiveModSession(config)?.hasToolHooks,
+            beforeBatch: () => {
+              if (sendOptions.type === SendMessageType.Retry)
+                admitRetriedResults(client, roundDuplicates, nextPrompt);
+            },
+          },
+        );
+        liveLogger.debug(
+          `model round on the shared agent loop (prompt ${promptId})`,
+        );
+        for await (const ev of sharedRound.events) {
           options?.onStreamEvent?.(ev);
           if (!current() || abort.aborted) return;
           dualOutput?.processEvent(ev);
@@ -1162,20 +1192,12 @@ export async function* livePromptEvents(
               /* ignore */
             }
           }
-          if (!sharedRound) {
-            if (ev.type === 'retry' || ev.type === 'model_fallback') {
-              pending.length = 0;
-            }
-            if ((ev as { type?: string }).type === 'tool_call_request') {
-              pending.push((ev as { value: ToolCallRequestInfo }).value);
-            }
-          }
           for (const neutral of map(ev)) {
             if (neutral.type === 'error') streamFailed = true;
             yield neutral;
           }
         }
-        round = sharedRound?.result();
+        round = sharedRound.result();
         roundRead = true;
       } catch (error) {
         for (const event of acceptedSteerEvents.splice(0)) yield event;
@@ -1386,7 +1408,11 @@ export async function* livePromptEvents(
       return {
         type: 'tool-history',
         item: {
-          ...mapToDisplay(calls, config.getProjectRoot()),
+          ...mapToDisplay(
+            calls,
+            config.getProjectRoot(),
+            config.getProjectMemoryOwner?.(),
+          ),
           id: groupId,
           batchId,
         },
@@ -1596,11 +1622,14 @@ export async function* livePromptEvents(
       }
       live.close();
     };
-    // On the shared agent loop (`experimental.unifiedAgentLoop`), the round's
-    // calls run as one batch of the loop on this scheduler: the batch answers
-    // a replay in place, and finalizes, counts and records the results.
+    // A model round's calls run as one batch of the shared agent loop on this
+    // scheduler: the batch answers a replay in place, and finalizes, counts
+    // and records the results. A client-initiated tool runs on the scheduler
+    // alone.
     let scheduled: Promise<unknown>;
     let batch: Promise<ToolBatchResult> | undefined;
+    const scheduleTools = (calls: ToolCallRequestInfo[], signal: AbortSignal) =>
+      promptIdContext.run(promptId, () => scheduler.schedule(calls, signal));
     // The results the batch answered without running a call.
     const answered = sharedRound?.answered ?? [];
     if (sharedRound) {
@@ -1639,7 +1668,7 @@ export async function* livePromptEvents(
                   }),
                 ),
               );
-            void scheduler.schedule(launched as never, signal).catch(reject);
+            void scheduleTools(launched, signal).catch(reject);
           }).catch((error: unknown) => {
             onScheduleFailed(error);
             throw error;
@@ -1721,7 +1750,7 @@ export async function* livePromptEvents(
       publishToolHistory(
         pending.map((request) => ({ status: 'scheduled', request })),
       );
-      scheduled = scheduler.schedule(pending as never, abort);
+      scheduled = scheduleTools(pending, abort);
       void scheduled.catch(onScheduleFailed);
     }
     for (;;) {
@@ -1914,30 +1943,7 @@ export async function* livePromptEvents(
               ? 'error'
               : 'ok',
       };
-      if (resp) {
-        const final = finalResponses[index];
-        responseParts.push(...final.responseParts);
-        if (
-          !shared &&
-          !initialTool &&
-          current() &&
-          config.getSessionId() === sessionId
-        )
-          config.getChatRecordingService()?.recordToolResult(
-            final.responseParts,
-            {
-              callId: call.request.callId,
-              status: call.status,
-              resultDisplay: resp.resultDisplay,
-              error: resp.error,
-              errorType: resp.errorType,
-              executionStatus: resp.executionStatus,
-              persistedOutputFiles: final.persistedOutputFiles,
-              artifacts: final.artifacts,
-            },
-            goalToolResultProvenance(call.request, final.responseParts),
-          );
-      }
+      if (resp) responseParts.push(...finalResponses[index].responseParts);
     }
     // The batch's results: in request order and finalized, with the answers
     // to the calls it did not run, which close their cards here.
@@ -2023,14 +2029,14 @@ export async function* livePromptEvents(
       }
       return;
     }
-    if (shared && !isCurrentSession()) {
+    if (!isCurrentSession()) {
       endBatchInteraction('cancelled');
       return;
     }
     // Replay answers keep a declined batch going. Esc stops the whole batch
     // and pairs its retained results without sending another request.
     const cancelled =
-      (shared !== undefined && abort.aborted) ||
+      abort.aborted ||
       (answeredOnly.length === 0 &&
         completed.every((call) => call.status === 'cancelled'));
     if (!cancelled && !turnModel.inline && !turnModel.current?.endsWith('\0')) {
@@ -2050,18 +2056,26 @@ export async function* livePromptEvents(
       for (const { request, response } of answeredOnly)
         dualOutput?.emitToolResult(request, response);
     }
-    if (cancelled || shared?.stop === 'tool_ended_turn') {
-      const permit =
-        shared &&
-        completed.find((call) => call.response.terminateTurn)?.request
-          .goalContext;
+    const hookStopReason =
+      shared?.stop === 'hook_stopped' ? shared.hookStopReason : undefined;
+    if (
+      cancelled ||
+      shared?.stop === 'tool_ended_turn' ||
+      hookStopReason !== undefined
+    ) {
+      // A Goal turn that a tool or a tool hook ended finishes its Goal turn.
+      const permit = completed.find(
+        (call) =>
+          call.response.terminateTurn ||
+          (hookStopReason !== undefined &&
+            call.response.hookStopReason !== undefined),
+      )?.request.goalContext;
       let events: ServerLlmStreamEvent[] = [];
       try {
         if (responseParts.length > 0) {
           await client.addHistory({ role: 'user', parts: responseParts });
         }
-        if (cancelled && (!shared || isCurrentSession()))
-          options?.onToolsCancelled?.();
+        if (cancelled && isCurrentSession()) options?.onToolsCancelled?.();
         if (permit) {
           events = await finishToolGoalTurn(
             config,
@@ -2084,6 +2098,14 @@ export async function* livePromptEvents(
         throw error;
       }
       endBatchInteraction(cancelled ? 'cancelled' : 'ok');
+      if (!cancelled && hookStopReason !== undefined && isCurrentSession()) {
+        yield {
+          type: 'info',
+          text: t('A hook stopped the turn: {{reason}}', {
+            reason: hookStopReason,
+          }),
+        };
+      }
       for (const event of events) {
         if (!isCurrentSession()) return;
         dualOutput?.processEvent(event);
@@ -2111,18 +2133,14 @@ export async function* livePromptEvents(
         // response), nor commit a mid-turn user message the model never saw
         // (ink use-llm-stream :3386-3392 re-checks the signal after accept()).
         if (abort.aborted) {
-          options?.restoreSteering?.(
-            steered.restore.length > 0 ? steered.restore : texts,
-          );
+          options?.restoreSteering?.(steered.restore ?? steered.accepted);
           if (responseParts.length > 0) {
             await client.addHistory({ role: 'user', parts: responseParts });
           }
+          yield* steered.declinedEvents;
           return;
         }
-        if (steered.restore.length > 0) {
-          options?.restoreSteering?.(steered.restore);
-        }
-        for (const event of steered.declinedEvents) yield event;
+        yield* steered.declinedEvents;
         let settled = false;
         pendingSteer = {
           parts: steered.parts,

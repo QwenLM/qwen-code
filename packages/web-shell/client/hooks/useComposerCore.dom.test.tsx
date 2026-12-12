@@ -4,10 +4,11 @@ import { undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { act, useLayoutEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import {
   type ComposerSubmitCommit,
+  addInlineTagEffect,
   clearComposerDraftIfMatches,
   captureComposerDraftGuard,
   getInlineComposerTags,
@@ -38,11 +39,13 @@ function Harness({
   onFileTagClick,
   parseUserMessageContent,
   followupState,
+  onAcceptFollowup,
   sessionId,
   atWorkspaceCwd,
   composerScopeKey,
   disableLegacyHistoryFallback,
   shellModeEnabled,
+  oneShotShellMode,
   commands,
   allowEmptySlashMenu,
   cycleModeOnTab,
@@ -68,11 +71,13 @@ function Harness({
     shownAt: number;
     suggestion: string | null;
   };
+  onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
   sessionId?: string;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   commands?: UseComposerCoreOptions['commands'];
   allowEmptySlashMenu?: boolean;
   cycleModeOnTab?: boolean;
@@ -100,11 +105,13 @@ function Harness({
     onFileTagClick,
     parseUserMessageContent,
     followupState,
+    onAcceptFollowup,
     sessionId,
     atWorkspaceCwd,
     composerScopeKey,
     disableLegacyHistoryFallback,
     shellModeEnabled,
+    oneShotShellMode,
     composerInput,
     composerInputVersion: composerInput ? 1 : undefined,
     onImageIngestionNotice,
@@ -134,11 +141,13 @@ async function mount({
   onFileTagClick,
   parseUserMessageContent,
   followupState,
+  onAcceptFollowup,
   sessionId,
   atWorkspaceCwd,
   composerScopeKey,
   disableLegacyHistoryFallback,
   shellModeEnabled,
+  oneShotShellMode,
   commands,
   allowEmptySlashMenu,
   cycleModeOnTab,
@@ -150,6 +159,7 @@ async function mount({
   attachmentsEnabled,
   persistFileReferences,
   disabled,
+  language = 'en',
 }: {
   composerInput?: WebShellComposerInput;
   onSubmit?: ReturnType<typeof vi.fn>;
@@ -164,11 +174,13 @@ async function mount({
     shownAt: number;
     suggestion: string | null;
   };
+  onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
   sessionId?: string;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   commands?: UseComposerCoreOptions['commands'];
   allowEmptySlashMenu?: boolean;
   cycleModeOnTab?: boolean;
@@ -180,12 +192,14 @@ async function mount({
   attachmentsEnabled?: UseComposerCoreOptions['attachmentsEnabled'];
   persistFileReferences?: boolean;
   disabled?: UseComposerCoreOptions['disabled'];
+  language?: WebShellLanguage;
 } = {}) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
 
   let currentPortalRoot: HTMLElement | null = null;
+  let currentLanguage: WebShellLanguage = language;
   let currentSessionId = sessionId;
   let currentCommands = commands;
   let currentAllowEmptySlashMenu = allowEmptySlashMenu;
@@ -195,7 +209,7 @@ async function mount({
   const render = () => {
     root!.render(
       <WebShellPortalRootContext.Provider value={currentPortalRoot}>
-        <I18nProvider language="en">
+        <I18nProvider language={currentLanguage}>
           <Harness
             composerInput={composerInput}
             onSubmit={onSubmit}
@@ -206,11 +220,13 @@ async function mount({
             onFileTagClick={onFileTagClick}
             parseUserMessageContent={parseUserMessageContent}
             followupState={followupState}
+            onAcceptFollowup={onAcceptFollowup}
             sessionId={currentSessionId}
             atWorkspaceCwd={currentWorkspaceCwd}
             composerScopeKey={currentComposerScopeKey}
             disableLegacyHistoryFallback={disableLegacyHistoryFallback}
             shellModeEnabled={shellModeEnabled}
+            oneShotShellMode={oneShotShellMode}
             commands={currentCommands}
             allowEmptySlashMenu={currentAllowEmptySlashMenu}
             cycleModeOnTab={cycleModeOnTab}
@@ -233,6 +249,10 @@ async function mount({
   });
   return {
     onSubmit,
+    setLanguage(next: WebShellLanguage) {
+      currentLanguage = next;
+      act(() => render());
+    },
     setCommands(next: UseComposerCoreOptions['commands']) {
       currentCommands = next;
       act(() => render());
@@ -291,7 +311,7 @@ afterEach(() => {
   for (let index = localStorage.length - 1; index >= 0; index--) {
     const key = localStorage.key(index);
     if (
-      key === 'qwen-web-shell-command-history' ||
+      key?.startsWith('qwen-web-shell-command-history') ||
       key?.startsWith('qwen-web-shell-history') ||
       key?.startsWith('qwen-web-shell-session-draft:') ||
       key?.startsWith('qwen-web-shell-pending-task-draft:')
@@ -351,6 +371,228 @@ describe('useComposerCore tooltip portal', () => {
     ).not.toBeNull();
     host.remove();
   });
+});
+
+describe('custom inline draft tags', () => {
+  const tag = {
+    id: 'orders',
+    value: 'Orders',
+    kind: 'custom-reference',
+    serialized: '<ref:orders>',
+  };
+  const parseUserMessageContent: UserMessageContentParser = (content) =>
+    content
+      .split(/(<ref:orders>)/)
+      .map((text) =>
+        text === tag.serialized ? { type: 'tag', tag } : { type: 'text', text },
+      );
+
+  it('restores only the inserted occurrence after saving, and preserves a literal-only draft', async () => {
+    const options = { sessionId: 'custom-inline', parseUserMessageContent };
+    await mount(options);
+    act(() => {
+      latest!.setText(`literal ${tag.serialized} and `);
+      latest!.addTags([{ ...tag, metadata: { unavailable: BigInt(1) } }], {
+        placement: 'inline',
+      });
+      latest!.insertText(' afterward');
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    const original = latest!.getText();
+    const storageKey = getSessionDraftKey(options.sessionId);
+    expect(localStorage.getItem(storageKey)).toContain(original);
+
+    act(() => root!.unmount());
+    container!.remove();
+    await mount(options);
+    expect(latest!.getText()).toBe(original);
+    const editor = container!.querySelector('.cm-content')!;
+    expect(editor.textContent).toContain(
+      `literal ${tag.serialized} and Orders`,
+    );
+    const remove = editor.querySelector<HTMLButtonElement>(
+      '[aria-label="Remove Orders"]',
+    )!;
+    act(() => {
+      remove.click();
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    const remaining = latest!.getText();
+    expect(remaining.split(tag.serialized)).toHaveLength(2);
+    act(() => root!.unmount());
+    container!.remove();
+    await mount(options);
+    expect(latest!.getText()).toBe(remaining);
+    expect(getInlineComposerTags(latest!.viewRef.current!)).toEqual([]);
+  });
+
+  it('hydrates legacy drafts on mount and session switch without covering a saved file tag', async () => {
+    const before = `look at ${tag.serialized}`;
+    const after = `${tag.serialized} and ${tag.serialized}`;
+    localStorage.setItem(getSessionDraftKey('custom-legacy'), before);
+    localStorage.setItem(
+      getSessionDraftKey('mixed-legacy'),
+      '\0qwen-file-draft:1:' +
+        JSON.stringify({
+          text: after,
+          inlineTags: [
+            {
+              start: 0,
+              end: tag.serialized.length,
+              tag: { ...tag, kind: 'file' },
+            },
+          ],
+          tags: [],
+        }),
+    );
+    const mounted = await mount({
+      sessionId: 'custom-legacy',
+      parseUserMessageContent,
+      persistFileReferences: true,
+    });
+    expect(latest!.getText()).toBe(before);
+    expect(getInlineComposerTags(latest!.viewRef.current!)).toEqual([tag]);
+    mounted.switchSession('mixed-legacy', undefined);
+    expect(latest!.getText()).toBe(after);
+    expect(
+      getInlineComposerTags(latest!.viewRef.current!).map((item) => item.kind),
+    ).toEqual(['file', tag.kind]);
+  });
+
+  it('keeps a legacy draft editable when the parser changes the source', async () => {
+    const sessionId = 'custom-lossy-parser';
+    const text = `keep this ${tag.serialized}`;
+    localStorage.setItem(getSessionDraftKey(sessionId), text);
+    await mount({
+      sessionId,
+      parseUserMessageContent: () => [{ type: 'tag', tag }],
+    });
+    expect(latest!.getText()).toBe(text);
+    expect(getInlineComposerTags(latest!.viewRef.current!)).toEqual([]);
+  });
+
+  it('restores large drafts after the first frame and decorates each reference once', async () => {
+    vi.useFakeTimers({
+      toFake: ['requestAnimationFrame', 'cancelAnimationFrame'],
+    });
+    const parser = vi.fn(parseUserMessageContent);
+    const text = `${tag.serialized} ${tag.serialized}\n${'draft\n'.repeat(12_000)}`;
+    localStorage.setItem(
+      getSessionDraftKey('large'),
+      '\0qwen-file-draft:1:' +
+        JSON.stringify({
+          text,
+          tags: [],
+          inlineTags: [
+            {
+              start: 0,
+              end: tag.serialized.length,
+              tag: { ...tag, kind: 'file' },
+            },
+          ],
+          customInlineRanges: [
+            {
+              start: tag.serialized.length + 1,
+              end: tag.serialized.length * 2 + 1,
+            },
+          ],
+        }),
+    );
+    const mounted = await mount({
+      sessionId: 'small',
+      parseUserMessageContent: parser,
+      persistFileReferences: true,
+    });
+    const view = latest!.viewRef.current!;
+    const update = vi.spyOn(view, 'update');
+    const addedKinds = () =>
+      update.mock.calls.flatMap(([transactions]) =>
+        transactions.flatMap((transaction) =>
+          transaction.effects.flatMap((effect) =>
+            effect.is(addInlineTagEffect) ? [effect.value.tag.kind] : [],
+          ),
+        ),
+      );
+
+    mounted.switchSession('large', undefined);
+    expect(latest!.getText()).toBe(text);
+    expect(view.state.selection.main.anchor).toBe(text.length);
+    expect(addedKinds()).toEqual(['file']);
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(parser).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(parser).toHaveBeenCalledExactlyOnceWith(text);
+    expect(addedKinds()).toEqual(['file', tag.kind]);
+    expect(view.state.selection.main.anchor).toBe(text.length);
+    expect(latest!.getText()).toBe(text);
+    update.mockRestore();
+  });
+
+  it.each(['switch', 'unmount'])(
+    'preserves a pending chip range when editing immediately before %s',
+    async (action) => {
+      vi.useFakeTimers({
+        toFake: ['requestAnimationFrame', 'cancelAnimationFrame'],
+      });
+      const parser = vi.fn(parseUserMessageContent);
+      const sessionId = 'pending';
+      const text = `${tag.serialized} \n${'draft\n'.repeat(12_000)}`;
+      localStorage.setItem(
+        getSessionDraftKey(sessionId),
+        '\0qwen-file-draft:1:' +
+          JSON.stringify({
+            text,
+            tags: [],
+            inlineTags: [],
+            customInlineRanges: [{ start: 0, end: tag.serialized.length }],
+          }),
+      );
+      const mounted = await mount({
+        sessionId,
+        parseUserMessageContent: parser,
+      });
+      act(() => {
+        latest!.viewRef.current!.dispatch({
+          changes: { from: 0, insert: `literal ${tag.serialized} and ` },
+          userEvent: 'input.type',
+        });
+      });
+      const edited = latest!.getText();
+      if (action === 'switch') {
+        mounted.switchSession('other', undefined);
+        expect(getInlineComposerTags(latest!.viewRef.current!)).toEqual([]);
+      } else {
+        act(() => root!.unmount());
+        container!.remove();
+      }
+      act(() => {
+        vi.advanceTimersToNextFrame();
+        vi.advanceTimersToNextFrame();
+      });
+      expect(parser).not.toHaveBeenCalled();
+
+      if (action === 'switch') {
+        mounted.switchSession(sessionId, undefined);
+      } else {
+        await mount({ sessionId, parseUserMessageContent: parser });
+      }
+      expect(latest!.getText()).toBe(edited);
+      act(() => {
+        vi.advanceTimersToNextFrame();
+        vi.advanceTimersToNextFrame();
+      });
+      expect(parser).toHaveBeenCalledExactlyOnceWith(edited);
+      expect(getInlineComposerTags(latest!.viewRef.current!)).toEqual([tag]);
+      expect(container!.querySelector('.cm-content')!.textContent).toContain(
+        `literal ${tag.serialized} and Orders`,
+      );
+    },
+  );
 });
 
 describe('useComposerCore history and drafts', () => {
@@ -1316,11 +1558,17 @@ describe('useComposerCore history and drafts', () => {
     expect(latest!.searchState.searchMatches).toEqual([]);
   });
 
-  it('keeps submitted slash commands out of desktop history search matches', async () => {
+  it('hides unpinned bare slash commands on desktop while retaining parameterized and pinned slash commands', async () => {
     const workspaceCwd = '/workspace/desktop-slash-filter';
     localStorage.setItem(
       getPromptHistoryStorageKey(workspaceCwd),
-      JSON.stringify(['/theme dark', 'plain prompt']),
+      JSON.stringify(['/help', '/clear', '/theme dark', 'plain prompt']),
+    );
+    localStorage.setItem(
+      `${getPromptHistoryStorageKey(workspaceCwd)}:meta`,
+      JSON.stringify({
+        '/clear': { count: 1, lastUsedAt: 1000, pinned: true, pinnedAt: 1000 },
+      }),
     );
     await mount({
       sessionId: 'session-desktop-slash',
@@ -1328,10 +1576,113 @@ describe('useComposerCore history and drafts', () => {
     });
 
     act(() => latest!.searchState.openHistorySearch());
-    // The desktop panel hides slash entries because the slash completion
-    // menu re-offers them; only the touch backend lists them (pinned by the
-    // mobile suite).
-    expect(latest!.searchState.searchMatches).toEqual(['plain prompt']);
+    // Bare unpinned slash commands like `/help` stay hidden because the slash
+    // menu re-offers them; parameterized commands (`/theme dark`) and pinned
+    // slash entries (`/clear`) remain searchable on desktop.
+    expect(latest!.searchState.searchMatches).toEqual([
+      '/clear',
+      'plain prompt',
+      '/theme dark',
+    ]);
+  });
+
+  it('navigates history search with ArrowDown/ArrowUp, supports multi-token queries, and updates on pin/delete', async () => {
+    const workspaceCwd = '/workspace/search-controls';
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspaceCwd),
+      JSON.stringify([
+        '处理 CI 报错和评论',
+        'check build output',
+        'summarize changes',
+      ]),
+    );
+    await mount({
+      sessionId: 'session-search-controls',
+      atWorkspaceCwd: workspaceCwd,
+    });
+
+    act(() => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toEqual([
+      'summarize changes',
+      'check build output',
+      '处理 CI 报错和评论',
+    ]);
+    expect(latest!.searchState.searchActiveIndex).toBe(0);
+
+    const makeKeyEvent = (key: string) =>
+      ({
+        key,
+        ctrlKey: false,
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+      }) as unknown as React.KeyboardEvent<HTMLInputElement>;
+
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowDown')),
+    );
+    expect(latest!.searchState.searchActiveIndex).toBe(1);
+    act(() => latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowUp')));
+    expect(latest!.searchState.searchActiveIndex).toBe(0);
+    act(() => latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowUp')));
+    expect(latest!.searchState.searchActiveIndex).toBe(2);
+
+    // Multi-token search matches across non-contiguous tokens.
+    act(() =>
+      latest!.searchState.handleSearchInput({
+        target: { value: 'ci 评论' },
+        nativeEvent: { isComposing: false },
+      } as unknown as React.ChangeEvent<HTMLInputElement>),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
+
+    // Clear query, pin an older item -> moves into pinned section at top.
+    act(() =>
+      latest!.searchState.handleSearchInput({
+        target: { value: '' },
+        nativeEvent: { isComposing: false },
+      } as unknown as React.ChangeEvent<HTMLInputElement>),
+    );
+    act(() =>
+      latest!.searchState.toggleHistoryPin!('处理 CI 报错和评论', true),
+    );
+    expect(latest!.searchState.searchMatches[0]).toBe('处理 CI 报错和评论');
+    expect(latest!.searchState.searchItems?.[0]?.section).toBe('pinned');
+
+    // Delete removes the entry immediately.
+    act(() => latest!.searchState.deleteHistoryEntry!('check build output'));
+    // Keyboard Alt+P pins the active row and Alt+Delete removes it.
+    const makeAltKeyEvent = (key: string) =>
+      ({
+        key,
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+      }) as unknown as React.KeyboardEvent<HTMLInputElement>;
+
+    // Unpinning the active pinned row demotes it below `summarize changes`, so
+    // the second Alt+P pins `summarize changes` and Alt+Delete removes it.
+    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
+    expect(latest!.searchState.searchMatches).toEqual([
+      'summarize changes',
+      '处理 CI 报错和评论',
+    ]);
+    expect(Boolean(latest!.searchState.searchItems?.[0]?.item.pinned)).toBe(
+      false,
+    );
+    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
+    expect(latest!.searchState.searchItems?.[0]).toMatchObject({
+      section: 'pinned',
+      item: expect.objectContaining({
+        text: 'summarize changes',
+        pinned: true,
+      }),
+    });
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('Delete')),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
   });
 
   it('keeps the stored draft when a history panel recall is followed by a session switch', async () => {
@@ -3267,6 +3618,35 @@ describe('useComposerCore tags', () => {
     expect(latest!.hasAttachments).toBe(false);
   });
 
+  it('localizes the inline tag remove button in zh-CN and refreshes it on a language switch', async () => {
+    const mounted = await mount({ language: 'zh-CN' });
+    act(() => {
+      latest!.addTags(
+        [{ id: 'orders', value: 'orders', serialized: '@orders' }],
+        { placement: 'inline' },
+      );
+    });
+    expect(
+      document.body.querySelector('button[aria-label="移除 orders"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('button[aria-label="Remove orders"]'),
+    ).toBeNull();
+
+    mounted.setLanguage('en');
+    expect(
+      document.body.querySelector('button[aria-label="Remove orders"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('button[aria-label="移除 orders"]'),
+    ).toBeNull();
+
+    mounted.setLanguage('zh-CN');
+    expect(
+      document.body.querySelector('button[aria-label="移除 orders"]'),
+    ).not.toBeNull();
+  });
+
   it('appends end-placed inline tags without stealing focus', async () => {
     await mount();
 
@@ -3544,6 +3924,40 @@ describe('useComposerCore tags', () => {
     expect(latest!.composerTags).toEqual([draftTag]);
   });
 
+  it('restores draft top tags after ArrowDown exits shell history', async () => {
+    const commandText = 'echo previous';
+    const draftText = 'git status';
+    const draftTag = {
+      id: 'file:draft.txt',
+      value: 'draft.txt',
+      serialized: '@draft.txt',
+    };
+    await mount();
+    act(() => latest!.setShellMode(true));
+    act(() => {
+      latest!.setText(commandText);
+      latest!.submitText();
+      latest!.setText(draftText);
+      latest!.addTags([draftTag]);
+    });
+
+    const editor = container!.querySelector('.cm-content')!;
+    const press = (key: 'ArrowUp' | 'ArrowDown') =>
+      act(() => {
+        editor.dispatchEvent(
+          new KeyboardEvent('keydown', { key, code: key, bubbles: true }),
+        );
+      });
+
+    press('ArrowUp');
+    expect(latest!.getText()).toBe(commandText);
+    expect(latest!.composerTags).toEqual([]);
+
+    press('ArrowDown');
+    expect(latest!.getText()).toBe(draftText);
+    expect(latest!.composerTags).toEqual([draftTag]);
+  });
+
   it('does not restore old draft tags after paging from a panel recall', async () => {
     await mount();
     act(() => {
@@ -3560,6 +3974,175 @@ describe('useComposerCore tags', () => {
     act(() => pressHistoryKey('ArrowDown'));
     expect(latest!.getText()).toBe('selected prompt');
     expect(latest!.composerTags).toEqual([]);
+  });
+
+  it.each(['edit', 'run'] as const)(
+    'discards the shell draft tags when using the history panel to %s a command',
+    async (action) => {
+      localStorage.setItem(
+        'qwen-web-shell-command-history',
+        JSON.stringify(['echo selected', 'echo recent']),
+      );
+      const { onSubmit } = await mount();
+      act(() => latest!.setShellMode(true));
+      act(() => {
+        latest!.setText('echo draft');
+        latest!.addTags([
+          {
+            id: 'file:draft.txt',
+            value: 'draft.txt',
+            serialized: '@draft.txt',
+          },
+        ]);
+      });
+      act(() => pressHistoryKey('ArrowUp'));
+      expect(latest!.getText()).toBe('echo recent');
+      expect(latest!.composerTags).toEqual([]);
+
+      if (action === 'edit') {
+        act(() => latest!.searchState.restoreSearchMatch!('echo selected'));
+      } else {
+        act(() => latest!.searchState.submitSearchMatch('echo selected'));
+        expect(onSubmit).toHaveBeenCalledWith(
+          '!echo selected',
+          undefined,
+          undefined,
+          expect.any(Function),
+        );
+      }
+      const panelDraft = action === 'edit' ? 'echo selected' : '';
+      expect(latest!.getText()).toBe(panelDraft);
+      act(() => pressHistoryKey('ArrowUp'));
+      expect(latest!.getText()).toBe(
+        action === 'edit' ? 'echo recent' : 'echo selected',
+      );
+      act(() => pressHistoryKey('ArrowDown'));
+      expect(latest!.getText()).toBe(panelDraft);
+      expect(latest!.composerTags).toEqual([]);
+    },
+  );
+
+  it('preserves the draft and resets one-shot shell mode once a history match is admitted', async () => {
+    const onSubmit = vi.fn(() => false);
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!echo hi',
+      undefined,
+      undefined,
+      expect.any(Function),
+    );
+    // Managed shell admission is asynchronous: until the host admits the
+    // command, the selected match stays in the composer and shell mode is
+    // left on.
+    expect(latest!.getText()).toBe('echo hi');
+    expect(latest!.shellMode).toBe(true);
+    act(() => onSubmit.mock.calls[0][3]!());
+    // On admission the draft is cleared and one-shot shell mode turns off,
+    // or the next ordinary message stays prefixed with '!' and is executed
+    // as a shell command.
+    expect(latest!.getText()).toBe('');
+    expect(latest!.shellMode).toBe(false);
+  });
+
+  it('keeps the selected match when a history-search command is refused', async () => {
+    const onSubmit = vi.fn(() => false);
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!echo hi',
+      undefined,
+      undefined,
+      expect.any(Function),
+    );
+    // A refused admission never fires the commit callback, so the command
+    // stays in the composer as the live draft and shell mode is left on.
+    expect(latest!.getText()).toBe('echo hi');
+    expect(latest!.shellMode).toBe(true);
+  });
+
+  it('preserves newer input when a history-search command is admitted late', async () => {
+    let commitCommand: ComposerSubmitCommit | undefined;
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      (_text, _images, _files, commitAccepted) => {
+        commitCommand = commitAccepted;
+        return false;
+      },
+    );
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    expect(latest!.getText()).toBe('echo hi');
+    act(() => latest!.setText('newer draft'));
+    act(() => commitCommand?.());
+    // The command was admitted, but the draft typed while admission was
+    // pending must survive instead of being cleared, and it must keep shell
+    // mode so the preserved text is still routed as a shell command.
+    expect(latest!.getText()).toBe('newer draft');
+    expect(latest!.shellMode).toBe(true);
+  });
+
+  it('clears an admitted history-search command exactly once', async () => {
+    let commitCommand: ComposerSubmitCommit | undefined;
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      (_text, _images, _files, commitAccepted) => {
+        commitCommand = commitAccepted;
+        return false;
+      },
+    );
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    act(() => {
+      commitCommand?.();
+      commitCommand?.();
+    });
+    expect(latest!.getText()).toBe('');
+    expect(latest!.shellMode).toBe(false);
+    // A repeated acceptance is a no-op, so a newer draft typed afterwards is
+    // never cleared by the stale callback.
+    act(() => latest!.setText('next draft'));
+    act(() => commitCommand?.());
+    expect(latest!.getText()).toBe('next draft');
+  });
+
+  it('keeps shell draft tags with shell history when switching to prompt history', async () => {
+    localStorage.setItem(
+      'qwen-web-shell-command-history',
+      JSON.stringify(['echo recent']),
+    );
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['previous prompt']),
+    );
+    await mount();
+    const draftTag = {
+      id: 'file:draft.txt',
+      value: 'draft.txt',
+      serialized: '@draft.txt',
+    };
+    act(() => latest!.setShellMode(true));
+    act(() => {
+      latest!.setText('echo draft');
+      latest!.addTags([draftTag]);
+    });
+    act(() => pressHistoryKey('ArrowUp'));
+    expect(latest!.getText()).toBe('echo recent');
+    expect(latest!.composerTags).toEqual([]);
+
+    act(() => latest!.setShellMode(false));
+    act(() => pressHistoryKey('ArrowUp'));
+    expect(latest!.getText()).toBe('previous prompt');
+    act(() => pressHistoryKey('ArrowDown'));
+    expect(latest!.getText()).toBe('echo recent');
+    expect(latest!.composerTags).toEqual([]);
+
+    act(() => latest!.setShellMode(true));
+    act(() => pressHistoryKey('ArrowDown'));
+    expect(latest!.getText()).toBe('echo draft');
+    expect(latest!.composerTags).toEqual([draftTag]);
   });
 
   it('restores tags when Tab or a search-result selection recalls history', async () => {
@@ -3872,6 +4455,94 @@ it('retains the guarded retry draft across its initial session allocation and cl
   );
   expect(latest!.getText()).toBe('');
 });
+
+it('retains the draft when a menu prepares an initial session', async () => {
+  const onSubmit = vi.fn(() => false);
+  const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/a' });
+  act(() => latest!.setText('menu draft'));
+  act(() => window.dispatchEvent(new Event('pagehide')));
+  expect(localStorage.getItem(getPendingTaskDraftKey('/work/a'))).toBe(
+    'menu draft',
+  );
+  await latest!.handle.retainDraftDuringSessionCreation(
+    async (onSessionAllocated) => {
+      onSessionAllocated('created-session');
+      mounted.switchSession('created-session', '/work/a');
+      await act(async () => {});
+      expect(latest!.getText()).toBe('menu draft');
+      expect(localStorage.getItem(getSessionDraftKey('created-session'))).toBe(
+        'menu draft',
+      );
+      // The pre-session record moves into the session instead of lingering as a
+      // pending-task draft.
+      expect(
+        localStorage.getItem(getPendingTaskDraftKey('/work/a')),
+      ).toBeNull();
+    },
+  );
+});
+
+it.each(['immediate', 'deferred', 'after leaving'] as const)(
+  'does not store a recalled history entry as the prepared session draft (%s acceptance)',
+  async (acceptance) => {
+    const workspace = '/work/a';
+    const sessionId = 'created-session';
+    vi.stubGlobal('indexedDB', createFakeIndexedDB().factory);
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspace),
+      JSON.stringify(['recalled prompt']),
+    );
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      () => acceptance === 'immediate',
+    );
+    const mounted = await mount({ onSubmit, atWorkspaceCwd: workspace });
+    await flushDraftAttachments();
+    const file = { name: 'notes.txt', media_type: 'text/plain', text: 'notes' };
+    act(() => {
+      latest!.setText('menu draft');
+      latest!.handle.restoreFiles([file]);
+      pressHistoryKey('ArrowUp');
+    });
+    expect(latest!.getText()).toBe('recalled prompt');
+    expect(localStorage.getItem(getPendingTaskDraftKey(workspace))).toBe(
+      'menu draft',
+    );
+    await latest!.handle.retainDraftDuringSessionCreation(async (allocate) => {
+      allocate(sessionId);
+      mounted.switchSession(sessionId, workspace);
+      await flushDraftAttachments();
+    });
+    expect(latest!.getText()).toBe('recalled prompt');
+    expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(
+      'menu draft',
+    );
+    expect(localStorage.getItem(getPendingTaskDraftKey(workspace))).toBeNull();
+
+    act(() => latest!.submitText());
+    expect(onSubmit.mock.calls[0]?.[0]).toBe('recalled prompt');
+    if (acceptance === 'after leaving') {
+      mounted.switchSession('other-session', workspace);
+    }
+    if (acceptance !== 'immediate') {
+      act(() => onSubmit.mock.calls[0][3]!());
+    }
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(
+      'menu draft',
+    );
+    if (acceptance !== 'after leaving') {
+      expect(latest!.getText()).toBe('menu draft');
+      mounted.switchSession('other-session', workspace);
+    }
+
+    act(() => root!.unmount());
+    container!.remove();
+    await mount({ sessionId, atWorkspaceCwd: workspace });
+    await flushDraftAttachments();
+    expect(latest!.getText()).toBe('menu draft');
+    expect(latest!.pastedFiles).toEqual([file]);
+  },
+);
 
 it('unrelated existing session keeps its draft during retry creation', async () => {
   const onSubmit = vi.fn(() => false);
@@ -4988,18 +5659,87 @@ describe('composer draft attachment races', () => {
   });
 });
 
-describe('useComposerCore prepareSubmit gate', () => {
-  function pressEnter() {
-    container!.querySelector('.cm-content')!.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Enter',
-        code: 'Enter',
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-  }
+function pressEnter() {
+  container!.querySelector('.cm-content')!.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'Enter',
+      code: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+}
 
+describe('useComposerCore follow-up submission', () => {
+  const followupState = {
+    isVisible: true,
+    shownAt: 0,
+    suggestion: 'inspect the orders table',
+  };
+
+  it.each([
+    { name: 'photo.png', type: 'image/png', text: '', method: 'Enter' },
+    { name: 'notes.txt', type: 'text/plain', text: '', method: 'Enter' },
+    { name: 'photo.png', type: 'image/png', text: 'inspect', method: 'button' },
+  ])(
+    'submits $name via $method with only the draft text',
+    async ({ name, type, text, method }) => {
+      const onAcceptFollowup = vi.fn();
+      const { onSubmit } = await mount({ followupState, onAcceptFollowup });
+      act(() => {
+        latest!.setText(text);
+        latest!.ingestFiles([new File(['contents'], name, { type })]);
+      });
+      await waitForImageIngestion();
+      const { pastedImages, pastedFiles } = latest!;
+      expect(pastedImages.length + pastedFiles.length).toBe(1);
+
+      act(() => {
+        if (method === 'Enter') pressEnter();
+        else latest!.submitText();
+      });
+
+      expect(onSubmit).toHaveBeenCalledOnce();
+      expect(onSubmit.mock.calls[0]!.slice(0, 3)).toEqual([
+        text,
+        pastedImages.length ? pastedImages : undefined,
+        pastedFiles.length ? pastedFiles : undefined,
+      ]);
+      expect(onAcceptFollowup).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the suggestion unaccepted if Enter is pressed during attachment ingestion', async () => {
+    const onAcceptFollowup = vi.fn();
+    const { onSubmit } = await mount({ followupState, onAcceptFollowup });
+
+    act(() => {
+      latest!.ingestFiles([
+        new File(['contents'], 'notes.txt', { type: 'text/plain' }),
+      ]);
+      pressEnter();
+    });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onAcceptFollowup).not.toHaveBeenCalled();
+    await waitForImageIngestion();
+  });
+
+  it('accepts and submits a visible suggestion with Enter in an empty draft', async () => {
+    const onAcceptFollowup = vi.fn();
+    const { onSubmit } = await mount({ followupState, onAcceptFollowup });
+
+    act(() => pressEnter());
+
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(onSubmit.mock.calls[0]![0]).toBe(followupState.suggestion);
+    expect(onAcceptFollowup).toHaveBeenCalledExactlyOnceWith('enter', {
+      skipOnAccept: true,
+    });
+  });
+});
+
+describe('useComposerCore prepareSubmit gate', () => {
   function deferredPrepare() {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
