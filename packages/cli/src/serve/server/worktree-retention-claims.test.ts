@@ -930,4 +930,31 @@ describe('removed workspace retention claims', () => {
     expect(finished).toBe(true);
     expect(claimFiles(retained.worktreePath)).toEqual([]);
   }, 60_000);
+
+  it('captures claims through a benign crash residue and still refuses a symlink (Verify R6-1)', async () => {
+    const base = makeRetentionRepo(root, 'residue-capture');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'residue-capture',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // createWorktreeSession links the staged sibling onto the sidecar path
+    // and only then unlinks it; a crash in between leaves nlink === 2 with
+    // complete content, and nothing repairs it.
+    fs.linkSync(retained.sidecarPath, `${retained.sidecarPath}.deadbeef.tmp`);
+    expect(fs.statSync(retained.sidecarPath).nlink).toBe(2);
+
+    const drain = await persistRemovedWorkspaceRetentionClaims(appA.runtime);
+    expect(claimFiles(retained.worktreePath)).toHaveLength(1);
+    await drain.rollback();
+    expect(claimFiles(retained.worktreePath)).toEqual([]);
+
+    fs.rmSync(retained.sidecarPath);
+    fs.symlinkSync(path.join(root, 'missing-target'), retained.sidecarPath);
+    await expect(
+      persistRemovedWorkspaceRetentionClaims(appA.runtime),
+    ).rejects.toThrow(retained.sidecarPath);
+    expect(claimFiles(retained.worktreePath)).toEqual([]);
+  }, 60_000);
 });

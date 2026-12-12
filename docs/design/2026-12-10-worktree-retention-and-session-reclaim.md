@@ -198,6 +198,16 @@ The follow-up review (`6311835568`) and sandboxed verification surfaced four cri
 4. **Snapshot pruning tolerates benign `nlink === 2` crash residues and concurrent disappearances (R4-4).** Switched `readCurrentReferencedArchiveKeys` to the lenient `readWorktreeSession` with `onInvalid`, preserving `worktreeRemoved.archiveKey` references on `nlink === 2` link-then-unlink residues while aborting with the full `sidecarPath` on genuinely corrupt or unreadable sidecars.
 5. **Reader handle safety, capture transient retries, and clean retry semantics (R4-8, R4-10, R4-12).** Moved `claimDirectory.entries()` inside the `try/finally` that closes `claimDirectory`; added `[5, 10, 20]` ms backoff retries in `readStableSnapshotCandidates` for non-permanent strict-read failures (sharing `PERMANENT_SIDECAR_CORRUPTION_REASONS` from `worktree-sidecar-index.ts`) and included `sidecarPath` in errors; removed the three dead `persistedForgetAwaitingRestart.add(runtime)` lines in `DELETE /workspaces/:workspace` failure branches because the entry never deletes the marker until `convergeCommittedRemoval`.
 
+### 3.5.10 R6 review closure
+
+The round-5 sandboxed verification at `804ea8b5` measured one new High finding, one flaky changed test file, and two evidence corrections. All are closed here, plus one regression that this round's CI attribution surfaced:
+
+1. **Benign crash residue no longer aborts durable-claim capture (Verify Finding 1).** R4-4 taught snapshot pruning to tolerate the documented `nlink === 2` link-then-unlink residue, but claim capture still read through `readWorktreeSessionStrict` and threw `unsafe sidecar file type`, so `DELETE /workspaces/:id` returned 500 and the shutdown flush wrote no claims for that workspace. The retry loop and the residue fallback now live in one shared `readSidecarForDaemonDecision` helper in `worktree-sidecar-index.ts`: transient strict-read states are retried at `[5, 10, 20]` ms, and a residue that survives them is read through the lenient `readWorktreeSession`, which still `lstat`s the path and refuses symlinks and non-regular files itself. The helper keeps the strict reader's total contract — the lenient reader's I/O and inconclusive-identity throws become a named `invalid` record instead of escaping into callers that screen states rather than catch. Claim capture, cleanup preclassification, the locked ownership re-read, the sibling scan, and the sibling index all use it, so one crashed session creation no longer disables reclamation for its whole workspace. The archive-move lock deliberately keeps its own strict, retry-only inspection: a record mutation must fail closed on an unsafe sidecar rather than proceed, and a committed case pins that for `nlink === 2`, so the residue tolerance is scoped to the decisions where a benign residue would otherwise permanently disable the decision.
+2. **The concurrent-publication fixture is deterministic (flakiness gate).** The containment serialization test asserted a fixed `first, second` publication order, but two publications started together race through their async marker walk and reach the FIFO ownership tail in either order: 200 repeated pairs at the previous head produced 193 `first,second` and 7 `second,first`, with zero lock leaks. The fixture now starts the second publication only after a transparent `importOriginal` wrapper observes the first caller's synchronous enqueue, so the order assertion is preserved and deterministic (200/200 identical, still zero leaks).
+3. **The post-drain busy refusal has its own witness (Verify "Not covered").** The existing pending-forget busy case is refused by the pre-drain admission gate, so it never reached the later `workspace_busy` branch that runs after the registry/controller drains started. A new case makes activity appear only between the two gates and pins that the reversible refusal rolls the drains back, keeps the runtime active, and preserves the pending-forget marker for a successful retry.
+4. **Worktree containment does not gate the virtual Conversations root (CI regression, A/B attributed).** `Linux unit tests (shard 2/2)` failed `server.test.ts > passes the boot-resolved export channel (desktop)` with 503 instead of 200. Local A/B: the head arm reproduces both variants and logs `Conversations runtime boot failed … <- workspace directory vanished before registration`; reverting this PR's modified CLI production files to the merge base passes with zero such lines. The R4-3 existence gate was applied to every `publishOwnedRuntime` provenance, including the daemon-owned `live-conversation` root, which is not a worktree checkout and whose integrity is already pinned by `revalidate()`'s device+inode identity (`createConversationRootIdentity` mkdirs and validates it before publication). That call site now skips worktree containment for `live-conversation`, matching the two provenance exemptions already in the same function; the containment function's contract and every other registration path are unchanged.
+5. **Evidence corrections.** The 21-file matrix total is 621 cases, of which the platform-gated `preserves a hidden sparse deletion with non-UTF-8 directory bytes` case skips on filesystems that reject non-UTF-8 directory bytes (`EILSEQ`/`EINVAL`/`ENOTSUP`): this machine's tmpfs lane runs it (621 passed, 0 skipped) while the verification lane measured 620 passed, 1 skipped. The ratchet's production-file count is measured at the PR head's merge base (4213); a lane whose base tip is newer measures more main-lineage files (4216), which is not a PR delta.
+
 ## 4. Constraints, Risks, and Mitigations
 
 | Risk                                                                                        | Mitigation                                                                                                                                                                                                                                                                                      |
@@ -296,7 +306,7 @@ Measured on `79178f70` after merging `origin/main` `7f3d5d9e73a`:
 - Real isolated `qwen serve` daemon rig: 3 chains (default durable, `--retry-signal`, `--reregister`) exited 0.
 - Ratchet at that head: 4197 production files, 35 pins (`run-qwen-serve.ts` 11840 <= 11878, `server.ts` 4909 <= 4962, `sessionService.ts` 7321 <= 7324, `worktree-retention.ts` 1536, `session-archive.ts` 1609).
 
-### 5.8 R5 review closure verification (current tree)
+### 5.8 R5 review closure verification (historical snapshot at `804ea8b5`)
 
 Measured on the current tree (based on `origin/main` `3f693f4d2b4`):
 
@@ -331,6 +341,46 @@ Measured on the current tree (based on `origin/main` `3f693f4d2b4`):
 - **Repository gates:** `npm run build`, `npm run typecheck`, ESLint, Prettier, diff-scoped `check-test-file-size` (0 red; `workspace-management.test.ts` +27 <= +30), and `node scripts/ts-file-size-ratchet.mjs` pass (**4213** production files, **35** pins). Current line counts: `run-qwen-serve.ts` **11840** <= 11878, `server.ts` **4909** <= 4962, `sessionService.ts` **7321** <= 7324, `worktree-retention.ts` **1536**, `session-archive.ts` **1609**.
 
 Platform boundary is unchanged from §5.5 (Linux descriptor-relative claim I/O exercised; macOS/BSD `/dev/fd` and Windows left to CI).
+
+### 5.9 R6 review closure verification (current tree)
+
+Measured on the current tree (based on `origin/main` `3f693f4d2b4`):
+
+- **Exact 23-file CLI daemon/retention matrix — 23 files, 633 passed, 0 failed, 0 skipped (633 cases):** the 21 files of §5.8 plus `src/serve/routes/workspace-management.owned-containment.test.ts` (3) and `src/serve/server/worktree-sidecar-residue.test.ts` (7); `worktree-retention-claims.test.ts` grows 20 → 21 and `workspace-management.pending-delete.test.ts` 5 → 6.
+- **Per-file counts (junit-enumerated):**
+  - `src/serve/daemon-update-restart.flush-claims.test.ts`: 3
+  - `src/serve/serve-app-lifecycle.test.ts`: 18
+  - `src/serve/server-workspace-service.test.ts`: 10
+  - `src/serve/acp-http/worktree-claim-liveness.test.ts`: 2
+  - `src/serve/routes/workspace-management.drain-rollback.test.ts`: 4
+  - `src/serve/routes/workspace-management.flush-isolation.test.ts`: 3
+  - `src/serve/routes/workspace-management.forget-claims.test.ts`: 7
+  - `src/serve/routes/workspace-management.owned-containment.test.ts`: 3
+  - `src/serve/routes/workspace-management.pending-delete.test.ts`: 6
+  - `src/serve/routes/workspace-management.quarantine-claims.test.ts`: 2
+  - `src/serve/routes/workspace-management.test.ts`: 169
+  - `src/serve/server/session-archive.test.ts`: 170
+  - `src/serve/server/workspace-shutdown.test.ts`: 3
+  - `src/serve/server/worktree-orphan-cleanup.test.ts`: 43
+  - `src/serve/server/worktree-registration-containment.test.ts`: 4
+  - `src/serve/server/worktree-retention-claim-directory.test.ts`: 11
+  - `src/serve/server/worktree-retention-claims.test.ts`: 21
+  - `src/serve/server/worktree-retention-priority.test.ts`: 15
+  - `src/serve/server/worktree-retention-scheduler.test.ts`: 7
+  - `src/serve/server/worktree-retention-shared-root.test.ts`: 34
+  - `src/serve/server/worktree-retention.test.ts`: 90
+  - `src/serve/server/worktree-sibling-scope-filter.test.ts`: 1
+  - `src/serve/server/worktree-sidecar-residue.test.ts`: 7
+- **Platform-gated skip:** `preserves a hidden sparse deletion with non-UTF-8 directory bytes` runs on this machine's tmpfs lane and skips on filesystems that reject non-UTF-8 directory bytes (`EILSEQ`/`EINVAL`/`ENOTSUP`). The §5.8 21-file subset therefore measures 621 passed / 0 skipped here versus 620 passed / 1 skipped on the verification lane; the 23-file total above is 633 on this lane.
+- **Core snapshot prune suite:** `packages/core/src/services/worktree-snapshot-delta-prune.test.ts` — 18 passed, 0 failed.
+- **R6 mutation witnesses — 24/24 killed on a green baseline, each byte-restored and SHA-256 verified:** the twelve R5 witnesses re-run at this head (R4-1, R4-2, R4-3a, R4-3b, R4-4, R4-6, R4-7, R4-8, R4-11, R4-12 re-aimed at the shared helper, Verify F5, Verify F6) plus R4-10b (early-busy marker deletion), and twelve new ones: residue fallback removed (R6-1), fallback swallowing unsafe shapes (R6-1b), claim capture made residue-fatal again (R6-1c), lenient throw escaping the helper (R6-1d), post-drain busy marker deletion (R6-2), the `live-conversation` containment carve-out removed (R6-5) and widened to every provenance (R6-5b), each newly tolerant read site reverted to the strict reader individually — preclassify (R6-3a), locked verify (R6-3c), sibling index (R6-3d) — and the archive lock made to tolerate the residue (R6-3b), which reds both the committed fail-closed case and the new exclusion witness.
+- **Flakiness gate closure:** 200 repeated concurrent publication pairs at `804ea8b5` produced 193 `first,second` and 7 `second,first` with zero lock leaks; after arrival-gating the fixture, 200/200 produced `first,second` with zero leaks, and the containment file is green on repeated runs.
+- **Real isolated `qwen serve` daemon rig (4 chains, all exit 0 against freshly built `packages/cli/dist/index.js`):** the three §5.8 chains (default durable lifecycle, `--retry-signal` SIGTERM recovery, `--reregister` claim retirement) plus a new `--residue` chain that hard-links a live sidecar to `nlink === 2`, asserts the residue is still on disk immediately before both the forget capture and the shutdown flush, forgets the registration (claim written), creates and archives post-forget work, SIGTERMs (flush writes the claim through the residue), restarts, and asserts the foreign-claimed checkout and the newest checkout both survive a retention tick. This demonstrates end-to-end the shutdown consequence the round-5 report could only infer.
+- **Executing-layer real-environment A/B for the residue fix:** with the fallback disabled in the built `packages/cli/dist/src/serve/server/worktree-sidecar-index.js` (the file the daemon actually loads), the `--residue` chain fails at the real HTTP boundary — `DELETE /workspace-registrations/<id>` returns 500 `workspace_registration_store_error`, exit 1, zero PASS. After a byte-exact restore (SHA-256 `568b45f2…` verified before and after), the same chain exits 0 with all three PASS lines. Verdict: DISCRIMINATING.
+- **CI regression A/B (`Linux unit tests (shard 2/2)` at `804ea8b5`):** the single failing case `server.test.ts > passes the boot-resolved export channel (desktop)` (503 vs 200) was attributed with three arms — merge-base CLI production files pass; this PR's head fails both `it.each` variants and logs `Conversations runtime boot failed … <- workspace directory vanished before registration` twice; after the provenance carve-out both variants pass. The `Test (ubuntu-latest, Node 22.x)` job is the derivative aggregator (`BUILD_RESULT=success && SHARDS_RESULT=failure`), and the eleven `route` reds are Qwen Autofix concurrency cancellations.
+- **Repository gates:** `npm run build`, `npm run typecheck`, ESLint on every changed file (verified non-vacuous via `--format json` per-file entries), Prettier, diff-scoped `check-test-file-size` (**0 red**; `workspace-management.test.ts` stays at +27 <= +30 because the new witnesses live in new topic files), and `node scripts/ts-file-size-ratchet.mjs` (**4213** production files, **35** pins at this merge base; a lane with a newer base tip measures 4216 main-lineage files). Current line counts: `run-qwen-serve.ts` **11840** <= 11878, `server.ts` **4909** <= 4962, `sessionService.ts` **7321** <= 7324, `worktree-retention.ts` **1536**, `session-archive.ts` **1609**, `worktree-orphan-cleanup.ts` **1169**, `worktree-sidecar-index.ts` **158**.
+
+Platform boundary is unchanged from §5.5 (Linux descriptor-relative claim I/O exercised; macOS/BSD `/dev/fd` and Windows left to CI). `listActiveWorktreeOwnershipRoots()` remains process-global, so cross-process containment is not claimed.
 
 ## 6. Post-merge Regression Hardening
 

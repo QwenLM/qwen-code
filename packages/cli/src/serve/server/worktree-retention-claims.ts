@@ -8,10 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import {
-  readWorktreeSessionStrict,
-  type WorktreeSession,
-} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import type { WorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { atomicWriteJSON } from '@qwen-code/qwen-code-core/atomicFileWrite';
 import { openNoFollow } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { runGit } from '@qwen-code/qwen-code-core/utils/git-branches.js';
@@ -20,7 +17,7 @@ import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
   buildWorktreeSidecarIndex,
   canonicalPath,
-  PERMANENT_SIDECAR_CORRUPTION_REASONS,
+  readSidecarForDaemonDecision,
 } from './worktree-sidecar-index.js';
 import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
 import {
@@ -219,21 +216,6 @@ async function rollbackMarkers(
   }
 }
 
-async function readSidecarForClaimCapture(sidecarPath: string) {
-  let record = await readWorktreeSessionStrict(sidecarPath);
-  for (const delayMs of [5, 10, 20]) {
-    if (
-      record.state !== 'invalid' ||
-      PERMANENT_SIDECAR_CORRUPTION_REASONS.has(record.reason)
-    ) {
-      return record;
-    }
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-    record = await readWorktreeSessionStrict(sidecarPath);
-  }
-  return record;
-}
-
 async function readStableSnapshotCandidates(
   sidecarDirs: readonly string[],
 ): Promise<Map<string, WorktreeSession>> {
@@ -249,7 +231,7 @@ async function readStableSnapshotCandidates(
     for (const entry of entries) {
       if (!entry.endsWith(SIDECAR_SUFFIX)) continue;
       const sidecarPath = path.join(directory, entry);
-      const record = await readSidecarForClaimCapture(sidecarPath);
+      const record = await readSidecarForDaemonDecision(sidecarPath);
       if (record.state === 'missing') continue;
       if (record.state !== 'valid') {
         throw new Error(

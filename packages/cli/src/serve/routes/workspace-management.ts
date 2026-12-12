@@ -631,9 +631,19 @@ export function registerWorkspaceManagementRoutes(
         ) {
           throw new Error('Workspace registration limit reached');
         }
-        await withWorkspaceRegistrationContainment(runtime!.workspaceCwd, () =>
-          workspaceRegistry.add(runtime!),
-        );
+        const register = () => workspaceRegistry.add(runtime!);
+        if (provenance === 'live-conversation') {
+          // The Conversations root is a daemon-owned virtual workspace, not a
+          // worktree checkout: no cleanup op ever owns it, and its integrity is
+          // already pinned by revalidate()'s device+inode identity. Worktree
+          // containment would couple Conversations boot to checkout removal.
+          register();
+        } else {
+          await withWorkspaceRegistrationContainment(
+            runtime!.workspaceCwd,
+            register,
+          );
+        }
         registered = true;
         await retireForgottenWorkspaceClaims(runtime!);
         try {

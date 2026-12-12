@@ -44,6 +44,7 @@ import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
 import {
   canonicalPath,
   PERMANENT_SIDECAR_CORRUPTION_REASONS,
+  readSidecarForDaemonDecision,
   type WorktreeSidecarIndex,
 } from './worktree-sidecar-index.js';
 import { evaluateRemovedWorkspaceRetentionClaim } from './worktree-retention-claims.js';
@@ -177,7 +178,7 @@ export async function preclassifyWorktreeCleanup(
   // The delete path covers active and archived records alike, and the
   // sidecar moves with the record — check the active location first.
   let sidecarPath = service.getWorktreeSessionPath(sessionId);
-  let sidecar = await readWorktreeSessionStrict(sidecarPath);
+  let sidecar = await readSidecarForDaemonDecision(sidecarPath);
   if (sidecar.state === 'missing') {
     const archivedPath = service.getWorktreeSessionPathForArchiveState(
       sessionId,
@@ -185,7 +186,7 @@ export async function preclassifyWorktreeCleanup(
     );
     if (archivedPath !== sidecarPath) {
       sidecarPath = archivedPath;
-      sidecar = await readWorktreeSessionStrict(sidecarPath);
+      sidecar = await readSidecarForDaemonDecision(sidecarPath);
     }
   }
   if (sidecar.state === 'missing') return undefined;
@@ -251,6 +252,11 @@ export function acquireWorktreeCleanupLock(
   return acquireWorktreeOwnershipOp(plan.lockKey);
 }
 
+// The archive lock deliberately keeps strict fail-closed inspection: a record
+// mutation must not proceed on an unsafe sidecar, and the committed contract
+// treats a hardlinked (nlink === 2) sidecar as unsafe here. Reclamation and
+// claim capture instead use readSidecarForDaemonDecision, where a benign crash
+// residue must not permanently disable the decision.
 async function readSidecarForArchiveLock(sidecarPath: string) {
   let sidecar = await readWorktreeSessionStrict(sidecarPath);
   for (const delayMs of [5, 10, 20]) {
@@ -434,7 +440,7 @@ export async function verifyWorktreeCleanupOwnership(
   }
   let current = sidecar;
   if (ownSidecarRemoved) {
-    const removed = await readWorktreeSessionStrict(plan.sidecarPath);
+    const removed = await readSidecarForDaemonDecision(plan.sidecarPath);
     if (removed.state !== 'missing') {
       return {
         ok: false,
@@ -445,7 +451,7 @@ export async function verifyWorktreeCleanupOwnership(
       };
     }
   } else {
-    const locked = await readWorktreeSessionStrict(plan.sidecarPath);
+    const locked = await readSidecarForDaemonDecision(plan.sidecarPath);
     if (locked.state !== 'valid') {
       return {
         ok: false,
@@ -588,7 +594,7 @@ export async function verifyWorktreeCleanupOwnership(
         if (!entry.endsWith(SIDECAR_SUFFIX)) continue;
         const filePath = path.join(directory, entry);
         if (path.resolve(filePath) === ownFile) continue;
-        const other = await readWorktreeSessionStrict(filePath);
+        const other = await readSidecarForDaemonDecision(filePath);
         if (other.state === 'missing') continue;
         if (other.state === 'invalid') {
           return {

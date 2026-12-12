@@ -394,4 +394,77 @@ describe('pending-forget delete retry', () => {
     expect(handle.hasPendingForgetClaims?.()).toBe(false);
     await handle.flushPersistedForgetClaims?.();
   });
+
+  it('keeps the pending-forget marker when the workspace turns busy after drains started (R6-2)', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    const owned = makeRetentionRepo(root, 'dynamic');
+    const runtime = {
+      ...owned.runtime,
+      primary: false,
+      removable: true,
+      registrationIds: [workspaceRegistrationId(owned.repo)],
+    } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+    await makeRetainedSession(owned, {
+      slug: 'pending-late-busy',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const idle = {
+      pendingSessionStarts: 0,
+      channelWorkers: 0,
+      voiceSessions: 0,
+    };
+    const getActivity = vi.fn(() => idle);
+    const beginDrain = vi.fn();
+    const cancelDrain = vi.fn();
+    const app = express();
+    app.use(express.json());
+    const handle = registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: {
+        removeById: vi.fn().mockResolvedValue(true),
+        removeByIds: vi.fn().mockResolvedValue(1),
+      } as unknown as WorkspaceRegistrationStore,
+      runtimeRemoval: {
+        beginDrain,
+        cancelDrain,
+        completeDrain: vi.fn(),
+        disposeRuntime: vi.fn().mockResolvedValue(undefined),
+        getActivity,
+      },
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+    const id = workspaceRegistrationId(runtime.workspaceCwd);
+    expect(
+      (await request(app).delete(`/workspace-registrations/${id}`)).status,
+    ).toBe(200);
+    const route = `/workspaces/${encodeURIComponent(runtime.workspaceId)}`;
+
+    // The admission check sees an idle workspace; activity appears only after
+    // the registry/controller drains have started, so the refusal comes from
+    // the post-drain gate rather than the pre-drain one.
+    getActivity
+      .mockImplementationOnce(() => idle)
+      .mockImplementationOnce(() => ({ ...idle, pendingSessionStarts: 1 }));
+    const busy = await request(app).delete(route).send({ force: false });
+    expect(busy.status).toBe(409);
+    expect(busy.body.code).toBe('workspace_busy');
+    expect(beginDrain).toHaveBeenCalledOnce();
+    expect(cancelDrain).toHaveBeenCalled();
+    expect(handle.hasPendingForgetClaims?.()).toBe(true);
+    expect(
+      registry.getManagedEntryByWorkspaceCwd(runtime.workspaceCwd)?.state,
+    ).toBe('active');
+
+    const retried = await request(app).delete(route).send({ force: false });
+    expect(retried.status).toBe(200);
+    expect(retried.body.removed).toBe(true);
+    expect(handle.hasPendingForgetClaims?.()).toBe(false);
+    expect(
+      registry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBeUndefined();
+    await handle.flushPersistedForgetClaims?.();
+  });
 });

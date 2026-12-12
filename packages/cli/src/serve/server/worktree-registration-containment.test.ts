@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,10 +15,36 @@ import {
 import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
 import { withWorkspaceRegistrationContainment } from './worktree-registration-containment.js';
 
+const ownershipSpy = vi.hoisted(() => ({
+  acquire: vi.fn(),
+  arrivals: [] as string[],
+  onFirstArrival: undefined as (() => void) | undefined,
+}));
+
+vi.mock('./worktree-ownership-op.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./worktree-ownership-op.js')>();
+  ownershipSpy.acquire.mockImplementation((key: string) => {
+    // The real acquire enqueues on the FIFO tail synchronously, before its
+    // first await, so returning from this call proves the caller owns its
+    // queue slot. Two publications started together otherwise race through
+    // their async marker walk and reach the tail in either order.
+    const pending = actual.acquireWorktreeOwnershipOp(key);
+    ownershipSpy.arrivals.push(key);
+    if (ownershipSpy.arrivals.length === 1) {
+      ownershipSpy.onFirstArrival?.();
+    }
+    return pending;
+  });
+  return { ...actual, acquireWorktreeOwnershipOp: ownershipSpy.acquire };
+});
+
 describe('workspace registration containment', () => {
   let root: string;
 
   beforeEach(() => {
+    ownershipSpy.arrivals.length = 0;
+    ownershipSpy.onFirstArrival = undefined;
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-reg-containment-'));
   });
 
@@ -35,10 +61,23 @@ describe('workspace registration containment', () => {
     const nested = path.join(retained.worktreePath, 'packages', 'inner');
     fs.mkdirSync(nested, { recursive: true });
     const release = await acquireWorktreeOwnershipOp(retained.worktreePath);
+    ownershipSpy.arrivals.length = 0;
     const events: string[] = [];
+    let arrivalTimer!: NodeJS.Timeout;
+    const firstInQueue = new Promise<void>((resolve) => {
+      ownershipSpy.onFirstArrival = resolve;
+    });
     const first = withWorkspaceRegistrationContainment(nested, () => {
       events.push('first');
     });
+    const queued = await Promise.race([
+      firstInQueue.then(() => true),
+      new Promise<boolean>((resolve) => {
+        arrivalTimer = setTimeout(() => resolve(false), 5000);
+      }),
+    ]);
+    clearTimeout(arrivalTimer);
+    expect(queued).toBe(true);
     const second = withWorkspaceRegistrationContainment(nested, () => {
       events.push('second');
     });
