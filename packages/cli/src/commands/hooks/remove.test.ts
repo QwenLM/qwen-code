@@ -112,7 +112,9 @@ describe('qwen hooks remove', () => {
     });
     handleRemove({ target: keyOf('echo ws') });
     expect(
-      (fixture.readWorkspace()['hooks'] as Record<string, unknown>)['Stop'],
+      (
+        fixture.readWorkspace()['hooks'] as Record<string, unknown> | undefined
+      )?.['Stop'],
     ).toBeUndefined();
     expect(hooksOf(fixture.readUser(), 'Stop')[0]!['hooks']).toHaveLength(2);
     expect(state.out.join('\n')).toContain('workspace settings');
@@ -154,13 +156,49 @@ describe('qwen hooks remove', () => {
     fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo same')]) });
     handleRemove({ target: key });
     expect(
-      (fixture.readUser()['hooks'] as Record<string, unknown>)['Stop'],
+      (fixture.readUser()['hooks'] as Record<string, unknown> | undefined)?.[
+        'Stop'
+      ],
     ).toBeUndefined();
     expect(
       JSON.parse(readFileSync(join(fixture.root, 'system.json'), 'utf8')).hooks
         .Stop[0].hooks,
     ).toEqual([commandHook('echo same')]);
     expect(state.out.join('\n')).toContain('user settings');
+  });
+
+  it('clears deleted identities only when no matching definition remains', () => {
+    const key = keyOf('echo removed');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [
+          commandHook('echo removed', { name: 'removed' }),
+        ]),
+        disabled: [key, 'removed', 'keep-this'],
+      },
+    });
+    handleRemove({ target: key });
+    const raw = fixture.readUser();
+    const hooks = raw['hooks'] as Record<string, unknown> | undefined;
+    expect(hooks?.['disabled']).toEqual(['keep-this']);
+  });
+
+  it('refuses a full key shared by differently named definitions', () => {
+    const key = keyOf('echo same');
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo same', { name: 'first' }),
+        commandHook('echo same', { name: 'second' }),
+      ]),
+    });
+    const before = fixture.readUser();
+    expect(() => handleRemove({ target: key })).toThrow('exit:1');
+    expect(state.err.join('\n')).toContain('multiple hook definitions');
+    expect(fixture.readUser()).toEqual(before);
+    handleRemove({ target: 'second' });
+    expect(hooksOf(fixture.readUser(), 'Stop')[0]!['hooks']).toEqual([
+      commandHook('echo same', { name: 'first' }),
+    ]);
   });
 
   it('refuses an ambiguous or unknown target without writing', () => {

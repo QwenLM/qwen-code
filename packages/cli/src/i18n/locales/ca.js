@@ -2877,6 +2877,10 @@ export default {
     "S'ha afegit {{key}} a hooks.disabled a la configuració d'usuari.",
   'disableAllHooks set to false in user settings.':
     "disableAllHooks s'ha establert a false a la configuració d'usuari.",
+  'Another scope overrides disableAllHooks with false.':
+    'Un altre àmbit substitueix disableAllHooks per false.',
+  'disableAllHooks set to true in user settings.':
+    "disableAllHooks s'ha establert a true a la configuració d'usuari.",
   'Another scope still sets disableAllHooks: true.':
     'Un altre àmbit encara estableix disableAllHooks: true.',
   'A target is required, or use --all.': 'Cal un objectiu, o utilitzeu --all.',
@@ -2894,6 +2898,14 @@ export default {
   'Hook disabled in user settings.':
     "Hook desactivat a la configuració d'usuari.",
   'Hook enabled in user settings.': "Hook activat a la configuració d'usuari.",
+  'Hook enabled in {{scopes}} settings.':
+    'Hook activat a la configuració de {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook desactivat a la configuració de {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    "S'ha canviat hooks.disabled a la configuració de {{scopes}}.",
+  'All hooks are disabled by disableAllHooks.':
+    'Tots els hooks estan desactivats per disableAllHooks.',
   'Failed to toggle hook: {{error}}':
     "No s'ha pogut commutar el hook: {{error}}",
   'disabled (hooks.disabled)': 'desactivat (hooks.disabled)',

@@ -3079,6 +3079,10 @@ export default {
     'Added {{key}} to hooks.disabled in user settings.',
   'disableAllHooks set to false in user settings.':
     'disableAllHooks set to false in user settings.',
+  'Another scope overrides disableAllHooks with false.':
+    'Another scope overrides disableAllHooks with false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks set to true in user settings.',
   'Another scope still sets disableAllHooks: true.':
     'Another scope still sets disableAllHooks: true.',
   'A target is required, or use --all.': 'A target is required, or use --all.',
@@ -3094,6 +3098,14 @@ export default {
     'Session hooks cannot be toggled: they are registered for this session only.',
   'Hook disabled in user settings.': 'Hook disabled in user settings.',
   'Hook enabled in user settings.': 'Hook enabled in user settings.',
+  'Hook enabled in {{scopes}} settings.':
+    'Hook enabled in {{scopes}} settings.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook disabled in {{scopes}} settings.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'Changed hooks.disabled in {{scopes}} settings.',
+  'All hooks are disabled by disableAllHooks.':
+    'All hooks are disabled by disableAllHooks.',
   'Failed to toggle hook: {{error}}': 'Failed to toggle hook: {{error}}',
   'disabled (hooks.disabled)': 'disabled (hooks.disabled)',
   'Space or d to toggle · Enter to select · Esc to go back':

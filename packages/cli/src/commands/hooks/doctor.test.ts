@@ -41,6 +41,20 @@ vi.mock('../../config/settings.js', async (importOriginal) => {
   };
 });
 
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/shell-utils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+      >();
+    return {
+      ...actual,
+      getShellConfiguration: vi.fn(actual.getShellConfiguration),
+    };
+  },
+);
+
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: (line: string) => {
     state.out.push(line);
@@ -71,6 +85,7 @@ describe('qwen hooks doctor', () => {
   });
 
   afterEach(() => {
+    vi.mocked(getShellConfiguration).mockRestore();
     vi.unstubAllEnvs();
     fixture.dispose();
   });
@@ -164,8 +179,104 @@ describe('qwen hooks doctor', () => {
     expect(fs.existsSync(marker)).toBe(false);
   });
 
-  it('preserves an exact key containing terminal control characters when pasted', () => {
-    const matcher = 'Bash\x1b[31m\nInjected';
+  it.skipIf(process.platform === 'win32')(
+    'preserves an exact key containing terminal control characters when pasted',
+    () => {
+      const matcher = 'Bash\x1b[31m\nInjected';
+      fixture.writeUser({
+        hooks: hookBlock(
+          'PreToolUse',
+          [commandHook('/Users/dev/no-tool')],
+          matcher,
+        ),
+      });
+      const key = computeHookKey(
+        commandHook('/Users/dev/no-tool') as unknown as HookConfig,
+        'PreToolUse',
+        matcher,
+      );
+      handleDoctor({ json: true });
+      const report = JSON.parse(state.out[0]!);
+      const command = report.findings[0].disableCommand;
+      expect(command).not.toContain('\x1b');
+      expect(command).not.toContain('\n');
+      const capture = path.join(fixture.root, 'argv');
+      const bin = path.join(fixture.root, 'bin');
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, 'qwen'),
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE_FILE"\n',
+        { mode: 0o755 },
+      );
+      execFileSync('/bin/bash', ['-c', 'qwen ' + command], {
+        env: { ...process.env, PATH: bin, CAPTURE_FILE: capture },
+      });
+      expect(fs.readFileSync(capture, 'utf8')).toEqual(
+        ['qwen', 'hooks', 'disable', key].join('\n') + '\n',
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves C1 controls, quotes and DEL in a Bash-executed suggestion',
+    () => {
+      vi.mocked(getShellConfiguration).mockReturnValue({
+        executable: 'bash',
+        argsPrefix: ['-c'],
+        shell: 'bash',
+      });
+      const matcher = "C1\u009b'\\\x7f";
+      fixture.writeUser({
+        hooks: hookBlock(
+          'PreToolUse',
+          [commandHook('/Users/dev/no-tool')],
+          matcher,
+        ),
+      });
+      const key = computeHookKey(
+        commandHook('/Users/dev/no-tool') as unknown as HookConfig,
+        'PreToolUse',
+        matcher,
+      );
+      handleDoctor({ json: true });
+      const report = JSON.parse(state.out[0]!);
+      const command = report.findings[0].disableCommand;
+      expect(report.findings[0].hookKey).toBe(key);
+      expect(command).toContain('\\u009b');
+      expect(command).toContain("\\'");
+      expect(command).toContain('\\\\');
+      expect(command).toContain('\\x7f');
+      expect(
+        [...command].some((char) => {
+          const code = char.codePointAt(0)!;
+          return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+        }),
+      ).toBe(false);
+
+      const capture = path.join(fixture.root, 'argv');
+      const bin = path.join(fixture.root, 'bin');
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, 'qwen'),
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE_FILE"\n',
+        { mode: 0o755 },
+      );
+      execFileSync('/bin/bash', ['-c', 'qwen ' + command], {
+        env: { ...process.env, PATH: bin, CAPTURE_FILE: capture },
+      });
+      expect(fs.readFileSync(capture, 'utf8')).toEqual(
+        ['qwen', 'hooks', 'disable', key].join('\n') + '\n',
+      );
+    },
+  );
+
+  it('does not print or serialize a false cmd suggestion for controls', () => {
+    vi.mocked(getShellConfiguration).mockReturnValue({
+      executable: 'cmd.exe',
+      argsPrefix: ['/d', '/s', '/c'],
+      shell: 'cmd',
+    });
+    const matcher = 'Bash\u009b\nInjected';
     fixture.writeUser({
       hooks: hookBlock(
         'PreToolUse',
@@ -173,30 +284,33 @@ describe('qwen hooks doctor', () => {
         matcher,
       ),
     });
-    const key = computeHookKey(
-      commandHook('/Users/dev/no-tool') as unknown as HookConfig,
-      'PreToolUse',
-      matcher,
-    );
     handleDoctor({ json: true });
-    const report = JSON.parse(state.out[0]!);
-    const command = report.findings[0].disableCommand;
-    expect(command).not.toContain('\x1b');
-    expect(command).not.toContain('\n');
-    const capture = path.join(fixture.root, 'argv');
-    const bin = path.join(fixture.root, 'bin');
-    fs.mkdirSync(bin);
-    fs.writeFileSync(
-      path.join(bin, 'qwen'),
-      '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE_FILE"\n',
-      { mode: 0o755 },
+    const serialized = state.out[0]!;
+    expect(
+      [...serialized].some((char) => {
+        const code = char.codePointAt(0)!;
+        return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+      }),
+    ).toBe(false);
+    const report = JSON.parse(serialized);
+    expect(report.findings[0].disableCommand).toBeNull();
+    expect(report.findings[0].hookKey).toBe(
+      computeHookKey(
+        commandHook('/Users/dev/no-tool') as unknown as HookConfig,
+        'PreToolUse',
+        matcher,
+      ),
     );
-    execFileSync('/bin/bash', ['-c', 'qwen ' + command], {
-      env: { ...process.env, PATH: bin, CAPTURE_FILE: capture },
-    });
-    expect(fs.readFileSync(capture, 'utf8')).toEqual(
-      ['qwen', 'hooks', 'disable', key].join('\n') + '\n',
+
+    state.out = [];
+    handleDoctor({});
+    const output = state.out.join('\n');
+    expect(output).toContain(
+      'This key cannot be represented by a safe pasteable command here',
     );
+    expect(output).toContain('settings.json');
+    expect(output).not.toContain('\u009b');
+    expect(output).not.toContain('disable: qwen hooks disable');
   });
 
   it('reports a healthy configuration', () => {

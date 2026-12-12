@@ -3117,6 +3117,10 @@ export default {
     '{{key}} добавлен в hooks.disabled в пользовательских настройках.',
   'disableAllHooks set to false in user settings.':
     'disableAllHooks установлен в false в пользовательских настройках.',
+  'Another scope overrides disableAllHooks with false.':
+    'Другая область переопределяет disableAllHooks как false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks установлен в true в пользовательских настройках.',
   'Another scope still sets disableAllHooks: true.':
     'Другая область всё ещё задаёт disableAllHooks: true.',
   'A target is required, or use --all.':
@@ -3135,6 +3139,14 @@ export default {
     'Хук отключён в пользовательских настройках.',
   'Hook enabled in user settings.':
     'Хук включён в пользовательских настройках.',
+  'Hook enabled in {{scopes}} settings.':
+    'Хук включён в настройках {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'Хук отключён в настройках {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'hooks.disabled изменён в настройках {{scopes}}.',
+  'All hooks are disabled by disableAllHooks.':
+    'Все хуки отключены переключателем disableAllHooks.',
   'Failed to toggle hook: {{error}}': 'Не удалось переключить хук: {{error}}',
   'disabled (hooks.disabled)': 'отключено (hooks.disabled)',
   'Space or d to toggle · Enter to select · Esc to go back':

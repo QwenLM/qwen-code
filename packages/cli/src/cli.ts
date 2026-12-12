@@ -68,7 +68,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['board <command>', 'Share work with other agents through a board'],
   ['channel <command>', 'Manage messaging channels (Telegram, Discord, etc.)'],
   ['extensions <command>', 'Manage Qwen Code extensions.'],
-  ['hooks', 'Manage Qwen Code hooks (use /hooks in interactive mode).'],
+  ['hooks <command>', 'List, diagnose, disable, enable and remove hooks.'],
   ['mcp', 'Manage MCP servers'],
   ['memory', 'Preview and import external memories'],
   [

@@ -19,7 +19,8 @@ import {
   escapeShellArg,
   getShellConfiguration,
 } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
-import { escapeAnsiCtrlCodes } from '../../ui/utils/textUtils.js';
+import type { ShellType } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import { sanitizeTerminalLine } from '../../ui/utils/textUtils.js';
 
 export function loadHookSettings(): LoadedSettings {
   return loadSettings();
@@ -30,7 +31,13 @@ export function listManagedHooks(): ManagedHooks {
 }
 
 /** `--scope` for the switch commands: the user file is always writable. */
-export function switchScope(value: unknown): SettingScope {
+export function switchScope(
+  value: unknown,
+  settings?: LoadedSettings,
+): SettingScope {
+  if (value === 'workspace' && settings?.workspaceSettingsActive === false) {
+    failWith('workspace settings are not active here; use --scope user.');
+  }
   return value === 'workspace' ? SettingScope.Workspace : SettingScope.User;
 }
 
@@ -46,6 +53,19 @@ export function scopeLabel(scope: SettingScope): string {
   }
 }
 
+function isTerminalControl(code: number): boolean {
+  return (
+    code < 0x20 ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x200e ||
+    code === 0x200f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069) ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
 /** Bash $'...' quoting preserves identity without emitting terminal controls. */
 function bashAnsiCQuote(value: string): string {
   let escaped = '';
@@ -56,26 +76,68 @@ function bashAnsiCQuote(value: string): string {
     else if (code === 9) escaped += '\\t';
     else if (code === 10) escaped += '\\n';
     else if (code === 13) escaped += '\\r';
-    else if (code < 0x20 || code === 0x7f) {
+    else if (code >= 0x80 && isTerminalControl(code)) {
+      escaped += `\\u${code.toString(16).padStart(4, '0')}`;
+    } else if (code < 0x20 || code === 0x7f) {
       escaped += `\\x${code.toString(16).padStart(2, '0')}`;
     } else escaped += char;
   }
   return `$'${escaped}'`;
 }
 
-/** A hook key suggested for execution, never rewritten to a different key. */
-export function commandArgument(key: string): string {
-  const shell = getShellConfiguration().shell;
-  if (
-    shell === 'bash' &&
-    [...key].some((char) => {
-      const code = char.codePointAt(0)!;
-      return code < 0x20 || code === 0x7f;
-    })
-  ) {
-    return bashAnsiCQuote(key);
+/** Fixed [char] expressions preserve controls without requiring newer pwsh. */
+function powerShellQuote(value: string): string {
+  let escaped = '';
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    if (char === '`') escaped += '``';
+    else if (char === '"') escaped += '`"';
+    else if (char === '$') escaped += '`$';
+    else if (isTerminalControl(code)) {
+      escaped += `$([char]0x${code.toString(16)})`;
+    } else escaped += char;
   }
-  return escapeShellArg(key, shell);
+  return `"${escaped}"`;
+}
+
+/**
+ * Quote the exact key, or return null when it cannot become a native argv.
+ * The optional shell keeps the platform branches testable on any host.
+ */
+export function commandArgument(
+  key: string,
+  shell: ShellType = getShellConfiguration().shell,
+): string | null {
+  if (
+    key.includes('\0') ||
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(
+      key,
+    )
+  ) {
+    return null;
+  }
+  // cmd may expand both forms even inside double quotes.
+  if (shell === 'cmd' && /[%!]/.test(key)) return null;
+  if (![...key].some((char) => isTerminalControl(char.codePointAt(0)!))) {
+    return escapeShellArg(key, shell);
+  }
+  if (shell === 'bash') return bashAnsiCQuote(key);
+  if (shell === 'powershell') return powerShellQuote(key);
+  return null;
+}
+
+/**
+ * JSON.stringify can emit raw C1 and Unicode line separators. Escape those
+ * without changing the identity a JSON consumer recovers.
+ */
+export function terminalSafeJson(
+  value: Record<string, unknown> | string,
+): string {
+  return JSON.stringify(value).replace(
+    // eslint-disable-next-line no-control-regex
+    /[\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
 }
 
 /**
@@ -83,9 +145,12 @@ export function commandArgument(key: string): string {
  * and neutralize ANSI escapes, like the sessions listing does.
  */
 export function sanitizeText(value: string): string {
-  return escapeAnsiCtrlCodes(value.replace(/[\r\n\t]/g, ' ')).replace(
+  return sanitizeTerminalLine(
+    value.replace(/[\r\n\t\u2028\u2029]/g, ' '),
+  ).replace(
+    // The shared editor helper intentionally preserves DEL; this output must not.
     // eslint-disable-next-line no-control-regex
-    /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g,
+    /\x7f/g,
     '',
   );
 }
@@ -94,21 +159,41 @@ export function healthLabel(hook: ManagedHook): string {
   return hook.health.status === 'ok' ? '' : `[${hook.health.status}]`;
 }
 
-export function stateLabel(hook: ManagedHook, allDisabled: boolean): string {
+export function isHookDisabled(
+  hook: Pick<ManagedHook, 'scope' | 'disabled'>,
+  allDisabled: boolean,
+  trusted: boolean,
+): boolean {
+  return (
+    allDisabled ||
+    (hook.scope === SettingScope.Workspace && !trusted) ||
+    hook.disabled
+  );
+}
+
+export function stateLabel(
+  hook: ManagedHook,
+  allDisabled: boolean,
+  trusted: boolean,
+): string {
   if (allDisabled) return 'disabled (disableAllHooks)';
-  return hook.disabled ? 'disabled (hooks.disabled)' : 'enabled';
+  if (hook.scope === SettingScope.Workspace && !trusted) {
+    return 'withheld (untrusted workspace)';
+  }
+  return hook.disabled ? 'disabled (hooks.disabled)' : 'enabled (settings)';
 }
 
 /** One hook as the human listing's attribute line. */
 export function hookAttributeLine(
   hook: ManagedHook,
   allDisabled: boolean,
+  trusted: boolean,
 ): string {
   const parts = [
     scopeLabel(hook.scope),
     hook.eventName,
     sanitizeText(hook.matcher),
-    stateLabel(hook, allDisabled),
+    stateLabel(hook, allDisabled, trusted),
   ];
   const health = healthLabel(hook);
   if (health) parts.push(`${health} ${hook.health.code ?? ''}`.trim());
@@ -118,7 +203,9 @@ export function hookAttributeLine(
 export function hookToJson(
   hook: ManagedHook,
   allDisabled: boolean,
+  trusted: boolean,
 ): Record<string, unknown> {
+  const trustedDefinition = hook.scope !== SettingScope.Workspace || trusted;
   return {
     hookKey: hook.key,
     scope: scopeLabel(hook.scope),
@@ -127,12 +214,17 @@ export function hookToJson(
     matcher: hook.matcher,
     name: hook.name ?? null,
     displayText: hook.displayText,
-    enabled: !allDisabled && !hook.disabled,
+    enabled: trustedDefinition && !allDisabled && !hook.disabled,
     disabledReason: allDisabled
       ? 'disableAllHooks'
-      : hook.disabled
-        ? 'hooks.disabled'
-        : null,
+      : !trustedDefinition
+        ? 'untrusted-workspace'
+        : hook.disabled
+          ? 'hooks.disabled'
+          : null,
+    trusted: trustedDefinition,
+    approvalState:
+      hook.scope === SettingScope.Workspace ? 'not-evaluated' : undefined,
     health: hook.health,
   };
 }
@@ -162,13 +254,18 @@ export function requireTarget(
   const resolution = resolveHookTarget(hooks, target);
   if (resolution.ok) return resolution.hook;
   if (resolution.reason === 'ambiguous') {
-    writeStderrLine(`Error: "${target}" matches more than one hook:`);
+    writeStderrLine(
+      `Error: "${sanitizeText(target)}" matches more than one hook:`,
+    );
     for (const candidate of resolution.candidates) {
+      const argument = commandArgument(candidate.key);
       writeStderrLine(
-        `  ${commandArgument(candidate.key)}  ${scopeLabel(candidate.scope)} · ${candidate.eventName} · ${sanitizeText(candidate.displayText)}`,
+        `  ${argument ?? '[hook key cannot be safely pasted in cmd]'}  ${scopeLabel(candidate.scope)} · ${candidate.eventName} · ${sanitizeText(candidate.displayText)}`,
       );
     }
     process.exit(1);
   }
-  return failWith(`no hook matches "${target}". Run "qwen hooks list".`);
+  return failWith(
+    `no hook matches "${sanitizeText(target)}". Run "qwen hooks list".`,
+  );
 }

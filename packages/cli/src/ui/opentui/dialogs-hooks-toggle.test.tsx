@@ -90,6 +90,7 @@ import {
   HookEventName,
   HookType,
   HooksConfigSource,
+  type HookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { loadSettings } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
@@ -130,15 +131,35 @@ async function press(name: string): Promise<void> {
   });
 }
 
-function configWith(commands: string[]): Config {
+async function pressBurst(names: readonly string[]): Promise<void> {
+  await act(async () => {
+    for (const name of names) {
+      for (const handler of [...mocks.state.keyboardHandlers]) {
+        handler(baseKeyEvent({ name, sequence: name }));
+      }
+    }
+  });
+}
+
+function configWith(
+  commands: string[],
+  extraConfigs: HookConfig[] = [],
+): Config {
   const hookSystem = {
-    getAllHooks: () =>
-      commands.map((command) => ({
+    getAllHooks: () => [
+      ...commands.map((command) => ({
         source: HooksConfigSource.User,
         enabled: true,
         eventName: HookEventName.PreToolUse,
         config: { type: HookType.Command, command },
       })),
+      ...extraConfigs.map((config) => ({
+        source: HooksConfigSource.User,
+        enabled: true,
+        eventName: HookEventName.PreToolUse,
+        config,
+      })),
+    ],
     getSessionHooksManager: () => ({ getAllSessionHooks: () => [] }),
   };
   return {
@@ -176,18 +197,49 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     fixture.dispose();
   });
 
-  async function openHandlers() {
+  async function openHandlers(onToggleHook = vi.fn()) {
     render(
       <OpenTuiHooksDialog
         config={configWith([BROKEN_COMMAND, 'echo healthy'])}
         settings={settings}
         onClose={vi.fn()}
-        onToggleHook={vi.fn()}
+        onToggleHook={onToggleHook}
       />,
     );
     await press('return');
     await press('return');
   }
+
+  it('renders a standard fallback for a non-string optional name', async () => {
+    const onToggleHook = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={configWith(
+          ['echo healthy'],
+          [
+            {
+              type: HookType.Http,
+              url: 'https://example.invalid',
+              name: {},
+            } as unknown as HookConfig,
+          ],
+        )}
+        settings={settings}
+        onClose={vi.fn()}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    await press('return');
+    await press('return');
+    expect(document.body.textContent).toContain('https://example.invalid');
+    expect(document.body.textContent).not.toContain('[object Object]');
+    await press('down');
+    await press('d');
+    const row = onToggleHook.mock.calls[0]![0] as HooksListingRow;
+    expect(row.displayText).toBe('https://example.invalid');
+    expect(row.name).toBeUndefined();
+    expect(row.config.name).toBeUndefined();
+  });
 
   it('marks a broken hook in the handler list', async () => {
     await openHandlers();
@@ -266,6 +318,58 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     expect(onToggleHook).toHaveBeenCalledTimes(1);
   });
 
+  it('toggles the live row when down and d arrive in one keyboard burst', async () => {
+    const onToggleHook = vi.fn();
+    await openHandlers(onToggleHook);
+    await pressBurst(['down', 'd']);
+    expect(onToggleHook).toHaveBeenCalledTimes(1);
+    const row = onToggleHook.mock.calls[0]![0] as HooksListingRow;
+    expect(row.displayText).toBe('echo healthy');
+  });
+
+  it('allows a toggle on the row visible in a one-line viewport', async () => {
+    const onToggleHook = vi.fn();
+    const props = {
+      config: configWith([BROKEN_COMMAND, 'echo healthy']),
+      settings,
+      onClose: vi.fn(),
+      onToggleHook,
+      availableTerminalHeight: 40,
+    };
+    const rendered = render(<OpenTuiHooksDialog {...props} />);
+    await press('return');
+    await press('return');
+    expect(document.body.textContent).toContain(BROKEN_COMMAND);
+    await act(async () => {
+      rendered.rerender(
+        <OpenTuiHooksDialog {...props} availableTerminalHeight={1} />,
+      );
+    });
+    expect(document.body.textContent).toContain(BROKEN_COMMAND);
+    await pressBurst(['d']);
+    expect(onToggleHook).toHaveBeenCalledTimes(1);
+    const row = onToggleHook.mock.calls[0]![0] as HooksListingRow;
+    expect(row.displayText).toBe(BROKEN_COMMAND);
+  });
+
+  it('refuses a toggle that moved beyond the painted rows in a key burst', async () => {
+    const onToggleHook = vi.fn();
+    const props = {
+      config: configWith([BROKEN_COMMAND, 'echo healthy']),
+      settings,
+      onClose: vi.fn(),
+      onToggleHook,
+      availableTerminalHeight: 1,
+    };
+    render(<OpenTuiHooksDialog {...props} />);
+    await press('return');
+    await press('return');
+    expect(document.body.textContent).toContain(BROKEN_COMMAND);
+    expect(document.body.textContent).not.toContain('echo healthy');
+    await pressBurst(['down', 'd']);
+    expect(onToggleHook).not.toHaveBeenCalled();
+  });
+
   it('shows the persisted disabled marker and detail status', async () => {
     const key = computeHookKey(
       commandHook(BROKEN_COMMAND) as never,
@@ -294,6 +398,31 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     expect(screen.getByText(/disabled \(hooks\.disabled\)/)).toBeTruthy();
     await press('return');
     expect(screen.getByText('disabled (hooks.disabled)')).toBeTruthy();
+  });
+
+  it('does not toggle a hidden handler when Escape and d arrive in one burst', async () => {
+    const onToggleHook = vi.fn();
+    await openHandlers(onToggleHook);
+    await pressBurst(['down', 'd']);
+    await pressBurst(['escape', 'd']);
+    expect(screen.getByText('PreToolUse - Matchers')).toBeTruthy();
+    expect(onToggleHook).toHaveBeenCalledTimes(1);
+    const row = onToggleHook.mock.calls[0]![0] as HooksListingRow;
+    expect(row.displayText).toBe('echo healthy');
+  });
+
+  it('ignores Ctrl+D and Meta+D as hook toggles', async () => {
+    const onToggleHook = vi.fn();
+    await openHandlers(onToggleHook);
+    await act(async () => {
+      for (const handler of [...mocks.state.keyboardHandlers]) {
+        handler(baseKeyEvent({ name: 'd', sequence: 'd', ctrl: true }));
+        handler(baseKeyEvent({ name: 'd', sequence: 'd', meta: true }));
+        handler(baseKeyEvent({ name: 'd', sequence: 'd', option: true }));
+        handler(baseKeyEvent({ name: 'd', sequence: 'd', super: true }));
+      }
+    });
+    expect(onToggleHook).not.toHaveBeenCalled();
   });
 
   it('leaves Escape walking back without toggling', async () => {

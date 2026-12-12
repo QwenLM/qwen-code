@@ -5,14 +5,18 @@
  */
 
 import type { Argv, CommandModule } from 'yargs';
-import { writeStdoutLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { ManagedHook } from '../../config/hook-management.js';
+import { removableHookIdentifier } from '../../config/hook-management.js';
 import {
   commandArgument,
   hookToJson,
+  isHookDisabled,
   listManagedHooks,
   sanitizeText,
   scopeLabel,
+  stateLabel,
+  terminalSafeJson,
 } from './common.js';
 
 export interface DoctorArgs {
@@ -23,28 +27,62 @@ function findings(hooks: readonly ManagedHook[]): ManagedHook[] {
   return hooks.filter((hook) => hook.health.status !== 'ok');
 }
 
-/** The command a user can paste to silence one broken hook. */
-function disableSuggestion(hook: ManagedHook): string {
-  return `qwen hooks disable ${commandArgument(hook.key)}`;
+/** A persisted per-hook switch, not a claim of live runtime enforcement. */
+function disableSuggestion(hook: ManagedHook): string | null {
+  const target = commandArgument(hook.key);
+  return target === null ? null : `qwen hooks disable ${target}`;
+}
+
+function removalSuggestion(
+  hook: ManagedHook,
+  hooks: readonly ManagedHook[],
+): string | null {
+  let identifier = removableHookIdentifier(hooks, hook);
+  let target = identifier === null ? null : commandArgument(identifier);
+  if (target === null && hook.name !== undefined) {
+    const named = hooks.filter(
+      (candidate) =>
+        candidate.scope === hook.scope && candidate.name === hook.name,
+    );
+    if (named.length === 1) {
+      identifier = hook.name;
+      target = commandArgument(identifier);
+    }
+  }
+  return target === null
+    ? null
+    : `qwen hooks remove ${target} --scope ${scopeLabel(hook.scope)}`;
 }
 
 export function handleDoctor(argv: DoctorArgs): void {
-  const { hooks, disableAllHooks } = listManagedHooks();
+  const { hooks, disableAllHooks, trusted } = listManagedHooks();
   const found = findings(hooks);
   const broken = found.filter((hook) => hook.health.status === 'broken');
   const warning = found.filter((hook) => hook.health.status === 'warning');
 
   if (argv.json) {
+    if (!trusted) {
+      writeStderrLine(
+        'Workspace is untrusted: its hooks are listed but do not run.',
+      );
+    }
     writeStdoutLine(
-      JSON.stringify({
+      terminalSafeJson({
         total: hooks.length,
         broken: broken.length,
         warning: warning.length,
         disableAllHooks,
         findings: found.map((hook) => ({
-          ...hookToJson(hook, disableAllHooks),
+          ...hookToJson(hook, disableAllHooks, trusted),
           disableCommand:
-            hook.health.status === 'broken' ? disableSuggestion(hook) : null,
+            hook.health.status === 'broken' &&
+            !isHookDisabled(hook, disableAllHooks, trusted)
+              ? disableSuggestion(hook)
+              : null,
+          removeCommand:
+            hook.health.status === 'broken'
+              ? removalSuggestion(hook, hooks)
+              : null,
         })),
       }),
     );
@@ -54,21 +92,41 @@ export function handleDoctor(argv: DoctorArgs): void {
   writeStdoutLine(
     `Hooks: ${hooks.length} configured, ${broken.length} broken, ${warning.length} warning.`,
   );
+  if (disableAllHooks) {
+    writeStdoutLine('All hooks are disabled by disableAllHooks.');
+  }
+  if (!trusted) {
+    writeStdoutLine(
+      'Workspace is untrusted: its hooks are listed but do not run.',
+    );
+  }
   if (found.length === 0) {
     writeStdoutLine('No problems found.');
     return;
   }
   for (const hook of found) {
     writeStdoutLine(
-      `[${hook.health.status}] ${sanitizeText(hook.key)}  ${scopeLabel(hook.scope)} · ${hook.eventName}`,
+      `[${hook.health.status}] ${commandArgument(hook.key) ?? '[key cannot be safely pasted; use --json]'}  ${scopeLabel(hook.scope)} · ${hook.eventName} · ${stateLabel(hook, disableAllHooks, trusted)}`,
     );
     writeStdoutLine(`  ${sanitizeText(hook.health.message ?? '')}`);
     if (hook.health.status === 'broken') {
-      writeStdoutLine(`  disable: ${disableSuggestion(hook)}`);
+      const removal = removalSuggestion(hook, hooks);
+      if (removal !== null) writeStdoutLine(`  Remove: ${removal}`);
+      if (!isHookDisabled(hook, disableAllHooks, trusted)) {
+        const suggestion = disableSuggestion(hook);
+        writeStdoutLine(
+          suggestion === null
+            ? '  This key cannot be represented by a safe pasteable command here. Edit or remove this hook from settings.json instead.'
+            : `  disable: ${suggestion}`,
+        );
+      }
     }
   }
-  if (broken.length > 0) {
+  if (broken.some((hook) => !isHookDisabled(hook, disableAllHooks, trusted))) {
     writeStdoutLine('Disable every broken hook: qwen hooks disable --broken');
+    writeStdoutLine(
+      'Per-hook switches are persisted; this command does not claim live enforcement in an already running session. Definition removal and normal reload/restart remain available, subject to project approval.',
+    );
   }
 }
 

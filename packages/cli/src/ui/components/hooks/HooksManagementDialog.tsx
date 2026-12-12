@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box, Text } from 'ink';
 import { theme } from '../../semantic-colors.js';
 import {
@@ -46,6 +46,7 @@ import { t } from '../../../i18n/index.js';
 import {
   computeHookKey,
   disabledEntryUnion,
+  toDisplayableHookConfig,
 } from '../../../config/hook-management.js';
 import { inspectHookHealth } from '../../../config/hook-health.js';
 import { toggleHookFromDialog } from './hook-toggle.js';
@@ -157,7 +158,13 @@ export function HooksManagementDialog({
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
-  const [toggleNotice, setToggleNotice] = useState<string | null>(null);
+  const [toggleNotice, setToggleNotice] = useState<{
+    hookKey: string;
+    text: string;
+  } | null>(null);
+  const [toggleRequestVersion, setToggleRequestVersion] = useState(0);
+  const pendingTogglesRef = useRef(0);
+  const toggleGenerationRef = useRef(0);
 
   const currentStep =
     navigationStack[navigationStack.length - 1] ||
@@ -190,7 +197,12 @@ export function HooksManagementDialog({
         return;
       }
 
-      if ((key.name === 'd' || key.name === 'space') && toggleTarget !== null) {
+      if (
+        (key.name === 'd' || key.name === 'space') &&
+        !key.ctrl &&
+        !key.meta &&
+        toggleTarget !== null
+      ) {
         void handleToggleSelected();
         return;
       }
@@ -330,16 +342,18 @@ export function HooksManagementDialog({
         hookConfig: HookConfig,
       ): Pick<
         HookConfigDisplayInfo,
-        'hookKey' | 'health' | 'disabledByList'
+        'hookKey' | 'health' | 'disabledByList' | 'config'
       > => {
-        const hookKey = computeHookKey(hookConfig, eventName, matcher);
+        const normalized = toDisplayableHookConfig(hookConfig);
+        const hookKey = computeHookKey(normalized, eventName, matcher);
         return {
+          config: normalized,
           hookKey,
-          health: inspectHookHealth(hookConfig),
+          health: inspectHookHealth(normalized),
           disabledByList:
             disabledEntries.has(hookKey) ||
-            (hookConfig.name !== undefined &&
-              disabledEntries.has(hookConfig.name)),
+            (normalized.name !== undefined &&
+              disabledEntries.has(normalized.name)),
         };
       };
 
@@ -354,7 +368,6 @@ export function HooksManagementDialog({
               def.matcher,
               def.sequential,
               {
-                config: hookConfig,
                 source: HooksConfigSource.User,
                 sourceDisplay: sourceDisplayMap[HooksConfigSource.User],
                 enabled: true,
@@ -383,7 +396,6 @@ export function HooksManagementDialog({
               def.matcher,
               def.sequential,
               {
-                config: hookConfig,
                 source: HooksConfigSource.Project,
                 sourceDisplay: sourceDisplayMap[HooksConfigSource.Project],
                 // Match the execution accessor: pending/rejected withholds;
@@ -414,7 +426,6 @@ export function HooksManagementDialog({
                     def.matcher,
                     def.sequential,
                     {
-                      config: hookConfig,
                       source: HooksConfigSource.Extensions,
                       sourceDisplay: extension.displayName ?? extension.name,
                       sourcePath: extension.path,
@@ -448,7 +459,6 @@ export function HooksManagementDialog({
               sessionHook.matcher,
               sessionHook.sequential,
               {
-                config: sessionHook.config as HookConfig,
                 source: HooksConfigSource.Session,
                 sourceDisplay: t('Session (temporary)'),
                 enabled: true,
@@ -555,17 +565,35 @@ export function HooksManagementDialog({
     detailSelectedIndex,
   ]);
 
-  const handleToggleSelected = useCallback(async () => {
+  const handleToggleSelected = useCallback(() => {
+    pendingTogglesRef.current++;
+    setToggleRequestVersion((prev) => prev + 1);
+  }, []);
+
+  // Run after the commit containing selection changes; retain every request.
+  useEffect(() => {
+    const pending = pendingTogglesRef.current;
+    if (pending === 0) return;
+    pendingTogglesRef.current = 0;
     const target = toggleTarget;
-    if (!target?.hookKey) return;
-    const notice = await toggleHookFromDialog(config, settings, {
-      key: target.hookKey,
-      ...(target.config.name !== undefined ? { name: target.config.name } : {}),
-      session: target.source === HooksConfigSource.Session,
-    });
-    setRefreshToken((prev) => prev + 1);
-    setToggleNotice(notice);
-  }, [toggleTarget, settings, config]);
+    const hookKey = target?.hookKey;
+    if (!hookKey) return;
+    void (async () => {
+      for (let index = 0; index < pending; index++) {
+        const generation = ++toggleGenerationRef.current;
+        const notice = await toggleHookFromDialog(config, settings, {
+          key: hookKey,
+          ...(target.config.name !== undefined
+            ? { name: target.config.name }
+            : {}),
+          session: target.source === HooksConfigSource.Session,
+        });
+        if (generation !== toggleGenerationRef.current) continue;
+        setRefreshToken((prev) => prev + 1);
+        setToggleNotice({ hookKey, text: notice });
+      }
+    })();
+  }, [toggleRequestVersion, toggleTarget, settings, config]);
 
   const configuredHooksCount = useMemo(
     () =>
@@ -687,9 +715,9 @@ export function HooksManagementDialog({
         }
       >
         {renderContent()}
-        {toggleNotice ? (
+        {toggleNotice && toggleTarget?.hookKey === toggleNotice.hookKey ? (
           <Box marginTop={1} paddingX={1}>
-            <Text color={theme.text.secondary}>{toggleNotice}</Text>
+            <Text color={theme.text.secondary}>{toggleNotice.text}</Text>
           </Box>
         ) : null}
       </DialogSizeProvider>

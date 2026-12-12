@@ -2356,6 +2356,10 @@ export default {
     '{{key}} zu hooks.disabled in den Benutzereinstellungen hinzugefügt.',
   'disableAllHooks set to false in user settings.':
     'disableAllHooks in den Benutzereinstellungen auf false gesetzt.',
+  'Another scope overrides disableAllHooks with false.':
+    'Ein anderer Geltungsbereich überschreibt disableAllHooks mit false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks in den Benutzereinstellungen auf true gesetzt.',
   'Another scope still sets disableAllHooks: true.':
     'Ein anderer Geltungsbereich setzt weiterhin disableAllHooks: true.',
   'A target is required, or use --all.':
@@ -2375,6 +2379,14 @@ export default {
     'Hook in den Benutzereinstellungen deaktiviert.',
   'Hook enabled in user settings.':
     'Hook in den Benutzereinstellungen aktiviert.',
+  'Hook enabled in {{scopes}} settings.':
+    'Hook in den {{scopes}}-Einstellungen aktiviert.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook in den {{scopes}}-Einstellungen deaktiviert.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'hooks.disabled in den {{scopes}}-Einstellungen geändert.',
+  'All hooks are disabled by disableAllHooks.':
+    'Alle Hooks sind durch disableAllHooks deaktiviert.',
   'Failed to toggle hook: {{error}}':
     'Hook konnte nicht umgeschaltet werden: {{error}}',
   'disabled (hooks.disabled)': 'deaktiviert (hooks.disabled)',

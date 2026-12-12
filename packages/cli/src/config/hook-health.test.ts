@@ -98,27 +98,67 @@ describe('inspectHookHealth', () => {
     });
   });
 
-  it('reports a macOS path as broken on this platform even when it exists', () => {
-    const filePath = existingFile('Thing.app/Contents/MacOS/thing');
-    expect(inspectHookHealth(command(filePath))).toEqual({
-      status: 'broken',
-      code: 'platform_path_mismatch',
-      message: `Command references a macOS-style path on ${process.platform}: ${filePath}`,
-    });
-  });
+  it.skipIf(process.platform === 'darwin')(
+    'reports a macOS path as broken on this platform even when it exists',
+    () => {
+      const filePath = existingFile('Thing.app/Contents/MacOS/thing');
+      expect(inspectHookHealth(command(filePath))).toEqual({
+        status: 'broken',
+        code: 'platform_path_mismatch',
+        message: `Command references a macOS-style path on ${process.platform}: ${filePath}`,
+      });
+    },
+  );
 
-  it('reports an absent macOS user path as broken', () => {
-    expect(
-      inspectHookHealth(command('/Users/dev/.local/bin/notify')).code,
-    ).toBe('platform_path_mismatch');
-  });
+  it.skipIf(process.platform === 'darwin')(
+    'reports an absent macOS user path as broken',
+    () => {
+      expect(
+        inspectHookHealth(command('/Users/dev/.local/bin/notify')).code,
+      ).toBe('platform_path_mismatch');
+    },
+  );
 
-  it('reports a macOS path carried in exec-form arguments', () => {
-    expect(
-      inspectHookHealth(command('node', { args: ['/Users/dev/script.js'] }))
-        .code,
-    ).toBe('platform_path_mismatch');
-  });
+  it.skipIf(process.platform === 'darwin')(
+    'reports a macOS path carried in exec-form arguments',
+    () => {
+      expect(
+        inspectHookHealth(command('node', { args: ['/Users/dev/script.js'] }))
+          .code,
+      ).toBe('platform_path_mismatch');
+    },
+  );
+
+  it.skipIf(process.platform === 'darwin')(
+    'reports the offending macOS argument, not just the executable',
+    () => {
+      const health = inspectHookHealth(
+        command('node', { args: ['/Users/dev/script.js'] }),
+      );
+      expect(health.message).toContain('node');
+      expect(health.message).toContain('/Users/dev/script.js');
+    },
+  );
+
+  it.skipIf(process.platform === 'darwin')(
+    'does not mistake Windows and WSL path shapes for macOS',
+    () => {
+      expect(
+        inspectHookHealth(
+          command('echo', { args: ['C:/Users/dev/notify.js'] }),
+        ),
+      ).toEqual({
+        status: 'ok',
+      });
+      expect(
+        inspectHookHealth(
+          command('echo', { args: ['/mnt/c/Users/dev/notify.js'] }),
+        ),
+      ).toEqual({
+        status: 'ok',
+      });
+    },
+  );
 
   it('probes the executable of an exec-form hook', () => {
     const absent = path.join(directory, 'absent-tool');
@@ -141,6 +181,48 @@ describe('inspectHookHealth', () => {
     });
   });
 
+  it('probes a script after interpreter options', () => {
+    const script = path.join(directory, 'absent.sh');
+    expect(inspectHookHealth(command(`bash -e ${script}`)).code).toBe(
+      'missing_script',
+    );
+  });
+
+  it('skips option operands when looking for an interpreter script', () => {
+    const register = existingFile('register.js');
+    const script = path.join(directory, 'absent.js');
+    expect(
+      inspectHookHealth(command(`node --require ${register} ${script}`)).code,
+    ).toBe('missing_script');
+  });
+
+  it('probes scripts after shell token boundaries', () => {
+    const script = existingFile('present.sh');
+    expect(inspectHookHealth(command(`bash ${script}; echo done`))).toEqual({
+      status: 'ok',
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves backslash-escaped spaces in a script path',
+    () => {
+      const script = existingFile('with space/present.sh');
+      const escaped = script.replace(/ /g, '\\ ');
+      expect(inspectHookHealth(command(`bash ${escaped}`))).toEqual({
+        status: 'ok',
+      });
+    },
+  );
+
+  it('warns when the legacy timeout is a numeric string', () => {
+    expect(inspectHookHealth(command('echo hi', { timeout: '60000' }))).toEqual(
+      expect.objectContaining({
+        status: 'warning',
+        code: 'legacy_ms_timeout',
+      }),
+    );
+  });
+
   it('warns about a legacy millisecond timeout', () => {
     const health = inspectHookHealth(command('echo hi', { timeout: 60000 }));
     expect(health.status).toBe('warning');
@@ -154,12 +236,15 @@ describe('inspectHookHealth', () => {
     });
   });
 
-  it('ranks a macOS path above a timeout warning', () => {
-    expect(
-      inspectHookHealth(command('/Users/dev/bin/notify', { timeout: 60000 }))
-        .code,
-    ).toBe('platform_path_mismatch');
-  });
+  it.skipIf(process.platform === 'darwin')(
+    'ranks a macOS path above a timeout warning',
+    () => {
+      expect(
+        inspectHookHealth(command('/Users/dev/bin/notify', { timeout: 60000 }))
+          .code,
+      ).toBe('platform_path_mismatch');
+    },
+  );
 
   it('ranks a missing executable above a missing script', () => {
     const absentTool = path.join(directory, 'absent-tool');

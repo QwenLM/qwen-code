@@ -43,6 +43,7 @@ describe('computeHookKey', () => {
       'Bash',
     );
     expect(key).toMatch(/^v1:PreToolUse:Bash:[0-9a-f]{16}$/);
+    expect(key).toBe('v1:PreToolUse:Bash:680a506a7592e1fb');
   });
 
   it('defaults a missing or empty matcher to a star', () => {
@@ -237,10 +238,10 @@ describe('hook management with real settings files', () => {
 
   it('refuses an ambiguous prefix and an ambiguous name', () => {
     fixture.writeUser({
-      hooks: hookBlock('Stop', [
-        commandHook('echo one', { name: 'same' }),
-        commandHook('echo two', { name: 'same' }),
-      ]),
+      hooks: hookBlock('Stop', [commandHook('echo one', { name: 'same' })]),
+    });
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [commandHook('echo two', { name: 'same' })]),
     });
     const { hooks } = collectManagedHooks(settingsOf(fixture));
     // Both keys share the event and matcher prefix; only the digest differs.
@@ -326,6 +327,81 @@ describe('hook management with real settings files', () => {
     ).toEqual([hook.key]);
   });
 
+  it('keeps resolved disabled state after writing raw placeholders', () => {
+    const keyB = computeHookKey(
+      commandHook('echo b') as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [commandHook('echo a'), commandHook('echo b')]),
+        disabled: ['${HOOK_B_DISABLED}'],
+      },
+    });
+    vi.stubEnv('HOOK_B_DISABLED', keyB);
+    const settings = settingsOf(fixture);
+    const hooks = collectManagedHooks(settings).hooks;
+    const hookA = hooks.find((hook) => hook.key !== keyB)!;
+    expect(hooks.find((hook) => hook.key === keyB)?.disabled).toBe(true);
+
+    expect(toggleHookDisabled(settings, { key: hookA.key })).toBe(true);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual(['${HOOK_B_DISABLED}', hookA.key]);
+    expect(
+      collectManagedHooks(settings).hooks.find((hook) => hook.key === keyB)
+        ?.disabled,
+    ).toBe(true);
+
+    expect(toggleHookDisabled(settings, { key: keyB })).toBe(false);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([hookA.key]);
+  });
+
+  it('preserves raw disabled placeholders when toggling and re-enabling', () => {
+    const key = computeHookKey(
+      commandHook('echo user') as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    vi.stubEnv('HOOK_DISABLE_BY_KEY', key);
+    vi.stubEnv('HOOK_DISABLE_BY_NAME', 'named');
+    vi.stubEnv('HOOK_DISABLE_UNRELATED', 'expanded-secret');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [commandHook('echo user', { name: 'named' })]),
+        disabled: [
+          '${HOOK_DISABLE_BY_KEY}',
+          '${HOOK_DISABLE_BY_NAME}',
+          '${HOOK_DISABLE_UNRELATED}',
+          'external-entry',
+        ],
+      },
+    });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    const hook = hooks[0]!;
+    expect(hook.disabled).toBe(true);
+
+    expect(toggleHookDisabled(settings, { key, name: 'named' })).toBe(false);
+    const enabled = fixture.readUser()['hooks'] as Record<string, unknown>;
+    expect(enabled['disabled']).toEqual([
+      '${HOOK_DISABLE_UNRELATED}',
+      'external-entry',
+    ]);
+
+    expect(toggleHookDisabled(settings, { key, name: 'named' })).toBe(true);
+    const disabled = fixture.readUser()['hooks'] as Record<string, unknown>;
+    expect(disabled['disabled']).toEqual([
+      '${HOOK_DISABLE_UNRELATED}',
+      'external-entry',
+      key,
+    ]);
+    expect(JSON.stringify(fixture.readUser())).not.toContain('expanded-secret');
+  });
+
   it('reports the scopes that still disable a hook after an enable', () => {
     fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo user')]) });
     const settings = settingsOf(fixture);
@@ -347,7 +423,9 @@ describe('hook management with real settings files', () => {
     writeDisabledEntries(settings, SettingScope.Workspace, [hook.key]);
     expect(toggleHookDisabled(settings, { key: hook.key })).toBe(false);
     expect(
-      (fixture.readWorkspace()['hooks'] as Record<string, unknown>)['disabled'],
+      (
+        fixture.readWorkspace()['hooks'] as Record<string, unknown> | undefined
+      )?.['disabled'],
     ).toBeUndefined();
     expect(
       (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],

@@ -2211,6 +2211,10 @@ export default {
     '{{key}} をユーザー設定の hooks.disabled に追加しました。',
   'disableAllHooks set to false in user settings.':
     'ユーザー設定の disableAllHooks を false に設定しました。',
+  'Another scope overrides disableAllHooks with false.':
+    '別のスコープが disableAllHooks を false で上書きしています。',
+  'disableAllHooks set to true in user settings.':
+    'ユーザー設定の disableAllHooks を true に設定しました。',
   'Another scope still sets disableAllHooks: true.':
     '別のスコープが引き続き disableAllHooks: true を設定しています。',
   'A target is required, or use --all.':
@@ -2227,6 +2231,14 @@ export default {
     'セッションフックは切り替えできません: このセッション用にのみ登録されています。',
   'Hook disabled in user settings.': 'ユーザー設定でフックを無効化しました。',
   'Hook enabled in user settings.': 'ユーザー設定でフックを有効化しました。',
+  'Hook enabled in {{scopes}} settings.':
+    '{{scopes}}設定でフックを有効化しました。',
+  'Hook disabled in {{scopes}} settings.':
+    '{{scopes}}設定でフックを無効化しました。',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    '{{scopes}}設定の hooks.disabled を変更しました。',
+  'All hooks are disabled by disableAllHooks.':
+    'disableAllHooks により、すべてのフックが無効になっています。',
   'Failed to toggle hook: {{error}}':
     'フックの切り替えに失敗しました: {{error}}',
   'disabled (hooks.disabled)': '無効（hooks.disabled）',

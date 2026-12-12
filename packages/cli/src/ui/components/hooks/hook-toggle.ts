@@ -8,6 +8,8 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { SettingScope } from '../../../config/settings.js';
 import type { LoadedSettings } from '../../../config/settings.js';
 import {
+  HookSettingsReadbackError,
+  readRawDisabledEntries,
   scopesStillDisabling,
   toggleHookDisabled,
 } from '../../../config/hook-management.js';
@@ -36,19 +38,44 @@ export async function toggleHookFromDialog(
       'Session hooks cannot be toggled: they are registered for this session only.',
     );
   }
+  let persisted = false;
   try {
+    const scopes = [SettingScope.User, SettingScope.Workspace] as const;
+    const before = scopes.map((scope) =>
+      JSON.stringify(readRawDisabledEntries(settings, scope)),
+    );
     const disabled = toggleHookDisabled(settings, {
       key: target.key,
       ...(target.name !== undefined ? { name: target.name } : {}),
     });
+    const changedScopes = scopes.filter(
+      (scope, index) =>
+        JSON.stringify(readRawDisabledEntries(settings, scope)) !==
+        before[index],
+    );
+    const scopeNames =
+      changedScopes.length > 1
+        ? 'user and workspace'
+        : changedScopes[0] === SettingScope.Workspace
+          ? 'workspace'
+          : 'user';
+    persisted = true;
     if (config) {
-      const reloadError = await reloadHooksFromSettings(config, settings);
+      const reloadError = await reloadHooksFromSettings(config, settings, true);
       if (reloadError) throw reloadError;
     }
-    if (!disabled) return t('Hook enabled in user settings.');
+    if (settings.merged.disableAllHooks === true) {
+      return t('All hooks are disabled by disableAllHooks.');
+    }
+    if (!disabled) {
+      return t('Hook enabled in {{scopes}} settings.', {
+        scopes: scopeNames,
+      });
+    }
     const remaining = scopesStillDisabling(settings, target);
-    if (remaining.some((scope) => scope !== SettingScope.User)) {
-      return t('Still disabled by hooks.disabled in: {{scopes}}.', {
+    const remainingMessage = t(
+      'Still disabled by hooks.disabled in: {{scopes}}.',
+      {
         scopes: remaining
           .map((scope) =>
             scope === SettingScope.Workspace
@@ -58,12 +85,24 @@ export async function toggleHookFromDialog(
                 : 'system',
           )
           .join(', '),
-      });
+      },
+    );
+    if (remaining.some((scope) => scope !== SettingScope.User)) {
+      return changedScopes.length > 0
+        ? `${t('Changed hooks.disabled in {{scopes}} settings.', {
+            scopes: scopeNames,
+          })} ${remainingMessage}`
+        : remainingMessage;
     }
-    return t('Hook disabled in user settings.');
-  } catch (error) {
-    return t('Failed to toggle hook: {{error}}', {
-      error: error instanceof Error ? error.message : String(error),
+    return t('Hook disabled in {{scopes}} settings.', {
+      scopes: scopeNames,
     });
+  } catch (error) {
+    return t(
+      persisted || error instanceof HookSettingsReadbackError
+        ? 'Hooks were saved, but reloading failed: {{error}}'
+        : 'Failed to toggle hook: {{error}}',
+      { error: error instanceof Error ? error.message : String(error) },
+    );
   }
 }

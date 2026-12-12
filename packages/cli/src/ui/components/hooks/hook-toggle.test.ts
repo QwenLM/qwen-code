@@ -64,6 +64,19 @@ describe('toggleHookFromDialog', () => {
       setHooksFromSettings: vi.fn(),
     }) as unknown as Config;
 
+  it('reports a persisted write when scope readback fails', async () => {
+    const readback = vi
+      .spyOn(settings, 'reloadScopesFromDiskAtomically')
+      .mockReturnValue(false);
+    const notice = await toggleHookFromDialog(undefined, settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toContain('Hooks were saved, but reloading failed');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+    expect(readback).toHaveBeenCalledWith([SettingScope.User]);
+  });
+
   it('disables into the user scope and reloads', async () => {
     const notice = await toggleHookFromDialog(config(), settings, {
       key,
@@ -84,6 +97,66 @@ describe('toggleHookFromDialog', () => {
     expect(disabledOf(fixture.readUser())).toBeUndefined();
   });
 
+  it('clears a named workspace alias from an unnamed user selection', async () => {
+    const command = 'echo duplicate';
+    const duplicateKey = computeHookKey(
+      commandHook(command) as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [commandHook(command)]),
+    });
+    fixture.writeWorkspace({
+      hooks: {
+        ...hookBlock('PreToolUse', [commandHook(command, { name: 'named' })]),
+        disabled: ['named'],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const notice = await toggleHookFromDialog(undefined, settings, {
+      key: duplicateKey,
+    });
+    expect(notice).toBe('Hook enabled in workspace settings.');
+    expect(disabledOf(fixture.readWorkspace())).toBeUndefined();
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
+
+  it('names workspace when only the workspace entry changed', async () => {
+    fixture.writeWorkspace({ hooks: { disabled: [key] } });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const notice = await toggleHookFromDialog(undefined, settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toBe('Hook enabled in workspace settings.');
+    expect(disabledOf(fixture.readWorkspace())).toBeUndefined();
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
+
+  it('does not claim a hook was enabled while disableAllHooks is set', async () => {
+    fixture.writeUser({
+      disableAllHooks: true,
+      hooks: {
+        ...hookBlock('Stop', [commandHook('echo user', { name: 'named' })]),
+        disabled: [key],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const notice = await toggleHookFromDialog(undefined, settings, { key });
+    expect(notice).toBe('All hooks are disabled by disableAllHooks.');
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
+
   it('refuses a session hook without writing or reloading', async () => {
     const notice = await toggleHookFromDialog(config(), settings, {
       key,
@@ -97,7 +170,7 @@ describe('toggleHookFromDialog', () => {
   it('keeps the write when the reload throws', async () => {
     reload.mockRejectedValue(new Error('reload failed'));
     const notice = await toggleHookFromDialog(config(), settings, { key });
-    expect(notice).toContain('Failed to toggle hook');
+    expect(notice).toContain('Hooks were saved, but reloading failed');
     expect(notice).toContain('reload failed');
     expect(disabledOf(fixture.readUser())).toEqual([key]);
   });

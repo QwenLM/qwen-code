@@ -31,6 +31,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import { useSubscriptionSignedIn } from '../hooks/use-subscription-command-visibility.js';
 import { refreshSubscriptionCatalog } from '../../utils/refresh-subscription-catalog.js';
 import { OpenTuiDialogMount } from './opentui-dialog-mount.js';
+import { toggleHookFromDialog } from '../components/hooks/hook-toggle.js';
 import { ExtensionRefreshState } from '../../config/extension-refresh-state.js';
 import { AppEvent } from '../../utils/events.js';
 import {
@@ -223,6 +224,15 @@ vi.mock('./dialogs-misc.js', () => ({
   OpenTuiSubagentListDialog: mocks.stub('subagent_list'),
   OpenTuiTrustDialog: mocks.stub('trust'),
 }));
+
+vi.mock('../components/hooks/hook-toggle.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../components/hooks/hook-toggle.js')>();
+  return {
+    ...actual,
+    toggleHookFromDialog: vi.fn(actual.toggleHookFromDialog),
+  };
+});
 
 const mockGetHookSystem = vi.fn<Config['getHookSystem']>();
 const recordSlashCommand = vi.fn();
@@ -523,6 +533,43 @@ describe('OpenTuiDialogMount routing', () => {
       );
     },
   );
+
+  it('keeps only the newest hook toggle notice', async () => {
+    let finishFirst: (() => void) | undefined;
+    vi.mocked(toggleHookFromDialog)
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            finishFirst = () => resolve('First toggle saved');
+          }),
+      )
+      .mockResolvedValueOnce('Second toggle saved');
+    try {
+      mount({ dialog: 'hooks' });
+      const toggle = dialogProp('hooks', 'onToggleHook');
+      const row = {
+        eventName: 'PreToolUse',
+        config: { type: 'command', command: 'echo test' },
+        source: 'user',
+      };
+      await act(async () => {
+        void toggle(row);
+        await Promise.resolve();
+        void toggle(row);
+      });
+      await waitFor(() => {
+        expect(mocks.state.dialogProps['hooks']?.['notice']).toBe(
+          'Second toggle saved',
+        );
+      });
+      await act(async () => finishFirst?.());
+      expect(mocks.state.dialogProps['hooks']?.['notice']).toBe(
+        'Second toggle saved',
+      );
+    } finally {
+      vi.mocked(toggleHookFromDialog).mockRestore();
+    }
+  });
 
   it('persists working-directory changes made in the permissions dialog', () => {
     mount({ dialog: 'permissions' });

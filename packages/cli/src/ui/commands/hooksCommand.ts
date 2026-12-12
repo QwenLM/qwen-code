@@ -257,12 +257,13 @@ export const hooksCommand: SlashCommand = {
     if (management) {
       return runHooksManagementSubcommand(context, management, async () => {
         const { config, settings } = context.services;
-        if (!config) return;
-        const systemReloadError = await reloadHooksFromSettings(
+        if (!config) throw new Error(t('Config not loaded.'));
+        const reloadError = await reloadHooksFromSettings(
           config,
           settings,
+          true,
         );
-        if (systemReloadError) throw systemReloadError;
+        if (reloadError) throw reloadError;
       });
     }
     const trimmed = args.trim();

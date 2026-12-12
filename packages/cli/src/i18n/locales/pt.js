@@ -2338,6 +2338,10 @@ export default {
     '{{key}} adicionado a hooks.disabled nas configurações do usuário.',
   'disableAllHooks set to false in user settings.':
     'disableAllHooks definido como false nas configurações do usuário.',
+  'Another scope overrides disableAllHooks with false.':
+    'Outro escopo substitui disableAllHooks por false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks definido como true nas configurações do usuário.',
   'Another scope still sets disableAllHooks: true.':
     'Outro escopo ainda define disableAllHooks: true.',
   'A target is required, or use --all.': 'Um alvo é necessário, ou use --all.',
@@ -2355,6 +2359,14 @@ export default {
     'Hook desativado nas configurações do usuário.',
   'Hook enabled in user settings.':
     'Hook ativado nas configurações do usuário.',
+  'Hook enabled in {{scopes}} settings.':
+    'Hook ativado nas configurações de {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook desativado nas configurações de {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'hooks.disabled alterado nas configurações de {{scopes}}.',
+  'All hooks are disabled by disableAllHooks.':
+    'Todos os hooks estão desativados por disableAllHooks.',
   'Failed to toggle hook: {{error}}': 'Falha ao alternar o hook: {{error}}',
   'disabled (hooks.disabled)': 'desativado (hooks.disabled)',
   'Space or d to toggle · Enter to select · Esc to go back':

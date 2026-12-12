@@ -8,6 +8,7 @@ import type { Argv, CommandModule } from 'yargs';
 import { SettingScope } from '../../config/settings.js';
 import {
   collectManagedHooks,
+  hasUniqueRemovableDefinition,
   removeHookFromSettings,
 } from '../../config/hook-management.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
@@ -18,6 +19,7 @@ import {
   runWrite,
   sanitizeText,
   scopeLabel,
+  switchScope,
 } from './common.js';
 
 export interface RemoveArgs {
@@ -30,13 +32,9 @@ export function handleRemove(argv: RemoveArgs): void {
     failWith('a target is required.');
   }
   const settings = loadHookSettings();
-  const { hooks } = collectManagedHooks(settings);
   const requested =
-    argv.scope === 'user'
-      ? SettingScope.User
-      : argv.scope === 'workspace'
-        ? SettingScope.Workspace
-        : undefined;
+    argv.scope === undefined ? undefined : switchScope(argv.scope, settings);
+  const { hooks } = collectManagedHooks(settings);
   const pool =
     requested !== undefined
       ? hooks.filter((hook) => hook.scope === requested)
@@ -60,6 +58,11 @@ export function handleRemove(argv: RemoveArgs): void {
       );
     }
     hook = writable;
+  }
+  if (!hasUniqueRemovableDefinition(hooks, hook, argv.target)) {
+    failWith(
+      'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+    );
   }
   runWrite(() => removeHookFromSettings(settings, hook));
   writeStdoutLine(

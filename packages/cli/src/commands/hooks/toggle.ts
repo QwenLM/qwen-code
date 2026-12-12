@@ -8,8 +8,10 @@ import type { Argv, CommandModule } from 'yargs';
 import {
   addDisabledEntry,
   collectManagedHooks,
+  removableDisabledHookEntries,
   readDisabledEntries,
-  removeDisabledEntries,
+  readRawDisabledEntries,
+  removeDisabledEntriesFromSettings,
   scopesStillDisabling,
   writeDisableAllHooks,
   writeDisabledEntries,
@@ -39,20 +41,27 @@ export interface EnableArgs {
 }
 
 export function handleDisable(argv: DisableArgs): void {
+  const selected = [argv.target !== undefined, argv.broken, argv.all].filter(
+    Boolean,
+  );
+  if (selected.length > 1) {
+    failWith('choose only one of a target, --broken, or --all.');
+  }
   const settings = loadHookSettings();
-  const scope = switchScope(argv.scope);
+  const scope = switchScope(argv.scope, settings);
   const label = scopeLabel(scope);
 
   if (argv.all) {
     runWrite(() => writeDisableAllHooks(settings, scope, true));
-    writeStdoutLine(
-      `All hooks disabled (disableAllHooks: true in ${label} settings).`,
-    );
+    writeStdoutLine(`disableAllHooks set to true in ${label} settings.`);
+    if (settings.merged.disableAllHooks !== true) {
+      writeStdoutLine('Another scope overrides disableAllHooks with false.');
+    }
     return;
   }
 
   const { hooks } = collectManagedHooks(settings);
-  const existing = readDisabledEntries(settings, scope);
+  const existing = readRawDisabledEntries(settings, scope);
 
   if (argv.broken) {
     const broken = hooks.filter((hook) => hook.health.status === 'broken');
@@ -74,6 +83,12 @@ export function handleDisable(argv: DisableArgs): void {
     failWith('a target is required, or use --broken or --all.');
   }
   const hook = requireTarget(hooks, argv.target);
+  if (readDisabledEntries(settings, scope).includes(hook.key)) {
+    writeStdoutLine(
+      `Already present in hooks.disabled in ${label} settings: ${sanitizeText(hook.key)}`,
+    );
+    return;
+  }
   runWrite(() =>
     writeDisabledEntries(settings, scope, addDisabledEntry(existing, hook.key)),
   );
@@ -83,8 +98,11 @@ export function handleDisable(argv: DisableArgs): void {
 }
 
 export function handleEnable(argv: EnableArgs): void {
+  if (argv.all && argv.target !== undefined) {
+    failWith('choose either a target or --all, not both.');
+  }
   const settings = loadHookSettings();
-  const scope = switchScope(argv.scope);
+  const scope = switchScope(argv.scope, settings);
   const label = scopeLabel(scope);
 
   if (argv.all) {
@@ -101,23 +119,24 @@ export function handleEnable(argv: EnableArgs): void {
   }
   const { hooks } = collectManagedHooks(settings);
   const hook = requireTarget(hooks, argv.target);
-  const existing = readDisabledEntries(settings, scope);
-  const drop = hook.name !== undefined ? [hook.key, hook.name] : [hook.key];
-  runWrite(() =>
-    writeDisabledEntries(
-      settings,
-      scope,
-      removeDisabledEntries(existing, drop),
-    ),
+  const removable = removableDisabledHookEntries(hooks, hook);
+  const matched = removable.some((entry) =>
+    readDisabledEntries(settings, scope).includes(entry),
   );
+  runWrite(() => removeDisabledEntriesFromSettings(settings, scope, removable));
   writeStdoutLine(
-    `Removed ${sanitizeText(hook.key)} from hooks.disabled in ${label} settings.`,
+    matched
+      ? `Removed ${sanitizeText(hook.key)} from hooks.disabled in ${label} settings.`
+      : `No matching entry for ${sanitizeText(hook.key)} was found in hooks.disabled in ${label} settings.`,
   );
-  const remaining = scopesStillDisabling(settings, hook);
+  const remaining = scopesStillDisabling(settings, hook, hooks);
   if (remaining.length > 0) {
     writeStdoutLine(
       `Still disabled by hooks.disabled in: ${remaining.map(scopeLabel).join(', ')}.`,
     );
+  }
+  if (settings.merged.disableAllHooks === true) {
+    writeStdoutLine('All hooks are still disabled by disableAllHooks: true.');
   }
 }
 

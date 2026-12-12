@@ -15,7 +15,12 @@ import type { Key } from '../../contexts/KeypressContext.js';
 import { loadSettings } from '../../../config/settings.js';
 import type { LoadedSettings } from '../../../config/settings.js';
 import { computeHookKey } from '../../../config/hook-management.js';
-import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { toggleHookFromDialog } from './hook-toggle.js';
+import {
+  HookEventName,
+  type HookConfig,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
+import { DISPLAY_HOOK_EVENTS } from './constants.js';
 import {
   commandHook,
   createHookSettingsFixture,
@@ -31,6 +36,14 @@ vi.mock('../../semantic-colors.js', () => ({
     border: { default: 'gray' },
   },
 }));
+
+vi.mock('./hook-toggle.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./hook-toggle.js')>();
+  return {
+    ...actual,
+    toggleHookFromDialog: vi.fn(actual.toggleHookFromDialog),
+  };
+});
 
 const mockedUseKeypress = vi.mocked(useKeypress);
 
@@ -114,6 +127,15 @@ describe('HooksManagementDialog toggling', () => {
     return rendered;
   }
 
+  async function selectEventFromList(event: HookEventName): Promise<void> {
+    const targetIndex = DISPLAY_HOOK_EVENTS.indexOf(event);
+    expect(targetIndex).toBeGreaterThanOrEqual(0);
+    for (let index = 0; index < targetIndex; index++) {
+      await pressKey('down');
+    }
+    await pressKey('return');
+  }
+
   it('marks a broken hook in the handler list', async () => {
     const { lastFrame } = await openFirstHandler();
     expect(lastFrame()).toContain('[broken]');
@@ -130,7 +152,8 @@ describe('HooksManagementDialog toggling', () => {
     );
     await vi.waitFor(() => {
       expect(disabledOf(fixture.readUser())).toEqual([key]);
-      expect(lastFrame()).toContain('Hook disabled in user settings.');
+      expect(lastFrame()).toContain('Hooks were saved, but reloading failed');
+      expect(lastFrame()).toContain('no active hook system');
       // The source column wraps, so assert the marker's distinctive fragment
       // rather than a contiguous run that crosses a line break.
       expect(lastFrame()).toContain('(hooks.disabled)');
@@ -146,12 +169,123 @@ describe('HooksManagementDialog toggling', () => {
     await pressKey('d');
     await vi.waitFor(() => {
       expect(disabledOf(fixture.readUser())).toBeUndefined();
-      expect(lastFrame()).toContain('Hook enabled in user settings.');
+      expect(lastFrame()).toContain('Hooks were saved, but reloading failed');
+      expect(lastFrame()).toContain('no active hook system');
     });
     const rawHooks = fixture.readUser()['hooks'] as Record<string, unknown>;
     expect(
       (rawHooks['PreToolUse'] as Array<Record<string, unknown>>)[0]!['hooks'],
     ).toHaveLength(2);
+  });
+
+  it('does not carry a toggle notice onto another hook', async () => {
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [commandHook(brokenCommand)]),
+        ...hookBlock('Stop', [commandHook('echo event-two')]),
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const rendered = await openFirstHandler();
+    await pressKey('d');
+    await vi.waitFor(() => {
+      expect(rendered.lastFrame()).toContain('no active hook system');
+    });
+    await pressKey('escape');
+    await pressKey('escape');
+    await selectEventFromList(HookEventName.Stop);
+    await vi.waitFor(() => {
+      expect(rendered.lastFrame()).toContain('echo event-two');
+    });
+    expect(rendered.lastFrame()).not.toContain('no active hook system');
+  });
+
+  it('toggles the live selection after down and d in one keyboard burst', async () => {
+    await openFirstHandler();
+    const handler = mockedUseKeypress.mock.calls.at(-1)?.[0];
+    expect(handler).toBeDefined();
+    await act(async () => {
+      handler!(createKey('down'));
+      handler!(createKey('d'));
+    });
+    const key = computeHookKey(
+      commandHook('echo healthy') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    await vi.waitFor(() => {
+      expect(disabledOf(fixture.readUser())).toEqual([key]);
+    });
+  });
+
+  it('toggles from a non-matcher hook detail step', async () => {
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [commandHook('echo stop-detail')]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const rendered = renderWithProviders(
+      <HooksManagementDialog onClose={onClose} />,
+      { settings, config },
+    );
+    await vi.waitFor(() => {
+      expect(rendered.lastFrame()).toContain('Stop');
+    });
+    await selectEventFromList(HookEventName.Stop);
+    await vi.waitFor(() => {
+      expect(rendered.lastFrame()).toContain('echo stop-detail');
+    });
+    await pressKey('d');
+    const key = computeHookKey(
+      commandHook('echo stop-detail') as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    await vi.waitFor(() => {
+      expect(disabledOf(fixture.readUser())).toEqual([key]);
+    });
+  });
+
+  it('ignores Ctrl+D and Meta+D but still accepts a plain d', async () => {
+    await openFirstHandler();
+    const handler = mockedUseKeypress.mock.calls.at(-1)?.[0];
+    expect(handler).toBeDefined();
+    await act(async () => {
+      handler!({ ...createKey('d'), ctrl: true });
+      handler!({ ...createKey('d'), meta: true });
+    });
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    await pressKey('d');
+    const key = computeHookKey(
+      commandHook(brokenCommand) as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    await vi.waitFor(() => {
+      expect(disabledOf(fixture.readUser())).toEqual([key]);
+    });
+  });
+
+  it('persists a plain Space from the hook detail step', async () => {
+    const rendered = await openFirstHandler();
+    await pressKey('return');
+    await vi.waitFor(() => {
+      expect(rendered.lastFrame()).toContain('Hook details');
+    });
+    await pressKey('space');
+    const key = computeHookKey(
+      commandHook(brokenCommand) as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    await vi.waitFor(() => {
+      expect(disabledOf(fixture.readUser())).toEqual([key]);
+    });
   });
 
   it('toggles the second row with Space after moving down', async () => {
@@ -166,6 +300,32 @@ describe('HooksManagementDialog toggling', () => {
     await vi.waitFor(() => {
       expect(disabledOf(fixture.readUser())).toEqual([key]);
     });
+  });
+
+  it('keeps only the newest toggle notice when reloads finish out of order', async () => {
+    let finishFirst: (() => void) | undefined;
+    vi.mocked(toggleHookFromDialog)
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            finishFirst = () => resolve('First toggle saved');
+          }),
+      )
+      .mockResolvedValueOnce('Second toggle saved');
+    const { lastFrame } = await openFirstHandler();
+    await pressKey('d');
+    expect(finishFirst).toBeDefined();
+    await pressKey('d');
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('Second toggle saved');
+    });
+    try {
+      await act(async () => finishFirst?.());
+      expect(lastFrame()).toContain('Second toggle saved');
+      expect(lastFrame()).not.toContain('First toggle saved');
+    } finally {
+      vi.mocked(toggleHookFromDialog).mockRestore();
+    }
   });
 
   it('keeps Escape walking back one step', async () => {

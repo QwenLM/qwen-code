@@ -32,6 +32,10 @@ vi.mock('../../semantic-colors.js', () => ({
     border: {
       default: 'gray',
     },
+    status: {
+      error: 'red',
+      warning: 'yellow',
+    },
   },
 }));
 
@@ -69,6 +73,26 @@ describe('HookConfigDetailStep', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+
+  it.each(['broken', 'warning'] as const)(
+    'renders %s health, the disabled state and the toggle hint',
+    (status) => {
+      const hookConfig: HookConfigDisplayInfo = {
+        ...createMockHookConfig(),
+        health: { status, message: 'Diagnostic detail' },
+        disabledByList: true,
+      };
+      const { lastFrame } = render(
+        <HookConfigDetailStep
+          hookEvent={createMockHookEvent()}
+          hookConfig={hookConfig}
+        />,
+      );
+      expect(lastFrame()).toContain(`[${status}] Diagnostic detail`);
+      expect(lastFrame()).toContain('disabled (hooks.disabled)');
+      expect(lastFrame()).toContain('Press Space or d to toggle this hook.');
+    },
+  );
 
   it('should render hook details title', () => {
     const hookEvent = createMockHookEvent();

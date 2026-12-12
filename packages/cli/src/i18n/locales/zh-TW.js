@@ -2750,6 +2750,10 @@ export default {
     '已將 {{key}} 加入使用者設定的 hooks.disabled。',
   'disableAllHooks set to false in user settings.':
     '已在使用者設定中將 disableAllHooks 設為 false。',
+  'Another scope overrides disableAllHooks with false.':
+    '另一個作用域將 disableAllHooks 覆寫為 false。',
+  'disableAllHooks set to true in user settings.':
+    '已在使用者設定中將 disableAllHooks 設為 true。',
   'Another scope still sets disableAllHooks: true.':
     '另一個作用域仍設定了 disableAllHooks: true。',
   'A target is required, or use --all.': '需要指定目標，或使用 --all。',
@@ -2765,6 +2769,12 @@ export default {
     '工作階段 Hook 無法切換：它們僅為本工作階段註冊。',
   'Hook disabled in user settings.': '已在使用者設定中停用該 Hook。',
   'Hook enabled in user settings.': '已在使用者設定中啟用該 Hook。',
+  'Hook enabled in {{scopes}} settings.': '已在{{scopes}}設定中啟用該 Hook。',
+  'Hook disabled in {{scopes}} settings.': '已在{{scopes}}設定中停用該 Hook。',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    '已變更{{scopes}}設定中的 hooks.disabled。',
+  'All hooks are disabled by disableAllHooks.':
+    'disableAllHooks 已啟用，所有 Hook 均已停用。',
   'Failed to toggle hook: {{error}}': '切換 Hook 失敗：{{error}}',
   'disabled (hooks.disabled)': '已停用（hooks.disabled）',
   'Space or d to toggle · Enter to select · Esc to go back':

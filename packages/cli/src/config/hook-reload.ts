@@ -22,15 +22,24 @@ import { appEvents, AppEvent } from '../utils/events.js';
  * `/goal` live outside the registry and are unaffected.
  *
  * Shared by the `/hooks` command and both hook dialogs, so a toggle made in a
- * dialog reloads exactly like one made from the command line.
+ * dialog reloads exactly like one made from the command line. Read-only opening
+ * still works when there is no active HookSystem, but mutation callers require
+ * one. A saved all-hooks value that the running Config has not applied is
+ * returned as an error: the persisted write must not be reported as a live
+ * behavior change when this base does not refresh that lifecycle in place.
  */
 export async function reloadHooksFromSettings(
   config: Config,
   settings: LoadedSettings,
+  requireActiveHookSystem = false,
 ): Promise<Error | undefined> {
   const hookSystem = config.getHookSystem();
   if (!hookSystem) {
-    return;
+    return requireActiveHookSystem
+      ? new Error(
+          'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.',
+        )
+      : undefined;
   }
   // Keep the startup settings paths after --worktree changes cwd, and never
   // run startup corruption recovery while refreshing an active session.
@@ -72,13 +81,22 @@ export async function reloadHooksFromSettings(
   if (state === 'pending') {
     appEvents.emit(AppEvent.ProjectHooksPendingApprovalChanged);
   }
+  const errors: string[] = [];
   if (!systemReloaded) {
     const paths = systemScopes
       .map((scope) => settings.forScope(scope).path)
       .join(', ');
-    return new Error(
+    errors.push(
       `System settings could not be read (${paths}); hooks from them are unchanged, and other hook edits were applied.`,
     );
   }
-  return undefined;
+  if (
+    (config.getDisableAllHooks?.() === true) !==
+    (settings.merged.disableAllHooks === true)
+  ) {
+    errors.push(
+      'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.',
+    );
+  }
+  return errors.length > 0 ? new Error(errors.join(' ')) : undefined;
 }

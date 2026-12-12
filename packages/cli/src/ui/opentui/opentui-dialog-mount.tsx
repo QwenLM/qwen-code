@@ -367,12 +367,15 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
   const [helpScroll, setHelpScroll] = useState(0);
   const [hooksNotice, setHooksNotice] = useState<string | null>(null);
   const [hooksVersion, setHooksVersion] = useState(0);
+  const hooksToggleGenerationRef = useRef(0);
   const toggleHookInDialog = async (row: HooksListingRow) => {
+    const generation = ++hooksToggleGenerationRef.current;
     const notice = await toggleHookFromDialog(config, settings, {
       key: computeHookKey(row.config, row.eventName, row.matcher),
       ...(row.name !== undefined ? { name: row.name } : {}),
       session: row.source === HooksConfigSource.Session,
     });
+    if (generation !== hooksToggleGenerationRef.current) return;
     setHooksVersion((version) => version + 1);
     setHooksNotice(notice);
   };

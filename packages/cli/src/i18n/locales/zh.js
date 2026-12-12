@@ -2944,6 +2944,10 @@ export default {
     '已将 {{key}} 加入用户设置的 hooks.disabled。',
   'disableAllHooks set to false in user settings.':
     '已在用户设置中将 disableAllHooks 设为 false。',
+  'Another scope overrides disableAllHooks with false.':
+    '另一个作用域将 disableAllHooks 覆盖为 false。',
+  'disableAllHooks set to true in user settings.':
+    '已在用户设置中将 disableAllHooks 设为 true。',
   'Another scope still sets disableAllHooks: true.':
     '另一个作用域仍设置了 disableAllHooks: true。',
   'A target is required, or use --all.': '需要指定目标，或使用 --all。',
@@ -2959,6 +2963,12 @@ export default {
     '会话 Hook 无法切换：它们仅为本会话注册。',
   'Hook disabled in user settings.': '已在用户设置中禁用该 Hook。',
   'Hook enabled in user settings.': '已在用户设置中启用该 Hook。',
+  'Hook enabled in {{scopes}} settings.': '已在{{scopes}}设置中启用该 Hook。',
+  'Hook disabled in {{scopes}} settings.': '已在{{scopes}}设置中禁用该 Hook。',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    '已更改{{scopes}}设置中的 hooks.disabled。',
+  'All hooks are disabled by disableAllHooks.':
+    'disableAllHooks 已启用，所有 Hook 均被禁用。',
   'Failed to toggle hook: {{error}}': '切换 Hook 失败：{{error}}',
   'disabled (hooks.disabled)': '已禁用（hooks.disabled）',
   'Space or d to toggle · Enter to select · Esc to go back':

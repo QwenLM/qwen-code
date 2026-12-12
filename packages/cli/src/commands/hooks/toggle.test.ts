@@ -14,24 +14,51 @@ import {
 } from '../../test-utils/hook-settings-fixture.js';
 import { computeHookKey } from '../../config/hook-management.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import { handleDisable, handleEnable } from './toggle.js';
 
 const state = vi.hoisted(() => ({
   workspace: '',
   out: [] as string[],
   err: [] as string[],
+  inactiveWorkspace: false,
 }));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/shell-utils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+      >();
+    return {
+      ...actual,
+      getShellConfiguration: vi.fn(actual.getShellConfiguration),
+    };
+  },
+);
 
 vi.mock('../../config/settings.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../../config/settings.js')>();
   return {
     ...actual,
-    loadSettings: () =>
-      actual.loadSettings(state.workspace, {
+    loadSettings: () => {
+      const loaded = actual.loadSettings(state.workspace, {
         skipLoadEnvironment: true,
         workspaceTrusted: true,
-      }),
+      });
+      if (state.inactiveWorkspace) {
+        Object.defineProperty(loaded, 'workspaceSettingsActive', {
+          value: false,
+        });
+        loaded.workspace.path = loaded.user.path;
+        loaded.workspace.settings = {};
+        loaded.workspace.originalSettings = {};
+        loaded.recomputeMerged();
+      }
+      return loaded;
+    },
   };
 });
 
@@ -59,6 +86,7 @@ describe('qwen hooks disable/enable', () => {
     state.err = [];
     fixture = createHookSettingsFixture('hooks-toggle-');
     state.workspace = fixture.workspace;
+    state.inactiveWorkspace = false;
     fixture.writeUser({
       hooks: hookBlock('PreToolUse', [
         commandHook('/Users/dev/.local/bin/notify'),
@@ -74,6 +102,7 @@ describe('qwen hooks disable/enable', () => {
 
   afterEach(() => {
     exit.mockRestore();
+    vi.mocked(getShellConfiguration).mockRestore();
     vi.unstubAllEnvs();
     fixture.dispose();
   });
@@ -109,6 +138,85 @@ describe('qwen hooks disable/enable', () => {
       'exit:1',
     );
     expect(state.err.join('\n')).toContain('matches more than one hook');
+    expect(fixture.readUser()).toEqual(before);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'shell-quotes control-containing candidate keys in an ambiguous error',
+    () => {
+      const matcher = "C1\u009b'\\\x7f";
+      const definition = hookBlock(
+        'PreToolUse',
+        [commandHook('/Users/dev/no-tool')],
+        matcher,
+      );
+      fixture.writeUser({ hooks: definition });
+      fixture.writeWorkspace({ hooks: definition });
+      const before = fixture.readUser();
+      expect(() =>
+        handleDisable({
+          target: keyOf('/Users/dev/no-tool', 'PreToolUse', matcher).slice(
+            0,
+            -1,
+          ),
+        }),
+      ).toThrow('exit:1');
+      const candidates = state.err.filter((line) => line.startsWith('  '));
+      expect(candidates).toHaveLength(2);
+      for (const line of candidates) {
+        expect(line).toContain("$'v1:PreToolUse:C1");
+        expect(line).toContain('\\u009b');
+        expect(line).toContain("\\'");
+        expect(line).toContain('\\\\');
+        expect(
+          [...line].some((char) => {
+            const code = char.codePointAt(0)!;
+            return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+          }),
+        ).toBe(false);
+      }
+      for (const line of state.err) {
+        expect(
+          [...line].some((char) => {
+            const code = char.codePointAt(0)!;
+            return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+          }),
+        ).toBe(false);
+      }
+      expect(fixture.readUser()).toEqual(before);
+    },
+  );
+
+  it('does not present an unrepresentable cmd candidate as a pasteable key', () => {
+    vi.mocked(getShellConfiguration).mockReturnValue({
+      executable: 'cmd.exe',
+      argsPrefix: ['/d', '/s', '/c'],
+      shell: 'cmd',
+    });
+    const matcher = 'C1\u009b\nInjected';
+    const definition = hookBlock(
+      'PreToolUse',
+      [commandHook('/Users/dev/no-tool')],
+      matcher,
+    );
+    fixture.writeUser({ hooks: definition });
+    fixture.writeWorkspace({ hooks: definition });
+    const before = fixture.readUser();
+    expect(() =>
+      handleDisable({
+        target: keyOf('/Users/dev/no-tool', 'PreToolUse', matcher).slice(0, -1),
+      }),
+    ).toThrow('exit:1');
+    expect(state.err.join('\n')).toContain(
+      '[hook key cannot be safely pasted in cmd]',
+    );
+    expect(state.err.join('\n')).not.toContain('\u009b');
+    expect(
+      [...state.err.join('')].some((char) => {
+        const code = char.codePointAt(0)!;
+        return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+      }),
+    ).toBe(false);
     expect(fixture.readUser()).toEqual(before);
   });
 
@@ -159,8 +267,21 @@ describe('qwen hooks disable/enable', () => {
   it('--all sets disableAllHooks and enable --all clears it', () => {
     handleDisable({ all: true });
     expect(fixture.readUser()['disableAllHooks']).toBe(true);
+    expect(state.out.join('\n')).toContain(
+      'disableAllHooks set to true in user settings',
+    );
     handleEnable({ all: true });
     expect(fixture.readUser()['disableAllHooks']).toBe(false);
+  });
+
+  it('reports a higher-precedence disableAllHooks false without claiming success', () => {
+    fixture.writeWorkspace({ disableAllHooks: false });
+    handleDisable({ all: true });
+    expect(fixture.readUser()['disableAllHooks']).toBe(true);
+    expect(fixture.readWorkspace()['disableAllHooks']).toBe(false);
+    expect(state.out.join('\n')).toContain(
+      'Another scope overrides disableAllHooks with false.',
+    );
   });
 
   it('honours --scope workspace', () => {
@@ -168,6 +289,92 @@ describe('qwen hooks disable/enable', () => {
     handleDisable({ target: key, scope: 'workspace' });
     expect(disabledOf(fixture.readWorkspace())).toEqual([key]);
     expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
+
+  it('clears every name alias of an identical hook defined in two scopes', () => {
+    const command = 'echo duplicate';
+    const key = keyOf(command);
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [commandHook(command)]),
+    });
+    fixture.writeWorkspace({
+      hooks: {
+        ...hookBlock('PreToolUse', [commandHook(command, { name: 'named' })]),
+        disabled: ['named'],
+      },
+    });
+    const beforeUser = fixture.readUser();
+    handleEnable({ target: key, scope: 'workspace' });
+    expect(disabledOf(fixture.readWorkspace())).toBeUndefined();
+    expect(state.out.join('\n')).not.toContain('Still disabled');
+    expect(fixture.readUser()).toEqual(beforeUser);
+  });
+
+  it('does not re-enable a sibling by deleting a shared name entry', () => {
+    const first = keyOf('echo first');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('echo first', { name: 'audit' }),
+        ]),
+        ...hookBlock('SessionStart', [
+          commandHook('echo second', { name: 'audit' }),
+        ]),
+        disabled: ['audit'],
+      },
+    });
+    handleEnable({ target: first });
+    expect(disabledOf(fixture.readUser())).toEqual(['audit']);
+    expect(state.out.join('\n')).toContain('Still disabled');
+  });
+
+  it('refuses an inactive workspace scope without changing the user file', () => {
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [commandHook('echo healthy')]),
+        disabled: ['alpha', 'beta'],
+      },
+      model: { name: 'keep-me' },
+    });
+    state.inactiveWorkspace = true;
+    const before = fixture.readUser();
+    const key = keyOf('echo healthy');
+    expect(() => handleDisable({ target: key, scope: 'workspace' })).toThrow(
+      'exit:1',
+    );
+    expect(() => handleDisable({ scope: 'workspace', all: true })).toThrow(
+      'exit:1',
+    );
+    expect(() => handleDisable({ scope: 'workspace', broken: true })).toThrow(
+      'exit:1',
+    );
+    expect(() => handleEnable({ target: key, scope: 'workspace' })).toThrow(
+      'exit:1',
+    );
+    expect(state.err.join('\n')).toContain('use --scope user');
+    expect(fixture.readUser()).toEqual(before);
+  });
+
+  it('rejects combinations of target and whole-set options without writing', () => {
+    const before = fixture.readUser();
+    const key = keyOf('echo healthy');
+    expect(() => handleDisable({ target: key, all: true })).toThrow('exit:1');
+    expect(() => handleDisable({ target: key, broken: true })).toThrow(
+      'exit:1',
+    );
+    expect(() => handleDisable({ all: true, broken: true })).toThrow('exit:1');
+    expect(() => handleEnable({ target: key, all: true })).toThrow('exit:1');
+    expect(fixture.readUser()).toEqual(before);
+  });
+
+  it('reports that disableAllHooks still governs an enabled hook', () => {
+    const key = keyOf('echo healthy');
+    fixture.writeUser({
+      disableAllHooks: true,
+      hooks: hookBlock('PreToolUse', [commandHook('echo healthy')]),
+    });
+    handleEnable({ target: key });
+    expect(state.out.join('\n')).toContain('disableAllHooks');
   });
 
   it('enable removes the name form too and reports a surviving union', () => {
@@ -183,6 +390,9 @@ describe('qwen hooks disable/enable', () => {
     fixture.writeWorkspace({ hooks: { disabled: [key] } });
     handleEnable({ target: key });
     expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(fixture.readWorkspace()).toEqual(
+      expect.objectContaining({ hooks: { disabled: [key] } }),
+    );
     expect(state.out.join('\n')).toContain('Still disabled by hooks.disabled');
     expect(state.out.join('\n')).toContain('workspace');
   });

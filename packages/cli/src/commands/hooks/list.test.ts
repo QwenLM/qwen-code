@@ -11,12 +11,16 @@ import {
   hookBlock,
   type HookSettingsFixture,
 } from '../../test-utils/hook-settings-fixture.js';
+import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { handleList } from './list.js';
+import { computeHookKey } from '../../config/hook-management.js';
+import { commandArgument } from './common.js';
 
 const state = vi.hoisted(() => ({
   workspace: '',
   out: [] as string[],
   err: [] as string[],
+  workspaceTrusted: true,
 }));
 
 vi.mock('../../config/settings.js', async (importOriginal) => {
@@ -27,7 +31,7 @@ vi.mock('../../config/settings.js', async (importOriginal) => {
     loadSettings: () =>
       actual.loadSettings(state.workspace, {
         skipLoadEnvironment: true,
-        workspaceTrusted: true,
+        workspaceTrusted: state.workspaceTrusted,
       }),
   };
 });
@@ -41,19 +45,33 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
   },
 }));
 
+const expectedKey = (command: string, event: string): string | null =>
+  commandArgument(
+    computeHookKey(commandHook(command) as unknown as HookConfig, event),
+  );
+
 describe('qwen hooks list', () => {
   let fixture: HookSettingsFixture;
 
   beforeEach(() => {
     state.out = [];
     state.err = [];
+    state.workspaceTrusted = true;
     fixture = createHookSettingsFixture('hooks-list-');
     state.workspace = fixture.workspace;
     fixture.writeUser({
-      hooks: hookBlock('PreToolUse', [
-        commandHook('/Users/dev/.local/bin/notify'),
-        commandHook('echo ok', { timeout: 60000 }),
-      ]),
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('/Users/dev/.local/bin/notify'),
+          commandHook('echo ok', { timeout: 60000 }),
+        ]),
+        disabled: [
+          computeHookKey(
+            commandHook('echo ok') as unknown as HookConfig,
+            'PreToolUse',
+          ),
+        ],
+      },
     });
     fixture.writeWorkspace({
       hooks: hookBlock('Stop', [commandHook('echo ws')]),
@@ -67,12 +85,17 @@ describe('qwen hooks list', () => {
 
   it('prints one key line and one attribute line per hook', () => {
     handleList({});
-    const keyLines = state.out.filter((line) => line.startsWith('v1:'));
-    expect(keyLines).toHaveLength(3);
-    expect(keyLines.some((line) => line.startsWith('v1:PreToolUse:*:'))).toBe(
-      true,
+    const expectedKeys = [
+      expectedKey('/Users/dev/.local/bin/notify', 'PreToolUse'),
+      expectedKey('echo ok', 'PreToolUse'),
+      expectedKey('echo ws', 'Stop'),
+    ];
+    const keyLines = state.out.filter((line) =>
+      expectedKeys.some((expected) => expected === line),
     );
-    expect(keyLines.some((line) => line.startsWith('v1:Stop:*:'))).toBe(true);
+    expect(keyLines).toHaveLength(3);
+    expect(state.out).toContain(expectedKeys[0]);
+    expect(state.out).toContain(expectedKeys[2]);
     expect(state.out.join('\n')).toContain('user · PreToolUse');
     expect(state.out.join('\n')).toContain('workspace · Stop');
     expect(state.out.join('\n')).toContain('3 hook(s)');
@@ -84,11 +107,27 @@ describe('qwen hooks list', () => {
     expect(text).toContain('[broken]');
     expect(text).toContain('[warning] legacy_ms_timeout');
     expect(text).toContain('enabled');
+    expect(text).toContain('disabled (hooks.disabled)');
+    state.out = [];
+    handleList({ json: true });
+    const row = state.out
+      .map((line) => JSON.parse(line))
+      .find((value) => value.displayText === 'echo ok');
+    expect(row).toMatchObject({
+      enabled: false,
+      disabledReason: 'hooks.disabled',
+    });
   });
 
   it('--broken keeps only hooks with findings', () => {
     handleList({ broken: true });
-    const keyLines = state.out.filter((line) => line.startsWith('v1:'));
+    const expectedKeys = [
+      expectedKey('/Users/dev/.local/bin/notify', 'PreToolUse'),
+      expectedKey('echo ok', 'PreToolUse'),
+    ];
+    const keyLines = state.out.filter((line) =>
+      expectedKeys.some((expected) => expected === line),
+    );
     expect(keyLines).toHaveLength(2);
     expect(state.out.join('\n')).not.toContain('echo ws');
     expect(state.out.join('\n')).toContain('2 hook(s) with findings');
@@ -113,9 +152,49 @@ describe('qwen hooks list', () => {
     ]);
   });
 
+  it('does not report an untrusted workspace hook as runnable', () => {
+    state.workspaceTrusted = false;
+    handleList({ json: true });
+    const rows = state.out.map((line) => JSON.parse(line));
+    const row = rows.find((entry) => entry.scope === 'workspace');
+    expect(row).toMatchObject({
+      enabled: false,
+      disabledReason: 'untrusted-workspace',
+      trusted: false,
+    });
+
+    state.out = [];
+    handleList({});
+    expect(state.out.join('\n')).toContain('withheld (untrusted workspace)');
+  });
+
   it('--json --broken filters the same rows', () => {
     handleList({ json: true, broken: true });
     expect(state.out.map((line) => JSON.parse(line))).toHaveLength(2);
+  });
+
+  it('normalizes a non-string optional name without losing the hook', () => {
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [
+        commandHook('echo valid', { name: 'valid' }),
+        { type: 'http', url: 'https://example.invalid', name: {} },
+      ]),
+    });
+    fixture.writeWorkspace({});
+    const before = fixture.readUser();
+    expect(() => handleList({})).not.toThrow();
+    expect(state.out.join('\n')).toContain('2 hook(s)');
+    state.out = [];
+    handleList({ json: true });
+    expect(state.out.map((line) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ name: 'valid', displayText: 'echo valid' }),
+      expect.objectContaining({
+        name: null,
+        displayText: 'https://example.invalid',
+        health: expect.objectContaining({ status: 'warning' }),
+      }),
+    ]);
+    expect(fixture.readUser()).toEqual(before);
   });
 
   it('reports disableAllHooks and keeps every row disabled', () => {

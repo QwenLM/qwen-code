@@ -3021,6 +3021,10 @@ export default {
     'تمت إضافة {{key}} إلى hooks.disabled في إعدادات المستخدم.',
   'disableAllHooks set to false in user settings.':
     'تم ضبط disableAllHooks على false في إعدادات المستخدم.',
+  'Another scope overrides disableAllHooks with false.':
+    'يمنح نطاق آخر disableAllHooks القيمة false.',
+  'disableAllHooks set to true in user settings.':
+    'تم ضبط disableAllHooks على true في إعدادات المستخدم.',
   'Another scope still sets disableAllHooks: true.':
     'نطاق آخر لا يزال يضبط disableAllHooks: true.',
   'A target is required, or use --all.': 'يلزم تحديد هدف، أو استخدم --all.',
@@ -3036,6 +3040,14 @@ export default {
     'لا يمكن تبديل خطافات الجلسة: فهي مسجلة لهذه الجلسة فقط.',
   'Hook disabled in user settings.': 'تم تعطيل الخطاف في إعدادات المستخدم.',
   'Hook enabled in user settings.': 'تم تمكين الخطاف في إعدادات المستخدم.',
+  'Hook enabled in {{scopes}} settings.':
+    'تم تمكين الخطاف في إعدادات {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'تم تعطيل الخطاف في إعدادات {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'تم تغيير hooks.disabled في إعدادات {{scopes}}.',
+  'All hooks are disabled by disableAllHooks.':
+    'يتم تعطيل جميع الخطافات بواسطة disableAllHooks.',
   'Failed to toggle hook: {{error}}': 'فشل تبديل الخطاف: {{error}}',
   'disabled (hooks.disabled)': 'معطل (hooks.disabled)',
   'Space or d to toggle · Enter to select · Esc to go back':

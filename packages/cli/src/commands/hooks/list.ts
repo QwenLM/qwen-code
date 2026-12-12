@@ -5,12 +5,14 @@
  */
 
 import type { Argv, CommandModule } from 'yargs';
-import { writeStdoutLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
+  commandArgument,
   hookAttributeLine,
   hookToJson,
   listManagedHooks,
   sanitizeText,
+  terminalSafeJson,
 } from './common.js';
 
 export interface ListArgs {
@@ -26,7 +28,14 @@ export function handleList(argv: ListArgs): void {
 
   if (argv.json) {
     for (const hook of rows) {
-      writeStdoutLine(JSON.stringify(hookToJson(hook, disableAllHooks)));
+      writeStdoutLine(
+        terminalSafeJson(hookToJson(hook, disableAllHooks, trusted)),
+      );
+    }
+    if (!trusted) {
+      writeStderrLine(
+        'Workspace is untrusted: its hooks are listed but do not run.',
+      );
     }
     return;
   }
@@ -41,9 +50,12 @@ export function handleList(argv: ListArgs): void {
   }
 
   for (const hook of rows) {
-    writeStdoutLine(sanitizeText(hook.key));
     writeStdoutLine(
-      `  ${hookAttributeLine(hook, disableAllHooks)} — ${sanitizeText(hook.displayText)}`,
+      commandArgument(hook.key) ??
+        '[hook key cannot be safely pasted; use --json or edit settings.json]',
+    );
+    writeStdoutLine(
+      `  ${hookAttributeLine(hook, disableAllHooks, trusted)} — ${sanitizeText(hook.displayText)}`,
     );
   }
   writeStdoutLine(

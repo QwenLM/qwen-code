@@ -52,9 +52,10 @@ key; the only switch core honours today is the top-level `disableAllHooks`.
 Per-hook enforcement is PR 1's change to `packages/core/src/hooks/**`.
 
 This change therefore persists the per-hook switch and reports the persisted
-state. It does not claim a hook stopped running. The two operations that do take
-effect immediately on this base are `disableAllHooks` (core already reads it)
-and `remove` (the definition is gone from the settings file).
+state. It does not claim a hook stopped running. A newly started process reads
+its `disableAllHooks` value, while saving it inside a running session reports
+that a restart is required. `remove` also removes the definition from the
+settings file and reloads an already-active hook registry.
 
 ## Goals
 
@@ -243,7 +244,14 @@ hook's key cannot shadow the key the user pasted.
   scope.
 
 All writes go through the raw `originalSettings` block, never the resolved one,
-so an expanded secret is never written back to disk.
+so an expanded secret is never written back to disk. State matching still uses
+resolved entries. To enable a hook, each raw placeholder is paired with its
+resolved counterpart, so a placeholder that currently resolves to its key or
+name is removed while unrelated placeholders retain their literal text. Every
+scope write is followed by an atomic reread that restores this resolved view
+before another toggle or remaining-scope check. A failed reread is surfaced as
+an error after the successful write; it must not turn a later toggle into the
+opposite operation or erase the fact that settings were saved.
 
 ### `qwen hooks` subcommands
 
@@ -268,10 +276,24 @@ searching user then workspace; an explicit scope restricts the search.
 pipeline never receives prose. Human output sanitizes hook-derived text before
 it reaches the terminal, following the `sessions list` precedent.
 
+The JSON text escapes DEL, C1 and the U+2028/U+2029 line separators. Its
+decoded keys, matchers and other strings remain unchanged while raw controls
+never reach the terminal or split JSONL records. Each row also carries
+`trusted`. An untrusted workspace hook is listed for management with
+`enabled: false`, `disabledReason: "untrusted-workspace"` and `trusted: false`;
+its health remains a read-only diagnosis.
+
 Disable suggestions use `escapeShellArg` for ordinary shell syntax. When a Bash
-key contains terminal controls, an ANSI-C `$'…'` form is used instead so evaluating
-the suggestion recovers the exact key without emitting controls. Ambiguous-target
-candidate hints use the same command-argument helper.
+key contains C0, DEL or C1 terminal controls, an ANSI-C `$'…'` form uses byte or
+Unicode escapes so evaluating the suggestion recovers the exact key without
+emitting controls. PowerShell combines backtick escapes for backticks, double
+quotes and interpolation with fixed `[char]` expressions for controls, avoiding
+both raw controls and pwsh-only syntax. There is no safe way to paste
+controls as a cmd argument, and NUL cannot appear in native process argv on any
+shell, so `doctor` reports those as requiring manual settings editing instead of
+printing an invalid command; their JSON `disableCommand` is `null`. Ambiguous-
+target candidate hints use the same command-argument helper and mark an
+unrepresentable key as not pasteable instead of suggesting its display projection. Keys containing `%` or `!` are also refused for cmd, because cmd can expand variables even inside double quotes and would pass a different key.
 
 Exit codes: 0 on success, 1 on a not-found, ambiguous or refused target and on a
 write failure. `doctor` exits 0 even when it reports broken hooks; the report is
@@ -282,10 +304,21 @@ the product, and a non-zero status would break `doctor --json | jq`.
 `hooksCommand.ts` keeps its current behaviour for a bare `/hooks`: dialog in
 interactive mode, listing otherwise. It gains `doctor`, `disable` and `enable`
 with the same target syntax as the CLI. Each mutation writes the settings, then
-calls the existing `reloadHooksFromSettings` so the change applies without a
-restart, and reports the outcome as a message. A reload failure is reported
-alongside the successful write rather than replacing it, because the write did
-happen.
+calls the existing `reloadHooksFromSettings` and reports the outcome as a
+message. Hook definitions reload in place only when a HookSystem is already
+active. On this base, the global `disableAllHooks` value is read-only after Config
+initialization, so saving it does not mutate the running switch. An inactive
+HookSystem or a mismatch between that running value and the saved one produces a
+visible restart-required error rather than claiming a completed reload. A
+higher-precedence `disableAllHooks: false` is reported separately, as is a reload
+failure after a successful write.
+
+`/hooks doctor` suggests the complete target as a JSON string, and the command
+parser decodes that quoted argument rather than splitting it on whitespace.
+Repeated spaces, embedded quotes and escaped controls therefore survive the
+round trip. This preserves identity inside slash commands instead of introducing
+a new shell-quoting convention. A missing Config reports that the write was
+saved but no reload could run, rather than claiming the definitions reloaded.
 
 An unknown subcommand returns the usage line instead of falling through to the
 dialog, so a typo is visible.
@@ -326,6 +359,22 @@ re-probed synchronously on every selection keypress. In a handler row the
 registry's disabled reason wins; the persisted switch is shown only for a row the
 registry still runs. The toggle key is consumed only when the current step has a
 hook row to act on.
+
+Ink records toggle intents, then runs them from the commit that includes the
+latest selection instead of invoking persistence with a target captured by the
+old render. A batch keeps every request and runs it in order; older async
+completions cannot overwrite the newest notice or row state. A later navigation
+that leaves no valid hook target cancels the pending action rather than acting
+on a hidden row.
+
+OpenTUI reads the live cursor ref after a held-arrow burst, rather than the
+index captured by the old render. Like Enter, it also re-checks that this live
+cursor belongs to the currently painted selection window; a burst must not
+commit a hook the user has not seen. Both dialog owners assign a generation
+to each toggle; an older
+async completion cannot overwrite the latest notice or refresh its rows with a
+stale result. A reload failure after persistence explicitly says the hook was
+saved instead of mislabelling the whole toggle as a failed write.
 
 ## Design decisions and rationale
 

@@ -547,6 +547,63 @@ describe('/hooks reload with real settings files', () => {
     expect(settings.user.originalSettings.disableAllHooks).toBe(false);
   });
 
+  it('reports an inactive hook system instead of claiming a completed reload', async () => {
+    const { config, settings, context } = await setup();
+    vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
+    const disabled = await hooksCommand.action!(context, 'disable --all');
+    expect(disabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining(
+        'Hooks were saved, but reloading failed',
+      ),
+    });
+    expect(disabled).toMatchObject({
+      content: expect.stringContaining('after restarting this session'),
+    });
+    expect(disabled).not.toMatchObject({
+      content: expect.stringContaining('Hook definitions reloaded.'),
+    });
+    expect(settings.user.originalSettings.disableAllHooks).toBe(true);
+  });
+
+  it('opens the read-only menu when an initialized all-disabled session has no hook system', async () => {
+    const { config, context } = await setup();
+    vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
+    vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(true);
+    const result = await hooksCommand.action!(context, '');
+    expect(result).toEqual({ type: 'dialog', dialog: 'hooks' });
+    expect(context.ui.addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: MessageType.ERROR }),
+      expect.any(Number),
+    );
+  });
+
+  it('reports a persisted all-hooks switch that the running Config cannot apply', async () => {
+    const { config, settings, context } = await setup();
+    expect(config.getDisableAllHooks()).toBe(false);
+    const disabled = await hooksCommand.action!(context, 'disable --all');
+    expect(disabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining('restart this session to apply it'),
+    });
+    expect(settings.user.originalSettings.disableAllHooks).toBe(true);
+    expect(config.getDisableAllHooks()).toBe(false);
+  });
+
+  it('reports a missing Config after saving rather than claiming a reload', async () => {
+    const { settings, context } = await setup();
+    context.services.config = null;
+    const disabled = await hooksCommand.action!(context, 'disable --all');
+    expect(settings.user.originalSettings.disableAllHooks).toBe(true);
+    expect(disabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining('Config not loaded.'),
+    });
+    expect(disabled).not.toMatchObject({
+      content: expect.stringContaining('Hook definitions reloaded.'),
+    });
+  });
+
   it('does not admit project hooks from an untrusted startup workspace', async () => {
     const { settings, context, entries } = await setup(false, false);
     fs.writeFileSync(

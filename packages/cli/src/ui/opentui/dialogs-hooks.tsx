@@ -14,7 +14,7 @@
  * `/goal` and the SDK registered for this session.
  */
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
 import wrapAnsi from 'wrap-ansi';
 import type { ScrollBoxRenderable } from '@opentui/core';
 import { useKeyboard, useTerminalDimensions } from '@opentui/react';
@@ -25,6 +25,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
   buildHooksListing,
+  describeHookConfig,
   type HooksListing,
   type HooksListingDisabledReason,
   type HooksListingRow,
@@ -52,6 +53,7 @@ import {
   chromeRows,
   regionListWindow,
   scrollDialogLayout,
+  selectionWindow,
   wrappedRows,
 } from './dialogs-core.js';
 
@@ -67,7 +69,9 @@ import { C } from './theme.js';
 import {
   computeHookKey,
   disabledEntryUnion,
+  toDisplayableHookConfig,
 } from '../../config/hook-management.js';
+import { useBatchSafeState } from './batch-cursor.js';
 import { inspectHookHealth } from '../../config/hook-health.js';
 import type { HookHealthStatus } from '../../config/hook-health.js';
 
@@ -363,7 +367,25 @@ export function OpenTuiHooksDialog({
 }: OpenTuiHooksDialogProps) {
   // A snapshot for the life of the dialog, refreshed in place after a toggle.
   const listing = useMemo(
-    () => (config ? buildHooksListing(config) : emptyListing(settings)),
+    () => {
+      const result = config
+        ? buildHooksListing(config)
+        : emptyListing(settings);
+      return {
+        ...result,
+        rows: result.rows.map((row) => {
+          const normalized = toDisplayableHookConfig(row.config);
+          return normalized === row.config
+            ? row
+            : {
+                ...row,
+                config: normalized,
+                name: undefined,
+                displayText: describeHookConfig(normalized),
+              };
+        }),
+      };
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshToken invalidates the snapshot after a toggle wrote the settings in place
     [config, settings, refreshToken],
   );
@@ -387,7 +409,11 @@ export function OpenTuiHooksDialog({
       ),
     [listing.rows, disabledEntries],
   );
-  const [view, setView] = useState<HooksDialogView>({ step: 'events' });
+  const {
+    value: view,
+    ref: viewRef,
+    setValue: setView,
+  } = useBatchSafeState<HooksDialogView>({ step: 'events' });
 
   const events = useMemo(
     () => summarizeHookEvents(listing.rows),
@@ -565,7 +591,8 @@ export function OpenTuiHooksDialog({
   });
 
   useKeyboard((key) => {
-    const name = toOriginalKey(key).name;
+    const original = toOriginalKey(key);
+    const { name } = original;
     if (bodyScroll.current) {
       const scroll = bodyScroll.current;
       if (name === 'up') scroll.scrollBy(-1);
@@ -575,12 +602,27 @@ export function OpenTuiHooksDialog({
       if (name === 'home') scroll.scrollTo(0);
       if (name === 'end') scroll.scrollTo(scroll.scrollHeight);
     }
-    if (name === 'd' || name === 'space') {
+    if (
+      (name === 'd' || name === 'space') &&
+      !original.ctrl &&
+      !original.meta
+    ) {
+      const currentView = viewRef.current;
+      if (currentView.step === 'handlers') {
+        // Match Enter: a burst must commit a row in the painted window.
+        const index = handlerSelect.activeIndexRef.current;
+        const painted = selectionWindow(
+          handlerSelect.scrollOffset,
+          handlerItems.length,
+          handlersWindow.maxItemsToShow,
+        );
+        if (index < painted.start || index >= painted.end) return;
+      }
       const row =
-        view.step === 'handlers'
-          ? handlerRows[handlerSelect.activeIndex]
-          : view.step === 'detail'
-            ? handlerRows[view.index]
+        currentView.step === 'handlers'
+          ? handlerRows[handlerSelect.activeIndexRef.current]
+          : currentView.step === 'detail'
+            ? handlerRows[currentView.index]
             : undefined;
       if (row) {
         void onToggleHook?.(row);
