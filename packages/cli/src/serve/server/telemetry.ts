@@ -649,6 +649,36 @@ export const legacySessionTelemetryRoutes = [
     attribution: 'pre_resolved',
     route: 'POST /session/:id/a2ui-action',
   },
+  {
+    method: 'POST',
+    path: '/session/:id/mcp/servers',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mcp/servers',
+  },
+  {
+    method: 'DELETE',
+    path: '/session/:id/mcp/servers/:name',
+    attribution: 'handler_resolved',
+    route: 'DELETE /session/:id/mcp/servers/:name',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/sub-session-prepare',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/sub-session-prepare',
+  },
+  {
+    method: 'DELETE',
+    path: '/session/:id/sub-session-prepare',
+    attribution: 'handler_resolved',
+    route: 'DELETE /session/:id/sub-session-prepare',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/sub-session-prepare/:requestId',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/sub-session-prepare/:requestId',
+  },
 ] as const satisfies readonly LegacySessionTelemetryRoute[];
 
 const hostedHarnessSessionTelemetryRoutes = [
@@ -1142,6 +1172,47 @@ function computeDaemonTelemetryRoute(
       route: 'GET /workspaces/:workspace/session/:id/archive/export',
       sessionId: decodePathSegment(workspaceArchivedExport[1]),
     };
+  }
+  const workspaceSessionMcp = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/mcp\/servers(\/[^/]+)?$/,
+  );
+  if (workspaceSessionMcp?.[1]) {
+    if (!workspaceSessionMcp[2] && method === 'POST') {
+      return {
+        route: 'POST /workspaces/:workspace/session/:id/mcp/servers',
+        sessionId: decodePathSegment(workspaceSessionMcp[1]),
+      };
+    }
+    if (workspaceSessionMcp[2] && method === 'DELETE') {
+      return {
+        route: 'DELETE /workspaces/:workspace/session/:id/mcp/servers/:name',
+        sessionId: decodePathSegment(workspaceSessionMcp[1]),
+      };
+    }
+  }
+  const workspaceSessionPrepare = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/sub-session-prepare(\/[^/]+)?$/,
+  );
+  if (workspaceSessionPrepare?.[1]) {
+    if (!workspaceSessionPrepare[2] && method === 'POST') {
+      return {
+        route: 'POST /workspaces/:workspace/session/:id/sub-session-prepare',
+        sessionId: decodePathSegment(workspaceSessionPrepare[1]),
+      };
+    }
+    if (!workspaceSessionPrepare[2] && method === 'DELETE') {
+      return {
+        route: 'DELETE /workspaces/:workspace/session/:id/sub-session-prepare',
+        sessionId: decodePathSegment(workspaceSessionPrepare[1]),
+      };
+    }
+    if (workspaceSessionPrepare[2] && method === 'POST') {
+      return {
+        route:
+          'POST /workspaces/:workspace/session/:id/sub-session-prepare/:requestId',
+        sessionId: decodePathSegment(workspaceSessionPrepare[1]),
+      };
+    }
   }
   if (
     method === 'GET' &&

@@ -449,6 +449,12 @@ export interface ServeOptions {
    */
   permissionResponseTimeoutMs?: number;
   /**
+   * Optional programmatic timeout in ms for opt-in pre-dispatch sub-session
+   * preparation handshakes (default `10000`ms). Exposed on `ServeOptions` for
+   * embedders and tests rather than as a CLI flag.
+   */
+  subSessionPrepareTimeoutMs?: number;
+  /**
    * Enable per-tier HTTP rate limiting. Off by default. When enabled,
    * requests exceeding per-tier limits receive 429 + Retry-After.
    */

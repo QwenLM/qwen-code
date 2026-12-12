@@ -307,6 +307,10 @@ import type {
   DaemonRuntimeMcpAddRequest,
   DaemonRuntimeMcpAddResult,
   DaemonRuntimeMcpRemoveResult,
+  DaemonSubSessionPrepareAckRequest,
+  DaemonSubSessionPrepareAckResult,
+  DaemonSubSessionPrepareDisableResult,
+  DaemonSubSessionPrepareEnableResult,
   DaemonToolToggleResult,
   DaemonSkillBatchToggleResult,
   DaemonUserSkillActivation,
@@ -324,8 +328,6 @@ import type {
   DaemonSessionArtifactInput,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
-  DaemonArtifactLibrarySessionEnvelope,
-  DaemonArtifactLibrarySessionMetadata,
   DaemonWorkspaceArtifactLibraryResult,
   DaemonWorkspaceArtifactLibraryStreamEvent,
   SessionSourceInput,
@@ -425,124 +427,10 @@ import {
   type RestoreStandaloneSessionRequest,
 } from './standalone-sessions.js';
 
+import { parseArtifactLibraryStreamEvent } from './stream-event-parsers.js';
 const WORKSPACE_MEMORY_REMEMBER_PATH = '/workspace/memory/remember';
 const WORKSPACE_MEMORY_FORGET_PATH = '/workspace/memory/forget';
 const WORKSPACE_MEMORY_DREAM_PATH = '/workspace/memory/dream';
-
-function parseArtifactLibraryStreamEvent(
-  eventName: string | undefined,
-  data: Record<string, unknown>,
-): DaemonWorkspaceArtifactLibraryStreamEvent | undefined {
-  if (data['v'] !== 1) return undefined;
-  switch (eventName) {
-    case 'start':
-      if (
-        typeof data['total'] !== 'number' ||
-        !Number.isSafeInteger(data['total']) ||
-        data['total'] < 0
-      ) {
-        return undefined;
-      }
-      return { type: 'start', v: 1, total: data['total'] };
-    case 'session': {
-      const session = data['session'];
-      const limits = data['limits'];
-      if (
-        typeof data['sessionId'] !== 'string' ||
-        !Array.isArray(data['artifacts']) ||
-        typeof data['generatedAt'] !== 'string' ||
-        typeof session !== 'object' ||
-        session === null ||
-        Array.isArray(session) ||
-        typeof limits !== 'object' ||
-        limits === null
-      ) {
-        return undefined;
-      }
-      const meta = session as Record<string, unknown>;
-      if (
-        typeof meta['createdAt'] !== 'string' ||
-        (meta['archiveState'] !== 'active' &&
-          meta['archiveState'] !== 'archived') ||
-        typeof meta['sourceType'] !== 'string'
-      ) {
-        return undefined;
-      }
-      return {
-        type: 'session',
-        v: 1,
-        sessionId: data['sessionId'],
-        artifacts: data[
-          'artifacts'
-        ] as DaemonArtifactLibrarySessionEnvelope['artifacts'],
-        generatedAt: data['generatedAt'],
-        limits: limits as DaemonArtifactLibrarySessionEnvelope['limits'],
-        session: meta as unknown as DaemonArtifactLibrarySessionMetadata,
-        ...(Array.isArray(data['warnings'])
-          ? { warnings: data['warnings'] as string[] }
-          : {}),
-        ...(Array.isArray(data['warningDetails'])
-          ? {
-              warningDetails: data[
-                'warningDetails'
-              ] as DaemonArtifactLibrarySessionEnvelope['warningDetails'],
-            }
-          : {}),
-      };
-    }
-    case 'session_error':
-      if (
-        typeof data['sessionId'] !== 'string' ||
-        typeof data['status'] !== 'number' ||
-        typeof data['code'] !== 'string' ||
-        typeof data['message'] !== 'string'
-      ) {
-        return undefined;
-      }
-      return {
-        type: 'session_error',
-        v: 1,
-        sessionId: data['sessionId'],
-        status: data['status'],
-        code: data['code'],
-        message: data['message'],
-      };
-    case 'complete':
-      if (
-        typeof data['total'] !== 'number' ||
-        typeof data['succeeded'] !== 'number' ||
-        typeof data['failed'] !== 'number' ||
-        typeof data['skipped'] !== 'number'
-      ) {
-        return undefined;
-      }
-      return {
-        type: 'complete',
-        v: 1,
-        total: data['total'],
-        succeeded: data['succeeded'],
-        failed: data['failed'],
-        skipped: data['skipped'],
-      };
-    case 'error':
-      if (
-        typeof data['status'] !== 'number' ||
-        typeof data['code'] !== 'string' ||
-        typeof data['message'] !== 'string'
-      ) {
-        return undefined;
-      }
-      return {
-        type: 'error',
-        v: 1,
-        status: data['status'],
-        code: data['code'],
-        message: data['message'],
-      };
-    default:
-      return undefined;
-  }
-}
 
 /**
  * SDK-side HTTP client for the `qwen serve` daemon. Sibling to
@@ -7326,6 +7214,123 @@ export class DaemonClient {
         return (await res.json()) as DaemonRuntimeMcpRemoveResult;
       },
       opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
+    );
+  }
+
+  /**
+   * Add (or replace) a session-scoped runtime MCP server on a single live
+   * session (or a spawned child session owned by the caller's parent session).
+   */
+  async addSessionRuntimeMcpServer(
+    sessionId: string,
+    request: DaemonRuntimeMcpAddRequest,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonRuntimeMcpAddResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/mcp/servers`,
+      {
+        method: 'POST',
+        headers: this.headers(
+          { 'Content-Type': 'application/json' },
+          opts?.clientId,
+        ),
+        body: JSON.stringify(request),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/mcp/servers');
+        }
+        return (await res.json()) as DaemonRuntimeMcpAddResult;
+      },
+      opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
+    );
+  }
+
+  /**
+   * Remove a session-scoped runtime MCP server by name from a single live
+   * session.
+   */
+  async removeSessionRuntimeMcpServer(
+    sessionId: string,
+    name: string,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonRuntimeMcpRemoveResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/mcp/servers/${urlEncode(name)}`,
+      {
+        method: 'DELETE',
+        headers: this.headers({}, opts?.clientId),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(
+            res,
+            'DELETE /session/:id/mcp/servers/:name',
+          );
+        }
+        return (await res.json()) as DaemonRuntimeMcpRemoveResult;
+      },
+      opts?.timeoutMs ?? MCP_RESTART_DEFAULT_TIMEOUT_MS,
+    );
+  }
+
+  /**
+   * Opt in to pre-dispatch sub-session preparation for `sessionId` (caller must
+   * be the authoritative owner client of `sessionId`).
+   */
+  async enableSubSessionPrepare(
+    sessionId: string,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonSubSessionPrepareEnableResult> {
+    return await this.jsonRequest<DaemonSubSessionPrepareEnableResult>(
+      `/session/${urlEncode(sessionId)}/sub-session-prepare`,
+      'POST /session/:id/sub-session-prepare',
+      {
+        method: 'POST',
+        body: {},
+        clientId: opts?.clientId,
+        timeoutMs: opts?.timeoutMs,
+      },
+    );
+  }
+
+  /**
+   * Disable pre-dispatch sub-session preparation for `sessionId`.
+   */
+  async disableSubSessionPrepare(
+    sessionId: string,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonSubSessionPrepareDisableResult> {
+    return await this.jsonRequest<DaemonSubSessionPrepareDisableResult>(
+      `/session/${urlEncode(sessionId)}/sub-session-prepare`,
+      'DELETE /session/:id/sub-session-prepare',
+      {
+        method: 'DELETE',
+        clientId: opts?.clientId,
+        timeoutMs: opts?.timeoutMs,
+      },
+    );
+  }
+
+  /**
+   * Acknowledge a `sub_session_prepare` event for `sessionId` with `ready` or
+   * `abort`.
+   */
+  async acknowledgeSubSessionPrepare(
+    sessionId: string,
+    requestId: string,
+    response: DaemonSubSessionPrepareAckRequest,
+    opts?: { clientId?: string; timeoutMs?: number },
+  ): Promise<DaemonSubSessionPrepareAckResult> {
+    return await this.jsonRequest<DaemonSubSessionPrepareAckResult>(
+      `/session/${urlEncode(sessionId)}/sub-session-prepare/${urlEncode(requestId)}`,
+      'POST /session/:id/sub-session-prepare/:requestId',
+      {
+        method: 'POST',
+        body: response,
+        clientId: opts?.clientId,
+        timeoutMs: opts?.timeoutMs,
+      },
     );
   }
 

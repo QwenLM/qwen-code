@@ -15,6 +15,7 @@ import {
   type SubSessionLauncher,
   type SubSessionWorkspaceResolution,
 } from '../create-sub-session.js';
+import { SubSessionPrepareError } from '../sub-session-prepare.js';
 import {
   MAX_LAUNCH_STREAMS_PER_GRANT,
   registerDaemonLinkRoutes,
@@ -410,6 +411,24 @@ describe('POST /daemon-link/sub-sessions', () => {
       const res = await launch(launchBody());
       expect(res.status).toBe(status);
       expect(res.body).toEqual({ code, error: 'refused' });
+    },
+  );
+
+  it.each([
+    ['prepare_timeout', 504],
+    ['prepare_limit_exceeded', 429],
+    ['prepare_aborted', 409],
+  ] as const)(
+    'answers SubSessionPrepareError %s with %i before the stream opens',
+    async (code, status) => {
+      const { launch } = setup({
+        launch: async () => {
+          throw new SubSessionPrepareError(code, 'prepare failed');
+        },
+      });
+      const res = await launch(launchBody());
+      expect(res.status).toBe(status);
+      expect(res.body).toEqual({ code, error: 'prepare failed' });
     },
   );
 

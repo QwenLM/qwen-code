@@ -1214,4 +1214,68 @@ describe('acpRouteTable – query param coercion', () => {
     expect(params).toEqual({ sessionId: 's1' });
     expect('detail' in params).toBe(false);
   });
+
+  it('maps session runtime MCP and sub-session prepare routes (#19254)', () => {
+    const add = matchRoute('/session/s1/mcp/servers', 'POST');
+    expect(add?.mapping.method).toBe('_qwen/session/mcp/servers/add');
+    expect(
+      add!.mapping.extractParams(
+        add!.segments,
+        {
+          sessionId: 'body-sess',
+          name: 'browser',
+          config: { command: 'node' },
+        },
+        'POST',
+      ),
+    ).toEqual({
+      sessionId: 's1',
+      name: 'browser',
+      config: { command: 'node' },
+    });
+
+    const remove = matchRoute('/session/s1/mcp/servers/browser', 'DELETE');
+    expect(remove?.mapping.method).toBe('_qwen/session/mcp/servers/remove');
+    expect(
+      remove!.mapping.extractParams(
+        remove!.segments,
+        { sessionId: 'body-sess', name: 'body-name' },
+        'DELETE',
+      ),
+    ).toEqual({ sessionId: 's1', name: 'browser' });
+
+    const enable = matchRoute('/session/s1/sub-session-prepare', 'POST');
+    expect(enable?.mapping.method).toBe(
+      '_qwen/session/sub_session_prepare/enable',
+    );
+    expect(
+      enable!.mapping.extractParams(
+        enable!.segments,
+        { sessionId: 'body-sess' },
+        'POST',
+      ),
+    ).toEqual({ sessionId: 's1' });
+
+    const disable = matchRoute('/session/s1/sub-session-prepare', 'DELETE');
+    expect(disable?.mapping.method).toBe(
+      '_qwen/session/sub_session_prepare/disable',
+    );
+    expect(
+      disable!.mapping.extractParams(
+        disable!.segments,
+        { sessionId: 'body-sess' },
+        'DELETE',
+      ),
+    ).toEqual({ sessionId: 's1' });
+
+    const ack = matchRoute('/session/s1/sub-session-prepare/req-42', 'POST');
+    expect(ack?.mapping.method).toBe('_qwen/session/sub_session_prepare/ack');
+    expect(
+      ack!.mapping.extractParams(
+        ack!.segments,
+        { sessionId: 'body-sess', requestId: 'body-req', action: 'ready' },
+        'POST',
+      ),
+    ).toEqual({ sessionId: 's1', requestId: 'req-42', action: 'ready' });
+  });
 });

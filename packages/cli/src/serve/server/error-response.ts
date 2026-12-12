@@ -82,6 +82,10 @@ import {
   WorkspaceRuntimeStillStartingError,
 } from '../workspace-runtime-coordinator.js';
 import { DaemonDrainingError } from './session-archive.js';
+import {
+  SubSessionPrepareError,
+  subSessionPrepareErrorStatus,
+} from '../sub-session-prepare.js';
 import { StandaloneSessionServiceError } from '../conversations/standalone-session-service.js';
 import { ConversationRuntimeOwnershipError } from '../conversations/conversation-runtime-errors.js';
 import {
@@ -1466,6 +1470,13 @@ export function sendBridgeError(
         return;
       }
     }
+  }
+  if (err instanceof SubSessionPrepareError) {
+    res.status(subSessionPrepareErrorStatus(err.code)).json({
+      error: err.message,
+      code: err.code,
+    });
+    return;
   }
   // 5xx is the kind of error operators need to see in their daemon log
   // — bridge ENOMEM, agent stack trace, unexpected throw, etc. Without
