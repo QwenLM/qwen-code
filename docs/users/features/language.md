@@ -8,7 +8,7 @@ From a user point of view, Qwen Code’s “internationalization” spans multip
 
 | Capability / Setting     | What it controls                                                       | Where stored                 |
 | ------------------------ | ---------------------------------------------------------------------- | ---------------------------- |
-| `/language ui`           | Terminal UI text (menus, system messages, prompts)                     | `~/.qwen/settings.json`      |
+| `/language ui`           | Terminal UI text (menus, system messages, prompts)                     | User or workspace settings   |
 | `/language output`       | Language the AI responds in (an output preference, not UI translation) | `~/.qwen/output-language.md` |
 | Custom UI language packs | Overrides/extends built-in UI translations                             | `~/.qwen/locales/*.js`       |
 
@@ -22,7 +22,7 @@ The Web Shell (including Qwen Code Desktop) reads the same `general.language` se
 
 ### Setting the UI Language
 
-Use the `/language ui` command:
+Use the `/language ui` command. It saves to user settings by default. Add `--global` to select user settings explicitly or `--project` to save to the current trusted workspace's `.qwen/settings.json`.
 
 ```bash
 /language ui zh-CN    # Chinese
@@ -34,6 +34,8 @@ Use the `/language ui` command:
 /language ui fr-FR    # French
 /language ui ca-ES    # Catalan
 ```
+
+The current interface uses the effective language after the setting is saved. For example, a workspace language continues to apply after `/language ui de-DE --global` updates the user setting. `QWEN_CODE_LANG` takes precedence over settings.
 
 Aliases are also supported:
 
@@ -140,7 +142,7 @@ Display translation runs after any installed [Mods](../extension/mods.md) finish
 export QWEN_CODE_LANG=zh
 ```
 
-This influences auto-detection on first startup (if you haven’t set a UI language and no `output-language.md` file exists yet).
+`QWEN_CODE_LANG` overrides the UI language from user and workspace settings, including after a `/language ui` command.
 
 ## Custom Language Packs
 
