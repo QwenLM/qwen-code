@@ -87,11 +87,12 @@ reasoningEffort }` so both apply fail-closed in `POST /session`.
   `workspaceCwd`, `allocatedSessionId`, `managedMode`, or non-empty messages
   hide it immediately.
 - `prompt-optimistic.ts`, `actions.ts`, and `sdk-typescript`: Append the local
-  user block with local file `Blob` data before upload starts. On accepted
-  submit, `syncOptimisticPromptFiles(..., stripLocalData = true)` patches
-  uploaded `attachmentId` references and releases local `Blob` data via
-  `updateLocalUserTranscriptMessage` (updating `retainedBytes`). On upload
-  failure or definite rejection, local preview data stays intact for retry.
+  user block with local file `Blob` data before upload starts. An accepted
+  upload always carries one reference per file, so `syncOptimisticPromptFiles`
+  patches those `attachmentId` references without `includeData`, which releases
+  the local `Blob` through `updateLocalUserTranscriptMessage` (adjusting
+  `retainedBytes`). With no reference the prompt never left the client, so the
+  patch is skipped and local preview data stays intact for retry.
 - `optimistic-managed-messages.ts`, `ManagedSessionsPage.tsx`, and
   `use-managed-chat-controller.ts`: Track optimistic Managed user messages,
   reconcile by `turnId` (falling back to `afterEventId` while in flight), and

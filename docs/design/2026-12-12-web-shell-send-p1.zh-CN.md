@@ -71,9 +71,10 @@ Web Shell 发送消息存在两类感知延迟：
   态；`sourceVersion`、`workspaceCwd`、`allocatedSessionId`、`managedMode` 不匹配或
   真实消息到达时立即隐藏。
 - `prompt-optimistic.ts`、`actions.ts` 与 `sdk-typescript`：上传开始前先插入携带本地
-  文件 `Blob` 的用户块；提交被接受后，通过 `syncOptimisticPromptFiles(..., stripLocalData = true)`
-  经 `updateLocalUserTranscriptMessage` 回填 `attachmentId` 并释放本地 `Blob`（同步更新
-  `retainedBytes`）；上传失败或明确拒绝时保留本地预览以支持重试。
+  文件 `Blob` 的用户块。上传被接受时每个文件必有对应引用，故 `syncOptimisticPromptFiles`
+  以不带 `includeData` 的形式回填 `attachmentId`，经 `updateLocalUserTranscriptMessage`
+  释放本地 `Blob`（同步调整 `retainedBytes`）；若无任何引用说明请求未离开本端，跳过回填
+  并保留本地预览以支持重试。
 - `optimistic-managed-messages.ts`、`ManagedSessionsPage.tsx` 与
   `use-managed-chat-controller.ts`：追踪 Managed 乐观用户消息，优先按 `turnId` 对账
   （在途时回退 `afterEventId`），在切换会话、中止、丢弃或报错时清理过期状态。

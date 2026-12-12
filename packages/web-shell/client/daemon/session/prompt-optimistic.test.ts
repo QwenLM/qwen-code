@@ -7,7 +7,7 @@ import {
 } from './prompt-optimistic';
 
 describe('prompt-optimistic', () => {
-  it('strips local Blob data on success even when no attachment references exist (inline fallback)', () => {
+  it('keeps the local Blob when nothing was uploaded so the draft stays retryable', () => {
     const updateLocalUserMessage = vi.fn();
     const store = {
       updateLocalUserMessage,
@@ -21,18 +21,24 @@ describe('prompt-optimistic', () => {
       },
     ];
 
-    // Uncertain error path without uploaded references keeps local Blob for retry.
-    syncOptimisticPromptFiles(store, 'local:1', files, [undefined], false);
+    syncOptimisticPromptFiles(store, 'local:1', files, [undefined]);
     expect(updateLocalUserMessage).not.toHaveBeenCalled();
 
-    // Accepted submit path always strips local Blob data.
-    syncOptimisticPromptFiles(store, 'local:1', files, [undefined], true);
-    expect(updateLocalUserMessage).toHaveBeenCalledWith('local:1', {
-      files: [{ name: 'notes.txt', mimeType: 'text/plain', text: 'hello' }],
-    });
+    syncOptimisticPromptFiles(store, 'local:1', files, []);
+    expect(updateLocalUserMessage).not.toHaveBeenCalled();
+
+    syncOptimisticPromptFiles(store, undefined, files, [
+      {
+        type: 'resource',
+        attachmentId: 'att-notes.txt',
+        mimeType: 'text/plain',
+        size: 5,
+      },
+    ]);
+    expect(updateLocalUserMessage).not.toHaveBeenCalled();
   });
 
-  it('patches attachmentId references when uploaded references exist', () => {
+  it('releases the local Blob and patches attachmentId once references exist', () => {
     const updateLocalUserMessage = vi.fn();
     const store = {
       updateLocalUserMessage,

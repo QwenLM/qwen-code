@@ -68,20 +68,17 @@ export function appendLocalPromptMessage(
     : undefined;
 }
 
+// Accepted uploads always carry a reference per file, so patching with
+// `includeData = false` is what releases the optimistic block's local Blob.
+// Without any reference the prompt never left this client: keep the Blob so the
+// draft can be retried.
 export function syncOptimisticPromptFiles(
   store: DaemonTranscriptStore,
   blockId: string | undefined,
   files: readonly NormalizedPromptFile[],
   fileReferences: ReadonlyArray<DaemonSessionAttachmentReference | undefined>,
-  stripLocalData = false,
 ): void {
-  if (
-    !blockId ||
-    files.length === 0 ||
-    (!stripLocalData && !fileReferences.some(Boolean))
-  ) {
-    return;
-  }
+  if (!blockId || files.length === 0 || !fileReferences.some(Boolean)) return;
   store.updateLocalUserMessage?.(blockId, {
     files: promptFilesForTranscript(files, fileReferences),
   });
