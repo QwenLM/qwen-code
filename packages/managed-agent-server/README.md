@@ -1852,13 +1852,22 @@ mvn -Pmysql-integration \
 Use a disposable database: the integration test creates and deletes fixture
 rows within the selected schema.
 
-The `hosted-harness-mysql` profile additionally clears every `ma_` base table
-before each top-level `Hosted*IT` class, while retaining the schema and Flyway
-history. Its JUnit extension is enabled only in that profile; one fork and
-disabled JUnit parallelism keep cleanup ahead of the next class's contexts.
-Use a database exclusively owned by this test invocation. Class teardown must
-still stop all contexts and child processes. State is preserved between methods,
-nested classes, and context restarts inside one class. See the
+The full `hosted-harness-mysql` profile requires a MySQL server. Set
+`-Dmysql.url` to a `jdbc:mysql://` URL for a disposable database owned
+exclusively by this invocation and supply `-Dmysql.user`. The
+[FG12d budget](../../docs/design/2026-10-18-mcp-release-fault-gates-d.md#budget)
+identifies the historical MariaDB measurements.
+
+The profile clears every `ma_` base table before each top-level `Hosted*IT`
+class and retains the schema and Flyway history. Its JUnit configuration enables
+cleanup even when Maven receives `-Dqwen.hosted.mysql.isolation=false`. One
+fork and disabled JUnit parallelism keep cleanup ahead of the next class's
+contexts. Only `hosted-harness-mysql` enables this cleanup extension.
+The `mysql-integration` profile excludes `Hosted*IT` classes, and neither
+that profile nor the unit suite enables the extension.
+Class teardown must still stop all contexts and child processes. State is
+preserved between methods, nested classes, and context restarts inside one
+class. See the
 [isolation design](../../docs/design/2026-10-20-hosted-it-database-isolation.md)
 ([简体中文](../../docs/design/2026-10-20-hosted-it-database-isolation.zh-CN.md)).
 
