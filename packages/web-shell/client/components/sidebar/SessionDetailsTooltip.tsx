@@ -22,8 +22,10 @@ import {
   ChevronRightIcon,
   Clock3Icon,
   CopyIcon,
+  CornerUpLeftIcon,
   FolderClosedIcon,
   GitBranchIcon,
+  ListTreeIcon,
   RadioTowerIcon,
   RefreshCwIcon,
 } from 'lucide-react';
@@ -68,6 +70,13 @@ import {
   subscribeSessionDetailsHoverDismiss,
 } from './sidebar-hover-suppression';
 
+export interface SessionDetailsParentInfo {
+  label: string;
+  /** False when the label is the generic fallback rather than a resolved name. */
+  hasResolvedName?: boolean;
+  onOpen?: () => void;
+}
+
 export interface SessionDetailsContentProps {
   session: DaemonSessionSummary;
   label: string;
@@ -75,6 +84,8 @@ export interface SessionDetailsContentProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  parentSession?: SessionDetailsParentInfo;
+  childSessionCount?: number;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: (
@@ -166,6 +177,8 @@ export function SessionDetailsContent({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  parentSession,
+  childSessionCount,
   details,
   readOnly = false,
   onRefreshPr,
@@ -365,9 +378,31 @@ export function SessionDetailsContent({
     const primaryItem = isSheet
       ? selectPrimaryPrAttentionItem(described)
       : undefined;
+    const detailDescribed = primaryItem
+      ? {
+          ...described,
+          items: described.items.filter(
+            (item) => item.kind !== primaryItem.kind,
+          ),
+          // The promoted signal is already announced by the callout below, so
+          // the link's sr-only suffix must not repeat it. Most kinds push the
+          // same string into both lists, but `approved` pushes the bare title
+          // as the item label and `title: approvers` as the aria label, so the
+          // pair is reconstructed from the item's own detail rather than
+          // relying on the two strings coinciding.
+          ariaLabels: described.ariaLabels.filter(
+            (label) =>
+              label !== primaryItem.label &&
+              label !==
+                (primaryItem.detail
+                  ? `${primaryItem.label}: ${primaryItem.detail}`
+                  : primaryItem.label),
+          ),
+        }
+      : described;
     const refreshing = refreshingPrUrls.has(pr.url);
     const refreshable = Boolean(onRefreshPr && canRefreshPr(pr));
-    const srSuffix = [stateLabel, ...described.ariaLabels]
+    const srSuffix = [stateLabel, ...detailDescribed.ariaLabels]
       .filter(Boolean)
       .join(' · ');
     return (
@@ -461,14 +496,14 @@ export function SessionDetailsContent({
         </div>
         {primaryItem && (
           <div
-            className="rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-sm text-foreground"
+            className="rounded-md border border-border/60 bg-background/70 px-2 py-1 text-sm text-foreground"
             data-web-shell-session-pr-primary={primaryItem.kind}
           >
             <PrAttentionSignalRow item={primaryItem} />
           </div>
         )}
         <PrAttentionDetailList
-          described={described}
+          described={detailDescribed}
           className={styles.sessionDetailsPrAttention}
         />
         {refreshError?.url === pr.url && (
@@ -489,7 +524,7 @@ export function SessionDetailsContent({
       data-web-shell-session-details-scroll={isSheet ? undefined : ''}
       className={
         isSheet
-          ? 'flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground'
+          ? 'flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground'
           : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain [&>*]:shrink-0'
       }
     >
@@ -524,6 +559,68 @@ export function SessionDetailsContent({
           <span className="!whitespace-normal break-all" title={branch}>
             {branch}
           </span>
+        </div>
+      )}
+      {parentSession &&
+        (() => {
+          const parentDisplayText =
+            parentSession.hasResolvedName === false
+              ? t('sidebar.parentSession')
+              : t('sidebar.parentSessionNamed', { name: parentSession.label });
+          return parentSession.onOpen ? (
+            <button
+              type="button"
+              tabIndex={actionTabIndex}
+              className={`${styles.sessionDetailsRow} ${styles.sessionDetailsRowButton}`}
+              data-web-shell-session-details-parent=""
+              title={parentDisplayText}
+              onClick={(event) => {
+                event.stopPropagation();
+                onActionTriggered?.();
+                parentSession.onOpen?.();
+              }}
+            >
+              <CornerUpLeftIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+              <span className="!whitespace-normal break-words">
+                {parentDisplayText}
+              </span>
+              {parentSession.hasResolvedName !== false ? (
+                <span className="sr-only">
+                  {' · '}
+                  {t('chatHeader.backToParentSession', {
+                    name: parentSession.label,
+                  })}
+                </span>
+              ) : null}
+            </button>
+          ) : (
+            <div
+              className={styles.sessionDetailsRow}
+              data-web-shell-session-details-parent=""
+            >
+              <CornerUpLeftIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+              <span
+                className="!whitespace-normal break-words"
+                title={parentDisplayText}
+              >
+                {parentDisplayText}
+              </span>
+            </div>
+          );
+        })()}
+      {childSessionCount != null && childSessionCount > 0 && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-details-children=""
+        >
+          <ListTreeIcon aria-hidden="true" />
+          <span>{t('sidebar.subSessions', { count: childSessionCount })}</span>
         </div>
       )}
       {activeEntries.map((entry, index) =>
@@ -697,6 +794,8 @@ interface SessionDetailsTooltipProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  parentSession?: SessionDetailsParentInfo;
+  childSessionCount?: number;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -715,6 +814,8 @@ export function SessionDetailsTooltip({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  parentSession,
+  childSessionCount,
   details,
   readOnly = false,
   onRefreshPr,
@@ -951,6 +1052,8 @@ export function SessionDetailsTooltip({
           completedUnread={completedUnread}
           statusLabel={statusLabel}
           workspaceLabel={workspaceLabel}
+          parentSession={parentSession}
+          childSessionCount={childSessionCount}
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}
