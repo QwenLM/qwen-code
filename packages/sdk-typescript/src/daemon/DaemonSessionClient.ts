@@ -853,8 +853,8 @@ export class DaemonSessionClient {
     signal?: AbortSignal,
     beforeDispatch?: (clientId: string | undefined) => void | Promise<void>,
   ): Promise<NonBlockingPromptAccepted> {
-    const accepted = await this.withClientIdSelfHeal(async () => {
-      let guardedClientId: string | undefined;
+    let guardedClientId: string | undefined;
+    const submit = async () => {
       do {
         if (signal?.aborted) throw signal.reason;
         guardedClientId = this.clientId;
@@ -876,7 +876,12 @@ export class DaemonSessionClient {
         signal,
         guardedClientId,
       );
-    }, signal);
+    };
+    const accepted = await this.withClientIdSelfHeal(
+      submit,
+      signal,
+      () => guardedClientId,
+    );
     if (!isNonBlockingAccepted(accepted)) {
       throw new Error('Expected non-blocking prompt acceptance');
     }
@@ -1005,12 +1010,20 @@ export class DaemonSessionClient {
   private async withClientIdSelfHeal<T>(
     fn: () => Promise<T>,
     signal?: AbortSignal,
+    dispatchedClientId?: () => string | undefined,
   ): Promise<T> {
+    // Only submitPrompt can switch registrations during an async dispatch guard.
+    const initialClientId = this.clientId;
     try {
       return await fn();
     } catch (err) {
       if (signal?.aborted) throw signal.reason;
       if (!isInvalidClientId(err)) throw err;
+      const rejectedId = dispatchedClientId
+        ? dispatchedClientId()
+        : initialClientId;
+      // Another request may already have completed recovery for this ID.
+      if (rejectedId !== this.clientId) return await fn();
       if (signal) {
         await this.waitForCallerAbort(() => this.reattach(), signal);
       } else {
