@@ -653,15 +653,25 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
                   return cur;
                 };
                 const spreadExpr = unwrap(prop.expression);
-                const sources: ts.Expression[] = ts.isConditionalExpression(
-                  spreadExpr,
-                )
-                  ? [unwrap(spreadExpr.whenTrue), unwrap(spreadExpr.whenFalse)]
-                  : [spreadExpr];
-                for (const source of sources) {
+                // Label each branch so a fixture can prove BOTH were inspected;
+                // a shared label would let dropping one branch stay green.
+                const sources: Array<{ expr: ts.Expression; label: string }> =
+                  ts.isConditionalExpression(spreadExpr)
+                    ? [
+                        {
+                          expr: unwrap(spreadExpr.whenTrue),
+                          label: 'inline-spread-true',
+                        },
+                        {
+                          expr: unwrap(spreadExpr.whenFalse),
+                          label: 'inline-spread-false',
+                        },
+                      ]
+                    : [{ expr: spreadExpr, label: 'inline-spread' }];
+                for (const { expr: source, label } of sources) {
                   if (ts.isObjectLiteralExpression(source)) {
                     if (flagsFixedSessionId(source)) {
-                      violations.add(`${file}:inline-spread`);
+                      violations.add(`${file}:${label}`);
                     }
                     continue;
                   }
@@ -796,6 +806,14 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         '  return new Config({ ...nestedSpread });',
         '}',
         "new Config({ ...(1 ? { sessionId: 'inline-spread-stem' } : {}) })",
+        // The ELSE branch must be inspected too: both corpus conditional
+        // spreads put their payload in whenTrue, so without this the whenFalse
+        // branch could be dropped unnoticed.
+        "new Config({ ...(0 ? {} : { sessionId: 'else-spread-stem' }) })",
+        // A quoted property name inside a spread SOURCE (the direct-property
+        // quoted-key case above goes through a different branch).
+        "const QUOTED_SRC = { 'sessionId': 'quoted-spread-stem' };",
+        'new Config({ ...QUOTED_SRC })',
         // A valid UUID spread is NOT a violation: it is swept normally.
         "const UUID_SRC = { sessionId: '11111111-1111-4111-8111-111111111111' };",
         'new Config({ ...UUID_SRC })',
@@ -823,8 +841,14 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       [...fixtureViolations].some((v) => v.endsWith(':nestedSpread')),
     ).toBe(true);
     expect(
-      [...fixtureViolations].some((v) => v.endsWith(':inline-spread')),
+      [...fixtureViolations].some((v) => v.endsWith(':inline-spread-true')),
     ).toBe(true);
+    expect(
+      [...fixtureViolations].some((v) => v.endsWith(':inline-spread-false')),
+    ).toBe(true);
+    expect([...fixtureViolations].some((v) => v.endsWith(':QUOTED_SRC'))).toBe(
+      true,
+    );
     // A valid UUID is swept normally, so it must not be flagged.
     expect([...fixtureViolations].some((v) => v.endsWith(':UUID_SRC'))).toBe(
       false,
