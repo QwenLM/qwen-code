@@ -34,6 +34,7 @@ const refreshMemoryAfterManagedWriteSpy = vi.hoisted(() => vi.fn());
 const refreshMemoryInstructionSpy = vi.hoisted(() => vi.fn());
 const transcribeVoiceAudioSpy = vi.hoisted(() => vi.fn());
 const startToolSpanSpy = vi.hoisted(() => vi.fn());
+const endToolSpanSpy = vi.hoisted(() => vi.fn());
 const addToolArgumentsAttributesSpy = vi.hoisted(() => vi.fn());
 const addToolCallResultAttributesSpy = vi.hoisted(() => vi.fn());
 const logLoopDetectedSpy = vi.hoisted(() => vi.fn());
@@ -136,6 +137,10 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     startToolSpan: (...args: Parameters<typeof actual.startToolSpan>) => {
       startToolSpanSpy(...args);
       return actual.startToolSpan(...args);
+    },
+    endToolSpan: (...args: Parameters<typeof actual.endToolSpan>) => {
+      endToolSpanSpy(...args);
+      return actual.endToolSpan(...args);
     },
     addToolArgumentsAttributes: (
       ...args: Parameters<typeof actual.addToolArgumentsAttributes>
@@ -752,6 +757,7 @@ export {
   refreshMemoryInstructionSpy,
   transcribeVoiceAudioSpy,
   startToolSpanSpy,
+  endToolSpanSpy,
   addToolArgumentsAttributesSpy,
   addToolCallResultAttributesSpy,
   logLoopDetectedSpy,
@@ -820,6 +826,7 @@ export function setupSessionTests() {
     originalServeStamp = process.env['QWEN_CODE_SERVE'];
     process.env['QWEN_CODE_SERVE'] = '1';
     startToolSpanSpy.mockClear();
+    endToolSpanSpy.mockClear();
     addToolArgumentsAttributesSpy.mockClear();
     addToolCallResultAttributesSpy.mockClear();
     logLoopDetectedSpy.mockReset();
@@ -1116,6 +1123,13 @@ export function setupSessionTests() {
     mockConfig = {
       storage: {
         getRuntimeBaseDir: vi.fn(() => core.Storage.getRuntimeBaseDir()),
+        getWorkflowRunsDir: vi.fn(
+          () => `${core.Storage.getRuntimeBaseDir()}/workflows/runs`,
+        ),
+        getWorkflowRunJournalPath: vi.fn(
+          (runId: string) =>
+            `${core.Storage.getRuntimeBaseDir()}/workflows/runs/${runId}/journal.jsonl`,
+        ),
       },
       setApprovalMode: vi.fn(),
       // #buildInitialSystemReminders branches on ApprovalMode.PLAN on every

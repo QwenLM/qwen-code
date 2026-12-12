@@ -36,6 +36,15 @@ export function isWebShellSessionSource(sourceType: string | undefined) {
     SUB_SESSION_SOURCE_TYPES.has(sourceType)
   );
 }
+// Bound controller sessions of a persistent scheduled task. They stay outside
+// the default catalog, so Split View reads them as their own source-scoped page.
+export const SCHEDULED_TASK_SESSION_SOURCE_TYPE = 'scheduled_task';
+export function isSplitViewSessionSource(sourceType: string | undefined) {
+  return (
+    sourceType === SCHEDULED_TASK_SESSION_SOURCE_TYPE ||
+    isWebShellSessionSource(sourceType)
+  );
+}
 export const WEB_SHELL_SIDE_TASK_SOURCE_TYPE = 'side_task';
 export const WEB_SHELL_HISTORY_PAGE_SIZE = 200;
 export const WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS = 500;
