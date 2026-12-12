@@ -33,6 +33,12 @@ export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+import type { DaemonHookEntry } from './hook-status-types.js';
+export type {
+  DaemonHookEntry,
+  DaemonHookHealthStatus,
+  DaemonHookSource,
+} from './hook-status-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 
@@ -6454,27 +6460,6 @@ export type DaemonHookConfig =
   | DaemonFunctionHookConfig
   | DaemonPromptHookConfig
   | DaemonUnknownHookConfig;
-
-export type DaemonHookSource =
-  | 'project'
-  | 'user'
-  | 'system'
-  | 'extensions'
-  | 'session';
-
-export interface DaemonHookEntry {
-  kind: 'hook';
-  eventName: DaemonHookEventName;
-  config: DaemonHookConfig;
-  source: DaemonHookSource;
-  matcher?: string;
-  sequential?: boolean;
-  enabled: boolean;
-  /** Why a disabled hook is off (e.g. 'untrusted'); absent when enabled. */
-  disabledReason?: string;
-  hookId?: string;
-  skillRoot?: string;
-}
 
 export interface DaemonWorkspaceHooksStatus {
   v: 1;
