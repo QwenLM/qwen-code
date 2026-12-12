@@ -16,6 +16,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { type DOMElement, useBoxMetrics } from 'ink';
+import { runOutsideAgentContext } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { App } from './App.js';
 import { AppContext } from './contexts/AppContext.js';
@@ -517,18 +518,24 @@ export function useQueuedSubmissionDrain({
       };
     };
     let request: Promise<void>;
+    // Consumer-side guard for #15083, matching the notification, Mod and
+    // teammate drains: a background subagent's ALS frame can still be on the
+    // stack when React flushes this effect, and an unguarded submitQuery
+    // resolves the turn's chat and tool policy from the subagent.
     if (submission.kind === 'goal') {
-      request = submitQuery(
-        submission.continuationContext,
-        SendMessageType.Goal,
-        undefined,
-        {
-          goal: submission,
-          onAdmissionFailed: () => {
-            enqueueGoalTurn(submission);
-            markAdmissionFailed();
+      request = runOutsideAgentContext(() =>
+        submitQuery(
+          submission.continuationContext,
+          SendMessageType.Goal,
+          undefined,
+          {
+            goal: submission,
+            onAdmissionFailed: () => {
+              enqueueGoalTurn(submission);
+              markAdmissionFailed();
+            },
           },
-        },
+        ),
       );
     } else if (submission.kind === 'peer') {
       // Peer envelopes skip user-input preprocessing (slash/shell/@):
@@ -544,11 +551,8 @@ export function useQueuedSubmissionDrain({
           Date.now(),
         );
       }
-      request = submitQuery(
-        submission.modelText,
-        SendMessageType.Teammate,
-        undefined,
-        {
+      request = runOutsideAgentContext(() =>
+        submitQuery(submission.modelText, SendMessageType.Teammate, undefined, {
           // Every other Teammate submitter passes the projection: the
           // record stores it, and /resume falls back to the raw parts
           // (the full envelope) without it.
@@ -571,62 +575,64 @@ export function useQueuedSubmissionDrain({
             );
             markAdmissionFailed();
           },
-        },
+        }),
       );
     } else {
-      request = submitQuery(
-        submission.modelText,
-        SendMessageType.UserQuery,
-        undefined,
-        {
-          userAdmission: { turnKey: submission.turnKey },
-          displayText: submission.displayText,
-          humanInput: submission.humanInput,
-          ...(submission.promptHook
-            ? { promptHook: submission.promptHook }
-            : {}),
-          ...(submission.hasUnknownInput ? { hasUnknownInput: true } : {}),
-          ...(submission.pasteExpansions?.size
-            ? { pasteExpansions: submission.pasteExpansions }
-            : {}),
-          ...(submission.submittedPrompt === undefined
-            ? {}
-            : { submittedPrompt: submission.submittedPrompt }),
-          // Route on the intent recorded at submit time, not the live
-          // shell-mode flag (#11626).
-          ...(submission.shellMode === undefined
-            ? {}
-            : { shellMode: submission.shellMode }),
-          onAdmissionFailed: () => {
-            // Deferred until idle, the same recovery the direct /btw
-            // path uses: admission failed because a turn is active.
-            restoreMessages(
-              [submission.modelText],
-              submission.submittedPrompt,
-              true,
-              submission.shellMode,
-              ...(submission.displayText !== undefined ||
-              submission.humanInput !== undefined ||
-              submission.promptHook !== undefined ||
-              submission.pasteExpansions?.size
-                ? ([
-                    {
-                      displayText: submission.displayText,
-                      humanInput: submission.humanInput,
-                      promptHook: submission.promptHook,
-                      ...(submission.hasUnknownInput
-                        ? { hasUnknownInput: true }
-                        : {}),
-                      ...(submission.pasteExpansions?.size
-                        ? { pasteExpansions: submission.pasteExpansions }
-                        : {}),
-                    },
-                  ] as const)
-                : ([] as const)),
-            );
-            markAdmissionFailed();
+      request = runOutsideAgentContext(() =>
+        submitQuery(
+          submission.modelText,
+          SendMessageType.UserQuery,
+          undefined,
+          {
+            userAdmission: { turnKey: submission.turnKey },
+            displayText: submission.displayText,
+            humanInput: submission.humanInput,
+            ...(submission.promptHook
+              ? { promptHook: submission.promptHook }
+              : {}),
+            ...(submission.hasUnknownInput ? { hasUnknownInput: true } : {}),
+            ...(submission.pasteExpansions?.size
+              ? { pasteExpansions: submission.pasteExpansions }
+              : {}),
+            ...(submission.submittedPrompt === undefined
+              ? {}
+              : { submittedPrompt: submission.submittedPrompt }),
+            // Route on the intent recorded at submit time, not the live
+            // shell-mode flag (#11626).
+            ...(submission.shellMode === undefined
+              ? {}
+              : { shellMode: submission.shellMode }),
+            onAdmissionFailed: () => {
+              // Deferred until idle, the same recovery the direct /btw
+              // path uses: admission failed because a turn is active.
+              restoreMessages(
+                [submission.modelText],
+                submission.submittedPrompt,
+                true,
+                submission.shellMode,
+                ...(submission.displayText !== undefined ||
+                submission.humanInput !== undefined ||
+                submission.promptHook !== undefined ||
+                submission.pasteExpansions?.size
+                  ? ([
+                      {
+                        displayText: submission.displayText,
+                        humanInput: submission.humanInput,
+                        promptHook: submission.promptHook,
+                        ...(submission.hasUnknownInput
+                          ? { hasUnknownInput: true }
+                          : {}),
+                        ...(submission.pasteExpansions?.size
+                          ? { pasteExpansions: submission.pasteExpansions }
+                          : {}),
+                      },
+                    ] as const)
+                  : ([] as const)),
+              );
+              markAdmissionFailed();
+            },
           },
-        },
+        ),
       );
     }
     void Promise.resolve(request)
