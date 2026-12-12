@@ -2265,7 +2265,12 @@ export function EnhancedTable({
   const [copiedSelection, setCopiedSelection] = useState(false);
   const [copiedCellDialog, setCopiedCellDialog] = useState(false);
   const draggingRef = useRef(false);
+  const lastTapRef = useRef<(CellDialogState & { time: number }) | null>(null);
+  useEffect(() => {
+    lastTapRef.current = null;
+  }, [isLandscapeRotated]);
   const pendingTouchSelectionRef = useRef<{
+    doubleTap: boolean;
     rowIndex: number;
     columnIndex: number;
     startX: number;
@@ -2896,6 +2901,7 @@ export function EnhancedTable({
         applyColumnWidth(current, resizingColumn.columnIndex, nextWidth),
       );
     };
+    let dragStarted = false;
     const resizeColumn = (event: MouseEvent) => {
       const axisPos = getLogicalInlinePos(event, isLandscapeRotatedRef.current);
       const deltaX = isRtl
@@ -2904,7 +2910,9 @@ export function EnhancedTable({
       // A double-click on the same handle carries a pixel or two of drift;
       // committing it would freeze a flexible column and flip the auto-fit
       // toggle into its reset branch before `dblclick` fires.
-      if (Math.abs(deltaX) <= COLUMN_RESIZE_DRAG_SLOP_PX) return;
+      if (!dragStarted && Math.abs(deltaX) <= COLUMN_RESIZE_DRAG_SLOP_PX)
+        return;
+      dragStarted = true;
       pendingResizeWidthRef.current = clampColumnWidth(
         resizingColumn.startWidth + deltaX,
       );
@@ -3454,6 +3462,7 @@ export function EnhancedTable({
     rowIndex: number,
     columnIndex: number,
   ) => {
+    const previous = lastTapRef.current;
     if (
       event.touches.length !== 1 ||
       isInteractiveSelectionTarget(event.target)
@@ -3475,6 +3484,11 @@ export function EnhancedTable({
       });
     }, TOUCH_SELECTION_HOLD_MS);
     pendingTouchSelectionRef.current = {
+      doubleTap:
+        previous !== null &&
+        previous.rowKey === visibleRows[rowIndex]?.key &&
+        previous.columnIndex === columnIndex &&
+        Date.now() - previous.time <= 350,
       rowIndex,
       columnIndex,
       startX,
@@ -3510,10 +3524,25 @@ export function EnhancedTable({
     extendSelection(cell.rowIndex, cell.columnIndex);
   };
 
-  const endTouchSelection = () => {
+  const endTouchSelection = (event: ReactTouchEvent<HTMLTableCellElement>) => {
     const pending = pendingTouchSelectionRef.current;
     if (pending) {
       cancelPendingTouchSelection();
+      const row = visibleRows[pending.rowIndex];
+      // WebKit does not reliably synthesize dblclick from two touch taps.
+      if (isLandscapeRotated && row) {
+        if (pending.doubleTap) {
+          // Otherwise WebKit sends a compatibility mousedown to the new overlay.
+          event.preventDefault();
+          openCellDialog(row.key, pending.columnIndex);
+          return;
+        }
+        lastTapRef.current = {
+          rowKey: row.key,
+          columnIndex: pending.columnIndex,
+          time: Date.now(),
+        };
+      }
       setSingleCellSelection(pending.rowIndex, pending.columnIndex);
       return;
     }
@@ -4431,6 +4460,16 @@ export function EnhancedTable({
         tableContent
       )}
       <DialogContent
+        onTouchStart={() => {
+          // Cells consume the first tap before bubbling; toolbar taps interrupt it.
+          lastTapRef.current = null;
+        }}
+        onTouchMove={(event) => {
+          // Radix's document scroll lock checks physical axes, including for
+          // nested dialogs. Held selections still need the window listener.
+          if (isLandscapeRotated && !draggingRef.current)
+            event.stopPropagation();
+        }}
         data-table-fullscreen-landscape={
           isLandscapeRotated ? 'true' : undefined
         }

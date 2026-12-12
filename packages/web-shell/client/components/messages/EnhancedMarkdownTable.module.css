@@ -146,6 +146,7 @@
 }
 
 .fullscreenTable .scroller {
+  overscroll-behavior: contain;
   flex: 1;
   min-height: 0;
   max-height: none;

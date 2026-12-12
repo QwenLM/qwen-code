@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildAdaptiveFlexibleWidths,
   computeAdaptiveColumnMetrics,
@@ -21,6 +21,18 @@ function extractShare(cssWidth: string): number {
 }
 
 describe('estimateTextWidthPx', () => {
+  it('skips segmentation for plain text without bypassing complex glyphs', () => {
+    const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment');
+    try {
+      estimateTextWidthPx('Alpha 123 中文');
+      expect(segment).not.toHaveBeenCalled();
+      estimateTextWidthPx('1️⃣');
+      expect(segment).toHaveBeenCalledWith('1️⃣');
+    } finally {
+      segment.mockRestore();
+    }
+  });
+
   it('returns 0 for empty and whitespace-only strings', () => {
     expect(estimateTextWidthPx('')).toBe(0);
     expect(estimateTextWidthPx('   \n\t  ')).toBe(0);
@@ -165,7 +177,8 @@ describe('computeAdaptiveColumnMetrics', () => {
     // plus one per U+200D.
     expect(estimateTextWidthPx('👨‍👩‍👧‍👦')).toBe(estimateTextWidthPx('👨'));
     expect(estimateTextWidthPx('👨‍👩‍👧‍👦')).toBe(15);
-    for (const glyph of ['✅', '❌', '⭐', '⚠']) {
+    expect(estimateTextWidthPx('1')).toBe(6);
+    for (const glyph of ['✅', '❌', '⭐', '⚠', '🇨🇳', '1️⃣', '#⃣', '*️⃣']) {
       expect({ glyph, width: estimateTextWidthPx(glyph) }).toEqual({
         glyph,
         width: 15,

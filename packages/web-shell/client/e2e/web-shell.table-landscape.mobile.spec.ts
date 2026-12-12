@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -20,13 +26,19 @@ const SUMMARY_TABLE_MARKDOWN = [
 async function openTableSession(
   page: Page,
   testInfo: TestInfo,
-  options: { streaming?: boolean; theme?: 'light' | 'dark' } = {},
+  options: {
+    streaming?: boolean;
+    theme?: 'light' | 'dark';
+    markdown?: string;
+  } = {},
 ) {
   const events = options.streaming
     ? [userTextEvent('Summarize the split PRs.', { id: 1 })]
     : [
         userTextEvent('Summarize the split PRs.', { id: 1 }),
-        assistantTextEvent(SUMMARY_TABLE_MARKDOWN, { id: 2 }),
+        assistantTextEvent(options.markdown ?? SUMMARY_TABLE_MARKDOWN, {
+          id: 2,
+        }),
         turnCompleteEvent('prompt-table-mobile', { id: 3 }),
       ];
 
@@ -61,6 +73,53 @@ async function openTableSession(
 }
 
 test.describe('mobile adaptive table and landscape fullscreen', () => {
+  test('scrolls through rows with a one-finger swipe in rotated fullscreen', async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    test.skip(browserName !== 'chromium', 'CDP touch input');
+    await openTableSession(page, testInfo, {
+      markdown:
+        '## PR Summary Table\n\n| A | B |\n| --- | --- |\n' +
+        '| alpha | beta |\n'.repeat(40) +
+        `| last | ${'long text '.repeat(300)} |`,
+    });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).tap();
+    const scroller = page
+      .locator('[data-table-fullscreen-landscape="true"] table')
+      .locator('..');
+    const cdp = await page.context().newCDPSession(page);
+    const swipe = async (target: Locator) => {
+      await expect(target).toBeVisible();
+      expect(await target.evaluate((el) => el.scrollTop)).toBe(0);
+      const { x, y, width, height } = (await target.boundingBox())!;
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: x + width / 3, y: y + height / 3 }],
+      });
+      for (const dx of [20, 40, 70, 100])
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: x + width / 3 + dx, y: y + height / 3 }],
+        });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+      await expect
+        .poll(() => target.evaluate((el) => el.scrollTop), { timeout: 3000 })
+        .toBeGreaterThan(0);
+    };
+    await swipe(scroller);
+    await scroller
+      .locator('td[data-row-index="40"][data-column-index="1"]')
+      .dblclick();
+    const detail = page
+      .getByRole('dialog', { name: 'Current field value' })
+      .locator('.overflow-auto');
+    await swipe(detail);
+  });
+
   test('allocates adaptive widths to mixed short and wide columns in portrait @smoke', async ({
     page,
   }, testInfo) => {
@@ -224,10 +283,13 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     // The nested cell-detail dialog is portalled into the rotated stage, whose
     // transformed DialogContent is its containing block: it must stay inside
     // the rotated frame rather than being centred on the physical viewport.
-    await dialog
-      .locator('td[data-row-index="0"][data-column-index="3"]')
-      .dblclick();
-    const cellDialog = page.getByRole('dialog').last();
+    const cell = dialog.locator(
+      'td[data-row-index="0"][data-column-index="3"]',
+    );
+    const cellDialog = page.getByRole('dialog', {
+      name: 'Current field value',
+    });
+    await cell.dblclick();
     await expect(cellDialog).toBeVisible();
     await expect(cellDialog).toContainText('移动端两行会话布局');
     const cellBox = await cellDialog.boundingBox();
@@ -240,6 +302,18 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     );
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(1);
+
+    // Use touch input rather than dblclick: WebKit need not synthesize one.
+    await cell.tap({ trial: true });
+    const box = (await cell.boundingBox())!;
+    const tap = () =>
+      page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await tap();
+    await tap();
+    await expect(cellDialog).toBeVisible();
+    await expect(cellDialog).toContainText('移动端两行会话布局');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
 
     // Physically rotating the phone to landscape clears CSS rotation so the
     // table never double-rotates.

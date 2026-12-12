@@ -86,8 +86,8 @@ Because `EnhancedMarkdownTable` only mounts when `!isStreaming`, its header and 
 ### 4. Touch Scroll vs. Touch Range Selection Disambiguation
 
 - On `touchstart` on a data cell, record the starting touch point and start a `300ms` long-press timer instead of immediately claiming `draggingRef.current = true`.
-- If the finger moves more than `8px` before `300ms`, cancel the timer and do not call `event.preventDefault()`, allowing native browser scrolling in both inline chat and landscape fullscreen.
-- If `touchend` occurs before `300ms` within `8px`, select that single cell (preserving single-cell selection and double-tap cell details).
+- If the finger moves more than `8px` before `300ms`, cancel the timer and allow native scrolling. In rotated fullscreen, stop ordinary swipes at the rotated dialog because the modal scroll lock checks physical axes. Held drags still reach the window listener. A Chromium CDP test checks scrolling in both a long table and its nested cell details.
+- A tap released within `8px` before `300ms` selects one cell. In rotated fullscreen, a second tap on the same cell starting within `350ms` opens its details directly. Cancel the second `touchend` default so a compatibility mouse event cannot dismiss the new overlay. This does not depend on WebKit synthesizing `dblclick`.
 - If the finger holds within `8px` for `300ms`, attach the non-passive `window` `touchmove` scroll-prevention listener synchronously inside the hold callback and enter drag range selection (`startSelectionAtCell`), extending the selection across cells on subsequent `touchmove` events.
 
 ## Design Decisions and Rationale
@@ -134,6 +134,8 @@ Because `EnhancedMarkdownTable` only mounts when `!isStreaming`, its header and 
    - **Estimator glyph handling.** `estimateTextWidthPx` iterates grapheme clusters (`Intl.Segmenter`) and treats BMP emoji/dingbats as wide, so a ZWJ family counts once (15px, was 83px) and ✅/❌/⭐/⚠ count as wide glyphs (15px, was 8px).
    - **Rotated popper override scoped.** The `!important` wrapper override now matches only wrappers containing `popover-content` or `dropdown-menu-content`; the cell overflow tooltip is a popper too but anchors to a hovered cell, so it is disabled while the stage is rotated (its Floating UI anchor is viewport-based and cannot be correct inside the rotated frame). `--toolbar-height` is declared once for both `.tableShell` and `.landscapePortalRoot`.
    - **Coverage hardening.** First-committed-frame rotation (layout vs passive effect), media-query and `visualViewport` re-evaluation, standard-frame auto-scroll directions, fail-closed hit-test guards in both frames, non-zero rotated shadow offsets, the content-width term in the rotated bottom bound, the RTL paired bottom bound, the 640px cap value, rotated frozen-shadow and keyboard-resize wiring, same-viewport pointer-only compression, streaming→settled on one mounted tree, plain-table identity, sub-cap auto-fit, touchmove listener removal identity, and the window `pointermove` release sequence.
+
+7. **Follow-up checks.** Printable ASCII and common Han ideographs bypass segmentation when they make up the entire line. Other lines retain grapheme segmentation, with regression cases for flags and keycaps. Resize jitter is ignored only until the first movement beyond 2px, so a drag can return to its starting width. Touch double-taps run on both mobile engines; native swiping uses Chromium CDP only.
 
 ## Acceptance Criteria
 

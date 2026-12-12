@@ -763,6 +763,18 @@ describe('mobile portrait fullscreen landscape stage', () => {
     });
     const cols = Array.from(dialog.querySelectorAll('col'));
     expect(cols[1]?.style.width).toBe('170px');
+    act(() => {
+      resizeHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientY: 210 }),
+      );
+    });
+    act(() => {
+      for (const clientY of [260, 210]) {
+        window.dispatchEvent(new MouseEvent('mousemove', { clientY }));
+      }
+      window.dispatchEvent(new MouseEvent('mouseup'));
+    });
+    expect(cols[1]?.style.width).toBe('170px');
 
     // Keyboard resize on an unresized column reads the header's rotated inline
     // size (rect.height = 133), not rect.width (40).
@@ -1041,6 +1053,41 @@ describe('touch scroll vs tap vs long-press range selection', () => {
       </EnhancedMarkdownTable>,
     );
   }
+
+  it('opens rotated details only for successive quick taps on the same cell', () => {
+    vi.useFakeTimers();
+    setViewport(390, 844, true);
+    const { container, portalRoot } = renderSimpleTable();
+    clickButton(container, 'Fullscreen');
+    const cells = portalRoot.querySelectorAll('td[data-row-index="0"]');
+    const tap = (cell: Element, swipe = false) => {
+      act(() => {
+        cell.dispatchEvent(
+          touchEvent('touchstart', [{ clientX: 10, clientY: 20 }]),
+        );
+        if (swipe) {
+          cell.dispatchEvent(
+            touchEvent('touchmove', [{ clientX: 50, clientY: 20 }]),
+          );
+        }
+        cell.dispatchEvent(touchEvent('touchend', []));
+      });
+    };
+    const details = () =>
+      portalRoot.textContent?.includes('Current field value');
+    tap(cells[0]!);
+    tap(cells[1]!);
+    vi.advanceTimersByTime(500);
+    tap(cells[1]!);
+    tap(cells[1]!, true);
+    tap(cells[1]!);
+    expect(details()).toBe(false);
+    tap(portalRoot.querySelector('button[aria-label="Table density"]')!);
+    tap(cells[1]!);
+    expect(details()).toBe(false);
+    tap(cells[1]!);
+    expect(details()).toBe(true);
+  });
 
   it('does not hijack single-finger touch swipes for scrolling', () => {
     vi.useFakeTimers();

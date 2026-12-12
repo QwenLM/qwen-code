@@ -89,9 +89,8 @@ function isWideCodePoint(codePoint: number): boolean {
 
 // One rendered glyph per grapheme: a ZWJ family emoji is a single wide glyph,
 // not one contribution per component plus one per U+200D.
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, {
-  granularity: 'grapheme',
-});
+const GRAPHEME_SEGMENTER =
+  typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : undefined;
 
 /**
  * Estimates the single-line rendered pixel width of text at the table font size.
@@ -105,9 +104,15 @@ export function estimateTextWidthPx(text: string): number {
     const line = rawLine.trim();
     if (!line) continue;
     let width = 0;
-    for (const { segment } of GRAPHEME_SEGMENTER.segment(line)) {
+    // Printable ASCII and unified ideographs are already single-code-point
+    // graphemes. Avoid allocating a SegmentData object per character there.
+    const glyphs = /^[ -~\u3400-\u4dbf\u4e00-\u9fff]+$/.test(line)
+      ? line
+      : (GRAPHEME_SEGMENTER?.segment(line) ?? line);
+    for (const glyph of glyphs) {
+      const segment = typeof glyph === 'string' ? glyph : glyph.segment;
       const codePoint = segment.codePointAt(0) ?? 0;
-      if (isWideCodePoint(codePoint)) {
+      if (isWideCodePoint(codePoint) || segment.endsWith('\u20e3')) {
         width += TABLE_FONT_SIZE_PX * 1.06;
       } else if (NARROW_ASCII_RE.test(segment)) {
         width += TABLE_FONT_SIZE_PX * 0.42;
