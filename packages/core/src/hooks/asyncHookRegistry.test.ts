@@ -5,7 +5,9 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { Config } from '../config/config.js';
 import { AsyncHookRegistry, generateHookId } from './asyncHookRegistry.js';
+import { HookRunner } from './hookRunner.js';
 import { HookEventName } from './types.js';
 
 type HookEntry = Parameters<AsyncHookRegistry['register']>[0];
@@ -52,9 +54,13 @@ describe('AsyncHookRegistry', () => {
     ]);
   });
 
-  it('ignores an old SessionEnd hook registered after the session switch', () => {
+  it('uses the current HookRunner session for late SessionEnd registrations', () => {
     let sessionId = 'session-1';
-    const hooks = new AsyncHookRegistry({ getSessionId: () => sessionId });
+    const runner = new HookRunner([], {
+      getSessionId: () => sessionId,
+      getAllowPrivateNetworkHooks: () => false,
+    } as Config);
+    const hooks = runner.getAsyncRegistry();
     sessionId = 'session-2';
     hooks.resetDelivery();
     hooks.register(

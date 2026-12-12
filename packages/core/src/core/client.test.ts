@@ -1558,7 +1558,7 @@ describe('Gemini Client (client.ts)', () => {
     });
 
     /** Complete a background hook whose additionalContext is pending. */
-    const installAsyncOutput = (additionalContext: string) => {
+    const completedHook = (additionalContext: string) => {
       const registry = new AsyncHookRegistry();
       registry.register({
         hookId: 'bg-1',
@@ -1573,6 +1573,11 @@ describe('Gemini Client (client.ts)', () => {
         stderr: '',
       });
       registry.complete('bg-1');
+      return registry;
+    };
+
+    const installAsyncOutput = (context: string) => {
+      const registry = completedHook(context);
       vi.mocked(mockConfig.getHookSystem).mockReturnValue({
         getAsyncRegistry: () => registry,
         getPendingAsyncOutput: () => registry.getPendingOutput(),
@@ -1582,20 +1587,7 @@ describe('Gemini Client (client.ts)', () => {
 
     /** A stamped async part (as the drain builds it), for seeding a stripped entry. */
     const stampedAsyncPart = (context: string) => {
-      const reg = new AsyncHookRegistry();
-      reg.register({
-        hookId: 'stamp-1',
-        hookName: 'Background Hook',
-        hookEvent: HookEventName.PostToolUse,
-        sessionId: 'session-1',
-        startTime: Date.now(),
-        timeout: 60000,
-        stdout: JSON.stringify({
-          hookSpecificOutput: { additionalContext: context },
-        }),
-        stderr: '',
-      });
-      reg.complete('stamp-1');
+      const reg = completedHook(context);
       return drainAsyncHookContextPart({
         getPendingAsyncOutput: () => reg.getPendingOutput(),
       })!;
@@ -1879,18 +1871,20 @@ describe('Gemini Client (client.ts)', () => {
       );
     });
 
-    it('retains the block when the send exits before the push; the next send delivers it', async () => {
-      // A chat-side pre-push exit consumes the block at the drain but never
-      // pushes it; the push-snapshot settlement must retain it, not lose it.
-      installAsyncOutput('survives a pre-push exit');
+    const failBeforePush = async (context: string, promptId: string) => {
+      installAsyncOutput(context);
       mockTurnRunFn.mockImplementationOnce(() => {
         throw new Error('chat pre-push failure');
       });
-      await expect(
-        run([{ text: 'first' }], 'prompt-prepush', {
-          type: SendMessageType.UserQuery,
-        }),
-      ).rejects.toThrow('chat pre-push failure');
+      await expect(run([{ text: 'first' }], promptId)).rejects.toThrow(
+        'chat pre-push failure',
+      );
+    };
+
+    it('retains the block when the send exits before the push; the next send delivers it', async () => {
+      // A chat-side pre-push exit consumes the block at the drain but never
+      // pushes it; the push-snapshot settlement must retain it, not lose it.
+      await failBeforePush('survives a pre-push exit', 'prompt-prepush');
       await run([{ text: 'second' }], 'prompt-after-prepush', {
         type: SendMessageType.UserQuery,
       });
@@ -1898,35 +1892,48 @@ describe('Gemini Client (client.ts)', () => {
     });
 
     it('drops retained and queued hook output on chat reset', async () => {
-      installAsyncOutput('old retained');
-      mockTurnRunFn.mockImplementationOnce(() => {
-        throw new Error('chat pre-push failure');
-      });
-      const options = { type: SendMessageType.UserQuery };
-      await expect(run([{ text: 'first' }], 'old', options)).rejects.toThrow(
-        'chat pre-push failure',
-      );
+      await failBeforePush('old retained', 'old');
       const queued = installAsyncOutput('old queued');
       await client.resetChat();
       expect(queued.hasPendingOutput()).toBe(false);
       installAsyncOutput('fresh context');
-      await run([{ text: 'next' }], 'new', options);
+      await run([{ text: 'next' }], 'new');
       const text = getLastTurnRequestText();
       expect(text).toContain('fresh context');
       expect(text).not.toContain('old retained');
       expect(text).not.toContain('old queued');
     });
 
-    it('a retained block is not consumed by a side send', async () => {
-      installAsyncOutput('retained owned block');
-      mockTurnRunFn.mockImplementationOnce(() => {
-        throw new Error('chat pre-push failure');
+    it('does not drain new hooks when a pending send resumes after reset', async () => {
+      vi.mocked(mockConfig.assertCanStartTurn).mockImplementationOnce(
+        async () => {
+          await client.resetChat();
+          installAsyncOutput('new context');
+        },
+      );
+      await run([{ text: 'first' }], 'old');
+      expect(getLastTurnRequestText()).not.toContain('new context');
+      await run([{ text: 'next' }], 'new');
+      expect(getLastTurnRequestText()).toContain('new context');
+    });
+
+    it('does not retain unpushed output across a mid-stream reset', async () => {
+      installAsyncOutput('old context');
+      mockTurnRunFn.mockImplementationOnce(async function* () {
+        await client.resetChat();
+        installAsyncOutput('new context');
+        yield* textTurn('done');
       });
-      await expect(
-        run([{ text: 'first' }], 'prompt-retain', {
-          type: SendMessageType.UserQuery,
-        }),
-      ).rejects.toThrow('chat pre-push failure');
+      await run([{ text: 'first' }], 'old');
+      expect(getLastTurnRequestText()).toContain('old context');
+      await run([{ text: 'next' }], 'new');
+      const text = getLastTurnRequestText();
+      expect(text).not.toContain('old context');
+      expect(text.match(/new context/g)).toHaveLength(1);
+    });
+
+    it('a retained block is not consumed by a side send', async () => {
+      await failBeforePush('retained owned block', 'prompt-retain');
       // The side send is gated; it must not re-attach/consume the retained block.
       await run([{ text: '/btw question' }], 'prompt-retain-side', {
         type: SendMessageType.UserQuery,
