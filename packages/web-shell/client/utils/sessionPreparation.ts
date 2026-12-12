@@ -20,6 +20,7 @@ type CreatedPromptSession = {
   worktree?: { slug: string; path: string; branch: string };
   branch?: { name: string; baseBranch: string };
   modelApplied?: boolean;
+  planModeApplied?: boolean;
   updateMetadata?: DaemonSessionClient['updateMetadata'];
 };
 
@@ -31,6 +32,7 @@ type PromptSessionActions = {
     modelServiceId?: string;
     startupConfig?: SessionStartupConfig;
     approvalMode?: DaemonApprovalMode;
+    planMode?: boolean;
     sourceType?: string;
     worktree?: { slug?: string };
     branch?: { name: string };
@@ -146,22 +148,40 @@ export async function createAndAttachSessionForPrompt({
       ? { sourceVersion, getCurrentSourceVersion }
       : {};
   // The SDK verifies that startupConfig was applied before returning. Older
-  // backends keep the existing post-create reasoning setter.
-  const standaloneStartupConfig =
-    sessionContext?.kind === 'standalone' &&
-    supportsSessionStartupConfig &&
-    modelId &&
-    reasoningEffort !== undefined
-      ? { modelServiceId: modelId, reasoningEffort }
+  // backends without `session_startup_config` keep the post-create model and
+  // reasoning setters as a fallback.
+  const isStandalone = sessionContext?.kind === 'standalone';
+  const normalizedModelId = modelId?.trim() || undefined;
+  const resolvedStartupConfig: SessionStartupConfig | undefined = startupConfig
+    ? {
+        ...startupConfig,
+        ...(supportsSessionStartupConfig &&
+        reasoningEffort !== undefined &&
+        startupConfig.reasoningEffort === undefined
+          ? { reasoningEffort }
+          : {}),
+      }
+    : supportsSessionStartupConfig &&
+        normalizedModelId &&
+        (!isStandalone || reasoningEffort !== undefined)
+      ? {
+          modelServiceId: normalizedModelId,
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+        }
       : undefined;
+  const sendPlanModeAtCreate =
+    sessionContext?.kind !== 'standalone' &&
+    planMode &&
+    approvalMode !== undefined &&
+    approvalMode !== 'plan';
   const created = await sessionActions.createSession(
     sessionContext?.kind === 'standalone'
       ? {
           sessionContext,
-          ...(standaloneStartupConfig
-            ? { startupConfig: standaloneStartupConfig }
-            : modelId
-              ? { modelServiceId: modelId }
+          ...(resolvedStartupConfig
+            ? { startupConfig: resolvedStartupConfig }
+            : normalizedModelId
+              ? { modelServiceId: normalizedModelId }
               : {}),
           ...(approvalMode ? { approvalMode } : {}),
           keepOnNavigation: true,
@@ -173,8 +193,11 @@ export async function createAndAttachSessionForPrompt({
           getCurrentWorkspaceCwd,
           sessionContext,
           sourceType: sessionSourceType,
-          ...(startupConfig ? { startupConfig } : {}),
+          ...(resolvedStartupConfig
+            ? { startupConfig: resolvedStartupConfig }
+            : {}),
           ...(approvalMode ? { approvalMode } : {}),
+          ...(sendPlanModeAtCreate ? { planMode: true } : {}),
           ...(worktree ? { worktree } : {}),
           ...(branch ? { branch } : {}),
           keepOnNavigation: true,
@@ -187,6 +210,7 @@ export async function createAndAttachSessionForPrompt({
     worktree: worktreeInfo,
     branch: branchInfo,
     modelApplied,
+    planModeApplied,
   } = created;
   onSessionAllocated?.(sessionId);
   const getDetachedSession = () =>
@@ -254,32 +278,37 @@ export async function createAndAttachSessionForPrompt({
     // model (the outer catch releases the session); without one we warn and
     // keep the session on the agent default model.
     if (
-      modelId &&
+      normalizedModelId &&
+      !resolvedStartupConfig &&
       sessionContext?.kind === 'standalone' &&
       modelApplied === false
     ) {
       if (reasoningEffort) {
         preparationStep = 'confirm the requested model was applied';
         throw new Error(
-          `The requested model ${modelId} was not applied to the standalone session; it is running on the agent default model.`,
+          `The requested model ${normalizedModelId} was not applied to the standalone session; it is running on the agent default model.`,
         );
       }
       warn(
-        `[WebShell] standalone session is running on the agent default model: failed to apply ${modelId} at spawn.`,
+        `[WebShell] standalone session is running on the agent default model: failed to apply ${normalizedModelId} at spawn.`,
       );
     }
-    if (modelId && sessionContext?.kind !== 'standalone') {
+    if (
+      normalizedModelId &&
+      !resolvedStartupConfig &&
+      sessionContext?.kind !== 'standalone'
+    ) {
       preparationStep = 'set model for new session';
       const detachedSession = getDetachedSession();
       try {
-        if (detachedSession) await detachedSession.setModel(modelId);
-        else await sessionActions.setModel(modelId);
+        if (detachedSession) await detachedSession.setModel(normalizedModelId);
+        else await sessionActions.setModel(normalizedModelId);
       } catch (error) {
         if (reasoningEffort) throw error;
         warn('[WebShell] failed to set model for new session:', error);
       }
     }
-    if (planMode) {
+    if (planMode && !(sendPlanModeAtCreate && planModeApplied === true)) {
       preparationStep = 'enable Plan for new session';
       const detachedSession = getDetachedSession();
       if (
@@ -311,7 +340,10 @@ export async function createAndAttachSessionForPrompt({
         throw new Error('Daemon did not confirm Plan mode.');
       }
     }
-    if (reasoningEffort && !standaloneStartupConfig) {
+    if (
+      reasoningEffort &&
+      resolvedStartupConfig?.reasoningEffort === undefined
+    ) {
       preparationStep = 'set reasoning effort';
       const detachedSession = getDetachedSession();
       const reasoningOptions = {

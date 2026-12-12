@@ -14,6 +14,7 @@ import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import {
   applySessionStartupConfig,
   parseSessionStartupConfig,
+  validateStartupPlanMode,
 } from './session-startup-config.js';
 
 const startupConfig = {
@@ -398,5 +399,64 @@ describe('session startup configuration', () => {
     } finally {
       await bridge.shutdown();
     }
+  });
+});
+
+describe('validateStartupPlanMode', () => {
+  it('accepts undefined planMode', () => {
+    expect(() => validateStartupPlanMode({})).not.toThrow();
+    expect(() =>
+      validateStartupPlanMode({ planMode: undefined }),
+    ).not.toThrow();
+  });
+
+  it('accepts boolean planMode with a non-plan approvalMode', () => {
+    expect(() =>
+      validateStartupPlanMode({ planMode: true, approvalMode: 'default' }),
+    ).not.toThrow();
+    expect(() =>
+      validateStartupPlanMode({ planMode: false, approvalMode: 'yolo' }),
+    ).not.toThrow();
+  });
+
+  it('rejects non-boolean planMode', () => {
+    expect(() =>
+      validateStartupPlanMode({
+        planMode: 'true' as unknown as boolean,
+        approvalMode: 'default',
+      }),
+    ).toThrow('`planMode` must be a boolean with a non-plan approvalMode');
+  });
+
+  it('rejects planMode without approvalMode', () => {
+    expect(() => validateStartupPlanMode({ planMode: true })).toThrow(
+      '`planMode` must be a boolean with a non-plan approvalMode',
+    );
+  });
+
+  it('rejects planMode with approvalMode "plan"', () => {
+    expect(() =>
+      validateStartupPlanMode({ planMode: true, approvalMode: 'plan' }),
+    ).toThrow('`planMode` must be a boolean with a non-plan approvalMode');
+  });
+
+  it('rejects planMode with sessionScope "single"', () => {
+    expect(() =>
+      validateStartupPlanMode({
+        planMode: true,
+        approvalMode: 'default',
+        sessionScope: 'single',
+      }),
+    ).toThrow('`planMode` cannot be combined with sessionScope "single"');
+  });
+
+  it('accepts planMode with sessionScope "thread"', () => {
+    expect(() =>
+      validateStartupPlanMode({
+        planMode: true,
+        approvalMode: 'default',
+        sessionScope: 'thread',
+      }),
+    ).not.toThrow();
   });
 });

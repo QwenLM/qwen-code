@@ -702,6 +702,10 @@ export class DaemonSessionClient {
     return this.session.modelApplied;
   }
 
+  get planModeApplied(): DaemonSession['planModeApplied'] {
+    return this.session.planModeApplied;
+  }
+
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
     return this.session.startupConfigApplied;
   }

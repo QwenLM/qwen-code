@@ -9,6 +9,7 @@ import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   applySessionStartupConfig,
   parseSessionStartupConfig,
+  validateStartupPlanMode,
   type SessionStartupConfig,
 } from './session-startup-config.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
@@ -5767,6 +5768,7 @@ export function createSessionControlPlane(
     startupConfig?: SessionStartupConfig,
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
+    planMode?: boolean,
   ): Promise<BridgeSession> {
     const { initialCwd, onFailedSpawnTeardown } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
@@ -6230,7 +6232,13 @@ export function createSessionControlPlane(
 
       if (approvalMode) {
         try {
-          await applyApprovalMode(entry, approvalMode, false, clientId);
+          await applyApprovalMode(
+            entry,
+            approvalMode,
+            false,
+            clientId,
+            planMode,
+          );
         } catch (err) {
           try {
             await closeSessionImpl(entry.sessionId, undefined, {
@@ -6283,6 +6291,7 @@ export function createSessionControlPlane(
           ? { parentSessionPersisted: parentSessionPersisted === true }
           : {}),
         ...(modelApplied !== undefined ? { modelApplied } : {}),
+        ...(planMode === true && approvalMode ? { planModeApplied: true } : {}),
         ...(startupConfigApplied ? { startupConfigApplied } : {}),
         ...(entry.worktree ? { worktree: entry.worktree } : {}),
         ...(entry.branch ? { branch: entry.branch } : {}),
@@ -11279,8 +11288,11 @@ export function createSessionControlPlane(
         throw new InvalidSessionScopeError(req.sessionScope);
       }
       const startupConfig = parseSessionStartupConfig(req.startupConfig, req);
+      validateStartupPlanMode(req);
       const effectiveScope =
-        req.sessionId !== undefined || startupConfig !== undefined
+        req.sessionId !== undefined ||
+        startupConfig !== undefined ||
+        req.planMode !== undefined
           ? 'thread'
           : (req.sessionScope ?? defaultSessionScope);
       const source = parseSessionSource(req.sourceType, req.sourceId);
@@ -11651,6 +11663,7 @@ export function createSessionControlPlane(
         startupConfig,
         req.mcpServers,
         req,
+        req.planMode,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel

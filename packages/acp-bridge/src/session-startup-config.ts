@@ -198,3 +198,23 @@ export async function applySessionStartupConfig(
           : { state: 'enabled', effort: selection },
   };
 }
+
+export function validateStartupPlanMode(req: {
+  planMode?: unknown;
+  approvalMode?: string;
+  sessionScope?: string;
+}): void {
+  if (req.planMode === undefined) return;
+  if (
+    typeof req.planMode !== 'boolean' ||
+    !req.approvalMode ||
+    req.approvalMode === 'plan'
+  ) {
+    throw new Error(
+      '`planMode` must be a boolean with a non-plan approvalMode',
+    );
+  }
+  if (req.sessionScope === 'single') {
+    throw new Error('`planMode` cannot be combined with sessionScope "single"');
+  }
+}
