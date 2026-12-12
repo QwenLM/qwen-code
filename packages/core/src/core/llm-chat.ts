@@ -45,6 +45,11 @@ import {
   type HeartbeatInfo,
 } from '../utils/retry.js';
 import { beginRetryWait } from '../utils/retry-wait.js';
+import {
+  buildRequestOverrides,
+  snapshotBoundRoute,
+  type RequestOverrides,
+} from './bound-route.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
   appendPermissionContext,
@@ -86,9 +91,7 @@ import {
 import type { ResolvedGeneratorForModel } from './baseLlmClient.js';
 import type { Config } from '../config/config.js';
 import type {
-  ContentGenerator,
   ContentGeneratorConfig,
-  ContentGeneratorConfigSources,
   InputModalities,
   PromptCacheSharingParameters,
 } from './contentGenerator.js';
@@ -3739,14 +3742,12 @@ export class LlmChat {
     ) {
       throw new Error(SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE);
     }
-    // Both arms are one call: for a non-exact send `exactRoute` is
-    // undefined, and `resolvedModelIdentity`'s second parameter defaults to
-    // `getContentGeneratorConfig()` — including when passed an explicit
-    // undefined. Keeping a single call site means a future change to how
-    // the request route is identified cannot drift between the arms.
+    const boundRoute = exactRoute ? undefined : snapshotBoundRoute(this.config);
+    const routeConfig =
+      exactRoute?.contentGeneratorConfig ?? boundRoute?.contentGeneratorConfig;
     const requestRouteKey = this.config.getModelRouteIdentity(
       model,
-      exactRoute?.contentGeneratorConfig,
+      routeConfig,
     );
     // Counts recorded for a route other than this request's target must not
     // anchor its admission/clamp/compression decisions (#9454). Comparing
@@ -3757,8 +3758,7 @@ export class LlmChat {
     // route key so a later turn back on that route restores them (#9506).
     this.adoptTokenCountsForRoute(requestRouteKey);
     const requestModalities =
-      exactRoute?.contentGeneratorConfig.modalities ??
-      this.config.getEffectiveInputModalities();
+      routeConfig?.modalities ?? this.config.getEffectiveInputModalities();
 
     const previousSend = this.sendPromise;
     let streamDoneResolver: () => void;
@@ -3804,8 +3804,7 @@ export class LlmChat {
     // defaultOutputCeiling(model) (the model's output limit clipped to
     // OUTPUT_TOKEN_CEILING).
     const cgConfigForThresholds =
-      exactRoute?.contentGeneratorConfig ??
-      this.config.getContentGeneratorConfig();
+      routeConfig ?? this.config.getContentGeneratorConfig();
     const parsedEnvMaxTokensForClamp = parsePositiveIntegerEnvValue(
       process.env['QWEN_CODE_MAX_OUTPUT_TOKENS'],
     );
@@ -4670,21 +4669,12 @@ export class LlmChat {
         let suppressNextRetryEvent = false;
         let streamYieldedAnyChunk = false;
 
-        // Read per-config overrides; fall back to built-in defaults.
-        const cgConfig =
-          exactRoute?.contentGeneratorConfig ??
-          self.config.getContentGeneratorConfig();
-        const requestOverrides = exactRoute
-          ? {
-              contentGenerator: exactRoute.contentGenerator,
-              contentGeneratorConfig: exactRoute.contentGeneratorConfig,
-              configSources: exactRoute.configSources,
-              retryAuthType: exactRoute.retryAuthType,
-              retryErrorCodes: exactRoute.retryErrorCodes,
-              allowPersistentRetry:
-                options?.preparedRequest?.allowPersistentRetry === true,
-            }
-          : undefined;
+        const cgConfig = routeConfig ?? self.config.getContentGeneratorConfig();
+        const requestOverrides = buildRequestOverrides(
+          exactRoute,
+          boundRoute,
+          options?.preparedRequest?.allowPersistentRetry === true,
+        );
         const maxRateLimitRetries =
           cgConfig?.maxRetries ?? RATE_LIMIT_RETRY_OPTIONS.maxRetries;
         const retryInitialDelayMs =
@@ -6375,6 +6365,7 @@ export class LlmChat {
             model,
             message: parts,
             contextWindowSize:
+              routeConfig?.contextWindowSize ??
               self.config.getContentGeneratorConfig()?.contextWindowSize,
             ...(turnGoalContext ? { goalContext: { ...turnGoalContext } } : {}),
           };
@@ -6445,14 +6436,7 @@ export class LlmChat {
     requestContents: Content[],
     params: SendMessageParameters,
     prompt_id: string,
-    overrides?: {
-      contentGenerator: ContentGenerator;
-      contentGeneratorConfig?: ContentGeneratorConfig;
-      configSources?: ContentGeneratorConfigSources;
-      retryAuthType?: string;
-      retryErrorCodes?: readonly number[];
-      allowPersistentRetry?: boolean;
-    },
+    overrides?: RequestOverrides,
     routeKey = this.currentRouteKey(),
     goalContext?: GoalTurnPermit,
     transportContinuationPrefix?: Part[],
@@ -6580,10 +6564,9 @@ export class LlmChat {
       onModelRequestDispatched?.();
       return generator.generateContentStream(request, prompt_id);
     };
-    const cgConfig = this.config.getContentGeneratorConfig();
-    const authType = overrides?.retryAuthType ?? cgConfig?.authType;
+    const authType = overrides?.retryAuthType ?? actualConfig?.authType;
     const extraRetryErrorCodes =
-      overrides?.retryErrorCodes ?? cgConfig?.retryErrorCodes;
+      overrides?.retryErrorCodes ?? actualConfig?.retryErrorCodes;
     // Fallback models never enter persistent retry mode — persistent mode
     // is the caller's explicit opt-in for the primary model only.
     const persistentMode =

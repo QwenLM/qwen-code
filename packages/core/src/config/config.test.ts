@@ -9,6 +9,7 @@ import {
   getHookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import type { Mock } from 'vitest';
 import { mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
@@ -43,6 +44,7 @@ import {
 } from './config.js';
 import {
   AGENT_LOOP_SURFACES,
+  LEGACY_LOOP_REMOVED,
   UNIFIED_SURFACE_DEFAULTS,
   EVENT_BUS_SURFACE_DEFAULTS,
   type AgentLoopSurface,
@@ -55,6 +57,7 @@ const KERNEL_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
   'headless',
   'acp',
   'ink',
+  'opentui',
   'agent-core',
 ]);
 
@@ -65,6 +68,8 @@ const ON_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
   'ink',
   'opentui',
   'agent-core',
+  'speculation',
+  'hosted',
 ]);
 import { Storage } from './storage.js';
 import { ideContextStore } from '../ide/ideContext.js';
@@ -7984,7 +7989,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to on for headless, ACP, the Ink TUI and AgentCore and off for every other surface', () => {
+      it('defaults to on for headless, ACP, both TUIs and AgentCore and off for every other surface', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().isEventBusAgentLoopEnabled(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface),
@@ -8053,6 +8058,37 @@ describe('Server Config (config.ts)', () => {
       });
     });
 
+    describe('isStreamingToolDispatchEnabled', () => {
+      it('defaults to off and honors setting and env overrides', () => {
+        vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', undefined);
+        expect(makeConfig().isStreamingToolDispatchEnabled()).toBe(false);
+        expect(
+          makeConfig({
+            streamingToolDispatch: true,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(true);
+        expect(
+          makeConfig({
+            streamingToolDispatch: false,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(false);
+
+        vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', '1');
+        expect(
+          makeConfig({
+            streamingToolDispatch: false,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(true);
+
+        vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', '0');
+        expect(
+          makeConfig({
+            streamingToolDispatch: true,
+          }).isStreamingToolDispatchEnabled(),
+        ).toBe(false);
+      });
+    });
+
     describe('modelAvailabilityTracking', () => {
       it('defaults to off', () => {
         expect(makeConfig().isModelAvailabilityTrackingEnabled()).toBe(false);
@@ -8098,7 +8134,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to on for headless, ACP, both TUIs and AgentCore and off for every other surface', () => {
+      it('defaults to on for every surface', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(
             ON_BY_DEFAULT.has(surface),
@@ -8106,7 +8142,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['headless', 'acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['speculation', 'hosted'] as const)(
         'keeps %s on its own loop when the setting is false',
         (surface) => {
           expect(
@@ -8117,7 +8153,7 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['headless', 'acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['speculation', 'hosted'] as const)(
         'keeps %s on its own loop when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
@@ -8127,16 +8163,29 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
+      it.each([...LEGACY_LOOP_REMOVED])(
+        'keeps %s on the shared loop whatever the setting and the environment say',
+        (surface) => {
+          const off = makeConfig({ unifiedAgentLoopEnabled: false });
+          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
+          expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
+          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          expect(off.getAgentLoopPath(surface)).not.toBe('legacy');
+        },
+      );
+
       it('honors the constructor parameter', () => {
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: true,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(true);
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: false,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(false);
       });
 
@@ -8145,7 +8194,7 @@ describe('Server Config (config.ts)', () => {
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: false,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(true);
       });
 
@@ -8154,26 +8203,32 @@ describe('Server Config (config.ts)', () => {
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: true,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(false);
       });
 
       it('forces only the surfaces named in an env list', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'acp=0,ink=0');
+        vi.stubEnv(
+          'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+          'speculation=0,opentui=0',
+        );
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('acp')).toBe(false);
-        expect(config.isUnifiedAgentLoopEnabled('ink')).toBe(false);
-        // Unnamed surfaces fall back to their own defaults.
-        expect(config.isUnifiedAgentLoopEnabled('headless')).toBe(true);
+        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
+        // A surface without its own loop ignores its entry, and an unnamed
+        // surface falls back to its own default.
         expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(true);
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
 
       it('resolves each surface independently', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'speculation');
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted=0');
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(true);
         expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(true);
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'speculation=0');
+        const off = makeConfig();
+        expect(off.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
+        expect(off.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
     });
 
@@ -8196,23 +8251,22 @@ describe('Server Config (config.ts)', () => {
         // table is flipped — re-merging the two tables reds this case.
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        UNIFIED_SURFACE_DEFAULTS.speculation = true;
+        // The tables disagree, so a merged table cannot satisfy both reads.
+        EVENT_BUS_SURFACE_DEFAULTS.hosted = true;
+        UNIFIED_SURFACE_DEFAULTS.hosted = false;
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(true);
-        expect(config.isEventBusAgentLoopEnabled('speculation')).toBe(
-          savedEventBus.speculation,
-        );
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(true);
       });
 
       it('flipping an event-bus surface default does not flip the unified default', () => {
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        EVENT_BUS_SURFACE_DEFAULTS.speculation = true;
+        UNIFIED_SURFACE_DEFAULTS.hosted = true;
+        EVENT_BUS_SURFACE_DEFAULTS.hosted = false;
         const config = makeConfig();
-        expect(config.isEventBusAgentLoopEnabled('speculation')).toBe(true);
-        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(
-          savedUnified.speculation,
-        );
+        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
     });
 
@@ -8223,7 +8277,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to the kernel for headless, ACP, the Ink TUI and AgentCore, shared for OpenTUI, and legacy elsewhere', () => {
+      it('defaults to the kernel for headless, ACP, both TUIs and AgentCore, and shared for speculation and the Hosted Harness', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().getAgentLoopPath(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface)
@@ -8259,20 +8313,20 @@ describe('Server Config (config.ts)', () => {
 
       it('stays legacy when only the kernel switch is on', () => {
         expect(
-          makeConfig({ eventBusAgentLoopEnabled: true }).getAgentLoopPath(
-            'hosted',
-          ),
+          makeConfig({
+            unifiedAgentLoopEnabled: false,
+            eventBusAgentLoopEnabled: true,
+          }).getAgentLoopPath('hosted'),
         ).toBe('legacy');
       });
 
       it('follows the env overrides that drive the switches', () => {
-        // Hosted's shared loop is off by default and the setting turns the
-        // kernel off, so each env override shows.
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted');
+        // The setting turns the kernel off, so each env override shows.
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted=0');
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', 'acp');
         const config = makeConfig({ eventBusAgentLoopEnabled: false });
         expect(config.getAgentLoopPath('acp')).toBe('kernel');
-        expect(config.getAgentLoopPath('hosted')).toBe('shared');
+        expect(config.getAgentLoopPath('hosted')).toBe('legacy');
         expect(config.getAgentLoopPath('opentui')).toBe('shared');
       });
 
@@ -8801,7 +8855,7 @@ describe('Server Config (config.ts)', () => {
     it('reports static overrides for the resolved configured tiered route', () => {
       const config = makeConfig();
       const cfg: ContentGeneratorConfig = {
-        model: 'qwen3.8-flash',
+        model: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         reasoning: { effort: 'low' },
@@ -10861,6 +10915,7 @@ describe('Server Config (config.ts)', () => {
     [
       {
         cwd: NEW_DIR,
+        projectRoot: NEW_DIR,
         name: sessionRegistry.deriveSessionName(NEW_DIR, sessionId),
       },
       sessionRegistry.SHARED_RECORD_SLOT,
@@ -10947,6 +11002,75 @@ describe('Server Config (config.ts)', () => {
     );
     expect(config.getWorkingDir()).toBe(NEW_DIR);
     expect(config.getProjectMemoryOwner()).toEqual(owner);
+  });
+
+  it('anchors storage, plansDir, savePlan, CronScheduler, stale-worktree sweep, and ExtensionManager to storageTargetDir when starting directly in a worktree cwd', async () => {
+    const workspaceRoot = path.resolve('/test/dir');
+    const worktreeRoot = path.join(workspaceRoot, '.qwen', 'worktrees', 'wt-1');
+    const absPlansDir = path.join(workspaceRoot, 'plans');
+    const config = makeConfig({
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: absPlansDir,
+    });
+
+    expect(config.getTargetDir()).toBe(worktreeRoot);
+    expect(config.getCwd()).toBe(worktreeRoot);
+    expect(config.getWorkingDir()).toBe(worktreeRoot);
+    expect(config.getWorkspaceContext().getDirectories()[0]).toBe(worktreeRoot);
+    expect(config.storage.getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getSessionService().getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getPlansDir()).toBe(absPlansDir);
+    expect(config.getPlanFilePath()).toContain(absPlansDir);
+    expect(() => config.savePlan('# Worktree Plan')).not.toThrow();
+    expect(
+      (config.getCronScheduler() as unknown as { projectRoot: string })
+        .projectRoot,
+    ).toBe(workspaceRoot);
+    expect(
+      (config.getExtensionManager() as unknown as { workspaceDir: string })
+        .workspaceDir,
+    ).toBe(workspaceRoot);
+
+    const debugSpy = vi.spyOn(
+      (
+        config as unknown as {
+          debugLogger: { debug: (...a: unknown[]) => void };
+        }
+      ).debugLogger,
+      'debug',
+    );
+    await config.initialize({ skipMcpDiscovery: true });
+    await vi.waitFor(() => {
+      expect(debugSpy).toHaveBeenCalledWith(
+        `Stale worktree sweep skipped: ${path.join(workspaceRoot, '.qwen', 'worktrees')} does not exist`,
+      );
+    });
+    expect(debugSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining(path.join(worktreeRoot, '.qwen', 'worktrees')),
+    );
+    debugSpy.mockRestore();
+
+    const relativePlansConfig = makeConfig({
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: './custom-plans',
+    });
+    expect(relativePlansConfig.getPlansDir()).toBe(
+      path.join(workspaceRoot, 'custom-plans'),
+    );
+    expect(() => relativePlansConfig.savePlan('# Relative Plan')).not.toThrow();
+
+    expect(() =>
+      makeConfig({
+        targetDir: worktreeRoot,
+        cwd: worktreeRoot,
+        storageTargetDir: workspaceRoot,
+        plansDirectory: path.resolve('/outside/plans'),
+      }),
+    ).toThrow('plansDirectory must resolve within the project root');
   });
 
   it('relocateWorkingDirectory should update the session working roots', async () => {
@@ -11131,6 +11255,7 @@ describe('Server Config (config.ts)', () => {
     const { newChatsDir, from, to } = sessionArtifacts(config, [
       '.jsonl',
       '.prompt-time.json',
+      '.recency.json',
       '.runtime.json',
       '.worktree.json',
       '.pr.json',
@@ -12988,6 +13113,165 @@ describe('setApprovalMode with folder trust', () => {
   });
 
   describe('DAC plan workflow', () => {
+    it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+      'retains %s through agent and worktree wrappers and mode changes',
+      (policy) => {
+        const root = trustedConfig();
+        root.setApprovalMode(ApprovalMode.YOLO);
+        root.setPlanMode(true, policy);
+        const child = deriveApprovalModeConfig(root, ApprovalMode.PLAN);
+        const agent = deriveAgentConfig(
+          child.config,
+          root.getTargetDir(),
+        ).config;
+        const worktree = deriveWorktreeConfig(agent, root.getTargetDir());
+        expect(worktree.getPlanExecutionMode()).toBe(policy);
+        const nested = deriveApprovalModeConfig(worktree, ApprovalMode.DEFAULT);
+        expect(nested.config.getPlanExecutionMode()).toBeUndefined();
+        nested.config.setApprovalMode(ApprovalMode.PLAN);
+        expect(nested.config.getPlanExecutionMode()).toBeUndefined();
+        nested.cleanup();
+        agent.setApprovalMode(ApprovalMode.DEFAULT);
+        expect(worktree.getPlanExecutionMode()).toBeUndefined();
+        agent.setApprovalMode(ApprovalMode.PLAN);
+        expect(worktree.getPrePlanMode()).toBe(ApprovalMode.DEFAULT);
+        expect(worktree.getPlanExecutionMode()).toBeUndefined();
+        child.cleanup();
+      },
+    );
+
+    it('retains stripped rules until all Auto owners release them', () => {
+      const root = trustedConfig();
+      root.setApprovalMode(ApprovalMode.DEFAULT);
+      vi.spyOn(root, 'getPermissionsAllow').mockReturnValue(['Bash(*)']);
+      const manager = new PermissionManager(root);
+      manager.initialize();
+      internals(root).permissionManager = manager;
+      root.setPlanMode(true, ApprovalMode.AUTO);
+      const first = deriveApprovalModeConfig(root, ApprovalMode.PLAN);
+      const second = deriveApprovalModeConfig(root, ApprovalMode.PLAN);
+      root.setPlanMode(true, ApprovalMode.DEFAULT);
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      first.cleanup();
+      first.cleanup();
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      second.cleanup();
+      expect(manager.getAllowRawStrings()).toContain('Bash(*)');
+    });
+
+    it('copies the currently selected policy into a derived Plan config', () => {
+      const config = trustedConfig();
+      config.setApprovalMode(ApprovalMode.YOLO);
+      config.setPlanMode(true, ApprovalMode.AUTO);
+      const child = deriveApprovalModeConfig(config, ApprovalMode.PLAN);
+      expect(child.config.getApprovalMode()).toBe(ApprovalMode.PLAN);
+      expect(child.config.getPrePlanMode()).toBe(ApprovalMode.YOLO);
+      expect(child.config.getPlanExecutionMode()).toBe(ApprovalMode.AUTO);
+      child.cleanup();
+    });
+
+    it('keeps a derived AUTO lease through Plan until cleanup', () => {
+      const config = trustedConfig();
+      config.setApprovalMode(ApprovalMode.DEFAULT);
+      vi.spyOn(config, 'getPermissionsAllow').mockReturnValue(['Bash(*)']);
+      const manager = new PermissionManager(config);
+      manager.initialize();
+      internals(config).permissionManager = manager;
+      const child = deriveApprovalModeConfig(config, ApprovalMode.AUTO);
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      child.config.setApprovalMode(ApprovalMode.PLAN);
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      child.cleanup();
+      expect(manager.getAllowRawStrings()).toContain('Bash(*)');
+    });
+
+    it('keeps dangerous rules stripped through Plan AUTO and child cleanup', async () => {
+      const config = trustedConfig();
+      config.setApprovalMode(ApprovalMode.DEFAULT);
+      vi.spyOn(config, 'getPermissionsAllow').mockReturnValue(['Bash(*)']);
+      const manager = new PermissionManager(config);
+      manager.initialize();
+      internals(config).permissionManager = manager;
+      const hasBroadRule = () =>
+        manager.getAllowRawStrings().includes('Bash(*)');
+
+      expect(hasBroadRule()).toBe(true);
+
+      config.setApprovalMode(ApprovalMode.AUTO);
+      expect(hasBroadRule()).toBe(false);
+      config.setApprovalMode(ApprovalMode.PLAN);
+      expect(hasBroadRule()).toBe(false);
+      const child = deriveApprovalModeConfig(config, ApprovalMode.AUTO);
+      child.cleanup();
+      expect(hasBroadRule()).toBe(false);
+      config.setPlanMode(true, ApprovalMode.DEFAULT);
+      expect(hasBroadRule()).toBe(true);
+      const revision = config.getApprovalModeRevision();
+      config.setAutoModeDenialState({
+        consecutiveBlock: 1,
+        consecutiveUnavailable: 0,
+        totalBlock: 1,
+        totalUnavailable: 0,
+      });
+      config.setPlanMode(true, ApprovalMode.AUTO);
+      expect(config.getApprovalModeRevision()).toBeGreaterThan(revision);
+      expect(config.getAutoModeDenialState().totalBlock).toBe(0);
+      expect(hasBroadRule()).toBe(false);
+      config.setApprovalMode(ApprovalMode.AUTO);
+      expect(hasBroadRule()).toBe(false);
+      config.setApprovalMode(ApprovalMode.DEFAULT);
+      expect(hasBroadRule()).toBe(true);
+    });
+
+    it('strips dangerous rules when initialized in Plan with AUTO selected', async () => {
+      const config = makeConfig({ permissions: { allow: ['Bash(*)'] } });
+      config.setPlanMode(true, ApprovalMode.AUTO);
+      await config.initialize();
+      expect(
+        config
+          .getPermissionManager()!
+          .listRules()
+          .some(({ rule }) => rule.raw === 'Bash(*)'),
+      ).toBe(false);
+      config.setPlanMode(true, ApprovalMode.DEFAULT);
+      expect(
+        config
+          .getPermissionManager()!
+          .listRules()
+          .some(({ rule }) => rule.raw === 'Bash(*)'),
+      ).toBe(true);
+    });
+
+    it.each([
+      ApprovalMode.DEFAULT,
+      ApprovalMode.AUTO_EDIT,
+      ApprovalMode.AUTO,
+      ApprovalMode.YOLO,
+    ])('preserves an implicit Plan policy when reselecting %s', (policy) => {
+      const config = trustedConfig();
+      config.setApprovalMode(policy);
+      config.setApprovalMode(ApprovalMode.PLAN);
+      expect(config.getPlanExecutionMode()).toBeUndefined();
+      const revision = config.getApprovalModeRevision();
+      const denialState = {
+        consecutiveBlock: 1,
+        consecutiveUnavailable: 1,
+        totalBlock: 2,
+        totalUnavailable: 1,
+      };
+      config.setAutoModeDenialState(denialState);
+      const listener = vi.fn();
+      config.onApprovalModeChange(listener);
+
+      config.setPlanMode(true, policy);
+
+      expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
+      expect(config.getPlanExecutionMode()).toBe(policy);
+      expect(config.getApprovalModeRevision()).toBe(revision);
+      expect(config.getAutoModeDenialState()).toBe(denialState);
+      expect(listener).not.toHaveBeenCalled();
+    });
+
     it('notifies after a Plan execution mode is selected or changed', () => {
       const config = new Config(baseParams);
       vi.spyOn(config, 'isTrustedFolder').mockReturnValue(true);
@@ -13039,7 +13323,9 @@ describe('setApprovalMode with folder trust', () => {
       expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
       expect(config.getPlanExecutionMode()).toBe(mode);
       expect(config.getPrePlanMode()).toBe(ApprovalMode.YOLO);
-      expect(config.getApprovalModeRevision()).toBe(revision);
+      expect(config.getApprovalModeRevision()).toBe(
+        revision + (mode === ApprovalMode.YOLO ? 0 : 1),
+      );
       expect(config.consumePendingManualPlanExitNotice()).toBe(false);
       config.setPlanMode(false, mode);
       expect(config.getApprovalMode()).toBe(mode);
@@ -13310,7 +13596,7 @@ describe('setApprovalMode with folder trust', () => {
 
     it('does not partially apply plan exit bookkeeping when transition work fails', () => {
       const config = trustedConfig();
-      setModes(config, ApprovalMode.AUTO, ApprovalMode.PLAN);
+      setModes(config, ApprovalMode.DEFAULT, ApprovalMode.PLAN);
       const revision = config.getApprovalModeRevision();
       internals(config).permissionManager = {
         stripDangerousRulesForAutoMode: () => {
@@ -13323,7 +13609,7 @@ describe('setApprovalMode with folder trust', () => {
         'strip failed',
       );
       expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
-      expect(config.getPrePlanMode()).toBe(ApprovalMode.AUTO);
+      expect(config.getPrePlanMode()).toBe(ApprovalMode.DEFAULT);
       expect(config.getApprovalModeRevision()).toBe(revision);
     });
   });
@@ -14344,67 +14630,35 @@ describe('Model Switching and Config Updates', () => {
       );
     });
 
-    it('reports the runtime view’s own config sources, not the session’s', async () => {
-      const { runWithRuntimeContentGenerator } = await import(
-        '../agents/runtime/agent-context.js'
-      );
-      const config = configWithInstanceFields(generator(), {
-        model: 'parent-model',
-        authType: AuthType.QWEN_OAUTH,
-      } as ContentGeneratorConfig);
-      (config as unknown as Record<string, unknown>)[
-        'contentGeneratorConfigSources'
-      ] = { modalities: { kind: 'settings' } };
-
-      await runWithRuntimeContentGenerator(
-        {
-          contentGenerator: generator(),
-          contentGeneratorConfig: {
-            model: 'agent-model',
-            authType: AuthType.USE_OPENAI,
-          } as ContentGeneratorConfig,
-          configSources: { modalities: { kind: 'computed' } },
-        },
-        async () => {
-          expect(
-            config.getContentGeneratorConfigSources()['modalities']?.kind,
-          ).toBe('computed');
-        },
-      );
-
-      // Outside the frame the session's own map is back.
-      expect(
-        config.getContentGeneratorConfigSources()['modalities']?.kind,
-      ).toBe('settings');
-    });
-
-    it('keeps the session’s sources for a view that carries none', async () => {
-      const { runWithRuntimeContentGenerator } = await import(
-        '../agents/runtime/agent-context.js'
-      );
-      const config = configWithInstanceFields(generator(), {
-        model: 'parent-model',
-        authType: AuthType.QWEN_OAUTH,
-      } as ContentGeneratorConfig);
-      (config as unknown as Record<string, unknown>)[
-        'contentGeneratorConfigSources'
-      ] = { modalities: { kind: 'settings' } };
-
-      await runWithRuntimeContentGenerator(
-        {
-          contentGenerator: generator(),
-          contentGeneratorConfig: {
-            model: 'parent-model',
-            authType: AuthType.QWEN_OAUTH,
-          } as ContentGeneratorConfig,
-        },
-        async () => {
-          expect(
-            config.getContentGeneratorConfigSources()['modalities']?.kind,
-          ).toBe('settings');
-        },
-      );
-    });
+    it.each([true, false])(
+      'prefers available view sources (%s)',
+      async (own) => {
+        const { runWithRuntimeContentGenerator } = await import(
+          '../agents/runtime/agent-context.js'
+        );
+        const parent = { model: 'parent-model', authType: AuthType.QWEN_OAUTH };
+        const config = configWithInstanceFields(generator(), parent);
+        Object.assign(config, {
+          contentGeneratorConfigSources: { modalities: { kind: 'settings' } },
+        });
+        const source = () =>
+          config.getContentGeneratorConfigSources()['modalities']?.kind;
+        const computed = { modalities: { kind: 'computed' as const } };
+        await runWithRuntimeContentGenerator(
+          {
+            contentGenerator: generator(),
+            contentGeneratorConfig: own
+              ? { model: 'agent-model', authType: AuthType.USE_OPENAI }
+              : parent,
+            configSources: own ? computed : undefined,
+          },
+          async () => {
+            expect(source()).toBe(own ? 'computed' : 'settings');
+          },
+        );
+        expect(source()).toBe('settings');
+      },
+    );
   });
 
   /** An initialized-looking Config with `mcpServers` in its settings layer. */

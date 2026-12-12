@@ -9163,67 +9163,31 @@ describe('LlmChat', async () => {
       expect(history).toContain('current-pdf');
     });
 
-    it('records the exact route map on the dispatched runtime view', async () => {
-      const configSources = {
-        modalities: { kind: 'computed', via: { kind: 'modelProviders' } },
-      };
-      const routeGenerateContentStream = vi
-        .fn()
-        .mockResolvedValueOnce(textStream('seen'));
-      const resolveForModel = mockResolver(
-        vi.fn().mockResolvedValue({
-          contentGenerator: {
-            ...mockContentGenerator,
-            generateContentStream: routeGenerateContentStream,
-          } as ContentGenerator,
-          contentGeneratorConfig: {
-            model: 'route-no-decl-model',
-            authType: AuthType.USE_OPENAI,
-            maxRetries: 0,
-            modalities: {},
-          },
-          configSources,
-          retryAuthType: AuthType.USE_OPENAI,
-          model: 'route-no-decl-model',
-        }),
-      );
-
-      await drain(
-        await chat.sendMessageStream(
-          'openai:route-no-decl-model\0https://route.example.com/v1\0',
-          { message: 'attribution probe' },
-          'prompt-exact-route-sources',
-        ),
-      );
-
-      expect(resolveForModel).toHaveBeenCalledOnce();
-      // A view without its own map would fall back to the session's and
-      // attribute the primary model's setting to the route's model.
-      expect(chat.getDispatchedRequest()?.runtimeView?.configSources).toBe(
+    it.each(['exact', 'fallback'])('records the %s route map', async (kind) => {
+      const model = 'route-model';
+      const authType = AuthType.USE_OPENAI;
+      const configSources = { modalities: { kind: 'computed' } };
+      const stream = vi.fn().mockResolvedValueOnce(textStream('seen'));
+      const generation = { model, authType, maxRetries: 0, modalities: {} };
+      const resolve = vi.fn().mockResolvedValue({
+        ...fallbackRoute(model, stream, generation),
+        retryAuthType: authType,
         configSources,
-      );
-    });
-
-    it('records the fallback route map on the dispatched runtime view', async () => {
-      const configSources = {
-        modalities: { kind: 'computed', via: { kind: 'modelProviders' } },
-      };
-      const fallback = vi.fn().mockResolvedValueOnce(textStream('fallback ok'));
-      wireFallbacks(
-        ['fallback-b'],
-        vi.fn().mockResolvedValue({
-          ...fallbackRoute('fallback-b', fallback, { model: 'fallback-b' }),
-          configSources,
-        }),
-      );
-      streamMock().mockRejectedValueOnce(tpmCapacityError());
-
-      await sendDrain([{ text: 'test' }], 'prompt-fallback-route-sources');
-
-      expect(fallback).toHaveBeenCalledOnce();
-      expect(chat.getDispatchedRequest()?.runtimeView?.configSources).toBe(
-        configSources,
-      );
+      });
+      if (kind === 'fallback') {
+        wireFallbacks([model], resolve);
+        streamMock().mockRejectedValueOnce(tpmCapacityError());
+        await sendDrain('test', 'fallback-sources');
+      } else {
+        mockResolver(resolve);
+        const route = 'openai:route-model\0https://route.example.com/v1\0';
+        const input = { message: 'test' };
+        await drain(await chat.sendMessageStream(route, input, 'sources'));
+      }
+      expect(resolve).toHaveBeenCalledOnce();
+      expect(stream).toHaveBeenCalledOnce();
+      const view = chat.getDispatchedRequest()?.runtimeView;
+      expect(view?.configSources).toBe(configSources);
     });
 
     it('fails an exact image route without entering the fallback chain', async () => {

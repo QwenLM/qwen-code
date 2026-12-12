@@ -28,7 +28,7 @@ import { REQUESTED_SESSION_ID_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes
 import type { ChannelFactory } from '@qwen-code/acp-bridge/channel';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import type { ManagedExecutionEngineCompatibility } from './session-execution-engine-selector.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 

@@ -1122,6 +1122,7 @@ export default {
     'لا تحتوي الإضافة "{{name}}" على إعدادات لتهيئتها.',
   'Settings for "{{name}}":': 'إعدادات "{{name}}":',
   '(workspace)': '(مساحة العمل)',
+  '(workspace default)': '(الافتراضي لمساحة العمل)',
   '(user)': '(المستخدم)',
   '[not set]': '[غير مضبوط]',
   '[value stored in keychain]': '[قيمة مخزّنة في سلسلة المفاتيح]',
@@ -2472,9 +2473,16 @@ export default {
   Cancel: 'إلغاء',
   'Your answers:': 'إجاباتك:',
   '(not answered)': '(لم تتم الإجابة)',
+  '(Recommended)': '(موصى به)',
   'Ready to submit your answers?': 'هل أنت مستعد لإرسال إجاباتك؟',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: تنقل | ←/→: تبديل التبويبات | Enter: اختيار',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: تنقل | ←/→: تبديل التبويبات | Space: تبديل | Enter: تأكيد | Esc: إلغاء',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: تنقل | ←/→: تبديل التبويبات | Enter: اختيار | Esc: إلغاء',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: تنقل | Space: تبديل | Enter: تأكيد | Esc: إلغاء',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: تنقل | Enter: اختيار | Esc: إلغاء',
   'Authenticate using Qwen OAuth': 'المصادقة باستخدام Qwen OAuth',

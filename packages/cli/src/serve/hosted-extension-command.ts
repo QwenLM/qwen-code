@@ -14,7 +14,7 @@ import {
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { HostedCommand } from './hosted-skill-catalog.js';
 import type { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
-import { extractInjections } from '../services/prompt-processors/injectionParser.js';
+import { extractInjections } from '@qwen-code/serve/support/services/prompt-processors/injectionParser.js';
 export class HostedCommandExpansionRefusedError extends Error {}
 
 export interface HostedCommandPermission {

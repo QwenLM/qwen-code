@@ -154,6 +154,7 @@ import {
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
 } from '../hooks/user-prompt-submit-context.js';
+import { AUTO_MEMORY_RECALL_METADATA } from '../memory/request-context.js';
 import { collectAvailableSkillEntries } from '../tools/skill-utils.js';
 import type { AvailableSkillEntry } from '../tools/skill-utils.js';
 import { ToolNames } from '../tools/tool-names.js';
@@ -558,6 +559,11 @@ const dateReminder = (date = '') =>
     text: expect.stringMatching(dateReminderRe(date)),
     partMetadata: { [DATE_REMINDER_METADATA]: expect.any(String) },
   });
+const memoryRecallPart = (text: unknown = expect.any(String)) =>
+  expect.objectContaining({
+    text,
+    partMetadata: { [AUTO_MEMORY_RECALL_METADATA]: true },
+  });
 
 /** turn.run args whose request contains every one of `parts`. */
 const requestWith = (...parts: unknown[]) =>
@@ -572,6 +578,16 @@ const requestWithout = (...parts: unknown[]) =>
     expect.not.arrayContaining(parts),
     expect.any(AbortSignal),
   ] as const;
+/**
+ * Shape-independent absence check. `requestWithout(memoryRecallPart(...))` only
+ * rejects a part carrying the recall marker, so a delivery reverted to a bare
+ * string would slip past it; this pins the text itself.
+ */
+const expectLatestRequestLacks = (text: string) => {
+  const request = mockTurnRunFn.mock.lastCall?.[1];
+  expect(request).toBeDefined();
+  expect(JSON.stringify(request)).not.toContain(text);
+};
 /** turn.run args whose request is exactly `parts`. */
 const exactRequest = (...parts: unknown[]) =>
   ['test-model', parts, expect.any(AbortSignal)] as const;
@@ -2359,6 +2375,91 @@ describe('Gemini Client (client.ts)', () => {
     });
   });
 
+  describe('logical turn recency', () => {
+    const recorder = {
+      flush: vi.fn().mockResolvedValue(undefined),
+      recordTurnStarted: vi.fn(),
+      recordUserMessage: vi.fn(),
+      recordCronPrompt: vi.fn(),
+      recordNotification: vi.fn(),
+      recordGoalRuntimeMessage: vi.fn(),
+      recordAttributionSnapshot: vi.fn(),
+      recordFileHistorySnapshot: vi.fn(),
+    };
+    beforeEach(() => {
+      for (const fn of Object.values(recorder)) fn.mockClear();
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(
+        recorder as unknown as ReturnType<Config['getChatRecordingService']>,
+      );
+      mockTurnRunFn.mockImplementation(() => textTurn('ok'));
+    });
+    it.each([
+      [SendMessageType.UserQuery, true],
+      [SendMessageType.Cron, true],
+      [SendMessageType.Notification, true],
+      [SendMessageType.Teammate, true],
+      [SendMessageType.ToolResult, false],
+      [SendMessageType.Retry, false],
+      [SendMessageType.Hook, false],
+      [SendMessageType.Steer, false],
+    ] as const)(
+      'updates recency for %s only when it starts a new logical turn',
+      async (type, advances) => {
+        await run([{ text: 'hello' }], 'recency-turn', { type });
+        expect(recorder.recordTurnStarted).toHaveBeenCalledTimes(
+          advances ? 1 : 0,
+        );
+        if (advances)
+          expect(recorder.recordTurnStarted).toHaveBeenCalledWith(
+            'recency-turn',
+          );
+      },
+    );
+    it('uses each Goal permit identity even when the foreground prompt id is reused', async () => {
+      recorder.recordGoalRuntimeMessage = vi.fn();
+      for (const turnId of ['goal-one', 'goal-two']) {
+        const permit = { goalId: 'goal', revision: 1, turnId };
+        mockConfig.getGoalRuntimeReady = vi.fn().mockResolvedValue({
+          getSnapshot: () => emptyGoalSnapshot(),
+          permitForTurn: () => permit,
+          subscribe: () => () => {},
+          finishTurn: vi.fn().mockResolvedValue(undefined),
+        } as unknown as GoalRuntime);
+        await run([{ text: 'continue' }], 'same-foreground-id', {
+          type: SendMessageType.Goal,
+          goalPermit: permit,
+        });
+      }
+      expect(recorder.recordTurnStarted.mock.calls).toEqual([
+        ['goal-runtime:goal-one'],
+        ['goal-runtime:goal-two'],
+      ]);
+    });
+    it('does not update recency for a hook-blocked request', async () => {
+      installMessageBus(
+        vi.fn().mockResolvedValue({
+          output: { decision: 'block', reason: 'fixture' },
+        }),
+        'UserPromptSubmit',
+      );
+      await run([{ text: 'blocked' }], 'recency-blocked', {
+        type: SendMessageType.UserQuery,
+      });
+      expect(recorder.recordTurnStarted).not.toHaveBeenCalled();
+    });
+    it('does not update recency for a rejected session-turn budget', async () => {
+      vi.mocked(mockConfig.getMaxSessionTurns).mockReturnValue(1);
+      await run([{ text: 'one' }], 'recency-one', {
+        type: SendMessageType.UserQuery,
+      });
+      recorder.recordTurnStarted.mockClear();
+      await run([{ text: 'two' }], 'recency-two', {
+        type: SendMessageType.UserQuery,
+      });
+      expect(recorder.recordTurnStarted).not.toHaveBeenCalled();
+    });
+  });
+
   describe('onPromptAdmitted', () => {
     beforeEach(() => {
       mockTurnRunFn.mockImplementation(() => textTurn('ok'));
@@ -3767,7 +3868,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(lastRequest()).toEqual(
         expect.arrayContaining([
           '<system-reminder>unfinished todo: run tests</system-reminder>',
-          'MEMORY_RECALL',
+          memoryRecallPart('MEMORY_RECALL'),
         ]),
       );
     });
@@ -7956,7 +8057,9 @@ Other open files:
       selectedDocs: docs,
       strategy: 'model' as const,
     });
-    const fastFound = expect.stringContaining('Fast deterministic result.');
+    const fastFound = memoryRecallPart(
+      expect.stringContaining('Fast deterministic result.'),
+    );
 
     const toolCallStream = () =>
       turnStream(
@@ -8111,7 +8214,7 @@ Other open files:
       expect(initialRequest).toEqual(expect.arrayContaining([fastFound]));
       expect(initialRequest).not.toEqual(
         expect.arrayContaining([
-          expect.stringContaining('Refined model result.'),
+          memoryRecallPart(expect.stringContaining('Refined model result.')),
         ]),
       );
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
@@ -8158,7 +8261,9 @@ Other open files:
 
       const initialRequest = mockTurnRunFn.mock.calls[0]?.[1] as unknown[];
       expect(initialRequest).toEqual(
-        expect.arrayContaining([expect.stringContaining('Unique strong hit.')]),
+        expect.arrayContaining([
+          memoryRecallPart(expect.stringContaining('Unique strong hit.')),
+        ]),
       );
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
@@ -8203,7 +8308,9 @@ Other open files:
       });
 
       expect(mockTurnRunFn).toHaveBeenLastCalledWith(
-        ...requestWith(expect.stringContaining('Unique strong hit.')),
+        ...requestWith(
+          memoryRecallPart(expect.stringContaining('Unique strong hit.')),
+        ),
       );
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
@@ -8238,7 +8345,9 @@ Other open files:
       );
 
       expect(mockTurnRunFn).toHaveBeenLastCalledWith(
-        ...requestWith(expect.stringContaining('Refined model result.')),
+        ...requestWith(
+          memoryRecallPart(expect.stringContaining('Refined model result.')),
+        ),
       );
     });
 
@@ -8542,9 +8651,12 @@ Other open files:
         }),
       );
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWith(expect.stringContaining('## Memory overview'), {
-          text: 'Please answer tersely',
-        }),
+        ...requestWith(
+          memoryRecallPart(expect.stringContaining('## Memory overview')),
+          {
+            text: 'Please answer tersely',
+          },
+        ),
       );
     });
 
@@ -8703,8 +8815,11 @@ Other open files:
       await done;
 
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWithout(expect.stringContaining('Slow memory result')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Slow memory result')),
+        ),
       );
+      expectLatestRequestLacks('Slow memory result');
     });
 
     it('should end the initial wait early when recall settles inside the budget', async () => {
@@ -8732,7 +8847,9 @@ Other open files:
       await done;
 
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWith('## Relevant memory\n\nBounded memory result.'),
+        ...requestWith(
+          memoryRecallPart('## Relevant memory\n\nBounded memory result.'),
+        ),
       );
     });
 
@@ -8746,7 +8863,9 @@ Other open files:
       await helloTurn('Quick question', 'prompt-id-fast-memory');
 
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWith('## Relevant memory\n\nFast memory result.'),
+        ...requestWith(
+          memoryRecallPart('## Relevant memory\n\nFast memory result.'),
+        ),
       );
     });
 
@@ -8815,8 +8934,11 @@ Other open files:
       await helloTurn('Quick question', 'prompt-id-empty-memory-discard');
 
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWithout(expect.stringContaining('Relevant memory')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Relevant memory')),
+        ),
       );
+      expectLatestRequestLacks('Relevant memory');
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
         expect.objectContaining({
@@ -8861,8 +8983,11 @@ Other open files:
       });
 
       expect(mockTurnRunFn).toHaveBeenLastCalledWith(
-        ...requestWithout(expect.stringContaining('Deferred memory result')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Deferred memory result')),
+        ),
       );
+      expectLatestRequestLacks('Deferred memory result');
       expect(recallSignal?.aborted).toBe(false);
 
       resolveRecall!(modelResult('Deferred memory result.', [userMemoryDoc()]));
@@ -8883,7 +9008,14 @@ Other open files:
         (p) => typeof p === 'object' && p !== null && 'functionResponse' in p,
       );
       const memoryIdx = requestArr.findIndex(
-        (p) => p === '## Relevant memory\n\nDeferred memory result.',
+        (p) =>
+          typeof p === 'object' &&
+          p !== null &&
+          (p as { text?: unknown }).text ===
+            '## Relevant memory\n\nDeferred memory result.' &&
+          (p as { partMetadata?: Record<string, unknown> }).partMetadata?.[
+            AUTO_MEMORY_RECALL_METADATA
+          ] === true,
       );
       expect(functionResponseIdx).toBeGreaterThanOrEqual(0);
       expect(memoryIdx).toBeGreaterThan(functionResponseIdx);
@@ -9557,8 +9689,11 @@ Other open files:
 
       await vi.advanceTimersByTimeAsync(0);
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWithout(expect.stringContaining('Relevant memory')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Relevant memory')),
+        ),
       );
+      expectLatestRequestLacks('Relevant memory');
       await done;
     });
 
@@ -9582,8 +9717,11 @@ Other open files:
 
       await vi.advanceTimersByTimeAsync(0);
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWithout(expect.stringContaining('Relevant memory')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Relevant memory')),
+        ),
       );
+      expectLatestRequestLacks('Relevant memory');
       await done;
     });
 
@@ -10915,7 +11053,7 @@ Other open files:
     // rebuilt in front of earlier turns (resume, compaction) records none.
     const startupText = (date: string) =>
       wrapSystemReminder(
-        `This is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${date}.\nMy operating system is: linux`,
+        `Today's date is ${date}.\nMy operating system is: linux`,
       );
     const startupContext = (date: string): Content => ({
       role: 'user',
@@ -14965,6 +15103,23 @@ Other open files:
         );
       });
 
+      it('re-reads config.getModel() before turn.run if the session model switches during pre-turn awaits', async () => {
+        let activeModel = 'gemini-4-neon-xhigh';
+        vi.mocked(mockConfig.getModel).mockImplementation(() => activeModel);
+        installArenaClient({
+          checkControlSignal: vi.fn().mockImplementation(async () => {
+            activeModel = 'qwen4-max';
+            return null;
+          }),
+        });
+        mockTurnRunFn.mockImplementation(() => textTurn('switched-ok'));
+
+        await run([{ text: 'hello' }], 'prompt-preturn-model-switch');
+
+        expect(mockTurnRunFn).toHaveBeenCalledTimes(1);
+        expect(mockTurnRunFn.mock.calls[0]?.[0]).toBe('qwen4-max');
+      });
+
       /** getSteerInput that yields nothing, then one steer, then nothing. */
       const steerSecond = (text: string) =>
         vi
@@ -16206,9 +16361,11 @@ Other open files:
         expect.any(String),
         'fast-model',
       );
+      // Falling back to the main generator must send the main model id instead
+      // of sending a foreign-endpoint model id to the main generator's baseUrl.
       expect(mockContentGenerator.generateContent).toHaveBeenCalledWith(
         expect.objectContaining({
-          model: 'fast-model',
+          model: 'test-model',
         }),
         expect.any(String),
       );

@@ -49,7 +49,7 @@ import {
   isCompatibleLiveSessionSource,
   LIVE_SESSION_SOURCE_PREFIX,
 } from '../../runtime/live-session-source.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { getErrorMessage } from '../../utils/errors.js';
 
 export { LIVE_SESSION_SOURCE_PREFIX } from '../../runtime/live-session-source.js';
@@ -1088,6 +1088,24 @@ export class LiveSessionCoordinator {
           'Realtime input audio was dropped before reaching the provider.',
           undefined,
         );
+      },
+      onUsage: ({ usage, durationMs }) => {
+        const runtime = context.runtime;
+        const sessionId = context.coordinator?.sessionId;
+        const model = context.credential?.realtimeModel;
+        if (!runtime || !sessionId || !model) return;
+        runtime.bridge
+          .recordSessionModelUsage(sessionId, {
+            model,
+            source: 'live',
+            ...usage,
+            durationMs,
+          })
+          .catch((error: unknown) =>
+            diagnostic('usage_record_failed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
       },
       onResponseDone: ({ responseId, inputItemId, status }) => {
         if (!this.isCurrentSocket(context, generation)) return;

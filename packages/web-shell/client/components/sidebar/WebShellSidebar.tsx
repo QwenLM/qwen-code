@@ -2,6 +2,7 @@ import {
   SessionSortMenu,
   readSessionGroupBy,
   readSessionSort,
+  resolveSessionSort,
   readWorkspaceFilter,
   writeSessionGroupBy,
   writeSessionSort,
@@ -67,8 +68,6 @@ import {
   GitPullRequestIcon,
   RotateCwIcon,
   WrenchIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
   ListChevronsDownUpIcon,
   ListChevronsUpDownIcon,
   Columns2Icon,
@@ -96,8 +95,9 @@ import {
   SettingsIcon,
   SquarePenIcon,
   SunIcon,
-  TriangleAlertIcon,
 } from 'lucide-react';
+import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
+import { hasActiveDiskAlert, SidebarHealthStrips } from './SidebarHealthStrips';
 import { WebShellThemeId, type WebShellTheme } from '../../themeContext';
 import { useBrand, useBrandName } from '../../brandContext';
 import { useI18n } from '../../i18n';
@@ -146,8 +146,16 @@ import {
 import { useFanoutOrigins } from '../../config/host-fanout';
 import { WorkspaceRemovalDialog } from '../workspaces/WorkspaceRemovalDialog';
 import { WorkspaceSection, isAbsolutePath } from './WorkspaceSection';
-import type { SessionTreeRenderOptions } from './sessionTree';
-import { useSessionTree } from './useSessionTree';
+import {
+  resolveSessionTreePreview,
+  type SessionTreeRenderOptions,
+} from './sessionTree';
+import {
+  SessionTreeToggleButton,
+  buildSessionTreeSection,
+  useParentSessionDetails,
+  useSidebarSessionTree,
+} from './SessionTreeControls';
 import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
 import {
   moveWorkspace,
@@ -165,25 +173,23 @@ import {
 } from './workspaceOverviewModel';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isDesktopShell } from '../../utils/externalOpen';
+import {
+  useSessionPrRefreshFactory,
+  resolveSessionPrWorkspaceScope,
+  type SessionPrWorkspaceScope,
+} from './session-pr-refresh';
 import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
-import { SessionPrBadge, openableSessionPrs } from '../SessionPrBadge';
+import { SessionPrBadge, orderSessionPrsForDisplay } from '../SessionPrBadge';
 import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,
 } from '../autofixPr/AutofixPrContext';
 import {
-  buildAutofixPrRestartCommand,
-  buildAutofixPrStartCommand,
-  findOwnAutofixPrWatch,
-  findWatchForPr,
-  isPrOpenForAutofix,
-  isWatchActivePhase,
   nonEmptyCwd,
-  parseAutofixPrInput,
-  resumeCommand,
+  resolveSessionAutofixPrAction,
   summarizeAutofixPrWatches,
 } from '../../utils/autofixPrWatches';
 import { hasVisibleGoal } from '../GoalStatusStrip';
@@ -217,10 +223,11 @@ import {
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
+  SESSION_LIVE_STATE_BATCH_FEATURE,
   SESSION_ORGANIZATION_FEATURE,
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
-  WEB_SHELL_SESSION_SOURCE_TYPE,
+  isWebShellSessionSource,
 } from '../../constants/sessions';
 import styles from './WebShellSidebar.module.css';
 import { UpdateControl } from './UpdateControl';
@@ -410,6 +417,7 @@ interface ActionSheetTarget {
     onArchive: () => void;
   };
   workspaceLabel?: string;
+  childSessionCount?: number;
   returnFocusEl?: HTMLElement | null;
 }
 
@@ -755,12 +763,7 @@ interface GroupMenuState {
   returnFocus?: HTMLButtonElement;
 }
 
-type SessionWorkspaceScope =
-  | { kind: 'primary'; cwd: string }
-  | { kind: 'locked'; cwd: string; workspace: DaemonWorkspaceCapability }
-  | { kind: 'restricted'; cwd: string; workspace: DaemonWorkspaceCapability }
-  | { kind: 'untrusted'; cwd: string; workspace: DaemonWorkspaceCapability }
-  | { kind: 'unknown'; cwd: string };
+type SessionWorkspaceScope = SessionPrWorkspaceScope;
 
 export interface WebShellSidebarWorkspaceOverviewOptions {
   /**
@@ -821,6 +824,10 @@ interface WebShellSidebarProps {
   /** Opens overload diagnostics when the user clicks the warning strip.
    * Defaults to `onOpenDaemonStatus`. */
   onInspectOverload?: () => void;
+  /** Advisory daemon disk-space snapshot for the top-left warning strip. */
+  diskSpace?: DaemonDiskSpaceSnapshot;
+  /** Opens disk diagnostics when the user clicks the disk warning strip. */
+  onInspectDiskSpace?: () => void;
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession: (
@@ -1519,6 +1526,8 @@ export function WebShellSidebar({
   overloadDetail,
   onOverloadRefused,
   onInspectOverload,
+  diskSpace,
+  onInspectDiskSpace,
   onNewStandaloneSession,
   standaloneSessionsReloadToken = 0,
   onLoadSession,
@@ -1779,16 +1788,20 @@ export function WebShellSidebar({
     connection.capabilities?.features?.includes(
       'session_last_user_prompt_sort',
     ) === true;
+  const recencySortSupported =
+    connection.capabilities?.features?.includes('session_recency_sort') ===
+    true;
+  const sessionSortSupported = questionSortSupported || recencySortSupported;
   const sortHost = focusedHostOrigin.replace(/\/+$/, '');
   const [sortPreference, setSortPreference] = useState(() => ({
     host: sortHost,
-    value: readSessionSort(sortHost),
+    value: readSessionSort(sortHost, 'recencyAt'),
   }));
-  const sessionSort = questionSortSupported
-    ? sortPreference.host === sortHost
-      ? sortPreference.value
-      : readSessionSort(sortHost)
-    : 'updatedAt';
+  const sessionSort = resolveSessionSort(
+    sortHost,
+    connection.capabilities?.features,
+    sortPreference.host === sortHost ? sortPreference.value : undefined,
+  );
   const changeSessionSort = (value: SessionSort) => {
     writeSessionSort(sortHost, value);
     setSortPreference({ host: sortHost, value });
@@ -1942,6 +1955,14 @@ export function WebShellSidebar({
         'workspace_session_live_state',
       ) &&
       typeof workspace.client.getWorkspaceSessionLiveState === 'function',
+  );
+  const workspaceSessionLiveStateBatchSupported = Boolean(
+    connection.capabilities?.features?.includes(
+      SESSION_LIVE_STATE_BATCH_FEATURE,
+    ) && typeof workspace.client.getSessionsLiveState === 'function',
+  );
+  const sessionCatalogBatchSupported = Boolean(
+    connection.capabilities?.features?.includes('session_catalog_batch'),
   );
   const sessionCatalogRequestsEnabled =
     sessionContent === undefined && connection.capabilities !== undefined;
@@ -2161,7 +2182,7 @@ export function WebShellSidebar({
     enabled: includePrimaryWorkspaceSessions,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
-    ...(questionSortSupported ? { sortBy: sessionSort } : {}),
+    ...(sessionSortSupported ? { sortBy: sessionSort } : {}),
     ...(selectedSessionSource ? { sourceType: selectedSessionSource } : {}),
     ...(organizationEnabled
       ? { view: 'organized' as const, group: 'all' }
@@ -2882,6 +2903,7 @@ export function WebShellSidebar({
     enabled: activityEnabled,
     open: activityOpen || activityDateMode,
     liveStateEnabled: workspaceSessionLiveStateEnabled,
+    recencySortSupported,
     currentKey: activityCurrentKey,
     onArchivedCurrent: (entry) =>
       onSessionArchived?.(entry.session.sessionId, entry.session.workspaceCwd),
@@ -2956,13 +2978,16 @@ export function WebShellSidebar({
     currentRowIdentity,
     pendingRecentCreation,
   ]);
+  const [catalogChangeToken, setCatalogChangeToken] = useState(0);
   const liveStateGroupCatalogs = useWorkspaceSessionLiveState(
     workspace.client,
     {
       enabled: workspaceSessionLiveStateEnabled,
+      batchEnabled: workspaceSessionLiveStateBatchSupported,
       pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
       workspaceCwds: liveStateWorkspaceCwds,
       groupWorkspaceCwds: liveStateGroupWorkspaceCwds,
+      onCatalogVersionChange: () => setCatalogChangeToken((count) => count + 1),
     },
   );
   const primaryLiveStateGroupCatalog = primaryWorkspaceCwd
@@ -3258,32 +3283,15 @@ export function WebShellSidebar({
     [orderedProjectWorkspaces, saveOrder],
   );
   const resolveSessionWorkspaceScope = useCallback(
-    (session: DaemonSessionSummary): SessionWorkspaceScope => {
-      const explicitCwd = session.workspaceCwd;
-      const cwd = explicitCwd || primaryWorkspaceCwd || '';
-      const workspaceEntry = workspaces.find((entry) => entry.cwd === cwd);
-
-      if (explicitCwd && !workspaceEntry) {
-        if (!workspaceCatalogAdvertised && cwd === primaryWorkspaceCwd) {
-          return { kind: 'primary', cwd };
-        }
-        return { kind: 'unknown', cwd };
-      }
-      if (workspaceEntry && !workspaceEntry.trusted) {
-        return { kind: 'untrusted', cwd, workspace: workspaceEntry };
-      }
-      if (
-        workspaceEntry?.primary ||
-        (!explicitCwd && cwd === primaryWorkspaceCwd)
-      ) {
-        return { kind: 'primary', cwd };
-      }
-      if (!workspaceEntry) return { kind: 'unknown', cwd };
-      if (lockedWorkspaceCwd === cwd) {
-        return { kind: 'locked', cwd, workspace: workspaceEntry };
-      }
-      return { kind: 'restricted', cwd, workspace: workspaceEntry };
-    },
+    (session: DaemonSessionSummary): SessionWorkspaceScope =>
+      resolveSessionPrWorkspaceScope({
+        sessionWorkspaceCwd: session.workspaceCwd,
+        workspaces,
+        workspaceCatalogAdvertised,
+        primaryWorkspaceCwd,
+        lockedWorkspaceCwd,
+        allowImplicitPrimaryFallback: true,
+      }),
     [
       lockedWorkspaceCwd,
       primaryWorkspaceCwd,
@@ -3858,37 +3866,25 @@ export function WebShellSidebar({
     '--web-shell-sidebar-max-width': `${getSidebarMaxWidth()}px`,
   } as CSSProperties;
   const newSessionDisabled = creatingSession || overloadPaused;
-  const renderOverloadStrip = (compactRail = false) => {
-    const showLabel = !compactRail && (!collapsed || homePreviewOpen);
-    const railTitle = overloadDetail
-      ? `${t('sidebar.overloadPaused')}: ${overloadDetail}`
-      : t('sidebar.overloadPaused');
-    return (
-      <button
-        type="button"
-        className={styles.overloadStrip}
-        data-web-shell-overload-strip
-        title={compactRail ? railTitle : overloadDetail}
-        aria-label={railTitle}
-        onClick={() => openNavigation(onInspectOverload ?? onOpenDaemonStatus)}
-      >
-        <TriangleAlertIcon size={14} strokeWidth={1.5} aria-hidden="true" />
-        {showLabel && (
-          <>
-            <span className={styles.overloadStripLabel}>
-              {t('sidebar.overloadPaused')}
-            </span>
-            <ChevronRightIcon
-              size={12}
-              strokeWidth={1.75}
-              className={`${styles.overloadStripChevron} rtl:-scale-x-100`}
-              aria-hidden="true"
-            />
-          </>
-        )}
-      </button>
-    );
-  };
+  const diskAlertActive = hasActiveDiskAlert(diskSpace);
+  const renderHealthStrips = (compactRail = false) => (
+    <SidebarHealthStrips
+      overloadPaused={overloadPaused}
+      overloadLabel={t('sidebar.overloadPaused')}
+      overloadDetail={overloadDetail}
+      onInspectOverload={() =>
+        openNavigation(onInspectOverload ?? onOpenDaemonStatus)
+      }
+      diskSpace={diskSpace}
+      onInspectDiskSpace={() =>
+        openNavigation(onInspectDiskSpace ?? onOpenDaemonStatus)
+      }
+      language={language}
+      compactRail={compactRail}
+      showLabel={!compactRail && (!collapsed || homePreviewOpen)}
+      styles={styles}
+    />
+  );
 
   useEffect(() => {
     if (!currentSessionId) return;
@@ -5142,7 +5138,13 @@ export function WebShellSidebar({
       workspace.client,
     ],
   );
-
+  const getSessionPrRefreshAction = useSessionPrRefreshFactory({
+    resolveScope: resolveSessionWorkspaceScope,
+    features:
+      connection.capabilities?.features ?? workspace.capabilities?.features,
+    client: workspace.client,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+  });
   const handleDeleteSession = useCallback(
     (session: DaemonSessionSummary) => {
       if (!canDeleteSession(session)) return;
@@ -6410,7 +6412,7 @@ export function WebShellSidebar({
         ? sourceScopedSessions
         : sourceScopedSessions.filter((session) => !session.isPinned);
     const nextSessions = unpinnedSessions.slice();
-    if (organizationEnabled || sessionSort === 'lastUserPromptAt') {
+    if (organizationEnabled || sessionSort !== 'updatedAt') {
       return nextSessions;
     }
     const createdTimeById = new Map(
@@ -6431,11 +6433,22 @@ export function WebShellSidebar({
     selectedSessionSource,
   ]);
 
-  const sessionTree = useSessionTree(
-    primaryWorkspaceExpansionId,
-    sourceScopedSessions,
-    false,
+  const isSessionUnread = useCallback(
+    (s: DaemonSessionSummary) =>
+      !isCurrentSession(s) && completedUnreadIds.has(getIdentityForSession(s)),
+    [completedUnreadIds, getIdentityForSession, isCurrentSession],
   );
+  const {
+    tree: sessionTree,
+    primaryActiveSessionId,
+    activeSessionIdFor,
+  } = useSidebarSessionTree({
+    storageId: primaryWorkspaceExpansionId,
+    sessions: sourceScopedSessions,
+    connection,
+    primaryWorkspaceCwd,
+    isSessionUnread,
+  });
   const channelCatalogLoaded = channelCatalogData !== undefined;
   const channelSessionSections = useMemo(
     () =>
@@ -6793,10 +6806,13 @@ export function WebShellSidebar({
       ) {
         return [];
       }
-      // An archived session refuses every active-route load, so it can neither
-      // dispatch into itself nor be opened as a watch owner. The read-only
-      // status item pointing at a *different* live owner stays available.
-      const archived = session.isArchived === true;
+      // An archived session or one whose worktree was removed refuses direct
+      // active-route dispatch, so it can neither run autofix in itself nor be
+      // opened as a watch owner. The read-only status item pointing at a
+      // *different* live owner stays available.
+      const sessionUnavailable =
+        session.isArchived === true ||
+        session.worktree?.worktreeRemoved !== undefined;
       const sessionScope = resolveSessionWorkspaceScope(session);
       const sessionTargetCwd =
         nonEmptyCwd(sessionScope.cwd) ?? nonEmptyCwd(session.workspaceCwd);
@@ -6810,125 +6826,99 @@ export function WebShellSidebar({
           : sessionScope.kind === 'restricted' || sessionScope.kind === 'locked'
             ? autofixPrCtx.lists.get(sessionScope.workspace.id)
             : undefined;
-      return [...openableSessionPrs(session.prs ?? [])]
-        .reverse()
-        .filter((pr) => isPrOpenForAutofix(pr.state))
-        .flatMap<{
-          key: string;
-          label: string;
-          kind: 'open' | 'resume' | 'start';
-          run: () => void;
-        }>((pr, index) => {
-          const parsedPrUrl = parseAutofixPrInput(pr.url);
-          if (!parsedPrUrl || parsedPrUrl.kind !== 'url') return [];
-          const canonicalPrUrl = parsedPrUrl.url;
-          const entry = findWatchForPr(autofixPrCtx.watchIndex, canonicalPrUrl);
-          // Ownership must come from THIS session's watch in THIS session's
-          // workspace list, not from the clone the index elected.
-          const ownEntry = findOwnAutofixPrWatch(
-            sessionWatchList,
-            canonicalPrUrl,
-            session.sessionId,
-          );
-          if (entry && isWatchActivePhase(entry.phase)) {
-            if (archived && entry.watch.session === session.sessionId)
-              return [];
-            const statusText =
-              entry.needsHumanCount > 0
-                ? t('autofixPr.action.needsHuman', {
-                    count: entry.needsHumanCount,
-                  })
-                : entry.phase === 'fixing'
-                  ? t('autofixPr.action.fixing')
-                  : entry.phase === 'abandonedFix'
-                    ? t('autofixPr.action.retrying')
-                    : t('autofixPr.action.watching');
-            return [
-              {
-                key: `${index}:open:${pr.url}`,
-                label: t('autofixPr.menu.openWatch', {
-                  number: pr.number,
-                  status: statusText,
-                }),
-                kind: 'open' as const,
-                run: () => {
-                  void autofixPrCtx.openWatch(entry);
-                },
-              },
-            ];
-          }
-          if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
-            return [];
-          }
-          // Everything below dispatches into this session rather than opening a
-          // read-only jump. Actionable items are offered only on the session
-          // that prepared the watch: an in-place prepare refuses any other
-          // checkout, and a worktree prepare puts the worktree under that
-          // session's own directory. A sibling can see the watch through the
-          // status item above, and the PR watches page owns the rest.
-          if (archived) return [];
-          // Somebody else's watch cannot be resumed from this session at all,
-          // whether prepare is in-place or worktree. Do not fall back to the
-          // elected entry: that would reintroduce clone election-order dependence.
-          if (entry && !ownEntry) return [];
-          if (
-            !ownEntry &&
-            !isAutofixWatchStateReady(autofixPrCtx, sessionTargetCwd)
-          ) {
-            return [];
-          }
-          if (!autofixPrCtx.canStartInWorkspace(sessionTargetCwd)) {
-            return [];
-          }
-          if (ownEntry && ownEntry.phase === 'idle') {
-            return [
-              {
-                key: `${index}:resume:${pr.url}`,
-                label: t('autofixPr.menu.resume', { number: pr.number }),
-                kind: 'resume' as const,
-                run: () => {
-                  void autofixPrCtx.startInSession({
-                    prompt: resumeCommand(ownEntry.watch),
-                    sessionId: session.sessionId,
-                    workspaceCwd: sessionTargetCwd,
-                    failureFallback: t('autofixPrWatches.resumeFailed'),
-                  });
-                },
-              },
-            ];
-          }
-          // A fresh start fixes this session's own checkout in place. Restarting
-          // an existing watch keeps its recorded mode: an in-place prepare
-          // refuses to convert a worktree watch, so forcing it would dead-end.
-          const startPrompt = ownEntry
-            ? buildAutofixPrRestartCommand({
-                pr: ownEntry.watch.pr,
-                url: ownEntry.watch.url || canonicalPrUrl,
-                inPlace: ownEntry.watch.inPlace === true,
-                watch: ownEntry.watch.watch,
-              })
-            : buildAutofixPrStartCommand({
-                pr: canonicalPrUrl,
-                inPlaceWatch: true,
-              });
+      const watchStateReady = isAutofixWatchStateReady(
+        autofixPrCtx,
+        sessionTargetCwd,
+      );
+      const canStart = autofixPrCtx.canStartInWorkspace(sessionTargetCwd);
+      const targetSessionId = session.sessionId.trim();
+      return orderSessionPrsForDisplay(session.prs ?? []).flatMap<{
+        key: string;
+        label: string;
+        kind: 'open' | 'resume' | 'start';
+        run: () => void;
+      }>((pr, index) => {
+        const decision = resolveSessionAutofixPrAction({
+          prUrl: pr.url,
+          prState: pr.state,
+          sessionId: session.sessionId,
+          sessionWorkspaceCwd: sessionTargetCwd,
+          sessionUnavailable,
+          watchIndex: autofixPrCtx.watchIndex,
+          sessionWatchList,
+          watchStateReady,
+          canStartInWorkspace: canStart,
+        });
+        if (!decision) return [];
+        if (decision.kind === 'open') {
+          const { entry } = decision;
+          const statusText =
+            entry.needsHumanCount > 0
+              ? t('autofixPr.action.needsHuman', {
+                  count: entry.needsHumanCount,
+                })
+              : entry.phase === 'fixing'
+                ? t('autofixPr.action.fixing')
+                : entry.phase === 'abandonedFix'
+                  ? t('autofixPr.action.retrying')
+                  : t('autofixPr.action.watching');
           return [
             {
-              key: `${index}:start:${pr.url}`,
-              label: t('autofixPr.menu.start', { number: pr.number }),
-              kind: 'start' as const,
+              key: `${index}:open:${pr.url}`,
+              label: t('autofixPr.menu.openWatch', {
+                number: pr.number,
+                status: statusText,
+              }),
+              kind: 'open' as const,
+              run: () => {
+                void autofixPrCtx.openWatch(entry);
+              },
+            },
+          ];
+        }
+        if (decision.kind === 'resume') {
+          return [
+            {
+              key: `${index}:resume:${pr.url}`,
+              label: t('autofixPr.menu.resume', { number: pr.number }),
+              kind: 'resume' as const,
               run: () => {
                 void autofixPrCtx.startInSession({
-                  prompt: startPrompt,
-                  sessionId: session.sessionId,
+                  prompt: decision.prompt,
+                  sessionId: targetSessionId,
                   workspaceCwd: sessionTargetCwd,
+                  failureFallback: t('autofixPrWatches.resumeFailed'),
                 });
               },
             },
           ];
-        });
+        }
+        return [
+          {
+            key: `${index}:start:${pr.url}`,
+            label: t('autofixPr.menu.start', { number: pr.number }),
+            kind: 'start' as const,
+            run: () => {
+              void autofixPrCtx.startInSession({
+                prompt: decision.prompt,
+                sessionId: targetSessionId,
+                workspaceCwd: sessionTargetCwd,
+              });
+            },
+          },
+        ];
+      });
     },
     [autofixPrCtx, resolveSessionWorkspaceScope, sessionActionItems, t],
   );
+
+  const getParentSessionDetails = useParentSessionDetails({
+    client: workspace.client,
+    knownSessions: sessions,
+    resolveWorkspaceScope: resolveSessionWorkspaceScope,
+    lockedWorkspaceCwd,
+    onOpenSession: handleLoadSession,
+  });
 
   const renderSessionRow = useCallback(
     (
@@ -6963,7 +6953,10 @@ export function WebShellSidebar({
           (livePresence.callId !== undefined &&
             session.sourceId === `realtime_voice:${livePresence.callId}`));
       const label = getSessionLabel(session, t('sidebar.untitledSession'));
-      const stamp = session.updatedAt || session.createdAt;
+      const stamp =
+        (sessionSort === 'recencyAt' && !session.isArchived
+          ? session.recencyAt
+          : session.updatedAt) || session.createdAt;
       // Rows stay text-only; the precise date lives in the hover popover.
       const time = stamp ? formatDateTime(stamp) : '';
       const busy = standalone?.busy || busySessionIds.has(sessionIdentity);
@@ -7010,30 +7003,43 @@ export function WebShellSidebar({
       // its row keeps the slot at the hover actions' width instead of growing
       // it on hover — growing slid `#N` left and put Pin where it had been.
       const reserveActionsWidth =
-        openableSessionPrs(session.prs ?? []).length > 0 || hasGoalMarker;
+        orderSessionPrsForDisplay(session.prs ?? []).length > 0 ||
+        hasGoalMarker ||
+        Boolean(tree && tree.childCount > 0);
+      const resolvedCwd =
+        nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
+      const detailsReadOnly =
+        Boolean(standalone) ||
+        Boolean(recent?.isStandalone) ||
+        resolveSessionWorkspaceScope(session).kind === 'untrusted';
       const withDetails = (row: ReactElement) => (
         <Fragment key={sessionIdentity}>
           {sessionActionItems.has('details') ? (
             <SessionDetailsTooltip
               session={{
                 ...session,
-                workspaceCwd:
-                  nonEmptyCwd(getSessionWorkspaceCwd(session)) ??
-                  session.workspaceCwd,
+                ...(isArchived ? { isArchived: true } : {}),
+                workspaceCwd: resolvedCwd,
               }}
               workspaceLabel={
                 standalone || recent?.isStandalone
                   ? t('sidebar.noWorkspace')
                   : undefined
               }
+              parentSession={getParentSessionDetails(
+                session,
+                resolvedCwd,
+                detailsReadOnly,
+              )}
+              childSessionCount={tree?.childCount || undefined}
               label={label}
               time={time}
               completedUnread={completedUnread}
-              readOnly={
-                Boolean(standalone) ||
-                Boolean(recent?.isStandalone) ||
-                resolveSessionWorkspaceScope(session).kind === 'untrusted'
-              }
+              onRefreshPr={getSessionPrRefreshAction(session, {
+                standalone:
+                  Boolean(standalone) || Boolean(recent?.isStandalone),
+              })}
+              readOnly={detailsReadOnly}
               // The starting spinner outranks the run dots, not the
               // actionable approval/question cues.
               statusLabel={
@@ -7387,8 +7393,7 @@ export function WebShellSidebar({
       const showSplit =
         !standalone &&
         !isArchived &&
-        (session.sourceType === undefined ||
-          session.sourceType === WEB_SHELL_SESSION_SOURCE_TYPE) &&
+        isWebShellSessionSource(session.sourceType) &&
         canOpenSplitView &&
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
@@ -7466,6 +7471,7 @@ export function WebShellSidebar({
             standalone || recent?.isStandalone
               ? t('sidebar.noWorkspace')
               : undefined,
+          childSessionCount: tree?.childCount || undefined,
           returnFocusEl: triggerEl ?? null,
         });
       };
@@ -7486,15 +7492,14 @@ export function WebShellSidebar({
           }}
           className={cx(
             styles.sessionRow,
-            tree &&
-              (tree.childCount > 0 || tree.depth > 0) &&
-              styles.sessionTreeRow,
+            tree && tree.depth > 0 && styles.sessionTreeRow,
             isSelected && styles.currentSession,
             session.isPinned && styles.pinnedSession,
             running && !backgroundRunning && styles.runningSession,
             busy && styles.busySession,
           )}
           data-session-tree-depth={tree ? tree.depth : undefined}
+          data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
           onMouseEnter={(event) =>
             measureSessionTitleScroll(event.currentTarget)
           }
@@ -7527,34 +7532,6 @@ export function WebShellSidebar({
             }
           }}
         >
-          {tree && tree.childCount > 0 && (
-            <button
-              type="button"
-              className={styles.sessionTreeToggle}
-              aria-expanded={tree.expanded}
-              aria-label={t('sidebar.subSessions', { count: tree.childCount })}
-              title={t('sidebar.subSessions', { count: tree.childCount })}
-              onClick={(event) => {
-                event.stopPropagation();
-                tree.onToggle();
-              }}
-              // Enter/Space on this button must not reach the row's own
-              // keydown, which opens the session: one keypress would both
-              // toggle the tree and navigate away.
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.stopPropagation();
-                }
-              }}
-              onDoubleClick={(event) => event.stopPropagation()}
-            >
-              {tree.expanded ? (
-                <ChevronDownIcon size={12} />
-              ) : (
-                <ChevronRightIcon size={12} className="rtl:-scale-x-100" />
-              )}
-            </button>
-          )}
           <span className={styles.sessionStatusSlot}>
             {liveStarting ? (
               <LoaderCircleIcon
@@ -7627,6 +7604,11 @@ export function WebShellSidebar({
                   </span>
                 )}
               </span>
+              <SessionTreeToggleButton
+                tree={tree}
+                className={styles.sessionTreeToggle}
+                dotClassName={styles.sessionTreeCountBadgeDot}
+              />
               {prBadge}
               {hasGoalMarker && session.goal && (
                 <SessionGoalMarker goal={session.goal} onOpen={openRow} />
@@ -8038,6 +8020,7 @@ export function WebShellSidebar({
       canDeleteSession,
       canShowDeleteSession,
       canOrganizeSession,
+      getSessionPrRefreshAction,
       isSessionSelectable,
       canRenameSession,
       canMutateSessionMetadata,
@@ -8085,7 +8068,9 @@ export function WebShellSidebar({
       startRename,
       splitSessionIds,
       effectiveArchivedSort,
+      sessionSort,
       buildAutofixMenuActions,
+      getParentSessionDetails,
       language,
       t,
     ],
@@ -8126,61 +8111,36 @@ export function WebShellSidebar({
     : editingSession?.sessionId;
 
   const buildSessionTreeRows = useCallback(
-    (treeSessions: readonly DaemonSessionSummary[]) => {
-      const rows = sessionTree.buildRows(treeSessions);
-      return {
-        rows,
-        nodes: rows.map((row) => (
-          <Fragment key={row.session.sessionId}>
-            {renderSessionRow(row.session, {
-              tree: sessionTree.renderOptions(row),
-            })}
-          </Fragment>
-        )),
-      };
-    },
+    (treeSessions: readonly DaemonSessionSummary[]) =>
+      buildSessionTreeSection<{ renameFormDisabled?: boolean }>(
+        sessionTree,
+        treeSessions,
+        (row, tree, extra) => renderSessionRow(row.session, { tree, ...extra }),
+      ),
     [renderSessionRow, sessionTree],
   );
 
   const { body, primaryVisibleSessions } = useMemo(() => {
     // Rename only has to reveal the edited row. Expanding the whole catalog —
     // or even the whole section — mounted hundreds of rows exactly when the
-    // rename editor opened, which is what made typing lag. The shared index
-    // test below is measured in whichever sequence the caller slices: group
-    // sections pass the raw catalog against the fixed preview bound (their own
-    // expansion count lives inside SessionGroupSection), while the flat list
-    // passes rendered tree rows against its live visible count.
-    const editingIndexBeyond = (index: number, bound: number): boolean =>
-      !pinnedSectionHostsEditing &&
-      editingSessionIdentity !== null &&
-      index >= bound;
-    const editingSessionBeyondPreview = (
-      items: readonly DaemonSessionSummary[],
-    ): boolean =>
-      editingIndexBeyond(
-        items.findIndex(
-          (session) =>
-            getIdentityForSession(session) === editingSessionIdentity,
-        ),
-        SIDEBAR_SESSION_PREVIEW_LIMIT,
-      );
+    // rename editor opened, which is what made typing lag. The index test below
+    // is measured in root space, matching every caller's slice budget: one
+    // top-level root per slot, its expanded children riding along.
+    const isEditingRow =
+      !pinnedSectionHostsEditing && editingSessionIdentity !== null
+        ? (session: DaemonSessionSummary) =>
+            getIdentityForSession(session) === editingSessionIdentity
+        : undefined;
     const renderFlatSessions = () => {
       const treeRows = sessionTree.buildRows(filteredSessions);
-      // Measure the edited row in the rendered tree-row sequence (the one
-      // actually sliced), not the raw catalog: collapsed parents hide their
-      // children, so a raw-array index diverges from the rendered row count.
-      const editingRowBeyondBound = editingIndexBeyond(
-        treeRows.findIndex(
-          (row) =>
-            getIdentityForSession(row.session) === editingSessionIdentity,
-        ),
-        projectSessionVisibleCount,
-      );
-      const previewLimited =
-        !editingRowBeyondBound && treeRows.length > projectSessionVisibleCount;
-      const displayedRows = previewLimited
-        ? treeRows.slice(0, projectSessionVisibleCount)
-        : treeRows;
+      const { rootCount, visibleCount, previewLimited, displayedRows } =
+        resolveSessionTreePreview({
+          rows: treeRows,
+          baseRootLimit: projectSessionVisibleCount,
+          activeSessionId: primaryActiveSessionId,
+          canLimit: true,
+          isEditingSession: isEditingRow,
+        });
       return {
         primaryVisibleSessions: displayedRows.map((row) => row.session),
         body: (
@@ -8198,14 +8158,16 @@ export function WebShellSidebar({
                 className={styles.showAllSessions}
                 onClick={() =>
                   setProjectSessionVisibleCount(
-                    (count) => count + SIDEBAR_SESSION_EXPAND_STEP,
+                    (count) =>
+                      Math.max(count, visibleCount) +
+                      SIDEBAR_SESSION_EXPAND_STEP,
                   )
                 }
               >
                 {t('sidebar.showMoreSessions', {
                   count: Math.min(
                     SIDEBAR_SESSION_EXPAND_STEP,
-                    treeRows.length - projectSessionVisibleCount,
+                    rootCount - visibleCount,
                   ),
                 })}
               </button>
@@ -8253,17 +8215,24 @@ export function WebShellSidebar({
     ) => {
       const tree = buildSessionTreeRows(sectionSessions);
       const expanded = !collapsedSessionSectionIds.has(sectionId);
-      const limitSection = !editingSessionBeyondPreview(sectionSessions);
-      const visibleCount =
-        primaryGroupVisibleCounts.get(sectionId) ??
-        SIDEBAR_SESSION_PREVIEW_LIMIT;
+      const preview = resolveSessionTreePreview({
+        rows: tree.rows,
+        baseRootLimit:
+          primaryGroupVisibleCounts.get(sectionId) ??
+          SIDEBAR_SESSION_PREVIEW_LIMIT,
+        activeSessionId: primaryActiveSessionId,
+        canLimit: true,
+        isEditingSession: isEditingRow,
+      });
       if (expanded) {
-        const rows = limitSection
-          ? tree.rows.slice(0, visibleCount)
-          : tree.rows;
-        for (const row of rows) visible.push(row.session);
+        for (const row of preview.displayedRows) visible.push(row.session);
       }
-      return { tree, expanded, limitSection, visibleCount };
+      return {
+        tree,
+        expanded,
+        limitSection: !preview.editingBeyondBound,
+        visibleCount: preview.visibleCount,
+      };
     };
     if (channelSessionSections) {
       const visible: DaemonSessionSummary[] = [];
@@ -8275,7 +8244,9 @@ export function WebShellSidebar({
             key={section.id}
             id={section.id}
             label={section.label}
-            count={tree.rows.length}
+            count={tree.rootCount}
+            itemCount={tree.rootCount}
+            renderChildren={(limit) => tree.renderNodes(limit)}
             limitSessions={limitSection}
             visibleCount={visibleCount}
             onVisibleCountChange={(next) =>
@@ -8283,9 +8254,7 @@ export function WebShellSidebar({
             }
             expanded={expanded}
             onToggle={() => toggleSessionSection(section.id)}
-          >
-            {tree.nodes}
-          </SessionGroupSection>
+          />
         );
       });
       return { body: nodes, primaryVisibleSessions: visible };
@@ -8307,7 +8276,20 @@ export function WebShellSidebar({
           key={section.id}
           id={section.id}
           label={section.label}
-          count={tree.rows.length}
+          count={tree.rootCount}
+          itemCount={tree.rootCount}
+          renderChildren={(limit) =>
+            tree.renderNodes(limit, (row) => ({
+              renameFormDisabled:
+                Boolean(row.session.isPinned) &&
+                pinnedExpanded &&
+                pinnedSessions.some(
+                  (candidate) =>
+                    getIdentityForSession(candidate) ===
+                    getIdentityForSession(row.session),
+                ),
+            }))
+          }
           color={section.color}
           icon={
             section.kind === 'scheduled-task' ? (
@@ -8336,27 +8318,7 @@ export function WebShellSidebar({
           actionsDisabled={groupBusy}
           isTouchActions={isTouchActions}
           onMenuOpenChange={handleSessionMenuOpenChange}
-        >
-          {tree.rows.map((row) => (
-            <Fragment key={row.session.sessionId}>
-              {renderSessionRow(row.session, {
-                tree: sessionTree.renderOptions(row),
-                // Pinned members also render in the Pinned section; while that
-                // section is expanded its row hosts the rename form, so this
-                // duplicate row must not mount a second autofocused input.
-                // The separately paged Pinned catalog may not carry this row.
-                renameFormDisabled:
-                  Boolean(row.session.isPinned) &&
-                  pinnedExpanded &&
-                  pinnedSessions.some(
-                    (candidate) =>
-                      getIdentityForSession(candidate) ===
-                      getIdentityForSession(row.session),
-                  ),
-              })}
-            </Fragment>
-          ))}
-        </SessionGroupSection>
+        />
       );
     });
     return { body: nodes, primaryVisibleSessions: visible };
@@ -8378,6 +8340,7 @@ export function WebShellSidebar({
     pinnedExpanded,
     pinnedSessions,
     pinnedSectionHostsEditing,
+    primaryActiveSessionId,
     primaryGroupVisibleCounts,
     buildSessionTreeRows,
     reload,
@@ -8953,7 +8916,7 @@ export function WebShellSidebar({
   ]);
   const displayMenuEnabled =
     activityDateGroupingSupported ||
-    questionSortSupported ||
+    sessionSortSupported ||
     standaloneSessionsVisible ||
     sidebarWorkspaces.length > 1 ||
     workspaceFilter !== 'all';
@@ -9316,6 +9279,8 @@ export function WebShellSidebar({
   const RAIL_SECTION_GAP = 16;
   const overloadInRail =
     overloadPaused && (homeHidden || sectionView) && !homePreviewOpen;
+  const diskInRail =
+    diskAlertActive && (homeHidden || sectionView) && !homePreviewOpen;
   const railBaseFooterSlots =
     (railSettingsVisible ? 1 : 0) +
     (hasBaseMoreContent ? 1 : 0) +
@@ -9329,6 +9294,7 @@ export function WebShellSidebar({
     railHeight -
     RAIL_ITEM_HEIGHT -
     (overloadInRail ? 38 : 0) -
+    (diskInRail ? 38 : 0) -
     (railBaseFooterHeight > 0 ? railBaseFooterHeight + RAIL_SECTION_GAP : 0) -
     RAIL_ITEM_GAP;
   const railNavTotalHeight =
@@ -9599,7 +9565,10 @@ export function WebShellSidebar({
     const { standalone, recent, workspaceLabel } = actionSheetTarget;
     const sessionIdentity = actionSheetTarget.identity;
     const label = getSessionLabel(session, t('sidebar.untitledSession'));
-    const stamp = session.updatedAt || session.createdAt;
+    const stamp =
+      (sessionSort === 'recencyAt' && !session.isArchived
+        ? session.recencyAt
+        : session.updatedAt) || session.createdAt;
     const time = stamp ? formatDateTime(stamp) : '';
     const busy = Boolean(
       standalone?.busy || busySessionIds.has(sessionIdentity),
@@ -9690,8 +9659,7 @@ export function WebShellSidebar({
       showGroup = !standalone && canOrganizeSession(session, 'group');
       const showSplit =
         !standalone &&
-        (session.sourceType === undefined ||
-          session.sourceType === WEB_SHELL_SESSION_SOURCE_TYPE) &&
+        isWebShellSessionSource(session.sourceType) &&
         canOpenSplitView &&
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
@@ -9853,19 +9821,23 @@ export function WebShellSidebar({
         ? session.groupId
         : null;
 
+    const sheetCwd =
+      nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
+    const sheetReadOnly =
+      Boolean(standalone) ||
+      Boolean(recent?.isStandalone) ||
+      resolveSessionWorkspaceScope(session).kind === 'untrusted';
     return {
-      session: {
-        ...session,
-        workspaceCwd:
-          nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd,
-      },
+      session: { ...session, workspaceCwd: sheetCwd },
       label,
       time,
       completedUnread,
-      readOnly:
-        Boolean(standalone) ||
-        Boolean(recent?.isStandalone) ||
-        resolveSessionWorkspaceScope(session).kind === 'untrusted',
+      onRefreshPr: getSessionPrRefreshAction(session, {
+        standalone: Boolean(standalone) || Boolean(recent?.isStandalone),
+      }),
+      readOnly: sheetReadOnly,
+      parentSession: getParentSessionDetails(session, sheetCwd, sheetReadOnly),
+      childSessionCount: actionSheetTarget.childSessionCount,
       // Mirror the desktop details popover: the starting spinner outranks run
       // dots, not actionable approval/question cues.
       statusLabel:
@@ -9898,6 +9870,7 @@ export function WebShellSidebar({
     <>
       {searchOpen && searchEnabled && (
         <SessionSearchDialog
+          recencySortSupported={recencySortSupported}
           client={workspace.client}
           workspaces={projectWorkspaces}
           initialSessions={sessions}
@@ -10072,8 +10045,11 @@ export function WebShellSidebar({
           label={actionSheetModel?.label ?? ''}
           time={actionSheetModel?.time ?? ''}
           completedUnread={actionSheetModel?.completedUnread ?? false}
+          onRefreshPr={actionSheetModel?.onRefreshPr}
           statusLabel={actionSheetModel?.statusLabel}
           workspaceLabel={actionSheetModel?.workspaceLabel}
+          parentSession={actionSheetModel?.parentSession}
+          childSessionCount={actionSheetModel?.childSessionCount}
           readOnly={actionSheetModel?.readOnly}
           showDetails={sessionActionItems.has('details')}
           actions={actionSheetModel?.items ?? []}
@@ -10400,6 +10376,7 @@ export function WebShellSidebar({
                 setNavigationHint(
                   !moreOpen &&
                     !button?.hasAttribute('data-web-shell-overload-strip') &&
+                    !button?.hasAttribute('data-web-shell-disk-strip') &&
                     !(
                       homePreviewAvailable &&
                       button?.hasAttribute('data-web-shell-home-trigger')
@@ -10438,7 +10415,7 @@ export function WebShellSidebar({
               data-web-shell-navigation-rail
             >
               <div className={styles.railPrimary}>
-                {overloadInRail && renderOverloadStrip(true)}
+                {(overloadInRail || diskInRail) && renderHealthStrips(true)}
                 <button
                   type="button"
                   className={styles.pluginButton}
@@ -10751,9 +10728,9 @@ export function WebShellSidebar({
           )}
           {!sectionView &&
             !selectionMode &&
-            overloadPaused &&
+            (overloadPaused || diskAlertActive) &&
             (!homeHidden || homePreviewOpen) &&
-            renderOverloadStrip()}
+            renderHealthStrips()}
           {!sectionView &&
             (selectionMode ||
               primaryNavItems.has('newTask') ||
@@ -10812,7 +10789,9 @@ export function WebShellSidebar({
                         onGroupChange={changeSessionGroupBy}
                         groupEnabled={activityDateGroupingSupported}
                         workspaces={sidebarWorkspaces}
-                        sortEnabled={questionSortSupported}
+                        sortEnabled={sessionSortSupported}
+                        recencyEnabled={recencySortSupported}
+                        questionEnabled={questionSortSupported}
                         triggerClassName={sessionActionButtonClassName}
                       />
                     )}
@@ -10978,7 +10957,7 @@ export function WebShellSidebar({
                 (!liveNavigationEnabled || liveView) &&
                 liveWorkspaces.map((ws) => (
                   <WorkspaceSection
-                    sortBy={questionSortSupported ? sessionSort : undefined}
+                    sortBy={sessionSortSupported ? sessionSort : undefined}
                     key={ws.id}
                     workspace={ws}
                     hideHeader={liveView}
@@ -10995,6 +10974,8 @@ export function WebShellSidebar({
                       </span>
                     )}
                     client={workspace.client}
+                    activeSessionId={activeSessionIdFor(ws.cwd)}
+                    isSessionUnread={isSessionUnread}
                     editingSessionId={editingSessionIdForSections}
                     untitledSessionLabel={t('sidebar.untitledSession')}
                     pendingSession={
@@ -11122,7 +11103,9 @@ export function WebShellSidebar({
                           onGroupChange={changeSessionGroupBy}
                           groupEnabled={activityDateGroupingSupported}
                           workspaces={sidebarWorkspaces}
-                          sortEnabled={questionSortSupported}
+                          sortEnabled={sessionSortSupported}
+                          recencyEnabled={recencySortSupported}
+                          questionEnabled={questionSortSupported}
                           triggerClassName={styles.projectsHeaderAction}
                         />
                       )}
@@ -11292,8 +11275,10 @@ export function WebShellSidebar({
                         >
                           <WorkspaceSection
                             sortBy={
-                              questionSortSupported ? sessionSort : undefined
+                              sessionSortSupported ? sessionSort : undefined
                             }
+                            activeSessionId={activeSessionIdFor(ws.cwd)}
+                            isSessionUnread={isSessionUnread}
                             workspace={ws}
                             expansionRequest={
                               workspaceExpansionRequest?.scope ===
@@ -11901,7 +11886,7 @@ export function WebShellSidebar({
                 handleLoadStandaloneSession &&
                 onStandaloneNotice && (
                   <StandaloneRecents
-                    sortBy={questionSortSupported ? sessionSort : undefined}
+                    sortBy={sessionSortSupported ? sessionSort : undefined}
                     archiveState="active"
                     currentSessionId={connection.sessionId}
                     currentSessionReady={
@@ -11938,7 +11923,7 @@ export function WebShellSidebar({
                 !hideProjectHeader &&
                 workspaceQualifiedRestCoreEnabled && (
                   <RecentSessions
-                    sortBy={questionSortSupported ? sessionSort : undefined}
+                    sortBy={sessionSortSupported ? sessionSort : undefined}
                     client={workspace.client}
                     onVisibleRowsChange={setVisibleRecentRows}
                     onNewSession={() => handleNewSession(undefined, true)}
@@ -11948,12 +11933,16 @@ export function WebShellSidebar({
                     includeStandalone={standaloneSessionsVisible}
                     sourceMetadataEnabled={sourceMetadataEnabled}
                     organizationEnabled={organizationEnabled}
+                    batchCatalogEnabled={sessionCatalogBatchSupported}
+                    liveStateEnabled={workspaceSessionLiveStateEnabled}
+                    liveStateWorkspaceCwds={liveStateWorkspaceCwds}
                     currentSessionId={connection.sessionId}
                     refreshKey={
                       standaloneRefreshKey +
                       standaloneSessionsReloadToken +
                       workspaceSessionsReloadToken
                     }
+                    liveStateChangeToken={catalogChangeToken}
                     renderSession={(entry) => {
                       const isStandalone = entry.workspaceCwd === undefined;
                       const session = isStandalone
