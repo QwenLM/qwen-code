@@ -58,6 +58,7 @@ import {
   resolveGridColumns,
   useSplitLayout,
 } from '../hooks/useSplitLayout';
+import { useSuspendDaemonSessionEventStream } from '../daemon/session/session-event-stream.js';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
 import type {
   TurnOutputKind,
@@ -128,6 +129,30 @@ function TerminalArchivedReporter({
     onReport(sessionId, true);
     return () => onReport(sessionId, false);
   }, [archived, onReport, sessionId]);
+  return null;
+}
+
+/**
+ * Reports, from inside a pane's ErrorBoundary and DaemonSessionProvider, while
+ * that pane holds a live connected stream for `sessionId`. Crashing into the
+ * ErrorBoundary, disconnecting, or unmounting the pane immediately clears the
+ * report so the outer session resumes its SSE stream and approval notices.
+ */
+function PaneLiveReporter({
+  sessionId,
+  onReport,
+}: {
+  sessionId: string;
+  onReport: (sessionId: string, live: boolean) => void;
+}) {
+  const { connection } = useSession();
+  const live =
+    connection.status === 'connected' && connection.sessionId === sessionId;
+  useEffect(() => {
+    if (!live) return;
+    onReport(sessionId, true);
+    return () => onReport(sessionId, false);
+  }, [live, onReport, sessionId]);
   return null;
 }
 
@@ -461,6 +486,30 @@ export function SplitView({
       });
     },
     [],
+  );
+  const [livePaneIds, setLivePaneIds] = useState<Set<string>>(() => new Set());
+  const reportPaneLive = useCallback((sessionId: string, live: boolean) => {
+    setLivePaneIds((current) => {
+      if (current.has(sessionId) === live) return current;
+      const next = new Set(current);
+      if (live) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
+  }, []);
+  // Suspend the outer session's duplicate SSE stream only while a healthy,
+  // connected split pane owns the same session AND the outer session has fully
+  // settled. Pausing a still-connecting/catching-up outer stream would strand it
+  // in that transient state forever, which keeps the sidebar's session-transition
+  // gate latched and stalls unrelated loaders. Pane crash, disconnect, close, or
+  // SplitView unmount resumes the outer stream via Last-Event-ID.
+  useSuspendDaemonSessionEventStream(
+    currentSessionId !== undefined &&
+      paneIds.includes(currentSessionId) &&
+      livePaneIds.has(currentSessionId) &&
+      connection.status === 'connected' &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
   );
   // Which pane, if any, is maximized to fill the whole split. Purely visual and
   // ephemeral (not deep-linked via `?split=`, like the dialog fullscreen toggle
@@ -1532,6 +1581,10 @@ export function SplitView({
                       <TerminalArchivedReporter
                         sessionId={sessionId}
                         onReport={reportTerminalArchived}
+                      />
+                      <PaneLiveReporter
+                        sessionId={sessionId}
+                        onReport={reportPaneLive}
                       />
                       {onAssistantTurnSettled ? (
                         <AssistantTurnSettlementObserver
