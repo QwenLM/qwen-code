@@ -1281,6 +1281,25 @@ it('keeps an unpinned entry alive at the 100-entry cap by protecting it from the
   expect(history.getLastEntry()).toBe('e101');
 });
 
+it('places a prompt pinned while absent ahead of equally unstamped peers', () => {
+  // A pre-meta v1 store has no `:meta` file: every peer reports recency 0, so
+  // the >= tie-break cannot fall back to the newest tail like a strict > does.
+  localStorage.setItem(
+    'workspace-v1-absent-pin',
+    JSON.stringify(['alpha', 'beta']),
+  );
+  render('workspace-v1-absent-pin');
+  act(() => {
+    expect(history.setPinned('never-sent', true, 1000)).toBe(true);
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'never-sent',
+    'alpha',
+    'beta',
+  ]);
+  expect(history.getLastEntry()).toBe('beta');
+});
+
 it('places a prompt pinned while absent at the oldest end and demotes it in place', () => {
   render('workspace-unpin-recency');
   act(() => {

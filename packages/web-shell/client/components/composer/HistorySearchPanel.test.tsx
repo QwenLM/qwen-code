@@ -275,19 +275,18 @@ describe('HistorySearchPanel', () => {
       return found;
     };
 
-    // R1-2: every occurrence of the mobile selectors keeps the 44px/16px floor,
-    // including an override appended later in the file.
-    for (const props of declarations('.searchPanelMobile .searchInput')) {
-      expect(props['min-height']).toBe('44px');
-      expect(props['font-size']).toBe('16px');
-    }
+    // R1-2: merge matching rules in source order. An unrelated override must
+    // not have to repeat the floor, while a later lowering must still fail.
+    const effective = (selector: string) =>
+      Object.assign({}, ...declarations(selector));
+    const input = effective('.searchPanelMobile .searchInput');
+    expect(input['min-height']).toBe('44px');
+    expect(input['font-size']).toBe('16px');
     for (const selector of [
       '.searchPanelMobile .searchResultRow',
       '.searchPanelMobile .searchResult',
     ]) {
-      for (const props of declarations(selector)) {
-        expect(props['min-height']).toBe('44px');
-      }
+      expect(effective(selector)['min-height']).toBe('44px');
     }
     // R1-10: Only the list's first section header collapses top padding.
     expect(css).not.toMatch(/\.sectionHeader:first-child\b/);

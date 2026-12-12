@@ -170,6 +170,23 @@ it('navigates history search with ArrowDown/ArrowUp, supports multi-token querie
   );
   expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
 
+  // Resolve the physical key through the real OS layout when available:
+  // QWERTY-P emits 'l' under Dvorak, so Option+that key must not pin.
+  vi.stubGlobal('keyboard', {
+    getLayoutMap: vi.fn(
+      async () =>
+        new Map([
+          ['KeyP', 'l'],
+          ['KeyR', 'p'],
+        ]),
+    ),
+  });
+  await act(async () => Promise.resolve());
+  const unrelatedChord = makeAltKeyEvent('¬', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(unrelatedChord));
+  expect(unrelatedChord.preventDefault).not.toHaveBeenCalled();
+  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
+
   // While a query is being typed, Alt+Backspace is the delete-word gesture
   // (Apple keyboards report their "delete" key as Backspace).
   act(() =>

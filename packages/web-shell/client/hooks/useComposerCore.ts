@@ -3786,6 +3786,32 @@ export function useComposerCore(
       onHistoryChanged: refreshSearchMatchesIfOpen,
     });
 
+  const keyboardLayoutRef = useRef<ReadonlyMap<string, string> | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    const keyboard =
+      typeof navigator === 'undefined'
+        ? undefined
+        : (
+            navigator as Navigator & {
+              keyboard?: {
+                getLayoutMap?: () => Promise<ReadonlyMap<string, string>>;
+              };
+            }
+          ).keyboard;
+    if (keyboard?.getLayoutMap) {
+      void keyboard.getLayoutMap().then(
+        (map) => {
+          if (mounted) keyboardLayoutRef.current = map;
+        },
+        () => {},
+      );
+    }
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   const openHistorySearch = useCallback(() => {
     if (disabledRef.current) return;
     const view = viewRef.current;
@@ -6759,10 +6785,13 @@ export function useComposerCore(
       !e.ctrlKey &&
       !e.metaKey &&
       !shellModeRef.current &&
-      // The two identifiers are complementary: `code` catches macOS Option+P,
-      // which reports `key === 'π'`, and the character fallback keeps Alt+P
-      // working on layouts where `p` is not at QWERTY-P (Dvorak reports KeyR).
-      (e.code === 'KeyP' || e.key.toLowerCase() === 'p')
+      // Resolve one character from the active OS layout, not from code OR key:
+      // the physical QWERTY-P position emits 'l' under Dvorak. When the API is
+      // unavailable, only the US Option+P spelling ('π', KeyP) is admitted;
+      // arbitrary other characters at that physical position are not shortcuts.
+      (keyboardLayoutRef.current
+        ? keyboardLayoutRef.current.get(e.code) === 'p'
+        : e.key.toLowerCase() === 'p' || (e.code === 'KeyP' && e.key === 'π'))
     ) {
       const active = searchItems[searchActiveIndex];
       if (active) {

@@ -812,6 +812,39 @@ describe('workspace-input-history', () => {
       count: 2,
       lastUsedAt: t0 + 5000,
     });
+
+    // Draft preservation records no echo: an opposite-source session leg must
+    // still stamp the first genuine send after two draft writes.
+    for (const draftTime of [t0 + 1000, t0 + 2000]) {
+      await appendWorkspaceInputHistory(
+        workspaceA,
+        'prompt',
+        'echo-draft',
+        draftTime,
+        'client',
+        false,
+      );
+    }
+    const sessionFirstSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'echo-draft',
+      t0 + 2500,
+      'session',
+    );
+    expect(
+      sessionFirstSend?.items?.find((i) => i.text === 'echo-draft'),
+    ).toEqual({ text: 'echo-draft', count: 1, lastUsedAt: t0 + 2500 });
+    const sessionSecondSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'echo-draft',
+      t0 + 6000,
+      'session',
+    );
+    expect(
+      sessionSecondSend?.items?.find((i) => i.text === 'echo-draft'),
+    ).toEqual({ text: 'echo-draft', count: 2, lastUsedAt: t0 + 6000 });
   });
 
   it('increments an unstamped entry that already carries count above 1 instead of resetting it', async () => {
