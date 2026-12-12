@@ -6,7 +6,7 @@
 （`scripts/check-serve-boundary.mjs`）和它针对已搬模块的规则（#19509）；把参数解析器从
 `packages/cli/src/config/config.ts` 拆出（#19477）；建包并搬入第一个模块（#19498）；
 `runtime/` 的 9 个模块（#19537）；切断配置层对终端 UI 的引用（#19774）。进行中：块 L，
-分批搬叶子模块；块 T，包已建立（#19822），已按先叶子的顺序搬入配置层的 14 个模块，配置层
+分批搬叶子模块；块 T，包已建立（#19822），已按先叶子的顺序搬入配置层的 17 个模块，配置层
 的默认值和文件字节由测试固定（#19932）。其余为提议。
 
 ## 问题
@@ -103,9 +103,10 @@ bridge，同样不需要先构建。
 `packages/settings`（`@qwen-code/settings`）放配置层，接入方式相同：private 包，打进
 CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。模块保持原路径，不设
 `support/` 目录，`packages/cli/src/<path>` 变成 `packages/settings/src/<path>`：包里的
-东西全都属于配置层，而且配置层分几次搬完的过程中，各文件之间的相对 import 一直有效。第一个
-模块没有任何 import；第一个引用 core 的模块搬过来时，包的 `tsconfig.json` 像 serve 那样
-照抄 core 的条目，检查 core 子路径的脚本也把它纳入。
+东西全都属于配置层，而且配置层分几次搬完的过程中，各文件之间的相对 import 一直有效。最早
+搬入的模块除了 Node 内置模块什么都不引用。从第一个引用 core 的模块（迁移调度器）起，这个包
+依赖 core：`tsconfig.json` 像 serve 那样照抄 core 的条目，包自己的测试从源码读 core，检查
+core 子路径的脚本也把它纳入。
 
 `acp-integration` 继续通过旧路径上的 re-export 引用搬走的模块。它来自 #8084 的 lint
 规则拒绝任何带 `serve` 路径段的 specifier，但放行从 `@qwen-code/serve/support/` 的静态
@@ -184,8 +185,8 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
   的检查失败。到 2026-12-08 为止的两周里，528 个提交中有 8 个新加了对白名单模块的 mock，
   没有一个指向先搬的 `runtime/` 模块；`utils/stdioHelpers.ts`（3 个）和
   `config/settings.ts`（2 个）属于块 T，块 T 的计划要考虑这一点。修复方法是改为 mock
-  新路径。块 T 不搬 `utils/stdioHelpers.ts`：配置层改用自己的两个写函数副本，这个模块的
-  mock 照旧有效，serve 对它的导入归块 L。
+  新路径。块 T 不搬 `utils/stdioHelpers.ts`，所以它的 mock 对仍调用它的代码照旧生效，serve
+  对它的导入归块 L。配置层改用自己的两个写函数副本，要读这些输出的测试改为 mock 包里的模块。
 
 ## 验证与验收
 

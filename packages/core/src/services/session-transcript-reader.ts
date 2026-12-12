@@ -5494,6 +5494,7 @@ export class SessionTranscriptReader {
         filePath,
         fileIdentity,
         snapshotSize,
+        maxSnapshotBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
         lastUpdated,
         isFrozen: snapshot !== undefined,
         expectedLeafUuid: snapshot?.leafUuid,
@@ -5566,10 +5567,10 @@ export class SessionTranscriptReader {
           return { bytesRead, lastByte };
         },
         afterUnit: (bytes, s) => scheduler.afterUnit(bytes, s),
-        onIncrementalBuildComplete: async (startOffset) => {
+        onProjectionBuildComplete: async (startOffset, cold) => {
           indexBuildModeHookForTest?.({
             filePath,
-            mode: 'incremental',
+            mode: cold ? 'full' : 'incremental',
             startOffset,
             snapshotSize,
           });

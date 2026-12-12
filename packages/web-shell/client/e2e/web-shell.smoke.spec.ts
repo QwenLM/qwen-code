@@ -5,7 +5,7 @@ import {
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,

@@ -192,21 +192,32 @@ const readNumber = (
  * final chunk (when stream_options.include_usage is set) carries `usage`
  * and an empty `choices` array. */
 interface StreamChunk {
-  choices?: Array<{ delta?: { content?: string | null } }>;
+  choices?: Array<{
+    delta?: { content?: string | null };
+    finish_reason?: string | null;
+  }>;
   usage?: OpenAiUsage | null;
 }
+
+/** User-visible failure when the endpoint stops at its output limit; the
+ * partial text must not be saved as a complete OCR, caption or transcript. */
+export const TRUNCATED_OUTPUT_ERROR =
+  '上游输出达到长度上限被截断（finish_reason=length）';
 
 /**
  * Assemble `choices[0].delta.content` across SSE lines and capture the
  * final `usage` block (present only when the request set
- * stream_options.include_usage). Exported for tests.
+ * stream_options.include_usage) and the last `finish_reason`. Exported for
+ * tests.
  */
 export function parseSseCompletion(body: string): {
   text: string;
   usage?: OpenAiUsage;
+  finishReason?: string;
 } {
   let transcript = '';
   let usage: OpenAiUsage | undefined;
+  let finishReason: string | undefined;
   for (const rawLine of body.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line.startsWith('data:')) continue;
@@ -218,11 +229,13 @@ export function parseSseCompletion(body: string): {
     } catch {
       continue; // tolerate keep-alive/malformed frames
     }
-    const content = chunk.choices?.[0]?.delta?.content;
+    const choice = chunk.choices?.[0];
+    const content = choice?.delta?.content;
     if (typeof content === 'string') transcript += content;
+    if (choice?.finish_reason) finishReason = choice.finish_reason;
     if (chunk.usage) usage = chunk.usage;
   }
-  return { text: transcript, usage };
+  return { text: transcript, usage, finishReason };
 }
 
 /** Concatenate `choices[0].delta.content` across SSE lines. Exported for
@@ -684,8 +697,13 @@ class TranscribeAudioInvocation extends BaseMediaPolicyToolInvocation<Transcribe
     if (!response.ok) {
       return { ok: false, error: `HTTP ${response.status}` };
     }
-    const { text, usage } = parseSseCompletion(await response.text());
+    const { text, usage, finishReason } = parseSseCompletion(
+      await response.text(),
+    );
     appendOmniUsageLog(options.model, usage, 'omni_transcribe_audio');
+    if (finishReason === 'length') {
+      return { ok: false, error: TRUNCATED_OUTPUT_ERROR };
+    }
     return { ok: true, text: text.trim() };
   }
 }

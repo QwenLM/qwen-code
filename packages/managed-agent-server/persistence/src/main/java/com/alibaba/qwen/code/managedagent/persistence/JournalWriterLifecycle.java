@@ -323,12 +323,6 @@ final class JournalWriterLifecycle {
                 writerToken, now, !cleanup);
         Timestamp leaseUntil = laterOf(head.writerLeaseUntil(),
                 plusMillis(now, request.leaseMillis()));
-        jdbc.update(
-                "UPDATE ma_session_head SET writer_lease_until = ?, gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ?",
-                leaseUntil.getTime(),
-                now.getTime(),
-                tenantId,
-                sessionId);
         if (cleanup && placement != null) {
             JdbcHarnessPlacementStore.consumeClaim(jdbc, tenantId, sessionId);
         }
@@ -356,16 +350,25 @@ final class JournalWriterLifecycle {
                 jdbc.update("UPDATE ma_session_journal_tx SET activation_lease_until = ?, activation_renewal_seq = ?"
                                 + " WHERE tenant_id = ? AND session_id = ? AND journal_revision = ?",
                         until, activation.renewalSeq(), tenantId, sessionId, row.revision());
-                jdbc.update("UPDATE ma_session_head SET activation_expires_at = ?"
-                                + " WHERE tenant_id = ? AND harness_session_id = ?",
-                        until, tenantId, sessionId);
             }
+            // One head write carries both leases. A renewal that repeats the
+            // stored sequence rewrites the expiry activationLeaseRow just
+            // matched against the locked head.
+            jdbc.update("UPDATE ma_session_head SET writer_lease_until = ?, activation_expires_at = ?, gmt_modified = ?"
+                            + " WHERE tenant_id = ? AND harness_session_id = ?",
+                    leaseUntil.getTime(), until, now.getTime(), tenantId, sessionId);
             var lease = new ManagedSessionStoreModels.ActivationLease(
                     activation.activationId(), activation.epoch(), activation.renewalSeq(), until);
             return new WriterGrant(head.writerGeneration(), JournalStoreRows.epochMillis(leaseUntil), head.journalRevision(),
                     head.committedSequence(), head.lastCommitDigest(), head.activationEpoch(), false,
                     true, lease);
         }
+        jdbc.update(
+                "UPDATE ma_session_head SET writer_lease_until = ?, gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ?",
+                leaseUntil.getTime(),
+                now.getTime(),
+                tenantId,
+                sessionId);
         return grant(head, leaseUntil, false);
     }
 

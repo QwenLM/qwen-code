@@ -135,12 +135,21 @@ export function dispatchSettingsSubDialog(
       source: 'settings',
     ) => Promise<unknown>;
     setShowFallbacksDialog: (show: boolean) => void;
+    setModelSettingWorkspaceCwd: (cwd: string | undefined) => void;
+    settingsWorkspaceCwd: string | undefined;
   },
 ): void {
   if (!isSettingVisible(key, deps.presentation)) return;
   deps.settingsDialogKeyRef.current = key;
+  // Record the Settings-selected workspace so the picker reads and writes there
+  // instead of the session workspace.
+  if (key !== 'voiceModel') {
+    deps.setModelSettingWorkspaceCwd(deps.settingsWorkspaceCwd);
+  }
   if (key === 'advisorModel' || key === 'imageModel') {
     if (key === 'advisorModel') {
+      // Advisor is user-only, so it always reads the session catalogs and must
+      // refresh them even when a Settings workspace is selected.
       void deps.reloadModelConfigurations();
       void deps.reloadProviders();
     }

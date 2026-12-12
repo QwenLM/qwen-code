@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { SIDEBAR_NESTED_OVERLAY_SELECTOR } from './sidebar-drawer-overlays';
 import {
   SessionSortMenu,
   readSessionGroupBy,
@@ -78,6 +79,7 @@ async function renderMenu({
   onGroupChange = vi.fn(),
   sortEnabled = true,
   recencyEnabled = false,
+  createdAtEnabled = false,
   groupEnabled = true,
 }: {
   value?: SessionSort;
@@ -88,6 +90,7 @@ async function renderMenu({
   onGroupChange?: (value: SessionGroupBy) => void;
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
+  createdAtEnabled?: boolean;
   groupEnabled?: boolean;
 } = {}) {
   await act(async () =>
@@ -104,6 +107,7 @@ async function renderMenu({
           workspaces={workspaces}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
+          createdAtEnabled={createdAtEnabled}
         />
       </I18nProvider>,
     ),
@@ -179,6 +183,27 @@ describe('SessionSortMenu', () => {
     expect(onChange).toHaveBeenCalledWith('lastUserPromptAt');
   });
 
+  it('offers creation order only when supported and preserves it across fallback', async () => {
+    const onChange = vi.fn();
+    await renderMenu({ onChange, createdAtEnabled: true });
+    await openMenu();
+    await openSubmenu('Sort by');
+    const created = radioItems().find((item) => item.textContent === 'Created');
+    expect(created).toBeDefined();
+    await act(async () => click(created!));
+    expect(onChange).toHaveBeenCalledWith('createdAt');
+    writeSessionSort('a', 'createdAt');
+    expect(readSessionSort('a')).toBe('createdAt');
+    expect(resolveSessionSort('a', ['session_recency_sort'])).toBe('recencyAt');
+    expect(resolveSessionSort('a', [])).toBe('updatedAt');
+    expect(resolveSessionSort('a', ['session_created_at_sort'])).toBe(
+      'createdAt',
+    );
+    expect(resolveSessionSort('b', ['session_created_at_sort'])).toBe(
+      'updatedAt',
+    );
+  });
+
   it('persists activity-date grouping per host and ignores invalid values', () => {
     expect(readSessionGroupBy('a')).toBe('workspace');
     writeSessionGroupBy('a', 'activityDate');
@@ -207,6 +232,24 @@ describe('SessionSortMenu', () => {
     expect(menuItem('Group by')?.textContent).toContain('Activity date');
     await openSubmenu('Group by');
     expect(radioItems()[1]!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('emits a submenu slot the sidebar nested-overlay selector matches', async () => {
+    // The sidebar's hover-close guard and its interact-outside guard both ask
+    // SIDEBAR_NESTED_OVERLAY_SELECTOR whether the pointer is in a nested
+    // overlay. Pin that contract against a real Radix submenu: if the slot name
+    // drifts on either side, moving into an open sort submenu would classify as
+    // outside and close the surface under the cursor.
+    await renderMenu();
+    await openMenu();
+    await openSubmenu('Group by');
+    const subContent = document.body.querySelector(
+      '[data-slot="dropdown-menu-sub-content"]',
+    );
+    expect(subContent).not.toBeNull();
+    const item = radioItems()[0]!;
+    expect(subContent!.contains(item)).toBe(true);
+    expect(item.closest(SIDEBAR_NESTED_OVERLAY_SELECTOR)).toBe(subContent);
   });
 
   it('pushes every submenu value label to the inline end', async () => {

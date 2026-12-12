@@ -27,6 +27,7 @@ import {
   readRegularFileAsync,
   resolveWatchRoot,
   requireState,
+  recordActivity,
   TASK_OPTION,
   taskArg,
   withWatchLock,
@@ -351,6 +352,8 @@ export function runFixStart(args: FixStartArgs): AutofixPrFixAttempt & {
       `${JSON.stringify(attempt, null, 2)}\n`,
       NO_FOLLOW,
     );
+    const { reportedLostSnapshotAttempt: _cleared, ...cleanState } = state;
+    recordActivity(paths, cleanState, 'fixStarted');
     return { ...attempt, marker: paths.fixPath };
   });
 }
@@ -362,6 +365,7 @@ export interface FixEndArgs {
   /** The session ends an attempt no round claims (a launch that failed):
    * the marker goes, and the round's snapshot stays for the round. */
   abandon?: boolean;
+  outcome?: 'completed' | 'failed' | 'cancelled';
 }
 
 export type FixEndResult =
@@ -402,12 +406,24 @@ export function runFixEnd(args: FixEndArgs): FixEndResult {
       // Gone, the attempt has no round to go on from: it is left to go
       // stale, and the round after it discards and redoes it.
       if (!isRegularFile(paths.snapshotPath)) {
+        if (state.reportedLostSnapshotAttempt !== args.attempt) {
+          recordActivity(
+            paths,
+            { ...state, reportedLostSnapshotAttempt: args.attempt },
+            'lostSnapshot',
+          );
+        }
         return { attempt: args.attempt, lostSnapshot: true };
       }
       rmSync(snapshot, { force: true, recursive: true });
       renameSync(paths.snapshotPath, snapshot);
     }
     rmSync(paths.fixPath, { force: true });
+    const outcome = args.abandon ? 'unclaimed' : args.outcome;
+    if (outcome) {
+      const { reportedLostSnapshotAttempt: _cleared, ...cleanState } = state;
+      recordActivity(paths, cleanState, outcome);
+    }
     let roundId: string | undefined;
     if (!args.abandon && isRegularFile(snapshot)) {
       try {
@@ -476,6 +492,10 @@ export const fixEndCommand: CommandModule = {
       })
       .option('attempt', ATTEMPT_OPTION)
       .option('task', TASK_OPTION)
+      .option('outcome', {
+        choices: ['completed', 'failed', 'cancelled'] as const,
+        hidden: true,
+      })
       .option('abandon', {
         type: 'boolean',
         default: false,
@@ -490,6 +510,12 @@ export const fixEndCommand: CommandModule = {
           attempt: String(argv['attempt']),
           task: taskArg(argv),
           abandon: Boolean(argv['abandon']),
+          outcome:
+            argv['outcome'] === 'completed' ||
+            argv['outcome'] === 'failed' ||
+            argv['outcome'] === 'cancelled'
+              ? argv['outcome']
+              : undefined,
         }),
       ),
     );

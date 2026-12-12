@@ -6,7 +6,7 @@
 
 import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import express, { type RequestHandler } from 'express';
-import { request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,6 +50,10 @@ function createHarness({
     list: vi.fn(async (_options: ListStandaloneSessionsOptions = {}) => ({
       sessions: [],
     })),
+    listConditional: vi.fn(async () => ({
+      etag: 'W/"standalone-list"',
+      result: { sessions: [] },
+    })),
     get: vi.fn(async () => ({
       sessionId,
       workspaceCwd: '/conversations',
@@ -70,6 +74,12 @@ function createHarness({
       sessionId,
       displayName,
     })),
+    suggestTitle: vi.fn(
+      async (id: string, _clientId?: string, _signal?: AbortSignal) => ({
+        sessionId: id,
+        title: 'Suggested standalone title',
+      }),
+    ),
     export: vi.fn(
       async (_sessionId: string, _format: string, _signal?: AbortSignal) => ({
         format: 'md' as const,
@@ -342,18 +352,19 @@ describe('standalone session routes', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(service.list).toHaveBeenCalledWith(
+    expect(service.listConditional).toHaveBeenCalledWith(
       expect.objectContaining({
         cursor: 'next',
         size: 25,
         archiveState: 'archived',
         signal: expect.any(AbortSignal),
       }),
+      undefined,
     );
 
     const invalid = await request(app).get('/standalone/sessions?cwd=/tmp');
     expect(invalid.status).toBe(400);
-    expect(service.list).toHaveBeenCalledOnce();
+    expect(service.listConditional).toHaveBeenCalledOnce();
   });
 
   it('returns invalid_cursor for an invalid standalone list cursor', async () => {
@@ -361,7 +372,7 @@ describe('standalone session routes', () => {
     // The standalone list passes `conversationKind: 'standalone-top-level'`,
     // so its cursor parser reports the metadata kind (see
     // listWorkspaceSessionsByMetadataForResponse).
-    service.list.mockRejectedValueOnce(
+    service.listConditional.mockRejectedValueOnce(
       new InvalidCursorError('invalid', 'metadata'),
     );
 
@@ -387,15 +398,32 @@ describe('standalone session routes', () => {
     // serves: a matching validator still answers an empty 304, and that
     // response carries the header too.
     const etag = first.headers['etag'] as string;
-    expect(etag).toBeTruthy();
+    expect(etag).toBe('W/"standalone-list"');
     const revalidated = await request(app)
       .get('/standalone/sessions')
       .set('If-None-Match', etag);
     expect(revalidated.status).toBe(304);
     expect(revalidated.text).toBe('');
     expect(revalidated.headers['cache-control']).toBe('private, no-cache');
-    // Revalidation recomputes the listing; it is not a cached replay.
-    expect(service.list).toHaveBeenCalledTimes(2);
+    expect(revalidated.headers['etag']).toBe('W/"standalone-list"');
+    expect(service.listConditional).toHaveBeenCalledTimes(2);
+
+    service.listConditional.mockResolvedValueOnce({
+      etag: 'W/"standalone-list"',
+    } as never);
+    service.list.mockClear();
+    const fast = await request(app)
+      .get('/standalone/sessions')
+      .set('If-None-Match', 'W/"standalone-list"')
+      .expect(304);
+    expect(fast.text).toBe('');
+    expect(fast.headers['cache-control']).toBe('private, no-cache');
+    expect(fast.headers['etag']).toBe('W/"standalone-list"');
+    expect(service.listConditional).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      'W/"standalone-list"',
+    );
+    expect(service.list).not.toHaveBeenCalled();
   });
 
   // The case above mounts a bare app, so it pins the identity path only.
@@ -414,7 +442,18 @@ describe('standalone session routes', () => {
       approvalMode: 'default',
       state: 'idle',
     }));
-    service.list.mockResolvedValue({ sessions } as never);
+    service.listConditional.mockImplementation((async (
+      _options: ListStandaloneSessionsOptions,
+      ifNoneMatch?: string,
+    ) => {
+      if (ifNoneMatch === 'W/"standalone-list"') {
+        return { etag: 'W/"standalone-list"' };
+      }
+      return {
+        etag: 'W/"standalone-list"',
+        result: { sessions },
+      };
+    }) as never);
 
     const app = express();
     app.use(express.json());
@@ -432,20 +471,27 @@ describe('standalone session routes', () => {
     expect(first.status).toBe(200);
     expect(first.headers['content-encoding']).toBe('gzip');
     expect(first.headers['cache-control']).toBe('private, no-cache');
-    expect(first.headers['etag']).toBeTruthy();
+    expect(first.headers['etag']).toBe('W/"standalone-list"');
+    expect(first.headers['vary']).toContain('Accept-Encoding');
 
     const revalidated = await request(app)
       .get('/standalone/sessions')
       .set('Accept-Encoding', 'gzip')
-      .set('If-None-Match', first.headers['etag'] as string);
+      .set('If-None-Match', 'W/"standalone-list"');
     expect(revalidated.status).toBe(304);
     expect(revalidated.text).toBe('');
+    expect(revalidated.headers['etag']).toBe('W/"standalone-list"');
+    expect(revalidated.headers['vary']).toContain('Accept-Encoding');
+    expect(service.listConditional).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      'W/"standalone-list"',
+    );
   });
 
   it('aborts a standalone catalog scan when the request disconnects', async () => {
     const { app, service } = createHarness();
     let listSignal: AbortSignal | undefined;
-    service.list.mockImplementationOnce(
+    service.listConditional.mockImplementationOnce(
       async (options: ListStandaloneSessionsOptions = {}) => {
         listSignal = options.signal;
         await new Promise<void>((resolve) =>
@@ -453,7 +499,7 @@ describe('standalone session routes', () => {
             once: true,
           }),
         );
-        return { sessions: [] };
+        return { etag: 'W/"standalone-list"', result: { sessions: [] } };
       },
     );
     const server = app.listen(0);
@@ -467,7 +513,9 @@ describe('standalone session routes', () => {
     });
     operation.on('error', () => undefined);
     operation.end();
-    await vi.waitFor(() => expect(service.list).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(service.listConditional).toHaveBeenCalledOnce(),
+    );
 
     operation.destroy();
 
@@ -703,6 +751,151 @@ describe('standalone session routes', () => {
       'Named session',
       'client-1',
     );
+  });
+
+  it('suggests a title with the request client identity and abort signal', async () => {
+    const { app, service } = createHarness();
+
+    const response = await request(app)
+      .post(`/standalone/sessions/${sessionId}/title/suggest`)
+      .set('X-Qwen-Client-Id', 'client-1')
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      sessionId,
+      title: 'Suggested standalone title',
+    });
+    expect(service.suggestTitle).toHaveBeenCalledWith(
+      sessionId,
+      'client-1',
+      expect.any(AbortSignal),
+    );
+
+    const unknownBody = await request(app)
+      .post(`/standalone/sessions/${sessionId}/title/suggest`)
+      .send({ unexpected: true });
+    expect(unknownBody.status).toBe(400);
+    expect(service.suggestTitle).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the standalone title signal when the HTTP client disconnects mid-flight', async () => {
+    const { app, service } = createHarness();
+    let observedSignal: AbortSignal | undefined;
+    let notifyEntered: (() => void) | undefined;
+    const entered = new Promise<void>((resolve) => {
+      notifyEntered = resolve;
+    });
+    service.suggestTitle.mockImplementation(
+      async (id: string, _clientId?: string, signal?: AbortSignal) => {
+        observedSignal = signal;
+        notifyEntered?.();
+        return await new Promise((resolve) => {
+          signal?.addEventListener(
+            'abort',
+            () => resolve({ sessionId: id, title: '' }),
+            { once: true },
+          );
+        });
+      },
+    );
+    const server = createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    try {
+      const clientReq = httpRequest({
+        hostname: '127.0.0.1',
+        port,
+        path: `/standalone/sessions/${sessionId}/title/suggest`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Qwen-Client-Id': 'client-1',
+        },
+      });
+      clientReq.on('error', () => undefined);
+      clientReq.end('{}');
+
+      await entered;
+      expect(observedSignal?.aborted).toBe(false);
+      clientReq.destroy();
+
+      await vi.waitFor(() => {
+        expect(observedSignal?.aborted).toBe(true);
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('aborts when the client disconnects during an async mutation gate', async () => {
+    const { service } = createHarness();
+    let entered!: () => void;
+    let advance!: () => void;
+    let advanceMiddleware!: () => void;
+    const middlewareEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const middlewareGate = new Promise<void>((resolve) => {
+      advanceMiddleware = resolve;
+    });
+    const middlewareAdvanced = new Promise<void>((resolve) => {
+      advance = resolve;
+    });
+    const app = express();
+    app.use(express.json());
+    registerStandaloneSessionRoutes(app, {
+      service: service as unknown as StandaloneSessionService,
+      mutate: () => async (_req, _res, next) => {
+        entered();
+        await middlewareGate;
+        next();
+        advance();
+      },
+      sendBridgeError,
+      isWorkspaceTrusted: () => true,
+    });
+    const server = createServer(app);
+    let socketClosed!: () => void;
+    const serverSocketClosed = new Promise<void>((resolve) => {
+      socketClosed = resolve;
+    });
+    server.on('connection', (socket) => socket.once('close', socketClosed));
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as AddressInfo).port;
+
+    try {
+      const clientReq = httpRequest({
+        hostname: '127.0.0.1',
+        port,
+        path: `/standalone/sessions/${sessionId}/title/suggest`,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      clientReq.on('error', () => undefined);
+      clientReq.end('{}');
+      await middlewareEntered;
+      clientReq.destroy();
+      await serverSocketClosed;
+      advanceMiddleware();
+      await middlewareAdvanced;
+
+      await vi.waitFor(() => {
+        expect(service.suggestTitle).toHaveBeenCalledWith(
+          sessionId,
+          undefined,
+          expect.objectContaining({ aborted: true }),
+        );
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('streams an export with the existing renderer metadata', async () => {

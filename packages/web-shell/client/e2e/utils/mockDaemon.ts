@@ -2807,12 +2807,34 @@ async function handleDaemonRoute(
     const statusAlloc = scenario.allocatedSessions.find(
       (session) => session.sessionId === statusSessionId,
     );
+    // The daemon hydrates persisted bindings into this response as well. The
+    // identity fields must come from the same addressed entry: answering a
+    // secondary session's bindings under the primary's sessionId defeats the
+    // client's cross-session guard and folds foreign bindings into the current
+    // summary.
+    const statusEntry = scenario.sessions?.find(
+      (session) => session.sessionId === statusSessionId,
+    );
     await json(route, {
-      sessionId: statusAlloc ? statusAlloc.sessionId : scenario.sessionId,
+      // Branch on the addressed entry rather than a ?? chain: an allocated
+      // session's displayName is legitimately null, and falling through would
+      // answer the primary's name under the new session's id.
+      sessionId: statusAlloc
+        ? statusAlloc.sessionId
+        : statusEntry
+          ? statusEntry.sessionId
+          : scenario.sessionId,
       workspaceCwd: statusAlloc
         ? statusAlloc.workspaceCwd
-        : scenario.workspaceCwd,
-      displayName: statusAlloc ? statusAlloc.displayName : scenario.displayName,
+        : statusEntry
+          ? statusEntry.workspaceCwd
+          : scenario.workspaceCwd,
+      displayName: statusAlloc
+        ? statusAlloc.displayName
+        : statusEntry
+          ? statusEntry.displayName
+          : scenario.displayName,
+      ...(statusEntry?.prs ? { prs: statusEntry.prs } : {}),
     });
     return;
   }

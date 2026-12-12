@@ -20,6 +20,8 @@ import {
 import {
   CHANNEL_LIVENESS_INTERVAL_MS,
   CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
+  SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
+  SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
 } from './channel-liveness.js';
 
 const encoder = new TextEncoder();
@@ -770,7 +772,7 @@ describe('ndJsonStream', () => {
     await stream.readable.cancel();
   });
 
-  it('keeps the default grace window under the liveness probe timeout', () => {
+  it('keeps the default grace window under both liveness cadences', () => {
     // The channel liveness probe's response travels over this same stream, so
     // a pump parked on backpressure cannot answer it. At or above parity a
     // saturation episode burns a probe, and two episodes inside two probe
@@ -781,6 +783,15 @@ describe('ndJsonStream', () => {
     );
     expect(NDJSON_QUEUE_SATURATION_GRACE_MS).toBeLessThan(
       CHANNEL_LIVENESS_INTERVAL_MS,
+    );
+    // Sharded serve installs its own cadence on every child, so the same
+    // relation has to hold there too — a faster shard probe at parity with
+    // the grace would SIGKILL a healthy child hosting up to a full shard.
+    expect(NDJSON_QUEUE_SATURATION_GRACE_MS).toBeLessThan(
+      SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
+    );
+    expect(NDJSON_QUEUE_SATURATION_GRACE_MS).toBeLessThan(
+      SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
     );
   });
 

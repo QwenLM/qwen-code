@@ -14,8 +14,13 @@ import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
   HookEventName,
   HookPhase,
+  HooksConfigSource,
   HookType,
 } from './types.js';
+import {
+  getCircuitBreakerKey,
+  HookCircuitBreaker,
+} from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
 import { blockOnFailure } from './hook-on-failure.js';
@@ -300,6 +305,52 @@ let parentExitCleanupRegistered = false;
  */
 const EXIT_CODE_SUCCESS = 0;
 const EXIT_CODE_NON_BLOCKING_ERROR = 1;
+const EXIT_CODE_COMMAND_NOT_FOUND_POSIX = 127;
+const EXIT_CODE_COMMAND_NOT_FOUND_WINDOWS_CMD = 9009;
+const MAX_REPORTED_MISSING_COMMANDS = 256;
+const MAX_MISSING_COMMAND_DETAIL_LENGTH = 300;
+const MAX_MISSING_COMMAND_NAME_LENGTH = 100;
+const MAX_ASYNC_FAILURE_DETAIL_LENGTH = 500;
+
+const MISSING_COMMAND_SOURCE_LABELS: Record<HooksConfigSource, string> = {
+  [HooksConfigSource.Project]: 'project settings',
+  [HooksConfigSource.User]: 'user settings',
+  [HooksConfigSource.System]: 'system settings',
+  [HooksConfigSource.Extensions]: 'extension hooks',
+  [HooksConfigSource.Session]: 'session hooks',
+};
+
+function isCommandNotFoundExitCode(
+  exitCode: number | null,
+  shellType: ShellType | undefined,
+): exitCode is number {
+  return (
+    exitCode === EXIT_CODE_COMMAND_NOT_FOUND_POSIX ||
+    (shellType === 'cmd' &&
+      exitCode === EXIT_CODE_COMMAND_NOT_FOUND_WINDOWS_CMD)
+  );
+}
+
+function cleanSingleLine(text: string): string {
+  return text
+    .split(/\r\n|\r|\n/)
+    .map((line) => stripAnsiAndControl(line.replace(/\t+/g, ' ')).trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function truncateDetail(text: string, maxLength: number): string {
+  if (text.length <= maxLength) {
+    return text;
+  }
+  return `${text.slice(0, maxLength - 3)}...`;
+}
+
+function sanitizeSingleLineDetail(text: string, maxLength: number): string {
+  return truncateDetail(cleanSingleLine(text), maxLength);
+}
 
 /**
  * Events whose plain-text stdout on a successful exit is handed to the model
@@ -716,6 +767,9 @@ export class HookRunner {
   private readonly functionRunner: FunctionHookRunner;
   private readonly promptRunner: PromptHookRunner | null;
   private readonly asyncRegistry: AsyncHookRegistry;
+  private readonly circuitBreaker = new HookCircuitBreaker();
+  private readonly reportedMissingCommands = new Set<string>();
+  private missingCommandWarningEpoch = 0;
 
   constructor(allowedHttpUrls?: string[], config?: Config) {
     this.httpRunner = new HttpHookRunner(
@@ -728,10 +782,23 @@ export class HookRunner {
   }
 
   /**
+   * Clear deduplicated missing-command warnings (e.g., after hook config reload).
+   */
+  resetMissingCommandWarnings(): void {
+    this.reportedMissingCommands.clear();
+    this.missingCommandWarningEpoch += 1;
+  }
+
+  /**
    * Get the async hook registry
    */
   getAsyncRegistry(): AsyncHookRegistry {
     return this.asyncRegistry;
+  }
+
+  /** Session-scoped auto-mute state for non-blocking command/http hooks. */
+  getCircuitBreaker(): HookCircuitBreaker {
+    return this.circuitBreaker;
   }
 
   /**
@@ -746,6 +813,10 @@ export class HookRunner {
       hookConfig.type === HookType.Http &&
       this.httpRunner.hasExecutedOnce(hookConfig, eventName)
     );
+  }
+
+  resetOnceHooks(): void {
+    this.httpRunner.resetOnceHooks();
   }
 
   /**
@@ -766,7 +837,24 @@ export class HookRunner {
       'phase' in input && input.phase === HookPhase.PostWrite
         ? HookPhase.PostWrite
         : undefined;
-    return blockOnFailure(
+    const breakerKey = getCircuitBreakerKey(hookConfig, eventName);
+    if (this.circuitBreaker.isMuted(breakerKey, hookConfig, eventName)) {
+      const label =
+        hookConfig.type === HookType.Command
+          ? this.getMissingCommandLabel(hookConfig)
+          : hookConfig.name || hookConfig.type;
+      debugLogger.debug(
+        `Hook ${label} is auto-muted for this session; skipping execution for ${eventName}`,
+      );
+      return {
+        hookConfig,
+        eventName,
+        success: true,
+        outcome: 'success',
+        duration: 0,
+      };
+    }
+    const result = blockOnFailure(
       await this.runHook(
         hookConfig,
         eventName,
@@ -776,6 +864,12 @@ export class HookRunner {
       ),
       phase,
     );
+    // An async launch reports success at spawn time; its real outcome is
+    // recorded when the background execution completes.
+    if (!result.isAsync) {
+      this.circuitBreaker.recordOutcome(breakerKey, hookConfig, result);
+    }
+    return result;
   }
 
   private async runHook(
@@ -951,6 +1045,82 @@ export class HookRunner {
     return globalConfig;
   }
 
+  private getMissingCommandDedupKey(
+    hookConfig: CommandHookConfig,
+    eventName: HookEventName,
+    input: HookInput,
+    shellType: ShellType,
+    mode: 'sync' | 'async',
+  ): string {
+    const envEntries = hookConfig.env
+      ? Object.entries(hookConfig.env)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v ?? ''}`)
+          .join('\0')
+      : '';
+    return [
+      input.session_id,
+      eventName,
+      mode,
+      hookConfig.source ?? '',
+      hookConfig.onFailure ?? '',
+      shellType,
+      input.cwd,
+      hookConfig.name ?? '',
+      hookConfig.command,
+      envEntries,
+    ].join('\0');
+  }
+
+  private recordReportedMissingCommand(key: string): boolean {
+    const alreadyReported = this.reportedMissingCommands.has(key);
+    if (
+      !alreadyReported &&
+      this.reportedMissingCommands.size >= MAX_REPORTED_MISSING_COMMANDS
+    ) {
+      const oldestKey = this.reportedMissingCommands.values().next().value;
+      if (oldestKey !== undefined) {
+        this.reportedMissingCommands.delete(oldestKey);
+      }
+    }
+    this.reportedMissingCommands.add(key);
+    return alreadyReported;
+  }
+
+  private getMissingCommandLabel(hookConfig: CommandHookConfig): string {
+    const safeName = hookConfig.name
+      ? sanitizeSingleLineDetail(
+          hookConfig.name,
+          MAX_MISSING_COMMAND_NAME_LENGTH,
+        )
+      : '';
+    return safeName ? `Hook "${safeName}"` : 'Command hook';
+  }
+
+  private buildMissingCommandOutput(
+    eventName: HookEventName,
+    hookConfig: CommandHookConfig,
+    stderrText: string,
+  ): HookOutput {
+    const sourceText = hookConfig.source
+      ? MISSING_COMMAND_SOURCE_LABELS[hookConfig.source]
+      : undefined;
+    const sourceLabel = sourceText ? `, ${sourceText}` : '';
+    const sanitizedStderr = sanitizeSingleLineDetail(
+      stderrText,
+      MAX_MISSING_COMMAND_DETAIL_LENGTH,
+    );
+    // Avoid quoting hookConfig.command directly when stderr is empty because
+    // settings may resolve inline secrets into the command string.
+    const label = this.getMissingCommandLabel(hookConfig);
+    const detail = sanitizedStderr || `${label} exited with command-not-found`;
+    return {
+      decision: 'allow',
+      reason: `Non-blocking error: ${sanitizedStderr || label}`,
+      systemMessage: `Warning: Hook command not found (${eventName}${sourceLabel}): ${detail} — check or remove this hook in your hooks configuration.`,
+    };
+  }
+
   /**
    * Execute a command hook asynchronously (non-blocking)
    */
@@ -986,6 +1156,7 @@ export class HookRunner {
     const registeredId = this.asyncRegistry.register({
       hookId,
       hookName,
+      dedupKey: getCircuitBreakerKey(hookConfig, eventName),
       hookEvent: eventName,
       sessionId: input.session_id,
       startTime: Date.now(),
@@ -1071,23 +1242,71 @@ export class HookRunner {
     try {
       debugLogger.debug(`Executing async hook in background: ${hookId}`);
 
+      let suppressedDuplicateMissingCommand = false;
       const result = await this.executeCommandHook(
         hookConfig,
         eventName,
         input,
         Date.now(),
         signal,
+        {
+          asyncMode: true,
+          onSuppressedMissingCommand: () => {
+            suppressedDuplicateMissingCommand = true;
+          },
+        },
       );
 
       // Update registry with result
+      const breakerKey = getCircuitBreakerKey(hookConfig, eventName);
       if (result.success) {
         this.asyncRegistry.updateOutput(hookId, result.stdout, result.stderr);
         this.asyncRegistry.complete(hookId, result.output);
+        this.circuitBreaker.recordSuccess(breakerKey);
         debugLogger.debug(
           `Async hook completed successfully: ${hookId} (${hookName})`,
         );
+      } else if (suppressedDuplicateMissingCommand) {
+        this.circuitBreaker.recordOutcome(breakerKey, hookConfig, result);
+        this.asyncRegistry.discard(hookId);
+        debugLogger.debug(
+          `Suppressed repeated missing-command async hook failure: ${hookId} (${this.getMissingCommandLabel(hookConfig)})`,
+        );
       } else {
-        const error = result.error || new Error('Unknown error');
+        const systemMessage =
+          typeof result.output?.systemMessage === 'string'
+            ? truncateDetail(
+                cleanSingleLine(result.output.systemMessage).replace(
+                  /^Warning:\s*/,
+                  '',
+                ),
+                MAX_ASYNC_FAILURE_DETAIL_LENGTH,
+              )
+            : '';
+        const sanitizedStderr = result.stderr
+          ? sanitizeSingleLineDetail(
+              result.stderr,
+              MAX_ASYNC_FAILURE_DETAIL_LENGTH,
+            )
+          : '';
+        const sanitizedStdout = result.stdout
+          ? sanitizeSingleLineDetail(
+              result.stdout,
+              MAX_ASYNC_FAILURE_DETAIL_LENGTH,
+            )
+          : '';
+        const failureDetail =
+          systemMessage ||
+          sanitizedStderr ||
+          sanitizedStdout ||
+          (result.exitCode !== undefined && result.exitCode >= 0
+            ? `Hook exited with code ${result.exitCode}`
+            : 'Unknown error');
+        const error = result.error || new Error(failureDetail);
+        this.circuitBreaker.recordOutcome(breakerKey, hookConfig, {
+          ...result,
+          error,
+        });
         this.asyncRegistry.fail(hookId, error);
         debugLogger.warn(
           `Async hook failed: ${hookId} (${hookName}): ${error.message}`,
@@ -1096,6 +1315,18 @@ export class HookRunner {
     } catch (error) {
       const errorObj =
         error instanceof Error ? error : new Error(String(error));
+      this.circuitBreaker.recordFailure(
+        getCircuitBreakerKey(hookConfig, eventName),
+        hookConfig,
+        {
+          hookConfig,
+          eventName,
+          success: false,
+          outcome: 'non_blocking_error',
+          error: errorObj,
+          duration: 0,
+        },
+      );
       this.asyncRegistry.fail(hookId, errorObj);
       debugLogger.error(
         `Async hook threw exception: ${hookId} (${hookName}): ${errorObj.message}`,
@@ -1214,6 +1445,8 @@ export class HookRunner {
       cgroupRoot?: string;
       environment?: NodeJS.ProcessEnv;
       trackHttpRequest?: true;
+      asyncMode?: boolean;
+      onSuppressedMissingCommand?: () => void;
     },
   ): Promise<HookExecutionResult> {
     const timeout = resolveCommandHookTimeoutMs(
@@ -1301,6 +1534,21 @@ export class HookRunner {
         }
       };
 
+      const shellType =
+        hookConfig.args === undefined
+          ? this.getShellConfigForHook(hookConfig).shell
+          : undefined;
+      const warningEpoch = this.missingCommandWarningEpoch;
+      const missingCommandDedupKey =
+        shellType !== undefined
+          ? this.getMissingCommandDedupKey(
+              hookConfig,
+              eventName,
+              input,
+              shellType,
+              options?.asyncMode ? 'async' : 'sync',
+            )
+          : undefined;
       const { executable, args, env } = this.commandInvocation(
         hookConfig,
         input,
@@ -1682,16 +1930,35 @@ export class HookRunner {
           return;
         }
 
-        finish(
-          this.commandResult(
-            hookConfig,
-            eventName,
-            stdout,
-            stderr,
-            exitCode,
-            duration,
-          ),
+        const { result, isMissingCommand } = this.buildCommandResult(
+          hookConfig,
+          eventName,
+          stdout,
+          stderr,
+          exitCode,
+          duration,
+          { shellType, stdioIgnored: survivesParentExit },
         );
+        if (
+          missingCommandDedupKey !== undefined &&
+          this.missingCommandWarningEpoch === warningEpoch
+        ) {
+          if (exitCode === EXIT_CODE_SUCCESS) {
+            this.reportedMissingCommands.delete(missingCommandDedupKey);
+          } else if (isMissingCommand) {
+            const alreadyReported = this.recordReportedMissingCommand(
+              missingCommandDedupKey,
+            );
+            if (alreadyReported) {
+              // Keep an empty HookOutput object (not undefined) so downstream
+              // tool hook triggers do not treat suppressed repeats as a runner
+              // contract violation with no output.
+              result.output = {};
+              options?.onSuppressedMissingCommand?.();
+            }
+          }
+        }
+        finish(result);
       });
 
       // Handle process errors
@@ -1770,16 +2037,47 @@ export class HookRunner {
     exitCode: number | null,
     duration: number,
   ): HookExecutionResult {
+    return this.buildCommandResult(
+      hookConfig,
+      eventName,
+      stdout,
+      stderr,
+      exitCode,
+      duration,
+    ).result;
+  }
+
+  private buildCommandResult(
+    hookConfig: CommandHookConfig,
+    eventName: HookEventName,
+    stdout: string,
+    stderr: string,
+    exitCode: number | null,
+    duration: number,
+    options?: {
+      shellType?: ShellType;
+      stdioIgnored?: boolean;
+    },
+  ): { result: HookExecutionResult; isMissingCommand: boolean } {
     // Parse output
     // Exit code 2 is a blocking error - ignore stdout, use stderr only
     let output: HookOutput | undefined;
+    let isMissingCommand = false;
     const isBlockingError = exitCode === 2;
 
     // For exit code 2, only use stderr (ignore stdout)
     const stdoutText = stdout.trim();
-    const textToParse = isBlockingError
-      ? stderr.trim()
-      : stdoutText || stderr.trim();
+    const stderrText = stderr.trim();
+    const shellType =
+      hookConfig.args === undefined
+        ? (options?.shellType ?? this.getShellConfigForHook(hookConfig).shell)
+        : undefined;
+    const isMissingCommandCandidate =
+      !options?.stdioIgnored &&
+      hookConfig.args === undefined &&
+      !stdoutText &&
+      isCommandNotFoundExitCode(exitCode, shellType);
+    const textToParse = isBlockingError ? stderrText : stdoutText || stderrText;
     // Only stdout is promoted as plain-text context; the stderr fallback
     // stays a system message. JSON on stderr is still parsed as structured
     // output when stdout is empty, as it was before.
@@ -1828,16 +2126,26 @@ export class HookRunner {
           `Hook "${hookConfig.name || hookConfig.command}" printed output that starts like a JSON object but is not valid JSON; it is ignored`,
         );
         return {
-          hookConfig,
-          eventName,
-          success: false,
-          outcome: 'non_blocking_error',
-          error: new Error('Hook output is not valid JSON'),
-          stdout,
-          stderr,
-          exitCode: exitCode ?? -1,
-          duration,
+          result: {
+            hookConfig,
+            eventName,
+            success: false,
+            outcome: 'non_blocking_error',
+            error: new Error('Hook output is not valid JSON'),
+            stdout,
+            stderr,
+            exitCode: exitCode ?? -1,
+            duration,
+          },
+          isMissingCommand: false,
         };
+      } else if (isMissingCommandCandidate) {
+        isMissingCommand = true;
+        output = this.buildMissingCommandOutput(
+          eventName,
+          hookConfig,
+          stderrText,
+        );
       } else {
         output = this.convertPlainTextToHookOutput(
           textToParse,
@@ -1849,6 +2157,9 @@ export class HookRunner {
           parsedFromStdout ? eventName : undefined,
         );
       }
+    } else if (isMissingCommandCandidate) {
+      isMissingCommand = true;
+      output = this.buildMissingCommandOutput(eventName, hookConfig, '');
     }
 
     // Stop and PreCompact consumers receive the output decision without the
@@ -1866,25 +2177,28 @@ export class HookRunner {
 
     const killedBySignal = exitCode === null;
     return {
-      hookConfig,
-      eventName,
-      success: exitCode === EXIT_CODE_SUCCESS,
-      // A signal this runner did not send (it returned above for its own
-      // abort and timeout) leaves exitCode null: a failure, not a cancel.
-      outcome:
-        exitCode === EXIT_CODE_SUCCESS
-          ? 'success'
-          : exitCode === 2
-            ? 'blocking'
-            : 'non_blocking_error',
-      output,
-      stdout,
-      stderr,
-      exitCode: exitCode ?? -1,
-      duration,
-      ...(killedBySignal && {
-        error: new Error('Hook killed by signal'),
-      }),
+      result: {
+        hookConfig,
+        eventName,
+        success: exitCode === EXIT_CODE_SUCCESS,
+        // A signal this runner did not send (it returned above for its own
+        // abort and timeout) leaves exitCode null: a failure, not a cancel.
+        outcome:
+          exitCode === EXIT_CODE_SUCCESS
+            ? 'success'
+            : exitCode === 2
+              ? 'blocking'
+              : 'non_blocking_error',
+        output,
+        stdout,
+        stderr,
+        exitCode: exitCode ?? -1,
+        duration,
+        ...(killedBySignal && {
+          error: new Error('Hook killed by signal'),
+        }),
+      },
+      isMissingCommand,
     };
   }
 

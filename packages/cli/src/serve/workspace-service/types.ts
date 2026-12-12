@@ -167,6 +167,7 @@ export interface DaemonWorkspaceService {
   /** Hook configuration status for the bound workspace. */
   getWorkspaceHooksStatus(
     ctx: WorkspaceRequestContext,
+    options?: { includeHealth?: boolean },
   ): Promise<ServeWorkspaceHooksStatus>;
 
   /**

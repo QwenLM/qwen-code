@@ -5389,6 +5389,10 @@ describe('workspace change propagation', () => {
             context,
           ),
       ],
+      [
+        'title suggestion',
+        () => p.bridge.suggestSessionTitle!(sessionId, undefined, context),
+      ],
     ];
     const refusals: Record<string, unknown> = {};
     for (const [name, start] of starts) {
@@ -5424,6 +5428,7 @@ describe('workspace change propagation', () => {
       SERVE_CONTROL_EXT_METHODS.sessionForkAgent,
       SERVE_CONTROL_EXT_METHODS.sessionGoalControl,
       SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction,
+      SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest,
     ];
     expect(
       p.managed.agent.extMethodCalls

@@ -123,6 +123,12 @@ import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
+import {
+  appendOptimisticManagedMessage,
+  createOptimisticManagedMessage,
+  hasReconciledManagedOptimisticMessage,
+  type OptimisticManagedMessage,
+} from './optimistic-managed-messages';
 
 interface PendingPrompt {
   idempotencyKey: string;
@@ -758,6 +764,9 @@ function ManagedSessionsContent({
   const [pending, setPending] = useState<PendingPrompt | undefined>(() =>
     readPending(pendingKey),
   );
+  const [optimisticMessage, setOptimisticMessage] = useState<
+    OptimisticManagedMessage | undefined
+  >(undefined);
   // 未确认记录仍按原 client key 保存；切会话只改变展示归属，不能覆盖或重放别人的请求。
   const pendingHere = pending?.sessionId === sessionId ? pending : undefined;
   const pendingElsewhere = pending !== undefined && pendingHere === undefined;
@@ -960,6 +969,25 @@ function ManagedSessionsContent({
         recovery.value === undefined
       ? recoveryText('managed.recovery.explanation.recovering')
       : undefined;
+  const previousOptimisticSessionIdRef = useRef(sessionId);
+  useEffect(() => {
+    if (previousOptimisticSessionIdRef.current !== sessionId) {
+      previousOptimisticSessionIdRef.current = sessionId;
+      setOptimisticMessage((current) =>
+        current && current.sessionId !== sessionId ? undefined : current,
+      );
+    }
+  }, [sessionId]);
+  useEffect(() => {
+    if (
+      optimisticMessage &&
+      optimisticMessage.sessionId !== undefined &&
+      optimisticMessage.sessionId === sessionId &&
+      hasReconciledManagedOptimisticMessage(optimisticMessage, detail.events)
+    ) {
+      setOptimisticMessage(undefined);
+    }
+  }, [optimisticMessage, sessionId, detail.events]);
   const messages = useMemo<Message[]>(() => {
     // Only the unconfirmed request itself can be retried. A transcript read
     // failure or a recovery verdict describes a different condition, and
@@ -979,15 +1007,21 @@ function ManagedSessionsContent({
         ].filter((message): message is string => Boolean(message)),
       ),
     ];
+    const visibleTranscriptMessages = appendOptimisticManagedMessage(
+      transcriptMessages,
+      optimisticMessage,
+      sessionId,
+      detail.events,
+    );
     const existingErrors = new Set(
-      transcriptMessages.flatMap((message) =>
+      visibleTranscriptMessages.flatMap((message) =>
         message.role === 'system' && message.variant === 'error'
           ? [message.content]
           : [],
       ),
     );
     return [
-      ...transcriptMessages,
+      ...visibleTranscriptMessages,
       ...failures
         .filter((message) => !existingErrors.has(message))
         .map(
@@ -1003,6 +1037,8 @@ function ManagedSessionsContent({
     ];
   }, [
     transcriptMessages,
+    optimisticMessage,
+    detail.events,
     detail.stoppedReason,
     detail.error,
     requestError,
@@ -1703,6 +1739,21 @@ function ManagedSessionsContent({
     setBusy(true);
     setError(undefined);
     const selectedAtSubmit = selection.current;
+    const optimisticId = `optimistic-managed:${attempt.idempotencyKey}`;
+    if (!attempt.queued) {
+      setOptimisticMessage(
+        createOptimisticManagedMessage({
+          id: optimisticId,
+          sessionId: attempt.sessionId,
+          afterEventId:
+            attempt.sessionId !== undefined && attempt.sessionId === sessionId
+              ? (detail.events.at(-1)?.id ?? 0)
+              : 0,
+          text: attempt.text,
+          input: attempt.input,
+        }),
+      );
+    }
     try {
       const opts = {
         clientId,
@@ -1744,7 +1795,39 @@ function ManagedSessionsContent({
                 },
                 opts,
               );
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) {
+        if (!attempt.queued) {
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId ? undefined : current,
+          );
+        }
+        return;
+      }
+      if (!attempt.queued) {
+        if (selection.current !== selectedAtSubmit) {
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId ? undefined : current,
+          );
+        } else {
+          const turnId =
+            'turnId' in admission && typeof admission.turnId === 'string'
+              ? admission.turnId
+              : undefined;
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId
+              ? {
+                  ...current,
+                  sessionId: admission.sessionId,
+                  turnId,
+                  afterEventId:
+                    admission.sessionId === attempt.sessionId
+                      ? current.afterEventId
+                      : 0,
+                }
+              : current,
+          );
+        }
+      }
       sideQueries.mainInputAccepted();
       if (attempt.queued) void userMessages.refresh();
       pendingRef.current = undefined;
@@ -1776,6 +1859,11 @@ function ManagedSessionsContent({
         detail.reload();
       }
     } catch (failure) {
+      if (!attempt.queued) {
+        setOptimisticMessage((current) =>
+          current?.id === optimisticId ? undefined : current,
+        );
+      }
       if (abort.signal.aborted) return;
       if (isNonRetryableClientError(failure)) {
         pendingRef.current = undefined;
@@ -2070,6 +2158,7 @@ function ManagedSessionsContent({
     if (abort?.signal.aborted) return false;
     pendingRef.current = undefined;
     setPending(undefined);
+    setOptimisticMessage(undefined);
     setText(current.text);
     composerRef.current?.setText(current.text);
     restoreManagedAttachments(composerRef.current, current.input);
@@ -2521,6 +2610,7 @@ function ManagedSessionsContent({
               }
               pendingRef.current = undefined;
               setPending(undefined);
+              setOptimisticMessage(undefined);
               setPendingRestoreFailed(false);
               setRestoreBusy(false);
               setError(undefined);

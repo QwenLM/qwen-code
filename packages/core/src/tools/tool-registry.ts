@@ -273,6 +273,15 @@ export class ToolRegistry {
   private permissionDeferred: Set<string> = new Set();
   private config: Config;
   private mcpClientManager: McpClientManager;
+  /**
+   * Agent-scoped registries (in-process teammates) set this so their MCP
+   * clients stay out of the process-global, name-keyed status registry: a
+   * teammate shadowing a session server of the same name would otherwise
+   * republish the leader's entry and mark it DISCONNECTED on teardown. A
+   * field, not a method, so a stub registry reads it falsy instead of
+   * throwing.
+   */
+  mcpStatusIsolated = false;
 
   constructor(
     config: Config,

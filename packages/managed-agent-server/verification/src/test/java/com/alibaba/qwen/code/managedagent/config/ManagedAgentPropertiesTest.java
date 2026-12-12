@@ -54,6 +54,41 @@ public class ManagedAgentPropertiesTest {
     }
 
     @Test
+    void actionParkingIdleDelayBindsInSecondsAndEnforcesRange() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .withPropertyValues(
+                        "qwen.managed-agent.wake-dispatch.enabled=true",
+                        "qwen.managed-agent.action-parking.enabled=true",
+                        "qwen.managed-agent.action-parking.idle-delay=45")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    var properties = started.getBean(ManagedAgentProperties.class);
+                    assertThat(properties.getActionParking().isEnabled()).isTrue();
+                    assertThat(properties.getActionParking().getIdleDelay())
+                            .isEqualTo(Duration.ofSeconds(45));
+                });
+
+        var tooShort = new ManagedAgentProperties();
+        tooShort.getActionParking().setIdleDelay(Duration.ofMillis(999));
+        assertThatThrownBy(tooShort::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("action-parking.idle-delay");
+
+        var tooLong = new ManagedAgentProperties();
+        tooLong.getActionParking().setIdleDelay(Duration.ofMinutes(10).plusSeconds(1));
+        assertThatThrownBy(tooLong::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("action-parking.idle-delay");
+
+        var atBounds = new ManagedAgentProperties();
+        atBounds.getActionParking().setIdleDelay(Duration.ofSeconds(1));
+        assertThatCode(atBounds::validateWorkspaceFiles).doesNotThrowAnyException();
+        atBounds.getActionParking().setIdleDelay(Duration.ofMinutes(10));
+        assertThatCode(atBounds::validateWorkspaceFiles).doesNotThrowAnyException();
+    }
+
+    @Test
     void generatedAccessorsKeepNestedBindingAndInternalStatePrivate() {
         new ApplicationContextRunner()
                 .withUserConfiguration(PropertiesConfiguration.class)
@@ -370,10 +405,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 43 is the current field
+        // exceptions would go unchecked. 44 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(43);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(44);
     }
 
     @Test

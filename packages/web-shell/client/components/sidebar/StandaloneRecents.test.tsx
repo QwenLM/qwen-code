@@ -14,7 +14,7 @@ import { createSidebarMocks } from '../../test/sidebarHarness';
 const mocks = createSidebarMocks({
   workspaceCapabilities: {
     qwenCodeVersion: '1.2.3',
-    features: [STANDALONE_SESSIONS_CAPABILITY],
+    features: [STANDALONE_SESSIONS_CAPABILITY, 'session_title_suggestion'],
   },
 });
 const { connection, workspace } = mocks;
@@ -23,6 +23,7 @@ const archive = vi.fn();
 const unarchive = vi.fn();
 const deleteSession = vi.fn();
 const rename = vi.fn();
+const suggest = vi.fn();
 const exportSession = vi.fn();
 const t = vi.fn((key: string) => key);
 let streamingState = 'idle';
@@ -35,6 +36,7 @@ Object.assign(workspace.client, {
   unarchiveStandaloneSessions: unarchive,
   deleteStandaloneSessions: deleteSession,
   renameStandaloneSession: rename,
+  suggestStandaloneSessionTitle: suggest,
   exportStandaloneSession: exportSession,
 });
 
@@ -80,6 +82,8 @@ describe('StandaloneRecents', () => {
     unarchive.mockReset();
     deleteSession.mockReset();
     rename.mockReset();
+    suggest.mockReset();
+    suggest.mockResolvedValue({ sessionId: 'active', title: 'AI title' });
     exportSession.mockReset();
     streamingState = 'idle';
     connection.sessionContext = { kind: 'standalone' };
@@ -933,6 +937,25 @@ describe('StandaloneRecents', () => {
     });
     expect(URL.createObjectURL).toHaveBeenCalledOnce();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:standalone-export');
+  });
+
+  it('requests an AI title for the standalone session being renamed', async () => {
+    await render();
+    const renameButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'sidebar.rename',
+    );
+    await act(async () => renameButton?.click());
+    const button = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="sidebar.renameAiSuggest"]',
+    );
+    expect(button).not.toBeNull();
+
+    await act(async () => button?.click());
+
+    expect(suggest).toHaveBeenCalledWith('active', {
+      signal: expect.any(AbortSignal),
+    });
+    expect(document.querySelector('input')?.value).toBe('AI title');
   });
 
   it('reports a confirmed rename', async () => {

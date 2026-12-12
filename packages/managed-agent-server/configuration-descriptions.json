@@ -4,6 +4,10 @@
       "en": "Top-level settings of the Managed Agent server: the built-in agent revision, what stored AgentDefinitions may select, the Session model catalog, the trusted actor header and the service account, alongside the nested sections.",
       "zh": "Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 AgentDefinition 可选择的范围、Session 模型目录、可信 actor 请求头和服务账号，以及各嵌套分组。"
     },
+    "qwen.managed-agent.action-parking": {
+      "en": "Suspending Hosted Sessions whose only active Turn waits for a recoverable approval or question Action, and the idle delay before such a wait parks.",
+      "zh": "挂起唯一活跃 Turn 正等待可恢复审批或提问 Action 的 Hosted Session，以及进入此类等待后触发停靠前的空闲延迟。"
+    },
     "qwen.managed-agent.artifacts": {
       "en": "Projection of Hosted Shell tool results into public tool results and downloadable stdout/stderr artifacts, and the limits on reading their content.",
       "zh": "将 Hosted Shell 工具结果投影为公开工具结果和可下载的 stdout/stderr 制品，以及读取其内容时的各项限制。"
@@ -97,8 +101,8 @@
       "zh": "将超大的私有 Session 资源与已关闭 Session 的日志冷藏到不可变对象存储；资源写入、pack 构建与 SQL 正文腾空由各自独立、默认关闭的开关控制。"
     },
     "qwen.managed-agent.telemetry": {
-      "en": "Optional built-in OpenTelemetry distributed tracing for the Managed Agent control plane, Session Store and Runtime Broker, exporting OTLP traces over HTTP/protobuf or gRPC.",
-      "zh": "Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenTelemetry 分布式追踪，支持通过 HTTP/protobuf 或 gRPC 导出 OTLP traces。"
+      "en": "Optional built-in OpenTelemetry distributed tracing and OTLP metrics export for the Managed Agent control plane, Session Store and Runtime Broker.",
+      "zh": "Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenTelemetry 分布式追踪与 OTLP 指标导出。"
     }
   },
   "properties": {
@@ -341,17 +345,25 @@
       "zh": "派发恢复任务两次运行之间的间隔。每次运行会重新推进到期的工作：可重试或租约过期的 Turn、Session 生命周期操作、Action 应答、任务取消、重命名、上下文压缩、挂起的操作以及待完成的 Hosted 清理。接受 `1s` 这类时长；不带单位的数字按毫秒计。",
       "type": "duration"
     },
+    "qwen.managed-agent.event-transport.access-key": {
+      "en": "Optional RocketMQ ACL access key paired with `qwen.managed-agent.event-transport.secret-key`. Set both to authenticate gRPC requests with static session credentials, or leave both blank for unauthenticated proxies; setting only one fails startup.",
+      "zh": "可选的 RocketMQ ACL access key，须与 `qwen.managed-agent.event-transport.secret-key` 成对配置。两者同时设置时以静态会话凭据认证 gRPC 请求，同时留空时不启用客户端认证；只设置其中一项会在启动时失败。"
+    },
     "qwen.managed-agent.event-transport.capability-probe-group": {
-      "en": "The RocketMQ consumer group the startup LiteTopic capability probe subscribes in. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when the probe cannot subscribe.",
-      "zh": "启动时 LiteTopic 能力探测所使用的 RocketMQ 消费组。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；探测无法订阅时启动失败。"
+      "en": "The RocketMQ consumer group the startup LiteTopic capability probe subscribes in. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when a reachable broker refuses the subscription, whereas an unreachable broker starts degraded and reconnects in the background.",
+      "zh": "启动时 LiteTopic 能力探测所使用的 RocketMQ 消费组。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；可达的 broker 拒绝订阅时启动失败，broker 不可达时软降级启动并在后台重连。"
     },
     "qwen.managed-agent.event-transport.enabled": {
-      "en": "Whether committed Session journal records and public events are also published to a RocketMQ LiteTopic broker, whose consumers carry wakes and materialization notices between nodes. Needs RocketMQ 5.5.0 or later with `enableLmq` and a pre-created LITE topic and groups; startup fails when the broker cannot serve them.",
-      "zh": "是否将已提交的 Session 日志记录和公开事件同时发布到 RocketMQ LiteTopic broker，由其消费者在节点间传递唤醒与物化通知。需要 RocketMQ 5.5.0 及以上版本并开启 `enableLmq`，且须预先创建 LITE 主题和消费组；broker 无法提供时启动失败。"
+      "en": "Whether committed Session journal records and public events are also published to a RocketMQ LiteTopic broker, whose consumers carry wakes and materialization notices between nodes. Needs RocketMQ 5.5.0 or later with `enableLmq` and a pre-created LITE topic and groups; startup fails when a reachable broker refuses them, whereas an unreachable broker starts degraded and reconnects in the background.",
+      "zh": "是否将已提交的 Session 日志记录和公开事件同时发布到 RocketMQ LiteTopic broker，由其消费者在节点间传递唤醒与物化通知。需要 RocketMQ 5.5.0 及以上版本并开启 `enableLmq`，且须预先创建 LITE 主题和消费组；可达的 broker 无法提供或拒绝时启动失败，broker 不可达时软降级启动并在后台重连。"
     },
     "qwen.managed-agent.event-transport.endpoints": {
-      "en": "The RocketMQ proxy gRPC endpoint the event transport connects to, as `host:port` (for example `host:8081`). Required when `qwen.managed-agent.event-transport.enabled` is true; startup fails when the broker is unreachable or is not a gRPC (RocketMQ 5) proxy.",
-      "zh": "事件传输连接的 RocketMQ proxy gRPC 端点，格式为 `host:port`（例如 `host:8081`）。`qwen.managed-agent.event-transport.enabled` 为 true 时必填；broker 不可达或不是 gRPC（RocketMQ 5）proxy 时启动失败。"
+      "en": "The RocketMQ proxy gRPC endpoint the event transport connects to, as `host:port` (for example `host:8081`). Required when `qwen.managed-agent.event-transport.enabled` is true; if the broker is unreachable at startup the node starts degraded and reconnects in the background after re-running capability probes, whereas a reachable broker that refuses LiteTopics or is not a compatible gRPC (RocketMQ 5) proxy fails startup fast.",
+      "zh": "事件传输连接的 RocketMQ proxy gRPC 端点，格式为 `host:port`（例如 `host:8081`）。`qwen.managed-agent.event-transport.enabled` 为 true 时必填；启动时若 broker 不可达，节点会软降级启动并在后台重跑能力探针后自动重连，而可达但拒绝 LiteTopic 或非兼容 gRPC（RocketMQ 5）proxy 的 broker 仍会启动快速失败。"
+    },
+    "qwen.managed-agent.event-transport.namespace": {
+      "en": "Optional RocketMQ 5.x namespace applied to the event transport producer and LiteTopic consumers (for example, an Aliyun RocketMQ instance namespace). Blank uses the broker's default namespace.",
+      "zh": "可选的 RocketMQ 5.x namespace，应用于事件传输的 producer 与 LiteTopic consumer（例如阿里云 RocketMQ 实例 namespace）。留空时使用 broker 默认 namespace。"
     },
     "qwen.managed-agent.event-transport.owner-group": {
       "en": "The RocketMQ consumer group, shared by every node, in which each node subscribes to the LiteTopics of the Sessions it holds, so a Session's notices reach its owner. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`.",
@@ -361,13 +373,21 @@
       "en": "How often a node re-aligns its owner-group subscriptions with the Sessions it holds, subscribing to newly held ones and dropping released ones. A plain number is seconds.",
       "zh": "节点将其在 owner 消费组中的订阅与自己持有的 Session 对齐的频率：订阅新持有的 Session，退订已释放的 Session。不带单位的数字按秒计。"
     },
+    "qwen.managed-agent.event-transport.secret-key": {
+      "en": "Optional RocketMQ ACL secret key paired with `qwen.managed-agent.event-transport.access-key`. Must be set whenever `access-key` is set and left blank whenever `access-key` is blank; setting only one fails startup. Never exposed in health details or logs.",
+      "zh": "可选的 RocketMQ ACL secret key，须与 `qwen.managed-agent.event-transport.access-key` 成对配置。配置了 `access-key` 时必须同时设置，未配置时必须留空；只设置其中一项会在启动时失败。不会暴露在健康检查详情或日志中。"
+    },
+    "qwen.managed-agent.event-transport.ssl-enabled": {
+      "en": "Whether the RocketMQ gRPC client connects over TLS. Defaults to `true` (matching the RocketMQ Java client default); set to `false` only when connecting to a plaintext internal proxy on a trusted network.",
+      "zh": "RocketMQ gRPC 客户端是否通过 TLS 连接。默认为 `true`（与 RocketMQ Java 客户端默认值一致）；仅在受信内网中连接明文 proxy 时设为 `false`。"
+    },
     "qwen.managed-agent.event-transport.topic": {
       "en": "The parent RocketMQ topic under which each Session's LiteTopic and the wake bootstrap LiteTopic live. Required when `qwen.managed-agent.event-transport.enabled` is true. Pre-create it as a LITE topic (`message.type=LITE`); startup fails when it refuses a LiteTopic message.",
       "zh": "父级 RocketMQ 主题，每个 Session 的 LiteTopic 与唤醒引导 LiteTopic 都位于其下。`qwen.managed-agent.event-transport.enabled` 为 true 时必填。需预先创建为 LITE 主题（`message.type=LITE`）；该主题拒收 LiteTopic 消息时启动失败。"
     },
     "qwen.managed-agent.event-transport.wake-bootstrap-group": {
-      "en": "The RocketMQ consumer group, shared by every node, that consumes `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`, one member at a time. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when it cannot subscribe.",
-      "zh": "所有节点共用的 RocketMQ 消费组，用于消费 `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`，同一时刻由一个成员接收。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；无法订阅时启动失败。"
+      "en": "The RocketMQ consumer group, shared by every node, that consumes `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`, one member at a time. Pre-create it as a LITE group bound to `qwen.managed-agent.event-transport.topic`; startup fails when a reachable broker refuses the subscription, whereas an unreachable broker starts degraded and reconnects in the background.",
+      "zh": "所有节点共用的 RocketMQ 消费组，用于消费 `qwen.managed-agent.event-transport.wake-bootstrap-lite-topic`，同一时刻由一个成员接收。需预先创建为绑定到 `qwen.managed-agent.event-transport.topic` 的 LITE 组；可达的 broker 拒绝订阅时启动失败，broker 不可达时软降级启动并在后台重连。"
     },
     "qwen.managed-agent.event-transport.wake-bootstrap-lite-topic": {
       "en": "The LiteTopic under `qwen.managed-agent.event-transport.topic` that every `wake.requested` envelope is also sent to, so any node can learn of a wake that no node owns yet. Choose a name that cannot equal a Session id (a UUID).",
@@ -927,8 +947,11 @@
     },
     "qwen.managed-agent.action-parking.enabled": {
       "en": "Lets a Hosted Harness suspend a Session while its only active Turn waits for a recoverable approval or question Action. The Session Store advertises the capability in writer grants, and the suspension seal carries the parked Turn certificate used by the control plane to release the dispatch lease until a decision, cancellation, approval-mode change, or expiry. Requires `qwen.managed-agent.wake-dispatch.enabled`; startup refuses Action parking without it. Defaults off. Disabling it stops new parks; already-parked Turns still resume through the existing dispatch scan.",
-      "zh": "允许 Hosted Harness 在 Session 唯一活跃的 Turn 正等待可恢复的审批或提问 Action 时挂起该 Session。Session Store 会在 writer grant 中公告该能力，挂起时的 seal 携带停靠 Turn 证书，控制面据此释放派发租约，直到决定、取消、审批模式变更或到期。需要同时开启 `qwen.managed-agent.wake-dispatch.enabled`，只开启 Action parking 会在启动时拒绝。默认关闭。关闭后不再产生新的停靠；已停靠的 Turn 仍经现有派发扫描恢复。",
-      "type": "boolean"
+      "zh": "允许 Hosted Harness 在 Session 唯一活跃的 Turn 正等待可恢复的审批或提问 Action 时挂起该 Session。Session Store 会在 writer grant 中公告该能力，挂起时的 seal 携带停靠 Turn 证书，控制面据此释放派发租约，直到决定、取消、审批模式变更或到期。需要同时开启 `qwen.managed-agent.wake-dispatch.enabled`，只开启 Action parking 会在启动时拒绝。默认关闭。关闭后不再产生新的停靠；已停靠的 Turn 仍经现有派发扫描恢复。"
+    },
+    "qwen.managed-agent.action-parking.idle-delay": {
+      "en": "How long a Session stays resident after entering a parkable approval or question wait before the Hosted Harness attempts to park it, independent of the 10-minute Phase 1 ordinary idle period. Advertised in writer grants only while `qwen.managed-agent.action-parking.enabled` is true; the Harness takes the shorter of this delay and its own idle period, and restores the ordinary idle period once the wait ends or records a park refusal. Must be between `1s` and `10m` (startup refusal). A bare number is seconds.",
+      "zh": "Session 进入可停靠的审批或提问等待后，Hosted Harness 尝试将其停靠之前保持常驻的时长，独立于 Phase 1 的 10 分钟普通空闲周期。仅在 `qwen.managed-agent.action-parking.enabled` 开启时通过 writer grant 公告；Harness 取该延迟与自身空闲周期的较小值，在等待结束或记录一次停靠拒绝后立即恢复为普通空闲周期。必须在 `1s` 到 `10m` 之间（否则启动时拒绝）。不带单位的数字按秒解析。"
     },
     "qwen.managed-agent.wake-dispatch.enabled": {
       "en": "Lets a Hosted Harness suspend an idle Session whose only pending inputs are deferred, unattempted wake inputs. The Session Store advertises the capability in its writer grants, the suspension seal stamps the head with the earliest due time, and the wake recovery scan loads the Session when that time arrives without replaying its journal. Defaults off. Disabling it stops new such suspensions; heads already stamped are still delivered when due.",
@@ -985,25 +1008,33 @@
       "en": "Enables built-in OpenTelemetry trace export and Micrometer Tracing auto-instrumentation. Defaults to false (zero-overhead no-op tracer). Requires optional `micrometer-tracing-bridge-otel` and `opentelemetry-exporter-otlp` dependencies on the classpath.",
       "zh": "开启内置 OpenTelemetry traces 导出与 Micrometer Tracing 自动插桩。默认 false（零开销 no-op tracer）。需要 classpath 上存在可选依赖 `micrometer-tracing-bridge-otel` 与 `opentelemetry-exporter-otlp`。"
     },
+    "qwen.managed-agent.telemetry.metrics-export-enabled": {
+      "en": "Enables built-in OTLP/HTTP protobuf metrics export via Micrometer (`micrometer-registry-otlp`), pushing claim-demand gauges, low-cardinality operational meters, and standard Spring Boot HTTP/JDBC/JVM meters. Defaults to false (zero exported metrics). Independent of `qwen.managed-agent.telemetry.enabled`.",
+      "zh": "开启基于 Micrometer（`micrometer-registry-otlp`）的内置 OTLP/HTTP protobuf 指标导出，上报 claim 需求 gauge、低基数运维指标以及 Spring Boot 标准 HTTP/JDBC/JVM 指标。默认 false（零指标导出），与 `qwen.managed-agent.telemetry.enabled` 相互独立。"
+    },
     "qwen.managed-agent.telemetry.service-name": {
       "en": "Logical OpenTelemetry `service.name` resource attribute reported for this control plane instance. Falls back to `OTEL_SERVICE_NAME` and then `qwen-managed-agent-server`.",
       "zh": "本控制面实例上报的 OpenTelemetry `service.name` 资源属性。依次回退到 `OTEL_SERVICE_NAME` 与 `qwen-managed-agent-server`。"
     },
     "qwen.managed-agent.telemetry.otlp-endpoint": {
-      "en": "Base OTLP collector endpoint URL used when `qwen.managed-agent.telemetry.otlp-traces-endpoint` is empty. Under `http/protobuf`, `/v1/traces` is appended unless already present. Falls back to `OTEL_EXPORTER_OTLP_ENDPOINT` and then `http://127.0.0.1:4318`.",
-      "zh": "当 `qwen.managed-agent.telemetry.otlp-traces-endpoint` 为空时使用的基础 OTLP collector 地址。在 `http/protobuf` 协议下若未以 `/v1/traces` 结尾会自动补全。依次回退到 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `http://127.0.0.1:4318`。"
+      "en": "Base OTLP collector endpoint URL used when the per-signal override (`otlp-traces-endpoint` or `otlp-metrics-endpoint`) is empty. Under HTTP/protobuf, `/v1/traces` or `/v1/metrics` is appended unless already present. Falls back to `OTEL_EXPORTER_OTLP_ENDPOINT` and then `http://127.0.0.1:4318`.",
+      "zh": "当信号级独立端点（`otlp-traces-endpoint` 或 `otlp-metrics-endpoint`）为空时使用的基础 OTLP collector 地址。在 HTTP/protobuf 下若未含对应信号后缀会自动补全 `/v1/traces` 或 `/v1/metrics`。依次回退到 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `http://127.0.0.1:4318`。"
     },
     "qwen.managed-agent.telemetry.otlp-protocol": {
-      "en": "OTLP traces transport protocol: `http/protobuf` (default, compatible with Aliyun AgentLoop/ARMS and standard collectors), `http` (alias for `http/protobuf`), or `grpc`. Falls back to `OTEL_EXPORTER_OTLP_PROTOCOL`.",
-      "zh": "OTLP traces 传输协议：`http/protobuf`（默认，兼容阿里云 AgentLoop/ARMS 与标准 collector）、`http`（`http/protobuf` 别名）或 `grpc`。回退到 `OTEL_EXPORTER_OTLP_PROTOCOL`。"
+      "en": "OTLP traces transport protocol: `http/protobuf` (default, compatible with Aliyun AgentLoop/ARMS and standard collectors), `http` (alias for `http/protobuf`), or `grpc`. Falls back to `OTEL_EXPORTER_OTLP_PROTOCOL`. OTLP metrics export uses HTTP/protobuf; when `otlp-protocol` is `grpc` and `metrics-export-enabled` is true, set `otlp-metrics-endpoint` explicitly.",
+      "zh": "OTLP traces 传输协议：`http/protobuf`（默认，兼容阿里云 AgentLoop/ARMS 与标准 collector）、`http`（`http/protobuf` 别名）或 `grpc`。回退到 `OTEL_EXPORTER_OTLP_PROTOCOL`。OTLP 指标导出使用 HTTP/protobuf；若 `otlp-protocol` 为 `grpc` 且开启 `metrics-export-enabled`，需显式配置 `otlp-metrics-endpoint`。"
     },
     "qwen.managed-agent.telemetry.otlp-traces-endpoint": {
       "en": "Signal-specific OTLP traces endpoint URL used verbatim without appending `/v1/traces` (for example an Aliyun AgentLoop/ARMS full ingestion URL). Takes precedence over `qwen.managed-agent.telemetry.otlp-endpoint`. Falls back to `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`.",
       "zh": "信号级 OTLP traces 完整上报地址，按原样使用且不会拼接 `/v1/traces`（例如阿里云 AgentLoop/ARMS 的完整接入点 URL）。优先于 `qwen.managed-agent.telemetry.otlp-endpoint`。回退到 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`。"
     },
+    "qwen.managed-agent.telemetry.otlp-metrics-endpoint": {
+      "en": "Signal-specific OTLP/HTTP metrics endpoint URL used verbatim without appending `/v1/metrics` (for example an Aliyun AgentLoop/ARMS full ingestion URL). Takes precedence over `qwen.managed-agent.telemetry.otlp-endpoint`. Falls back to `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`.",
+      "zh": "信号级 OTLP/HTTP metrics 完整上报地址，按原样使用且不会拼接 `/v1/metrics`（例如阿里云 AgentLoop/ARMS 的完整接入点 URL）。优先于 `qwen.managed-agent.telemetry.otlp-endpoint`。回退到 `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`。"
+    },
     "qwen.managed-agent.telemetry.otlp-headers": {
-      "en": "Additional HTTP or gRPC headers sent to the OTLP traces endpoint (such as authentication headers). Merged over `OTEL_EXPORTER_OTLP_HEADERS` (`k1=v1,k2=v2`, percent-decoded). Secrets: configure via environment file or private config.",
-      "zh": "发送到 OTLP traces 端点的附加 HTTP 或 gRPC 请求头（如鉴权头）。覆盖合并于 `OTEL_EXPORTER_OTLP_HEADERS`（`k1=v1,k2=v2` 格式，支持百分号解码）之上。属于机密：请通过私有环境文件或私有配置提供。",
+      "en": "Additional HTTP or gRPC headers sent to the OTLP traces and metrics endpoints (such as authentication headers). Merged over `OTEL_EXPORTER_OTLP_HEADERS` and the signal-specific `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `OTEL_EXPORTER_OTLP_METRICS_HEADERS` (`k1=v1,k2=v2`, percent-decoded). Secrets: configure via environment file or private config.",
+      "zh": "发送到 OTLP traces 与 metrics 端点的附加 HTTP 或 gRPC 请求头（如鉴权头）。覆盖合并于 `OTEL_EXPORTER_OTLP_HEADERS` 及信号级 `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `OTEL_EXPORTER_OTLP_METRICS_HEADERS`（`k1=v1,k2=v2` 格式，支持百分号解码）之上。属于机密：请通过私有环境文件或私有配置提供。",
       "default": ""
     },
     "qwen.managed-agent.telemetry.sampling-ratio": {
@@ -1015,8 +1046,8 @@
       "zh": "为 true 时，即使入站合法 W3C `traceparent` 的采样位为 `00`，也会在本服务内提升为采样状态，避免在 `ParentBased` 采样器下静默丢失下游 span（与 `qwen serve` 行为一致）。"
     },
     "qwen.managed-agent.telemetry.resource-attributes": {
-      "en": "Additional OpenTelemetry Resource attributes attached to every exported span (for example `deployment.environment` or `service.namespace`; `service.name`, `service.version`, and `session.id` are reserved). Merged over `OTEL_RESOURCE_ATTRIBUTES` (`k1=v1,k2=v2`, percent-decoded).",
-      "zh": "附加到所有导出 span 的额外 OpenTelemetry Resource 属性（如 `deployment.environment` 或 `service.namespace`；`service.name`、`service.version` 与 `session.id` 为保留键）。覆盖合并于 `OTEL_RESOURCE_ATTRIBUTES`（`k1=v1,k2=v2` 格式，支持百分号解码）之上。",
+      "en": "Additional OpenTelemetry Resource attributes attached to every exported span and metric (for example `deployment.environment` or `service.namespace`; `service.name`, `service.version`, and `session.id` are reserved). Merged over `OTEL_RESOURCE_ATTRIBUTES` (`k1=v1,k2=v2`, percent-decoded).",
+      "zh": "附加到所有导出 span 与 metric 的额外 OpenTelemetry Resource 属性（如 `deployment.environment` 或 `service.namespace`；`service.name`、`service.version` 与 `session.id` 为保留键）。覆盖合并于 `OTEL_RESOURCE_ATTRIBUTES`（`k1=v1,k2=v2` 格式，支持百分号解码）之上。",
       "default": ""
     },
     "qwen.managed-agent.runtime-broker.web-terminal": {

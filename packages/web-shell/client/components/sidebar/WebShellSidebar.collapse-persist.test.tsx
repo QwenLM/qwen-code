@@ -3121,6 +3121,35 @@ describe('WebShellSidebar rail navigation', () => {
     );
   });
 
+  it('keeps a touch drag owned by its initiating pointer', async () => {
+    renderSidebar(false, { layout: 'rail' });
+    await flushSidebar();
+    const grip = container.querySelector(`.${sidebarStyles.touchGrip}`)!;
+    const bar = container.querySelector('aside')!;
+    const width = () => bar.style.getPropertyValue('--web-shell-sidebar-width');
+    function touch(type: string, pointerId: number, clientX: number) {
+      const event = new PointerEvent(type, { bubbles: true, clientX });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      grip.dispatchEvent(event);
+    }
+    act(() => touch('pointerdown', 1, 356));
+    act(() => touch('pointerdown', 2, 250));
+    act(() => touch('pointermove', 2, 280));
+    expect(width()).toBe('356px');
+    act(() => touch('pointercancel', 2, 280));
+    act(() => touch('pointerup', 3, 300));
+    act(() => touch('pointermove', 1, 390));
+    expect(width()).toBe('390px');
+    act(() => touch('pointerup', 1, 400));
+    const key = 'qwen-code-web-shell-sidebar-width';
+    expect(window.localStorage.getItem(key)).toBe('400');
+    act(() => {
+      touch('pointerdown', 4, 400);
+      touch('pointercancel', 4, 400);
+    });
+    expect(bar.classList.contains(sidebarStyles.resizing)).toBe(false);
+  });
+
   it('mirrors pointer drag resize deltas in Arabic RTL mode', async () => {
     renderSidebar(false, { layout: 'rail', language: 'ar' });
     await flushSidebar();
@@ -3637,16 +3666,6 @@ describe('Recent sessions shared rows', () => {
   it.each(['session', 'group'] as const)(
     'suppresses hover details while the %s menu is open',
     async (kind) => {
-      if (kind === 'session') {
-        vi.spyOn(window, 'matchMedia').mockImplementation(
-          (query) =>
-            ({
-              matches: query === TOUCH_COMPOSER_QUERY,
-              addEventListener: () => {},
-              removeEventListener: () => {},
-            }) as unknown as MediaQueryList,
-        );
-      }
       enableRecentSessions();
       if (kind === 'group') {
         connection.capabilities = {
@@ -3708,21 +3727,15 @@ describe('Recent sessions shared rows', () => {
           await new Promise((resolve) => setTimeout(resolve, 350));
         });
       };
-      // Coarse Recent offers Pin/Archive; Group lives on the canonical row.
-      const row =
-        kind === 'session'
-          ? recent.querySelector<HTMLElement>(
-              `div.${sidebarStyles.sessionRow}`,
-            )!
-          : [
-              ...container.querySelectorAll<HTMLElement>(
-                `div.${sidebarStyles.sessionRow}`,
-              ),
-            ].find(
-              (candidate) =>
-                !recent.contains(candidate) &&
-                candidate.textContent?.includes('API review'),
-            )!;
+      const row = [
+        ...container.querySelectorAll<HTMLElement>(
+          `div.${sidebarStyles.sessionRow}`,
+        ),
+      ].find(
+        (candidate) =>
+          !recent.contains(candidate) &&
+          candidate.textContent?.includes('API review'),
+      )!;
       const otherHoverTargets =
         kind === 'group'
           ? [
@@ -3762,7 +3775,7 @@ describe('Recent sessions shared rows', () => {
               '[data-web-shell-session-group-menu]',
             )
           : document.body.querySelector<HTMLElement>(
-              '[data-web-shell-session-action-sheet]',
+              '[data-slot="dropdown-menu-content"]',
             );
       expect(menu).not.toBeNull();
       if (kind === 'group') {

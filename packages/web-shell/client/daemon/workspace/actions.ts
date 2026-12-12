@@ -653,10 +653,12 @@ export function createDaemonWorkspaceActions({
         : workspace.setMcpServerEnabled(name, enabled);
     },
 
-    async loadDaemonStatus(detail) {
+    async loadDaemonStatus(detail, options) {
       const client = requireClient(getClient, 'Load daemon status failed');
       return withActionTimeout(
-        client.daemonStatus(detail),
+        options === undefined
+          ? client.daemonStatus(detail)
+          : client.daemonStatus(detail, options),
         'Load daemon status timed out',
       );
     },

@@ -352,6 +352,7 @@ interface ServeArgs {
   'session-reap-interval-ms'?: number;
   'session-idle-timeout-ms'?: number;
   'session-prompt-settled-close-grace-ms'?: number;
+  'max-sessions-per-child'?: number;
   'permission-response-timeout-ms'?: number;
   'external-tool-guard-mode': 'off' | 'required';
   'external-tool-guard-endpoint'?: string;
@@ -427,7 +428,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Cap on concurrent live sessions. New spawn requests beyond this return 503; ' +
           'attach to existing sessions still works. Set to 0 to disable. ' +
-          'Defaults to 32, or to the serve.maxSessions setting (user, system, and ' +
+          'Defaults to 128, or to the serve.maxSessions setting (user, system, and ' +
           'system-defaults scopes only); the flag wins when passed.',
       })
       .option('max-total-sessions', {
@@ -917,6 +918,13 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'drain, or explicit teardown. 0 = disabled (immediate close). ' +
           'Default: 90000.',
       })
+      .option('max-sessions-per-child', {
+        type: 'number',
+        description:
+          'Maximum live sessions per ACP child process before sharding ' +
+          'to an additional child for the same workspace. ' +
+          '0 = disabled (single child per workspace). Default: 8.',
+      })
       .option('permission-response-timeout-ms', {
         type: 'number',
         description:
@@ -1401,6 +1409,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
               sessionPromptSettledCloseGraceMs:
                 argv['session-prompt-settled-close-grace-ms'],
             }
+          : {}),
+        ...(argv['max-sessions-per-child'] !== undefined
+          ? { maxSessionsPerChild: argv['max-sessions-per-child'] }
           : {}),
         ...(argv['permission-response-timeout-ms'] !== undefined
           ? {

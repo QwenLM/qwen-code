@@ -26,6 +26,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
@@ -2294,6 +2295,28 @@ export const ZH: Messages = {
   'scheduledTasks.gate.hint':
     '每次定时触发前在模型之外、从项目目录运行。退出码 0 且有输出时唤醒会话，并把输出作为数据附上；退出码 0 且 stdout 为空则跳过本次触发、不产生回合；非零退出只报告其 stderr，且只在闸门开始失败时报告。只有在会话本身不经询问就会运行这条命令时(已保存的 Monitor(…) 或 Bash(…) 规则、只读命令，或 auto/yolo 模式)才会无人值守运行，否则每次触发都会被阻止。',
   'scheduledTasks.gate.cardPrefix': '闸门：',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'watchManagement.all': '全部',
+        'watchManagement.attention': '需关注',
+        'watchManagement.fixing': '修复中',
+        'watchManagement.normal': '正常监视',
+        'watchManagement.ended': '已结束',
+        'watchManagement.search': '搜索编号、仓库或会话标题',
+        'watchManagement.noResults': '没有匹配的监视',
+        'watchManagement.here': '本会话',
+        'watchManagement.other': '其他会话',
+        'watchManagement.interval': (v) => `每 ${v?.minutes} 分钟`,
+        'watchManagement.inPlace': '原地修复',
+        'watchManagement.worktree': '独立工作树',
+        'watchManagement.reply': '回复评论',
+        'watchManagement.resolve': '解决评审线程',
+        'watchManagement.on': '开',
+        'watchManagement.off': '关',
+        'watchManagement.passing': 'CI 通过',
+        'watchManagement.none': '无检查',
+      } satisfies Messages)),
   'autofixPrWatches.title': 'PR 监视',
   'autofixPrWatches.description':
     '各工作区的 /autofix-pr 监视：每一轮做了什么，哪些事在等你决定。',
@@ -2845,6 +2868,18 @@ export const ZH: Messages = {
   'sidebar.searchEmptyHint': '试试其他标题或会话中的文字。',
   'sidebar.searchRecentEmpty': '最近的会话会显示在这里。',
   'sidebar.searchPartialFailure': '部分会话暂时无法搜索。',
+  'sidebar.searchStageMetadata': '正在匹配标题、分支与 PR',
+  'sidebar.searchStageContent': '正在搜索会话内容',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} 个工作区`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} 个文件`,
+  'sidebar.searchStop': '停止',
+  'sidebar.searchStopped': '搜索已停止。',
+  'sidebar.searchTimedOut': '部分工作区搜索超时，结果不完整。',
+  'sidebar.searchTruncated': '每个工作区仅搜索最近 200 个会话。',
+  'sidebar.searchScopeAll': '全部工作区',
+  'sidebar.searchScopeCurrent': '当前工作区',
   'sidebar.searchNavigate': '选择',
   'sidebar.searchOpen': '打开',
   'sidebar.rename': '重命名',
@@ -2870,6 +2905,11 @@ export const ZH: Messages = {
   'sidebar.unarchiveFailed': '恢复会话失败',
   'sidebar.loadFailed': '会话加载失败，点击重试。',
   'sidebar.renameFailed': '重命名会话失败',
+  'sidebar.renameAiSuggest': 'AI 生成标题',
+  'sidebar.renameAiSuggesting': '正在生成标题…',
+  'sidebar.renameAiSuggestEmpty': '对话内容不足，无法生成标题',
+  'sidebar.renameAiSuggestTooLarge': '对话内容过大，无法生成标题',
+  'sidebar.renameAiSuggestFailed': '生成标题失败',
   'sidebar.deleteFailed': '删除会话失败',
   'sidebar.newSessionFailed': '创建新会话失败',
   'sidebar.switchFailed': '切换会话失败',
@@ -2982,6 +3022,9 @@ export const ZH: Messages = {
   'queue.insertTip': '插入当前回合',
   'queue.insertCommandDisabled': '命令不能插入当前回合',
   'queue.sendNow': '立即发送',
+  'queue.sendAll': '全部发送',
+  'queue.thisTurn': '本轮',
+  'queue.midTurnCount': (v) => `本轮有 ${v?.count} 条消息排队中`,
   'queue.sendNowTip':
     '立即发送排队的消息。可能打断当前回复或工具调用。可转后台的 shell 命令会继续运行。',
   'queue.sendNowFailed': '立即发送排队消息失败',
@@ -5417,5 +5460,6 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
 };

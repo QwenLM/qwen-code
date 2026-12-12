@@ -748,6 +748,7 @@ export interface DaemonSessionActions {
     modelServiceId?: string;
     startupConfig?: CreateSessionRequest['startupConfig'];
     approvalMode?: DaemonApprovalMode;
+    planMode?: boolean;
     sourceType?: string;
     worktree?: { slug?: string };
     branch?: { name: string };

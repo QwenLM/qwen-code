@@ -2196,6 +2196,8 @@ export default {
     'Impossible de vérifier les mises à jour : {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Mise à jour réussie ! La nouvelle version sera utilisée lors de la prochaine exécution.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Une mise à jour est déjà en cours. Redémarrez Qwen Code une fois la mise à jour terminée.',
   'Update downloaded. It will be applied after you exit this session.':
     'Mise à jour téléchargée. Elle sera appliquée après avoir quitté cette session.',
   'Update failed: {{error}}': 'Échec de la mise à jour : {{error}}',

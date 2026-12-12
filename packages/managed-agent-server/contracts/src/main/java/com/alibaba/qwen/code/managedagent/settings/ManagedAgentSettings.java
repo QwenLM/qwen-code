@@ -298,5 +298,9 @@ public interface ManagedAgentSettings {
         public boolean isEnabled();
         public String getEndpoints();
         public String getTopic();
+        public String getNamespace();
+        public boolean isSslEnabled();
+        public String getAccessKey();
+        public String getSecretKey();
     }
 }

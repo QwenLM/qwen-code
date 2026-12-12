@@ -13,6 +13,7 @@ import org.mockito.ArgumentCaptor;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -181,5 +182,27 @@ public class LiteTopicEventTransportTest {
         // failure never blocks the commit path (#12380).
         transport.publishCommitted("not json".getBytes(StandardCharsets.UTF_8));
         verify(producer, never()).sendAsync(any());
+    }
+
+    @Test
+    public void publishCommittedDropsWhileDegradedAndSendsOnceProducerAttaches() {
+        Producer producer = mock(Producer.class);
+        when(producer.sendAsync(any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        AtomicReference<Producer> holder = new AtomicReference<>();
+        LiteTopicEventTransport transport = new LiteTopicEventTransport(
+                holder::get, ClientServiceProvider.loadService(), "journal-parent",
+                BOOTSTRAP);
+        byte[] record = journalRecord(
+                eventRecord(1, "evt-1", "wake.requested"), commitMarker());
+
+        // Degraded (no producer yet): drops cleanly without throwing.
+        transport.publishCommitted(record);
+        verify(producer, never()).sendAsync(any());
+
+        // Once background reconnect attaches a producer, both session and bootstrap sends go out.
+        holder.set(producer);
+        transport.publishCommitted(record);
+        verify(producer, times(2)).sendAsync(any());
     }
 }

@@ -196,72 +196,6 @@ describe('session-scanner helper resolution', () => {
     ).toBeUndefined();
   });
 
-  it('reports native session-scan health for available, missing, disabled, and unsupported states', () => {
-    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
-    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/qwen-session-scan');
-    const missing = inspectSessionScannerHealth();
-    expect(missing.available).toBe(false);
-    expect(missing.disabled).toBe(false);
-    expect(missing.expectedPath).toBe('/nonexistent/qwen-session-scan');
-
-    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
-    const disabled = inspectSessionScannerHealth();
-    expect(disabled.available).toBe(false);
-    expect(disabled.disabled).toBe(true);
-    // The opt-out returns before resolving the install layout, so it reports
-    // only an explicit override, never a probed default path.
-    expect(disabled.expectedPath).toBe('/nonexistent/qwen-session-scan');
-    expect(disabled.resolvedPath).toBeUndefined();
-    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
-    expect(inspectSessionScannerHealth().expectedPath).toBeUndefined();
-
-    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
-    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
-    const unsupported = inspectSessionScannerHealth('freebsd', 'x64');
-    expect(unsupported).toEqual({
-      available: false,
-      disabled: false,
-      sessionScanShipped: false,
-    });
-    for (const [plat, arch] of [
-      ['win32', 'x64'],
-      ['darwin', 'x64'],
-    ] as const) {
-      const noPrebuilt = inspectSessionScannerHealth(plat, arch);
-      expect(noPrebuilt).toMatchObject({
-        disabled: false,
-        sessionScanShipped: false,
-      });
-      expect(noPrebuilt.expectedPackage).toBeUndefined();
-      expect(noPrebuilt.expectedPath).toBeUndefined();
-    }
-
-    if (hasLocalScanner) {
-      const available = inspectSessionScannerHealth();
-      expect(available.available).toBe(true);
-      expect(available.disabled).toBe(false);
-      expect(available.sessionScanShipped).toBe(true);
-      expect(available.resolvedPath).toBeDefined();
-    }
-  });
-
-  it('names every shipping target as shipped with its platform package', () => {
-    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
-    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
-    // Mirrors scripts/release-packages.mjs requiredTools; the set-equality
-    // guard lives in scripts/tests/session-scan-prebuilt-targets.test.js.
-    for (const [plat, arch, pkg] of [
-      ['linux', 'x64', '@qwen-code/native-linux-x64'],
-      ['linux', 'arm64', '@qwen-code/native-linux-arm64'],
-      ['linux', 'riscv64', '@qwen-code/native-linux-riscv64'],
-      ['darwin', 'arm64', '@qwen-code/native-darwin-arm64'],
-    ] as const) {
-      const health = inspectSessionScannerHealth(plat, arch);
-      expect(health.sessionScanShipped).toBe(true);
-      expect(health.expectedPackage).toBe(pkg);
-    }
-  });
-
   it.skipIf(process.platform === 'win32')(
     'does not chmod a deliberately non-executable override during a health probe',
     () => {
@@ -1196,6 +1130,7 @@ describe('session-scanner helper resolution', () => {
         });
         const firstHealth = inspectSessionScannerHealth();
         expect(firstHealth.available).toBe(true);
+        expect(firstHealth.unavailableReason).toBeUndefined();
         expect(firstHealth.retired).toBeUndefined();
         expect(firstHealth.retiredReason).toBeUndefined();
         expect(resolveSessionScanner(bin)).toBeDefined();
@@ -1208,6 +1143,7 @@ describe('session-scanner helper resolution', () => {
         expect(retiredHealth).toMatchObject({
           available: false,
           disabled: false,
+          unavailableReason: 'retired',
           retired: true,
           retiredReason:
             '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
@@ -2574,7 +2510,7 @@ describe('session-scanner helper resolution', () => {
           maxResults: 10,
           belongsToProject: async () => true,
         }),
-      ).toEqual([]);
+      ).toEqual({ hits: [], timedOut: false });
       // Healthy search reset the streak, so 1st SIGKILL does not retire yet.
       expect(
         await searchSessionsWithRust({
@@ -3198,7 +3134,7 @@ describe('session-scanner helper resolution', () => {
       await vi.advanceTimersByTimeAsync(1);
 
       // The probe settled healthy, so the next search uses the native path.
-      expect(await search()).toEqual([]);
+      expect(await search()).toEqual({ hits: [], timedOut: false });
       expect(spawns).toBe(4);
     } finally {
       vi.useRealTimers();

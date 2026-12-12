@@ -49,6 +49,7 @@ const NUMBER_OPTIONS = new Map<
 >([
   ['port', 'port'],
   ['maxSessions', 'max-sessions'],
+  ['maxSessionsPerChild', 'max-sessions-per-child'],
   ['maxTotalSessions', 'max-total-sessions'],
   ['maxPendingPromptsPerSession', 'max-pending-prompts-per-session'],
   ['maxConnections', 'max-connections'],

@@ -7,6 +7,7 @@
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
 import { SkillError } from '@qwen-code/qwen-code-core';
+import type { HookHealthStatus } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
@@ -218,6 +219,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionRewind: 'qwen/control/session/rewind',
   sessionContinue: 'qwen/control/session/continue',
   sessionTitle: 'qwen/control/session/title',
+  sessionTitleSuggest: 'qwen/control/session/title/suggest',
+  sessionTitleSuggestCancel: 'qwen/control/session/title/suggest/cancel',
   sessionParent: 'qwen/control/session/parent',
   sessionSource: 'qwen/control/session/source',
   sessionLiveConversation: 'qwen/control/session/live-conversation',
@@ -1705,6 +1708,9 @@ export interface ServeHookEntry {
   enabled: boolean;
   /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
   disabledReason?: string;
+  hookKey?: string;
+  health?: HookHealthStatus;
+  muteMessage?: string;
   hookId?: string;
   skillRoot?: string;
 }

@@ -6,6 +6,7 @@
 
 - **状态**：已实施 —— Batch 1–3 及后续加固已分别合入 `#19102`（`d775674d632`）、`#19103`（`b630844e150`）、`#19104`（`0e76d723e1f`）与 `#19140`（`380535ad424`），追踪 Issue [`QwenLM/qwen-code#19075`](https://github.com/QwenLM/qwen-code/issues/19075) 已关闭。
 - **日期**：2026-12-03。
+- **后续**：`#20047` 让空的用户消息 claim 不再开启事务，见[最后一节](#后续空的用户消息-claim-不再开启事务20047)。
 - **范围**：`packages/managed-agent-server`（`contracts`、`persistence`、`control-plane`、`runtime-broker`、`runtime-local`、`runtime-ssh`、`adapters`、`server`、`verification`），覆盖 MySQL/H2 SQL 行锁、间隙锁、租户守卫锁以及 Java 内存同步/并发锁。
 - **相关设计**：[锁盘点](2026-11-12-managed-agent-lock-inventory.zh-CN.md)、[锁作用域](2026-11-04-managed-lock-scope.zh-CN.md)、[其余锁优化](2026-11-05-managed-remaining-lock-optimization.zh-CN.md)、[binding control 租户守卫](2026-11-06-managed-binding-control-tenant-guards.zh-CN.md)、[publication 租户守卫](2026-11-04-managed-publication-tenant-guards.zh-CN.md)、`#19063`（无监听器的 pull 模式 Hosted Harness）及 `#19074`（并发 Session 写入切 `READ_COMMITTED` 与死锁受害者重试）。
 
@@ -127,3 +128,14 @@
 
 - 全 14 个 Maven 模块通过编译，Checkstyle 与 SpotBugs 为 0 违规，且 `ClassSizeRatchetTest`、`ManagedStoreDecompositionTest`、`ManagedSchemaTest` 全绿。
 - 上表全部纯 Java 单元测试本地通过；`mysql-integration` 套件及依赖已构建 `packages/core/dist` JS 产物的 `ManagedSessionStoreIntegrationTest.acceptsClientBuiltCensusAfterTheDefinitionIsCommitted` 在合并前于 GitHub Actions CI 全绿通过。
+
+## 后续：空的用户消息 claim 不再开启事务（`#20047`）
+
+以前用户消息 claim 路由对 Harness 的每次 claim 都要开启 `READ_COMMITTED` 事务、锁住 Session 根和 head、完成写者授权，最后才发现没有可 claim 的消息。而一个 Hosted Turn 里几乎每次 claim 都是空的。
+
+- **哪些读取不再开启事务。** 路由本身不带 `@Transactional`。它先执行只读授权路由自 `#19926` 起使用的免锁普通授权快照，并在其中额外读取 Session 状态以及是否存在处于可 claim 状态的消息。当 Session 为 `ACTIVE` 且没有可 claim 的消息时，路由直接用这一条自动提交语句返回空列表。Harness 工作轮询的两项读取（`findPendingBoots`、`hasPendingUnaddressed`）使用 `SUPPORTS`，自身不会开启事务。
+- **哪些仍然加锁。** 其他所有 claim 都调用 `JdbcManagedUserMessageStore.claimAuthorized`，由它开启 `READ_COMMITTED` 事务并在事务内执行写者授权，因此授权拿到的 Session 锁仍然覆盖整个 claim。
+- **拒绝一致性。** 快速路径的拒绝与加锁路径完全一致：在考虑队列条件之前，同一套快照检查依次校验凭证、placement、v2 生命周期声明、配置阻塞、head 作用域和写者围栏。Session 不存在或不是 `ACTIVE` 时会落回加锁路径，拒绝行为不变。
+- **为什么用快照回答空是安全的。** Session 为 `ACTIVE` 且没有 queued 或 claimed 消息时，加锁的 claim 同样返回空，且没有副作用。快照之后才可见的消息，换成在它之前刚执行完的加锁 claim 也同样看不到；它仍然留在 SQL 队列里，之后会被 claim，或者像以前一样作为下一个 Turn 启动。可 claim 的状态集合是同一个共享常量，因此快照和加锁 claim 对哪些消息算数的判断一致。
+- **取舍。** 空 claim 不再为尚未登记的 Session 根做 publication 保留登记，与 `#19926` 的取舍相同。非空 claim 和 journal commit 仍会登记。
+- **由以下测试钉住。** `JournalLockContractTest.emptyClaimCheckReadsOneStatementWithoutATransaction` 以及同一类中的拒绝遍历；`JournalLockContractMySqlIT.readOnlyAuthorizationApprovalAndEmptyClaimCheckDoNotWaitOnLockedSessionHeadOrConfigRows`；直接调用 `claimAuthorized` 的 `ManagedUserMessageMySqlIT.authorizedEmptyClaimKeepsSessionRowLockedAgainstConcurrentSubmit`；以及 `ManagedSessionStoreControllerTest`，它检查落回加锁 claim、原样返回 claim 到的消息，并确认路由没有事务属性。

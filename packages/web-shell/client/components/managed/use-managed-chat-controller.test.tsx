@@ -299,6 +299,48 @@ describe('useManagedChatController', () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
+  it('shows an optimistic user bubble before submitPrompt resolves and reconciles without duplicates', async () => {
+    const h = mount();
+    await h.render();
+    await flushReact();
+    const submission = deferred<{
+      sessionId: string;
+      turnId: string;
+      operationId: string;
+    }>();
+    vi.mocked(h.provider.submitPrompt).mockReturnValueOnce(submission.promise);
+
+    const promise = h.controller!.submit({ text: 'optimistic managed' });
+    await flushReact();
+
+    expect(
+      h.controller!.messages.filter(
+        (m) => m.role === 'user' && m.content === 'optimistic managed',
+      ),
+    ).toHaveLength(1);
+
+    submission.resolve({
+      sessionId: 'session-1',
+      turnId: 'turn-opt',
+      operationId: 'op-opt',
+    });
+    await promise;
+    await act(async () =>
+      h.emit({
+        ...event(2, 'session-1', 'accepted'),
+        turnId: 'turn-opt',
+        data: { prompt: [{ type: 'text', text: 'optimistic managed' }] },
+      }),
+    );
+    await flushReact();
+
+    const userBubbles = h.controller!.messages.filter(
+      (m) => m.role === 'user' && m.content === 'optimistic managed',
+    );
+    expect(userBubbles).toHaveLength(1);
+    expect(userBubbles[0]!.id).not.toMatch(/^optimistic-managed:/);
+  });
+
   it.each([409, 503])(
     'classifies submit transport failures as unaccepted or unknown (%s)',
     async (status) => {

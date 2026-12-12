@@ -1,0 +1,243 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import {
+  toSessionPrInfo,
+  type SessionPr,
+  type SessionPrActivity,
+  type SessionPrCommentActivity,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import type { BridgeSessionSummary } from './acp-session-bridge.js';
+import { SESSION_CATALOG_SORT_KEYS } from './routes/session-catalog.js';
+import { projectListSummary } from './server/session-list-live-fingerprint.js';
+
+const OPENAPI = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../..',
+  'docs/developers/daemon-rest-api.openapi.json',
+);
+
+// Exhaustive over the producer type so a new public list field forces an
+// explicit decision here, and therefore in the published schema, instead of
+// letting the wire shape and the document drift apart.
+const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
+  sessionId: true,
+  workspaceCwd: true,
+  createdAt: true,
+  updatedAt: true,
+  lastUserPromptAt: true,
+  recencyAt: true,
+  displayName: true,
+  titleSource: true,
+  parentSessionId: true,
+  sourceType: true,
+  sourceId: true,
+  clientCount: true,
+  hasActivePrompt: true,
+  pendingPromptCount: true,
+  activeWorkState: true,
+  backgroundTurn: true,
+  hasRunningBackgroundTasks: true,
+  isWaitingForPermission: true,
+  isWaitingForUserQuestion: true,
+  pendingInteractionCount: true,
+  hasTurnError: true,
+  needsContinuation: true,
+  turnError: true,
+  pendingInteractions: true,
+  isArchived: true,
+  isPinned: true,
+  pinnedAt: true,
+  groupId: true,
+  color: true,
+  worktree: true,
+  branch: true,
+  baseCommit: true,
+  prs: true,
+  artifactCount: true,
+  artifactCountPending: true,
+  goal: true,
+};
+
+function readOpenApi() {
+  return JSON.parse(readFileSync(OPENAPI, 'utf8')) as {
+    components: {
+      schemas: Record<
+        string,
+        {
+          properties?: Record<string, unknown>;
+          additionalProperties?: unknown;
+        }
+      >;
+    };
+  };
+}
+
+describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
+  it('declares exactly the fields the member projection emits', () => {
+    const doc = readOpenApi();
+    const page = doc.components.schemas['SessionCatalogPage']!;
+    const sessions = page.properties!['sessions'] as {
+      items: { $ref: string };
+    };
+    const refName = sessions.items.$ref.split('/').pop()!;
+    const summary = doc.components.schemas[refName]!;
+
+    // Populate every declared field so the projection exercises its full set.
+    const populated = Object.fromEntries(
+      Object.keys(LIST_FIELDS).map((field) => [field, null]),
+    ) as unknown as BridgeSessionSummary;
+    const emitted = Object.keys(projectListSummary(populated)).sort();
+
+    expect(Object.keys(summary.properties!).sort()).toEqual(emitted);
+    expect(summary.additionalProperties).toBe(false);
+  });
+
+  it('declares every sort key the route accepts and nothing extra', () => {
+    const doc = readOpenApi();
+    const request = doc.components.schemas[
+      'SessionCatalogRequest'
+    ] as unknown as {
+      properties: {
+        options: { properties: { sortBy: { enum: string[] } } };
+      };
+    };
+    const page = doc.components.schemas['SessionCatalogPage']!;
+    const sessions = page.properties!['sessions'] as {
+      items: { $ref: string };
+    };
+    const summary =
+      doc.components.schemas[sessions.items.$ref.split('/').pop()!]!;
+
+    const sortKeys = request.properties.options.properties.sortBy.enum;
+    expect([...sortKeys].sort()).toEqual([...SESSION_CATALOG_SORT_KEYS].sort());
+    for (const key of SESSION_CATALOG_SORT_KEYS) {
+      expect(summary.properties!).toHaveProperty(key);
+    }
+    // The organized sidebar reads these off a replayed cached member too.
+    for (const key of ['recencyAt', 'isPinned', 'groupId', 'color']) {
+      expect(summary.properties!).toHaveProperty(key);
+    }
+  });
+
+  it('declares every PR binding and activity field the daemon emits on catalog members', () => {
+    const doc = readOpenApi();
+    const page = doc.components.schemas['SessionCatalogPage']!;
+    const sessions = page.properties!['sessions'] as {
+      items: { $ref: string };
+    };
+    const summary =
+      doc.components.schemas[sessions.items.$ref.split('/').pop()!]!;
+    const prsProp = summary.properties!['prs'] as {
+      items: { $ref: string };
+    };
+    const prSchema =
+      doc.components.schemas[prsProp.items.$ref.split('/').pop()!]!;
+
+    const commentFields: Record<keyof SessionPrCommentActivity, true> = {
+      id: true,
+      createdAt: true,
+      author: true,
+    };
+    const activityFields: Record<keyof SessionPrActivity, true> = {
+      observedAt: true,
+      commentsObservedAt: true,
+      headSha: true,
+      isDraft: true,
+      mergeable: true,
+      mergeStateStatus: true,
+      checks: true,
+      failingChecks: true,
+      failingChecksTotal: true,
+      pendingChecks: true,
+      pendingChecksTotal: true,
+      reviewDecision: true,
+      approvedBy: true,
+      approvedByTotal: true,
+      latestComment: true,
+      unresolvedReviewThreads: true,
+      unresolvedReviewThreadsTruncated: true,
+    };
+    const fullComment: SessionPrCommentActivity = {
+      id: 'IC_1',
+      createdAt: '2026-12-12T00:00:00Z',
+      author: 'reviewer',
+    };
+    const fullActivity: SessionPrActivity = {
+      observedAt: '2026-12-12T00:00:00Z',
+      commentsObservedAt: '2026-12-12T00:00:00Z',
+      headSha: 'abcdef1',
+      isDraft: false,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'clean',
+      checks: 'passing',
+      failingChecks: ['ci'],
+      failingChecksTotal: 1,
+      pendingChecks: ['lint'],
+      pendingChecksTotal: 1,
+      reviewDecision: 'approved',
+      approvedBy: ['reviewer'],
+      approvedByTotal: 1,
+      latestComment: fullComment,
+      unresolvedReviewThreads: 1,
+      unresolvedReviewThreadsTruncated: true,
+    };
+    const prInput: Omit<SessionPr, 'createdAt' | 'issuesDropped'> = {
+      number: 19993,
+      url: 'https://github.com/QwenLM/qwen-code/pull/19993',
+      state: 'open',
+      source: 'review',
+      role: 'review',
+      activity: fullActivity,
+      issues: [
+        {
+          number: 19594,
+          url: 'https://github.com/QwenLM/qwen-code/issues/19594',
+          state: 'open',
+        },
+      ],
+    };
+    const emittedPr = toSessionPrInfo(prInput);
+    const projectedSession = projectListSummary({
+      sessionId: 's1',
+      workspaceCwd: '/ws',
+      createdAt: '2026-12-12T00:00:00Z',
+      clientCount: 0,
+      hasActivePrompt: false,
+      prs: [emittedPr],
+    });
+    const emittedKeys = Object.keys(projectedSession.prs![0]!).sort();
+
+    expect(Object.keys(prSchema.properties!).sort()).toEqual(emittedKeys);
+    expect(prSchema.additionalProperties).toBe(false);
+
+    const activityRef = (
+      prSchema.properties!['activity'] as { $ref: string }
+    ).$ref
+      .split('/')
+      .pop()!;
+    const activitySchema = doc.components.schemas[activityRef]!;
+    expect(Object.keys(activitySchema.properties!).sort()).toEqual(
+      Object.keys(activityFields).sort(),
+    );
+    expect(activitySchema.additionalProperties).toBe(false);
+
+    const commentRef = (
+      activitySchema.properties!['latestComment'] as { $ref: string }
+    ).$ref
+      .split('/')
+      .pop()!;
+    const commentSchema = doc.components.schemas[commentRef]!;
+    expect(Object.keys(commentSchema.properties!).sort()).toEqual(
+      Object.keys(commentFields).sort(),
+    );
+    expect(commentSchema.additionalProperties).toBe(false);
+  });
+});

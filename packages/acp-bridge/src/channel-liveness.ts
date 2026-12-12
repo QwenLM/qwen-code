@@ -11,6 +11,20 @@ import { raceLongLived } from './race-long-lived.js';
 
 export const CHANNEL_LIVENESS_INTERVAL_MS = 15_000;
 export const CHANNEL_LIVENESS_PROBE_TIMEOUT_MS = 10_000;
+/**
+ * Sharded workspaces route fresh sessions and workspace-wide commands across
+ * every child, so one wedged child stalls work that healthy siblings could
+ * serve. Detect it sooner than the single-channel cadence; the busy-extension
+ * accounting below still spares a child that is merely busy and advancing CPU.
+ *
+ * Both values must stay strictly above `NDJSON_QUEUE_SATURATION_GRACE_MS`
+ * (5 s): the probe response travels over that same stream, so at parity a
+ * backpressure episode burns a probe, and two episodes inside two intervals
+ * tear down a healthy child as a liveness timeout. `ndJsonStream.test.ts` pins
+ * the relation for both cadences.
+ */
+export const SHARD_CHANNEL_LIVENESS_INTERVAL_MS = 6_000;
+export const SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS = 10_000;
 export const CHANNEL_LIVENESS_FAILURE_THRESHOLD = 2;
 export const CHANNEL_LIVENESS_TIMER_LATE_TOLERANCE_MS = 1_000;
 /**
@@ -75,6 +89,8 @@ interface ChannelLivenessMonitorOptions {
    */
   sampleProcess?: () => ChannelProcessSample | undefined;
   onBusyExtension?: (info: ChannelLivenessBusyExtension) => void;
+  intervalMs?: number;
+  probeTimeoutMs?: number;
 }
 
 export interface ChannelLivenessMonitor {
@@ -102,6 +118,9 @@ export function startChannelLivenessMonitor(
   options: ChannelLivenessMonitorOptions,
 ): ChannelLivenessMonitor {
   const now = options.now ?? (() => performance.now());
+  const intervalMs = options.intervalMs ?? CHANNEL_LIVENESS_INTERVAL_MS;
+  const probeTimeoutMs =
+    options.probeTimeoutMs ?? CHANNEL_LIVENESS_PROBE_TIMEOUT_MS;
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
   let consecutiveTimeouts = 0;
@@ -143,7 +162,7 @@ export function startChannelLivenessMonitor(
 
     let outcome: ProbeOutcome;
     while (true) {
-      const expectedAt = now() + CHANNEL_LIVENESS_PROBE_TIMEOUT_MS;
+      const expectedAt = now() + probeTimeoutMs;
       const timeout = new Promise<ProbeOutcome>((resolve) => {
         timer = setTimeout(() => {
           timer = undefined;
@@ -152,7 +171,7 @@ export function startChannelLivenessMonitor(
               ? { kind: 'local_delay' }
               : { kind: 'timeout' },
           );
-        }, CHANNEL_LIVENESS_PROBE_TIMEOUT_MS);
+        }, probeTimeoutMs);
         timer.unref();
       });
       outcome = await raceLongLived([response, timeout], stoppedOutcome);
@@ -182,7 +201,7 @@ export function startChannelLivenessMonitor(
       }
       consecutiveTimeouts = 0;
       busyExtensions = 0;
-      schedule(CHANNEL_LIVENESS_INTERVAL_MS);
+      schedule(intervalMs);
       return;
     }
     if (outcome.kind === 'rejected') {
@@ -241,7 +260,7 @@ export function startChannelLivenessMonitor(
       if (timerWasLate(expectedAt)) {
         consecutiveTimeouts = 0;
         busyExtensions = 0;
-        schedule(CHANNEL_LIVENESS_INTERVAL_MS);
+        schedule(intervalMs);
         return;
       }
       void runProbe();
@@ -249,6 +268,6 @@ export function startChannelLivenessMonitor(
     timer.unref();
   }
 
-  schedule(CHANNEL_LIVENESS_INTERVAL_MS);
+  schedule(intervalMs);
   return { stop };
 }
