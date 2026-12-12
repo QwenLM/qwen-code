@@ -521,7 +521,7 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   identically) and 4 `acp-bridge` shutdown failures (#16771 retry semantics vs
   the old stable-result contract; reverting only `session-control-plane.ts` to
   `6ea8e197c3d^` turns them green at this head, 1173/1173).
-- **Verification at ROUND5_HEAD.** (backfilled after the runs)
+- **Verification at f880933557c.** full build and typecheck exit 0; CLI seven-file battery 1691/1691 (incl. the new wire-boundary tests); Web Shell six suites 805/805; SDK hooks 4/4 (round-4 head, mechanical carry); ratchet 9/9; lint 0 and Prettier clean; two wire mutants (env re-add, headers re-add) killed with byte-identical restores; real-daemon probe 16/16 with whole-body secret-absence assertions (exec secret and http auth secret nowhere in the listing); Chromium E2E 3/3 and container WebKit 1/1 carried from round 4 (web-shell untouched by this round).
 
 ## Follow-up
 

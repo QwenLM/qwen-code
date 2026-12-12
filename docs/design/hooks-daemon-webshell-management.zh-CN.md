@@ -432,7 +432,7 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   缺 `getProjectMemoryOwner`；纯 main 对照臂同红）与 4 条 `acp-bridge` shutdown
   失败（#16771 重试语义 vs 旧稳定结果契约；仅把 `session-control-plane.ts`
   还原到 `6ea8e197c3d^` 即在本 head 转绿 1173/1173）。
-- **ROUND5_HEAD 上的验证。**（跑完后回填）
+- **f880933557c 上的验证。** 全量 build 与 typecheck exit 0；cli 七文件电池 1691/1691（含新 wire 边界用例）；Web Shell 六套件 805/805；SDK hooks 4/4（round-4 head 机械承接）；棘轮 9/9；lint 0、Prettier 干净；两个 wire 变异（env 加回、headers 加回）全杀且还原逐字节一致；真实 daemon 探针 16/16 且整 body 无 secret 断言（exec secret 与 http auth secret 均不在列表）；Chromium E2E 3/3、容器 WebKit 1/1 承接 round 4（本轮未动 web-shell）。
 
 ## 后续
 
