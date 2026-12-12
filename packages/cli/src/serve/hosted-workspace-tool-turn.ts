@@ -53,7 +53,17 @@ import {
 } from './hosted-file-history.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { HostedToolSpanTracker } from './hosted-workspace-tool-tracing.js';
+import {
+  HostedToolSpanTracker,
+  type HostedToolSpanMeta,
+} from './hosted-workspace-tool-tracing.js';
+import {
+  TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
+  TOOL_FAILURE_KIND_PERMISSION_DENIED,
+  TOOL_FAILURE_KIND_PERMISSION_HOOK_DENIED,
+  TOOL_FAILURE_KIND_PRE_HOOK_BLOCKED,
+  TOOL_FAILURE_KIND_TOOL_ERROR,
+} from '@qwen-code/qwen-code-core/telemetry/constants.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   HOSTED_PAGED_READ_FILE_TOOL,
@@ -1878,6 +1888,24 @@ interface HostedPreparedRequest {
   cronList?: boolean;
   cronDelete?: boolean;
   memory?: boolean;
+}
+
+function hostedToolSpanMeta(
+  request: Pick<HostedPreparedRequest, 'mcp' | 'input'> | undefined,
+): HostedToolSpanMeta | undefined {
+  if (!request?.mcp) return undefined;
+  const serverId = request.input['serverId'];
+  const rawRequest = request.input['request'] as { name?: unknown } | undefined;
+  const toolName = rawRequest?.name;
+  return {
+    toolType: 'mcp',
+    ...(typeof serverId === 'string' && serverId
+      ? { mcpServerName: serverId }
+      : {}),
+    ...(typeof toolName === 'string' && toolName
+      ? { mcpToolName: toolName }
+      : {}),
+  };
 }
 
 function skipsRuntimeBroker(request: HostedPreparedRequest): boolean {
@@ -4171,6 +4199,31 @@ export class HostedWorkspaceToolTurn {
           execution: 'not_started',
         });
       await this.commit('tool_result', responses, model);
+      for (const [index, call] of calls.entries()) {
+        const reason = errors[index];
+        const isCancelled = reason === APPROVAL_REFUSALS.cancelled;
+        const admission = reason === undefined ? 'unknown' : admissions[index];
+        this.toolSpans.finishCall(
+          call,
+          {
+            success: false,
+            cancelled: isCancelled,
+            error:
+              reason ??
+              'This tool was not executed because another call in the batch has invalid arguments. Retry the batch with corrected arguments.',
+            ...(isCancelled
+              ? { approvalOutcome: 'aborted', approvalSource: 'system' }
+              : admission === 'denied'
+                ? {
+                    failureKind: TOOL_FAILURE_KIND_PERMISSION_DENIED,
+                    approvalOutcome: 'denied',
+                    approvalSource: 'policy',
+                  }
+                : { failureKind: TOOL_FAILURE_KIND_TOOL_ERROR }),
+          },
+          hostedToolSpanMeta(prepared?.[index]),
+        );
+      }
       this.uncertain = false;
       return responses;
     } catch (cause) {
@@ -5901,6 +5954,7 @@ export class HostedWorkspaceToolTurn {
             undefined,
             model,
             skillOrigin,
+            requests,
           );
         await startPublisher(
           requests.filter((_, index) => decided[index] === undefined),
@@ -6019,11 +6073,15 @@ export class HostedWorkspaceToolTurn {
         throw new HostedToolRecoveryRequiredError(cause);
       }
       for (const [index, request] of requests.entries())
-        this.toolSpans.finishToolSpan(request.call.callId, {
-          success: false,
-          cancelled: signal.aborted,
-          error: refusals[index],
-        });
+        this.toolSpans.finishCall(
+          request.call,
+          {
+            success: false,
+            cancelled: signal.aborted,
+            error: refusals[index],
+          },
+          hostedToolSpanMeta(request),
+        );
       this.uncertain = false;
       signal.throwIfAborted();
       return responses;
@@ -6564,11 +6622,15 @@ export class HostedWorkspaceToolTurn {
           const response = skillBatch?.[index].responseParts ?? refused;
           await this.commit('tool_result', response, model);
           responses.push(...response);
-          this.toolSpans.finishToolSpan(request.call.callId, {
-            success: false,
-            cancelled: signal.aborted,
-            error: refusals[index],
-          });
+          this.toolSpans.finishCall(
+            request.call,
+            {
+              success: false,
+              cancelled: signal.aborted,
+              error: refusals[index],
+            },
+            hostedToolSpanMeta(request),
+          );
           continue;
         }
         const startResponses = responses.length;
@@ -6591,6 +6653,7 @@ export class HostedWorkspaceToolTurn {
               loopState,
             ),
           () => responses.slice(startResponses),
+          hostedToolSpanMeta(request),
         );
       }
       if (paths.length) {
@@ -7636,10 +7699,11 @@ export class HostedWorkspaceToolTurn {
         await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
       }
       this.toolSpans.finishUnstartedCall(
-        request.call.callId,
+        request.call,
         parts,
         reason(index),
         cancelled,
+        hostedToolSpanMeta(request),
       );
       responses.push(...parts);
     }
@@ -10105,7 +10169,15 @@ export class HostedWorkspaceToolTurn {
         ) ?? hostedShellHookInputError(request.call.name, output);
       if (unicode[index] !== undefined) continue;
       refusals[index] = preToolUseRefusal(output, request.skill);
-      if (refusals[index] !== undefined) continue;
+      if (refusals[index] !== undefined) {
+        this.toolSpans.recordApproval(
+          request.call.callId,
+          'denied',
+          'hook',
+          TOOL_FAILURE_KIND_PRE_HOOK_BLOCKED,
+        );
+        continue;
+      }
       const replacement = preToolUseReplacement(output, request.skill);
       if (replacement) inputs[index] = { ...request.call, args: replacement };
       if (output && new PreToolUseHookOutput(output).isAsk()) asks.add(index);
@@ -10151,15 +10223,39 @@ export class HostedWorkspaceToolTurn {
         continue;
       }
       refusals[index] = decision.refusal;
-      if (decision.allowed) this.hookAllowed.add(request.call.callId);
+      if (decision.refusal !== undefined) {
+        this.toolSpans.recordApproval(
+          request.call.callId,
+          'denied',
+          'hook',
+          TOOL_FAILURE_KIND_PERMISSION_HOOK_DENIED,
+        );
+      }
+      if (decision.allowed) {
+        this.hookAllowed.add(request.call.callId);
+        this.toolSpans.recordApproval(
+          request.call.callId,
+          'auto_approved',
+          'hook',
+        );
+      }
       if (decision.input)
         inputs[index] = { ...request.call, args: decision.input };
     }
     if (permissionRan) requests = admit();
     if (!this.approval)
-      for (const index of asks)
-        refusals[index] ??=
-          'Hook requires approval, but no approval policy is available.';
+      for (const index of asks) {
+        if (refusals[index] === undefined) {
+          refusals[index] =
+            'Hook requires approval, but no approval policy is available.';
+          this.toolSpans.recordApproval(
+            requests[index].call.callId,
+            'denied',
+            'hook',
+            TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
+          );
+        }
+      }
     return { requests, unicode };
   }
 
@@ -10192,6 +10288,12 @@ export class HostedWorkspaceToolTurn {
       if (decision === 'deny') {
         refusals[index] =
           'The Session permission rules denied this tool call, so it was not run.';
+        this.toolSpans.recordApproval(
+          request.call.callId,
+          'denied',
+          'policy',
+          TOOL_FAILURE_KIND_PERMISSION_DENIED,
+        );
         continue;
       }
       const humanOnly =
@@ -10214,8 +10316,18 @@ export class HostedWorkspaceToolTurn {
           request.loop ||
           request.cronCreate ||
           !hostedApprovalAsks(settings, request.call.name, globProfile)
-        )
+        ) {
+          this.toolSpans.recordApproval(
+            request.call.callId,
+            'auto_approved',
+            decision === 'allow'
+              ? 'policy'
+              : this.hookAllowed.has(request.call.callId)
+                ? 'hook'
+                : 'auto',
+          );
           continue;
+        }
         if (
           settings.mode === 'auto' &&
           !request.call.name.startsWith('mcp_') &&
@@ -10227,9 +10339,22 @@ export class HostedWorkspaceToolTurn {
           );
           signal.throwIfAborted();
           if (!result.unavailable) {
-            if (result.shouldBlock)
+            if (result.shouldBlock) {
               refusals[index] =
                 `Auto approval blocked this tool call: ${result.reason}`;
+              this.toolSpans.recordApproval(
+                request.call.callId,
+                'denied',
+                'auto',
+                TOOL_FAILURE_KIND_PERMISSION_DENIED,
+              );
+            } else {
+              this.toolSpans.recordApproval(
+                request.call.callId,
+                'auto_approved',
+                'auto',
+              );
+            }
             continue;
           }
         }
@@ -10238,6 +10363,12 @@ export class HostedWorkspaceToolTurn {
       if (signal.aborted) break;
       if (this.unanswered) {
         refusals[index] = APPROVAL_REFUSALS.unanswered;
+        this.toolSpans.recordApproval(
+          request.call.callId,
+          'expired',
+          'system',
+          TOOL_FAILURE_KIND_PERMISSION_DENIED,
+        );
         continue;
       }
       const inputRef = await this.session.resources.publish(
@@ -10253,6 +10384,7 @@ export class HostedWorkspaceToolTurn {
         signal,
         !humanOnly && request.call.name !== 'exit_plan_mode',
         humanOnly,
+        hostedToolSpanMeta(request),
       );
     }
     return asked && signal.aborted
@@ -10588,12 +10720,20 @@ export class HostedWorkspaceToolTurn {
             : {}),
           onFinally: () => registerHostedActionPark(this.session, undefined),
         });
-        if (authority.action(actionRequestId)?.state === 'requested')
+        if (authority.action(actionRequestId)?.state === 'requested') {
           await endHostedAction(
             this.session,
             actionRequestId,
             signal.aborted ? 'cancelled' : 'expired',
           );
+          if (!signal.aborted) {
+            this.toolSpans.recordApproval(
+              outerCall.callId,
+              'expired',
+              'system',
+            );
+          }
+        }
         await this.harness.resolveDurableWait();
         approvedInputRef = 'inputRef' in options ? options.inputRef : undefined;
         allowed = hostedActionAllowed(
@@ -10620,6 +10760,7 @@ export class HostedWorkspaceToolTurn {
     signal: AbortSignal,
     liveApproval: boolean,
     requiresHumanDecision = false,
+    meta?: HostedToolSpanMeta,
   ): Promise<string | undefined> {
     const authority = this.session.authority;
     const question = call.name === 'ask_user_question';
@@ -10746,6 +10887,7 @@ export class HostedWorkspaceToolTurn {
     registerHostedActionPark(this.session, parkRegistration);
     await this.toolSpans.runApprovalWait({
       call,
+      meta,
       session: this.session,
       waiters: approval.waiters,
       requestId,
@@ -10818,9 +10960,26 @@ export class HostedWorkspaceToolTurn {
     }
     if (action.state === 'decided') {
       const allowed = hostedActionAllowed(action, options.policyRevision);
+      if (!allowed) {
+        this.toolSpans.recordApproval(
+          call.callId,
+          'cancel',
+          'user',
+          TOOL_FAILURE_KIND_PERMISSION_DENIED,
+        );
+      }
       return allowed ? undefined : APPROVAL_REFUSALS.denied;
     }
-    if (action.state !== 'expired') return APPROVAL_REFUSALS.cancelled;
+    if (action.state !== 'expired') {
+      this.toolSpans.recordApproval(call.callId, 'aborted', 'system');
+      return APPROVAL_REFUSALS.cancelled;
+    }
+    this.toolSpans.recordApproval(
+      call.callId,
+      'expired',
+      'system',
+      TOOL_FAILURE_KIND_PERMISSION_DENIED,
+    );
     this.unanswered = true;
     return APPROVAL_REFUSALS.expired;
   }

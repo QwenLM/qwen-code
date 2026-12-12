@@ -41,6 +41,19 @@ import {
   WorkflowKeywordEvent,
   LoopReason,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import {
+  TOOL_FAILURE_KIND_INVOCATION_GUARD_DENIED,
+  TOOL_FAILURE_KIND_PERMISSION_DENIED,
+  TOOL_FAILURE_KIND_PERMISSION_HOOK_DENIED,
+  TOOL_FAILURE_KIND_PLAN_MODE_BLOCKED,
+  TOOL_FAILURE_KIND_PRE_HOOK_BLOCKED,
+  TOOL_FAILURE_KIND_TIMEOUT,
+  TOOL_FAILURE_KIND_TOOL_ERROR,
+} from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import type {
+  ToolApprovalOutcome,
+  ToolApprovalSource,
+} from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import { createAgentHostToolInvocationGuard } from '@qwen-code/qwen-code-core/agents/workspace-agents/capability.js';
 import {
   getToolResultErrorMessage,
@@ -17951,6 +17964,11 @@ export class Session implements SessionContext {
       ];
     };
 
+    let toolSpan: ReturnType<typeof startToolSpan> | undefined;
+    let approvalOutcome: ToolApprovalOutcome | undefined;
+    let approvalSource: ToolApprovalSource | undefined;
+    let spanFailureKind: string | undefined;
+
     const earlyErrorResponse = async (
       error: Error,
       toolName = fc.name ?? 'unknown_tool',
@@ -17970,6 +17988,60 @@ export class Session implements SessionContext {
       terminalStatus = opts.status;
       finishToolLifecycle(opts.status);
       spanError = opts.status === 'error' ? error.message : undefined;
+      if (opts.status === 'cancelled' && !approvalOutcome) {
+        approvalOutcome = 'aborted';
+        approvalSource = 'system';
+      } else if (
+        opts.status === 'error' &&
+        opts.errorType === ToolErrorType.EXECUTION_DENIED
+      ) {
+        approvalOutcome ??= 'denied';
+        approvalSource ??= 'policy';
+        spanFailureKind ??= TOOL_FAILURE_KIND_PERMISSION_DENIED;
+      } else if (opts.status === 'error') {
+        spanFailureKind ??= TOOL_FAILURE_KIND_TOOL_ERROR;
+      }
+      if (!toolSpan) {
+        const canonical = canonicalToolName(toolName);
+        const mcpIdentity = this.config
+          .getToolRegistry?.()
+          ?.getMcpToolIdentity?.(canonical);
+        const earlySpan = startToolSpan(
+          canonical,
+          {
+            'tool.call_id': callId,
+            'gen_ai.tool.call.id': getProviderToolCallId(fc) ?? callId,
+            call_id: callId,
+            tool_name: canonical,
+            'tool.type': mcpIdentity ? 'mcp' : toolType,
+            ...(mcpIdentity
+              ? {
+                  'mcp.server.name': mcpIdentity.serverName,
+                  'mcp.tool.name': mcpIdentity.serverToolName,
+                }
+              : mcpServerName
+                ? { 'mcp.server.name': mcpServerName }
+                : {}),
+            ...(codeModeContext
+              ? {
+                  'tool.parent_call_id': codeModeContext.parentCallId,
+                  'tool.source': codeModeContext.source,
+                }
+              : {}),
+          },
+          undefined,
+          promptId,
+        );
+        endToolSpan(earlySpan, {
+          success: false,
+          cancelled: opts.status === 'cancelled',
+          ...(opts.status === 'error' ? { error: error.message } : {}),
+          ...(spanFailureKind ? { failureKind: spanFailureKind } : {}),
+          ...(approvalOutcome ? { approvalOutcome } : {}),
+          ...(approvalSource ? { approvalSource } : {}),
+        });
+        toolSpan = earlySpan;
+      }
       cleanupAgentToolResources();
       const errorParts = errorResponse(
         error,
@@ -18197,7 +18269,7 @@ export class Session implements SessionContext {
     const originalShellCommand =
       typeof args['command'] === 'string' ? args['command'] : null;
 
-    const toolSpan = startToolSpan(
+    toolSpan = startToolSpan(
       policyToolName,
       {
         'tool.call_id': callId,
@@ -18207,6 +18279,13 @@ export class Session implements SessionContext {
         // matching daemon/ACP tool spans during the migration window.
         call_id: callId,
         tool_name: policyToolName,
+        'tool.type': toolType,
+        ...(tool instanceof DiscoveredMCPTool
+          ? {
+              'mcp.server.name': tool.serverName,
+              'mcp.tool.name': tool.serverToolName,
+            }
+          : {}),
         ...(codeModeContext
           ? {
               'tool.parent_call_id': codeModeContext.parentCallId,
@@ -18217,6 +18296,7 @@ export class Session implements SessionContext {
       tool.description,
       promptId,
     );
+    const activeToolSpan = toolSpan;
     const runInToolContext = <T>(
       run: () => Promise<T>,
       notification?: PermissionNotificationTiming,
@@ -18225,7 +18305,7 @@ export class Session implements SessionContext {
         this.config.getSessionId(),
         apiRanges,
         { prompt_id: promptId, call_id: callId },
-        () => runInToolSpanContext(toolSpan, run),
+        () => runInToolSpanContext(activeToolSpan, run),
         notification,
       );
     try {
@@ -18369,6 +18449,9 @@ export class Session implements SessionContext {
             const blockMessageCancellation =
               cancelBeforeExecutionIfAborted(toolName);
             if (blockMessageCancellation) return blockMessageCancellation;
+            approvalOutcome = 'denied';
+            approvalSource = 'hook';
+            spanFailureKind = TOOL_FAILURE_KIND_PRE_HOOK_BLOCKED;
             return earlyErrorResponse(new Error(blockReason), toolName, {
               status: 'error',
               errorType: ToolErrorType.EXECUTION_DENIED,
@@ -18952,9 +19035,14 @@ export class Session implements SessionContext {
                   return cancelBeforeExecutionIfAborted(toolName)!;
                 }
                 autoModeAllowed = true;
+                approvalOutcome = 'auto_approved';
+                approvalSource = 'auto';
                 break;
               }
               case 'blocked':
+                approvalOutcome = 'denied';
+                approvalSource = 'auto';
+                spanFailureKind = TOOL_FAILURE_KIND_PERMISSION_DENIED;
                 return earlyErrorResponse(
                   new Error(outcome.errorMessage),
                   toolName,
@@ -19140,6 +19228,9 @@ export class Session implements SessionContext {
                 isEnterPlanModeTool,
               )
             ) {
+              approvalOutcome = 'denied';
+              approvalSource = 'policy';
+              spanFailureKind = TOOL_FAILURE_KIND_PLAN_MODE_BLOCKED;
               return earlyErrorResponse(
                 new Error(
                   `Plan mode is active. The tool "${toolName}" cannot be executed because it modifies the system. ` +
@@ -19472,10 +19563,15 @@ export class Session implements SessionContext {
                     }
                   }
                   if (hookHandled && hookSuppliedApproval) {
+                    approvalOutcome = 'proceed_once';
+                    approvalSource = 'hook';
                     approvedHookPermissionUpdates =
                       hookResult.updatedPermissions;
                   }
                 } else {
+                  approvalOutcome = 'denied';
+                  approvalSource = 'hook';
+                  spanFailureKind = TOOL_FAILURE_KIND_PERMISSION_HOOK_DENIED;
                   return earlyErrorResponse(
                     new Error(
                       hookResult.denyMessage ||
@@ -19502,6 +19598,8 @@ export class Session implements SessionContext {
               !planShellRequiresConfirmation &&
               isAutoEditApproved(approvalMode, confirmationDetails)
             ) {
+              approvalOutcome = 'auto_approved';
+              approvalSource = 'auto';
               // Auto-approve, skip requestPermission.
             } else if (!hookHandled) {
               if (planShellDecision.classification !== 'not-applicable') {
@@ -19806,6 +19904,8 @@ export class Session implements SessionContext {
                   `Failed to confirm cancellation for tool ${toolName}:`,
                   error,
                 );
+                approvalOutcome = 'cancel';
+                approvalSource = 'user';
                 return stopAfterPermissionCancel();
               }
 
@@ -19866,6 +19966,19 @@ export class Session implements SessionContext {
                   const cancelReason = (
                     output as { _meta?: Record<string, unknown> | null }
                   )._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+                  if (cancelReason === 'timeout') {
+                    approvalOutcome = 'expired';
+                    approvalSource = 'system';
+                  } else if (
+                    isUnattendedRestorePermissionCancel(cancelReason) ||
+                    activeToolAbortSignal.aborted
+                  ) {
+                    approvalOutcome = 'aborted';
+                    approvalSource = 'system';
+                  } else {
+                    approvalOutcome = 'cancel';
+                    approvalSource = 'user';
+                  }
                   const unattendedRestore =
                     isUnattendedRestorePermissionCancel(cancelReason) &&
                     this.restoringAskUserQuestionCallIds?.has(callId) === true;
@@ -19884,13 +19997,21 @@ export class Session implements SessionContext {
                   );
                 }
                 case ToolConfirmationOutcome.ProceedOnce:
+                case ToolConfirmationOutcome.RestorePrevious:
+                  approvalOutcome = 'proceed_once';
+                  approvalSource = 'user';
+                  break;
                 case ToolConfirmationOutcome.ProceedAlways:
                 case ToolConfirmationOutcome.ProceedAlwaysProject:
                 case ToolConfirmationOutcome.ProceedAlwaysUser:
                 case ToolConfirmationOutcome.ProceedAlwaysServer:
                 case ToolConfirmationOutcome.ProceedAlwaysTool:
+                  approvalOutcome = 'proceed_always';
+                  approvalSource = 'user';
+                  break;
                 case ToolConfirmationOutcome.ModifyWithEditor:
-                case ToolConfirmationOutcome.RestorePrevious:
+                  approvalOutcome = 'modify';
+                  approvalSource = 'user';
                   break;
                 default: {
                   const resultOutcome: never = outcome;
@@ -19898,6 +20019,11 @@ export class Session implements SessionContext {
                 }
               }
             }
+          }
+
+          if (!approvalOutcome) {
+            approvalOutcome = 'auto_approved';
+            approvalSource = finalPermission === 'allow' ? 'policy' : 'auto';
           }
 
           if (!isTodoWriteTool) {
@@ -19955,6 +20081,9 @@ export class Session implements SessionContext {
               );
             }
             if (!guardDecision.allowed) {
+              approvalOutcome = 'denied';
+              approvalSource = 'policy';
+              spanFailureKind = TOOL_FAILURE_KIND_INVOCATION_GUARD_DENIED;
               return earlyErrorResponse(
                 new Error(guardDecision.reason),
                 toolName,
@@ -20100,7 +20229,7 @@ export class Session implements SessionContext {
             try {
               addToolArgumentsAttributes(
                 this.config,
-                toolSpan,
+                activeToolSpan,
                 invocation.params,
               );
             } catch {
@@ -20933,7 +21062,11 @@ export class Session implements SessionContext {
             )?.functionResponse?.response;
             if (result !== undefined) {
               try {
-                addToolCallResultAttributes(this.config, toolSpan, result);
+                addToolCallResultAttributes(
+                  this.config,
+                  activeToolSpan,
+                  result,
+                );
               } catch {
                 debugLogger.debug(
                   '[Session.runTool] Failed to record tool result telemetry',
@@ -20943,6 +21076,9 @@ export class Session implements SessionContext {
           }
           if (status === 'error') {
             spanError = resultErrorMessage;
+            spanFailureKind ??= isExecutionTimeout
+              ? TOOL_FAILURE_KIND_TIMEOUT
+              : TOOL_FAILURE_KIND_TOOL_ERROR;
           }
           const project = succeeded
             ? getCodeModeResultProjection(toolResult)
@@ -21086,11 +21222,21 @@ export class Session implements SessionContext {
         this.config.getLlmClient().recordCompletedToolCall(toolName, args);
       }
       if (terminalStatus === 'cancelled') {
-        endToolSpan(toolSpan, { success: false, cancelled: true });
+        endToolSpan(activeToolSpan, {
+          success: false,
+          cancelled: true,
+          ...(approvalOutcome ? { approvalOutcome } : {}),
+          ...(approvalSource ? { approvalSource } : {}),
+        });
       } else {
-        endToolSpan(toolSpan, {
+        endToolSpan(activeToolSpan, {
           success: terminalStatus === 'success',
           error: spanError,
+          ...(terminalStatus !== 'success' && spanFailureKind
+            ? { failureKind: spanFailureKind }
+            : {}),
+          ...(approvalOutcome ? { approvalOutcome } : {}),
+          ...(approvalSource ? { approvalSource } : {}),
         });
       }
     }

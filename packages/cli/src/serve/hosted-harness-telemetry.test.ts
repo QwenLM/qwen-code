@@ -39,6 +39,7 @@ const { EXPECTED_TRACEPARENT, activeSpan, sessionTracingSpies } = vi.hoisted(
       },
       sessionTracingSpies: {
         startToolSpan: vi.fn(),
+        setToolSpanApproval: vi.fn(),
         endToolSpan: vi.fn(),
         runInToolSpanContext: vi.fn((_span: unknown, fn: () => unknown) =>
           fn(),
@@ -56,6 +57,9 @@ vi.mock('@qwen-code/qwen-code-core/telemetry/session-tracing.js', () => ({
   startToolSpan: (...args: unknown[]) => {
     sessionTracingSpies.startToolSpan(...args);
     return activeSpan();
+  },
+  setToolSpanApproval: (...args: unknown[]) => {
+    sessionTracingSpies.setToolSpanApproval(...args);
   },
   endToolSpan: (...args: unknown[]) => {
     sessionTracingSpies.endToolSpan(...args);
@@ -339,7 +343,11 @@ describe('Hosted Harness internal trace propagation', () => {
       expect(responses).toHaveLength(1);
       expect(sessionTracingSpies.startToolSpan).toHaveBeenCalledWith(
         'context_search',
-        { 'tool.call_id': 'call-mem-1' },
+        expect.objectContaining({
+          'tool.call_id': 'call-mem-1',
+          'gen_ai.tool.call.id': 'call-mem-1',
+          'tool.type': 'native',
+        }),
         undefined,
         'prompt-trace-1',
       );
@@ -347,6 +355,7 @@ describe('Hosted Harness internal trace propagation', () => {
       expect(sessionTracingSpies.startToolExecutionSpan).toHaveBeenCalledWith({
         toolName: 'context_search',
         callId: 'call-mem-1',
+        promptId: 'prompt-trace-1',
       });
       expect(sessionTracingSpies.endToolExecutionSpan).toHaveBeenCalledWith(
         expect.anything(),
@@ -614,6 +623,7 @@ describe('Hosted Harness internal trace propagation', () => {
     expect(sessionTracingSpies.startToolExecutionSpan).toHaveBeenCalledWith({
       toolName: 'ask_user_question',
       callId: 'call-question-1',
+      promptId: 'prompt-question-1',
     });
     expect(sessionTracingSpies.endToolExecutionSpan).toHaveBeenCalledWith(
       expect.anything(),
@@ -1488,7 +1498,11 @@ describe('Hosted Harness internal trace propagation', () => {
       expect(sessionTracingSpies.startToolSpan).toHaveBeenCalledTimes(1);
       expect(sessionTracingSpies.startToolSpan).toHaveBeenCalledWith(
         'skill',
-        { 'tool.call_id': 'call-ext-cmd-1' },
+        expect.objectContaining({
+          'tool.call_id': 'call-ext-cmd-1',
+          'gen_ai.tool.call.id': 'call-ext-cmd-1',
+          'tool.type': 'native',
+        }),
         undefined,
         'prompt-r2-11-allow',
       );
