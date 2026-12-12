@@ -5779,6 +5779,7 @@ export class Session implements SessionContext {
       );
     }
     this.config.getLlmClient()!.setHistory(restored);
+    resetAcpToolRetryCounts(this);
     this.clearActiveTodoPlanRevision();
     // Restoring history discards the timeline the active-todo reminder
     // described: clear the chain head so the next turn starts fresh instead

@@ -126,6 +126,7 @@ describe('Session', () => {
       ['clearing', clearConversation],
       ['rewinding', rewindConversation],
       ['deleting messages from', deleteConversationMessages],
+      ['restoring history for', () => session.restoreHistory([])],
     ])(
       'restarts the count after %s the conversation',
       async (_change, changeConversation) => {
