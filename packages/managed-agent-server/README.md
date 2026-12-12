@@ -1854,14 +1854,17 @@ rows within the selected schema.
 
 The full `hosted-harness-mysql` profile requires a MySQL server. Set
 `-Dmysql.url` to a `jdbc:mysql://` URL for a disposable database owned
-exclusively by this invocation and supply `-Dmysql.user`. MariaDB timings in
-test budget comments are historical measurements from earlier runs.
+exclusively by this invocation and supply `-Dmysql.user`. The
+[FG12d budget](../../docs/design/2026-10-18-mcp-release-fault-gates-d.md#budget)
+identifies the historical MariaDB measurements.
 
 The profile clears every `ma_` base table before each top-level `Hosted*IT`
 class and retains the schema and Flyway history. Its JUnit configuration enables
 cleanup even when Maven receives `-Dqwen.hosted.mysql.isolation=false`. One
 fork and disabled JUnit parallelism keep cleanup ahead of the next class's
-contexts. The separate `mysql-integration` profile uses its own configuration.
+contexts. Only `hosted-harness-mysql` enables this cleanup extension.
+The `mysql-integration` profile excludes `Hosted*IT` classes, and neither
+that profile nor the unit suite enables the extension.
 Class teardown must still stop all contexts and child processes. State is
 preserved between methods, nested classes, and context restarts inside one
 class. See the
