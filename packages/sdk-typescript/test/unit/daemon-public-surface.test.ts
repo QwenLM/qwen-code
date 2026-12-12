@@ -131,6 +131,9 @@ import type {
   DaemonSessionTurnIndexPageOptions,
   DaemonWorkspaceSessionLiveState,
   DaemonSessionRecapResult,
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionReason,
+  DaemonSessionTitleSuggestionResult,
   DaemonModRow,
   DaemonModRowAnswer,
   DaemonModLogEvent,
@@ -161,6 +164,7 @@ import type {
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
+  DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
   DaemonStreamLifecycleEvent,
@@ -532,6 +536,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // assertion a future barrel reshuffle could silently drop the
     // result type SDK consumers need to type `client.recapSession`.
     expectTypeOf<DaemonSessionRecapResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionReason>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionOptions>().not.toBeNever();
     expectTypeOf<DaemonModRow>().not.toBeNever();
     expectTypeOf<DaemonModRowAnswer>().not.toBeNever();
     expectTypeOf<DaemonModLogEvent>().not.toBeNever();
@@ -1158,11 +1165,20 @@ it('mirrors runtime.nativeScanner as an additive path-free optional member', () 
         disabled: boolean;
         sessionScanShipped: boolean;
         expectedPackage?: string;
+        unavailableReason?: 'missing_package' | 'env_override' | 'retired';
         retired?: true;
         retiredReason?: string;
       }
     | undefined
   >();
+});
+
+it('mirrors runtime.channel quarantine fields as additive optional members', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['channel']>().toEqualTypeOf<{
+    live: boolean;
+    quarantinedCount?: number;
+    quarantined?: DaemonStatusQuarantinedChannel[];
+  }>();
 });
 
 it('exposes DaemonCapabilities.policy as an optional mediation policy namespace', () => {

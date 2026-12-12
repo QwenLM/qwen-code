@@ -1488,6 +1488,8 @@ const EN: Messages = {
   'session.unarchiveFailed': 'Failed to unarchive this conversation.',
   'session.workspaceActionUnavailable':
     'This action is available only in project conversations.',
+  'session.backendActionUnavailable':
+    'This action is not supported by the current session backend.',
   'common.save': 'save',
   'common.navigate': '↑↓ to navigate',
   'common.next': 'next',
@@ -1893,6 +1895,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.charts.tokensIn': 'Input',
   'daemon.charts.tokensOut': 'Output',
   'daemon.charts.peak': 'peak',
+  'daemon.charts.syncBarLabel': 'Synchronized timeline',
+  'daemon.charts.syncLive': 'Live',
+  'daemon.charts.syncComparing': 'Comparing',
+  'daemon.charts.syncPinned': 'Pinned',
+  'daemon.charts.syncHint': 'Hover or tap any chart to align timelines',
+  'daemon.charts.syncClear': 'Clear',
   'daemon.charts.concurrency.help':
     'Live load at each sample: prompts running now, prompts queued (accepted but not yet dispatched), and active sessions. Queued rising above active is backpressure.',
   'daemon.charts.requests.help':
@@ -2931,6 +2939,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.showAllSessions': 'Show all',
   'sidebar.showMoreSessions': (v) => `Show ${v?.['count'] ?? 0} more`,
   'sidebar.subSessions': (v) => plural(v?.['count'], 'sub-session'),
+  'sidebar.parentSession': 'Parent session',
+  'sidebar.parentSessionNamed': (v) => `Parent: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'Error',
   'sidebar.collapseProject': 'Collapse workspace',
   'sidebar.expandProject': 'Expand workspace',
   'sidebar.search': 'Search sessions',
@@ -2968,6 +2979,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.unarchiveFailed': 'Failed to restore session',
   'sidebar.loadFailed': 'Failed to load sessions. Click to retry.',
   'sidebar.renameFailed': 'Failed to rename session',
+  'sidebar.renameAiSuggest': 'Generate title with AI',
+  'sidebar.renameAiSuggesting': 'Generating title…',
+  'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
+  'sidebar.renameAiSuggestTooLarge':
+    'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',
   'sidebar.switchFailed': 'Failed to switch session',
@@ -4619,6 +4636,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.mode': 'Approval mode',
   'chat.scrollToBottom': 'Scroll to bottom',
   'chatHeader.toggleEnvironment': 'Toggle environment information',
+  'chatHeader.backToParentSession': (v) =>
+    `Back to parent session: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'Toggle right panel',
   'chatHeader.openArtifacts': (v) => `Artifacts (${v?.count ?? 0})`,
   'chatHeader.openScheduledTasks': (v) => `Scheduled tasks (${v?.count ?? 0})`,

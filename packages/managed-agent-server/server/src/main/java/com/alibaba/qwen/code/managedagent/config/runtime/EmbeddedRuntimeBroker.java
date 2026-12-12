@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config.runtime;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
@@ -82,6 +83,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     private final ExternalStorageRegistrationStore externalRegistrations;
     private final ExternalShellPublicationProducer externalShellProducer;
     private final JdbcTemplate jdbc;
+    private final JdbcRuntimeStageStore stageStore;
 
     public EmbeddedRuntimeBroker(SessionQueryStore store,
             ManagedAgentProperties properties,
@@ -323,8 +325,10 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                     executionRepository, UUID.randomUUID().toString(), LEASE,
                     LEASE, verifier, v3ResultWindow);
             if (jdbc != null) {
-                this.service.configureStageStore(
-                        new JdbcRuntimeStageStore(jdbc));
+                this.stageStore = new JdbcRuntimeStageStore(jdbc);
+                this.service.configureStageStore(this.stageStore);
+            } else {
+                this.stageStore = null;
             }
         } catch (RuntimeException | Error failure) {
             provisioner.close();
@@ -359,6 +363,12 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             transport.withTracer(resolved);
         }
         service.configureTracer(resolved);
+    }
+
+    public void configureActionParkingMetrics(ActionParkingMetrics metrics) {
+        if (stageStore != null) {
+            stageStore.configureActionParkingMetrics(metrics);
+        }
     }
 
     @Override

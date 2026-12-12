@@ -9,7 +9,7 @@ import {
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
-import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
+import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
@@ -30,7 +30,7 @@ import express, {
   type Response,
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
-import { isContainedRelative } from '../utils/path-containment.js';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
 import {
   isHostedHarnessPullMode,
@@ -74,6 +74,10 @@ import {
   type BridgeEvent,
 } from '@qwen-code/acp-bridge/eventBus';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
+import {
+  DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD,
+  deriveShardRssHighWaterBytes,
+} from '@qwen-code/acp-bridge/channelSharding';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
@@ -95,6 +99,7 @@ import {
   resolveWorkspaceInputs,
 } from './workspace-inputs.js';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
   formatMemoryBudgetStderr,
   resolveDaemonMemoryBudget,
@@ -140,7 +145,10 @@ import {
 } from './server/self-origin.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import { resolveRemoteServeToken } from './serve-token.js';
-import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
+import {
+  closeDaemonForUpdateRestart,
+  createDaemonUpdateRestarter,
+} from './daemon-update-restart.js';
 import {
   printRemoteQuickstart,
   tokenQrNoEffectReason,
@@ -2100,6 +2108,15 @@ function sessionPromptSettledCloseGraceMs(value: number | undefined): number {
     : DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS;
 }
 
+function resolvedServeMaxSessionsPerChild(
+  opts: Pick<ServeOptions, 'maxSessionsPerChild' | 'experimentalPairedEngines'>,
+): number | undefined {
+  if (opts.experimentalPairedEngines) return undefined;
+  const raw = opts.maxSessionsPerChild;
+  if (raw === undefined) return DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD;
+  return raw === 0 || raw === Infinity ? undefined : raw;
+}
+
 function currentServeFeaturesForRunQwenServe(
   opts: ServeOptions,
   sessionShellCommandEnabled: boolean,
@@ -2613,6 +2630,7 @@ function createBootstrapServeApp(input: {
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        maxSessionsPerChild: resolvedServeMaxSessionsPerChild(opts) ?? null,
         acpConnectionCap: null,
         acpPreAttachMaxFramesPerStream: null,
         acpPreAttachMaxFramesPerConnection: null,
@@ -4314,6 +4332,17 @@ async function runQwenServeImpl(
       );
     }
   }
+  if (opts.maxSessionsPerChild !== undefined) {
+    if (
+      opts.maxSessionsPerChild !== Infinity &&
+      (!Number.isSafeInteger(opts.maxSessionsPerChild) ||
+        opts.maxSessionsPerChild < 0)
+    ) {
+      throw new TypeError(
+        `Invalid maxSessionsPerChild: ${opts.maxSessionsPerChild}. Must be a non-negative integer (0 = disabled).`,
+      );
+    }
+  }
   if (opts.initializeTimeoutMs !== undefined) {
     if (!isPositiveIntegerMs(opts.initializeTimeoutMs)) {
       throw new TypeError(
@@ -4501,7 +4530,17 @@ async function runQwenServeImpl(
         managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
         managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
         getPort: () => actualPort,
-        close: () => serveAppLifecycle.close(),
+        close: () =>
+          closeDaemonForUpdateRestart({
+            lifecycle: serveAppLifecycle,
+            hasBlockingShutdownState: () =>
+              channelWorkerManager?.state().enabled === true,
+            getCleanupTargets: () => [
+              managedProcessRegistry,
+              ...getRuntimeBridgesForCleanup(),
+            ],
+            logWarning: writeStderrLine,
+          }),
       })
     : undefined;
   const liveDiscoveryStableBaseDir = path.resolve(
@@ -4531,12 +4570,7 @@ async function runQwenServeImpl(
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
-  let managedProcessRegistry:
-    | {
-        shutdown(): Promise<void>;
-        killAllSync(): void;
-      }
-    | undefined;
+  let managedProcessRegistry: ProcessRegistry | undefined;
   // Held for daemon status: `observe` mode's whole product is the would-be
   // refusal count, which is useless unless it can be read back out.
   let managedChildHeapPolicy: ChildHeapPolicy | undefined;
@@ -5608,6 +5642,16 @@ async function runQwenServeImpl(
     // (which registers a per-connection `ClientMcpRegistrar`'s sender on
     // `mcp_register`). Inert unless `opts.clientMcpOverWs` is on.
     const clientMcpSenderRegistry = new ClientMcpSenderRegistry();
+    const resolvedMaxPerChild = resolvedServeMaxSessionsPerChild(opts);
+    const shardingBridgeOpts =
+      resolvedMaxPerChild !== undefined
+        ? {
+            maxSessionsPerChild: resolvedMaxPerChild,
+            shardMemoryHighWaterBytes: deriveShardRssHighWaterBytes(
+              childHeapPolicy?.snapshot().perChildCeilingMb,
+            ),
+          }
+        : {};
     const runtimeBridges: AcpSessionBridge[] = [];
     // Epoch sources are deliberately never evicted: a removed workspace
     // that is re-registered under the same cwd must continue from its
@@ -6345,6 +6389,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -7000,6 +7045,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -8061,6 +8107,7 @@ async function runQwenServeImpl(
           sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
             opts.sessionPromptSettledCloseGraceMs,
           ),
+          ...shardingBridgeOpts,
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
             : {}),
@@ -8799,6 +8846,7 @@ async function runQwenServeImpl(
                     'Workspace bridge shutdown could not be confirmed.',
                   );
                 }
+                if (reason !== 'daemon_shutdown') throw shutdownError;
               }
             }
             bridgeStopped = true;
