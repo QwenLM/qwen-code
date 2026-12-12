@@ -209,6 +209,53 @@ describe('selectRejectedMediaParts', () => {
     }
   });
 
+  it('keeps valid same-format images when the 400 names a MIME type only to describe the oversized one', async () => {
+    const jpeg1 = await makeImagePart(1512, 794, 'jpeg', 'IMG_1170.jpg');
+    const jpeg2 = await makeImagePart(1307, 924, 'jpeg', 'g1kphss6k.jpg');
+    const oversizedJpeg = await makeImagePart(4618, 3268, 'jpeg', 'big.jpg');
+    const contents: Content[] = [
+      { role: 'user', parts: [jpeg1, jpeg2, oversizedJpeg] },
+    ];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error(
+        '400 image/jpeg image is 4618x3268; the limit before resizing is 14745600 pixels',
+      ),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(oversizedJpeg)).toBe(true);
+    expect(selected?.has(jpeg1)).toBe(false);
+    expect(selected?.has(jpeg2)).toBe(false);
+  });
+
+  it('keeps the axis of a single-axis pixel limit instead of comparing the longest edge', async () => {
+    const portrait = await makeImagePart(1000, 3000, 'jpeg', 'portrait.jpg');
+    const landscape = await makeImagePart(3000, 1000, 'jpeg', 'landscape.jpg');
+    const contents: Content[] = [
+      { role: 'user', parts: [portrait, landscape] },
+    ];
+
+    const byWidth = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image exceeds maximum width 2048 pixels'),
+    );
+    expect(byWidth?.size).toBe(1);
+    expect(byWidth?.has(landscape)).toBe(true);
+    expect(byWidth?.has(portrait)).toBe(false);
+
+    const byHeight = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image exceeds maximum height 2048 pixels'),
+    );
+    expect(byHeight?.size).toBe(1);
+    expect(byHeight?.has(portrait)).toBe(true);
+    expect(byHeight?.has(landscape)).toBe(false);
+  });
+
   it('compares single-edge pixel limits against width/height rather than total pixel area', async () => {
     const icon = await makeImagePart(64, 64, 'png', 'icon.png');
     const screenshot = await makeImagePart(1512, 794, 'jpeg', 'screen.jpg');

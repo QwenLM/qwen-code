@@ -34,6 +34,12 @@ export interface ImageDimensions {
   height: number;
 }
 
+/** A "2048 pixels" style cap; `axis` records which edge it constrains. */
+interface EdgePixelLimit {
+  limit: number;
+  axis: 'width' | 'height' | 'both';
+}
+
 /**
  * Parse pixel dimensions from GIF, PNG, WebP, or JPEG header bytes.
  */
@@ -320,7 +326,7 @@ export function selectRejectedMediaParts(
   }
 
   const areaPixelLimits: number[] = [];
-  const edgePixelLimits: number[] = [];
+  const edgePixelLimits: EdgePixelLimit[] = [];
   for (const regex of [
     /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;]*?\b(\d[\d,_]*)\s*(?:pixels?|px)\b/gi,
     /\b(\d[\d,_]*)\s*(?:pixels?|px)\b[^.\n;]*?\b(?:limit|max(?:imum)?)\b/gi,
@@ -341,7 +347,12 @@ export function selectRejectedMediaParts(
         limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT ||
         /\b(?:width|height|dimensions?|edge|side)\b/i.test(clause)
       ) {
-        edgePixelLimits.push(limit);
+        const byWidth = /\bwidth\b/i.test(clause);
+        const byHeight = /\bheight\b/i.test(clause);
+        edgePixelLimits.push({
+          limit,
+          axis: byWidth === byHeight ? 'both' : byWidth ? 'width' : 'height',
+        });
       } else {
         areaPixelLimits.push(limit);
       }
@@ -399,7 +410,10 @@ export function selectRejectedMediaParts(
           }
           allowed.add(normalized);
         }
-      } else {
+      } else if (isNegativeAfter || lastNegIdx >= 0) {
+        // Only an explicit rejection cue condemns a whole format; a MIME named
+        // just to describe the offending image ("image/jpeg image is
+        // 4618x3268") must not also reject every valid attachment of it.
         rejectedMimes.add(normalized);
         rejectedTopTypes.add(topType);
       }
@@ -449,7 +463,9 @@ export function selectRejectedMediaParts(
           (limit) => dims.width > limit.width || dims.height > limit.height,
         );
         const exceedsEdgeLimit = edgePixelLimits.some(
-          (limit) => Math.max(dims.width, dims.height) > limit,
+          ({ limit, axis }) =>
+            (axis !== 'height' && dims.width > limit) ||
+            (axis !== 'width' && dims.height > limit),
         );
         const exceedsAreaLimit = areaPixelLimits.some(
           (limit) => dims.width * dims.height > limit,
