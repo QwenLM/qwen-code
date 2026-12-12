@@ -3140,6 +3140,12 @@ export function registerSessionRoutes(
     let spawnCompleted = false;
     let coldPreheatHandle: wtInit.ColdWorktreePreheatHandle | undefined;
     const failedSpawnTeardowns: Array<Promise<boolean>> = [];
+    const logSetupFailure = (message: string, error: unknown) =>
+      daemonLog?.warn(message, {
+        route: 'POST /session',
+        workspaceCwd,
+        error: errorMessage(error),
+      });
     const removeCreatedWorktree = (slug: string) =>
       new GitWorktreeService(workspaceCwd, {
         worktreeRoot: worktreeRootParsed?.normalized,
@@ -3250,11 +3256,7 @@ export function registerSessionRoutes(
         try {
           wtService = new GitWorktreeService(workspaceCwd);
         } catch (error) {
-          daemonLog?.warn('branch service initialization failed', {
-            route: 'POST /session',
-            workspaceCwd,
-            error: errorMessage(error),
-          });
+          logSetupFailure('branch service initialization failed', error);
           res.status(500).json({
             error: 'Failed to initialize git service',
             code: 'branch_init_failed',
@@ -3284,11 +3286,7 @@ export function registerSessionRoutes(
         try {
           dirty = await isDirtyTree(workspaceCwd);
         } catch (error) {
-          daemonLog?.warn('branch status check failed', {
-            route: 'POST /session',
-            workspaceCwd,
-            error: errorMessage(error),
-          });
+          logSetupFailure('branch status check failed', error);
           res.status(500).json({
             error: 'Failed to check working tree status',
             code: 'branch_status_failed',
@@ -3414,11 +3412,7 @@ export function registerSessionRoutes(
             });
             return;
           }
-          daemonLog?.warn('worktree service initialization failed', {
-            route: 'POST /session',
-            workspaceCwd,
-            error: errorMessage(error),
-          });
+          logSetupFailure('worktree service initialization failed', error);
           res.status(500).json({
             error: 'Failed to initialize worktree service',
             code: 'worktree_init_failed',
@@ -3509,10 +3503,7 @@ export function registerSessionRoutes(
             slug,
             error,
           });
-          res.status(500).json({
-            error,
-            code: 'worktree_create_failed',
-          });
+          res.status(500).json({ error, code: 'worktree_create_failed' });
           return;
         }
         worktreeMeta = {
