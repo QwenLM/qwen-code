@@ -149,10 +149,6 @@ function collectLiveSessionIds(
 async function getDaemonFirstPassDelay(
   options: DaemonHousekeepingOptions,
 ): Promise<number> {
-  // Yield one macrotask so synchronous settings reads and realpath calls
-  // do not block the synchronous attach call. The bootstrap still runs
-  // before server.listen; its I/O is bounded by workspace count.
-  await new Promise<void>((r) => setImmediate(r));
   const qwenDir = Storage.getGlobalQwenDir();
   const markerPaths = new Set<string>([join(qwenDir, FILE_HISTORY_MARKER)]);
   const workspaces = options.getWorkspaces();
