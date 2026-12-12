@@ -184,3 +184,13 @@ Playwright 在 Chromium 上 18/18（桌面 16 条、移动 2 条），移动端 
 **autofix 菜单没有驱动重复绑定的用例。** 该菜单读取共享的排序 helper，因此静默地获得了去重。现在有一条侧栏用例绑定五条记录，其中 #401 出现两次、较新的一份已合入，并断言菜单只为两个活跃 PR 各提供一次 autofix，最新绑定在前。跳过去重与保留最旧副本都会多出 `#401` 那一项；菜单直接读原始绑定顺序则只有这条用例失败——三种写法都让它变红。
 
 本轮验证（在提交 `a45060b9954` 上实测，Node 22，机器 1 分钟负载在 5 到 44 之间）：仓库构建通过；16 个相关 Web Shell 单测文件在把该次本地运行的测试超时放大到 60 秒后 601/601；Web Shell 包的 lint、Prettier 与 typecheck 通过；diff 范围的测试体积 evaluator 报 0 red、0 yellow；文件行数棘轮、CI 预算与工作流体积门禁通过。Playwright 在 Chromium 与移动端 Chromium 上 18/18，在 Debian 12 容器的 WebKit 上 PR 决策 spec 2/2、settings-mobile smoke 用例 2/2，该 smoke 用例在移动端 Chromium 上 2/2，files 的 smoke 用例在 Chromium 上 1/1。真实 daemon 场景针对由合并后的树构建出的 daemon 通过 6/6，首次尝试即创建会话。九条单测变异见证与两条触摸目标 CSS 变异都各自在目标断言处被击杀：其中四条单测变异为本轮新增（此前的兜底、跳过去重、保留最旧副本、菜单读原始顺序），其余七条沿用自此前各轮。
+
+## 第十轮：第十轮评审的一条延后建议
+
+第十轮评审在正文里记了一条延后的建议，不在任何行内线程中。对着代码核实并实测后采纳，代码提交为 `f31521ae998`。
+
+**解析器拒绝时的键不再忽略首尾空白。** 第四轮把兜底对齐 core 时替换掉了合并基线的 `url.trim()`，trim 因此丢失。解析分支对首尾填充不敏感，因为 URL 解析器会忽略首尾空白；但兜底随后把带尾部空格的副本与无空白的副本定成不同的键——已实测：`…/pull/42  ` 对 `…/pull/42`。尾部空格确实能到达兜底：它能通过 daemon 的校验（校验拒绝控制字符，但不拒绝空格），而客户端门禁只为自己的前缀测试做 trim。首部空格或制表符则会被 daemon 连同整份列表一起拒绝，经那条路不可达。现在兜底先 trim。两条用例钉住它：键本身，以及去重（同一绑定以带尾部空格的副本重复出现时折叠为最新副本）。只去掉 trim 恰好让这两条变红，而仅差 query 与尾斜杠的用例保持绿。core 的兜底同样保留这类 URL 的空白；客户端的文档注释写明了全部三处差异。
+
+本轮验证（在提交 `f31521ae998` 上实测，Node 22；门禁与验证链期间机器 1 分钟负载在 38 到 61 之间，本段末尾提到的复跑期间在 60 到 103 之间）：Web Shell 包构建通过；16 个相关 Web Shell 单测文件在把该次本地运行的测试超时放大到 60 秒后 602/602；Web Shell 包的 lint、Prettier 与 typecheck 通过；diff 范围的测试体积 evaluator 报 0 red、0 yellow；文件行数棘轮、CI 预算与工作流体积门禁通过。Playwright 在 Chromium 与移动端 Chromium 上 18/18，在 Debian 12 容器的 WebKit 上 PR 决策 spec 2/2、settings-mobile smoke 用例 2/2，files 的 smoke 用例在 Chromium 上 1/1。真实 daemon 场景 6/6，首次尝试即创建会话。十条单测变异见证与两条触摸目标 CSS 变异都各自在目标断言处被击杀；只去掉 trim 恰好让两条新用例变红。有一条本地臂如实披露，不计为首跑通过：settings-mobile smoke 用例（移动端 Chromium）在验证链里失败过一次——重载后 20 秒内导航尚未渲染——同一命令原样复跑 2/2 通过。
+
+`4885f7b4e0e`（本轮之前的 head）的 CI：合并 ruleset 要求的检查里，除等待评审的 `Approval gate` 外全部通过，其中包括 `Test (ubuntu-latest, Node 22.x)` 及其下的 `Linux unit tests (shard 2/2)`——它在此前几个 head 上一直为红。`web-shell E2E Smoke` 的两个分片为红，而 ruleset 并不要求它们。shard 2/2 报三条 60 秒测试超时，全部位于本次改动未触及的 spec（`web-shell.standalone.spec.ts` 与 `web-shell.transcript-composer-alignment.spec.ts`），这三条用例在本树上本地通过（3/3）。shard 1/2 的 446 条用例全部启动，但作业在时限处被终止、未打印汇总，没有报告任何失败用例。同一时间窗内 #19881 的 smoke 分片出现了同型超时签名（1 failed、3 flaky、1.2 小时）。两个分片都记为 runner 偏慢，而非本次改动。
