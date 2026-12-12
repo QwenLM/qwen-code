@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
@@ -17,6 +18,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,7 +45,10 @@ class ManagedSessionStoreControllerTest {
         when(store.renewWriter(any(), any(), any(), any(), any())).thenReturn(grant);
         ReflectionTestUtils.setField(controller, "wakeDispatch", true);
         ReflectionTestUtils.setField(controller, "runtimeObservation", true);
-        ReflectionTestUtils.setField(controller, "actionParking", true);
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getActionParking().setEnabled(true);
+        properties.getActionParking().setIdleDelay(Duration.ofSeconds(30));
+        controller.configureProperties(properties);
         TenantContext tenant = new TenantContext("tenant", "actor");
 
         for (WriterGrant advertised : List.of(
@@ -56,7 +61,12 @@ class ManagedSessionStoreControllerTest {
             assertThat(advertised.wakeActionParking()).isTrue();
             assertThat(advertised.suspensionPlacementRelease()).isTrue();
             assertThat(advertised.ephemeralTextDeltas()).isTrue();
+            assertThat(advertised.actionParkIdleMs()).isEqualTo(30_000L);
         }
+        properties.getActionParking().setEnabled(false);
+        WriterGrant withoutParking = controller.acquire(tenant, "session", "token", null, new HttpHeaders());
+        assertThat(withoutParking.actionParking()).isFalse();
+        assertThat(withoutParking.actionParkIdleMs()).isNull();
         ReflectionTestUtils.setField(controller, "wakeDispatch", false);
         assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders())
                 .suspensionPlacementRelease()).isFalse();
@@ -67,6 +77,7 @@ class ManagedSessionStoreControllerTest {
         assertThat(grant.wakeActionParking()).isFalse();
         assertThat(grant.suspensionPlacementRelease()).isFalse();
         assertThat(grant.ephemeralTextDeltas()).isFalse();
+        assertThat(grant.actionParkIdleMs()).isNull();
     }
 
     @Test
