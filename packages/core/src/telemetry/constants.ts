@@ -9,8 +9,6 @@ export const SERVICE_NAME = 'qwen-code';
 export const EVENT_USER_PROMPT = 'qwen-code.user_prompt';
 export const EVENT_USER_RETRY = 'qwen-code.user_retry';
 export const EVENT_TOOL_CALL = 'qwen-code.tool_call';
-export const EVENT_REPEATED_TOOL_FAILURE_GUARD =
-  'qwen-code.repeated_tool_failure_guard';
 export const EVENT_API_REQUEST = 'qwen-code.api_request';
 export const EVENT_API_ERROR = 'qwen-code.api_error';
 export const EVENT_API_CANCEL = 'qwen-code.api_cancel';
@@ -132,3 +130,17 @@ export const TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED =
 export const TOOL_FAILURE_KIND_BACKGROUND_AGENT_DENIED =
   'background_agent_denied';
 export const TOOL_FAILURE_KIND_TIMEOUT = 'timeout';
+
+export type ToolFailureKind =
+  | typeof TOOL_FAILURE_KIND_CANCELLED
+  | typeof TOOL_FAILURE_KIND_PRE_HOOK_BLOCKED
+  | typeof TOOL_FAILURE_KIND_INVOCATION_GUARD_DENIED
+  | typeof TOOL_FAILURE_KIND_POST_HOOK_STOPPED
+  | typeof TOOL_FAILURE_KIND_TOOL_ERROR
+  | typeof TOOL_FAILURE_KIND_TOOL_EXCEPTION
+  | typeof TOOL_FAILURE_KIND_PERMISSION_DENIED
+  | typeof TOOL_FAILURE_KIND_PERMISSION_HOOK_DENIED
+  | typeof TOOL_FAILURE_KIND_PLAN_MODE_BLOCKED
+  | typeof TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED
+  | typeof TOOL_FAILURE_KIND_BACKGROUND_AGENT_DENIED
+  | typeof TOOL_FAILURE_KIND_TIMEOUT;

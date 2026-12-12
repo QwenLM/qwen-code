@@ -12,7 +12,9 @@ import type {
 } from './DaemonTransport.js';
 import { DaemonTransportClosedError } from './DaemonTransport.js';
 import {
+  allocateSyntheticEventId,
   denormalizeAcpNotification,
+  permissionRequestToEvent,
   type JsonRpcNotification,
 } from './AcpEventDenormalizer.js';
 import {
@@ -258,7 +260,8 @@ export class AcpWsTransport implements DaemonTransport {
       });
     }
 
-    return synthesizeResponse(200, response.result);
+    const status = mapping.responseStatus ?? 200;
+    return synthesizeResponse(status, status === 204 ? null : response.result);
   }
 
   async *subscribeEvents(
@@ -338,6 +341,7 @@ export class AcpWsTransport implements DaemonTransport {
     genAbort.signal.addEventListener('abort', onAbort, { once: true });
 
     try {
+      opts.onEventStreamReady?.();
       while (!done && !this._disposed) {
         // Check if the generator was aborted (WS close).
         if (genAbort.signal.aborted) {
@@ -487,8 +491,12 @@ export class AcpWsTransport implements DaemonTransport {
           return; // ignore non-JSON messages
         }
 
-        // JSON-RPC response (has `id` field).
-        if ('id' in msg && typeof msg['id'] === 'number') {
+        // JSON-RPC response (has numeric `id` field and no `method`).
+        if (
+          'id' in msg &&
+          typeof msg['id'] === 'number' &&
+          typeof msg['method'] !== 'string'
+        ) {
           const pending = this.pending.get(msg['id'] as number);
           if (pending) {
             this.pending.delete(msg['id'] as number);
@@ -497,8 +505,30 @@ export class AcpWsTransport implements DaemonTransport {
           return;
         }
 
+        // Agent→client permission request (has `method: 'session/request_permission'`).
+        if (
+          msg['method'] === 'session/request_permission' &&
+          msg['jsonrpc'] === '2.0'
+        ) {
+          const daemonEvent = permissionRequestToEvent(
+            msg,
+            allocateSyntheticEventId(),
+          );
+          if (daemonEvent) {
+            for (const listener of this.notificationListeners) {
+              try {
+                listener(daemonEvent);
+              } catch {
+                /* swallow listener errors */
+              }
+            }
+          }
+          return;
+        }
+
         // JSON-RPC notification (no `id` field, has `method`).
         if (
+          !('id' in msg) &&
           'method' in msg &&
           typeof msg['method'] === 'string' &&
           msg['jsonrpc'] === '2.0'

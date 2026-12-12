@@ -25,7 +25,7 @@ import {
   getUserSettingsPath,
 } from '../config/settings.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 describe('createWorkspaceSkillsStatusProvider', () => {
   let qwenHome: string;

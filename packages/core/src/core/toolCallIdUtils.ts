@@ -8,6 +8,7 @@ import type { Content, FunctionCall, Part } from '@google/genai';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
 import { carryIncompleteArgumentsMarker } from './incomplete-tool-call-args.js';
+import { carryStreamingReadyMarker } from './streaming-tool-call-boundary.js';
 
 const DUPLICATE_ID_SUFFIX = '__qwen_dup_';
 const GENERATED_ID_PREFIX = 'call_qwen_';
@@ -74,7 +75,7 @@ export function collectToolCallIdsFromHistory(
 
 /**
  * Identity of a tool call for duplicate provider-id replay detection: the
- * same canonical (name, args) key the loop guards use, so "replay" means
+ * canonical (name, args) key of getToolCallRepeatKey, so "replay" means
  * the exact call the provider already saw answered — not merely a reused
  * id. Providers whose ids are only unique within a single response (e.g.
  * `{name}_{index}` schemes that restart at 0) legitimately reuse ids for
@@ -197,6 +198,7 @@ export function normalizeModelToolCallIds(
     // non-enumerable incomplete-arguments marker must be re-attached or the
     // scheduler's data-loss guard never sees it (QwenLM/qwen-code#12970).
     carryIncompleteArgumentsMarker(functionCall, normalizedFunctionCall);
+    carryStreamingReadyMarker(functionCall, normalizedFunctionCall);
 
     normalized.push({
       ...part,

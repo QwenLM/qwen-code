@@ -27,7 +27,9 @@ import {
   SPAN_TOOL_EXECUTION,
   TOOL_FAILURE_KIND_ATTRIBUTE,
   TOOL_FAILURE_KIND_CANCELLED,
+  type ToolFailureKind,
 } from './constants.js';
+export type { ToolFailureKind };
 import { ApiRequestPhase, recordApiRequestBreakdown } from './metrics.js';
 import { isTelemetrySdkInitialized } from './sdk.js';
 import {
@@ -54,6 +56,13 @@ import {
 const debugLogger = createDebugLogger('SESSION_TRACING');
 
 type InteractionStatus = 'ok' | 'error' | 'cancelled';
+
+export interface InteractionSpanConfig {
+  getSessionId(): string;
+  getApprovalMode(): string;
+  getTelemetryUserId?: () => string | undefined;
+  getJsonSchema?: () => unknown;
+}
 
 export interface StartInteractionOptions {
   promptId: string;
@@ -95,8 +104,9 @@ export interface LLMRequestMetadata {
   durationMs?: number;
   error?: string;
   /**
-   * Internal time from the streaming wrapper's existing wall-clock start to
-   * the first chunk containing user-visible content (text / functionCall /
+   * Internal time from the provider's first request dispatch (the streaming
+   * wrapper's wall-clock start when the provider reports none) to the first
+   * chunk containing user-visible content (text / functionCall /
    * inlineData / executableCode / thought). Undefined for non-streaming
    * requests, requests aborted before the first user-visible chunk, and any
    * path that does not pass through LoggingContentGenerator's stream wrapper.
@@ -108,6 +118,12 @@ export interface LLMRequestMetadata {
    * See docs/design/telemetry-llm-request-timing-design.md (D1).
    */
   ttftMs?: number;
+  /**
+   * Time from the streaming wrapper's wall-clock start to the request
+   * dispatch that `ttftMs` starts from. `durationMs` covers it, so sampling
+   * time subtracts it.
+   */
+  requestBuildMs?: number;
   /**
    * Time from `retryWithBackoff` entry to THIS attempt's start (ms). On a
    * successful-attempt span this doubles as the total retry overhead before
@@ -156,10 +172,35 @@ export interface LLMRequestMetadata {
   config?: Config;
 }
 
+export type ToolApprovalOutcome =
+  | 'proceed_once'
+  | 'proceed_always'
+  | 'auto_approved'
+  | 'modify'
+  | 'cancel'
+  | 'denied'
+  | 'expired'
+  | 'parked'
+  | 'aborted'
+  | 'error';
+
+export type ToolApprovalSource =
+  | 'cli'
+  | 'ide'
+  | 'user'
+  | 'hook'
+  | 'auto'
+  | 'policy'
+  | 'system';
+
 export interface ToolSpanMetadata {
   success?: boolean;
   error?: string;
   cancelled?: boolean;
+  failureKind?: ToolFailureKind;
+  errorType?: string;
+  approvalOutcome?: ToolApprovalOutcome;
+  approvalSource?: ToolApprovalSource;
 }
 
 interface SpanContext {
@@ -277,6 +318,27 @@ function resolveGenAiUserId(
     (promptId ? interactionIdentityByPromptId.get(promptId) : undefined);
   const value = logicalParent?.attributes['gen_ai.user.id'];
   return typeof value === 'string' && value ? value : explicitUserId;
+}
+
+function resolvePromptId(
+  parentCtx: Pick<SpanContext, 'attributes'> | undefined,
+  explicitPromptId?: string,
+  interactionParentCtx?: Pick<SpanContext, 'attributes'>,
+): string | undefined {
+  if (explicitPromptId && explicitPromptId.trim()) return explicitPromptId;
+  const fromParent = parentCtx?.attributes['qwen-code.prompt_id'];
+  if (typeof fromParent === 'string' && fromParent) return fromParent;
+  const fromSubagentInvoker =
+    parentCtx?.attributes['qwen-code.subagent.invoking_request_id'];
+  if (typeof fromSubagentInvoker === 'string' && fromSubagentInvoker) {
+    return fromSubagentInvoker;
+  }
+  const fromInteraction =
+    interactionParentCtx?.attributes['qwen-code.prompt_id'];
+  if (typeof fromInteraction === 'string' && fromInteraction) {
+    return fromInteraction;
+  }
+  return undefined;
 }
 
 const activeSpans = new Map<string, WeakRef<SpanContext>>();
@@ -480,11 +542,11 @@ function getTracer() {
 // --- Interaction Spans ---
 
 function buildInteractionAttributes(
-  config: Config,
+  config: InteractionSpanConfig,
   options: StartInteractionOptions,
 ): Attributes {
   const sessionId = config.getSessionId();
-  const userId = config.getTelemetryUserId();
+  const userId = config.getTelemetryUserId?.();
   const ownsStructuredOutputContract =
     options.messageType === 'userQuery' ||
     options.messageType === 'retry' ||
@@ -620,7 +682,7 @@ function resolveGenAiParentContext(parent: SpanContext | undefined): Context {
 }
 
 export function startInteractionSpan(
-  config: Config,
+  config: InteractionSpanConfig,
   options: StartInteractionOptions,
 ): void {
   if (!isTelemetrySdkInitialized()) return;
@@ -677,7 +739,7 @@ export function endAllInteractionSpans(
 }
 
 export async function withInteractionSpan<T>(
-  config: Config,
+  config: InteractionSpanConfig,
   options: StartInteractionOptions & { parentContext?: Context },
   fn: () => Promise<T>,
   getResultStatus?: (result: T) => InteractionSpanResultStatus,
@@ -920,14 +982,17 @@ export function endLLMRequestSpan(
       // `Date.now() - spanCtx.startTime`, and startTime is captured when
       // `startLLMRequestSpan` runs — which is AFTER `requestSetupMs` worth of
       // overhead has already passed. So the span's `duration_ms` only covers
-      // `ttft + sampling`, never the preceding setup. Subtracting `setup` again
-      // is wrong. In Phase 4a, `requestSetupMs` was always undefined so the
+      // `requestBuild + ttft + sampling`, never the preceding setup.
+      // Subtracting `setup` again is wrong. In Phase 4a, `requestSetupMs` was always undefined so the
       // bug was masked (0 subtraction). Phase 4b populates `requestSetupMs`
       // with cumulative retry overhead, which would have clamped sampling_ms
       // to 0 for every retried request — wiping out output-throughput data
       // exactly when operators need it most. Fixed here.
       if (metadata.ttftMs !== undefined) {
-        const samplingMs = Math.max(0, duration - metadata.ttftMs);
+        const samplingMs = Math.max(
+          0,
+          duration - (metadata.requestBuildMs ?? 0) - metadata.ttftMs,
+        );
         endAttributes['sampling_ms'] = samplingMs;
         // Derived: output tokens per second during sampling. Undefined when
         // sampling_ms is 0 (avoid divide-by-zero) or when outputTokens missing.
@@ -998,7 +1063,10 @@ export function endLLMRequestSpan(
         }
         const breakdownSamplingMs =
           metadata.ttftMs !== undefined
-            ? Math.max(0, duration - metadata.ttftMs)
+            ? Math.max(
+                0,
+                duration - (metadata.requestBuildMs ?? 0) - metadata.ttftMs,
+              )
             : undefined;
         if (breakdownSamplingMs !== undefined && breakdownSamplingMs > 0) {
           recordApiRequestBreakdown(metadata.config, breakdownSamplingMs, {
@@ -1067,11 +1135,17 @@ export function startToolSpan(
 
     const sessionId = resolveSessionId(parentCtx, undefined, ctx);
     const userId = resolveGenAiUserId(parentCtx, promptId);
+    const resolvedPromptId = resolvePromptId(
+      parentCtx,
+      promptId,
+      interactionParentCtx,
+    );
     const agentName = (subagentContext.getStore() ?? interactionParentCtx)
       ?.attributes['gen_ai.agent.name'];
     const attributes: Attributes = {
       ...(sessionId ? { 'session.id': sessionId } : {}),
       ...attrs,
+      ...(resolvedPromptId ? { 'qwen-code.prompt_id': resolvedPromptId } : {}),
       ...(userId ? { 'gen_ai.user.id': userId } : {}),
       'gen_ai.operation.name': 'execute_tool',
       'gen_ai.tool.name': toolName,
@@ -1146,6 +1220,31 @@ export function runInToolSpanContext<T>(span: Span, fn: () => T): T {
   return toolContext.run(spanCtx, () => otelContext.with(otelCtxWithSpan, fn));
 }
 
+export function setToolSpanApproval(
+  span: Span,
+  outcome: ToolApprovalOutcome,
+  source?: ToolApprovalSource,
+): void {
+  try {
+    const attrs: Attributes = {
+      'tool.approval.outcome': outcome,
+      ...(source !== undefined ? { 'tool.approval.source': source } : {}),
+    };
+    span.setAttributes(attrs);
+    const spanCtx = activeSpans.get(getSpanId(span))?.deref();
+    if (spanCtx) {
+      spanCtx.attributes['tool.approval.outcome'] = outcome;
+      if (source !== undefined) {
+        spanCtx.attributes['tool.approval.source'] = source;
+      }
+    }
+  } catch (error) {
+    debugLogger.warn(
+      `Failed to record tool span approval metadata: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 /**
  * When metadata is omitted, span status is NOT set — callers on failure paths
  * must pre-set status via setToolSpanFailure/setToolSpanCancelled before calling
@@ -1170,6 +1269,12 @@ export function endToolSpan(span: Span, metadata?: ToolSpanMetadata): void {
     const endAttributes: Attributes = { duration_ms: duration };
 
     if (metadata) {
+      if (metadata.approvalOutcome !== undefined) {
+        endAttributes['tool.approval.outcome'] = metadata.approvalOutcome;
+      }
+      if (metadata.approvalSource !== undefined) {
+        endAttributes['tool.approval.source'] = metadata.approvalSource;
+      }
       if (metadata.success !== undefined || metadata.cancelled) {
         endAttributes['success'] = metadata.cancelled
           ? false
@@ -1177,12 +1282,15 @@ export function endToolSpan(span: Span, metadata?: ToolSpanMetadata): void {
       }
       if (metadata.error !== undefined)
         endAttributes['error'] = truncateSpanError(metadata.error);
-      if (metadata.success === false && !metadata.cancelled) {
-        endAttributes['error.type'] = 'tool_error';
-      }
       if (metadata.cancelled) {
         endAttributes[TOOL_FAILURE_KIND_ATTRIBUTE] =
           TOOL_FAILURE_KIND_CANCELLED;
+      } else if (metadata.success === false) {
+        if (metadata.failureKind) {
+          endAttributes[TOOL_FAILURE_KIND_ATTRIBUTE] = metadata.failureKind;
+        }
+        endAttributes['error.type'] =
+          metadata.errorType ?? metadata.failureKind ?? 'tool_error';
       }
     }
 
@@ -1221,6 +1329,7 @@ export function endToolSpan(span: Span, metadata?: ToolSpanMetadata): void {
 export interface StartToolExecutionSpanOptions {
   toolName?: string;
   callId?: string;
+  promptId?: string;
 }
 
 export interface EndToolExecutionSpanMetadata {
@@ -1261,8 +1370,14 @@ export function startToolExecutionSpan(
     const sessionId = resolveSessionId(
       parentCtx ?? interactionContext.getStore(),
     );
+    const resolvedPromptId = resolvePromptId(
+      parentCtx ?? subagentContext.getStore(),
+      options?.promptId,
+      interactionContext.getStore(),
+    );
     const attributes: Attributes = {
       ...(sessionId ? { 'session.id': sessionId } : {}),
+      ...(resolvedPromptId ? { 'qwen-code.prompt_id': resolvedPromptId } : {}),
       ...(options?.toolName ? { 'gen_ai.tool.name': options.toolName } : {}),
       ...(options?.callId ? { 'tool.call_id': options.callId } : {}),
     };
@@ -1401,11 +1516,19 @@ export type ToolBlockedDecision =
   | 'cancel'
   | 'aborted'
   | 'auto_approved'
+  // The wait left this process undecided; a later resume answers it.
+  | 'parked'
   // System-error close — distinct from user 'cancel' so dashboards counting
   // user cancels don't double-count thrown exceptions in the approval path.
   | 'error';
 
-export type ToolBlockedSource = 'cli' | 'ide' | 'hook' | 'auto' | 'system';
+export type ToolBlockedSource =
+  | 'cli'
+  | 'ide'
+  | 'user'
+  | 'hook'
+  | 'auto'
+  | 'system';
 
 /**
  * Brackets the time a tool spends in `awaiting_approval` waiting on the user.
@@ -1417,7 +1540,7 @@ export type ToolBlockedSource = 'cli' | 'ide' | 'hook' | 'auto' | 'system';
  */
 export function startToolBlockedOnUserSpan(
   toolSpan: Span,
-  attrs?: { tool_name?: string; call_id?: string },
+  attrs?: { tool_name?: string; call_id?: string; prompt_id?: string },
 ): Span {
   if (!isTelemetrySdkInitialized()) {
     return NOOP_SPAN;
@@ -1446,9 +1569,15 @@ export function startToolBlockedOnUserSpan(
     interactionContext.getStore() ??
     undefined;
   const sessionId = resolveSessionId(sessionParentCtx);
+  const resolvedPromptId = resolvePromptId(
+    sessionParentCtx,
+    attrs?.prompt_id,
+    interactionContext.getStore(),
+  );
 
   const attributes: Attributes = {
     ...(sessionId ? { 'session.id': sessionId } : {}),
+    ...(resolvedPromptId ? { 'qwen-code.prompt_id': resolvedPromptId } : {}),
   };
   if (attrs?.tool_name !== undefined) attributes['tool.name'] = attrs.tool_name;
   if (attrs?.call_id !== undefined) attributes['tool.call_id'] = attrs.call_id;
@@ -1538,6 +1667,8 @@ export interface StartHookSpanOptions {
 export interface HookSpanMetadata {
   /** Whether the hook fire site completed without throwing. */
   success?: boolean;
+  /** The turn stopped waiting before the hook outcome was available. */
+  waitInterrupted?: boolean;
   /** PreToolUse: false means the hook blocked tool execution. */
   shouldProceed?: boolean;
   /** PostToolUse: true means the hook stopped further processing. */
@@ -1633,6 +1764,8 @@ export function endHookSpan(span: Span, metadata?: HookSpanMetadata): void {
     if (metadata) {
       if (metadata.success !== undefined)
         endAttributes['success'] = metadata.success;
+      if (metadata.waitInterrupted !== undefined)
+        endAttributes['wait_interrupted'] = metadata.waitInterrupted;
       if (metadata.shouldProceed !== undefined)
         endAttributes['should_proceed'] = metadata.shouldProceed;
       if (metadata.shouldStop !== undefined)

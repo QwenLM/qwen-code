@@ -745,6 +745,65 @@ describe('BridgeClient — managed external tool guard', () => {
   });
 });
 
+describe('BridgeClient — Mod log lines', () => {
+  const noPermissionFlow = () => {
+    throw new Error('test: permission flow should not run');
+  };
+  const client = (owns: boolean) => {
+    const publish = vi.fn().mockReturnValue(true);
+    const entry = { sessionId: 'session-1', events: { publish } };
+    return {
+      publish,
+      client: new BridgeClient(
+        ((id: string) => (id === 'session-1' ? entry : undefined)) as never,
+        (() => undefined) as never,
+        { request: noPermissionFlow } as never,
+        0,
+        Infinity,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => owns,
+      ),
+    };
+  };
+
+  it("forwards a Mod's log line to the session's stream", async () => {
+    const { client: bridge, publish } = client(true);
+    await bridge.extNotification('qwen/notify/session/mod-log', {
+      sessionId: 'session-1',
+      plugin: 'zh-display',
+      text: 'translated 3 blocks',
+    });
+    expect(publish).toHaveBeenCalledOnce();
+    expect(publish.mock.calls[0][0]).toMatchObject({
+      type: 'mod_log',
+      data: {
+        sessionId: 'session-1',
+        plugin: 'zh-display',
+        text: 'translated 3 blocks',
+      },
+    });
+  });
+
+  it('drops a malformed line and one for a session it does not own', async () => {
+    const owned = client(true);
+    await owned.client.extNotification('qwen/notify/session/mod-log', {
+      sessionId: 'session-1',
+      plugin: 'zh-display',
+    });
+    expect(owned.publish).not.toHaveBeenCalled();
+    const foreign = client(false);
+    await foreign.client.extNotification('qwen/notify/session/mod-log', {
+      sessionId: 'session-1',
+      plugin: 'zh-display',
+      text: 'hi',
+    });
+    expect(foreign.publish).not.toHaveBeenCalled();
+  });
+});
+
 describe('BridgeClient — recording degradation ownership', () => {
   it('keeps session-level recording degradation prompt-neutral', async () => {
     const sessionId = 'session-with-active-prompt';
@@ -1729,6 +1788,183 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
     });
   });
 
+  it('forwards a linked daemon with its workspace, and refuses it otherwise', async () => {
+    const onCreate = vi.fn(async () => ({ sessionId: 'child-1' }));
+    const client = makeClientWithCreateSubSession(onCreate);
+    const workspaceGeneration = '5103aa8c-9a6e-4ad6-9b3b-7c765cdcbee5';
+    await client.extMethod(METHOD, {
+      prompt: 'go',
+      completion: 'first-turn',
+      workspace: 'repo',
+      workspaceGeneration,
+      daemon: 'devbox',
+      callerSessionId: 'caller-1',
+    });
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspace: 'repo',
+        workspaceGeneration,
+        daemon: 'devbox',
+      }),
+    );
+    for (const params of [
+      { daemon: 'devbox' },
+      { daemon: 'dev box', workspace: 'repo', workspaceGeneration },
+      {
+        daemon: 'devbox',
+        workspace: 'repo',
+        workspaceGeneration,
+        sessionId: 'kid',
+      },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, {
+          prompt: 'go',
+          completion: 'first-turn',
+          callerSessionId: 'caller-1',
+          ...params,
+        }),
+      ).rejects.toThrow();
+    }
+    expect(onCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards a target workspace and its YOLO requirement', async () => {
+    const onCreate = vi.fn(async () => ({
+      sessionId: 'sub-11',
+      workspaceCwd: '/repos/b',
+    }));
+    const client = makeClientWithCreateSubSession(onCreate);
+    const workspaceGeneration = '5103aa8c-9a6e-4ad6-9b3b-7c765cdcbee5';
+    await expect(
+      client.extMethod(METHOD, {
+        prompt: 'go',
+        completion: 'sent',
+        workspace: 'workspace-id',
+        workspaceGeneration,
+        requiresYolo: true,
+        callerSessionId: 'caller-1',
+      }),
+    ).resolves.toEqual({ sessionId: 'sub-11', workspaceCwd: '/repos/b' });
+    expect(onCreate).toHaveBeenCalledWith({
+      prompt: 'go',
+      completion: 'sent',
+      workspace: 'workspace-id',
+      workspaceGeneration,
+      requiresYolo: true,
+      callerSessionId: 'caller-1',
+    });
+    for (const extra of [
+      { workspace: 'workspace-id' },
+      { workspaceGeneration },
+      { requiresYolo: true },
+      { workspace: 'workspace-id', workspaceGeneration, requiresYolo: false },
+      { workspace: 'workspace-id', workspaceGeneration: '' },
+      { workspace: '' },
+      { workspace: 7 },
+      { workspace: 'a\u0000b' },
+      { workspace: 'x'.repeat(4097) },
+      {
+        workspace: '/repos/b',
+        sourceType: 'default',
+        sourceId: 'scheduled_task_run:task-1',
+      },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, {
+          prompt: 'go',
+          completion: 'sent',
+          callerSessionId: 'caller-1',
+          ...extra,
+        }),
+      ).rejects.toThrow(/workspace/);
+    }
+    expect(onCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards an automatic workspace approval requirement', async () => {
+    const onCreate = vi.fn(async () => ({ sessionId: 'sub-auto' }));
+    const client = makeClientWithCreateSubSession(onCreate);
+    const workspaceGeneration = '5103aa8c-9a6e-4ad6-9b3b-7c765cdcbee5';
+    await expect(
+      client.extMethod(METHOD, {
+        prompt: 'go',
+        completion: 'first-turn',
+        workspace: 'workspace-id',
+        workspaceGeneration,
+        requiresAutoMode: true,
+        callerSessionId: 'caller-1',
+      }),
+    ).resolves.toEqual({ sessionId: 'sub-auto' });
+    expect(onCreate).toHaveBeenCalledWith({
+      prompt: 'go',
+      completion: 'first-turn',
+      workspace: 'workspace-id',
+      workspaceGeneration,
+      requiresAutoMode: true,
+      callerSessionId: 'caller-1',
+    });
+    for (const requiresAutoMode of [
+      false,
+      'true',
+      { requiresAutoMode: true },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, {
+          prompt: 'go',
+          completion: 'first-turn',
+          workspace: 'workspace-id',
+          workspaceGeneration,
+          requiresAutoMode,
+          callerSessionId: 'caller-1',
+        }),
+      ).rejects.toThrow('requiresAutoMode');
+    }
+    expect(onCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards a follow-up session id and returns the completion task id', async () => {
+    const onCreate = vi.fn(async () => ({
+      sessionId: 'kid',
+      taskId: 'kid:prompt-1',
+    }));
+    const client = makeClientWithCreateSubSession(onCreate);
+    const res = await client.extMethod(METHOD, {
+      prompt: 'go',
+      completion: 'sent',
+      sessionId: 'kid',
+      callerSessionId: 'caller-1',
+    });
+    expect(onCreate).toHaveBeenCalledWith({
+      prompt: 'go',
+      completion: 'sent',
+      sessionId: 'kid',
+      callerSessionId: 'caller-1',
+    });
+    expect(res).toEqual({ sessionId: 'kid', taskId: 'kid:prompt-1' });
+    for (const extra of [
+      { sessionId: '' },
+      { sessionId: 'a\u0000b' },
+      { sessionId: 'kid', model: 'm1' },
+      { sessionId: 'kid', name: 'n' },
+      {
+        sessionId: 'kid',
+        sourceType: 'default',
+        sourceId: 'scheduled_task_run:task-1',
+      },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, {
+          prompt: 'go',
+          completion: 'sent',
+          callerSessionId: 'caller-1',
+          ...extra,
+        }),
+      ).rejects.toThrow(/sessionId/);
+    }
+    expect(onCreate).toHaveBeenCalledTimes(1);
+  });
+
   it('omits result/stopReason when the handler does not return them (sent mode)', async () => {
     const client = makeClientWithCreateSubSession(async () => ({
       sessionId: 'sub-10',
@@ -2360,6 +2596,141 @@ describe('BridgeClient — channel-delivery extMethod dispatch', () => {
     firedAt: 1_750_000_000_000,
   };
 
+  const { target: firstTarget, ...fire } = scheduledParams;
+  const secondTarget = { channelName: 'feishu', type: 'user', id: 'person-2' };
+  const batch = { ...fire, targets: [firstTarget, secondTarget] };
+
+  const firstOutcome = {
+    deliveryId: 'attempt-a',
+    channelName: firstTarget.channelName,
+    status: 'failed',
+    code: 'channel_worker_unavailable',
+    error: 'Channel worker is unavailable.',
+  };
+  const secondOutcome = {
+    deliveryId: 'attempt-b',
+    channelName: secondTarget.channelName,
+    status: 'delivered',
+  };
+
+  it('publishes each scheduled destination outcome from one host callback', async () => {
+    const results = [firstOutcome, secondOutcome];
+    const deliver = vi.fn(async () => ({ status: 'batch', results }));
+    const { client, publish } = makeClient(deliver);
+
+    await expect(client.extMethod(METHOD, batch)).resolves.toEqual({
+      status: 'batch',
+      results,
+    });
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(batch);
+    expect(publish.mock.calls.map(([event]) => event)).toEqual(
+      results.map((result) => ({
+        type: 'channel_delivery_result',
+        data: {
+          source: 'scheduled',
+          sessionId: fire.sessionId,
+          taskId: fire.taskId,
+          firedAt: fire.firedAt,
+          ...result,
+        },
+      })),
+    );
+  });
+
+  it('rejects invalid batches before dispatching to the host', async () => {
+    const { target: promptTarget, ...prompt } = validParams;
+    const deliver = vi.fn();
+    const { client, publish } = makeClient(deliver);
+    const oversized = Array.from({ length: 17 }, (_, index) => ({
+      ...firstTarget,
+      channelName: String(index),
+    }));
+    for (const params of [
+      { ...prompt, targets: [promptTarget, secondTarget] },
+      { ...batch, target: firstTarget },
+      { ...batch, targets: [] },
+      { ...batch, targets: [firstTarget] },
+      { ...batch, targets: [firstTarget, { ...secondTarget, type: 'topic' }] },
+      {
+        ...batch,
+        targets: [firstTarget, { ...firstTarget, id: secondTarget.id }],
+      },
+      { ...batch, targets: oversized },
+    ]) {
+      await expect(client.extMethod(METHOD, params)).rejects.toThrow();
+    }
+    expect(deliver).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      problem: 'a missing destination result',
+      reply: { status: 'batch', results: [firstOutcome] },
+    },
+    {
+      problem: 'swapped Channel names',
+      reply: {
+        status: 'batch',
+        results: [
+          { ...firstOutcome, channelName: secondTarget.channelName },
+          { ...secondOutcome, channelName: firstTarget.channelName },
+        ],
+      },
+    },
+    {
+      problem: 'duplicate delivery IDs',
+      reply: {
+        status: 'batch',
+        results: [
+          firstOutcome,
+          { ...secondOutcome, deliveryId: firstOutcome.deliveryId },
+        ],
+      },
+    },
+    { problem: 'a bare delivered response', reply: { status: 'delivered' } },
+  ])('publishes one run-level failure for $problem', async ({ reply }) => {
+    const { client, publish } = makeClient(async () => reply);
+    const failed = {
+      status: 'failed',
+      code: 'channel_delivery_failed',
+      error: 'Channel delivery failed.',
+    };
+    await expect(client.extMethod(METHOD, batch)).resolves.toEqual(failed);
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
+      type: 'channel_delivery_result',
+      data: {
+        sessionId: fire.sessionId,
+        source: 'scheduled',
+        taskId: fire.taskId,
+        firedAt: fire.firedAt,
+        deliveryId: fire.deliveryId,
+        ...failed,
+      },
+    });
+  });
+
+  it('uses a run-level result when the host rejects the batch authorization', async () => {
+    const failed = {
+      status: 'failed',
+      code: 'channel_delivery_invalid',
+      error: 'Not authorized.',
+    };
+    const { client, publish } = makeClient(async () => failed);
+    await expect(client.extMethod(METHOD, batch)).resolves.toEqual(failed);
+    expect(publish).toHaveBeenCalledExactlyOnceWith({
+      type: 'channel_delivery_result',
+      data: {
+        sessionId: fire.sessionId,
+        source: 'scheduled',
+        taskId: fire.taskId,
+        firedAt: fire.firedAt,
+        deliveryId: fire.deliveryId,
+        ...failed,
+      },
+    });
+  });
+
   it('dispatches a validated scheduled request and publishes its fire correlation', async () => {
     const deliver = vi.fn(async () => ({ status: 'delivered' }));
     const { client, publish } = makeClient(deliver);
@@ -2480,6 +2851,7 @@ describe('BridgeClient — artifact ingress', () => {
         midTurnMessageQueue: [] as MidTurnQueueEntry[],
         settledMidTurnMessageIds: [] as string[],
         promptActive: true,
+        activePromptId: 'turn-tool-1',
       };
       const client = new BridgeClient(
         ((sid: string) => (sid === sessionId ? fakeEntry : undefined)) as never,
@@ -2521,6 +2893,7 @@ describe('BridgeClient — artifact ingress', () => {
       expect(publish).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'artifact_changed',
+          promptId: 'turn-tool-1',
           data: {
             sessionId,
             change: expect.objectContaining({
@@ -2529,6 +2902,16 @@ describe('BridgeClient — artifact ingress', () => {
                 title: 'Dashboard',
                 storage: 'published',
                 retention: 'ephemeral',
+                turnId: 'turn-tool-1',
+                revision: 1,
+                turnAttributions: [
+                  expect.objectContaining({
+                    turnId: 'turn-tool-1',
+                    action: 'created',
+                    revision: 1,
+                    toolCallId: 'call-artifact',
+                  }),
+                ],
               }),
             }),
           },
@@ -2864,81 +3247,6 @@ describe('BridgeClient — artifact ingress', () => {
       );
       await expect(fakeEntry.artifacts.list()).resolves.toMatchObject({
         artifacts: [],
-      });
-    } finally {
-      await fsp.rm(workspace, { recursive: true, force: true });
-    }
-  });
-
-  it('stores hook artifact events and publishes artifact_changed', async () => {
-    const workspace = await fsp.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-bridge-artifacts-'),
-    );
-    try {
-      const sessionId = 'sess:hook-artifacts';
-      const publish = vi.fn().mockReturnValue(true);
-      const fakeEntry = {
-        sessionId,
-        events: { publish },
-        artifactWorkspaceReady: true,
-        deferredArtifactBatches: [],
-        deferredArtifactInputCount: 0,
-        artifacts: new SessionArtifactStore({
-          sessionId,
-          workspaceCwd: workspace,
-        }),
-        pendingPermissionIds: new Set<string>(),
-        pendingInteractions: new Map(),
-        midTurnMessageQueue: [] as MidTurnQueueEntry[],
-        settledMidTurnMessageIds: [] as string[],
-        promptActive: true,
-      };
-      const client = new BridgeClient(
-        ((sid: string) => (sid === sessionId ? fakeEntry : undefined)) as never,
-        noPermissionFlow as never,
-        { request: noPermissionFlow } as never,
-        0,
-        Infinity,
-      );
-
-      await client.extNotification('qwen/notify/session/artifact-event', {
-        sessionId,
-        hookEventName: 'PostToolUse',
-        artifacts: [
-          {
-            title: 'Hook dashboard',
-            url: 'https://example.com/hook-dashboard',
-            retention: 'ephemeral',
-          },
-        ],
-      });
-
-      expect(publish).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: 'artifact_changed',
-          data: {
-            sessionId,
-            change: expect.objectContaining({
-              action: 'created',
-              artifact: expect.objectContaining({
-                source: 'hook',
-                hookEventName: 'PostToolUse',
-                title: 'Hook dashboard',
-                retention: 'ephemeral',
-              }),
-            }),
-          },
-        }),
-      );
-      await expect(fakeEntry.artifacts.list()).resolves.toMatchObject({
-        artifacts: [
-          {
-            source: 'hook',
-            hookEventName: 'PostToolUse',
-            title: 'Hook dashboard',
-            retention: 'ephemeral',
-          },
-        ],
       });
     } finally {
       await fsp.rm(workspace, { recursive: true, force: true });
@@ -4163,6 +4471,7 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           messageId: 'internal',
           displayText: '<realtime_delegation />',
           content: [{ type: 'text', text: '<realtime_delegation />' }],
+          queueOnly: true,
         },
         {
           messageId: 'anonymous-ui',
@@ -4739,6 +5048,7 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           messageId: 'internal',
           displayText: '<realtime_delegation />',
           content: [{ type: 'text', text: '<realtime_delegation />' }],
+          queueOnly: true,
         },
       ],
       hasQueuedPrompt: false,
@@ -5808,6 +6118,70 @@ describe('persisted last user prompt metadata', () => {
         'qwen/notify/session/last-user-prompt',
         { v: 1, sessionId, timestamp: invalid },
       );
+    }
+    expect(local.recorded).not.toHaveBeenCalled();
+    expect(local.changed).not.toHaveBeenCalled();
+  });
+});
+
+describe('session recency notifications', () => {
+  const sessionId = 'recency-session';
+  const timestamp = '2026-02-02T00:00:00.000Z';
+  const entry = { sessionId } as BridgeClientSessionEntry;
+  function client(owned = true) {
+    const changed = vi.fn();
+    const recorded = vi.fn();
+    const args: ConstructorParameters<typeof BridgeClient> = [
+      (id) => (id === sessionId ? entry : undefined),
+      () => undefined,
+      {
+        request: vi.fn(),
+        cancelForPrompt: vi.fn(),
+        cancelWorkflowApproval: vi.fn(),
+        policy: 'first-responder',
+      },
+      0,
+      Infinity,
+    ];
+    args[9] = () => owned;
+    args[21] = changed;
+    args[30] = recorded;
+    return { bridge: new BridgeClient(...args), changed, recorded };
+  }
+  it('updates the owning session before invalidating the catalog', async () => {
+    const { bridge, changed, recorded } = client();
+    recorded.mockImplementationOnce(() =>
+      expect(changed).not.toHaveBeenCalled(),
+    );
+    await bridge.extNotification('qwen/notify/session/recency', {
+      v: 1,
+      sessionId,
+      timestamp,
+    });
+    expect(recorded).toHaveBeenCalledExactlyOnceWith(entry, timestamp);
+    expect(changed).toHaveBeenCalledOnce();
+  });
+  it('ignores foreign owners and invalid stamps', async () => {
+    const foreign = client(false);
+    await foreign.bridge.extNotification('qwen/notify/session/recency', {
+      v: 1,
+      sessionId,
+      timestamp,
+    });
+    expect(foreign.recorded).not.toHaveBeenCalled();
+    const local = client();
+    for (const invalid of [
+      null,
+      undefined,
+      123,
+      'no',
+      '2026-02-30T00:00:00.000Z',
+    ]) {
+      await local.bridge.extNotification('qwen/notify/session/recency', {
+        v: 1,
+        sessionId,
+        timestamp: invalid,
+      });
     }
     expect(local.recorded).not.toHaveBeenCalled();
     expect(local.changed).not.toHaveBeenCalled();

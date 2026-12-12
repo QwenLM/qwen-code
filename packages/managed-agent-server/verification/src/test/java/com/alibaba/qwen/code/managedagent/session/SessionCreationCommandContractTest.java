@@ -56,6 +56,7 @@ class SessionCreationCommandContractTest {
         assertThat(command.planModeSupported()).isFalse();
         assertThat(command.skills()).isEmpty();
         assertThat(command.publicChildrenSupported()).isFalse();
+        assertThat(command.sessionSkillsSupported()).isFalse();
         assertThat(command.modelId()).isNull();
         assertThat(command.extensionPins()).isNull();
         assertThat(command.extensionSelection()).isNull();
@@ -63,12 +64,15 @@ class SessionCreationCommandContractTest {
         assertThat(command.worktree()).isNull();
         assertThat(command.modelConfig()).isNull();
         assertThat(command.memoryStoreId()).isNull();
+        assertThat(command.requestedToolProfile()).isNull();
+        assertThat(command.sessionId()).isNull();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
+        assertThat(SessionCreationCommand.builder().sessionId("session").build().sessionId()).isEqualTo("session");
         var extensionSelection = new ExtensionPackages.Selection() { };
         assertThat(SessionCreationCommand.builder().extensionSelection(extensionSelection).build().extensionSelection())
                 .isSameAs(extensionSelection);
-        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(23);
+        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(26);
     }
 
     @Test

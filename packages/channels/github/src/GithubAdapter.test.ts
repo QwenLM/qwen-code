@@ -32,12 +32,22 @@ import {
   getWorkspaceScopeDirName,
   MAX_POLL_INTERVAL_MS,
   PairingStore,
-  type ChannelAgentBridge,
   type ChannelBoundSessions,
   type ChannelConfig,
   type Envelope,
-  type PrBindingSummary,
 } from '@qwen-code/channel-base';
+import {
+  boundDeadLetterPath,
+  inboundTaskPath,
+  makeInboundTaskRecord,
+  readInboundTasks,
+  writeInboundTasks,
+} from './__tests__/inbound-task-store-harness.js';
+import {
+  makeBinding,
+  makeBridge,
+  makeConfig,
+} from './__tests__/github-adapter-fixture.js';
 
 const mockExecFile = vi.hoisted(() => vi.fn());
 
@@ -53,61 +63,12 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual };
 });
 
-vi.mock('@octokit/rest', () => {
-  const mockOctokit = {
-    rest: {
-      users: {
-        getAuthenticated: vi.fn(),
-      },
-      activity: {
-        listNotificationsForAuthenticatedUser: vi.fn(),
-        markNotificationsAsRead: vi.fn(),
-      },
-      issues: {
-        listComments: vi.fn(),
-        listEvents: vi.fn(),
-        createComment: vi.fn(),
-        get: vi.fn(),
-      },
-      reactions: {
-        createForIssueComment: vi.fn(),
-        deleteForIssueComment: vi.fn(),
-      },
-      pulls: {
-        get: vi.fn(),
-        listReviewComments: vi.fn(),
-      },
-      checks: {
-        listForRef: vi.fn(),
-      },
-      repos: {
-        getCombinedStatusForRef: vi.fn(),
-      },
-    },
-    paginate: vi.fn(),
-    // connect() registers a request hook to record the success-path budget.
-    // Store the wrapper on a stable property (not the mock call log, which
-    // initChannel's clearAllMocks wipes) so a test can feed it a response
-    // with rate-limit headers. The real-paginator test uses a real Octokit.
-    hook: {
-      wrap: vi.fn((_name: string, wrapper: unknown) => {
-        (
-          mockOctokit as {
-            __requestWrapper?: unknown;
-            __requestHookName?: string;
-          }
-        ).__requestWrapper = wrapper;
-        (mockOctokit as { __requestHookName?: string }).__requestHookName =
-          _name;
-      }),
-    },
-    __requestWrapper: undefined as unknown,
-    __requestHookName: undefined as unknown,
-  };
-  return {
-    Octokit: vi.fn(() => mockOctokit),
-    __mockOctokit: mockOctokit,
-  };
+vi.mock('@octokit/rest', async () => {
+  const { createOctokitMock } = await import(
+    './__tests__/github-adapter-fixture.js'
+  );
+  const mockOctokit = createOctokitMock();
+  return { Octokit: vi.fn(() => mockOctokit), __mockOctokit: mockOctokit };
 });
 
 vi.mock('@qwen-code/channel-base', async (importOriginal) => {
@@ -124,6 +85,7 @@ import {
   GithubChannel,
   validateBoundSessionConfig,
 } from './GithubAdapter.js';
+import { RECOVERY_YIELD_BUDGET } from './inbound-task-helpers.js';
 
 const octokitModule = (await import('@octokit/rest')) as unknown as {
   Octokit: Mock;
@@ -165,35 +127,6 @@ const mockOctokit = octokitModule.__mockOctokit as {
   __requestWrapper: unknown;
   __requestHookName: unknown;
 };
-
-function makeConfig(
-  overrides: Record<string, unknown> = {},
-): ChannelConfig & Record<string, unknown> {
-  return {
-    type: 'github',
-    token: 'test-token',
-    senderPolicy: 'open',
-    allowedUsers: [],
-    sessionScope: 'chat_thread',
-    cwd: '/tmp/test',
-    groupPolicy: 'open',
-    dmPolicy: 'open',
-    groups: { '*': {} },
-    ...overrides,
-  };
-}
-
-function makeBridge(): ChannelAgentBridge {
-  return {
-    newSession: vi.fn().mockResolvedValue('session-1'),
-    loadSession: vi.fn(),
-    prompt: vi.fn().mockResolvedValue('response'),
-    cancelSession: vi.fn(),
-    on: vi.fn(),
-    off: vi.fn(),
-    emit: vi.fn(),
-  } as unknown as ChannelAgentBridge;
-}
 
 function makeNotification(overrides: Record<string, unknown> = {}) {
   return {
@@ -239,10 +172,14 @@ function makeIssueEvent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function inboundTaskPath(
+/** Mirrors channelFilePath('github-bound-delivered.json') for assertions. */
+function boundDeliveredRingPath(
   cwd = '/tmp/test',
   channelName = 'test-github',
 ): string {
+  // Mirror the production name encoding (channelFilePath) so a drift cannot
+  // silently point this helper at a file the adapter never reads.
+  const encodedName = channelName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 200);
   const nameHash = createHash('sha256')
     .update(channelName)
     .digest('hex')
@@ -251,7 +188,7 @@ function inboundTaskPath(
     process.env.QWEN_HOME!,
     'channels',
     getWorkspaceScopeDirName(cwd),
-    `${channelName}-${nameHash}-github-inbound-tasks.json`,
+    `${encodedName}-${nameHash}-github-bound-delivered.json`,
   );
 }
 
@@ -277,64 +214,42 @@ function readChannelEvents(
 }
 
 /** Mirrors channelFilePath('github-bound-deadletter.jsonl') for assertions. */
-function boundDeadLetterPath(
-  cwd = '/tmp/test',
-  channelName = 'test-github',
-): string {
-  const nameHash = createHash('sha256')
-    .update(channelName)
-    .digest('hex')
-    .slice(0, 16);
-  return join(
-    process.env.QWEN_HOME!,
-    'channels',
-    getWorkspaceScopeDirName(cwd),
-    `${channelName}-${nameHash}-github-bound-deadletter.jsonl`,
-  );
-}
-
-function makeInboundTaskRecord(overrides: Record<string, unknown> = {}) {
-  const envelope = {
-    channelName: 'test-github',
-    senderId: 'alice',
-    senderName: 'alice',
-    chatId: 'owner/repo',
-    threadId: 'issue:42',
-    messageId: '1001',
-    text: 'please fix this',
-    isGroup: true,
-    isMentioned: true,
-    isReplyToBot: false,
-    metadata: 'Trigger: mention.',
-  };
-  return {
-    version: 1,
-    id: 'inbound-task-1',
-    createdAt: '2026-07-02T10:00:00.000Z',
-    updatedAt: '2026-07-02T10:00:00.000Z',
-    state: 'accepted',
-    issueNumber: 42,
-    source: {
-      chatId: envelope.chatId,
-      threadId: envelope.threadId,
-      messageId: envelope.messageId,
-    },
-    envelope,
-    dedupe: { dispatchedComments: ['C_1001'] },
-    ...overrides,
-  };
-}
-
-function writeInboundTasks(records: unknown[]): void {
-  const path = inboundTaskPath();
-  mkdirSync(join(path, '..'), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(records)}\n`, 'utf-8');
-}
-
-function readInboundTasks(): Array<Record<string, unknown>> {
-  return JSON.parse(readFileSync(inboundTaskPath(), 'utf-8')) as Array<
-    Record<string, unknown>
-  >;
+function makePublicInboundTasks(
+  count: number,
+  options: {
+    chatId?: string;
+    idPrefix?: string;
+    messageIdPrefix?: string;
+    textLen?: number;
+    startIssue?: number;
+    overrides?: Record<string, unknown>;
+  } = {},
+): Array<ReturnType<typeof makeInboundTaskRecord>> {
+  const chatId = options.chatId ?? 'owner/repo';
+  const idPrefix = options.idPrefix ?? 'public';
+  const messageIdPrefix = options.messageIdPrefix ?? 'pub-msg';
+  const text = 'x'.repeat(options.textLen ?? 4096);
+  const startIssue = options.startIssue ?? 1;
+  const baseEnvelope = makeInboundTaskRecord().envelope;
+  return Array.from({ length: count }, (_, index) => {
+    const issueNumber = startIssue + index;
+    const threadId = `issue:${issueNumber}`;
+    const messageId = `${messageIdPrefix}-${issueNumber}`;
+    return makeInboundTaskRecord({
+      id: `${idPrefix}-${issueNumber}`,
+      issueNumber,
+      source: { chatId, threadId, messageId },
+      envelope: {
+        ...baseEnvelope,
+        chatId,
+        threadId,
+        messageId,
+        text,
+      },
+      dedupe: { dispatchedBodies: [`${chatId}|${threadId}`] },
+      ...options.overrides,
+    });
+  });
 }
 
 /** Subclass that captures envelopes instead of running the full ChannelBase pipeline. */
@@ -5339,9 +5254,7 @@ describe('GithubChannel', () => {
           read: true,
         });
         expect(stderrWrite).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'skipping notification (reason=comment not in reasonFilter, subject=https://api.github.com/repos/owner/repo/issues/42)',
-          ),
+          '[Channel:test-github] skipped 1 notification(s) by filters (repoFilter=0, reasonFilter=1)\n',
         );
       } finally {
         stderrWrite.mockRestore();
@@ -5453,9 +5366,7 @@ describe('GithubChannel', () => {
         expect(channel.inboundEnvelopes).toHaveLength(1);
         expect(channel.inboundEnvelopes[0]!.chatId).toBe('owner/repo');
         expect(stderrWrite).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'skipping notification (repository=noise/archive excluded by repoFilter allowlist',
-          ),
+          '[Channel:test-github] skipped 1 notification(s) by filters (repoFilter=1, reasonFilter=0)\n',
         );
         expect(
           readChannelEvents().filter(
@@ -5596,27 +5507,61 @@ describe('GithubChannel', () => {
       expect(channel.cursor.lastProcessedAt).toBe('2026-07-02T10:00:00.000Z');
     });
 
-    it('journals at most 20 individual skips plus one counted row', async () => {
+    it('collapses a mixed filter flood without losing observability', async () => {
       await initWithoutLoop({
         repoFilterMode: 'allowlist',
         repoFilter: ['owner/repo'],
+        reasonFilter: ['mention'],
       });
-      const flood = Array.from({ length: 25 }, (_, index) =>
+      const flood = Array.from({ length: 100 }, (_, index) =>
         notificationFor(`noise/repo-${index}`, 100 + index),
       );
-      mockOctokit.paginate.mockResolvedValueOnce(flood);
+      const reasonFlood = Array.from({ length: 100 }, (_, index) => ({
+        ...notificationFor('owner/repo', 300 + index),
+        reason: 'comment',
+      }));
+      mockOctokit.paginate
+        .mockResolvedValueOnce([
+          ...flood,
+          ...reasonFlood,
+          notificationFor('owner/repo', 42),
+        ])
+        .mockResolvedValueOnce([makeComment()]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      vi.stubEnv('QWEN_CHANNEL_DEBUG_PAYLOAD', 'test-github');
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
 
-      await pollOnce();
+      const filterLines = stderrLines.filter(
+        (line) =>
+          line.includes('skipping notification (') ||
+          line.includes('notification(s) by filters'),
+      );
+      expect(filterLines).toEqual([
+        '[Channel:test-github] skipped 200 notification(s) by filters (repoFilter=100, reasonFilter=100)\n',
+      ]);
+      expect(
+        ['repoFilter', 'reasonFilter'].map(
+          (kind) =>
+            stderrLines.filter((line) => line.includes(`"${kind}.skip"`))
+              .length,
+        ),
+      ).toEqual([100, 100]);
+      expect(channel.inboundEnvelopes).toHaveLength(1);
 
       const events = readChannelEvents().filter(
         (event) => event['reason'] === 'repo_filter',
       );
       expect(events).toHaveLength(21);
-      const individual = events.filter(
-        (event) => event['detail'] === undefined,
-      );
-      expect(individual).toHaveLength(20);
-      expect(individual[0]).toMatchObject({
+      expect(
+        events.filter((event) => event['detail'] === undefined),
+      ).toHaveLength(20);
+      expect(events[0]).toMatchObject({
         repository: 'noise/repo-0',
         thread: 'issue:100',
         number: 100,
@@ -5626,7 +5571,7 @@ describe('GithubChannel', () => {
           type: 'inbound',
           outcome: 'skipped',
           reason: 'repo_filter',
-          detail: { filtered: 5 },
+          detail: { filtered: 80 },
         }),
       );
       expect(events.at(-1)).not.toHaveProperty('repository');
@@ -8701,6 +8646,127 @@ describe('GithubChannel', () => {
     });
   });
 
+  describe('machine-authored comments', () => {
+    it('skips an unmentioned machine-authored comment on the aggregate lane', async () => {
+      await initWithoutLoop();
+      mockOctokit.paginate
+        .mockResolvedValueOnce([makeNotification({ reason: 'author' })])
+        .mockResolvedValueOnce([
+          makeComment({
+            id: 1001,
+            body: '<!-- qwen-managed-agent-ci-failure:45378558634 -->\n### `Managed Agent gate` failed',
+            user: { id: 20001, login: 'github-actions[bot]', type: 'Bot' },
+          }),
+        ]);
+
+      await pollOnce();
+
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+      expect(
+        readChannelEvents().filter((row) => row['reason'] === 'machine_author'),
+      ).toEqual([
+        expect.objectContaining({
+          outcome: 'skipped',
+          messageId: 'C_1001',
+          actor: 'github-actions[bot]',
+        }),
+      ]);
+    });
+
+    it('keeps a machine-authored comment that names the bot', async () => {
+      await initWithoutLoop();
+      mockOctokit.paginate
+        .mockResolvedValueOnce([makeNotification({ reason: 'comment' })])
+        .mockResolvedValueOnce([
+          makeComment({
+            body: '@test-bot the gate is red, please look',
+            user: { id: 20001, login: 'github-actions[bot]', type: 'Bot' },
+          }),
+        ]);
+
+      await pollOnce();
+
+      expect(channel.inboundEnvelopes).toHaveLength(1);
+      expect(channel.inboundEnvelopes[0]).toMatchObject({
+        senderId: 'github-actions[bot]',
+        isExplicitMention: true,
+      });
+    });
+
+    it('skips an unmentioned machine-authored comment on the pairing lane', async () => {
+      await initWithoutLoop({
+        groupPolicy: 'pairing',
+        senderPolicy: 'allowlist',
+        allowedUsers: [],
+      });
+      channel.usePreflight = true;
+      const store = new PairingStore('test-github', '/tmp/test');
+      const created = store.createGroupRequest(
+        'owner/repo',
+        'owner/repo',
+        'alice',
+        'Alice',
+      );
+      if (!('code' in created)) {
+        throw new Error(`expected a pairing code, got ${created.rejected}`);
+      }
+      store.approve(created.code);
+      mockOctokit.paginate
+        .mockResolvedValueOnce([
+          makeNotification({
+            reason: 'comment',
+            last_read_at: '2026-07-01T12:00:00.000Z',
+          }),
+        ])
+        .mockResolvedValueOnce([
+          makeComment({
+            id: 1001,
+            body: '### CI failed',
+            user: { id: 20001, login: 'github-actions[bot]', type: 'Bot' },
+          }),
+          makeComment({ id: 1002, body: 'please take a look' }),
+        ]);
+
+      await pollOnce();
+
+      expect(channel.inboundEnvelopes).toHaveLength(1);
+      expect(channel.inboundEnvelopes[0]).toMatchObject({
+        senderId: 'alice',
+        isExplicitMention: false,
+      });
+      expect(
+        readChannelEvents().filter((row) => row['reason'] === 'machine_author'),
+      ).toHaveLength(1);
+    });
+
+    it('drops the CI notice from a mixed batch', async () => {
+      await initWithoutLoop();
+      mockOctokit.paginate
+        .mockResolvedValueOnce([makeNotification({ reason: 'author' })])
+        .mockResolvedValueOnce([
+          makeComment({
+            id: 1001,
+            body: '<!-- qwen-managed-agent-ci-failure:45378558634 -->\n### `Managed Agent gate` failed',
+            user: { id: 41898282, login: 'github-actions[bot]', type: 'Bot' },
+          }),
+          makeComment({ id: 1002, body: 'the build broke again' }),
+        ]);
+
+      await pollOnce();
+
+      expect(channel.inboundEnvelopes).toHaveLength(1);
+      expect(channel.inboundEnvelopes[0]!.text).not.toContain(
+        'Managed Agent gate',
+      );
+      expect(channel.inboundEnvelopes[0]!.isExplicitMention).toBe(false);
+      expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+      expect(
+        readChannelEvents().filter((row) => row['reason'] === 'machine_author'),
+      ).toHaveLength(1);
+    });
+  });
+
   describe('error handling', () => {
     it('attributes the error comment when a named inbound turn fails', async () => {
       channel.handleInboundError = new Error('agent down');
@@ -8719,6 +8785,25 @@ describe('GithubChannel', () => {
           body: '\\[review\\_\\*\\]\n⚠️ Failed to process this request. Please re-mention the bot to retry.',
         }),
       );
+    });
+
+    it('posts no error comment for an unmentioned batch that keeps failing', async () => {
+      channel.handleInboundError = new Error('agent down');
+      await initWithoutLoop();
+      mockOctokit.paginate
+        .mockResolvedValueOnce([makeNotification({ reason: 'comment' })])
+        .mockResolvedValueOnce([
+          makeComment({ body: 'the build broke again' }),
+        ]);
+      await pollOnce();
+      mockOctokit.paginate.mockResolvedValue([]);
+      await pollOnce();
+      await pollOnce();
+
+      expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+      expect(readInboundTasks()).toEqual([
+        expect.objectContaining({ state: 'failed' }),
+      ]);
     });
 
     it('keeps a failed inbound task recoverable and leaves the notification unread', async () => {
@@ -9788,7 +9873,7 @@ describe('GithubChannel', () => {
       expect(existsSync(inboundTaskPath())).toBe(false);
     });
 
-    it('posts one error comment per failed dispatch on a new thread', async () => {
+    it('posts an error comment only for a dispatch that names the bot', async () => {
       channel.handleInboundError = new Error('agent down');
       await initWithoutLoop();
       mockOctokit.paginate
@@ -9806,8 +9891,9 @@ describe('GithubChannel', () => {
 
       await pollOnce();
 
-      // The comment and the first-contact body are independent dispatches;
-      // each posts its own error comment exactly once, on its last attempt.
+      // The comment and the first-contact body are independent dispatches,
+      // but only the body names the bot: the unmentioned comment leaves no
+      // receipt, and the body posts exactly one, on its last attempt.
       const errorComments = () =>
         mockOctokit.rest.issues.createComment.mock.calls.filter(
           (call: Array<{ body?: string }>) =>
@@ -9817,9 +9903,9 @@ describe('GithubChannel', () => {
       mockOctokit.paginate.mockResolvedValue([]);
       await pollOnce();
       await pollOnce();
-      expect(errorComments()).toHaveLength(2);
+      expect(errorComments()).toHaveLength(1);
       await pollOnce();
-      expect(errorComments()).toHaveLength(2);
+      expect(errorComments()).toHaveLength(1);
     });
 
     it('continues processing comments after one dispatch failure', async () => {
@@ -11250,24 +11336,6 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
   };
   let savedQwenHome: string | undefined;
 
-  function makeBinding(
-    overrides: Partial<PrBindingSummary> = {},
-  ): PrBindingSummary {
-    return {
-      sessionId: 'bound-session',
-      workspaceCwd: '/tmp/test',
-      updatedAt: '2026-07-02T00:00:00.000Z',
-      prs: [
-        {
-          number: 42,
-          url: 'https://github.com/owner/repo/pull/42',
-          state: 'open',
-        },
-      ],
-      ...overrides,
-    };
-  }
-
   function makePrMeta(overrides: Record<string, unknown> = {}) {
     return {
       title: 'Test PR',
@@ -11549,6 +11617,130 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       release();
     });
 
+    it('does not flush or enqueue recovery work after disconnect retires the generation mid-pass', async () => {
+      // disconnect() is synchronous and can fire from an IPC handler while
+      // a production-size pass is suspended at a recovery yield. The
+      // end-of-loop generation gate must skip BOTH the final flush and the
+      // enqueue hand-off; seeding a statically denied task ahead of the
+      // RECOVERY_YIELD_BUDGET boundary populates batchRemovals so moving
+      // flushBatchRemovals() above the gate is caught directly.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const allowedCount = RECOVERY_YIELD_BUDGET + 4;
+      const tasks = [
+        ...makePublicInboundTasks(1, {
+          chatId: 'noise/archive',
+          idPrefix: 'noise',
+          messageIdPrefix: 'noise-msg',
+          startIssue: 9001,
+        }),
+        ...makePublicInboundTasks(allowedCount),
+      ];
+      writeInboundTasks(tasks);
+
+      const enqueueSpy = vi.spyOn(
+        channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+        'enqueuePublicTask',
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      // Coupled to the RECOVERY_YIELD_BUDGET setImmediate yield: queued
+      // before the pass starts, so this immediate fires in the check phase
+      // ahead of the recovery yield and retires the generation mid-loop.
+      setImmediate(() => channel.disconnect());
+      let enqueueCalls = 0;
+      let stderrLines: string[] = [];
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await new Promise((resolve) => setImmediate(resolve));
+        enqueueCalls = enqueueSpy.mock.calls.length;
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        enqueueSpy.mockRestore();
+        stderr.mockRestore();
+      }
+
+      expect(enqueueCalls).toBe(0);
+      const remaining = readInboundTasks();
+      expect(remaining).toHaveLength(tasks.length);
+      expect(remaining.some((record) => record['id'] === 'noise-9001')).toBe(
+        true,
+      );
+      expect(
+        stderrLines.filter((line) =>
+          line.includes('persisted inbound task(s) excluded by groupPolicy'),
+        ),
+      ).toHaveLength(0);
+      expect(
+        readChannelEvents().filter(
+          (event) => event['reason'] === 'group_not_allowlisted',
+        ),
+      ).toHaveLength(0);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+    });
+
+    it('stops bound deliveries when disconnect retires the generation mid-recovery', async () => {
+      // The loop-top break must stop the pass under the retired generation:
+      // without it the remaining bound tasks keep delivering and writing
+      // the store after the operator disconnected.
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = 30;
+      writeInboundTasks(
+        Array.from({ length: taskCount }, (_, index) =>
+          makeInboundTaskRecord({
+            id: `bound-${index + 1}`,
+            issueNumber: 42,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${index + 1}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${index + 1}`,
+              text: `bound comment ${index + 1}`,
+              isGroup: true,
+              isMentioned: true,
+              isExplicitMention: true,
+              isReplyToBot: false,
+              metadata: 'Trigger: mention.',
+            },
+            delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+            dedupe: { dispatchedComments: [`IC_bound_${index + 1}`] },
+          }),
+        ),
+      );
+
+      // The first bound task suspends at its deliverPrompt await; the
+      // disconnect immediate (queued first) fires at the post-task yield,
+      // so exactly one delivery may complete before the break.
+      setImmediate(() => channel.disconnect());
+      await (
+        channel as unknown as { recoverInboundTasks: () => Promise<void> }
+      ).recoverInboundTasks();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+      expect(readInboundTasks()).toHaveLength(taskCount - 1);
+    });
+
     it('recovery does not retarget a task the runner is executing', async () => {
       await initChannel({ deliverToBoundSessions: true }, { boundSessions });
       // A non-empty partial snapshot parks the PR event as backpressure
@@ -11705,6 +11897,1169 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       expect(commentFetches()).toBe(before);
       release();
       await channel.whenPublicTasksIdle();
+    });
+
+    it('yields to the event loop between synchronously-settling queued tasks so heartbeats fire', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: {
+            'owner/repo': {
+              senders: 'allowlist',
+              allowedUsers: ['only-alice'],
+            },
+          },
+        },
+        { boundSessions },
+      );
+      channel.usePreflight = true;
+
+      const taskCount = 6;
+      const tasks = Array.from({ length: taskCount }, (_, index) => {
+        const issueNumber = index + 1;
+        return makeInboundTaskRecord({
+          id: `sync-reject-${issueNumber}`,
+          issueNumber,
+          source: {
+            chatId: 'owner/repo',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'blocked-bob',
+            senderName: 'blocked-bob',
+            chatId: 'owner/repo',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+            text: `body ${issueNumber}`,
+            isGroup: true,
+            isMentioned: true,
+            isExplicitMention: true,
+            isReplyToBot: false,
+            metadata: 'Trigger: subscribed.',
+          },
+          dedupe: { dispatchedBodies: [`owner/repo|issue:${issueNumber}`] },
+        });
+      });
+      writeInboundTasks(tasks);
+
+      let started = 0;
+      let timerFiredMidDrain = false;
+      let immediateFiredMidDrain = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      channel.handleInboundHook = () => {
+        started += 1;
+        if (started === 1) {
+          setImmediate(() => {
+            if (started < taskCount) immediateFiredMidDrain = true;
+          });
+          timer = setTimeout(() => {
+            if (started < taskCount) timerFiredMidDrain = true;
+          }, 1);
+        }
+        // Hold each synchronous rejection past the 1ms timer floor so the next
+        // libuv turn deterministically enters the timers phase.
+        const end = performance.now() + 3;
+        while (performance.now() < end) {
+          // intentional sync work mimicking large inbound-task JSON rewrites
+        }
+      };
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+      } finally {
+        if (timer) clearTimeout(timer);
+        stderr.mockRestore();
+      }
+
+      expect(started).toBe(taskCount);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(immediateFiredMidDrain).toBe(true);
+      expect(timerFiredMidDrain).toBe(true);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields between retired deliveredAt tasks so probes fire before the RECOVERY_YIELD_BUDGET boundary', async () => {
+      // The production incident went through the recovery-side per-branch
+      // yields, not the runner: a large backlog of accepted-then-retired
+      // tasks does a full-file read+write per task. Keeping taskCount below
+      // RECOVERY_YIELD_BUDGET ensures the periodic budget yield never fires,
+      // so deleting the deliveredAt yield is killed directly, and busy-waiting
+      // 3ms after the first real store write deterministically crosses the
+      // 1ms libuv timer floor without writing hundreds of KB to disk.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = 5;
+      writeInboundTasks(
+        makePublicInboundTasks(taskCount, {
+          idPrefix: 'retired',
+          messageIdPrefix: 'retired-msg',
+          textLen: 256,
+          overrides: { deliveredAt: Date.now() },
+        }),
+      );
+
+      const target = channel as unknown as {
+        removeInboundTask: (id: string) => void;
+      };
+      const origRemove = target.removeInboundTask.bind(channel);
+      const removeSpy = vi
+        .spyOn(target, 'removeInboundTask')
+        .mockImplementation((id: string) => {
+          origRemove(id);
+          if (removeSpy.mock.calls.length === 1) {
+            const end = performance.now() + 3;
+            while (performance.now() < end) {
+              // cross the 1ms timer floor deterministically before the yield
+            }
+          }
+        });
+      let recoveryInFlight = false;
+      let timerRemovedAtFire = -1;
+      let immediateRemovedAtFire = -1;
+      const timer = setTimeout(() => {
+        if (recoveryInFlight) timerRemovedAtFire = removeSpy.mock.calls.length;
+      }, 1);
+      setImmediate(() => {
+        if (recoveryInFlight) {
+          immediateRemovedAtFire = removeSpy.mock.calls.length;
+        }
+      });
+      recoveryInFlight = true;
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+      } finally {
+        recoveryInFlight = false;
+        clearTimeout(timer);
+        removeSpy.mockRestore();
+      }
+
+      // The immediate is queued before the pass, so it fires at the first
+      // per-branch yield — exactly one task retired. The timer fires after
+      // the 3ms busy-wait crosses the 1ms floor, well before the pass ends
+      // and before the RECOVERY_YIELD_BUDGET boundary.
+      expect(immediateRemovedAtFire).toBe(1);
+      expect(timerRemovedAtFire).toBeGreaterThan(0);
+      expect(timerRemovedAtFire).toBeLessThan(taskCount);
+      expect(timerRemovedAtFire).toBeLessThan(RECOVERY_YIELD_BUDGET);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    // Helper for the remaining per-branch recovery yields: runs a 3-task pass
+    // (well below RECOVERY_YIELD_BUDGET so the budget yield never fires),
+    // busy-waits 3ms after the first real store write to cross the 1ms timer
+    // floor deterministically, and verifies both setImmediate and setTimeout
+    // probes fire mid-pass (two yields guarantee a timers turn before teardown).
+    async function runPerBranchRecoveryYieldProbes(): Promise<{
+      totalWrites: number;
+      immediateWrites: number;
+      timerWrites: number;
+    }> {
+      const adapterInternals = channel as unknown as {
+        writeInboundTasks: (records: unknown[]) => void;
+        recoverInboundTasks: () => Promise<void>;
+      };
+      const originalWrite = adapterInternals.writeInboundTasks.bind(channel);
+      let writes = 0;
+      const writeSpy = vi
+        .spyOn(adapterInternals, 'writeInboundTasks')
+        .mockImplementation((records: unknown[]) => {
+          originalWrite(records);
+          writes += 1;
+          if (writes === 1) {
+            const end = performance.now() + 3;
+            while (performance.now() < end) {
+              // Deterministic 1ms timer-floor crossing on fast hosts.
+            }
+          }
+        });
+      let recoveryInFlight = false;
+      let immediateWrites = -1;
+      let timerWrites = -1;
+      const timer = setTimeout(() => {
+        if (recoveryInFlight) timerWrites = writes;
+      }, 1);
+      setImmediate(() => {
+        if (recoveryInFlight) immediateWrites = writes;
+      });
+      recoveryInFlight = true;
+      try {
+        await adapterInternals.recoverInboundTasks();
+      } finally {
+        recoveryInFlight = false;
+        clearTimeout(timer);
+        writeSpy.mockRestore();
+      }
+      return { totalWrites: writes, immediateWrites, timerWrites };
+    }
+
+    it('yields between retired watch: tasks during recovery', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks(
+        makePublicInboundTasks(3, {
+          idPrefix: 'watch-retired',
+          messageIdPrefix: 'watch:state',
+          textLen: 256,
+        }),
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let probes: Awaited<ReturnType<typeof runPerBranchRecoveryYieldProbes>>;
+      try {
+        probes = await runPerBranchRecoveryYieldProbes();
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(probes.totalWrites).toBe(3);
+      expect(probes.immediateWrites).toBe(1);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields between role-aware gate-retired backpressure tasks during recovery', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          boundSessionActions: { 'verify:mention': 'Verify this PR.' },
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      boundSessions.listPrBindings.mockResolvedValue({
+        bindings: [
+          makeBinding({
+            sessionId: 'fix-only-session',
+            prs: [
+              {
+                number: 42,
+                url: 'https://github.com/owner/repo/pull/42',
+                state: 'open',
+                role: 'fix',
+              },
+            ],
+          }),
+        ],
+        partial: false,
+      });
+      await (
+        channel as unknown as { refreshBoundSessions: () => Promise<void> }
+      ).refreshBoundSessions();
+      writeInboundTasks(
+        Array.from({ length: 3 }, (_, index) =>
+          makeInboundTaskRecord({
+            id: `role-gate-${index + 1}`,
+            issueNumber: 42,
+            backpressure: true,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `rg-msg-${index + 1}`,
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: `rg-msg-${index + 1}`,
+            },
+            dedupe: { dispatchedComments: [`C_rg_${index + 1}`] },
+          }),
+        ),
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let probes: Awaited<ReturnType<typeof runPerBranchRecoveryYieldProbes>>;
+      try {
+        probes = await runPerBranchRecoveryYieldProbes();
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(probes.totalWrites).toBe(3);
+      expect(probes.immediateWrites).toBe(1);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields between legacy requireBoundWatch gate-retired backpressure tasks during recovery', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          requireBoundWatch: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      boundSessions.listPrBindings.mockResolvedValue({
+        bindings: [
+          makeBinding({
+            sessionId: 'unwatched-review-session',
+            prs: [
+              {
+                number: 42,
+                url: 'https://github.com/owner/repo/pull/42',
+                state: 'open',
+                role: 'review',
+                watching: false,
+              },
+            ],
+          }),
+        ],
+        partial: false,
+      });
+      await (
+        channel as unknown as { refreshBoundSessions: () => Promise<void> }
+      ).refreshBoundSessions();
+      writeInboundTasks(
+        Array.from({ length: 3 }, (_, index) =>
+          makeInboundTaskRecord({
+            id: `legacy-gate-${index + 1}`,
+            issueNumber: 42,
+            backpressure: true,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `lg-msg-${index + 1}`,
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: `lg-msg-${index + 1}`,
+            },
+            dedupe: { dispatchedComments: [`C_lg_${index + 1}`] },
+          }),
+        ),
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let probes: Awaited<ReturnType<typeof runPerBranchRecoveryYieldProbes>>;
+      try {
+        probes = await runPerBranchRecoveryYieldProbes();
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(probes.totalWrites).toBe(3);
+      expect(probes.immediateWrites).toBe(1);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields between reply_pending transitions during recovery', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const tasks = makePublicInboundTasks(3, {
+        idPrefix: 'pending-reply',
+        messageIdPrefix: 'pr-msg',
+        textLen: 256,
+      });
+      writeInboundTasks(tasks);
+      const pendingPath = inboundTaskPath().replace(
+        'github-inbound-tasks.json',
+        'github-pending-deliveries.json',
+      );
+      writeFileSync(
+        pendingPath,
+        `${JSON.stringify(
+          tasks.map((task, index) => ({
+            id: `delivery-${index + 1}`,
+            createdAt: '2026-07-02T10:00:00.000Z',
+            chatId: task.source.chatId,
+            threadId: task.source.threadId,
+            fullText: `pending reply ${index + 1}`,
+            sessionId: `sess-${index + 1}`,
+            sourceMessageId: task.source.messageId,
+          })),
+        )}\n`,
+        'utf-8',
+      );
+
+      const probes = await runPerBranchRecoveryYieldProbes();
+      expect(probes.totalWrites).toBe(3);
+      expect(probes.immediateWrites).toBe(1);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(
+        readInboundTasks().every(
+          (record) => record['state'] === 'reply_pending',
+        ),
+      ).toBe(true);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+    });
+
+    it('yields between bound crash-loop retirements during recovery', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks(
+        Array.from({ length: 3 }, (_, index) =>
+          makeInboundTaskRecord({
+            id: `crash-loop-${index + 1}`,
+            issueNumber: 42,
+            state: 'running',
+            attempts: 2,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `cl-msg-${index + 1}`,
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: `cl-msg-${index + 1}`,
+            },
+            delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+            dedupe: { dispatchedComments: [`C_cl_${index + 1}`] },
+          }),
+        ),
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let probes: Awaited<ReturnType<typeof runPerBranchRecoveryYieldProbes>>;
+      try {
+        probes = await runPerBranchRecoveryYieldProbes();
+      } finally {
+        stderr.mockRestore();
+      }
+
+      // Each crash-loop task writes twice (attempts charge + retire removal).
+      expect(probes.totalWrites).toBe(6);
+      expect(probes.immediateWrites).toBe(2);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields every RECOVERY_YIELD_BUDGET public recovery iterations so probes fire before the pass ends', async () => {
+      // Public tasks take the no-await enqueue branch, so the only yields
+      // inside the loop are the RECOVERY_YIELD_BUDGET cadence. Crossing the
+      // budget twice (256, 512) guarantees a timers phase between yields
+      // while the pass is still in flight (coupled to yieldToEventLoop()'s
+      // setImmediate scheduling).
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = RECOVERY_YIELD_BUDGET * 2 + 88;
+      writeInboundTasks(makePublicInboundTasks(taskCount));
+
+      // No-op the hand-off so the runner never starts: this test pins the
+      // recovery-side budget yield, not the drain. A live runner would keep
+      // rewriting the multi-MB store in the background after the test body
+      // returns and block teardown.
+      const adapterInternals = channel as unknown as {
+        enqueuePublicTask: (task: unknown) => void;
+        readInboundTasks: () => unknown[];
+        recoverInboundTasks: () => Promise<void>;
+      };
+      const enqueueSpy = vi
+        .spyOn(adapterInternals, 'enqueuePublicTask')
+        .mockImplementation(() => {});
+      const originalRead = adapterInternals.readInboundTasks.bind(channel);
+      let readCount = 0;
+      const readSpy = vi
+        .spyOn(adapterInternals, 'readInboundTasks')
+        .mockImplementation(() => {
+          const records = originalRead();
+          readCount += 1;
+          if (readCount === 1) {
+            const end = performance.now() + 2;
+            while (performance.now() < end) {
+              // Cross the 1ms timer floor before the first budget yield even
+              // on a host where parsing 2.5 MB completes under 1ms.
+            }
+          }
+          return records;
+        });
+      let recoveryInFlight = false;
+      let timerFiredMidPass = false;
+      let immediateFiredMidPass = false;
+      const timer = setTimeout(() => {
+        if (recoveryInFlight) timerFiredMidPass = true;
+      }, 1);
+      setImmediate(() => {
+        if (recoveryInFlight) immediateFiredMidPass = true;
+      });
+      recoveryInFlight = true;
+      let enqueueCalls = 0;
+      try {
+        await adapterInternals.recoverInboundTasks();
+        enqueueCalls = enqueueSpy.mock.calls.length;
+      } finally {
+        recoveryInFlight = false;
+        clearTimeout(timer);
+        readSpy.mockRestore();
+        enqueueSpy.mockRestore();
+      }
+
+      expect(timerFiredMidPass).toBe(true);
+      expect(immediateFiredMidPass).toBe(true);
+      expect(enqueueCalls).toBe(taskCount);
+      // Recovery only enqueues public tasks; with the hand-off stubbed the
+      // store is untouched and every task stays durable for the next connect.
+      expect(readInboundTasks()).toHaveLength(taskCount);
+    });
+  });
+
+  describe('static groupPolicy filtering and backlog recovery', () => {
+    it('skips non-allowlisted notifications before fetching comments or persisting tasks', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+
+      const noiseNotifications = Array.from({ length: 22 }, (_, index) =>
+        makeNotification({
+          id: `noise-${index + 1}`,
+          reason: 'subscribed',
+          updated_at: `2026-07-02T10:00:${String(index).padStart(2, '0')}.000Z`,
+          subject: {
+            title: `Noise ${index + 1}`,
+            url: `https://api.github.com/repos/noise/archive/issues/${index + 1}`,
+            type: 'Issue',
+          },
+        }),
+      );
+      const allowedNotification = makeNotification({
+        id: 'allowed-1',
+        reason: 'mention',
+        updated_at: '2026-07-02T10:01:00.000Z',
+        subject: {
+          title: 'Allowed Issue',
+          url: 'https://api.github.com/repos/OWNER/Allowed/issues/77',
+          type: 'Issue',
+        },
+      });
+      mockOctokit.paginate
+        .mockResolvedValueOnce([...noiseNotifications, allowedNotification])
+        .mockResolvedValueOnce([
+          makeComment({ id: 7701, body: '@test-bot please check' }),
+        ]);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      // Only the allowlisted repository (matched case-insensitively) was fetched.
+      const commentCalls = mockOctokit.paginate.mock.calls.filter(
+        (call) => call[0] === mockOctokit.rest.issues.listComments,
+      );
+      expect(commentCalls).toHaveLength(1);
+      expect(commentCalls[0]![1]).toMatchObject({
+        owner: 'OWNER',
+        repo: 'Allowed',
+        issue_number: 77,
+      });
+      expect(mockOctokit.rest.issues.get).not.toHaveBeenCalled();
+      expect(channel.inboundEnvelopes.map((env) => env.chatId)).toEqual([
+        'OWNER/Allowed',
+      ]);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+
+      // Summary warning emitted once rather than 22 per-notification warnings.
+      const skipWarnings = stderrLines.filter((line) =>
+        line.includes('excluded by groupPolicy (group_not_allowlisted)'),
+      );
+      expect(skipWarnings).toEqual([
+        '[Channel:test-github] skipped 22 notification(s) excluded by groupPolicy (group_not_allowlisted)\n',
+      ]);
+
+      // Journal bounds individual rows at 20 and collapses the excess 2.
+      const skippedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(skippedEvents).toHaveLength(21);
+      expect(skippedEvents[20]).toMatchObject({
+        type: 'inbound',
+        outcome: 'skipped',
+        reason: 'group_not_allowlisted',
+        detail: { filtered: 2 },
+      });
+    });
+
+    it('skips all notifications under groupPolicy disabled without API fetches', async () => {
+      await initChannel({ groupPolicy: 'disabled' }, { boundSessions });
+      mockOctokit.paginate.mockResolvedValueOnce([
+        makeNotification({
+          subject: {
+            title: 'Disabled Repo',
+            url: 'https://api.github.com/repos/owner/repo/issues/5',
+            type: 'Issue',
+          },
+        }),
+      ]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(mockOctokit.paginate).toHaveBeenCalledTimes(1);
+      expect(mockOctokit.rest.issues.get).not.toHaveBeenCalled();
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+      expect(stderrLines).toContain(
+        '[Channel:test-github] skipped 1 notification(s) excluded by groupPolicy (group_disabled)\n',
+      );
+      expect(
+        readChannelEvents().filter(
+          (event) => event['reason'] === 'group_disabled',
+        ),
+      ).toHaveLength(1);
+    });
+
+    it('keeps repo_filter and reason_filter precedence over groupPolicy skip', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+          repoFilterMode: 'blocklist',
+          repoFilter: ['noise/blocked'],
+          reasonFilter: ['mention'],
+        },
+        { boundSessions },
+      );
+      mockOctokit.paginate.mockResolvedValueOnce([
+        makeNotification({
+          id: '1',
+          reason: 'subscribed',
+          subject: {
+            title: 'Blocked Repo',
+            url: 'https://api.github.com/repos/noise/blocked/issues/1',
+            type: 'Issue',
+          },
+        }),
+        makeNotification({
+          id: '2',
+          reason: 'subscribed',
+          subject: {
+            title: 'Wrong Reason',
+            url: 'https://api.github.com/repos/noise/other/issues/2',
+            type: 'Issue',
+          },
+        }),
+      ]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await pollOnce();
+      } finally {
+        stderr.mockRestore();
+      }
+      const reasons = readChannelEvents()
+        .filter((event) => event['outcome'] === 'skipped')
+        .map((event) => event['reason']);
+      expect(reasons).toEqual(['repo_filter', 'reason_filter']);
+    });
+
+    it('batch-prunes pre-existing non-allowlisted public backlog tasks in recovery while preserving allowlisted and reply_pending tasks', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+      const noiseTasks = Array.from({ length: 22 }, (_, index) => {
+        const issueNumber = index + 1;
+        return makeInboundTaskRecord({
+          id: `noise-task-${issueNumber}`,
+          issueNumber,
+          source: {
+            chatId: 'noise/archive',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'bob',
+            senderName: 'bob',
+            chatId: 'noise/archive',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+            text: `noise body ${issueNumber}`,
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+            metadata: 'Trigger: subscribed.',
+          },
+          dedupe: { dispatchedBodies: [`noise/archive|issue:${issueNumber}`] },
+        });
+      });
+      const pendingReplyTask = makeInboundTaskRecord({
+        id: 'noise-reply-pending',
+        issueNumber: 500,
+        source: {
+          chatId: 'noise/archive',
+          threadId: 'issue:500',
+          messageId: 'msg-500',
+        },
+        envelope: {
+          channelName: 'test-github',
+          senderId: 'bob',
+          senderName: 'bob',
+          chatId: 'noise/archive',
+          threadId: 'issue:500',
+          messageId: 'msg-500',
+          text: 'already answered before policy changed',
+          isGroup: true,
+          isMentioned: true,
+          isReplyToBot: false,
+          metadata: 'Trigger: mention.',
+        },
+        dedupe: { dispatchedComments: ['C_500'] },
+      });
+      const allowedTask = makeInboundTaskRecord({
+        id: 'allowed-task-1',
+        issueNumber: 99,
+        source: {
+          chatId: 'owner/allowed',
+          threadId: 'issue:99',
+          messageId: 'msg-99',
+        },
+        envelope: {
+          channelName: 'test-github',
+          senderId: 'alice',
+          senderName: 'alice',
+          chatId: 'owner/allowed',
+          threadId: 'issue:99',
+          messageId: 'msg-99',
+          text: 'real task',
+          isGroup: true,
+          isMentioned: true,
+          isReplyToBot: false,
+          metadata: 'Trigger: mention.',
+        },
+        dedupe: { dispatchedComments: ['C_99'] },
+      });
+      writeInboundTasks([...noiseTasks, pendingReplyTask, allowedTask]);
+
+      const pendingPath = inboundTaskPath().replace(
+        'github-inbound-tasks.json',
+        'github-pending-deliveries.json',
+      );
+      writeFileSync(
+        pendingPath,
+        `${JSON.stringify([
+          {
+            id: 'delivery-500',
+            createdAt: '2026-07-02T10:00:00.000Z',
+            chatId: 'noise/archive',
+            threadId: 'issue:500',
+            fullText: 'pending reply text',
+            sessionId: 'sess-500',
+            sourceMessageId: 'msg-500',
+          },
+        ])}\n`,
+        'utf-8',
+      );
+
+      const writeSpy = vi.spyOn(
+        channel as unknown as { writeInboundTasks: (r: unknown[]) => void },
+        'writeInboundTasks',
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      let writeCount = 0;
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+        writeCount = writeSpy.mock.calls.length;
+      } finally {
+        writeSpy.mockRestore();
+        stderr.mockRestore();
+      }
+
+      // 1 write for reply_pending + 1 batched write pruning all 22 noise tasks
+      // + 2 writes for the single allowlisted task (running + removal).
+      expect(writeCount).toBe(4);
+
+      // Only the allowlisted task executed.
+      expect(channel.inboundEnvelopes.map((env) => env.messageId)).toEqual([
+        'msg-99',
+      ]);
+      // Pending final delivery was preserved as reply_pending, not pruned.
+      const remaining = readInboundTasks();
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0]).toMatchObject({
+        id: 'noise-reply-pending',
+        state: 'reply_pending',
+      });
+      // Dedupe keys of pruned tasks were still applied to the cursor.
+      const cursor = (
+        channel as unknown as { cursor: { dispatchedBodies?: string[] } }
+      ).cursor;
+      expect(cursor.dispatchedBodies).toContain('noise/archive|issue:1');
+      expect(cursor.dispatchedBodies).toContain('noise/archive|issue:22');
+      // One summary stderr line + bounded journal (20 individual + 1 collapsed).
+      expect(
+        stderrLines.filter((line) =>
+          line.includes('pruned 22 persisted inbound task(s)'),
+        ),
+      ).toHaveLength(1);
+      expect(
+        stderrLines.filter((line) => line.includes('preflight rejected')),
+      ).toHaveLength(0);
+      const prunedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(prunedEvents).toHaveLength(21);
+      expect(prunedEvents[20]).toMatchObject({
+        reason: 'group_not_allowlisted',
+        detail: { filtered: 2 },
+      });
+    });
+
+    it('fails closed without logging pruned rows or enqueueing public tasks when batch prune write fails', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks([
+        makeInboundTaskRecord({
+          id: 'noise-1',
+          issueNumber: 1,
+          source: {
+            chatId: 'noise/archive',
+            threadId: 'issue:1',
+            messageId: 'issue-body-1',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'bob',
+            senderName: 'bob',
+            chatId: 'noise/archive',
+            threadId: 'issue:1',
+            messageId: 'issue-body-1',
+            text: 'noise',
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+          },
+          dedupe: { dispatchedBodies: ['noise/archive|issue:1'] },
+        }),
+        makeInboundTaskRecord({
+          id: 'allowed-1',
+          issueNumber: 2,
+          source: {
+            chatId: 'owner/allowed',
+            threadId: 'issue:2',
+            messageId: 'msg-2',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'alice',
+            senderName: 'alice',
+            chatId: 'owner/allowed',
+            threadId: 'issue:2',
+            messageId: 'msg-2',
+            text: 'allowed',
+            isGroup: true,
+            isMentioned: true,
+            isReplyToBot: false,
+          },
+          dedupe: { dispatchedComments: ['C_2'] },
+        }),
+      ]);
+
+      const writeSpy = vi
+        .spyOn(
+          channel as unknown as { writeInboundTasks: () => void },
+          'writeInboundTasks',
+        )
+        .mockImplementation(() => {
+          throw new Error('disk full');
+        });
+      // The name promises "without enqueueing public tasks": flushBatchRemovals
+      // throws before the enqueue loop by construction, and a wrongly reordered
+      // enqueue would die at the runner's first write (the spy throws on every
+      // write) before handleInbound — spy on the hand-off directly to catch it.
+      const enqueueSpy = vi.spyOn(
+        channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+        'enqueuePublicTask',
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      let enqueueCalls = 0;
+      try {
+        await expect(
+          (
+            channel as unknown as { recoverInboundTasks: () => Promise<void> }
+          ).recoverInboundTasks(),
+        ).rejects.toThrow('disk full');
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+        enqueueCalls = enqueueSpy.mock.calls.length;
+      } finally {
+        writeSpy.mockRestore();
+        enqueueSpy.mockRestore();
+        stderr.mockRestore();
+      }
+
+      expect(enqueueCalls).toBe(0);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(
+        stderrLines.filter((line) => line.includes('pruned')),
+      ).toHaveLength(0);
+      expect(
+        readChannelEvents().filter(
+          (event) => event['reason'] === 'group_not_allowlisted',
+        ),
+      ).toHaveLength(0);
+    });
+
+    it('emits one prune summary and enforces the per-poll journal bound when denied public tasks interleave with bound-session tasks', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+
+      const pairCount = 25;
+      const interleaved: Array<ReturnType<typeof makeInboundTaskRecord>> = [];
+      for (let i = 1; i <= pairCount; i++) {
+        interleaved.push(
+          makeInboundTaskRecord({
+            id: `noise-interleaved-${i}`,
+            issueNumber: i,
+            source: {
+              chatId: 'noise/archive',
+              threadId: `issue:${i}`,
+              messageId: `issue-body-${i}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'bob',
+              senderName: 'bob',
+              chatId: 'noise/archive',
+              threadId: `issue:${i}`,
+              messageId: `issue-body-${i}`,
+              text: `noise ${i}`,
+              isGroup: true,
+              isMentioned: false,
+              isReplyToBot: false,
+              metadata: 'Trigger: subscribed.',
+            },
+            dedupe: { dispatchedBodies: [`noise/archive|issue:${i}`] },
+          }),
+          makeInboundTaskRecord({
+            id: `bound-interleaved-${i}`,
+            issueNumber: 42,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${i}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${i}`,
+              text: `bound comment ${i}`,
+              isGroup: true,
+              isMentioned: true,
+              isExplicitMention: true,
+              isReplyToBot: false,
+              metadata: 'Trigger: mention.',
+            },
+            delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+            dedupe: { dispatchedComments: [`IC_bound_${i}`] },
+          }),
+        );
+      }
+      writeInboundTasks(interleaved);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(pairCount);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+
+      const pruneSummaries = stderrLines.filter((line) =>
+        line.includes('persisted inbound task(s) excluded by groupPolicy'),
+      );
+      expect(pruneSummaries).toEqual([
+        `[Channel:test-github] pruned ${pairCount} persisted inbound task(s) excluded by groupPolicy (group_not_allowlisted)\n`,
+      ]);
+
+      const prunedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(prunedEvents).toHaveLength(21);
+      expect(prunedEvents[20]).toMatchObject({
+        type: 'inbound',
+        outcome: 'skipped',
+        reason: 'group_not_allowlisted',
+        detail: { filtered: pairCount - 20 },
+      });
+    });
+
+    it('exempts privateOnly tasks from the recovery prune and retires them privately', async () => {
+      // A mention-waived task persisted while its repository was admitted,
+      // recovered after the repository left the allowlist: the privateOnly
+      // exemption must keep it out of the groupPolicy prune so it leaves
+      // through the private-only retire path with its own journal row.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks([
+        makeInboundTaskRecord({
+          id: 'private-only-1',
+          issueNumber: 7,
+          privateOnly: true,
+          source: {
+            chatId: 'noise/archive',
+            threadId: 'issue:7',
+            messageId: '7001',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'alice',
+            senderName: 'alice',
+            chatId: 'noise/archive',
+            threadId: 'issue:7',
+            messageId: '7001',
+            text: 'mention-waived comment',
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+            metadata: 'Trigger: comment-watch.',
+          },
+          dedupe: { dispatchedComments: ['C_7001'] },
+        }),
+        makeInboundTaskRecord({
+          id: 'noise-public-1',
+          issueNumber: 8,
+          source: {
+            chatId: 'noise/archive',
+            threadId: 'issue:8',
+            messageId: 'issue-body-8',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'bob',
+            senderName: 'bob',
+            chatId: 'noise/archive',
+            threadId: 'issue:8',
+            messageId: 'issue-body-8',
+            text: 'overheard body',
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+            metadata: 'Trigger: subscribed.',
+          },
+          dedupe: { dispatchedBodies: ['noise/archive|issue:8'] },
+        }),
+      ]);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      // Store cleared (unlinkSync when empty); the private_only_no_target
+      // journal row below proves the private retire path ran after removal.
+      expect(existsSync(inboundTaskPath())).toBe(false);
+      const events = readChannelEvents();
+      const denied = events.filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({ messageId: 'issue-body-8' });
+      const privateRows = events.filter(
+        (event) => event['reason'] === 'private_only_no_target',
+      );
+      expect(privateRows).toHaveLength(1);
+      expect(privateRows[0]).toMatchObject({
+        type: 'task',
+        outcome: 'retired',
+        messageId: '7001',
+      });
+      expect(
+        stderrLines.some((line) =>
+          line.includes('retiring without public fallback'),
+        ),
+      ).toBe(true);
+      expect(
+        stderrLines.filter((line) =>
+          line.includes('pruned 1 persisted inbound task(s)'),
+        ),
+      ).toHaveLength(1);
     });
   });
 
@@ -12263,29 +13618,43 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       expect(text).toContain('sessionPrWatch');
     });
 
-    it('names the two retired limit knobs in the deprecation warning', async () => {
-      // Both knobs are honoured nowhere now: a silent acceptance would leave
-      // an operator who tuned the cap or disabled the reserve gate with no
-      // signal at all.
-      const previous = channel;
-      previous?.disconnect();
-      channel = new TestableGithubChannel(
-        'test-github',
-        makeConfig({ prWatchBudgetReserve: 0 }),
-        makeBridge(),
-        { boundSessions },
-      );
-      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-      let text = '';
-      try {
-        await channel.connect();
-      } finally {
-        text = stderr.mock.calls.map((call) => String(call[0])).join('');
-        stderr.mockRestore();
-      }
-      expect(text).toContain('prWatchBudgetReserve');
-      expect(text).toContain('ignored');
-    });
+    it.each([
+      ['prWatchLimit only', { prWatchLimit: 5 }],
+      ['prWatchBudgetReserve only', { prWatchBudgetReserve: 0 }],
+      ['both knobs', { prWatchLimit: 5, prWatchBudgetReserve: 0 }],
+    ])(
+      'names all four deprecated keys in the deprecation warning (%s)',
+      async (_label, knobs) => {
+        // Both knobs are honoured nowhere now: a silent acceptance would leave
+        // an operator who tuned the cap or disabled the reserve gate with no
+        // signal at all. Each knob alone must warn, so neither can be dropped
+        // from the predicate or from the message unnoticed.
+        const previous = channel;
+        previous?.disconnect();
+        channel = new TestableGithubChannel(
+          'test-github',
+          makeConfig(knobs),
+          makeBridge(),
+          { boundSessions },
+        );
+        const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+        let text = '';
+        try {
+          await channel.connect();
+        } finally {
+          text = stderr.mock.calls.map((call) => String(call[0])).join('');
+          stderr.mockRestore();
+        }
+        expect(text).toContain('prWatchEvents');
+        expect(text).toContain('watch:*');
+        expect(text).toContain('prWatchLimit');
+        expect(text).toContain('prWatchBudgetReserve');
+        expect(text).toContain('ignored');
+        expect(text).toContain('built-in budget');
+        // One warning, not one per key.
+        expect(text.split('are deprecated').length - 1).toBe(1);
+      },
+    );
 
     it('decouples the notification cursor from bound backpressure (F2)', async () => {
       await initChannel({ deliverToBoundSessions: true }, { boundSessions });
@@ -18974,7 +20343,14 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
     });
 
     it('caps the reported session count at the retention cap', async () => {
-      await initChannel({ deliverToBoundSessions: true }, { boundSessions });
+      // Disable unrelated PR comment watch so polling 1,100 distinct PRs does
+      // not run 1,100 synchronous savePrWatchState() rewrites on the first pass
+      // (which pushed this refreshBoundSessions() test over the 5s timeout on
+      // slower container filesystems).
+      await initChannel(
+        { deliverToBoundSessions: true, prCommentWatch: false },
+        { boundSessions },
+      );
       // Nine partial scans list 1100 sessions each (listed rows are never
       // capped); the tenth lists NOTHING, so retention holds the newest 1024
       // (MAX_PARTIAL_RETAINED) of the 1100 and prunes the rest — exactly when
@@ -22459,6 +23835,743 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         expect(deliveredTo).not.toContain('author-A');
       });
 
+      it('does not retarget an untargeted backpressure task to its excluded author under a partial snapshot (R1-6)', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'fix:comment': 'Address the findings.' },
+          },
+          { boundSessions },
+        );
+        const prEntry = {
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role: 'fix',
+        };
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-author-only',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_666',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_666',
+              text: 'Author self-comment',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_666'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [prEntry],
+            }),
+          ],
+          partial: true,
+        });
+        const recovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        expect(channel.inboundEnvelopes).toHaveLength(0);
+        const remaining = readInboundTasks();
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0]).toMatchObject({
+          id: 'bp-author-only',
+          backpressure: true,
+        });
+        expect(remaining[0]!['delivery']).toBeUndefined();
+      });
+
+      it('filters excluded authors and propagates authorExclude to retargeted fan-out siblings (R1-6)', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+              'verify:comment': 'Verify it.',
+            },
+          },
+          { boundSessions },
+        );
+        const makePr = (role: 'fix' | 'review' | 'verify') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-fanout-exclude',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_667',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_667',
+              text: 'Comment from author-A',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_667'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [makePr('fix')],
+            }),
+            makeBinding({
+              sessionId: 'reviewer-R',
+              updatedAt: '2026-07-02T00:00:00.000Z',
+              prs: [makePr('review')],
+            }),
+            makeBinding({
+              sessionId: 'verifier-V',
+              updatedAt: '2026-07-01T00:00:00.000Z',
+              prs: [makePr('verify')],
+            }),
+          ],
+          partial: false,
+        });
+        const recovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+
+        const deliveredTo = boundSessions.deliverPrompt.mock.calls.map(
+          (call) => call[0],
+        );
+        expect(deliveredTo).toEqual(['reviewer-R']);
+        expect(deliveredTo).not.toContain('author-A');
+        const sibling = readInboundTasks().find(
+          (record) =>
+            (record['delivery'] as { sessionId?: string } | undefined)
+              ?.sessionId === 'verifier-V',
+        );
+        expect(sibling).toBeDefined();
+        expect(sibling!['authorExclude']).toEqual(['author-A']);
+      });
+
+      it('does not retarget a legacy backpressure task to its excluded author under a partial snapshot (R1-6)', async () => {
+        await initChannel({ ...commentWatchConfig }, { boundSessions });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-legacy-author',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_668',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_668',
+              text: 'Legacy author comment',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_668'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [
+                {
+                  number: 42,
+                  url: 'https://github.com/owner/repo/pull/42',
+                  state: 'open',
+                },
+              ],
+            }),
+          ],
+          partial: true,
+        });
+        const recovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        const remaining = readInboundTasks();
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0]!['delivery']).toBeUndefined();
+
+        // Once the snapshot becomes complete with only the excluded author
+        // following, legacy recovery retires the task inline via
+        // retireBoundTask (not via publicTasksToEnqueue -> retirePrivateOnly).
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [
+                {
+                  number: 42,
+                  url: 'https://github.com/owner/repo/pull/42',
+                  state: 'open',
+                },
+              ],
+            }),
+          ],
+          partial: false,
+        });
+        const enqueueSpy = vi.spyOn(
+          channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+          'enqueuePublicTask',
+        );
+        try {
+          await recovery.refreshBoundSessions();
+          await recovery.recoverInboundTasks();
+          await channel.whenPublicTasksIdle();
+          expect(enqueueSpy).not.toHaveBeenCalled();
+        } finally {
+          enqueueSpy.mockRestore();
+        }
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        expect(channel.inboundEnvelopes).toHaveLength(0);
+        expect(existsSync(inboundTaskPath())).toBe(false);
+        expect(readFileSync(boundDeadLetterPath(), 'utf-8')).toContain(
+          'all matching bound sessions authored this comment (authorExclude)',
+        );
+      });
+
+      it('excludes the author before selecting same-role or legacy winners during recovery retarget and retires author-only complete snapshots inline', async () => {
+        // Role-aware: author-A is newer than fixer-B in the same role;
+        // recovery must exclude author-A before folding per-role winners so
+        // fixer-B receives the comment instead of being dropped.
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'fix:comment': 'Fix it.' },
+          },
+          { boundSessions },
+        );
+        const fixPr = {
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role: 'fix',
+        };
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-same-role-peer',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_669',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_669',
+              text: 'Same-role peer should still receive',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_669'] },
+          }),
+        ]);
+        // Use partial: true so delivery-time revalidateBoundTarget cannot mask
+        // a wrong retarget winner: recovery itself must exclude author-A before
+        // folding per-role winners, picking fixer-B directly.
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [fixPr],
+            }),
+            makeBinding({
+              sessionId: 'fixer-B',
+              updatedAt: '2026-07-02T00:00:00.000Z',
+              prs: [fixPr],
+            }),
+          ],
+          partial: true,
+        });
+        const recovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        expect(
+          boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
+        ).toEqual(['fixer-B']);
+
+        // Role-aware complete snapshot with ONLY author-A following: must
+        // retire inline with the authorExclude dead-letter reason, never
+        // enqueuing to the public runner.
+        boundSessions.deliverPrompt.mockClear();
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-role-author-only-complete',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_670',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_670',
+              text: 'Only author follows',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_670'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [fixPr],
+            }),
+          ],
+          partial: false,
+        });
+        const enqueueSpy = vi.spyOn(
+          channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+          'enqueuePublicTask',
+        );
+        try {
+          await recovery.refreshBoundSessions();
+          await recovery.recoverInboundTasks();
+          expect(enqueueSpy).not.toHaveBeenCalled();
+        } finally {
+          enqueueSpy.mockRestore();
+        }
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        expect(existsSync(inboundTaskPath())).toBe(false);
+        expect(readFileSync(boundDeadLetterPath(), 'utf-8')).toContain(
+          'all matching bound sessions authored this comment (authorExclude)',
+        );
+
+        // Legacy mode with author-A (newer) + peer-B (older): must pick peer-B.
+        await initChannel({ ...commentWatchConfig }, { boundSessions });
+        boundSessions.deliverPrompt.mockClear();
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-legacy-peer',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_671',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_671',
+              text: 'Legacy peer should still receive',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_671'] },
+          }),
+        ]);
+        const untypedPr = {
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+        };
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [untypedPr],
+            }),
+            makeBinding({
+              sessionId: 'peer-B',
+              updatedAt: '2026-07-02T00:00:00.000Z',
+              prs: [untypedPr],
+            }),
+          ],
+          // partial: true mirrors the role-aware arm above so delivery-time
+          // revalidation cannot mask a regression in recovery retargeting.
+          partial: true,
+        });
+        const legacyRecovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await legacyRecovery.refreshBoundSessions();
+        await legacyRecovery.recoverInboundTasks();
+        expect(
+          boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
+        ).toEqual(['peer-B']);
+      });
+
+      it('persists excludeSessionIds on an untargeted claim during partial snapshots so recovery never hands the comment back to its author', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'fix:comment': 'Fix it.' },
+          },
+          { boundSessions },
+        );
+        const fixPr = {
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role: 'fix',
+        };
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [fixPr],
+            }),
+          ],
+          partial: true,
+        });
+        const internals = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          dispatchEnvelope: (
+            envelope: Envelope,
+            issueNumber: number,
+            dedupe: Record<string, string[]>,
+            privateOnly?: boolean,
+            excludeSessionIds?: ReadonlySet<string>,
+          ) => Promise<boolean>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await internals.refreshBoundSessions();
+        const envelope: Envelope = {
+          ...makeInboundTaskRecord().envelope,
+          threadId: 'pr:42',
+          messageId: 'IC_672',
+          text: 'Second author comment after earlier Gone+partial',
+          metadata: 'Trigger: comment.',
+        };
+        const settled = await internals.dispatchEnvelope(
+          envelope,
+          42,
+          { dispatchedComments: ['IC_672'] },
+          true,
+          new Set(['author-A']),
+        );
+        expect(settled).toBe(false);
+        const persisted = readInboundTasks();
+        expect(persisted).toHaveLength(1);
+        expect(persisted[0]!['authorExclude']).toEqual(['author-A']);
+        expect(persisted[0]!['backpressure']).toBe(true);
+
+        // Next recovery with author-A still following must never deliver back
+        // to author-A.
+        await internals.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [
+          'legacy + requireBoundWatch',
+          { ...commentWatchConfig, requireBoundWatch: true },
+        ],
+        [
+          'legacy without requireBoundWatch',
+          { ...commentWatchConfig, requireBoundWatch: false },
+        ],
+        [
+          'role-aware with matching template',
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'fix:comment': 'Fix it.' },
+          },
+        ],
+      ])(
+        'journals comment_watch_no_target (not no_role_matched) when dispatchEnvelope excludes the only follower (%s)',
+        async (_label, cfg) => {
+          await initChannel(cfg, { boundSessions });
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [
+              makeBinding({
+                sessionId: 'author-A',
+                updatedAt: '2026-07-03T00:00:00.000Z',
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/owner/repo/pull/42',
+                    state: 'open',
+                    role: 'fix',
+                  },
+                ],
+              }),
+            ],
+            partial: false,
+          });
+          const internals = channel as unknown as {
+            refreshBoundSessions: () => Promise<void>;
+            dispatchEnvelope: (
+              envelope: Envelope,
+              issueNumber: number,
+              dedupe: Record<string, string[]>,
+              privateOnly?: boolean,
+              excludeSessionIds?: ReadonlySet<string>,
+            ) => Promise<boolean>;
+          };
+          await internals.refreshBoundSessions();
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockReturnValue(true);
+          let stderrLines: string[] = [];
+          try {
+            const settled = await internals.dispatchEnvelope(
+              {
+                ...makeInboundTaskRecord().envelope,
+                threadId: 'pr:42',
+                messageId: 'IC_674',
+                text: 'Only author follows',
+                metadata: 'Trigger: comment.',
+              },
+              42,
+              { dispatchedComments: ['IC_674'] },
+              true,
+              new Set(['author-A']),
+            );
+            expect(settled).toBe(true);
+            stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          expect(existsSync(inboundTaskPath())).toBe(false);
+          expect(
+            stderrLines.some((line) => line.includes('authorExclude')),
+          ).toBe(true);
+          expect(
+            stderrLines.some((line) => line.includes('boundSessionActions')),
+          ).toBe(false);
+          const events = readChannelEvents();
+          expect(
+            events.filter((e) => e['reason'] === 'comment_watch_no_target'),
+          ).toHaveLength(1);
+          expect(
+            events.filter((e) => e['reason'] === 'no_role_matched'),
+          ).toHaveLength(0);
+        },
+      );
+
+      it('removes an already-audited backpressure task before retargeting so no bound sibling tasks are claimed', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+            },
+          },
+          { boundSessions },
+        );
+        const makePr = (role: 'fix' | 'review') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({ sessionId: 'fixer-1', prs: [makePr('fix')] }),
+            makeBinding({ sessionId: 'reviewer-1', prs: [makePr('review')] }),
+          ],
+          partial: false,
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-already-audited',
+            issueNumber: 42,
+            state: 'running',
+            backpressure: true,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_673',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_673',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_673'] },
+          }),
+        ]);
+        const auditPath = inboundTaskPath().replace(
+          'github-inbound-tasks.json',
+          'github-audit.jsonl',
+        );
+        writeFileSync(
+          auditPath,
+          `${JSON.stringify({
+            ts: '2026-07-02T10:01:00.000Z',
+            repository: 'owner/repo',
+            threadId: 'pr:42',
+            sourceMessageId: 'IC_673',
+            outcome: 'posted',
+          })}\n`,
+          'utf-8',
+        );
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        expect(existsSync(inboundTaskPath())).toBe(false);
+      });
+
+      it('transitions a backpressure task with a matching pending delivery to reply_pending before retargeting so no bound delivery or sibling task runs', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+            },
+          },
+          { boundSessions },
+        );
+        const makePr = (role: 'fix' | 'review') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({ sessionId: 'fixer-1', prs: [makePr('fix')] }),
+            makeBinding({ sessionId: 'reviewer-1', prs: [makePr('review')] }),
+          ],
+          partial: false,
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-has-pending-delivery',
+            issueNumber: 42,
+            state: 'running',
+            backpressure: true,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_674',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_674',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_674'] },
+          }),
+        ]);
+        const pendingPath = inboundTaskPath().replace(
+          'github-inbound-tasks.json',
+          'github-pending-deliveries.json',
+        );
+        writeFileSync(
+          pendingPath,
+          `${JSON.stringify([
+            {
+              id: 'pending-delivery-674',
+              createdAt: '2026-07-02T10:01:00.000Z',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              fullText: 'Already generated public reply',
+              sessionId: 'public-sess-1',
+              sourceMessageId: 'IC_674',
+            },
+          ])}\n`,
+          'utf-8',
+        );
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        const persisted = readInboundTasks();
+        expect(persisted).toHaveLength(1);
+        expect(persisted[0]!['id']).toBe('bp-has-pending-delivery');
+        expect(persisted[0]!['state']).toBe('reply_pending');
+        expect(persisted[0]!['delivery']).toBeUndefined();
+        expect(persisted[0]!['envelope']).toBeUndefined();
+      });
+
       it.each([
         // The silent shapes matter most: a string is iterable and null is
         // defaulted away, so neither throws at the delivery loop — they just
@@ -22970,26 +25083,64 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       });
 
       it('caps a deliverable burst at the batch size and resumes before the tail', async () => {
-        // 21 deliverable comments (none self-authored) must enter the capped
-        // branch: 20 dispatch this pass, and the cursor resumes before the last
-        // processed comment so the tail drains next pass instead of dropping.
+        // Two PRs with 15 deliverable comments each (within the per-comment
+        // pass cap, so no digest): the pass-wide budget of 20 lets the first
+        // PR deliver all 15, then caps the second at the remaining 5, and the
+        // second cursor resumes before its last processed comment so the tail
+        // drains next pass instead of dropping. (A burst OVER the cap digests
+        // instead — pinned by the comment-digest suite.)
         await initChannel(commentWatchConfig, { boundSessions });
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              prs: [
+                {
+                  number: 42,
+                  url: 'https://github.com/owner/repo/pull/42',
+                  state: 'open',
+                },
+                {
+                  number: 43,
+                  url: 'https://github.com/owner/repo/pull/43',
+                  state: 'open',
+                },
+              ],
+            }),
+          ],
+          partial: false,
+        });
         boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
-        seedCommentBaseline();
-        routeCommentPaginate();
-        const burst = Array.from({ length: 21 }, (_, i) => ({
-          id: 1000 + i,
-          node_id: `IC_${1000 + i}`,
-          body: `finding ${i}`,
-          created_at: `2026-07-02T10:00:${String(i).padStart(2, '0')}.000Z`,
-          user: { login: 'test-bot' },
-        }));
-        mockOctokit.rest.issues.listComments.mockResolvedValue(burst);
-        mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+        const seeded = {
+          commentBaseline: '2026-07-01T00:00:00.000Z',
+          commentSince: '2026-07-01T00:00:00.000Z',
+          commentLastFetchAt: 0,
+        };
+        seedWatchState({
+          'owner/repo#42': { ...seeded },
+          'owner/repo#43': { ...seeded },
+        });
+        const burstFor = (pr: number) =>
+          Array.from({ length: 15 }, (_, i) => ({
+            id: pr * 1000 + i,
+            node_id: `IC_${pr}_${i}`,
+            body: `finding ${i}`,
+            created_at: `2026-07-02T10:00:${String(i).padStart(2, '0')}.000Z`,
+            user: { login: 'test-bot' },
+          }));
+        mockOctokit.paginate.mockImplementation(
+          async (_fn: unknown, params: Record<string, unknown> = {}) => {
+            if ('pull_number' in params) return [];
+            if ('issue_number' in params)
+              return params['issue_number'] === 42
+                ? burstFor(42)
+                : burstFor(43);
+            return [];
+          },
+        );
         await pollOnce();
         expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(20);
-        expect(readWatchState().entries['owner/repo#42']!['commentSince']).toBe(
-          '2026-07-02T10:00:18.000Z',
+        expect(readWatchState().entries['owner/repo#43']!['commentSince']).toBe(
+          '2026-07-02T10:00:03.000Z',
         );
       });
 
@@ -23234,9 +25385,10 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       });
 
       it('shares one burst budget across watched PRs in a pass', async () => {
-        // Two due PRs with 21 deliverable comments each: a per-PR cap would
-        // claim 40 tasks in one poll; the pass-wide budget claims 20 and leaves
-        // the second PR's cursor untouched so its tail resumes next pass.
+        // Two due PRs with 20 deliverable comments each (within the per-comment
+        // cap, so no digest): a per-PR cap would claim 40 tasks in one poll; the
+        // pass-wide budget claims 20 and leaves the second PR's cursor untouched
+        // so its tail resumes next pass.
         await initChannel(commentWatchConfig, { boundSessions });
         boundSessions.listPrBindings.mockResolvedValue({
           bindings: [
@@ -23268,7 +25420,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
           'owner/repo#43': { ...seeded },
         });
         const burstFor = (pr: number) =>
-          Array.from({ length: 21 }, (_, i) => ({
+          Array.from({ length: 20 }, (_, i) => ({
             id: pr * 1000 + i,
             node_id: `IC_${pr}_${i}`,
             body: `finding ${i}`,
@@ -23310,6 +25462,2402 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
           'FINAL-ACTIONABLE-STEP',
         );
+      });
+      describe('comment digest (startup backlog)', () => {
+        const commentOnlyConfig = {
+          deliverToBoundSessions: true,
+          prCommentWatch: true,
+        };
+
+        function seedCommentEntry(
+          overrides: Record<string, unknown> = {},
+        ): void {
+          seedWatchState({
+            'owner/repo#42': {
+              commentBaseline: '2026-07-01T00:00:00.000Z',
+              commentSince: '2026-07-01T00:00:00.000Z',
+              commentLastFetchAt: 0,
+              ...overrides,
+            },
+          });
+        }
+
+        function gapComments(count: number) {
+          return Array.from({ length: count }, (_, i) => ({
+            id: 555 + i,
+            node_id: `IC_${555 + i}`,
+            body: `gap finding ${i}`,
+            created_at: `2026-07-02T10:00:${String(i).padStart(2, '0')}.000Z`,
+            user: { login: 'test-bot' },
+          }));
+        }
+
+        function setLastPollAt(value: string | undefined): void {
+          (
+            channel as unknown as { cursor: { lastPollAt?: string } }
+          ).cursor.lastPollAt = value;
+        }
+
+        function readCursor(): {
+          dispatchedComments?: string[];
+          lastPollAt?: string;
+        } {
+          return (
+            channel as unknown as {
+              cursor: { dispatchedComments?: string[]; lastPollAt?: string };
+            }
+          ).cursor;
+        }
+
+        it('digests the comment backlog into one prompt after a downtime gap', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          const prompt = boundSessions.deliverPrompt.mock
+            .calls[0]![1] as string;
+          expect(prompt).toContain('Offline backlog: 3');
+          expect(prompt).toContain('gap finding 2');
+          expect(prompt).toContain('issuecomment-557');
+          expect(readCursor().dispatchedComments).toEqual(
+            expect.arrayContaining(['IC_555', 'IC_556', 'IC_557']),
+          );
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).not.toBe('2026-07-01T00:00:00.000Z');
+        });
+
+        it('delivers per comment when the heartbeat shows no gap', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(3);
+          for (const call of boundSessions.deliverPrompt.mock.calls) {
+            expect(call[1] as string).not.toContain('Offline backlog');
+          }
+        });
+
+        it('delivers per comment on a legacy cursor without lastPollAt', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          // initChannel's cursor has no lastPollAt: the upgrade poll must not
+          // fabricate a gap.
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(3);
+          expect(readCursor().lastPollAt).toBeDefined();
+        });
+
+        it('scales the gap threshold with the poll interval', async () => {
+          await initChannel(
+            { ...commentOnlyConfig, pollInterval: 3600000 },
+            { boundSessions },
+          );
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          // 2h gap < 5 × 1h interval: no digest.
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(3);
+        });
+
+        it('stays silent on a first observation even under a gap', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          // No watch entry: the first observation baselines silently.
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentBaseline'],
+          ).toBeDefined();
+        });
+
+        it('drops author-owned comments before digesting and journals them', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi
+            .fn()
+            .mockResolvedValue(new Set(['ic:555']));
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+
+          // The sole target authored IC_555: it is filtered at the deliverable
+          // stage (with a journal row) and the digest carries the remaining two.
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          const prompt = boundSessions.deliverPrompt.mock
+            .calls[0]![1] as string;
+          expect(prompt).toContain('Offline backlog: 2');
+          expect(prompt).toContain('gap finding 1');
+          expect(prompt).not.toContain('gap finding 0');
+          expect(
+            readChannelEvents().filter(
+              (e) => e['reason'] === 'comment_watch_no_target',
+            ),
+          ).toHaveLength(1);
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).not.toBe('2026-07-01T00:00:00.000Z');
+        });
+
+        it('mutual authorship still delivers the digest to both roles', async () => {
+          await initChannel(
+            {
+              ...commentOnlyConfig,
+              boundSessionActions: {
+                'fix:default': 'Handle the fix side.',
+                'verify:default': 'Handle the verify side.',
+              },
+            },
+            { boundSessions },
+          );
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [
+              makeBinding({
+                sessionId: 'fix-session',
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/owner/repo/pull/42',
+                    state: 'open',
+                    role: 'fix',
+                  },
+                ],
+              }),
+              makeBinding({
+                sessionId: 'verify-session',
+                updatedAt: '2026-07-02T00:00:00.000Z',
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/owner/repo/pull/42',
+                    state: 'open',
+                    role: 'verify',
+                  },
+                ],
+              }),
+            ],
+            partial: false,
+          });
+          boundSessions.postedCommentIds = vi
+            .fn()
+            .mockImplementation(async (sessionId: string) =>
+              sessionId === 'fix-session'
+                ? new Set(['ic:555'])
+                : new Set(['ic:556']),
+            );
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+
+          // Mutual authorship: each role wrote ONE member, neither wrote them
+          // all, so neither is excluded — both receive the full digest. The
+          // old union exclusion consumed the whole bundle with zero prompts.
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(2);
+          const recipients = boundSessions.deliverPrompt.mock.calls.map(
+            (call) => call[0] as string,
+          );
+          expect(recipients.sort()).toEqual(['fix-session', 'verify-session']);
+          for (const call of boundSessions.deliverPrompt.mock.calls) {
+            const prompt = call[1] as string;
+            expect(prompt).toContain('Offline backlog: 3');
+            expect(prompt).toContain('gap finding 0');
+            expect(prompt).toContain('gap finding 1');
+            expect(prompt).toContain('gap finding 2');
+          }
+        });
+
+        it('holds commentSince when the digest dispatch is refused', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          // A directory where the publication audit belongs refuses the
+          // dispatch without a durable claim.
+          const auditPath = inboundTaskPath().replace(
+            'github-inbound-tasks.json',
+            'github-audit.jsonl',
+          );
+          mkdirSync(auditPath, { recursive: true });
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).toBe('2026-07-01T00:00:00.000Z');
+          // The refused dispatch keeps the arm: once the audit is readable
+          // again, the next pass digests instead of flooding per comment.
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(true);
+          rmSync(auditPath, { recursive: true, force: true });
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+        });
+
+        it('keeps digest mode across an aborted pass and clears it after a complete one', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [
+              makeBinding({
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/owner/repo/pull/42',
+                    state: 'open',
+                  },
+                  {
+                    number: 43,
+                    url: 'https://github.com/owner/repo/pull/43',
+                    state: 'open',
+                  },
+                ],
+              }),
+            ],
+            partial: false,
+          });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          const seeded = {
+            headSha: 'sha-1',
+            prState: 'open',
+            commentBaseline: '2026-07-01T00:00:00.000Z',
+            commentSince: '2026-07-01T00:00:00.000Z',
+            commentLastFetchAt: 0,
+          };
+          seedWatchState({
+            'owner/repo#42': { ...seeded },
+            'owner/repo#43': { ...seeded },
+          });
+          mockPull({});
+          const commentsFor = (pr: number) =>
+            Array.from({ length: 2 }, (_, i) => ({
+              id: pr * 100 + i,
+              node_id: `IC_${pr}_${i}`,
+              body: `pr ${pr} finding ${i}`,
+              created_at: `2026-07-02T10:00:0${i}.000Z`,
+              user: { login: 'test-bot' },
+            }));
+          // Pass 1: PR 42's fetch hits a shared rate limit, aborting the pass
+          // before PR 43 is reached.
+          mockOctokit.paginate.mockImplementation(
+            async (_fn: unknown, params: Record<string, unknown> = {}) => {
+              if ('pull_number' in params) return [];
+              if ('issue_number' in params) {
+                if (params['issue_number'] === 42) {
+                  throw Object.assign(new Error('rate limited'), {
+                    status: 429,
+                  });
+                }
+                return commentsFor(43);
+              }
+              return [];
+            },
+          );
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          expect(
+            readWatchState().entries['owner/repo#43']!['commentSince'],
+          ).toBe('2026-07-01T00:00:00.000Z');
+
+          // Pass 2: the condition clears; BOTH PRs still digest.
+          mockOctokit.paginate.mockImplementation(
+            async (_fn: unknown, params: Record<string, unknown> = {}) => {
+              if ('pull_number' in params) return [];
+              if ('issue_number' in params)
+                return commentsFor(Number(params['issue_number']));
+              return [];
+            },
+          );
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(2);
+          for (const call of boundSessions.deliverPrompt.mock.calls) {
+            expect(call[1] as string).toContain('Offline backlog: 2');
+          }
+
+          // Pass 3: digest mode is cleared; a new comment delivers individually.
+          const state = (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState;
+          state.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          mockOctokit.rest.issues.listComments.mockResolvedValue([
+            {
+              id: 999,
+              node_id: 'IC_999',
+              body: 'fresh comment',
+              created_at: '2026-07-02T11:00:00.000Z',
+              user: { login: 'test-bot' },
+            },
+          ]);
+          mockOctokit.paginate.mockImplementation(
+            async (_fn: unknown, params: Record<string, unknown> = {}) => {
+              if ('pull_number' in params) return [];
+              if ('issue_number' in params)
+                return params['issue_number'] === 42
+                  ? mockOctokit.rest.issues.listComments()
+                  : [];
+              return [];
+            },
+          );
+          await pollOnce();
+          const lastCall =
+            boundSessions.deliverPrompt.mock.calls[
+              boundSessions.deliverPrompt.mock.calls.length - 1
+            ]!;
+          expect(lastCall[1] as string).toContain('New comment by @test-bot');
+          expect(lastCall[1] as string).not.toContain('Offline backlog');
+        });
+
+        it('renders the digest lead in Chinese under the zh locale', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions, locale: 'zh' });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(2),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            '离线积压：自上次成功轮询以来 PR 新增 2 条评论：',
+          );
+        });
+
+        it('renders the zh size-arm neutral lead and omission notice', async () => {
+          // A size-triggered digest on a healthy heartbeat must use the neutral
+          // zh lead (no outage claimed) and the zh omission notice for the tail.
+          await initChannel(commentOnlyConfig, { boundSessions, locale: 'zh' });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(25),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          const body = boundSessions.deliverPrompt.mock.calls[0]![1] as string;
+          expect(body).toContain('评论积压：本 PR 新增 25 条评论：');
+          expect(body).toContain('本摘要因篇幅省略了 5 条评论，将分批摘要补投');
+          expect(body).not.toContain('离线积压');
+        });
+
+        it('validateCursor drops a malformed lastPollAt and keeps a valid one', async () => {
+          await initChannel(watchConfig, { boundSessions });
+          const validate = (p: unknown) =>
+            (
+              channel as unknown as {
+                validateCursor: (x: unknown) => { lastPollAt?: string } | null;
+              }
+            ).validateCursor(p);
+          for (const bad of [123, 'not-a-date', '', null, {}]) {
+            const result = validate({
+              lastProcessedAt: '2026-07-01T00:00:00.000Z',
+              lastPollAt: bad,
+            });
+            expect(result).not.toBeNull();
+            expect(result!.lastPollAt).toBeUndefined();
+          }
+          const ok = validate({
+            lastProcessedAt: '2026-07-01T00:00:00.000Z',
+            lastPollAt: '2026-07-01T00:00:00.000Z',
+          });
+          expect(ok!.lastPollAt).toBe('2026-07-01T00:00:00.000Z');
+        });
+
+        it('a future heartbeat (clock skew) does not trigger the digest', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() + 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(1),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).not.toContain(
+            'Offline backlog',
+          );
+        });
+
+        it('a 25-member digest omits the oldest five visibly', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            Array.from({ length: 25 }, (_, i) => ({
+              id: 600 + i,
+              node_id: `IC_${600 + i}`,
+              body: `member-${i}`,
+              created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+              user: { login: 'test-bot' },
+            })),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          const prompt = boundSessions.deliverPrompt.mock
+            .calls[0]![1] as string;
+          expect(prompt).toContain('Offline backlog: 25');
+          expect(prompt).toContain(
+            '5 comment(s) omitted from this digest to fit the prompt budget; they will follow in further digests',
+          );
+          expect(prompt).toContain('member-24');
+          // Newline-aware absence: entries are newline-terminated, so a
+          // trailing space would never match even if member-0 were rendered.
+          expect(prompt).not.toMatch(/member-0\n/);
+          expect(prompt).not.toContain('member-0 ');
+          // The notice rides BEFORE the first entry, where the body cap
+          // cannot truncate it away.
+          expect(prompt.indexOf('omitted from this digest')).toBeLessThan(
+            prompt.indexOf('member-5'),
+          );
+          // Only rendered members are recorded; the cursor holds before the
+          // backlog head so the omitted five follow individually.
+          const recorded = (
+            channel as unknown as { cursor: { dispatchedComments?: string[] } }
+          ).cursor.dispatchedComments!;
+          expect(recorded).toContain('IC_624');
+          expect(recorded).not.toContain('IC_600');
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).toBe('2026-07-02T09:59:59.000Z');
+        });
+
+        it('the digest carries inline review location lines', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue([]);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([
+            {
+              id: 700,
+              node_id: 'PRRC_700',
+              body: 'inline finding',
+              created_at: '2026-07-02T10:00:00.000Z',
+              user: { login: 'test-bot' },
+              path: 'src/a.ts',
+              line: 12,
+              side: 'RIGHT',
+              html_url: 'https://github.com/owner/repo/pull/42#discussion_r700',
+            },
+          ]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          const prompt = boundSessions.deliverPrompt.mock
+            .calls[0]![1] as string;
+          expect(prompt).toContain('New inline review comment by @test-bot');
+          expect(prompt).toContain('File: src/a.ts (line 12, RIGHT)');
+          expect(prompt).toContain('inline finding');
+        });
+
+        it('digest excerpt truncation is visible', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue([
+            {
+              id: 800,
+              node_id: 'IC_800',
+              body: 'x'.repeat(500),
+              created_at: '2026-07-02T10:00:00.000Z',
+              user: { login: 'test-bot' },
+            },
+          ]);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          const prompt = boundSessions.deliverPrompt.mock
+            .calls[0]![1] as string;
+          expect(prompt).toContain('comment truncated: 100 more characters');
+        });
+
+        it('the digest keeps the gate grace hold under requireBoundWatch', async () => {
+          await initChannel(
+            { ...commentOnlyConfig, requireBoundWatch: true },
+            { boundSessions },
+          );
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [
+              makeBinding({
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/owner/repo/pull/42',
+                    state: 'open',
+                    role: 'verify',
+                    watching: false,
+                  },
+                ],
+              }),
+            ],
+            partial: false,
+          });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(1),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          // Grace holds the cursor BEFORE the comment for one cycle, and the
+          // digest arm survives the hold (a lost arm would flood per comment).
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).toBe('2026-07-02T10:00:00.000Z');
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(true);
+        });
+
+        it('a full-size digest keeps the newest members within the body budget', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            Array.from({ length: 20 }, (_, i) => ({
+              id: 700 + i,
+              node_id: `IC_${700 + i}`,
+              body: `marker-${i} ${'x'.repeat(412)}`,
+              created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+              user: { login: 'test-bot' },
+            })),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          const prompt = boundSessions.deliverPrompt.mock
+            .calls[0]![1] as string;
+          // The newest member must survive: the budget allocates newest-first.
+          expect(prompt).toContain('marker-19');
+          expect(prompt).toContain('issuecomment-719');
+          // The shared body cap must NOT have truncated the tail: the digest
+          // bounded itself, so no generic truncation marker appears.
+          expect(prompt).not.toContain('prompt truncated');
+          const notice = prompt.match(/(\d+) comment\(s\) omitted/);
+          expect(notice).not.toBeNull();
+          const omitted = Number(notice![1]);
+          expect(omitted).toBeGreaterThan(0);
+          // Exactly the rendered suffix is recorded; the cursor holds before
+          // the backlog head so the omitted prefix follows individually.
+          const recorded = (
+            channel as unknown as { cursor: { dispatchedComments?: string[] } }
+          ).cursor.dispatchedComments!;
+          expect(recorded).toHaveLength(20 - omitted);
+          expect(recorded).toContain('IC_719');
+          expect(recorded).not.toContain('IC_700');
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).toBe('2026-07-02T09:59:59.000Z');
+        });
+
+        it('the omitted digest tail follows as further digests', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          const backlog = Array.from({ length: 20 }, (_, i) => ({
+            id: 700 + i,
+            node_id: `IC_${700 + i}`,
+            body: `marker-${i} ${'x'.repeat(412)}`,
+            created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+            user: { login: 'test-bot' },
+          }));
+          mockOctokit.rest.issues.listComments.mockResolvedValue(backlog);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          const afterDigest = boundSessions.deliverPrompt.mock.calls.length;
+          expect(afterDigest).toBe(1);
+          // The arm survives the omitted-tail hold: the next pass re-lists the
+          // window, dedupes the rendered suffix, and DIGESTS the remainder
+          // (clearing the arm here would flood one prompt per comment).
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(true);
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          const prompts = boundSessions.deliverPrompt.mock.calls.map(
+            (call) => call[1] as string,
+          );
+          expect(prompts.length).toBeGreaterThan(1);
+          for (const prompt of prompts) {
+            // Every follow-up is a digest, not a per-comment prompt (the
+            // member lead inside a digest also reads "New comment by", so
+            // the digest lead is the discriminator).
+            expect(prompt).toContain('Offline backlog');
+          }
+          // Every backlog member is eventually recorded — nothing lost — and
+          // the arm clears once the whole backlog is consumed.
+          const recorded = (
+            channel as unknown as { cursor: { dispatchedComments?: string[] } }
+          ).cursor.dispatchedComments!;
+          for (let i = 0; i < 20; i += 1) {
+            expect(recorded).toContain(`IC_${700 + i}`);
+          }
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(false);
+        });
+
+        it('a partial first snapshot keeps the digest armed for the next pass', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          boundSessions.listPrBindings.mockResolvedValueOnce({
+            bindings: [makeBinding()],
+            partial: true,
+          });
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          // A non-empty partial snapshot still reaches watchPrComments, whose
+          // untrusted-snapshot deferral must keep commentSince and the arm for
+          // the unscanned workspace (an empty binding list would skip the loop
+          // entirely and never exercise that branch).
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).toBe('2026-07-01T00:00:00.000Z');
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(true);
+          // The deferral advances the fetch clock; reset it so the recheck
+          // interval does not gate the next fetch.
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+        });
+
+        it('a complete empty snapshot is authoritative absence, not a lost digest', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          // A COMPLETE empty answer authoritatively unbinds the PR: the watch
+          // entry prunes (existing contract). A binding that appears later is
+          // a first observation — silent baseline, no digest flood.
+          boundSessions.listPrBindings.mockResolvedValueOnce({
+            bindings: [],
+            partial: false,
+          });
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentBaseline'],
+          ).toBeDefined();
+        });
+
+        it('a per-PR comment fetch error keeps that PR digest armed', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          mockOctokit.rest.issues.listComments.mockRejectedValueOnce(
+            Object.assign(new Error('Server Error'), { status: 502 }),
+          );
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+        });
+
+        it('an in-process outage gap is detected when polls recover', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue([]);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce(); // successful poll stamps the heartbeat
+          // Simulate the state after a two-hour in-process outage: the
+          // persisted heartbeat is stale while the process kept running.
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(2),
+          );
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 2',
+          );
+        });
+
+        it('a failed poll leaves the heartbeat stale (the real in-process-outage trigger)', async () => {
+          // The in-process trigger is that a FAILED poll skips the heartbeat
+          // stamp, so the gap grows while the process keeps running. Witness
+          // that mechanism directly rather than hand-writing a stale value.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue([]);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce(); // successful poll stamps the heartbeat
+          const readHeartbeat = () =>
+            (channel as unknown as { cursor: { lastPollAt?: string } }).cursor
+              .lastPollAt;
+          const stamped = readHeartbeat();
+          expect(stamped).toBeDefined();
+          // Force the next poll to fail: runPollOnce rejects, so pollOnce must
+          // not stamp the heartbeat.
+          const run = channel as unknown as {
+            runPollOnce: () => Promise<void>;
+          };
+          const original = run.runPollOnce.bind(channel);
+          run.runPollOnce = async () => {
+            throw new Error('simulated in-process outage');
+          };
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await expect(pollOnce()).rejects.toThrow(
+              'simulated in-process outage',
+            );
+          } finally {
+            stderr.mockRestore();
+            run.runPollOnce = original;
+          }
+          // The failed poll did not advance the heartbeat.
+          expect(readHeartbeat()).toBe(stamped);
+        });
+
+        it('the digest carries a content-hash id and dedupes a re-listed window', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          const idempotencyKey = boundSessions.deliverPrompt.mock
+            .calls[0]![2] as string;
+          expect(idempotencyKey).toMatch(
+            /^github:owner\/repo:comment-digest:42:[0-9a-f]{40}$/,
+          );
+          // Exercise the hash itself: it must be the sha256-40 of the sorted
+          // RENDERED member keys, so a constant 40-hex stand-in fails here.
+          const expectedHash = createHash('sha256')
+            .update(['IC_555', 'IC_556', 'IC_557'].sort().join('\n'))
+            .digest('hex')
+            .slice(0, 40);
+          expect(idempotencyKey).toBe(
+            `github:owner/repo:comment-digest:42:${expectedHash}`,
+          );
+          // Re-list the same window: every member is already dispatched, so
+          // nothing delivers again.
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+        });
+
+        it('a six-minute gap does not digest at the default interval', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 6 * 60 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(2),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(2);
+          for (const call of boundSessions.deliverPrompt.mock.calls) {
+            expect(call[1] as string).not.toContain('Offline backlog');
+          }
+        });
+
+        it('an eleven-minute gap digests at the default interval', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 11 * 60 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(2),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 2',
+          );
+        });
+
+        it('watch-budget exhaustion keeps the digest armed for the next pass', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const internals = channel as unknown as {
+            lastRateLimitRemaining?: number;
+            lastRateLimitResetAt?: number;
+          };
+          internals.lastRateLimitRemaining = 0;
+          internals.lastRateLimitResetAt = Date.now() + 3600 * 1000;
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          // The budget guard skips the pass BEFORE any fetch: no comment
+          // endpoint is called. This distinguishes the guard from a thrown
+          // per-PR pass (which would fetch and then abort on the rate limit).
+          expect(mockOctokit.rest.issues.listComments).not.toHaveBeenCalled();
+          internals.lastRateLimitRemaining = 4999;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+        });
+
+        it('a group sender allowlist still delivers the digest (channel-account identity)', async () => {
+          await initChannel(
+            {
+              ...commentOnlyConfig,
+              groupPolicy: 'allowlist',
+              groups: {
+                'owner/repo': {
+                  senders: 'allowlist',
+                  allowedUsers: ['operator-user'],
+                },
+              },
+            },
+            { boundSessions },
+          );
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          // The digest carries the channel account, so the sender waiver
+          // matches and the allowlist (which excludes the bot) cannot retire
+          // the whole backlog with zero prompts.
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+          const recorded = (
+            channel as unknown as { cursor: { dispatchedComments?: string[] } }
+          ).cursor.dispatchedComments!;
+          expect(recorded).toEqual(
+            expect.arrayContaining(['IC_555', 'IC_556', 'IC_557']),
+          );
+        });
+
+        it('a retired digest verdict never advances the cursor or clears the arm', async () => {
+          await initChannel(
+            {
+              ...commentOnlyConfig,
+              // The message-route gate runs BEFORE the sender waiver, so a
+              // route the digest text cannot match retires the channel-account
+              // digest at preflight even though its sender would be admitted.
+              messageRoutes: { '/review': 'Review the change.' },
+            },
+            { boundSessions },
+          );
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          let lines: string[] = [];
+          try {
+            await pollOnce();
+            lines = stderr.mock.calls.map((call) => String(call[0]));
+          } finally {
+            stderr.mockRestore();
+          }
+          // Positive control: the digest reached preflight and was retired by
+          // the route gate, so the absence assertions below are not vacuous.
+          expect(
+            lines.some(
+              (line) =>
+                line.includes('rejected by the channel preflight') &&
+                line.includes('comment-digest:42:'),
+            ),
+          ).toBe(true);
+          // A retired verdict settles the task WITHOUT a delivery: the cursor
+          // must hold before the backlog and the arm must survive, or the whole
+          // backlog is consumed with zero prompts.
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).toBe('2026-07-01T00:00:00.000Z');
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(true);
+          // The claim-time member recording must be undone on a retired
+          // verdict: otherwise the next pass filters every member as already
+          // dispatched and its empty candidate set consumes the whole backlog.
+          const recordedAfterRetire =
+            (
+              channel as unknown as {
+                cursor: { dispatchedComments?: string[] };
+              }
+            ).cursor.dispatchedComments ?? [];
+          expect(recordedAfterRetire).not.toContain('IC_555');
+          // Remove the route gate and retry: the backlog must still deliver as
+          // one digest with the member keys recorded, not vanish.
+          (
+            channel as unknown as { messageRoutes: Map<string, string> }
+          ).messageRoutes.clear();
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+          const recorded = (
+            channel as unknown as { cursor: { dispatchedComments?: string[] } }
+          ).cursor.dispatchedComments!;
+          expect(recorded).toEqual(
+            expect.arrayContaining(['IC_555', 'IC_556', 'IC_557']),
+          );
+          // The successful delivery resets the permanent-retirement streak, so
+          // a later retirement starts counting from zero again.
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestRetiredCount'],
+          ).toBe(0);
+        });
+
+        it('a permanently-retired digest is consumed with a trace after the retry bound', async () => {
+          // A digest the route gate keeps rejecting must not hold its cursor
+          // and spend the pass-wide watch budget every poll forever. Below the
+          // bound the hold stays fail-closed; at the bound the backlog is
+          // consumed with a visible journal trace and no further attempt.
+          await initChannel(
+            {
+              ...commentOnlyConfig,
+              messageRoutes: { '/review': 'Review the change.' },
+            },
+            { boundSessions },
+          );
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          // An over-cap window (25 > 20) so the digest omits a tail: the bound
+          // must consume the WHOLE deliverable window, not just the rendered 20.
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(25),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const resetFetch = () => {
+            (
+              channel as unknown as {
+                prWatchState: {
+                  entries: Record<string, { commentLastFetchAt?: number }>;
+                };
+              }
+            ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          };
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            // Polls 1-2: retired but below the bound -> fail-closed hold.
+            await pollOnce();
+            resetFetch();
+            await pollOnce();
+            expect(
+              readWatchState().entries['owner/repo#42']!['digestPending'],
+            ).toBe(true);
+            expect(
+              readWatchState().entries['owner/repo#42']!['commentSince'],
+            ).toBe('2026-07-01T00:00:00.000Z');
+            expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+            // Poll 3: reaches the bound -> consumed with a visible trace.
+            resetFetch();
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(false);
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).not.toBe('2026-07-01T00:00:00.000Z');
+          // Exactly one journal row names the bound retirement and records the
+          // WHOLE deliverable window (25), not just the rendered 20.
+          const retiredRows = readChannelEvents().filter(
+            (event) => event['reason'] === 'comment_digest_retired',
+          );
+          expect(retiredRows).toHaveLength(1);
+          expect(retiredRows[0]!['detail']).toMatchObject({
+            consumedComments: 25,
+            retirements: 3,
+          });
+          // No further dispatch attempt: the consumed backlog stays consumed.
+          resetFetch();
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        });
+
+        it('a transient deferral resets the permanent-retirement streak', async () => {
+          // A queue-full deferral is transient, not a permanent retirement: it
+          // must reset the streak so a later retirement starts counting anew.
+          await initChannel(
+            {
+              ...commentOnlyConfig,
+              messageRoutes: { '/review': 'Review the change.' },
+            },
+            { boundSessions },
+          );
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const resetFetch = () => {
+            (
+              channel as unknown as {
+                prWatchState: {
+                  entries: Record<string, { commentLastFetchAt?: number }>;
+                };
+              }
+            ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          };
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            // Poll 1: the route gate retires the digest -> streak = 1.
+            await pollOnce();
+            expect(
+              readWatchState().entries['owner/repo#42']!['digestRetiredCount'],
+            ).toBe(1);
+            // Poll 2: the route is cleared but the session queue is full, so the
+            // digest defers (transient) and the streak resets to 0.
+            (
+              channel as unknown as { messageRoutes: Map<string, string> }
+            ).messageRoutes.clear();
+            boundSessions.deliverPrompt.mockRejectedValue(
+              new BoundSessionQueueFullError('bound-session'),
+            );
+            resetFetch();
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).toHaveBeenCalled();
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestRetiredCount'],
+          ).toBe(0);
+        });
+
+        it('an unreadable delivery ring holds the retired digest cursor', async () => {
+          // A corrupt delivery ring, written BEFORE connect loads it: the ring
+          // is read once at init, so a later write would not be re-read.
+          // boundEventAlreadyDelivered fail-opens on an unreadable ring, but the
+          // digest must treat unknown as NOT delivered and hold the cursor.
+          mkdirSync(dirname(boundDeliveredRingPath()), { recursive: true });
+          writeFileSync(boundDeliveredRingPath(), '{invalid json', 'utf-8');
+          await initChannel(
+            {
+              ...commentOnlyConfig,
+              messageRoutes: { '/review': 'Review the change.' },
+            },
+            { boundSessions },
+          );
+          // Premise: the corrupt file IS the ring the adapter loaded. Without
+          // this, a naming drift would leave the ring readable (ENOENT) and the
+          // assertions below would pass for the ordinary not-delivered reason.
+          expect(
+            (channel as unknown as { boundDeliveredUnreadable: boolean })
+              .boundDeliveredUnreadable,
+          ).toBe(true);
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).toBe('2026-07-01T00:00:00.000Z');
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(true);
+        });
+
+        it('a repaired delivery ring stops re-delivering an accepted digest', async () => {
+          // A startup-unreadable ring must not keep the digest's delivered
+          // check false forever: the first accepted delivery rewrites the ring
+          // and latches the repair (the unreadable verdict itself stays set),
+          // so the backlog drains once instead of re-delivering every poll.
+          mkdirSync(dirname(boundDeliveredRingPath()), { recursive: true });
+          writeFileSync(boundDeliveredRingPath(), '{invalid json', 'utf-8');
+          await initChannel(commentOnlyConfig, { boundSessions });
+          // Premise: the corrupt file IS the ring the adapter loaded.
+          expect(
+            (channel as unknown as { boundDeliveredUnreadable: boolean })
+              .boundDeliveredUnreadable,
+          ).toBe(true);
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const resetFetch = () => {
+            (
+              channel as unknown as {
+                prWatchState: {
+                  entries: Record<string, { commentLastFetchAt?: number }>;
+                };
+              }
+            ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          };
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+            resetFetch();
+            await pollOnce();
+            resetFetch();
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(false);
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).not.toBe('2026-07-01T00:00:00.000Z');
+        });
+
+        it('a repaired ring keeps failing closed for pre-corruption events', async () => {
+          // The repair latches separately and must NOT clear the unreadable
+          // verdict: the keys lost with the file stay unknown, so the public-
+          // duplicate suppression callers keep failing closed for them.
+          // Clearing the verdict globally would flip a pre-corruption event
+          // from "delivered" to "not delivered" and open the public path.
+          mkdirSync(dirname(boundDeliveredRingPath()), { recursive: true });
+          writeFileSync(boundDeliveredRingPath(), '{invalid json', 'utf-8');
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          // The digest drained once via the repaired ring.
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          const ch = channel as unknown as {
+            boundDeliveredUnreadable: boolean;
+            boundDeliveredRepaired: boolean;
+            boundEventAlreadyDelivered: (envelope: unknown) => boolean;
+          };
+          // The repair is latched, but the unreadable verdict is NOT cleared.
+          expect(ch.boundDeliveredRepaired).toBe(true);
+          expect(ch.boundDeliveredUnreadable).toBe(true);
+          // A pre-corruption event (its key lost with the file) still reads as
+          // delivered for the suppression callers — fail-closed, not "not
+          // delivered" — so the public fallback stays suppressed.
+          expect(
+            ch.boundEventAlreadyDelivered({
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'pre-corruption-event',
+            }),
+          ).toBe(true);
+        });
+
+        it('a gap while comment watch is disabled does not arm the digest', async () => {
+          await initChannel(
+            { ...commentOnlyConfig, prCommentWatch: false },
+            { boundSessions },
+          );
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          seedCommentEntry();
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(1),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          // Comment watch disabled: the gap must not arm the digest, and nothing
+          // is delivered.
+          expect(
+            readWatchState().entries['owner/repo#42']?.['digestPending'],
+          ).not.toBe(true);
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          // Re-enable: the accumulated comment delivers per-comment, not as a
+          // digest of comments that were never gap backlog.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(1),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'New comment by',
+          );
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).not.toContain(
+            'Offline backlog',
+          );
+        });
+
+        it('a single over-budget member falls through to per-comment and consumes the arm', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue([]);
+          // Only an API-supplied html_url can push a single member line past the
+          // 6,000-code-point body ceiling, so no member fits the digest.
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([
+            {
+              id: 777,
+              node_id: 'RC_777',
+              body: 'short body',
+              created_at: '2026-07-02T10:00:00.000Z',
+              user: { login: 'test-bot' },
+              html_url: `https://github.com/owner/repo/pull/42#discussion_r777${'x'.repeat(7000)}`,
+              path: 'file.ts',
+              line: 1,
+            },
+          ]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).not.toContain(
+            'Offline backlog',
+          );
+          const entry = readWatchState().entries['owner/repo#42']!;
+          expect(entry['digestPending']).toBe(false);
+          expect(entry['commentSince']).not.toBe('2026-07-01T00:00:00.000Z');
+        });
+
+        it('a degraded first poll arms the persisted entries for a later restart', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          boundSessions.listPrBindings.mockResolvedValueOnce({
+            bindings: [],
+            partial: true,
+          });
+          await pollOnce();
+          // The arm is persisted even though the snapshot listed nothing.
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(true);
+          // Restart: a fresh instance loads the persisted arm; the heartbeat is
+          // now fresh, so only the arm can produce the digest.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+        });
+
+        it('the gap-detection persist arms the entry even when the watch pass is skipped', async () => {
+          // The immediate persist at gap detection exists for the poll whose
+          // watch pass never runs (here: a failed binding refresh). The arm
+          // must reach disk so a restart still digests instead of flooding.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          // A recent fetch clock makes the seed poll skip the comment fetch, so
+          // it populates the candidate map without advancing the comment cursor.
+          seedCommentEntry({ commentLastFetchAt: Date.now() });
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          // Poll 1: a SUCCESSFUL binding refresh populates the candidate map; a
+          // fresh heartbeat means no gap. This seeds a real candidate so the
+          // skip control below is not vacuous (with an empty map there is
+          // nothing to skip).
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [makeBinding()],
+            partial: false,
+          });
+          mockOctokit.rest.issues.listComments.mockResolvedValue([]);
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          await pollOnce();
+          // Poll 2: the gap fires, but the binding refresh now FAILS. The
+          // previous candidate map is kept, so the watch pass has a candidate
+          // it must skip; only the gap-detection persist can arm the entry.
+          mockOctokit.rest.issues.listComments.mockClear();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          boundSessions.listPrBindings.mockRejectedValue(
+            new Error('binding refresh failed'),
+          );
+          // Age the fetch clock so the watch pass WOULD fetch if it ran (the
+          // recheck interval must not be what skips it).
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          // Non-vacuous skip control: a candidate binding exists (kept from
+          // poll 1) and the fetch clock is aged, so the watch pass would fetch
+          // if it ran; it is skipped, so no fetch happens. Removing the skip
+          // guards makes this red.
+          expect(mockOctokit.rest.issues.listComments).not.toHaveBeenCalled();
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(true);
+          // Genuine restart: a fresh instance reloads the persisted arm; the
+          // heartbeat is now fresh, so only the persisted arm produces the
+          // digest. Reset the fetch clock on disk so the restart actually fetches.
+          const persisted = readWatchState().entries['owner/repo#42']!;
+          seedWatchState({
+            'owner/repo#42': { ...persisted, commentLastFetchAt: 0 },
+          });
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [makeBinding()],
+            partial: false,
+          });
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+        });
+
+        it('a gap-arm persist write failure is surfaced on stderr', async () => {
+          // The gap-arm persist catch must not swallow a write failure silently.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(3),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const ch = channel as unknown as { savePrWatchState: () => void };
+          const origSave = ch.savePrWatchState.bind(channel);
+          let saveCalls = 0;
+          const saveSpy = vi
+            .spyOn(ch, 'savePrWatchState')
+            .mockImplementation(() => {
+              saveCalls += 1;
+              if (saveCalls === 1) throw new Error('disk full');
+              origSave();
+            });
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          let lines: string[] = [];
+          try {
+            await pollOnce();
+            lines = stderr.mock.calls.map((call) => String(call[0]));
+          } finally {
+            stderr.mockRestore();
+            saveSpy.mockRestore();
+          }
+          // The gap was detected and its arm persist failed on the first save.
+          expect(
+            lines.some((line) => line.includes('downtime gap detected')),
+          ).toBe(true);
+          expect(
+            lines.some((line) =>
+              line.includes('could not persist the downtime-gap digest arm'),
+            ),
+          ).toBe(true);
+          // In-memory fallback: the flag is set before the persist attempt, so
+          // even though the arm write failed this pass still digests the
+          // backlog instead of flooding one prompt per comment.
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 3',
+          );
+        });
+
+        it('isPrWatchEntryShape drops an entry with a malformed digest field and keeps its sibling', async () => {
+          // Each malformed entry carries exactly ONE bad digest field so the
+          // test witnesses each predicate individually: inverting or removing
+          // any one of them keeps that entry and reds the matching assertion.
+          // A rejected shape drops the WHOLE entry (baseline and cursor with
+          // it), so the guard must not silently pass a malformed value.
+          const base = {
+            commentBaseline: '2026-07-01T00:00:00.000Z',
+            commentSince: '2026-07-01T00:00:00.000Z',
+            commentLastFetchAt: 0,
+          };
+          seedWatchState({
+            'owner/repo#42': { ...base, digestPending: 'yes' },
+            'owner/repo#43': {
+              ...base,
+              digestPending: true,
+              digestSizeArmed: 1,
+            },
+            'owner/repo#44': {
+              ...base,
+              digestPending: true,
+              digestRendered: 'IC_555',
+            },
+            'owner/repo#46': {
+              ...base,
+              digestPending: true,
+              digestRetiredCount: 'many',
+            },
+            'owner/repo#47': {
+              ...base,
+              digestPending: true,
+              digestRendered: [123],
+            },
+            'owner/repo#45': { ...base, digestPending: true },
+          });
+          await initChannel(commentOnlyConfig, { boundSessions });
+          // The state loads on the watch pass, not at connect; load it directly.
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            (
+              channel as unknown as { loadPrWatchState: () => void }
+            ).loadPrWatchState();
+          } finally {
+            stderr.mockRestore();
+          }
+          const entries = (
+            channel as unknown as {
+              prWatchState: { entries: Record<string, unknown> };
+            }
+          ).prWatchState.entries;
+          expect(entries['owner/repo#42']).toBeUndefined();
+          expect(entries['owner/repo#43']).toBeUndefined();
+          expect(entries['owner/repo#44']).toBeUndefined();
+          expect(entries['owner/repo#46']).toBeUndefined();
+          expect(entries['owner/repo#47']).toBeUndefined();
+          expect(entries['owner/repo#45']).toBeDefined();
+        });
+
+        it('exclusion is computed over the rendered slice and the follower set', async () => {
+          await initChannel(
+            {
+              ...commentOnlyConfig,
+              boundSessionActions: {
+                'fix:default': 'fix it',
+                'verify:default': 'verify it',
+              },
+            },
+            { boundSessions },
+          );
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [
+              makeBinding({
+                sessionId: 'fix-session',
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/owner/repo/pull/42',
+                    state: 'open',
+                    role: 'fix',
+                  },
+                ],
+              }),
+              makeBinding({
+                sessionId: 'verify-session',
+                updatedAt: '2026-07-02T00:00:00.000Z',
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/owner/repo/pull/42',
+                    state: 'open',
+                    role: 'verify',
+                  },
+                ],
+              }),
+            ],
+            partial: false,
+          });
+          // 25 members: the 20 newest authored by verify, the 5 oldest by fix.
+          const members = Array.from({ length: 25 }, (_, i) => ({
+            id: 800 + i,
+            node_id: `IC_${800 + i}`,
+            body: `member-${i}`,
+            created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+            user: { login: 'test-bot' },
+          }));
+          const verifyKeys = new Set(members.slice(5).map((m) => `ic:${m.id}`));
+          const fixKeys = new Set(members.slice(0, 5).map((m) => `ic:${m.id}`));
+          boundSessions.postedCommentIds = vi
+            .fn()
+            .mockImplementation(async (sessionId: string) =>
+              sessionId === 'verify-session' ? verifyKeys : fixKeys,
+            );
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(members);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          // The rendered slice is the 20 newest (all verify-authored): verify
+          // is excluded, fix receives the digest. Per-comment delivery would
+          // have sent verify nothing.
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![0]).toBe(
+            'fix-session',
+          );
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 25',
+          );
+        });
+
+        it('a window larger than the pass cap digests without a heartbeat gap', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          // Fresh heartbeat: no gap arm — the backlog SIZE arms the digest.
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            Array.from({ length: 25 }, (_, i) => ({
+              id: 900 + i,
+              node_id: `IC_${900 + i}`,
+              body: `size-${i}`,
+              created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+              user: { login: 'test-bot' },
+            })),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          // The size arm fires on a healthy heartbeat: it must use the neutral
+          // lead, not the gap arm's "since the last successful poll" wording.
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Comment backlog: 25',
+          );
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).not.toContain(
+            'since the last successful poll',
+          );
+          // The omitted tail arms the entry even though the SIZE arm (not the
+          // gap-arming loop) entered the digest, so the remainder follows as a
+          // further digest instead of one prompt per comment.
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(true);
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(2);
+          // The follow-up of a SIZE-triggered digest keeps the neutral lead:
+          // no gap was detected, so it must not use the gap arm's wording.
+          expect(boundSessions.deliverPrompt.mock.calls[1]![1]).toContain(
+            'Comment backlog:',
+          );
+          expect(boundSessions.deliverPrompt.mock.calls[1]![1]).not.toContain(
+            'since the last successful poll',
+          );
+        });
+
+        it('a downtime gap after a size-armed digest reports the offline lead', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          // Healthy heartbeat: the backlog SIZE arms the first digest and its
+          // omitted tail persists the size origin.
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            Array.from({ length: 25 }, (_, i) => ({
+              id: 950 + i,
+              node_id: `IC_${950 + i}`,
+              body: `size-gap-${i}`,
+              created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+              user: { login: 'test-bot' },
+            })),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Comment backlog: 25',
+          );
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestSizeArmed'],
+          ).toBe(true);
+          // A genuine outage interrupts the drain: the gap arm must reset the
+          // stale size origin so the remainder reports the offline lead, not
+          // the neutral one inherited from the size arm.
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(2);
+          expect(boundSessions.deliverPrompt.mock.calls[1]![1]).toContain(
+            'Offline backlog:',
+          );
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestSizeArmed'],
+          ).toBe(false);
+        });
+
+        it('disabling comment watch clears a persisted arm before re-enable', async () => {
+          // A gap persisted the arm; the operator then disables comment watch
+          // and restarts. The arm must be cleared where the disabled state is
+          // observable (runPrStateWatch's guard), not survive to digest the
+          // comments accumulated while watching was off.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          seedCommentEntry({ digestPending: true });
+          await initChannel(
+            { ...commentOnlyConfig, prCommentWatch: false },
+            { boundSessions },
+          );
+          mockPull({});
+          routeCommentPaginate();
+          await pollOnce();
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(false);
+          expect(
+            readWatchState().entries['owner/repo#42']!['commentSince'],
+          ).toBe('2026-07-01T00:00:00.000Z');
+          // Re-enable with a fresh heartbeat: the accumulated comment delivers
+          // per comment, not as a digest of comments that were never gap backlog.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            gapComments(1),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'New comment by',
+          );
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).not.toContain(
+            'Offline backlog',
+          );
+        });
+
+        it('a drained PR is not re-armed when a later pass aborts', async () => {
+          // Two bound PRs: PR 42's backlog digests to completion and clears its
+          // arm, then PR 43's fetch 429s and aborts the pass. The global one-shot
+          // must not survive the abort and re-arm the drained PR 42, or a later
+          // single fresh comment would digest under an outage lead that never
+          // happened.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [
+              makeBinding({
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/owner/repo/pull/42',
+                    state: 'open',
+                  },
+                  {
+                    number: 43,
+                    url: 'https://github.com/owner/repo/pull/43',
+                    state: 'open',
+                  },
+                ],
+              }),
+            ],
+            partial: false,
+          });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          const seeded = {
+            commentBaseline: '2026-07-01T00:00:00.000Z',
+            commentSince: '2026-07-01T00:00:00.000Z',
+            commentLastFetchAt: 0,
+          };
+          seedWatchState({
+            'owner/repo#42': { ...seeded },
+            'owner/repo#43': { ...seeded },
+          });
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          mockPull({});
+          let pr42: unknown[] = gapComments(3);
+          mockOctokit.rest.activity.listNotificationsForAuthenticatedUser.mockResolvedValue(
+            [],
+          );
+          mockOctokit.paginate.mockImplementation(
+            async (_fn: unknown, params: Record<string, unknown> = {}) => {
+              if ('pull_number' in params) return [];
+              if ('issue_number' in params) {
+                if (params['issue_number'] === 43) {
+                  throw Object.assign(new Error('API rate limit exceeded'), {
+                    status: 429,
+                  });
+                }
+                return pr42;
+              }
+              return [];
+            },
+          );
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+            // PR 42 drained and cleared before PR 43 aborted the pass.
+            expect(
+              readWatchState().entries['owner/repo#42']!['digestPending'],
+            ).toBe(false);
+            expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+            expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+              'Offline backlog: 3',
+            );
+            // A fresh heartbeat and one ordinary new comment on PR 42: it must
+            // deliver per comment, not re-digest under a stale outage arm.
+            setLastPollAt(new Date(Date.now() - 5000).toISOString());
+            (
+              channel as unknown as {
+                prWatchState: {
+                  entries: Record<string, { commentLastFetchAt?: number }>;
+                };
+              }
+            ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+            pr42 = [
+              {
+                id: 999,
+                node_id: 'IC_999',
+                body: 'fresh comment',
+                created_at: '2026-07-02T11:00:00.000Z',
+                user: { login: 'test-bot' },
+              },
+            ];
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(2);
+          expect(boundSessions.deliverPrompt.mock.calls[1]![1]).toContain(
+            'New comment by',
+          );
+          expect(boundSessions.deliverPrompt.mock.calls[1]![1]).not.toContain(
+            'Offline backlog',
+          );
+        });
+
+        it('a held digest never drags the cursor before an edited old comment', async () => {
+          // GitHub's `since` filters on updated_at, so a comment created before
+          // commentSince but edited today re-lists, sorts oldest-first and
+          // becomes deliverable[0]. The hold anchor must not drag commentSince
+          // back to its creation time — that would re-fetch the whole window and
+          // re-deliver members whose ring keys were evicted.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          seedCommentEntry({
+            commentBaseline: '2026-06-01T00:00:00.000Z',
+            commentSince: '2026-07-02T00:00:00.000Z',
+          });
+          mockPull({});
+          routeCommentPaginate();
+          const newer = Array.from({ length: 25 }, (_, i) => ({
+            id: 701 + i,
+            node_id: `IC_${701 + i}`,
+            body: `member-${i}`,
+            created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+            user: { login: 'test-bot' },
+          }));
+          mockOctokit.rest.issues.listComments.mockResolvedValue([
+            {
+              id: 700,
+              node_id: 'IC_700',
+              body: 'old finding, edited today',
+              created_at: '2026-06-25T00:00:00.000Z',
+              updated_at: '2026-07-02T12:00:00.000Z',
+              user: { login: 'test-bot' },
+            },
+            ...newer,
+          ]);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          // The size arm digests the 26-member window and omits a tail, so the
+          // hold branch runs with the edited old comment as deliverable[0].
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          const heldSince = readWatchState().entries['owner/repo#42']![
+            'commentSince'
+          ] as string;
+          // The hold may overlap one second before `since`, but must never
+          // retreat to the old comment's creation time.
+          expect(Date.parse(heldSince)).toBeGreaterThanOrEqual(
+            Date.parse('2026-07-02T00:00:00.000Z') - 1000,
+          );
+        });
+
+        it('a disabled-watch poll keeps the held digest frontier', async () => {
+          // The disabled-watch clear drops the arm so a re-enable does not
+          // digest comments accumulated while off, but the rendered frontier
+          // protects already-DELIVERED members and must survive: clearing it
+          // while commentSince stays held lets the ring-evicted rendered keys
+          // re-list and re-deliver once watch is back on.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          seedCommentEntry({
+            digestPending: true,
+            digestRendered: ['IC_PREV_1', 'IC_PREV_2'],
+          });
+          await initChannel(
+            { ...commentOnlyConfig, prCommentWatch: false },
+            { boundSessions },
+          );
+          mockPull({});
+          routeCommentPaginate();
+          await pollOnce();
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestPending'],
+          ).toBe(false);
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestRendered'],
+          ).toEqual(['IC_PREV_1', 'IC_PREV_2']);
+        });
+
+        // A newest member whose URL alone exceeds the body budget makes the
+        // digest render nothing and fall through to the per-comment path. Both
+        // hold branches there must keep the frontier (the cursor stays held).
+        function oversizedUrlMembers() {
+          const conversation = Array.from({ length: 24 }, (_, i) => ({
+            id: 900 + i,
+            node_id: `IC_${900 + i}`,
+            body: `member-${i}`,
+            created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+            user: { login: 'test-bot' },
+          }));
+          const review = [
+            {
+              id: 999,
+              node_id: 'RC_999',
+              body: 'oversized url finding',
+              created_at: '2026-07-02T11:00:00.000Z',
+              html_url: `https://github.com/${'x'.repeat(7000)}`,
+              path: 'file.ts',
+              user: { login: 'test-bot' },
+            },
+          ];
+          return { conversation, review };
+        }
+
+        it('a transient per-comment deferral keeps the held digest frontier', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          seedCommentEntry({
+            digestPending: true,
+            digestRendered: ['IC_PREV_1', 'IC_PREV_2'],
+          });
+          mockPull({});
+          routeCommentPaginate();
+          const { conversation, review } = oversizedUrlMembers();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(conversation);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue(review);
+          boundSessions.deliverPrompt.mockRejectedValueOnce(
+            new BoundSessionQueueFullError('bound-session'),
+          );
+          await pollOnce();
+          // The fall-through is digesting (25 > cap); a queue-full deferral is
+          // transient, so the cursor holds and the frontier must survive.
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestRendered'],
+          ).toEqual(['IC_PREV_1', 'IC_PREV_2']);
+        });
+
+        it('a capped per-comment fall-through keeps the held digest frontier', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 5000).toISOString());
+          seedCommentEntry({
+            digestPending: true,
+            digestRendered: ['IC_PREV_1', 'IC_PREV_2'],
+          });
+          mockPull({});
+          routeCommentPaginate();
+          const { conversation, review } = oversizedUrlMembers();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(conversation);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue(review);
+          await pollOnce();
+          // The capped branch resumes the cursor before the last processed
+          // comment (still held), so it must not wipe the frontier.
+          expect(
+            readWatchState().entries['owner/repo#42']!['digestRendered'],
+          ).toEqual(['IC_PREV_1', 'IC_PREV_2']);
+        });
+
+        it('a held digest dedupes rendered members the ring evicts', async () => {
+          // The shared dispatchedComments ring is at its cap with keys older
+          // than the notification cursor, which sits PAST the backlog. Recording
+          // the digest's rendered keys crosses the cap and evicts the first one
+          // (its created_at predates the cursor). The per-entry rendered frontier
+          // must still dedupe it, so the follow-up neither re-delivers it nor
+          // over-counts its "new comment(s)".
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          const cursor = (
+            channel as unknown as {
+              cursor: {
+                dispatchedComments?: string[];
+                dispatchedCommentTimes?: Record<string, string>;
+                lastProcessedAt: string;
+              };
+            }
+          ).cursor;
+          cursor.lastProcessedAt = '2026-07-03T00:00:00.000Z';
+          cursor.dispatchedComments = Array.from(
+            { length: 500 },
+            (_, i) => `old-${i}`,
+          );
+          cursor.dispatchedCommentTimes = Object.fromEntries(
+            Array.from({ length: 500 }, (_, i) => [
+              `old-${i}`,
+              '2026-07-01T00:00:00.000Z',
+            ]),
+          );
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(
+            Array.from({ length: 25 }, (_, i) => ({
+              id: 600 + i,
+              node_id: `IC_${600 + i}`,
+              body: `member-${i}`,
+              created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+              user: { login: 'test-bot' },
+            })),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![1]).toContain(
+            'Offline backlog: 25',
+          );
+          // Positive control that the ring really evicted a rendered key, so the
+          // frontier (not the ring) is what dedupes the follow-up.
+          const ringAfter = cursor.dispatchedComments ?? [];
+          const renderedKeys = Array.from(
+            { length: 20 },
+            (_, i) => `IC_${605 + i}`,
+          );
+          expect(renderedKeys.some((k) => !ringAfter.includes(k))).toBe(true);
+          (
+            channel as unknown as {
+              prWatchState: {
+                entries: Record<string, { commentLastFetchAt?: number }>;
+              };
+            }
+          ).prWatchState.entries['owner/repo#42']!.commentLastFetchAt = 0;
+          await pollOnce();
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(2);
+          // Only the 5 omitted members re-list; the 20 rendered members stay
+          // deduped by the frontier (without it the evicted key makes this 6).
+          expect(boundSessions.deliverPrompt.mock.calls[1]![1]).toContain(
+            'Offline backlog: 5',
+          );
+          expect(boundSessions.deliverPrompt.mock.calls[1]![1]).not.toContain(
+            '#issuecomment-605',
+          );
+          expect(boundSessions.deliverPrompt.mock.calls[1]![1]).not.toContain(
+            '#issuecomment-624',
+          );
+        });
+
+        it('the Gone fallback cannot hand a digest back to its full-context author', async () => {
+          // Legacy config (no boundSessionActions): resolveBoundTargets picks the
+          // single most-recent follower (target-session), while the exclusion
+          // scans EVERY follower. author-session wrote every rendered member but
+          // is older, so it is not the resolved target; when the target goes Gone
+          // the fallback must still exclude the author rather than hand it a
+          // digest of its own comments. Deriving the exclusion from the resolved
+          // targets instead of the follower set would deliver to the author.
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [
+              makeBinding({
+                sessionId: 'author-session',
+                updatedAt: '2026-07-01T00:00:00.000Z',
+              }),
+              makeBinding({
+                sessionId: 'target-session',
+                updatedAt: '2026-07-02T00:00:00.000Z',
+              }),
+            ],
+            partial: false,
+          });
+          const members = Array.from({ length: 25 }, (_, i) => ({
+            id: 800 + i,
+            node_id: `IC_${800 + i}`,
+            body: `member-${i}`,
+            created_at: `2026-07-02T10:${String(i).padStart(2, '0')}:00.000Z`,
+            user: { login: 'test-bot' },
+          }));
+          const authorKeys = new Set(members.map((m) => `ic:${m.id}`));
+          boundSessions.postedCommentIds = vi
+            .fn()
+            .mockImplementation(async (sessionId: string) =>
+              sessionId === 'author-session' ? authorKeys : new Set(),
+            );
+          boundSessions.deliverPrompt.mockImplementation(
+            async (sessionId: string) => {
+              if (sessionId === 'target-session') {
+                throw new BoundSessionGoneError('bound-session');
+              }
+              return undefined;
+            },
+          );
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          mockOctokit.rest.issues.listComments.mockResolvedValue(members);
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          try {
+            await pollOnce();
+          } finally {
+            stderr.mockRestore();
+          }
+          // The target was tried (Gone); the full-context author must never be
+          // handed the digest by the fallback.
+          expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+          expect(boundSessions.deliverPrompt.mock.calls[0]![0]).toBe(
+            'target-session',
+          );
+        });
+
+        it('a persistent comment fetch failure runs the per-PR handler', async () => {
+          await initChannel(commentOnlyConfig, { boundSessions });
+          boundSessions.postedCommentIds = vi.fn().mockResolvedValue(new Set());
+          setLastPollAt(new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+          seedCommentEntry();
+          mockPull({});
+          routeCommentPaginate();
+          // Reject on EVERY attempt (502 is not fail-fast, so githubApi retries).
+          mockOctokit.rest.issues.listComments.mockRejectedValue(
+            Object.assign(new Error('Server Error'), { status: 502 }),
+          );
+          mockOctokit.rest.pulls.listReviewComments.mockResolvedValue([]);
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockImplementation(() => true);
+          let lines: string[] = [];
+          try {
+            await pollOnce();
+            // Capture BEFORE mockRestore, which resets the spy's call log.
+            lines = stderr.mock.calls.map((call) => String(call[0]));
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          // The handler's own effects: its stderr line, the advanced fetch
+          // stamp, the unchanged cursor, and the retained arm.
+          expect(
+            lines.some((line) => line.includes('comment watch fetch failed')),
+          ).toBe(true);
+          const entry = readWatchState().entries['owner/repo#42']!;
+          expect(entry['commentSince']).toBe('2026-07-01T00:00:00.000Z');
+          expect(entry['commentLastFetchAt']).toBeGreaterThan(0);
+          expect(entry['digestPending']).toBe(true);
+        });
       });
     });
   });

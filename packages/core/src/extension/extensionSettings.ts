@@ -60,19 +60,25 @@ interface ExtensionSettingsSelector {
 function getSettingsSelectorPath(
   extensionName: string,
   envFilePathOverride?: string,
+  extensionDir?: string,
 ): string {
   return path.join(
     envFilePathOverride
       ? path.dirname(envFilePathOverride)
-      : new ExtensionStorage(extensionName).getExtensionDir(),
+      : (extensionDir ?? new ExtensionStorage(extensionName).getExtensionDir()),
     SETTINGS_SELECTOR_FILENAME,
   );
 }
 
 async function readSettingsSelector(
   extensionName: string,
+  extensionDir?: string,
 ): Promise<ExtensionSettingsSelector | undefined> {
-  const selectorPath = getSettingsSelectorPath(extensionName);
+  const selectorPath = getSettingsSelectorPath(
+    extensionName,
+    undefined,
+    extensionDir,
+  );
   if (!fsSync.existsSync(selectorPath)) return undefined;
   const parsed: unknown = JSON.parse(await fs.readFile(selectorPath, 'utf8'));
   if (
@@ -166,14 +172,65 @@ export interface ExtensionSetting {
   sensitive?: boolean;
 }
 
+export interface ExtensionSettingsPathOptions {
+  workspaceDir?: string;
+  extensionDir?: string;
+  workspaceEnvFilePath?: string;
+  userSettingsDir?: string;
+  userSettingsKey?: string;
+  /**
+   * Optional non-sensitive defaults declared in `<workspace>/.qwen/extensions.json`.
+   * Applied strictly above user settings and below host-local workspace overrides;
+   * keys declared `sensitive: true` are ignored with a warning.
+   */
+  projectDefaults?: Record<string, string>;
+}
+
+function filterNonSensitiveProjectDefaults(
+  extensionConfig: ExtensionConfig,
+  projectDefaults?: Record<string, string>,
+): Record<string, string> {
+  if (!projectDefaults || !extensionConfig.settings?.length) {
+    return {};
+  }
+  const filtered: Record<string, string> = {};
+  for (const setting of extensionConfig.settings) {
+    if (!Object.hasOwn(projectDefaults, setting.envVar)) continue;
+    if (setting.sensitive) {
+      debugLogger.warn(
+        `Ignoring sensitive setting "${setting.envVar}" declared in .qwen/extensions.json for extension "${extensionConfig.name}".`,
+      );
+      continue;
+    }
+    filtered[setting.envVar] = projectDefaults[setting.envVar]!;
+  }
+  return filtered;
+}
+
+const versionedWorkspaceKeyPrefix = (
+  options?: ExtensionSettingsPathOptions,
+): string | undefined =>
+  options?.workspaceEnvFilePath
+    ? `${path.basename(options.workspaceEnvFilePath, '.env')}:`
+    : undefined;
+
 const getKeychainStorageName = (
   extensionName: string,
   extensionId: string,
   scope: ExtensionSettingScope,
-  workspaceDir = process.cwd(),
+  options?: ExtensionSettingsPathOptions,
 ): string => {
+  if (scope === ExtensionSettingScope.USER && options?.userSettingsDir) {
+    return `Qwen Code Extensions ${options.userSettingsKey ?? extensionName} user ${path.resolve(options.userSettingsDir)}`;
+  }
   const base = `Qwen Code Extensions ${extensionName} ${extensionId}`;
   if (scope === ExtensionSettingScope.WORKSPACE) {
+    if (options?.workspaceEnvFilePath) {
+      // ponytail: one Keychain service per version slot keyed by <wsHash>:<envVar>
+      // so uninstall deletes one workspace prefix and prune wipes the whole service.
+      return `${base} workspace`;
+    }
+    const workspaceDir = options?.workspaceDir ?? process.cwd();
     try {
       return `${base} ${fsSync.realpathSync(workspaceDir)}`;
     } catch {
@@ -186,10 +243,20 @@ const getKeychainStorageName = (
 const getEnvFilePath = (
   extensionName: string,
   scope: ExtensionSettingScope,
-  workspaceDir = process.cwd(),
+  options?: ExtensionSettingsPathOptions,
 ): string => {
   if (scope === ExtensionSettingScope.WORKSPACE) {
-    return path.join(workspaceDir, EXTENSION_SETTINGS_FILENAME);
+    return (
+      options?.workspaceEnvFilePath ??
+      path.join(
+        options?.workspaceDir ?? process.cwd(),
+        EXTENSION_SETTINGS_FILENAME,
+      )
+    );
+  }
+  const userDir = options?.userSettingsDir ?? options?.extensionDir;
+  if (userDir) {
+    return path.join(userDir, EXTENSION_SETTINGS_FILENAME);
   }
   return new ExtensionStorage(extensionName).getEnvFilePath();
 };
@@ -332,6 +399,38 @@ export async function maybePromptForSettings(
   );
 }
 
+export async function prepareWorkspaceExtensionSettings(
+  config: ExtensionConfig,
+  extensionId: string,
+  requestSetting: (setting: ExtensionSetting) => Promise<string>,
+  options: ExtensionSettingsPathOptions,
+): Promise<(() => Promise<void>) | undefined> {
+  validateExtensionSettingEnvVars(config.settings);
+  if (!config.settings?.length) return;
+  const scope = ExtensionSettingScope.WORKSPACE;
+  const existing = await getEnvContents(config, extensionId, options);
+  const answers = new Map<string, string>();
+  for (const setting of config.settings) {
+    if (!Object.hasOwn(existing, setting.envVar)) {
+      const answer = await requestSetting(setting);
+      if (answer !== undefined) answers.set(setting.envVar, answer);
+    }
+  }
+  if (!answers.size) return;
+  return async () => {
+    for (const [key, value] of answers) {
+      await updateSetting(
+        config,
+        extensionId,
+        key,
+        async () => value,
+        scope,
+        options,
+      );
+    }
+  };
+}
+
 async function applyOrDeferKeychainMutations(
   mutations: ReadonlyArray<() => Promise<void>>,
   defer: boolean,
@@ -392,44 +491,41 @@ export async function getScopedEnvContents(
   extensionConfig: ExtensionConfig,
   extensionId: string,
   scope: ExtensionSettingScope,
-  workspaceDir = process.cwd(),
+  options?: ExtensionSettingsPathOptions,
 ): Promise<Record<string, string>> {
   let stage: ExtensionSettingsReadCode = 'selector-read';
   try {
     const { name: extensionName } = extensionConfig;
-    const keychain = new HybridTokenStorage(
-      getKeychainStorageName(extensionName, extensionId, scope, workspaceDir),
+    const serviceName = getKeychainStorageName(
+      extensionName,
+      extensionId,
+      scope,
+      options,
     );
-    stage = 'selector-read';
+    const keychain = new HybridTokenStorage(serviceName);
     const selector =
       scope === ExtensionSettingScope.USER
-        ? await readSettingsSelector(extensionName)
-        : undefined;
-    const settingsStorage = selector
-      ? createSelectedStorage(
-          getKeychainStorageName(
+        ? await readSettingsSelector(
             extensionName,
-            extensionId,
-            scope,
-            workspaceDir,
-          ),
-          selector.backend,
-        )
-      : keychain;
-    const legacyWorkspaceStorage =
-      scope === ExtensionSettingScope.WORKSPACE &&
-      getKeychainStorageName(
-        extensionName,
-        extensionId,
-        scope,
-        workspaceDir,
-      ) !==
-        `Qwen Code Extensions ${extensionName} ${extensionId} ${workspaceDir}`
-        ? new HybridTokenStorage(
-            `Qwen Code Extensions ${extensionName} ${extensionId} ${workspaceDir}`,
+            options?.userSettingsDir ?? options?.extensionDir,
           )
         : undefined;
-    const envFilePath = getEnvFilePath(extensionName, scope, workspaceDir);
+    const settingsStorage = selector
+      ? createSelectedStorage(serviceName, selector.backend)
+      : keychain;
+    const envFilePath = getEnvFilePath(extensionName, scope, options);
+    const workspaceDir = options?.workspaceDir ?? process.cwd();
+    const legacyService = `Qwen Code Extensions ${extensionName} ${extensionId} ${workspaceDir}`;
+    const legacyWorkspaceStorage =
+      scope === ExtensionSettingScope.WORKSPACE &&
+      !options?.workspaceEnvFilePath &&
+      legacyService !== serviceName
+        ? new HybridTokenStorage(legacyService)
+        : undefined;
+    const workspacePrefix =
+      scope === ExtensionSettingScope.WORKSPACE
+        ? versionedWorkspaceKeyPrefix(options)
+        : undefined;
     const customEnv: Record<string, string> = {};
     stage = 'dotenv-read';
     if (fsSync.existsSync(envFilePath)) {
@@ -467,7 +563,11 @@ export async function getScopedEnvContents(
           override ??
           (selector
             ? bundle?.[setting.envVar]
-            : await settingsStorage.getSecret(setting.envVar));
+            : await settingsStorage.getSecret(
+                workspacePrefix
+                  ? `${workspacePrefix}${setting.envVar}`
+                  : setting.envVar,
+              ));
         if (secret == null && legacyWorkspaceStorage) {
           stage = 'workspace-alias-read';
           secret = await legacyWorkspaceStorage.getSecret(setting.envVar);
@@ -486,7 +586,7 @@ export async function getScopedEnvContents(
 export async function getEnvContents(
   extensionConfig: ExtensionConfig,
   extensionId: string,
-  workspaceDir = process.cwd(),
+  options?: ExtensionSettingsPathOptions,
 ): Promise<Record<string, string>> {
   if (!extensionConfig.settings || extensionConfig.settings.length === 0) {
     return Promise.resolve({});
@@ -496,16 +596,21 @@ export async function getEnvContents(
     extensionConfig,
     extensionId,
     ExtensionSettingScope.USER,
-    workspaceDir,
+    options,
   );
   const workspaceSettings = await getScopedEnvContents(
     extensionConfig,
     extensionId,
     ExtensionSettingScope.WORKSPACE,
-    workspaceDir,
+    options,
   );
 
-  return { ...userSettings, ...workspaceSettings };
+  const projectDefaults = filterNonSensitiveProjectDefaults(
+    extensionConfig,
+    options?.projectDefaults,
+  );
+
+  return { ...userSettings, ...projectDefaults, ...workspaceSettings };
 }
 
 export async function updateSetting(
@@ -514,7 +619,7 @@ export async function updateSetting(
   settingKey: string,
   requestSetting: (setting: ExtensionSetting) => Promise<string>,
   scope: ExtensionSettingScope,
-  workspaceDir = process.cwd(),
+  options?: ExtensionSettingsPathOptions,
 ): Promise<void> {
   const { name: extensionName, settings } = extensionConfig;
   if (!settings || settings.length === 0) {
@@ -536,25 +641,24 @@ export async function updateSetting(
   }
 
   const newValue = await requestSetting(settingToUpdate);
-  const keychain = new HybridTokenStorage(
-    getKeychainStorageName(extensionName, extensionId, scope, workspaceDir),
+  const serviceName = getKeychainStorageName(
+    extensionName,
+    extensionId,
+    scope,
+    options,
   );
+  const keychain = new HybridTokenStorage(serviceName);
 
   if (settingToUpdate.sensitive) {
     const selector =
       scope === ExtensionSettingScope.USER
-        ? await readSettingsSelector(extensionName)
+        ? await readSettingsSelector(
+            extensionName,
+            options?.userSettingsDir ?? options?.extensionDir,
+          )
         : undefined;
     const settingsStorage = selector
-      ? createSelectedStorage(
-          getKeychainStorageName(
-            extensionName,
-            extensionId,
-            scope,
-            workspaceDir,
-          ),
-          selector.backend,
-        )
+      ? createSelectedStorage(serviceName, selector.backend)
       : keychain;
     if (selector) {
       await settingsStorage.setSecret(
@@ -569,14 +673,21 @@ export async function updateSetting(
         );
       }
     } else {
-      await settingsStorage.setSecret(settingToUpdate.envVar, newValue);
+      const workspacePrefix =
+        scope === ExtensionSettingScope.WORKSPACE
+          ? versionedWorkspaceKeyPrefix(options)
+          : undefined;
+      const secretKey = workspacePrefix
+        ? `${workspacePrefix}${settingToUpdate.envVar}`
+        : settingToUpdate.envVar;
+      await settingsStorage.setSecret(secretKey, newValue);
     }
     return;
   }
 
   // For non-sensitive settings, we need to read the existing .env file,
   // update the value, and write it back, preserving any other values.
-  const envFilePath = getEnvFilePath(extensionName, scope, workspaceDir);
+  const envFilePath = getEnvFilePath(extensionName, scope, options);
   let envContent = '';
   if (fsSync.existsSync(envFilePath)) {
     envContent = await fs.readFile(envFilePath, 'utf-8');
@@ -597,6 +708,7 @@ export async function updateSetting(
   }
 
   const newEnvContent = formatEnvContent(nonSensitiveSettings);
+  await fs.mkdir(path.dirname(envFilePath), { recursive: true });
   await atomicWriteFile(envFilePath, newEnvContent, { noFollow: true });
 }
 
@@ -634,13 +746,36 @@ function getSettingsChanges(
   };
 }
 
-async function clearKeychainSettings(keychain: HybridTokenStorage) {
+async function clearKeychainSettings(
+  keychain: HybridTokenStorage,
+  keyPrefix?: string,
+) {
   if (!(await keychain.isAvailable())) {
     return;
   }
   const secrets = await keychain.listSecrets();
   for (const secret of secrets) {
+    if (keyPrefix && !secret.startsWith(keyPrefix)) continue;
     await keychain.deleteSecret(secret);
   }
   return;
+}
+
+export async function clearWorkspaceExtensionSettings(
+  extensionName: string,
+  extensionId: string,
+  options?: ExtensionSettingsPathOptions,
+): Promise<void> {
+  // Without options, clear the entire versioned slot workspace service (used by prune).
+  // With workspaceEnvFilePath, clear only that workspace's <wsHash>: prefix (used by uninstall).
+  const serviceName = options
+    ? getKeychainStorageName(
+        extensionName,
+        extensionId,
+        ExtensionSettingScope.WORKSPACE,
+        options,
+      )
+    : `Qwen Code Extensions ${extensionName} ${extensionId} workspace`;
+  const keychain = new HybridTokenStorage(serviceName);
+  await clearKeychainSettings(keychain, versionedWorkspaceKeyPrefix(options));
 }

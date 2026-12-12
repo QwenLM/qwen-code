@@ -39,8 +39,12 @@ interface SessionCatalogHookOptions {
   pollIntervalMs?: number;
 }
 
+interface SessionCatalogQueriesOptions extends SessionCatalogHookOptions {
+  pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
+}
+
 export interface WebShellSessionsOptions extends SessionCatalogHookOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;
@@ -122,13 +126,14 @@ export function useSessionCatalogQuery(
 export function useSessionCatalogQueries(
   client: DaemonClient,
   queries: readonly SessionCatalogQuery[],
-  options: SessionCatalogHookOptions = {},
+  options: SessionCatalogQueriesOptions = {},
 ): readonly SessionCatalogSnapshot[] {
   const {
     autoLoad = false,
     enabled = true,
     maxAgeMs,
     pollIntervalMs,
+    pollQueries,
   } = options;
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const queriesKey = queries.map(getSessionCatalogQueryKey).join('\n');
@@ -140,24 +145,75 @@ export function useSessionCatalogQueries(
     stableQueriesRef.current = { key: queriesKey, queries: [...queries] };
   }
   const stableQueries = stableQueriesRef.current.queries;
+  const pollMask =
+    pollIntervalMs === undefined
+      ? ''
+      : stableQueries
+          .map((query, index) =>
+            (pollQueries?.(query, index) ?? true) ? '1' : '0',
+          )
+          .join('');
   const cachedSnapshots = useRef<readonly SessionCatalogSnapshot[]>([]);
+  const subscriptionOptions = useCallback(
+    (poll: boolean) => ({
+      autoLoad,
+      ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
+      ...(pollIntervalMs !== undefined && poll ? { pollIntervalMs } : {}),
+    }),
+    [autoLoad, maxAgeMs, pollIntervalMs],
+  );
+  const pollMaskRef = useRef(pollMask);
+  pollMaskRef.current = pollMask;
+  const subscriptionsRef = useRef<{
+    listener: () => void;
+    entries: { unsubscribe: () => void; poll: boolean }[];
+  } | null>(null);
 
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!enabled) return () => undefined;
-      const unsubscribes = stableQueries.map((query) =>
-        store.subscribe(query, listener, {
-          autoLoad,
-          ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
-          ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}),
-        }),
-      );
+      const entries = stableQueries.map((query, index) => {
+        const poll = pollMaskRef.current[index] === '1';
+        return {
+          unsubscribe: store.subscribe(
+            query,
+            listener,
+            subscriptionOptions(poll),
+          ),
+          poll,
+        };
+      });
+      subscriptionsRef.current = { listener, entries };
       return () => {
-        for (const unsubscribe of unsubscribes) unsubscribe();
+        subscriptionsRef.current = null;
+        for (const entry of entries) entry.unsubscribe();
       };
     },
-    [autoLoad, enabled, maxAgeMs, pollIntervalMs, stableQueries, store],
+    [enabled, stableQueries, store, subscriptionOptions],
   );
+  // Only the queries whose poll bit actually flipped are re-subscribed: a full
+  // fan-out teardown would restart every other workspace's poll schedule and
+  // could re-fetch its stale entries.
+  useEffect(() => {
+    const active = subscriptionsRef.current;
+    if (!active) return;
+    let changed = false;
+    stableQueries.forEach((query, index) => {
+      const entry = active.entries[index];
+      if (!entry) return;
+      const poll = pollMask[index] === '1';
+      if (entry.poll === poll) return;
+      entry.unsubscribe();
+      entry.unsubscribe = store.subscribe(
+        query,
+        active.listener,
+        subscriptionOptions(poll),
+      );
+      entry.poll = poll;
+      changed = true;
+    });
+    if (changed) active.listener();
+  }, [pollMask, stableQueries, store, subscriptionOptions]);
   const getSnapshot = useCallback(() => {
     if (!enabled || stableQueries.length === 0) {
       cachedSnapshots.current = EMPTY_SNAPSHOTS;
@@ -394,6 +450,37 @@ export function useDaemonActivePromptBridge(
 ): boolean {
   return useDaemonSessionActivityBridge(client, workspaceCwd, sessionId)
     .hasActivePrompt;
+}
+
+export interface WorkspaceLiveStateCoverage {
+  readonly version: number;
+  readonly isEnabled: (workspaceCwd: string) => boolean;
+  readonly getUserCount: (workspaceCwd: string) => number;
+}
+
+export function useWorkspaceLiveStateCoverage(
+  client: DaemonClient,
+): WorkspaceLiveStateCoverage {
+  const store = useMemo(() => getSessionCatalogStore(client), [client]);
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribeWorkspaceLiveState(listener),
+    [store],
+  );
+  const getSnapshot = useCallback(
+    () => store.getWorkspaceLiveStateVersion(),
+    [store],
+  );
+  const version = useSyncExternalStore(subscribe, getSnapshot, () => 0);
+  return useMemo(
+    () => ({
+      version,
+      isEnabled: (workspaceCwd: string) =>
+        store.isWorkspaceLiveStateEnabled(workspaceCwd),
+      getUserCount: (workspaceCwd: string) =>
+        store.getWorkspaceLiveStateUserCount(workspaceCwd),
+    }),
+    [store, version],
+  );
 }
 
 export function useSessionCatalogPolling(

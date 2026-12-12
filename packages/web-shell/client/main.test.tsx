@@ -5,6 +5,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { WebShellProps } from './App';
+import {
+  ALL_CHAT_HEADER_ITEMS,
+  type WebShellChatHeaderItem,
+  type WebShellRightPanelItem,
+} from './customization';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
 import { useBrowserNotificationSettings } from './browser-turn-notifications';
 import type { WebShellResolvedBrand } from './brandContext';
@@ -108,6 +113,40 @@ describe('StandaloneApp', () => {
     const items =
       sidebar && typeof sidebar === 'object' ? sidebar.primaryNav?.items : [];
     expect(items).toContain('agents');
+  });
+
+  it('offers every right-panel item, including Change overview, in the standalone shell', () => {
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const items = testState.props?.webShellProps.rightPanel?.items ?? [];
+    // The shipped standalone entry must list every WebShellRightPanelItem;
+    // the explicit list wins over App's default, so omitting an entry here
+    // (e.g. changeOverview) makes that whole feature unreachable. The
+    // expectation is exhaustive BY TYPE: a new union member missing from this
+    // Record is a type error, where a hand-copied array would stay green.
+    const EXPECTED: Record<WebShellRightPanelItem, true> = {
+      files: true,
+      review: true,
+      sideTask: true,
+      terminal: true,
+      webPreview: true,
+      trajectory: true,
+      changeOverview: true,
+    };
+    for (const item of Object.keys(EXPECTED) as WebShellRightPanelItem[]) {
+      expect(items).toContain(item);
+    }
+  });
+
+  it('offers every chat-header item, including sessionPr, in the standalone shell', () => {
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const items = testState.props?.webShellProps.header?.items ?? [];
+    // The exhaustive record lives in production code so `tsc` checks it;
+    // this loop only pins that the shipped shell actually passes every key.
+    for (const item of Object.keys(
+      ALL_CHAT_HEADER_ITEMS,
+    ) as WebShellChatHeaderItem[]) {
+      expect(items).toContain(item);
+    }
   });
 
   it('reloads the page when the root error fallback retry is clicked', () => {
@@ -510,8 +549,9 @@ describe('StandaloneApp brand', () => {
       '',
       '/?managed=1&managedProvider=java&tenant=tenant-a',
     );
-    const fetchMock = vi.fn(async () =>
-      Response.json({ data: [], hasMore: false }),
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        Response.json({ data: [], hasMore: false }),
     );
     vi.stubGlobal('fetch', fetchMock);
 

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -210,7 +210,7 @@ test('shows channel sessions in the sidebar channel catalog', async ({
   ).toHaveCount(0);
 });
 
-test('creates and deletes a typed Channel configuration', async ({
+test('creates and deletes a typed Channel configuration @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -357,18 +357,45 @@ test('creates and deletes a typed Channel configuration', async ({
   await expect(page.getByText('Loading...')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Channels', exact: true }).click();
+  await page.setViewportSize({ width: 1366, height: 200 });
   await page.getByRole('button', { name: 'Configure DingTalk' }).click();
-  await expect(
-    page.getByRole('heading', { name: 'Configure DingTalk' }),
-  ).toBeVisible();
   const editor = page.getByRole('dialog');
+  const title = editor.getByRole('heading', { name: 'Configure DingTalk' });
+  await expect(title).toBeVisible();
+  const instanceName = editor.getByLabel('Instance name');
+  const save = editor.getByRole('button', { name: 'Save' });
+  await instanceName.scrollIntoViewIfNeeded();
+  await expect(instanceName).toBeInViewport({ ratio: 1 });
+  await save.scrollIntoViewIfNeeded();
+  await expect(save).toBeInViewport({ ratio: 1 });
+
+  for (const height of [500, 768]) {
+    await page.setViewportSize({ width: 1366, height });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await expect
+      .poll(() => editor.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBe(0);
+    await expect(save).toBeInViewport({ ratio: 1 });
+  }
+  await instanceName.hover();
+  await page.mouse.wheel(0, 500);
+  await expect(instanceName).not.toBeInViewport();
+  await title.hover();
+  await page.mouse.wheel(0, 180);
+  await expect(title).toBeInViewport({ ratio: 1 });
+  await expect(save).toBeInViewport({ ratio: 1 });
   await expect(editor.getByLabel('Workspace')).toContainText('Main workspace');
   await editor.getByLabel('Workspace').click();
   await page.getByRole('option', { name: 'Release workspace' }).click();
   await expect(editor.getByLabel('Workspace')).toContainText(
     'Release workspace',
   );
-  await page.getByLabel('Instance name').fill('release-bot');
+  await instanceName.fill('release-bot');
   await page.getByLabel('Client ID (AppKey)').fill('ding-client-id');
   await page.getByLabel('Client Secret (AppSecret)').fill('ding-client-secret');
   await expect(page.getByLabel('Direct message policy')).toContainText(
@@ -780,13 +807,20 @@ test('edits GitHub bound-session action templates on demand and toggles fullscre
   // the accessible name flips between Fullscreen and Exit fullscreen.
   const fullscreenButton = editor.locator('button[aria-pressed]');
   await expect(fullscreenButton).toHaveAttribute('aria-label', 'Fullscreen');
+  const viewport = { width: 1366, height: 500 };
+  await page.setViewportSize(viewport);
   await fullscreenButton.click();
   await expect(fullscreenButton).toHaveAttribute('aria-pressed', 'true');
-  const viewport = page.viewportSize();
   // The dialog size transitions over 100ms; poll the settled width.
   await expect
     .poll(async () => (await editor.boundingBox())?.width ?? 0)
-    .toBeGreaterThan((viewport?.width ?? 1280) - 64);
+    .toBeGreaterThan(viewport.width - 64);
+  await expect
+    .poll(() => editor.evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBe(0);
+  await expect(editor.getByRole('button', { name: 'Save' })).toBeInViewport({
+    ratio: 1,
+  });
   await fullscreenButton.click();
   await expect(fullscreenButton).toHaveAttribute('aria-pressed', 'false');
 
@@ -1224,7 +1258,10 @@ test('lists a configured Email channel and hides its inert group controls @smoke
 async function configureWebhook(
   page: Page,
   testInfo: TestInfo,
-  platform: { type: 'dingtalk' | 'feishu' | 'wecom'; displayName: string },
+  platform: {
+    type: 'dingtalk' | 'feishu' | 'wecom' | 'generic';
+    displayName: string;
+  },
 ) {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -1232,8 +1269,16 @@ async function configureWebhook(
     if (message.type() === 'error') errors.push(message.text());
   });
   const webhookType = `${platform.type}-webhook`;
+  const generic = platform.type === 'generic';
+  const platformName = generic ? 'Generic Webhook' : platform.displayName;
   const webhookUrl = `$${platform.type.toUpperCase()}_WEBHOOK_URL`;
   const signingSecret = `$${platform.type.toUpperCase()}_SIGNING_SECRET`;
+  const secretKey = generic ? 'bearerToken' : 'signingSecret';
+  const secretLabel = generic ? 'Bearer token' : 'Signing secret';
+  const config = {
+    type: webhookType,
+    ...(generic ? { allowPrivateNetwork: true } : {}),
+  };
   const signed = platform.type !== 'wecom';
   const primaryWorkspaceCwd = '/tmp/qwen-web-shell-e2e';
   const workspaceCwd = '/tmp/qwen-outbound-webhook-secondary';
@@ -1264,12 +1309,16 @@ async function configureWebhook(
       ],
     },
     channelTypes: [
-      {
-        type: platform.type,
-        displayName: platform.displayName,
-        manageable: true,
-        fields: [],
-      },
+      ...(!generic
+        ? [
+            {
+              type: platform.type,
+              displayName: platform.displayName,
+              manageable: true,
+              fields: [],
+            },
+          ]
+        : []),
       {
         type: webhookType,
         displayName: `${platform.displayName} Webhook`,
@@ -1278,7 +1327,7 @@ async function configureWebhook(
         defaultDeliveryTarget: {
           type: 'chat',
           id: 'default',
-          label: 'Configured group',
+          label: generic ? 'Configured endpoint' : 'Configured group',
         },
         fields: [
           {
@@ -1291,10 +1340,19 @@ async function configureWebhook(
           ...(signed
             ? [
                 {
-                  key: 'signingSecret',
-                  label: 'Signing secret',
+                  key: secretKey,
+                  label: secretLabel,
                   kind: 'secret' as const,
                   envResolvable: true,
+                },
+              ]
+            : []),
+          ...(generic
+            ? [
+                {
+                  key: 'allowPrivateNetwork',
+                  label: 'Allow local and private endpoints',
+                  kind: 'boolean' as const,
                 },
               ]
             : []),
@@ -1355,37 +1413,44 @@ async function configureWebhook(
   await expect(page.getByText('Loading...')).toHaveCount(0);
   await page.getByRole('button', { name: 'Channels', exact: true }).click();
   await expect(
-    page.getByTestId(`channel-platform-${platform.type}`),
+    page.getByTestId(
+      `channel-platform-${generic ? webhookType : platform.type}`,
+    ),
   ).toBeVisible();
   await expect.poll(() => primarySnapshotRequests).toBeGreaterThan(0);
-  await expect(page.getByTestId(`channel-platform-${webhookType}`)).toHaveCount(
-    0,
-  );
+  if (!generic) {
+    await expect(
+      page.getByTestId(`channel-platform-${webhookType}`),
+    ).toHaveCount(0);
+  }
   await page
     .getByRole('button', {
-      name: `Configure ${platform.displayName}`,
+      name: `Configure ${platformName}`,
       exact: true,
     })
     .click();
-  const methodDialog = page.getByRole('dialog');
-  const methodTitle = `Choose a ${platform.displayName} connection`;
-  await expect(methodDialog).toHaveAccessibleName(methodTitle);
-  await expect(methodDialog.getByRole('heading')).toHaveText(methodTitle);
-  await expect(methodDialog).toHaveAccessibleDescription(
-    `Choose how this Channel connects to ${platform.displayName}.`,
-  );
-  await expect(
-    methodDialog.getByRole('button', {
-      name: platform.type === 'wecom' ? /^Intelligent bot/ : /^Application bot/,
-    }),
-  ).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath('outbound-channel-methods.png'),
-    animations: 'disabled',
-  });
-  await methodDialog
-    .getByRole('button', { name: /^Webhook \(send only\)/ })
-    .click();
+  if (!generic) {
+    const methodDialog = page.getByRole('dialog');
+    const methodTitle = `Choose a ${platform.displayName} connection`;
+    await expect(methodDialog).toHaveAccessibleName(methodTitle);
+    await expect(methodDialog.getByRole('heading')).toHaveText(methodTitle);
+    await expect(methodDialog).toHaveAccessibleDescription(
+      `Choose how this Channel connects to ${platform.displayName}.`,
+    );
+    await expect(
+      methodDialog.getByRole('button', {
+        name:
+          platform.type === 'wecom' ? /^Intelligent bot/ : /^Application bot/,
+      }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath('outbound-channel-methods.png'),
+      animations: 'disabled',
+    });
+    await methodDialog
+      .getByRole('button', { name: /^Webhook \(send only\)/ })
+      .click();
+  }
   const editor = page.getByRole('dialog');
   await expect(
     editor.getByRole('heading', {
@@ -1407,9 +1472,7 @@ async function configureWebhook(
   await editor.getByLabel('Instance name').fill('notices');
   await editor.getByLabel('Webhook URL', { exact: false }).fill(webhookUrl);
   if (signed) {
-    await editor
-      .getByLabel('Signing secret', { exact: false })
-      .fill(signingSecret);
+    await editor.getByLabel(secretLabel, { exact: false }).fill(signingSecret);
   } else {
     await expect(
       editor.getByLabel('Signing secret', { exact: false }),
@@ -1418,6 +1481,23 @@ async function configureWebhook(
     await expect(editor.getByLabel('Bot Secret', { exact: false })).toHaveCount(
       0,
     );
+  }
+  if (generic) {
+    await expect(
+      editor.getByRole('switch', { name: 'Allow local and private endpoints' }),
+    ).toHaveCount(0);
+    await editor.getByRole('button', { name: 'Advanced settings' }).click();
+    const privateNetwork = editor.getByRole('switch', {
+      name: 'Allow local and private endpoints',
+    });
+    await expect(privateNetwork).not.toBeChecked();
+    await privateNetwork.check();
+    await expect(editor).toContainText(
+      'Localhost refers to the Qwen Code daemon host or container.',
+    );
+    await expect(
+      editor.getByRole('button', { name: /send.*test/i }),
+    ).toHaveCount(0);
   }
   await page.screenshot({
     path: testInfo.outputPath('outbound-channel-editor.png'),
@@ -1433,11 +1513,11 @@ async function configureWebhook(
   );
   expect(upsert?.body).toEqual({
     expectedRevision: '7',
-    config: { type: webhookType },
+    config,
     secrets: {
       webhookUrl: { operation: 'replace', value: webhookUrl },
       ...(signed
-        ? { signingSecret: { operation: 'replace', value: signingSecret } }
+        ? { [secretKey]: { operation: 'replace', value: signingSecret } }
         : {}),
     },
   });
@@ -1448,9 +1528,7 @@ async function configureWebhook(
   await expect(editor.getByLabel('Webhook URL', { exact: false })).toHaveCount(
     0,
   );
-  await expect(
-    editor.getByLabel('Signing secret', { exact: false }),
-  ).toHaveCount(0);
+  await expect(editor.getByLabel(secretLabel, { exact: false })).toHaveCount(0);
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editor).toHaveCount(0);
   const updates = () =>
@@ -1460,10 +1538,10 @@ async function configureWebhook(
     );
   expect(updates().at(-1)?.body).toEqual({
     expectedRevision: expect.any(String),
-    config: { type: webhookType },
+    config,
     secrets: {
       webhookUrl: { operation: 'preserve' },
-      ...(signed ? { signingSecret: { operation: 'preserve' } } : {}),
+      ...(signed ? { [secretKey]: { operation: 'preserve' } } : {}),
     },
   });
   await card.getByRole('button', { name: 'Edit notices', exact: true }).click();
@@ -1485,10 +1563,10 @@ async function configureWebhook(
   await expect(editor).toHaveCount(0);
   expect(updates().at(-1)?.body).toEqual({
     expectedRevision: expect.any(String),
-    config: { type: webhookType },
+    config,
     secrets: {
       webhookUrl: { operation: 'replace', value: `${webhookUrl}_V2` },
-      ...(signed ? { signingSecret: { operation: 'clear' } } : {}),
+      ...(signed ? { [secretKey]: { operation: 'clear' } } : {}),
     },
   });
   await card.getByRole('button', { name: 'Start', exact: true }).click();
@@ -1508,6 +1586,33 @@ async function configureWebhook(
   await page.screenshot({
     path: testInfo.outputPath('outbound-channel-mobile.png'),
   });
+  if (generic) {
+    await card
+      .getByRole('button', { name: 'Edit notices', exact: true })
+      .click();
+    const privateNetwork = editor.getByRole('switch', {
+      name: 'Allow local and private endpoints',
+    });
+    await expect(privateNetwork).toBeChecked();
+    await privateNetwork.uncheck();
+    const width = await editor.evaluate((element) => ({
+      client: element.clientWidth,
+      scroll: element.scrollWidth,
+    }));
+    expect(width.scroll).toBeLessThanOrEqual(width.client);
+    await page.screenshot({
+      path: testInfo.outputPath('generic-webhook-editor-mobile.png'),
+    });
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    expect(updates().at(-1)?.body).toMatchObject({
+      config: { type: webhookType, allowPrivateNetwork: false },
+      secrets: {
+        webhookUrl: { operation: 'preserve' },
+        bearerToken: { operation: 'clear' },
+      },
+    });
+  }
   await card.getByRole('button', { name: 'Stop', exact: true }).click();
   await expect(
     card.getByText('Not ready to send notifications.', { exact: true }),
@@ -1516,6 +1621,15 @@ async function configureWebhook(
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
   expect(errors).toEqual([]);
 }
+
+test('configures a Generic Webhook endpoint and preserves secrets in the selected workspace @smoke', async ({
+  page,
+}, testInfo) => {
+  await configureWebhook(page, testInfo, {
+    type: 'generic',
+    displayName: 'Generic',
+  });
+});
 
 for (const platform of [
   { type: 'dingtalk', displayName: 'DingTalk' },

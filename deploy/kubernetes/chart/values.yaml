@@ -1,5 +1,6 @@
 server:
   image: ''
+  replicas: 1
   resources:
     requests:
       cpu: '250m'
@@ -9,6 +10,10 @@ server:
 
 harness:
   image: ''
+  replicas: 2
+  # Sessions each Harness Pod may hold or be opening before it claims no more.
+  # Empty sets no limit beyond its eight concurrent cold opens; see the README.
+  maxSessions: ''
   resources:
     requests:
       cpu: '250m'
@@ -47,6 +52,34 @@ model:
 
 credentials:
   # See the README for required keys. Empty means generate and retain a Secret.
+  existingSecret: ''
+
+internalTls:
+  # Enable native server-authenticated HTTPS on the internal listener (<release>-internal:8081).
+  # Set to false only on a trusted cluster network or service mesh (requires runtime.enabled=false).
+  enabled: true
+  # Existing Secret with ca.crt, tls.crt and tls.key (for example, cert-manager).
+  # Empty means generate and retain a self-signed internal CA and server cert Secret.
+  existingSecret: ''
+
+eventTransport:
+  # Optional external RocketMQ 5.5+ LiteTopic EventTransport for multi-replica wake and materialization acceleration.
+  enabled: false
+  # Required when enabled: RocketMQ proxy gRPC endpoint (host:port).
+  endpoints: ''
+  # Required when enabled: pre-created LITE parent topic.
+  topic: 'qwen-managed-events'
+  # Optional RocketMQ 5.x namespace (for example, an Aliyun RocketMQ instance namespace).
+  namespace: ''
+  # Enable TLS on the RocketMQ gRPC client. Set to false only for plaintext internal proxies on trusted networks.
+  sslEnabled: true
+  # Pre-created LITE consumer groups and shared wake bootstrap LiteTopic.
+  capabilityProbeGroup: 'qwen-managed-journal-capability-probe'
+  wakeBootstrapLiteTopic: 'qwen-wake-bootstrap'
+  wakeBootstrapGroup: 'qwen-managed-wake-bootstrap'
+  ownerGroup: 'qwen-managed-session-owner'
+  ownerReconcileInterval: '1s'
+  # Optional existing Secret in the release namespace with `access-key` and `secret-key` for RocketMQ ACL.
   existingSecret: ''
 
 mysql:

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SessionScannerUnavailableReason } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { MAX_REGISTERED_WORKSPACES } from './workspace-inputs.js';
 import type { ServeProtocolVersions } from './capabilities.js';
 import type { AcpHttpHandle, AcpHttpSnapshot } from './acp-http/index.js';
@@ -21,6 +22,7 @@ import type {
   DaemonLogIssue,
   DaemonLogMode,
 } from './daemon-logger.js';
+import type { BridgeChannelQuarantineSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   AcpSessionBridge,
   BridgeDaemonStatusSnapshot,
@@ -49,22 +51,32 @@ import {
   MAX_CHANNEL_STARTUP_FAILURE_CHANNEL_LENGTH,
 } from './channel-worker-startup-ipc.js';
 import type { ChannelWorkerGroupSnapshot } from './channel-worker-group.js';
-import type { DaemonMetricsBucket } from './daemon-metrics-ring.js';
+import type {
+  DaemonMetricsBucket,
+  DaemonSlowRouteSummary,
+} from './daemon-metrics-ring.js';
 import type {
   DaemonWorkspaceService,
   WorkspaceRequestContext,
 } from './workspace-service/index.js';
 import type { TotalSessionAdmissionSnapshot } from './total-session-admission.js';
+import type { LoadAdmissionSnapshot } from './load-admission.js';
+import {
+  buildDiskSpaceIssue,
+  type DiskSpaceSnapshot,
+} from './disk-space-monitor.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from './workspace-registry.js';
 import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
+import type { ListenerKind } from './local-control/listener-identity.js';
+import type { StreamOccupancySnapshot } from './sse-occupancy.js';
 
 // Re-export so downstream consumers (server.ts, routes, the SDK type mirror)
 // import the bucket shape from the status module alongside the rest of the
 // response contract, matching how DaemonPerfSnapshot is sourced.
-export type { DaemonMetricsBucket };
+export type { DaemonMetricsBucket, DaemonSlowRouteSummary };
 
 const DEFAULT_LISTENER_MAX_CONNECTIONS = 256;
 const SECTION_TIMEOUT_MS = 1_000;
@@ -104,6 +116,7 @@ export interface DaemonStatusIssue {
     | 'connection_capacity_high'
     | 'pending_permissions'
     | 'acp_channel_down'
+    | 'acp_channel_quarantined'
     | 'preflight_error'
     | 'mcp_budget_warning'
     | 'mcp_budget_exhausted'
@@ -115,7 +128,11 @@ export interface DaemonStatusIssue {
     | 'daemon_runtime_starting'
     | 'daemon_runtime_failed'
     | 'daemon_log_degraded'
-    | 'daemon_memory_pressure';
+    | 'daemon_memory_pressure'
+    | 'daemon_disk_low'
+    | 'daemon_disk_critical'
+    | 'system_overloaded'
+    | 'native_scanner_unavailable';
   severity: IssueSeverity;
   message: string;
   section?: string;
@@ -125,6 +142,23 @@ export interface ParseDaemonStatusDetailResult {
   ok: boolean;
   detail?: DaemonStatusDetail;
 }
+
+export interface ParseDaemonStatusIncludeMetricsResult {
+  ok: boolean;
+  includeMetrics?: boolean;
+}
+
+export type ParseDaemonStatusQueryResult =
+  | {
+      ok: true;
+      detail: DaemonStatusDetail;
+      includeMetrics: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+      code: 'invalid_detail' | 'invalid_metrics';
+    };
 
 export interface BuildDaemonStatusOptions {
   opts: ServeOptions;
@@ -137,6 +171,7 @@ export interface BuildDaemonStatusOptions {
   acpHandle?: AcpHttpHandle;
   rateLimiter?: RateLimiterInstance;
   getRestSseActive: () => number;
+  getStreamOccupancy: () => StreamOccupancySnapshot;
   features: readonly string[];
   protocolVersions: ServeProtocolVersions;
   supportedDeviceFlowProviders: readonly string[];
@@ -149,11 +184,88 @@ export interface BuildDaemonStatusOptions {
   maxChannelControlWorkspaces?: number;
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  getSlowRoutes?: () => DaemonSlowRouteSummary[];
+  /** When false, omit `runtime.metrics` (`series` and `slowRoutes`). Defaults to true. */
+  includeMetrics?: boolean;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
+  getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
+  getNativeScannerHealth?: () => DaemonStatusNativeScanner;
+}
+
+export interface DaemonStatusNativeScanner {
+  available: boolean;
+  disabled: boolean;
+  /**
+   * Whether this release ships a prebuilt session-scan for the daemon's
+   * OS/arch. False on ripgrep-only targets (darwin-x64, win32-x64) that are
+   * fully supported installs, not only on unsupported platforms.
+   */
+  sessionScanShipped: boolean;
+  expectedPackage?: string;
+  unavailableReason?: SessionScannerUnavailableReason;
+  retired?: true;
+  retiredReason?: string;
+}
+
+function formatNativeScannerUnavailableMessage(
+  health: DaemonStatusNativeScanner,
+): string {
+  const reason: SessionScannerUnavailableReason =
+    health.unavailableReason ??
+    (health.retired ? 'retired' : 'missing_package');
+  switch (reason) {
+    case 'env_override':
+      return 'Native session-scan helper override (QWEN_SESSION_SCAN_BIN) could not be resolved; falling back to JavaScript scanners.';
+    case 'retired':
+      return health.retiredReason
+        ? `Native session-scan helper was retired at runtime (${health.retiredReason}); falling back to JavaScript scanners.`
+        : 'Native session-scan helper was retired at runtime; falling back to JavaScript scanners.';
+    case 'missing_package':
+      return health.expectedPackage
+        ? `Native session-scan helper (${health.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
+        : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.';
+    default: {
+      const exhaustive: never = reason;
+      return `Native session-scan helper is unavailable (${String(exhaustive)}); falling back to JavaScript scanners.`;
+    }
+  }
+}
+
+export function summarizeNativeScannerHealth(
+  health?: DaemonStatusNativeScanner,
+):
+  | { nativeScanner: DaemonStatusNativeScanner; issue?: DaemonStatusIssue }
+  | undefined {
+  if (!health) return undefined;
+  const nativeScanner: DaemonStatusNativeScanner = {
+    available: health.available,
+    disabled: health.disabled,
+    sessionScanShipped: health.sessionScanShipped,
+    ...(health.expectedPackage
+      ? { expectedPackage: health.expectedPackage }
+      : {}),
+    ...(!health.available && !health.disabled && health.unavailableReason
+      ? { unavailableReason: health.unavailableReason }
+      : {}),
+    ...(health.retired ? { retired: true } : {}),
+    ...(health.retiredReason ? { retiredReason: health.retiredReason } : {}),
+  };
+  if (!health.available && !health.disabled && health.sessionScanShipped) {
+    return {
+      nativeScanner,
+      issue: {
+        code: 'native_scanner_unavailable',
+        severity: 'warning',
+        message: formatNativeScannerUnavailableMessage(nativeScanner),
+      },
+    };
+  }
+  return { nativeScanner };
 }
 
 interface DaemonStatusSection<T> {
@@ -203,6 +315,19 @@ interface DaemonStatusLimits {
   maxTotalSessions: number | null;
   maxPendingPromptsPerSession: number | null;
   listenerMaxConnections: number | null;
+  /**
+   * Effective admission cap for concurrent long-lived streams across every
+   * surface (`runtime.transport.streamOccupancy.total` is the live
+   * occupancy; `restSseActive` remains the REST event surface alone).
+   * `null` = unlimited (listener cap disabled, or explicit opt-out).
+   */
+  maxSseConnections?: number | null;
+  /**
+   * Per-listener admission clamps paired with `maxSseConnections`
+   * (issue #17554). Each pairing listener keeps its own short-request
+   * headroom; `null` = unlimited. Additive — older daemons omit it.
+   */
+  maxSseConnectionsPerListener?: Record<ListenerKind, number | null>;
   eventRingSize: number;
   eventRingMaxBytes: number;
   compactedReplayMaxBytes: number;
@@ -213,6 +338,7 @@ interface DaemonStatusLimits {
   channelIdleTimeoutMs: number;
   sessionIdleTimeoutMs: number;
   sessionPromptSettledCloseGraceMs: number;
+  maxSessionsPerChild?: number | null;
   acpConnectionCap: number | null;
   acpPreAttachMaxFramesPerStream: number | null;
   acpPreAttachMaxFramesPerConnection: number | null;
@@ -343,6 +469,16 @@ export function toDaemonStatusMemoryLimits(
   };
 }
 
+export type DaemonStatusQuarantinedChannel = Omit<
+  BridgeChannelQuarantineSnapshot,
+  'startedAt' | 'drainDeadlineAt'
+> & {
+  workspaceCwd?: string;
+  internal?: boolean;
+  startedAt: string | null;
+  drainDeadlineAt: string | null;
+};
+
 interface DaemonStatusRuntime {
   loading?: boolean;
   error?: string;
@@ -351,7 +487,11 @@ interface DaemonStatusRuntime {
     pending: number;
     policy: string;
   };
-  channel: { live: boolean };
+  channel: {
+    live: boolean;
+    quarantinedCount?: number;
+    quarantined?: DaemonStatusQuarantinedChannel[];
+  };
   channelWorker: ChannelWorkerSnapshot;
   /**
    * Per-workspace channel workers on a multi-workspace daemon. Additive to
@@ -361,6 +501,13 @@ interface DaemonStatusRuntime {
   channelWorkers?: ChannelWorkerGroupSnapshot[];
   transport: {
     restSseActive: number;
+    /**
+     * Listener-slot occupancy across every long-lived stream surface
+     * (issue #17554), broken down by surface and by listener. Includes
+     * ACP WebSocket connections: the gauge measures slots, not frames.
+     * Additive — older daemons omit it.
+     */
+    streamOccupancy?: StreamOccupancySnapshot;
     acp: {
       enabled: boolean;
       connections: number;
@@ -393,6 +540,16 @@ interface DaemonStatusRuntime {
    * Absent when no budget resolved.
    */
   memory?: DaemonStatusRuntimeMemory;
+  /**
+   * Load-based fresh-session admission state. `enabled: false` when the
+   * operator passed `--no-load-admission`; `overloaded` is the cached
+   * monitor verdict that refuses new child spawns with 503
+   * `system_overloaded`. Live sessions and the control plane are never
+   * gated by it.
+   */
+  loadAdmission?: LoadAdmissionSnapshot;
+  diskSpace?: DiskSpaceSnapshot;
+  nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
   /**
    * Rolling per-interval activity series backing the Daemon Status charts
@@ -400,7 +557,10 @@ interface DaemonStatusRuntime {
    * absent when the daemon predates it or the sampler has not sealed a bucket
    * yet. Ordered oldest→newest.
    */
-  metrics?: { series: DaemonMetricsBucket[] };
+  metrics?: {
+    series: DaemonMetricsBucket[];
+    slowRoutes?: DaemonSlowRouteSummary[];
+  };
   activity: {
     activePrompts: number;
     pendingPrompts: number;
@@ -435,10 +595,12 @@ interface DaemonStatusRuntimeMemory {
    * process-tree observation — channel workers and the children's own MCP
    * descendants report nothing (see `children`).
    *
-   * Sampling is gated on an active SSE/WS watcher; with no client observing,
-   * `children.sampled` falls to 0 even though children are live. The drop is
-   * not instant: after the last watcher detaches, each reading persists until
-   * it ages out of the staleness window (~30s).
+   * Sampling is driven by an active SSE/WS watcher and, under sharding, by
+   * shard selection itself (a selection that finds no fresh reading fires a
+   * refresh that warms subsequent selections). With neither, `children.sampled`
+   * falls to 0 even though children are live. The drop is not instant: after
+   * the last driver stops, each reading persists until it ages out of the
+   * staleness window (~30s).
    */
   childRssCoverage: 'active_children';
   /**
@@ -634,6 +796,44 @@ export function parseDaemonStatusDetail(
   return { ok: false };
 }
 
+export function parseDaemonStatusIncludeMetrics(
+  raw: unknown,
+): ParseDaemonStatusIncludeMetricsResult {
+  if (raw === undefined || raw === '1' || raw === 'true') {
+    return { ok: true, includeMetrics: true };
+  }
+  if (raw === '0' || raw === 'false') {
+    return { ok: true, includeMetrics: false };
+  }
+  return { ok: false };
+}
+
+export function parseDaemonStatusQuery(
+  query: Record<string, unknown>,
+): ParseDaemonStatusQueryResult {
+  const detail = parseDaemonStatusDetail(query['detail']);
+  if (!detail.ok || !detail.detail) {
+    return {
+      ok: false,
+      error: 'detail must be one of: summary, full',
+      code: 'invalid_detail',
+    };
+  }
+  const metrics = parseDaemonStatusIncludeMetrics(query['metrics']);
+  if (!metrics.ok || metrics.includeMetrics === undefined) {
+    return {
+      ok: false,
+      error: 'metrics must be one of: 0, 1, false, true',
+      code: 'invalid_metrics',
+    };
+  }
+  return {
+    ok: true,
+    detail: detail.detail,
+    includeMetrics: metrics.includeMetrics,
+  };
+}
+
 export async function buildDaemonStatusResponse(
   detail: DaemonStatusDetail,
   input: BuildDaemonStatusOptions,
@@ -674,6 +874,67 @@ export async function buildDaemonStatusResponse(
   const aggregatedChannelLive = workspaceSnapshots.some(
     (item) => item.snapshot.channelLive,
   );
+  // Aggregate quarantined channels across every managed runtime (matching
+  // `GET /health?deep=1` and `runtime.memory`), so a draining, transitioning,
+  // or blocked workspace holding a quarantined or exit-unverified channel stays
+  // visible in `/daemon/status` rather than disappearing while `/health?deep=1`
+  // returns 503. Reuse already-sampled bridge snapshots to keep one snapshot
+  // read per active runtime.
+  const sampledSnapshotsByBridge = new Map<
+    AcpSessionBridge,
+    BridgeDaemonStatusSnapshot
+  >([[input.bridge, bridgeSnapshot]]);
+  if (aggregateRuntimes) {
+    aggregateRuntimes.forEach((runtime, index) => {
+      sampledSnapshotsByBridge.set(
+        runtime.bridge,
+        workspaceSnapshots[index]!.snapshot,
+      );
+    });
+  }
+  const quarantineRuntimes =
+    input.workspaceRegistry?.listManaged?.() ?? aggregateRuntimes;
+  const quarantinedEntries: QuarantinedChannelEntry[] = quarantineRuntimes
+    ? quarantineRuntimes.flatMap((runtime, workspaceIndex) => {
+        const sampled = sampledSnapshotsByBridge.get(runtime.bridge);
+        const channels =
+          sampled !== undefined
+            ? (sampled.quarantinedChannels ?? [])
+            : (runtime.bridge.getQuarantinedChannels?.() ??
+              runtime.bridge.getDaemonStatusSnapshot().quarantinedChannels ??
+              []);
+        const internal = isInternalWorkspaceRuntime(runtime);
+        return channels.map((channel) => ({
+          workspaceIndex,
+          workspaceCwd: runtime.workspaceCwd,
+          internal,
+          channel,
+        }));
+      })
+    : (bridgeSnapshot.quarantinedChannels ?? []).map((channel) => ({
+        workspaceIndex: 0,
+        workspaceCwd: input.boundWorkspace,
+        internal: false,
+        channel,
+      }));
+  const aggregatedQuarantinedChannels: DaemonStatusQuarantinedChannel[] =
+    quarantinedEntries.map(({ workspaceCwd, internal, channel }) => ({
+      ...(internal ? { internal: true } : { workspaceCwd }),
+      channelId: channel.channelId,
+      reason: channel.reason,
+      startedAt:
+        channel.startedAt !== null
+          ? new Date(channel.startedAt).toISOString()
+          : null,
+      drainDeadlineAt:
+        channel.drainDeadlineAt !== null
+          ? new Date(channel.drainDeadlineAt).toISOString()
+          : null,
+      exitUnverified: channel.exitUnverified,
+      ...(channel.executionEngine
+        ? { executionEngine: channel.executionEngine }
+        : {}),
+    }));
   const memoryBudget = input.opts.daemonMemoryBudget;
   let runtimeMemory: DaemonStatusRuntimeMemory | undefined;
   if (memoryBudget) {
@@ -881,8 +1142,29 @@ export async function buildDaemonStatusResponse(
       ? input.getChannelWorkerSnapshots?.()
       : undefined;
   const totalAdmissionSnapshot = input.getTotalSessionAdmissionSnapshot?.();
+  const loadAdmissionSnapshot = input.getLoadAdmissionSnapshot?.();
+  // Stamp the observation, not the response: `detail=full` awaits workspace
+  // diagnostics below, and a client arbitrating between a summary and a full
+  // report by `generatedAt` would otherwise let a slow full report carrying an
+  // older healthy load reading outrank a newer summary that observed overload.
+  const generatedAt = new Date().toISOString();
   const issues: DaemonStatusIssue[] = [];
   let full: FullDaemonStatus | undefined;
+
+  if (loadAdmissionSnapshot?.overloaded) {
+    issues.push({
+      code: 'system_overloaded',
+      // `warning`, not `error`: same calibration caution as
+      // `daemon_memory_pressure` — the thresholds are new, and the rollup
+      // should not claim a daemon-wide error on their first deployments.
+      severity: 'warning',
+      message:
+        `System overloaded (${loadAdmissionSnapshot.reason}); new sessions ` +
+        'are paused until load subsides ' +
+        `(load ratio ${loadAdmissionSnapshot.loadRatio.toFixed(2)}, ` +
+        `event-loop p99 ${Math.round(loadAdmissionSnapshot.eventLoopLagP99Ms)} ms).`,
+    });
+  }
 
   pushRuntimeIssues(
     issues,
@@ -894,6 +1176,7 @@ export async function buildDaemonStatusResponse(
     channelWorkers,
     totalAdmissionSnapshot,
     workspaceSnapshots,
+    quarantinedEntries,
   );
   // Only `observe` turns the level into an issue. `off` still reported the
   // figures above; what it withholds is the effect on `rollupStatus`, which
@@ -939,6 +1222,21 @@ export async function buildDaemonStatusResponse(
         'Daemon file logging is degraded; inspect full status for details.',
     });
   }
+  const nativeScannerStatus = summarizeNativeScannerHealth(
+    input.getNativeScannerHealth?.(),
+  );
+  if (nativeScannerStatus?.issue) {
+    // Keep SUMMARY_REDERIVED_ISSUE_CODES in the Web Shell DaemonStatusDialog
+    // in sync with this code, so a summary poll clears it once healthy again.
+    issues.push(nativeScannerStatus.issue);
+  }
+  const diskSpaceSnapshot = input.getDiskSpaceSnapshot?.();
+  const diskSpaceIssue = buildDiskSpaceIssue(diskSpaceSnapshot);
+  if (diskSpaceIssue) {
+    // Keep SUMMARY_REDERIVED_ISSUE_CODES in the Web Shell DaemonStatusDialog
+    // in sync with daemon_disk_low / daemon_disk_critical.
+    issues.push(diskSpaceIssue);
+  }
 
   if (detail === 'full') {
     full = await buildFullStatus(
@@ -954,7 +1252,7 @@ export async function buildDaemonStatusResponse(
   return {
     v: 1,
     detail,
-    generatedAt: new Date().toISOString(),
+    generatedAt,
     status: rollupStatus(issues),
     issues,
     daemon: {
@@ -1008,17 +1306,33 @@ export async function buildDaemonStatusResponse(
       maxPendingPromptsPerSession:
         bridgeSnapshot.limits.maxPendingPromptsPerSession,
       listenerMaxConnections: listenerMaxConnections(input.opts.maxConnections),
+      maxSseConnections: sseMaxConnections(
+        input.opts.maxConnections,
+        input.opts.maxSseConnections,
+      ),
+      maxSseConnectionsPerListener: sseListenerCapsForStatus(
+        input.opts.maxConnections,
+        input.opts.maxSseConnections,
+      ),
       eventRingSize: bridgeSnapshot.limits.eventRingSize,
       eventRingMaxBytes: bridgeSnapshot.limits.eventRingMaxBytes,
       compactedReplayMaxBytes: bridgeSnapshot.limits.compactedReplayMaxBytes,
       maxJournalEvents: bridgeSnapshot.limits.maxJournalEvents,
       maxJournalBytes: bridgeSnapshot.limits.maxJournalBytes,
       promptDeadlineMs: positiveFiniteOrNull(input.opts.promptDeadlineMs),
-      writerIdleTimeoutMs: positiveFiniteOrNull(input.opts.writerIdleTimeoutMs),
+      // Effective budget, not the raw flag: the reaper is default-on, so
+      // `null` here means "disabled" (direct embeds passing 0), never
+      // "no writer eviction" — an unset flag reports the 60s default.
+      writerIdleTimeoutMs: positiveFiniteOrNull(
+        resolveWriterIdleBudgetMs(input.opts.writerIdleTimeoutMs),
+      ),
       channelIdleTimeoutMs: bridgeSnapshot.limits.channelIdleTimeoutMs,
       sessionIdleTimeoutMs: bridgeSnapshot.limits.sessionIdleTimeoutMs,
       sessionPromptSettledCloseGraceMs:
         bridgeSnapshot.limits.sessionPromptSettledCloseGraceMs,
+      ...(bridgeSnapshot.limits.maxSessionsPerChild !== undefined
+        ? { maxSessionsPerChild: bridgeSnapshot.limits.maxSessionsPerChild }
+        : {}),
       acpConnectionCap: acpSnapshot?.connectionCap ?? null,
       acpPreAttachMaxFramesPerStream:
         acpSnapshot !== undefined ? ACP_PRE_ATTACH_MAX_FRAMES_PER_STREAM : null,
@@ -1077,13 +1391,22 @@ export async function buildDaemonStatusResponse(
         pending: aggregatedPendingPermissionCount,
         policy: bridgeSnapshot.permissionPolicy,
       },
-      channel: { live: aggregatedChannelLive },
+      channel: {
+        live: aggregatedChannelLive,
+        ...(aggregatedQuarantinedChannels.length > 0
+          ? {
+              quarantinedCount: aggregatedQuarantinedChannels.length,
+              quarantined: aggregatedQuarantinedChannels,
+            }
+          : {}),
+      },
       channelWorker,
       ...(channelWorkers && channelWorkers.length > 0
         ? { channelWorkers }
         : {}),
       transport: {
         restSseActive: input.getRestSseActive(),
+        streamOccupancy: input.getStreamOccupancy(),
         acp: {
           enabled: acpSnapshot !== undefined,
           connections: acpAggregate?.connectionCount ?? 0,
@@ -1110,9 +1433,17 @@ export async function buildDaemonStatusResponse(
         rejectedSinceStart: rateLimitHits,
       },
       ...(input.getPerfSnapshot ? { perf: input.getPerfSnapshot() } : {}),
-      ...(input.getMetricsSeries
-        ? { metrics: { series: input.getMetricsSeries() } }
-        : {}),
+      ...(() => {
+        if (input.includeMetrics === false) return {};
+        const slowRoutes = input.getSlowRoutes?.();
+        if (!input.getMetricsSeries && slowRoutes === undefined) return {};
+        return {
+          metrics: {
+            series: input.getMetricsSeries ? input.getMetricsSeries() : [],
+            ...(slowRoutes !== undefined ? { slowRoutes } : {}),
+          },
+        };
+      })(),
       activity: {
         activePrompts:
           aggregateRuntimes?.reduce(
@@ -1133,6 +1464,13 @@ export async function buildDaemonStatusResponse(
             : null,
       },
       ...(runtimeMemory ? { memory: runtimeMemory } : {}),
+      ...(loadAdmissionSnapshot
+        ? { loadAdmission: loadAdmissionSnapshot }
+        : {}),
+      ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
+      ...(nativeScannerStatus
+        ? { nativeScanner: nativeScannerStatus.nativeScanner }
+        : {}),
       process: process.memoryUsage(),
     },
     ...(full ? { full } : {}),
@@ -1198,9 +1536,22 @@ async function buildFullStatus(
       ),
     ]);
 
+  const managedRuntimes = input.workspaceRegistry?.listManaged?.();
+  const acpMounts = (acpSnapshot?.mounts ?? []).map((mount) => {
+    if (!managedRuntimes) return mount;
+    const runtime = mount.primary
+      ? managedRuntimes.find((r) => r.primary)
+      : managedRuntimes.find((r) => r.workspaceId === mount.workspaceId);
+    if (!runtime) return mount;
+    const activeAcpChildren =
+      runtime.bridge.liveChannelCount ??
+      (runtime.bridge.isChannelLive() ? 1 : 0);
+    return { ...mount, activeAcpChildren };
+  });
+
   return {
     sessions,
-    acpMounts: acpSnapshot?.mounts ?? [],
+    acpMounts,
     acpConnections: acpSnapshot?.connections ?? [],
     workspace: {
       mcp,
@@ -1265,6 +1616,13 @@ async function withTimeout<T>(
   }
 }
 
+interface QuarantinedChannelEntry {
+  workspaceIndex: number;
+  workspaceCwd: string;
+  internal: boolean;
+  channel: BridgeChannelQuarantineSnapshot;
+}
+
 function pushRuntimeIssues(
   issues: DaemonStatusIssue[],
   acpSnapshot: ReturnType<AcpHttpHandle['registry']['getSnapshot']> | undefined,
@@ -1275,6 +1633,7 @@ function pushRuntimeIssues(
   channelWorkers: readonly ChannelWorkerGroupSnapshot[] | undefined,
   totalAdmissionSnapshot: TotalSessionAdmissionSnapshot | undefined,
   workspaceSnapshots: readonly WorkspaceBridgeStatusSnapshot[],
+  quarantinedEntries: readonly QuarantinedChannelEntry[],
 ): void {
   for (const { workspaceCwd, internal, snapshot } of workspaceSnapshots) {
     if (
@@ -1360,6 +1719,31 @@ function pushRuntimeIssues(
             ? 'Active sessions exist but the ACP channel is not live for an internal runtime.'
             : `Active sessions exist but the ACP channel is not live for ${downWorkspaces[0]!.workspaceCwd}.`
           : `Active sessions exist but the ACP channel is not live for ${downWorkspaces.length} workspace(s).`,
+    });
+  }
+
+  if (quarantinedEntries.length > 0) {
+    const anyExitUnverified = quarantinedEntries.some(
+      (entry) => entry.channel.exitUnverified,
+    );
+    const reasons = [
+      ...new Set(quarantinedEntries.map((entry) => entry.channel.reason)),
+    ];
+    const single =
+      quarantinedEntries.length === 1 ? quarantinedEntries[0] : undefined;
+    const workspaceCount = new Set(
+      quarantinedEntries.map((entry) => entry.workspaceIndex),
+    ).size;
+    issues.push({
+      code: 'acp_channel_quarantined',
+      severity: anyExitUnverified ? 'error' : 'warning',
+      message: single
+        ? single.channel.exitUnverified
+          ? `ACP channel for ${single.internal ? 'an internal runtime' : single.workspaceCwd} failed exit verification after quarantine termination (${single.channel.reason}); operator action is required.`
+          : `ACP channel for ${single.internal ? 'an internal runtime' : single.workspaceCwd} is quarantined (${single.channel.reason}); new sessions are refused until it settles or drains.`
+        : anyExitUnverified
+          ? `${quarantinedEntries.length} ACP channel(s) across ${workspaceCount} workspace(s) are quarantined (${reasons.join(', ')}) with unverified process exit; operator action is required.`
+          : `${quarantinedEntries.length} ACP channel(s) across ${workspaceCount} workspace(s) are quarantined (${reasons.join(', ')}); new sessions are refused until they settle or drain.`,
     });
   }
 
@@ -1712,10 +2096,144 @@ export function listenerMaxConnections(
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+/**
+ * Fraction of the listener cap reserved for long-lived REST SSE streams.
+ * The remainder is headroom for short requests (`/health`, static assets,
+ * JSON API calls) so SSE accumulation can never silently occupy every
+ * listener slot and take the whole HTTP surface down at accept time.
+ */
+export const SSE_LISTENER_CAP_FRACTION = 0.8;
+
+/**
+ * Effective admission cap for concurrent REST SSE streams (`null` means
+ * unlimited). Without an explicit `maxSseConnections`, the cap derives
+ * from the effective listener cap (80%, at least one stream); a disabled
+ * listener cap disables the derived SSE cap too. An explicit value is
+ * honoured downward but normalised: fractional values floor to at least
+ * one stream (so `0.8` cannot collapse into the enforcement site's
+ * `> 0` "unlimited" gate while status publishes `0`), and the result is
+ * clamped to the listener's headroom ceiling so an explicit cap above the
+ * listener budget cannot silently erase the reserved short-request
+ * headroom. `0` / `Infinity` keep meaning unlimited even when the
+ * listener cap is disabled — an explicit cap still applies in that case.
+ */
+export function sseMaxConnections(
+  listenerCap: number | undefined,
+  sseCap: number | undefined,
+): number | null {
+  const listener = listenerMaxConnections(listenerCap);
+  // At least one stream must be admittable even for tiny listener caps.
+  const ceiling =
+    listener === null
+      ? null
+      : Math.max(1, Math.floor(listener * SSE_LISTENER_CAP_FRACTION));
+  if (sseCap !== undefined) {
+    if (sseCap === 0 || sseCap === Infinity) return null;
+    if (!Number.isFinite(sseCap) || sseCap < 0) return null;
+    const floor = Math.max(1, Math.floor(sseCap));
+    return ceiling === null ? floor : Math.min(ceiling, floor);
+  }
+  return ceiling;
+}
+
+/**
+ * Socket budget of the pairing listeners (local-control and remote-access).
+ * Shared by `local-control/service.ts` and `remote-access.ts` so the budget
+ * and the per-listener SSE clamp derived from it cannot drift.
+ */
+export const PAIRING_LISTENER_MAX_CONNECTIONS = 64;
+
+/**
+ * Admission caps for long-lived stream surfaces (issue #17554). `undefined`
+ * means unlimited. `aggregate` bounds the daemon-wide total across every
+ * surface and listener; `byListener` additionally clamps each listener so
+ * the pairing surfaces keep the same short-request headroom guarantee as
+ * the primary listener.
+ */
+export interface SseAdmissionCaps {
+  aggregate: number | undefined;
+  byListener: Record<ListenerKind, number | undefined>;
+}
+
+/**
+ * Resolve the effective admission caps. The aggregate reuses
+ * {@link sseMaxConnections} unchanged (explicit override floors/clamps;
+ * `0`/`Infinity` and a disabled listener cap derive unlimited). The primary
+ * listener's clamp IS the aggregate — it is already clamped to the primary
+ * listener's headroom ceiling. Each pairing listener clamps at 80% of its
+ * own 64-socket budget while the aggregate is enabled; when the operator
+ * disables the cap, the per-listener clamps are disabled too (parity with
+ * the primary listener's opt-out semantics).
+ */
+export function resolveSseAdmissionCaps(opts: {
+  maxConnections?: number;
+  maxSseConnections?: number;
+}): SseAdmissionCaps {
+  const aggregate =
+    sseMaxConnections(opts.maxConnections, opts.maxSseConnections) ?? undefined;
+  const pairing =
+    aggregate === undefined
+      ? undefined
+      : Math.max(
+          1,
+          Math.floor(
+            PAIRING_LISTENER_MAX_CONNECTIONS * SSE_LISTENER_CAP_FRACTION,
+          ),
+        );
+  return {
+    aggregate,
+    byListener: {
+      primary: aggregate,
+      'local-control': pairing,
+      'remote-access': pairing,
+    },
+  };
+}
+
+/** Status-payload view of the per-listener clamps (`null` = unlimited). */
+export function sseListenerCapsForStatus(
+  listenerCap: number | undefined,
+  sseCap: number | undefined,
+): Record<ListenerKind, number | null> {
+  const { byListener } = resolveSseAdmissionCaps({
+    maxConnections: listenerCap,
+    maxSseConnections: sseCap,
+  });
+  return {
+    primary: byListener.primary ?? null,
+    'local-control': byListener['local-control'] ?? null,
+    'remote-access': byListener['remote-access'] ?? null,
+  };
+}
+
 export function positiveFiniteOrNull(value: number | undefined): number | null {
   return value !== undefined && Number.isFinite(value) && value > 0
     ? value
     : null;
+}
+
+/**
+ * Default writer-stall budget applied when `--writer-idle-timeout-ms` is
+ * unset. The reaper only fires while a write is stuck waiting for `drain`
+ * (the consumer stopped reading and the kernel send buffer is full), so
+ * healthy idle streams — whose 15s heartbeats keep flushing — are never
+ * evicted regardless of this value. 60s bounds how long a stalled writer
+ * can pin a listener slot before it is force-evicted.
+ */
+export const DEFAULT_WRITER_IDLE_TIMEOUT_MS = 60_000;
+
+/**
+ * Resolve the effective writer-stall budget. Unset ⇒ default-on reaper;
+ * an explicit positive value wins; non-positive (direct embeds only — the
+ * CLI flag validates positive integers) disables the reaper. Lives here
+ * (not in the route module) so status surfaces can report the effective
+ * budget without importing route code.
+ */
+export function resolveWriterIdleBudgetMs(
+  flagValue: number | undefined,
+): number {
+  if (flagValue === undefined) return DEFAULT_WRITER_IDLE_TIMEOUT_MS;
+  return flagValue > 0 ? flagValue : 0;
 }
 
 function zeroRateHits(): Record<RateLimitTier, number> {

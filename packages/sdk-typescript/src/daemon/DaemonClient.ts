@@ -19,16 +19,62 @@ import {
 import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
-import { isDaemonSessionPrInfo } from './session-pr.js';
+import { DaemonEtagCache } from './etag-cache.js';
+import { postDaemonJsonNoTimeout } from './restJson.js';
+import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
+import type {
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionResult,
+} from './titleSuggestionTypes.js';
+import {
+  isDaemonSessionPrInfo,
+  refreshWorkspaceSessionPr as refreshPr,
+  updateWorkspaceSessionMetadata,
+} from './session-pr.js';
+import {
+  buildSessionArtifactsPath,
+  type DaemonSessionArtifactListFilter,
+} from './session-artifacts.js';
+import {
+  channelEventsQuerySuffix,
+  daemonStatusQuerySuffix,
+  sessionListPageSuffix,
+  sessionTasksSuffix,
+  transcriptPageSuffix,
+  turnIndexPageSuffix,
+  type DaemonSessionTasksOptions,
+} from './query-suffixes.js';
+import type { DaemonStatusRequestOptions } from './query-suffixes.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
-import { DaemonAttachmentUploadError } from './DaemonAttachmentUploadError.js';
+import {
+  addAttachmentProxyLimitHint,
+  DaemonAttachmentUploadError,
+} from './DaemonAttachmentUploadError.js';
 import type {
   DaemonSseConnectReason,
   DaemonTransport,
 } from './DaemonTransport.js';
 export type { DaemonSseConnectReason } from './DaemonTransport.js';
+import type {
+  RestoreSessionRequest,
+  RestoreWorktreeSessionRequest,
+  ResumeSessionRequest,
+} from './restore-session-request.js';
+export type {
+  RestoreSessionRequest,
+  RestoreWorktreeSessionRequest,
+  ResumeSessionRequest,
+} from './restore-session-request.js';
 import { RestSseTransport } from './RestSseTransport.js';
+import {
+  applyCapabilitiesCacheUpdate,
+  bindTransportMultiplexCapability,
+  createCapabilitiesCacheState,
+  parseAttachmentChunkCapability,
+  resetCapabilitiesCache,
+  seedCapabilitiesCache,
+} from './capabilities-cache.js';
 import { DaemonCapabilityMissingError } from './types.js';
 import type {
   DaemonAgentMutationResult,
@@ -38,6 +84,8 @@ import type {
   DaemonMemoryImportSource,
   DaemonMemoryImportTask,
   DaemonMcpAppToolCall,
+  DaemonGeneratedUiState,
+  DaemonGeneratedUiStateWriteResult,
   DaemonMcpAppToolResult,
   DaemonAuthProviderId,
   DaemonAuthProviderCatalog,
@@ -53,6 +101,7 @@ import type {
   DaemonCreateAgentRequest,
   DaemonArchiveSessionsResult,
   DaemonWorkspaceGenerationEvent,
+  DaemonWorkspaceGenerationOptions,
   DaemonGeneratedAgentContent,
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
@@ -64,6 +113,7 @@ import type {
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   SessionStartupConfig,
   BranchSessionRequest,
   DaemonBranchSessionRequest,
@@ -76,6 +126,9 @@ import type {
   DaemonForkSessionResult,
   DaemonRestoredSession,
   DaemonSession,
+  DaemonWorktreeBranchResult,
+  DaemonWorktreeHandoffResult,
+  DaemonSessionMoveResult,
   DaemonSessionArchiveState,
   DaemonSessionExportFormat,
   DaemonSessionExportResult,
@@ -101,6 +154,10 @@ import type {
   DaemonSessionCatalogResult,
   DaemonSessionLiveStateBatchRequest,
   DaemonSessionLiveStateBatchResult,
+  DaemonRestartRecoveryBatchRequest,
+  DaemonRestartRecoveryBatchResult,
+  DaemonRestartRecoveryContinueRequest,
+  DaemonRestartRecoveryContinueBatchResult,
   DaemonSessionSearchOptions,
   DaemonSessionSearchResult,
   DaemonWorkspaceSessionInfo,
@@ -108,7 +165,6 @@ import type {
   DaemonSessionOrganizationResult,
   DaemonSessionOrganizationUpdate,
   DaemonSessionSummary,
-  DaemonSessionPrInfo,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionStatsStatus,
   DaemonUsageDashboard,
@@ -116,8 +172,8 @@ import type {
   DaemonStatusReport,
   DaemonUpdateStatus,
   DaemonStatusReportDetail,
+  DaemonSessionCancelableTaskKind,
   DaemonSessionTaskRuntimeStatus,
-  DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionTasksStatus,
   DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
@@ -152,7 +208,9 @@ import type {
   DaemonGitRemotesResult,
   DaemonGitRemoteMutationResult,
   DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
+  DaemonGitHubPullRequestResolution,
   DaemonWorkspaceMcpStatus,
   DaemonWorkspaceDirectories,
   DaemonWorkspaceDirectoriesMutation,
@@ -193,6 +251,7 @@ import type {
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
+  RateSessionTurnResult,
   SetModelResult,
   SetSessionLanguageResult,
   SetUserLanguageResult,
@@ -243,6 +302,8 @@ import type {
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
   DaemonSessionRecapResult,
+  DaemonModRow,
+  DaemonModRowAnswer,
   DaemonShellCommandResult,
   DaemonRuntimeMcpAddRequest,
   DaemonRuntimeMcpAddResult,
@@ -264,6 +325,8 @@ import type {
   DaemonSessionArtifactInput,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
+  DaemonWorkspaceArtifactLibraryResult,
+  DaemonWorkspaceArtifactLibraryStreamEvent,
   SessionSourceInput,
   SessionSourcesResult,
   SessionSourceUpsertResult,
@@ -273,6 +336,8 @@ import type {
   DaemonDeleteMessageGroupsResult,
   DaemonRewindResult,
   ForkSessionRequest,
+  SendToSubSessionRequest,
+  DaemonSubSessionSendResult,
   DaemonSessionHooksStatus,
   DaemonWorkspaceExtensionsStatus,
   DaemonWorkspaceExtensionSummaries,
@@ -299,9 +364,12 @@ import type {
   DaemonPermissionRuleType,
   DaemonPermissionScope,
   DaemonWorkspaceSettingsStatus,
+  DaemonWorkspaceSettingWriteOptions,
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
+  DaemonModelPreferences,
+  DaemonModelPreferencesPatch,
   DaemonModelProviderRuntimeSyncResult,
   DaemonModelConfigurationUpdateResult,
   DaemonModelDeleteRequest,
@@ -322,7 +390,15 @@ import type {
   DaemonWorkspaceTrustStatusV2,
   DaemonUnarchiveSessionsResult,
 } from './types.js';
-import { parseSseStream, SseFramingError } from './sse.js';
+import { parseNamedSseStream, parseSseStream, SseFramingError } from './sse.js';
+import {
+  parseArtifactLibraryStreamEvent,
+  parseSessionSearchStreamEvent,
+} from './stream-event-parsers.js';
+import type {
+  DaemonSessionSearchStreamEvent,
+  DaemonSessionSearchStreamRequest,
+} from './stream-event-parsers.js';
 import {
   DaemonStandaloneCreationOutcomeUnknownError,
   STANDALONE_SESSION_OPTIONS_CAPABILITY,
@@ -359,67 +435,6 @@ import {
 const WORKSPACE_MEMORY_REMEMBER_PATH = '/workspace/memory/remember';
 const WORKSPACE_MEMORY_FORGET_PATH = '/workspace/memory/forget';
 const WORKSPACE_MEMORY_DREAM_PATH = '/workspace/memory/dream';
-
-function parseSessionGenerationEvent(
-  value: unknown,
-): DaemonSessionGenerationEvent | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-  const event = value as Record<string, unknown>;
-  if (event['v'] !== 1 || typeof event['type'] !== 'string') return undefined;
-
-  const requestId = event['requestId'];
-  const modelSource = event['modelSource'];
-  const validRequestId = typeof requestId === 'string' && requestId.length > 0;
-  const validModelSource = modelSource === 'fast' || modelSource === 'main';
-  const validTokenCount = (count: unknown) =>
-    count === undefined ||
-    (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
-
-  if (event['type'] === 'started') {
-    if (
-      !validRequestId ||
-      typeof event['model'] !== 'string' ||
-      !validModelSource
-    ) {
-      return undefined;
-    }
-  } else if (event['type'] === 'thinking') {
-    if (!validRequestId) return undefined;
-  } else if (event['type'] === 'delta') {
-    if (
-      !validRequestId ||
-      !Number.isSafeInteger(event['seq']) ||
-      (event['seq'] as number) < 0 ||
-      typeof event['text'] !== 'string' ||
-      event['text'].length === 0
-    ) {
-      return undefined;
-    }
-  } else if (event['type'] === 'done') {
-    if (
-      !validRequestId ||
-      typeof event['model'] !== 'string' ||
-      !validModelSource ||
-      !validTokenCount(event['inputTokens']) ||
-      !validTokenCount(event['outputTokens'])
-    ) {
-      return undefined;
-    }
-  } else if (event['type'] === 'error') {
-    if (
-      typeof event['code'] !== 'string' ||
-      typeof event['message'] !== 'string'
-    ) {
-      return undefined;
-    }
-  } else {
-    return undefined;
-  }
-
-  return event as unknown as DaemonSessionGenerationEvent;
-}
 
 /**
  * SDK-side HTTP client for the `qwen serve` daemon. Sibling to
@@ -481,12 +496,18 @@ export interface DaemonClientOptions {
    * owner routing and strict mutation authentication remain authoritative.
    */
   transport?: DaemonTransport;
+  /**
+   * Optional pre-fetched `/capabilities` snapshot used to seed initial
+   * capability preflight and session-restore timeout caches without blocking
+   * construction or preventing subsequent live `capabilities()` reads.
+   * A feature absent from the snapshot is checked against the live daemon.
+   */
+  initialCapabilities?: DaemonCapabilities;
 }
 
 const DEFAULT_SESSION_LIST_PAGE_SIZE = 20;
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
-const CAPABILITY_PREFLIGHT_TTL_MS = 60_000;
 // Provider mutations persist before their bounded runtime sync. A default
 // client deadline could report failure while the daemon still completes it.
 const DEFAULT_PROVIDER_MUTATION_TIMEOUT_MS = 0;
@@ -511,48 +532,6 @@ const MCP_RESTART_DEFAULT_TIMEOUT_MS =
   MCP_RESTART_SERVER_DEADLINE_MS + MCP_RESTART_CLIENT_HEADROOM_MS;
 const CLIENT_ID_HEADER = 'X-Qwen-Client-Id';
 const urlEncode = encodeURIComponent;
-
-function channelEventsQuerySuffix(
-  query: DaemonChannelEventsQuery | undefined,
-): string {
-  const params = new URLSearchParams();
-  if (query?.limit !== undefined) params.set('limit', String(query.limit));
-  if (query?.types?.length) params.set('type', query.types.join(','));
-  // One parameter per name: a Channel name may contain a comma, so a joined
-  // list could not be split back into the names the caller asked for.
-  for (const channel of query?.channels ?? [])
-    params.append('channel', channel);
-  if (query?.since !== undefined) params.set('since', query.since);
-  const encoded = params.toString();
-  return encoded ? `?${encoded}` : '';
-}
-
-function transcriptPageSuffix(
-  opts: DaemonSessionTranscriptPageOptions,
-): string {
-  const query = new URLSearchParams();
-  if (opts.compactedReplayMode !== undefined)
-    query.set('compactedReplayMode', opts.compactedReplayMode);
-  if (opts.cursor !== undefined) query.set('cursor', opts.cursor);
-  if (opts.direction !== undefined) query.set('direction', opts.direction);
-  if (opts.atRecordId !== undefined) query.set('atRecordId', opts.atRecordId);
-  if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
-  if (opts.beforeRecordId !== undefined) {
-    query.set('beforeRecordId', opts.beforeRecordId);
-  }
-  if (opts.limit !== undefined) query.set('limit', String(opts.limit));
-  const value = query.toString();
-  return value ? `?${value}` : '';
-}
-
-function turnIndexPageSuffix(opts: DaemonSessionTurnIndexPageOptions): string {
-  const query = new URLSearchParams();
-  if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
-  if (opts.start !== undefined) query.set('start', String(opts.start));
-  if (opts.limit !== undefined) query.set('limit', String(opts.limit));
-  const value = query.toString();
-  return value ? `?${value}` : '';
-}
 
 function normalizePermissionRuleInput(rule: string): string {
   const trimmed = rule.trim();
@@ -789,44 +768,6 @@ export interface CreateSessionRequest {
   branch?: { name: string };
 }
 
-/**
- * Fields accepted by `POST /session/:id/resume`. Resume restores the full
- * journal without history replay, so the load-only replay fields are not
- * part of this request — the daemon neither uses nor validates them there.
- */
-export interface ResumeSessionRequest {
-  /**
-   * Workspace path the daemon must have registered. Omit to let the daemon use
-   * its advertised primary workspace, mirroring `createOrAttachSession`.
-   */
-  workspaceCwd?: string;
-  approvalMode?: string;
-  /** Restore-time attribution for legacy/unattributed sessions. */
-  sourceType?: string;
-  /** Optional source-specific identifier. Requires `sourceType`. */
-  sourceId?: string;
-  /**
-   * Client-side deadline for this restore request. `0` disables the client
-   * timer and relies on the daemon's own restore deadline.
-   */
-  timeoutMs?: number;
-  /** Aborts the restore and, for load, replay attachment hydration. */
-  signal?: AbortSignal;
-}
-
-/**
- * Fields accepted by `POST /session/:id/load`: the shared restore fields
- * plus the replay-shaping fields below, which only load consumes.
- */
-export interface RestoreSessionRequest extends ResumeSessionRequest {
-  /** Latest persisted records to include in the initial load replay. */
-  historyPageSize?: number;
-  /** Load-only live-turn replay projection. Omit for the complete journal. */
-  liveReplayMode?: 'full' | 'summary';
-  /** Load-only response projection for durable replay; defaults to full. */
-  compactedReplayMode?: 'full' | 'summary';
-}
-
 export interface WorktreeResetSessionRequest {
   /**
    * Workspace path the daemon must have registered. Omit to let the daemon use
@@ -842,10 +783,24 @@ export interface WorktreeResetSessionRequest {
   sourceId?: string;
 }
 
+interface SessionAttachmentUploadOptions {
+  signal?: AbortSignal;
+  clientId?: string;
+  onProgress?: (acknowledgedBytes: number) => void;
+}
+
 export interface PromptRequest {
   /** Per-prompt projection for all subscribers and ring replay; defaults to full. */
   eventDetailMode?: 'full' | 'summary';
   prompt: PromptContentBlock[];
+  /** Opt in when the daemon advertises `turn_skill_file_snapshot`. */
+  pinSkills?: boolean;
+  /** Decline before admission if a captured skill could require unsupported session effects. Requires pinSkills. */
+  requireSessionSkillEffects?: boolean;
+  /** Lowercase SHA-256 of the intended skill material. Requires pinSkills. */
+  expectedSkillDigest?: string;
+  pinExtensions?: boolean;
+  expectedExtensionGeneration?: number;
   /** Deliver the successful final answer directly through a channel worker. */
   delivery?: DaemonChannelDelivery;
   /** Optional ACP _meta passthrough. */
@@ -864,6 +819,12 @@ export interface PromptRequest {
    * relying on it.
    */
   deadlineMs?: number;
+  /**
+   * Caller-supplied deduplication key (1–200 chars). Retries with the same
+   * key after an uncertain admission return the original prompt admission
+   * instead of enqueueing a duplicate turn.
+   */
+  idempotencyKey?: string;
   [key: string]: unknown;
 }
 
@@ -873,6 +834,10 @@ export interface PromptRequest {
  */
 export interface NonBlockingPromptAccepted {
   promptId: string;
+  /** The admitted skill-file digest, present when pinSkills was accepted. */
+  skillDigest?: string;
+  sessionSkillEffectsChecked?: true;
+  extensionGeneration?: number;
   lastEventId: number;
   /**
    * Epoch token of the bus that produced `lastEventId`. Clients that seed
@@ -882,6 +847,8 @@ export interface NonBlockingPromptAccepted {
    * older daemons.
    */
   eventEpoch?: string;
+  /** True when the daemon deduplicated this request via `idempotencyKey`. */
+  deduplicated?: boolean;
 }
 
 export interface SubscribeOptions {
@@ -916,6 +883,7 @@ export interface SubscribeOptions {
    * frames don't trip the warn / eviction path on the first publish.
    */
   maxQueued?: number;
+  workspaceCwd?: string;
   /** Client identity forwarded on REST/SSE subscriptions. */
   clientId?: string;
   /** Diagnostic-only reason for opening this REST/SSE connection. */
@@ -927,6 +895,8 @@ export interface SubscribeOptions {
    * an older daemon or intermediary omits a valid stream-id response header.
    */
   onSseStreamAccepted?: (streamId: string | undefined) => void;
+  /** Called when the subscription is ready to receive session events. */
+  onEventStreamReady?: () => void;
 }
 
 export class DaemonClient {
@@ -935,16 +905,10 @@ export class DaemonClient {
   private readonly _fetch: typeof globalThis.fetch;
   private readonly fetchTimeoutMs: number;
   private readonly hasExplicitFetchTimeout: boolean;
-  private cachedSessionRestoreTimeoutMs: number | undefined;
-  private capabilityFeatures?: { features: Set<string>; expiresAt: number };
-  private capabilitiesRequest?: Promise<DaemonCapabilities>;
-  private attachmentCapabilities?: { chunked: boolean; expiresAt: number };
-  private attachmentCapabilitiesRequest?: Promise<boolean>;
-  private attachmentCapabilitiesGeneration = 0;
+  private readonly capabilitiesCache = createCapabilitiesCacheState();
   private activeAttachmentUploads = 0;
   private readonly attachmentUploadQueue: Array<() => void> = [];
-  private capabilitiesGeneration = 0;
-  private restoreBudgetGeneration = 0;
+  private readonly etagCache = new DaemonEtagCache();
   // In-flight dedup for workspace-providers reads, keyed on the
   // fully-resolved request URL so root and per-workspace scopes never alias
   // (#11604). Entries exist only while a request is pending: this is not a
@@ -1012,6 +976,9 @@ export class DaemonClient {
     this.transport =
       opts.transport ??
       new RestSseTransport(this.baseUrl, this.token, this._fetch);
+    bindTransportMultiplexCapability(this.capabilitiesCache, this.transport);
+    if (opts.initialCapabilities)
+      this.seedCapabilities(opts.initialCapabilities);
   }
 
   get maxPendingPromptsPerSession(): number {
@@ -1219,6 +1186,39 @@ export class DaemonClient {
     );
   }
 
+  private async fetchConditionalJson<T>(
+    url: string,
+    label: string,
+    opts: {
+      clientId?: string;
+      timeoutMs?: number;
+      mode?: 'transport' | 'rest';
+      signal?: AbortSignal;
+      validate?: (value: unknown) => T;
+    } = {},
+  ): Promise<T> {
+    const mode = opts.mode ?? 'transport';
+    const effectiveMode =
+      mode === 'rest' || this.transport.type === 'rest' ? 'rest' : 'transport';
+    const prepared = this.etagCache.prepare(`${effectiveMode}:${url}`);
+    return await this.fetchWithTimeout(
+      url,
+      {
+        headers: this.headers(prepared.extraHeaders, opts.clientId),
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+      (res) =>
+        this.etagCache.handleResponse(
+          res,
+          prepared,
+          (errRes) => this.failOnError(errRes, label),
+          opts.validate,
+        ),
+      opts.timeoutMs,
+      mode,
+    );
+  }
+
   private async jsonRequest<T>(
     path: string,
     label: string,
@@ -1229,9 +1229,26 @@ export class DaemonClient {
       timeoutMs?: number;
       mode?: 'transport' | 'rest';
       signal?: AbortSignal;
+      conditionalGet?: boolean;
     } = {},
   ): Promise<T> {
     const hasBody = opts.body !== undefined;
+    if (
+      opts.conditionalGet &&
+      !hasBody &&
+      (!opts.method || opts.method.toUpperCase() === 'GET')
+    ) {
+      return await this.fetchConditionalJson<T>(
+        `${this.baseUrl}${path}`,
+        label,
+        {
+          clientId: opts.clientId,
+          timeoutMs: opts.timeoutMs,
+          mode: opts.mode,
+          signal: opts.signal,
+        },
+      );
+    }
     return await this.fetchWithTimeout(
       `${this.baseUrl}${path}`,
       {
@@ -1264,6 +1281,7 @@ export class DaemonClient {
       timeoutMs?: number;
       mode?: 'transport' | 'rest';
       signal?: AbortSignal;
+      conditionalGet?: boolean;
     } = {},
   ): Promise<T> {
     return await this.jsonRequest<T>(
@@ -1271,6 +1289,35 @@ export class DaemonClient {
       label,
       opts,
     );
+  }
+
+  /** @internal */
+  async *workspaceArtifactLibraryStream(
+    workspaceSelector: string,
+    opts: { signal?: AbortSignal; clientId?: string } = {},
+  ): AsyncGenerator<DaemonWorkspaceArtifactLibraryStreamEvent> {
+    const label = 'GET /workspaces/:workspace/artifact-library';
+    const res = await this._fetch(
+      `${this.baseUrl}/workspaces/${workspaceSelector}/artifact-library`,
+      {
+        headers: this.headers({ Accept: 'text/event-stream' }, opts.clientId),
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+    );
+    if (!res.ok) throw await this.failOnError(res, label);
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (!contentType.includes('text/event-stream')) {
+      throw new SseFramingError(
+        `${label}: expected text/event-stream response, got ${res.headers.get('content-type') ?? '(missing)'}`,
+      );
+    }
+    if (!res.body) {
+      throw new SseFramingError(`${label}: response body is missing`);
+    }
+    for await (const frame of parseNamedSseStream(res.body, opts.signal)) {
+      const event = parseArtifactLibraryStreamEvent(frame.event, frame.data);
+      if (event) yield event;
+    }
   }
 
   /** @internal */
@@ -1408,43 +1455,38 @@ export class DaemonClient {
     );
   }
 
+  /** @internal Recovery probes pass live data, while host snapshots seed a hint. */
+  seedCapabilities(
+    capabilities: DaemonCapabilities,
+    source: 'live' | 'snapshot' = 'snapshot',
+  ): void {
+    seedCapabilitiesCache(this.capabilitiesCache, capabilities, source);
+  }
+
   async capabilities(): Promise<DaemonCapabilities> {
-    const generation = ++this.capabilitiesGeneration;
-    this.capabilityFeatures = undefined;
-    const request = this.fetchWithTimeout(
+    const cache = this.capabilitiesCache;
+    const generation = ++cache.capabilitiesGeneration;
+    const attachmentGeneration = ++cache.attachmentCapabilitiesGeneration;
+    cache.capabilityFeatures = undefined;
+    const request = this.fetchConditionalJson<DaemonCapabilities>(
       `${this.baseUrl}/capabilities`,
-      { headers: this.headers() },
-      async (res) => {
-        if (!res.ok) throw await this.failOnError(res, 'GET /capabilities');
-        return (await res.json()) as DaemonCapabilities;
-      },
+      'GET /capabilities',
     );
-    this.capabilitiesRequest = request;
+    if (generation === cache.capabilitiesGeneration) {
+      cache.capabilitiesRequest = request;
+    }
     try {
       const capabilities = await request;
-      if (generation === this.capabilitiesGeneration) {
-        this.capabilityFeatures = {
-          features: new Set(
-            Array.isArray(capabilities.features) ? capabilities.features : [],
-          ),
-          expiresAt: Date.now() + CAPABILITY_PREFLIGHT_TTL_MS,
-        };
-      }
-      if (generation > this.restoreBudgetGeneration) {
-        this.restoreBudgetGeneration = generation;
-        const restoreTimeoutMs = capabilities.limits?.sessionRestoreTimeoutMs;
-        this.cachedSessionRestoreTimeoutMs =
-          typeof restoreTimeoutMs === 'number' &&
-          Number.isInteger(restoreTimeoutMs) &&
-          restoreTimeoutMs > 0 &&
-          restoreTimeoutMs <= MAX_TIMER_DELAY_MS
-            ? restoreTimeoutMs
-            : undefined;
-      }
+      applyCapabilitiesCacheUpdate(
+        cache,
+        capabilities,
+        generation,
+        attachmentGeneration,
+      );
       return capabilities;
     } finally {
-      if (generation === this.capabilitiesGeneration) {
-        this.capabilitiesRequest = undefined;
+      if (generation === cache.capabilitiesGeneration) {
+        cache.capabilitiesRequest = undefined;
       }
     }
   }
@@ -1499,22 +1541,28 @@ export class DaemonClient {
     let supported: boolean;
     if (
       capability === 'session_source_metadata' ||
-      capability === 'session_last_user_prompt_sort'
+      capability === 'session_last_user_prompt_sort' ||
+      capability === 'session_recency_sort'
     ) {
+      const cache = this.capabilitiesCache;
       while (
-        this.capabilitiesRequest ||
-        !this.capabilityFeatures ||
-        this.capabilityFeatures.expiresAt <= Date.now()
+        cache.capabilitiesRequest ||
+        !cache.capabilityFeatures ||
+        cache.capabilityFeatures.expiresAt <= Date.now() ||
+        (cache.capabilityFeatures.fromSnapshot &&
+          !cache.capabilityFeatures.features.has(capability))
       ) {
-        const request = this.capabilitiesRequest ?? this.capabilities();
-        const generation = this.capabilitiesGeneration;
+        const pending = cache.capabilitiesRequest;
+        // A new request advances the generation before invoking the fetch hook.
+        const generation = cache.capabilitiesGeneration + (pending ? 0 : 1);
+        const request = pending ?? this.capabilities();
         try {
           await request;
         } catch (error) {
-          if (generation === this.capabilitiesGeneration) throw error;
+          if (cache.capabilitiesGeneration <= generation) throw error;
         }
       }
-      supported = this.capabilityFeatures.features.has(capability);
+      supported = cache.capabilityFeatures.features.has(capability);
     } else {
       // Scope-sensitive writes rely on a fresh check to reject older daemons
       // that silently ignore unsupported options (for example memory scope).
@@ -1530,17 +1578,13 @@ export class DaemonClient {
     }
   }
 
-  /**
-   * Consolidated daemon status report (`GET /daemon/status`). The default
-   * `summary` detail reads cheap in-memory counters; `full` adds per-session,
-   * ACP-connection, auth, and workspace diagnostics sections.
-   */
+  /** Consolidated daemon status report (`GET /daemon/status`). */
   async daemonStatus(
     detail: DaemonStatusReportDetail = 'summary',
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport> {
-    const query = detail === 'summary' ? '' : `?detail=${detail}`;
     return await this.jsonRequest<DaemonStatusReport>(
-      `/daemon/status${query}`,
+      `/daemon/status${daemonStatusQuerySuffix(detail, options)}`,
       'GET /daemon/status',
     );
   }
@@ -1721,6 +1765,8 @@ export class DaemonClient {
     if (range) params.set('range', range);
     if (options?.all) params.set('all', '1');
     if (options?.search) params.set('search', options.search);
+    if (options?.excludeRefs?.length)
+      params.set('exclude', options.excludeRefs.join(','));
     const qs = params.toString();
     return await this.jsonRequest<DaemonGitLog>(
       `/workspace/git/log${qs ? `?${qs}` : ''}`,
@@ -1745,11 +1791,18 @@ export class DaemonClient {
     );
   }
 
-  async workspaceGitCheckout(ref: string): Promise<DaemonGitCheckoutResult> {
+  async workspaceGitCheckout(
+    ref: string,
+    opts?: { stash?: boolean; force?: boolean },
+    // The stash/force flows chain several git commands server-side, each
+    // with its own budget, so callers can outsize the client's default
+    // fetch timeout instead of aborting mid-flow while the daemon runs on.
+    timeoutMs?: number,
+  ): Promise<DaemonGitCheckoutResult> {
     return await this.jsonRequest<DaemonGitCheckoutResult>(
       '/workspace/git/checkout',
       'POST /workspace/git/checkout',
-      { method: 'POST', body: { ref }, mode: 'rest' },
+      { method: 'POST', body: { ref, ...opts }, mode: 'rest', timeoutMs },
     );
   }
 
@@ -1991,9 +2044,12 @@ export class DaemonClient {
     return request;
   }
 
-  async workspaceHooks(): Promise<DaemonWorkspaceHooksStatus> {
+  async workspaceHooks(options?: {
+    includeHealth?: boolean;
+  }): Promise<DaemonWorkspaceHooksStatus> {
+    const query = options?.includeHealth ? '?includeHealth=true' : '';
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/hooks`,
+      `${this.baseUrl}/workspace/hooks${query}`,
       { headers: this.headers() },
       async (res) => {
         if (!res.ok) throw await this.failOnError(res, 'GET /workspace/hooks');
@@ -2027,9 +2083,13 @@ export class DaemonClient {
     );
   }
 
-  async sessionHooks(sessionId: string): Promise<DaemonSessionHooksStatus> {
+  async sessionHooks(
+    sessionId: string,
+    options?: { includeHealth?: boolean },
+  ): Promise<DaemonSessionHooksStatus> {
+    const query = options?.includeHealth ? '?includeHealth=true' : '';
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/hooks`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/hooks${query}`,
       { headers: this.headers() },
       async (res) => {
         if (!res.ok)
@@ -3093,14 +3153,30 @@ export class DaemonClient {
     }
   }
 
+  /** Explicit generation options require the workspace_generation_options feature. */
   async *generateWorkspaceContent(
     prompt: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: DaemonWorkspaceGenerationOptions,
   ): AsyncGenerator<DaemonWorkspaceGenerationEvent> {
+    const { workspaceId, modelPolicy, reasoningEffort, signal } = opts ?? {};
+    signal?.throwIfAborted();
+    if (
+      workspaceId !== undefined ||
+      modelPolicy !== undefined ||
+      reasoningEffort !== undefined
+    ) {
+      await this.requireCapability('workspace_generation_options');
+      signal?.throwIfAborted();
+    }
     yield* this.generateContentEvents(
       '/workspace/generate',
       'POST /workspace/generate',
-      { prompt },
+      {
+        prompt,
+        ...(workspaceId !== undefined && { workspaceId }),
+        ...(modelPolicy !== undefined && { modelPolicy }),
+        ...(reasoningEffort !== undefined && { reasoningEffort }),
+      },
       opts,
       parseSessionGenerationEvent,
       true,
@@ -3323,9 +3399,14 @@ export class DaemonClient {
 
   async listStandaloneSessionsPage(
     options: DaemonStandaloneSessionListOptions = {},
+    opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonStandaloneSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability('session_last_user_prompt_sort');
+      await this.requireCapability(
+        options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     const query = new URLSearchParams();
     if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
     if (options.cursor !== undefined) query.set('cursor', options.cursor);
@@ -3341,6 +3422,7 @@ export class DaemonClient {
       `/standalone/sessions${suffix}`,
       'GET /standalone/sessions',
       parseStandaloneListPage,
+      { ...(opts.signal ? { signal: opts.signal } : {}) },
     );
   }
 
@@ -3460,6 +3542,7 @@ export class DaemonClient {
       body?: unknown;
       clientId?: string;
       timeoutMs?: number;
+      signal?: AbortSignal;
     } = {},
   ): Promise<T> {
     await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
@@ -3626,7 +3709,7 @@ export class DaemonClient {
   async listWorkspaceSessions(
     workspaceCwd: string,
     options?: {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt';
+      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
       pageSize?: number;
       archiveState?: DaemonSessionArchiveState;
       parentSessionId?: string;
@@ -3641,59 +3724,33 @@ export class DaemonClient {
   async listWorkspaceSessionsPage(
     workspaceCwd: string,
     options?: DaemonSessionListPageOptions,
+    opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability('session_last_user_prompt_sort');
+      await this.requireCapability(
+        options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
-    const requestedPageSize =
-      options?.pageSize ?? DEFAULT_SESSION_LIST_PAGE_SIZE;
-    const pageSize = Math.max(
-      1,
-      Math.min(
-        1000,
-        Math.round(
-          Number.isFinite(requestedPageSize)
-            ? requestedPageSize
-            : DEFAULT_SESSION_LIST_PAGE_SIZE,
-        ),
-      ),
+    const suffix = sessionListPageSuffix(
+      options,
+      DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    const query = new URLSearchParams({ size: String(pageSize) });
-    if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
-    if (options?.cursor !== undefined) {
-      query.set('cursor', options.cursor);
-    }
-    if (options?.archiveState !== undefined) {
-      query.set('archiveState', options.archiveState);
-    }
-    if (options?.view !== undefined) {
-      query.set('view', options.view);
-    }
-    if (options?.group !== undefined) {
-      query.set('group', options.group);
-    }
-    if (options?.parentSessionId !== undefined) {
-      query.set('parentSessionId', options.parentSessionId);
-    }
-    if (options?.sourceType !== undefined) {
-      query.set('sourceType', options.sourceType);
-    }
-    if (options?.sourceId !== undefined) {
-      query.set('sourceId', options.sourceId);
-    }
-    if (options?.liveOnly === true) {
-      query.set('liveOnly', '1');
-    }
     // The ACP session/list mapping carries neither liveOnly nor sortBy; force
     // native REST rather than silently serving a different result.
     return await this.jsonRequest<DaemonSessionListPage>(
-      `/workspace/${urlEncode(workspaceCwd)}/sessions?${query.toString()}`,
+      `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
       'GET /workspace/sessions',
-      options?.liveOnly === true || options?.sortBy !== undefined
-        ? { mode: 'rest' }
-        : {},
+      {
+        ...(options?.liveOnly === true || options?.sortBy !== undefined
+          ? { mode: 'rest' as const }
+          : {}),
+        conditionalGet: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
     );
   }
 
@@ -3708,7 +3765,11 @@ export class DaemonClient {
     opts?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<DaemonSessionCatalogResult> {
     if (request.options?.sortBy !== undefined)
-      await this.requireCapability('session_last_user_prompt_sort');
+      await this.requireCapability(
+        request.options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     const { pageSize, ...options } = request.options ?? {};
     return await this.jsonRequest<DaemonSessionCatalogResult>(
       '/sessions/catalog',
@@ -3730,10 +3791,9 @@ export class DaemonClient {
   }
 
   /**
-   * Search user/assistant message content across a workspace's persisted
-   * sessions via `GET /workspace/:id/sessions/search`. Returns one summary +
-   * snippet per matching session, most recently modified first. Requires a
-   * daemon new enough to serve the route — older daemons answer 404.
+   * Search persisted user/assistant messages via the trust-checked workspace
+   * route. Returns one summary and snippet per session, most recently modified
+   * first. Older daemons without the workspace-qualified route return 404.
    */
   async searchWorkspaceSessions(
     workspaceCwd: string,
@@ -3745,10 +3805,51 @@ export class DaemonClient {
       query.set('maxResults', String(options.maxResults));
     }
     return await this.jsonRequest<DaemonSessionSearchResult>(
-      `/workspace/${urlEncode(workspaceCwd)}/sessions/search?${query.toString()}`,
-      'GET /workspace/sessions/search',
+      `/workspaces/${urlEncode(workspaceCwd)}/sessions/search?${query.toString()}`,
+      'GET /workspaces/:workspace/sessions/search',
       { ...(options.signal ? { signal: options.signal } : {}) },
     );
+  }
+
+  /**
+   * Cross-workspace session search over one streaming connection
+   * (`POST /sessions/search/stream`). The daemon matches session metadata
+   * server-side first, then scans transcript content with bounded concurrency,
+   * emitting hits and progress as they arrive. Callers pre-flight
+   * `session_search_stream` once and fall back to per-workspace pagination plus
+   * `searchWorkspaceSessions` on older daemons.
+   *
+   * Aborting `signal` closes the connection, which is what makes the daemon
+   * kill its in-flight native helpers.
+   */
+  async *searchSessionsStream(
+    request: DaemonSessionSearchStreamRequest,
+    opts: { signal?: AbortSignal; clientId?: string } = {},
+  ): AsyncGenerator<DaemonSessionSearchStreamEvent> {
+    const label = 'POST /sessions/search/stream';
+    const res = await this._fetch(`${this.baseUrl}/sessions/search/stream`, {
+      method: 'POST',
+      headers: this.headers(
+        { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        opts.clientId,
+      ),
+      body: JSON.stringify(request),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    if (!res.ok) throw await this.failOnError(res, label);
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (!contentType.includes('text/event-stream')) {
+      throw new SseFramingError(
+        `${label}: expected text/event-stream response, got ${res.headers.get('content-type') ?? '(missing)'}`,
+      );
+    }
+    if (!res.body) {
+      throw new SseFramingError(`${label}: response body is missing`);
+    }
+    for await (const frame of parseNamedSseStream(res.body, opts.signal)) {
+      const event = parseSessionSearchStreamEvent(frame.event, frame.data);
+      if (event) yield event;
+    }
   }
 
   /**
@@ -3789,6 +3890,74 @@ export class DaemonClient {
         mode: 'rest',
         signal: opts?.signal,
         timeoutMs: opts?.timeoutMs,
+      },
+    );
+  }
+
+  /** Deadline for the whole recovery batch. Explicit per-request/global values
+   * win. Otherwise each member gets the restore budget, capped by the platform
+   * timer limit; zero means no deadline.
+   */
+  private resolveRestartRecoveryTimeoutMs(
+    perRequestTimeoutMs: number | undefined,
+    memberCount: number,
+  ): number {
+    if (perRequestTimeoutMs !== undefined || this.hasExplicitFetchTimeout) {
+      return this.resolveRestoreTimeoutMs(perRequestTimeoutMs);
+    }
+    const perMember = this.resolveRestoreTimeoutMs(undefined);
+    if (perMember === 0) return 0;
+    const deadline = perMember * Math.max(1, memberCount);
+    return Math.min(MAX_TIMER_DELAY_MS, deadline);
+  }
+
+  /**
+   * List sessions whose newest prompt did not settle, via
+   * `POST /sessions/recovery`. Read-only: no session is loaded and the
+   * response carries no prompt content. Requires a daemon new enough to
+   * serve the route.
+   */
+  getRestartRecoveries(
+    request: DaemonRestartRecoveryBatchRequest,
+    opts?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<DaemonRestartRecoveryBatchResult> {
+    return this.jsonRequest<DaemonRestartRecoveryBatchResult>(
+      '/sessions/recovery',
+      'POST /sessions/recovery',
+      {
+        method: 'POST',
+        body: request,
+        mode: 'rest',
+        signal: opts?.signal,
+        timeoutMs: this.resolveRestartRecoveryTimeoutMs(
+          opts?.timeoutMs,
+          request.workspaces.length,
+        ),
+      },
+    );
+  }
+
+  /**
+   * Continue selected restart-interrupted sessions via
+   * `POST /sessions/recovery/continue`. The daemon serializes the batch,
+   * loads each session when needed, and returns one result per session.
+   */
+  continueRestartRecoveries(
+    request: DaemonRestartRecoveryContinueRequest,
+    opts?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<DaemonRestartRecoveryContinueBatchResult> {
+    return this.jsonRequest<DaemonRestartRecoveryContinueBatchResult>(
+      '/sessions/recovery/continue',
+      'POST /sessions/recovery/continue',
+      {
+        method: 'POST',
+        body: request,
+        mode: 'rest',
+        signal: opts?.signal,
+        timeoutMs: this.resolveRestartRecoveryTimeoutMs(
+          opts?.timeoutMs,
+          request.sessions.length,
+        ),
       },
     );
   }
@@ -4033,6 +4202,168 @@ export class DaemonClient {
     );
   }
 
+  /**
+   * Reconstruct a registered worktree from its managed snapshot. The server
+   * owns archive selection; callers provide the owning workspace, never a
+   * raw archive path or restore target. Secondary workspaces require cwd.
+   */
+  async restoreWorktreeSession(
+    sessionId: string,
+    req: RestoreWorktreeSessionRequest = {},
+    clientId?: string,
+  ): Promise<DaemonRestoredSession> {
+    const timeoutMs = this.resolveRestoreTimeoutMs(req.timeoutMs);
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/worktree-restore`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
+        body: JSON.stringify({
+          ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
+          ...(req.approvalMode !== undefined
+            ? { approvalMode: req.approvalMode }
+            : {}),
+          ...(req.historyPageSize !== undefined
+            ? { historyPageSize: req.historyPageSize }
+            : {}),
+          ...(req.compactedReplayMode !== undefined
+            ? { compactedReplayMode: req.compactedReplayMode }
+            : {}),
+          ...(req.liveReplayMode !== undefined
+            ? { liveReplayMode: req.liveReplayMode }
+            : {}),
+          ...(req.sourceType !== undefined
+            ? { sourceType: req.sourceType }
+            : {}),
+          ...(req.sourceId !== undefined ? { sourceId: req.sourceId } : {}),
+        }),
+        signal: req.signal,
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(
+            res,
+            'POST /session/:id/worktree-restore',
+          );
+        }
+        return (await res.json()) as DaemonRestoredSession;
+      },
+      timeoutMs,
+    );
+  }
+
+  /**
+   * Turn a detached managed worktree into a named branch at its current HEAD
+   * ("Create branch here", `POST /session/:id/worktree-branch`, capability
+   * `session_worktree_branch_v1`). The session, checkout, and marker owner
+   * stay; only the branch metadata changes. Typed 409 bodies:
+   * `worktree_branch_unsupported` (not a managed worktree session),
+   * `worktree_already_branched` (the worktree already has a branch), and
+   * `branch_already_exists` (the requested name is taken).
+   */
+  async createWorktreeBranch(
+    sessionId: string,
+    name: string,
+    req: { workspaceCwd?: string } = {},
+  ): Promise<DaemonWorktreeBranchResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/worktree-branch`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          name,
+          ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
+        }),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(
+            res,
+            'POST /session/:id/worktree-branch',
+          );
+        }
+        return (await res.json()) as DaemonWorktreeBranchResult;
+      },
+      this.resolveSessionSpawnTimeoutMs(),
+    );
+  }
+
+  /**
+   * Move the same session between its managed worktree and the local
+   * checkout, carrying the work ("Hand off",
+   * `POST /session/:id/worktree-handoff`, capability
+   * `session_worktree_handoff_v1`). `to: 'local'` checks the worktree's
+   * branch out in the local checkout (creating one first for a detached
+   * worktree with commits; `name` overrides the auto-name) and applies its
+   * tracked dirty changes; the local checkout must be clean
+   * (`local_checkout_dirty`). `to: 'worktree'` creates a detached managed
+   * worktree from the session's current checkout with its dirty state.
+   * Refuses while a prompt is active.
+   */
+  async handoffWorktreeSession(
+    sessionId: string,
+    to: 'local' | 'worktree',
+    req: { name?: string; workspaceCwd?: string } = {},
+  ): Promise<DaemonWorktreeHandoffResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/worktree-handoff`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          to,
+          ...(req.name !== undefined ? { name: req.name } : {}),
+          ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
+        }),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(
+            res,
+            'POST /session/:id/worktree-handoff',
+          );
+        }
+        return (await res.json()) as DaemonWorktreeHandoffResult;
+      },
+      this.resolveSessionSpawnTimeoutMs(),
+    );
+  }
+
+  /**
+   * Move an idle session into another registered workspace
+   * (`POST /session/:id/move`, capability `session_move_v1`). `workspaceCwd`
+   * names the source workspace of a persisted session, as for `loadSession`.
+   * The session is closed if live, then listed and loadable only in
+   * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
+   * are archived, worktree-bound, managed, or have attachments or scheduled tasks
+   * (`session_move_unsupported`).
+   */
+  async moveSession(
+    sessionId: string,
+    req: { targetCwd: string; workspaceCwd?: string },
+  ): Promise<DaemonSessionMoveResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/move`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          targetCwd: req.targetCwd,
+          ...(req.workspaceCwd !== undefined ? { cwd: req.workspaceCwd } : {}),
+        }),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/move');
+        }
+        return (await res.json()) as DaemonSessionMoveResult;
+      },
+      this.resolveSessionSpawnTimeoutMs(),
+      'rest',
+    );
+  }
+
   async branchSession(
     sessionId: string,
     req: WorktreeBranchSessionRequest,
@@ -4125,6 +4456,40 @@ export class DaemonClient {
     );
   }
 
+  /**
+   * Send a prompt from `sessionId` to another session: a new one, in its own
+   * workspace or another registered one, or any other active session there.
+   * The target reports back to `sessionId` when its turn finishes.
+   */
+  async sendToSubSession(
+    sessionId: string,
+    req: SendToSubSessionRequest,
+    clientId?: string,
+  ): Promise<DaemonSubSessionSendResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/sub-sessions`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
+        body: JSON.stringify({
+          prompt: req.prompt,
+          ...(req.workspace !== undefined ? { workspace: req.workspace } : {}),
+          ...(req.targetSessionId !== undefined
+            ? { targetSessionId: req.targetSessionId }
+            : {}),
+        }),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/sub-sessions');
+        }
+        return (await res.json()) as DaemonSubSessionSendResult;
+      },
+      // The daemon may spawn or restore the session before answering.
+      this.resolveSessionSpawnTimeoutMs(),
+    );
+  }
+
   async sessionContext(
     sessionId: string,
     clientId?: string,
@@ -4205,9 +4570,10 @@ export class DaemonClient {
   async sessionTasks(
     sessionId: string,
     clientId?: string,
+    opts: DaemonSessionTasksOptions = {},
   ): Promise<DaemonSessionTasksStatus> {
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks${sessionTasksSuffix(opts)}`,
       { headers: this.headers({}, clientId) },
       async (res) => {
         if (!res.ok) {
@@ -4335,14 +4701,15 @@ export class DaemonClient {
   async sessionTaskCancel(
     sessionId: string,
     taskId: string,
-    kind: DaemonSessionTaskWithWorkflowStatus['kind'],
+    kind: DaemonSessionCancelableTaskKind,
     clientId?: string,
+    source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }> {
     return await this.sessionTaskMutation<{ cancelled: boolean }>(
       sessionId,
       taskId,
       'cancel',
-      { kind },
+      { kind, ...(source ? { source } : {}) },
       clientId,
     );
   }
@@ -4517,6 +4884,7 @@ export class DaemonClient {
             : {}),
           ...(sourceType !== undefined ? { sourceType } : {}),
           ...(sourceId !== undefined ? { sourceId } : {}),
+          workspaceGeneration: req.workspaceGeneration,
         }),
         signal: req.signal,
       },
@@ -4563,8 +4931,9 @@ export class DaemonClient {
     if (this.hasExplicitFetchTimeout) {
       return this.fetchTimeoutMs > MAX_TIMER_DELAY_MS ? 0 : this.fetchTimeoutMs;
     }
-    const derived = this.cachedSessionRestoreTimeoutMs
-      ? this.cachedSessionRestoreTimeoutMs + SESSION_RESTORE_TIMEOUT_HEADROOM_MS
+    const derived = this.capabilitiesCache.cachedSessionRestoreTimeoutMs
+      ? this.capabilitiesCache.cachedSessionRestoreTimeoutMs +
+        SESSION_RESTORE_TIMEOUT_HEADROOM_MS
       : DEFAULT_SESSION_RESTORE_TIMEOUT_MS;
     return derived > MAX_TIMER_DELAY_MS ? 0 : derived;
   }
@@ -4789,6 +5158,68 @@ export class DaemonClient {
     return (await res.json()) as DaemonSessionRecapResult;
   }
 
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return postDaemonJsonNoTimeout(
+      this.restPostContext(),
+      `/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /session/:id/title/suggest',
+      opts,
+    );
+  }
+
+  async suggestStandaloneSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
+    return postDaemonJsonNoTimeout(
+      this.restPostContext(),
+      `/standalone/sessions/${urlEncode(sessionId)}/title/suggest`,
+      'POST /standalone/sessions/:id/title/suggest',
+      opts,
+    );
+  }
+
+  /** @internal */
+  restPostContext() {
+    return {
+      baseUrl: this.baseUrl,
+      fetch: this._fetch,
+      headers: this.headers.bind(this),
+      failOnError: this.failOnError.bind(this),
+    };
+  }
+
+  /**
+   * Ask a live session's Mods for a transcript row over REST. Check for
+   * `session_mod_rows` in `capabilities.features` before calling. The daemon
+   * waits for the row's `ui.render` hooks, which can take as long as a model
+   * call. `signal` aborts only the local fetch.
+   */
+  async askSessionModRow(
+    sessionId: string,
+    row: DaemonModRow,
+    opts?: { signal?: AbortSignal; clientId?: string },
+  ): Promise<DaemonModRowAnswer> {
+    const res = await this._fetch(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/mod-row`,
+      {
+        method: 'POST',
+        headers: this.headers(
+          { 'Content-Type': 'application/json' },
+          opts?.clientId,
+        ),
+        body: JSON.stringify(row),
+        signal: opts?.signal,
+      },
+    );
+    if (!res.ok) throw await this.failOnError(res, 'POST /session/:id/mod-row');
+    return (await res.json()) as DaemonModRowAnswer;
+  }
+
   async *generateSessionContent(
     sessionId: string,
     prompt: string,
@@ -4975,7 +5406,7 @@ export class DaemonClient {
     data: Blob,
     name: string,
     mimeType: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: SessionAttachmentUploadOptions,
   ): Promise<DaemonSessionAttachmentReference> {
     opts?.signal?.throwIfAborted();
     if (data.size > 8 * 1024 * 1024) {
@@ -5013,13 +5444,7 @@ export class DaemonClient {
             res,
             'POST /session/:id/attachments',
           );
-          if (
-            error.status === 413 &&
-            (typeof error.body !== 'object' || error.body === null)
-          ) {
-            error.message +=
-              '; a reverse proxy request-body limit may be rejecting this attachment';
-          }
+          addAttachmentProxyLimitHint(error);
           throw error;
         }
         return (await res.json()) as DaemonSessionAttachmentReference;
@@ -5033,54 +5458,50 @@ export class DaemonClient {
     signal?: AbortSignal,
   ): Promise<boolean> {
     signal?.throwIfAborted();
+    const cache = this.capabilitiesCache;
     if (
-      this.attachmentCapabilities &&
-      this.attachmentCapabilities.expiresAt > Date.now()
+      cache.attachmentCapabilities &&
+      cache.attachmentCapabilities.expiresAt > Date.now()
     ) {
-      return this.attachmentCapabilities.chunked;
+      return cache.attachmentCapabilities.chunked;
     }
-    if (!this.attachmentCapabilitiesRequest) {
-      const generation = this.attachmentCapabilitiesGeneration;
-      const request = this.fetchWithTimeout(
-        `${this.baseUrl}/capabilities`,
-        { headers: this.headers() },
-        async (res) => {
-          if (!res.ok) throw await this.failOnError(res, 'GET /capabilities');
-          const body: unknown = await res.json();
-          if (
-            !body ||
-            typeof body !== 'object' ||
-            !('features' in body) ||
-            !Array.isArray(body.features) ||
-            !body.features.every(
-              (feature: unknown) => typeof feature === 'string',
-            )
-          ) {
-            throw new Error('Invalid attachment capabilities response');
-          }
-          const chunked = body.features.includes(
-            'session_attachment_chunk_upload',
-          );
-          if (generation === this.attachmentCapabilitiesGeneration) {
-            this.attachmentCapabilities = {
-              chunked,
-              expiresAt: Date.now() + CAPABILITY_PREFLIGHT_TTL_MS,
-            };
-          }
-          return chunked;
-        },
-        undefined,
-        'rest',
+    if (cache.attachmentCapabilitiesRequest) {
+      return waitForAttachmentRequest(
+        cache.attachmentCapabilitiesRequest,
+        signal,
       );
-      this.attachmentCapabilitiesRequest = request;
-      const clearRequest = () => {
-        if (this.attachmentCapabilitiesRequest === request) {
-          this.attachmentCapabilitiesRequest = undefined;
-        }
-      };
-      void request.then(clearRequest, clearRequest);
     }
-    return waitForAttachmentRequest(this.attachmentCapabilitiesRequest, signal);
+    const generation = ++cache.attachmentCapabilitiesGeneration;
+    // Keep the shared ETag cache entry in the raw /capabilities JSON shape:
+    // capabilities() reuses the same URL entry, and a 304 must revalidate the
+    // original payload rather than a preflight-only projection of it.
+    const request = this.fetchConditionalJson<DaemonCapabilities>(
+      `${this.baseUrl}/capabilities`,
+      'GET /capabilities',
+      {
+        mode: 'rest',
+        validate: (body) => {
+          parseAttachmentChunkCapability(body);
+          return body as DaemonCapabilities;
+        },
+      },
+    ).then((body) => {
+      const parsed = parseAttachmentChunkCapability(body);
+      if (generation === cache.attachmentCapabilitiesGeneration) {
+        cache.attachmentCapabilities = parsed;
+      }
+      return parsed.chunked;
+    });
+    if (generation === cache.attachmentCapabilitiesGeneration) {
+      cache.attachmentCapabilitiesRequest = request;
+    }
+    const clearRequest = () => {
+      if (cache.attachmentCapabilitiesRequest === request) {
+        cache.attachmentCapabilitiesRequest = undefined;
+      }
+    };
+    void request.then(clearRequest, clearRequest);
+    return waitForAttachmentRequest(request, signal);
   }
 
   private async acquireAttachmentUpload(
@@ -5118,7 +5539,7 @@ export class DaemonClient {
     data: Blob,
     name: string,
     mimeType: string,
-    opts?: { signal?: AbortSignal; clientId?: string },
+    opts?: SessionAttachmentUploadOptions,
   ): Promise<DaemonSessionAttachmentReference> {
     let release: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -5159,13 +5580,7 @@ export class DaemonClient {
                   res,
                   'POST attachment upload',
                 );
-                if (
-                  error.status === 413 &&
-                  (typeof error.body !== 'object' || error.body === null)
-                ) {
-                  error.message +=
-                    '; a reverse proxy request-body limit may be rejecting this attachment';
-                }
+                addAttachmentProxyLimitHint(error);
                 if (
                   error.status === 429 &&
                   !(
@@ -5270,6 +5685,7 @@ export class DaemonClient {
         ) {
           throw new Error('Invalid attachment upload offset');
         }
+        opts?.onProgress?.(end);
       }
       const reference = await request(`${url}/complete`);
       if (
@@ -5493,8 +5909,11 @@ export class DaemonClient {
   /**
    * Ask the daemon to deliver the session's queued mid-turn messages now
    * instead of at the agent's next tool boundary: a model response that a
-   * foreground turn is streaming is cut short unless it has started a tool
-   * call, and running tools still finish first. Otherwise, as in a channel,
+   * foreground turn is streaming is cut short, and once that response has
+   * started a tool call, or while its tools run, the turn ends as `cancelled`
+   * and the daemon promotes the messages when the prompt FIFO permits it.
+   * An earlier queued prompt can take the messages at a tool boundary, or
+   * they can be promoted when that prompt settles. Otherwise, as in a channel,
    * cron or background turn, the messages are delivered as without the
    * request, at a tool boundary or by promotion when the turn ends; the
    * protocol reference lists the narrow windows where neither happens.
@@ -5945,55 +6364,71 @@ export class DaemonClient {
     );
   }
 
-  async workspaceSettings(opts?: {
+  workspaceSettings(opts?: {
     clientId?: string;
   }): Promise<DaemonWorkspaceSettingsStatus> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/settings`,
-      {
-        method: 'GET',
-        headers: this.headers({}, opts?.clientId),
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'GET /workspace/settings');
-        }
-        return (await res.json()) as DaemonWorkspaceSettingsStatus;
-      },
-    );
+    return this.jsonRequest('/workspace/settings', 'GET /workspace/settings', {
+      clientId: opts?.clientId,
+    });
   }
 
-  async setWorkspaceSetting(
+  setWorkspaceSetting(
     scope: 'workspace' | 'user',
     key: string,
     value: unknown,
-    opts?: {
-      clientId?: string;
-      mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
-    },
+    opts?: DaemonWorkspaceSettingWriteOptions,
   ): Promise<DaemonSettingUpdateResult> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/settings`,
+    const body = opts?.mcpServerMutation
+      ? { scope, key, value, mcpServerMutation: opts.mcpServerMutation }
+      : { scope, key, value };
+    return this.jsonRequest('/workspace/settings', 'POST /workspace/settings', {
+      method: 'POST',
+      body,
+      clientId: opts?.clientId,
+    });
+  }
+
+  unsetWorkspaceSetting(
+    scope: 'workspace' | 'user',
+    key: string,
+    opts?: { clientId?: string },
+  ): Promise<DaemonSettingUpdateResult> {
+    const query = new URLSearchParams({ scope, key });
+    return this.jsonRequest(
+      `/workspace/settings?${query}`,
+      'DELETE /workspace/settings',
+      { method: 'DELETE', clientId: opts?.clientId },
+    );
+  }
+
+  async imageModelConfigurations(): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.jsonRequest(
+      '/workspace/image-models',
+      'GET /workspace/image-models',
+    );
+  }
+
+  modelPreferences(): Promise<DaemonModelPreferences> {
+    return this.jsonRequest(
+      '/workspace/model-preferences',
+      'GET /workspace/model-preferences',
+      { mode: 'rest' },
+    );
+  }
+
+  updateModelPreferences(
+    patch: DaemonModelPreferencesPatch,
+  ): Promise<DaemonModelPreferences> {
+    return this.jsonRequest(
+      '/workspace/model-preferences',
+      'PATCH /workspace/model-preferences',
       {
-        method: 'POST',
-        headers: this.headers(
-          { 'Content-Type': 'application/json' },
-          opts?.clientId,
-        ),
-        body: JSON.stringify({
-          scope,
-          key,
-          value,
-          ...(opts?.mcpServerMutation
-            ? { mcpServerMutation: opts.mcpServerMutation }
-            : {}),
-        }),
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'POST /workspace/settings');
-        }
-        return (await res.json()) as DaemonSettingUpdateResult;
+        method: 'PATCH',
+        body: patch,
+        mode: 'rest',
       },
     );
   }
@@ -6050,9 +6485,14 @@ export class DaemonClient {
     );
   }
 
-  async workspaceVoice(clientId?: string): Promise<DaemonWorkspaceVoiceStatus> {
+  async workspaceVoice(
+    clientId?: string,
+    options?: { refreshModels?: boolean },
+  ): Promise<DaemonWorkspaceVoiceStatus> {
     return await this.jsonRequest<DaemonWorkspaceVoiceStatus>(
-      '/workspace/voice',
+      options?.refreshModels
+        ? '/workspace/voice?refreshModels=true'
+        : '/workspace/voice',
       'GET /workspace/voice',
       { clientId },
     );
@@ -6922,11 +7362,42 @@ export class DaemonClient {
     );
   }
 
+  /**
+   * Record a per-turn satisfied/not-satisfied mark into the session's
+   * telemetry pipeline as a `user_feedback` event. The daemon fills model
+   * and approval mode from the live session Config; the caller supplies
+   * only the turn's admitted prompt id and the mark direction. Clearing a
+   * mark is client-local and has no wire call.
+   */
+  async rateSessionTurn(
+    sessionId: string,
+    promptId: string,
+    rating: 'up' | 'down',
+    clientId?: string,
+  ): Promise<RateSessionTurnResult> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/feedback`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
+        body: JSON.stringify({ promptId, rating }),
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/feedback');
+        }
+        return (await res.json()) as RateSessionTurnResult;
+      },
+    );
+  }
+
   setSessionConfigOption(
     sessionId: string,
     configId: 'reasoning_effort',
     value: ReasoningSelection,
-    clientOrOptions?: string | { clientId?: string; persist?: boolean },
+    clientOrOptions?:
+      | string
+      | (ReasoningSelectionOptions & { clientId?: string }),
   ): Promise<DaemonSessionConfigOptionResult>;
   setSessionConfigOption(
     sessionId: string,
@@ -6938,7 +7409,9 @@ export class DaemonClient {
     sessionId: string,
     configId: 'reasoning_effort' | 'workflow_mode',
     value: ReasoningSelection | 'on' | 'off',
-    clientOrOptions?: string | { clientId?: string; persist?: boolean },
+    clientOrOptions?:
+      | string
+      | (ReasoningSelectionOptions & { clientId?: string }),
   ): Promise<DaemonSessionConfigOptionResult> {
     const options =
       typeof clientOrOptions === 'string'
@@ -6946,7 +7419,9 @@ export class DaemonClient {
         : clientOrOptions;
     if (
       configId === 'workflow_mode' &&
-      ((value !== 'on' && value !== 'off') || options?.persist !== undefined)
+      ((value !== 'on' && value !== 'off') ||
+        options?.persist !== undefined ||
+        options?.persistIfUnset !== undefined)
     ) {
       throw new Error(
         'Workflow mode requires on/off and does not accept persist',
@@ -6963,6 +7438,7 @@ export class DaemonClient {
           ...(options?.persist !== undefined
             ? { persist: options.persist }
             : {}),
+          ...(options?.persistIfUnset === true ? { persistIfUnset: true } : {}),
         },
         clientId: options?.clientId,
       },
@@ -7043,7 +7519,8 @@ export class DaemonClient {
     signal?: AbortSignal,
     clientId?: string,
   ): Promise<PromptResult> {
-    signal?.throwIfAborted();
+    const capabilityCheck = this.requirePinnedPromptCapability(req, signal);
+    if (capabilityCheck) await capabilityCheck;
     const releasePromptSlot = this.reservePromptSlot(sessionId);
     let releaseOnExit = true;
     try {
@@ -7061,7 +7538,7 @@ export class DaemonClient {
       );
 
       if (res.status === 202) {
-        const accept = (await res.json()) as NonBlockingPromptAccepted;
+        const accept = await this.readPromptAcceptance(res, req);
         releaseOnExit = false;
         try {
           return await this._awaitTurnComplete(
@@ -7084,6 +7561,8 @@ export class DaemonClient {
           sessionId,
         );
       }
+      if (req.pinSkills)
+        throw new Error('Expected a skill snapshot admission receipt');
       return (await res.json()) as PromptResult;
     } finally {
       if (releaseOnExit) releasePromptSlot();
@@ -7114,6 +7593,8 @@ export class DaemonClient {
     signal?: AbortSignal,
     clientId?: string,
   ): Promise<NonBlockingPromptAccepted | PromptResult> {
+    const capabilityCheck = this.requirePinnedPromptCapability(req, signal);
+    if (capabilityCheck) await capabilityCheck;
     const res = await this.transport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/prompt`,
       {
@@ -7125,13 +7606,102 @@ export class DaemonClient {
     );
 
     if (res.status === 202) {
-      return (await res.json()) as NonBlockingPromptAccepted;
+      return this.readPromptAcceptance(res, req);
     }
 
     if (!res.ok) {
       throw await this.failOnError(res, 'POST /session/:id/prompt', sessionId);
     }
+    if (req.pinSkills)
+      throw new Error('Expected a skill snapshot admission receipt');
     return (await res.json()) as PromptResult;
+  }
+
+  private requirePinnedPromptCapability(
+    req: PromptRequest,
+    signal?: AbortSignal,
+  ): Promise<void> | undefined {
+    signal?.throwIfAborted();
+    if (
+      req.expectedSkillDigest !== undefined &&
+      (!req.pinSkills ||
+        typeof req.expectedSkillDigest !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(req.expectedSkillDigest))
+    )
+      throw new Error(
+        'expectedSkillDigest requires pinSkills and a lowercase SHA-256 digest',
+      );
+    const generation = req.expectedExtensionGeneration;
+    if (
+      req.pinExtensions
+        ? !req.pinSkills ||
+          typeof generation !== 'number' ||
+          !Number.isSafeInteger(generation) ||
+          generation < 0
+        : generation !== undefined
+    )
+      throw new Error(
+        'pinExtensions requires pinSkills and a nonnegative safe expectedExtensionGeneration',
+      );
+    if (req.requireSessionSkillEffects && !req.pinSkills)
+      throw new Error('requireSessionSkillEffects requires pinSkills');
+    if (!req.pinSkills) return undefined;
+    const features = ['turn_skill_file_snapshot'];
+    if (req.pinExtensions) features.push('turn_extension_store_lease');
+    if (req.requireSessionSkillEffects)
+      features.push('turn_skill_session_effects_check');
+    return this.capabilities().then((caps) => {
+      signal?.throwIfAborted();
+      for (const feature of features) {
+        if (!Array.isArray(caps.features) || !caps.features.includes(feature)) {
+          throw new DaemonCapabilityMissingError(
+            feature,
+            `daemon does not advertise the ${feature} feature`,
+          );
+        }
+      }
+    });
+  }
+
+  private async readPromptAcceptance(
+    res: Response,
+    req: PromptRequest,
+  ): Promise<NonBlockingPromptAccepted> {
+    const accepted = (await res.json()) as NonBlockingPromptAccepted;
+    if (
+      req.pinSkills &&
+      (!accepted ||
+        typeof accepted.promptId !== 'string' ||
+        !accepted.promptId ||
+        !Number.isSafeInteger(accepted.lastEventId) ||
+        accepted.lastEventId < 0)
+    )
+      throw new Error('Daemon did not return a usable pinned prompt receipt');
+    if (
+      req.requireSessionSkillEffects &&
+      accepted.sessionSkillEffectsChecked !== true
+    )
+      throw new Error(
+        'Daemon did not confirm the requested skill session effects check',
+      );
+    if (
+      req.pinSkills &&
+      (typeof accepted.skillDigest !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(accepted.skillDigest) ||
+        (req.expectedSkillDigest &&
+          accepted.skillDigest !== req.expectedSkillDigest))
+    ) {
+      throw new Error('Daemon did not confirm the requested skill snapshot');
+    }
+    if (
+      req.pinExtensions &&
+      (req.expectedExtensionGeneration === undefined ||
+        accepted.extensionGeneration !== req.expectedExtensionGeneration)
+    )
+      throw new Error(
+        'Daemon did not confirm the requested extension generation',
+      );
+    return accepted;
   }
 
   private async _awaitTurnComplete(
@@ -7246,11 +7816,8 @@ export class DaemonClient {
     sessionId: string,
     opts: SubscribeOptions = {},
   ): AsyncGenerator<DaemonEvent> {
-    // Delegate entirely to the transport. The transport handles
-    // connect-phase timeout, Last-Event-ID, epoch pairing, maxQueued,
-    // content-type validation, and SSE parsing (for REST) or JSON-RPC
-    // notification filtering (for ACP transports).
     yield* this.transport.subscribeEvents(sessionId, {
+      workspaceCwd: opts.workspaceCwd,
       lastEventId: opts.lastEventId,
       epoch: opts.epoch,
       onEpoch: opts.onEpoch,
@@ -7259,6 +7826,7 @@ export class DaemonClient {
       sseConnectReason: opts.sseConnectReason,
       previousSseStreamId: opts.previousSseStreamId,
       onSseStreamAccepted: opts.onSseStreamAccepted,
+      onEventStreamReady: opts.onEventStreamReady,
       signal: opts.signal,
       connectTimeoutMs: this.fetchTimeoutMs || undefined,
     });
@@ -7382,42 +7950,52 @@ export class DaemonClient {
     );
   }
 
-  async detachSession(sessionId: string, clientId?: string): Promise<void> {
+  async detachSession(
+    sessionId: string,
+    clientId?: string,
+    opts?: { keepalive?: boolean },
+  ): Promise<void> {
     if (!clientId) return;
-    return await this.fetchWithTimeout(
+    const headers = this.headers({}, clientId);
+    return this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/detach`,
-      {
-        method: 'POST',
-        headers: this.headers({}, clientId),
-      },
+      opts?.keepalive
+        ? { method: 'POST', headers, keepalive: true }
+        : { method: 'POST', headers },
       async (res) => {
-        if (res.status === 204 || res.status === 404) {
-          try {
-            await res.body?.cancel();
-          } catch {
-            /* body already consumed or no body */
-          }
-          return;
-        }
-        throw await this.failOnError(res, 'POST /session/:id/detach');
+        if (res.status !== 204 && res.status !== 404)
+          throw await this.failOnError(res, 'POST /session/:id/detach');
+        await res.body?.cancel().catch(() => {});
       },
+      opts?.keepalive ? 0 : undefined,
     );
   }
 
   async deleteSessionsData(
     sessionIds: string[],
+    clientIdOrOptions?: string | { requireIdle?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
     notFound: string[];
     errors: Array<{ sessionId: string; error: string }>;
   }> {
+    const options =
+      typeof clientIdOrOptions === 'object' ? clientIdOrOptions : undefined;
     return await this.fetchWithTimeout(
       `${this.baseUrl}/sessions/delete`,
       {
         method: 'POST',
-        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
-        body: JSON.stringify({ sessionIds }),
+        headers: this.headers(
+          { 'Content-Type': 'application/json' },
+          typeof clientIdOrOptions === 'string' ? clientIdOrOptions : clientId,
+        ),
+        body: JSON.stringify({
+          sessionIds,
+          ...(options?.requireIdle !== undefined
+            ? { requireIdle: options.requireIdle }
+            : {}),
+        }),
       },
       async (res) => {
         if (res.ok) {
@@ -7922,12 +8500,8 @@ export class DaemonClient {
    * on the underlying transport throw `DaemonTransportClosedError`.
    */
   dispose(): void {
-    this.restoreBudgetGeneration = ++this.capabilitiesGeneration;
-    this.capabilitiesRequest = undefined;
-    this.capabilityFeatures = undefined;
-    this.attachmentCapabilitiesGeneration += 1;
-    this.attachmentCapabilitiesRequest = undefined;
-    this.attachmentCapabilities = undefined;
+    resetCapabilitiesCache(this.capabilitiesCache);
+    this.etagCache.clear();
     // Dropping in-flight entries makes the next workspace-providers call
     // start a fresh request, which the disposed transport rejects with
     // DaemonTransportClosedError — matching how every other post-dispose
@@ -7954,6 +8528,58 @@ export class DaemonClient {
         timeoutMs: 310_000,
         mode: 'rest',
       },
+    );
+  }
+
+  getGeneratedUiState(
+    sessionId: string,
+    cardId: string,
+    clientId: string,
+  ): Promise<DaemonGeneratedUiState> {
+    return this.jsonRequest(
+      `/session/${urlEncode(sessionId)}/generated-ui/state/${urlEncode(cardId)}`,
+      'GET /session/:id/generated-ui/state/:cardId',
+      { clientId, mode: 'rest' },
+    );
+  }
+
+  /** Stale and oversized writes resolve with their outcome; other failures throw. */
+  async setGeneratedUiState(
+    sessionId: string,
+    cardId: string,
+    write: { baseRevision: number; value: unknown },
+    clientId: string,
+  ): Promise<DaemonGeneratedUiStateWriteResult> {
+    const label = 'PUT /session/:id/generated-ui/state/:cardId';
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/generated-ui/state/${urlEncode(cardId)}`,
+      {
+        method: 'PUT',
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
+        body: JSON.stringify(write),
+      },
+      async (res) => {
+        // 409 also covers the card limit, which is an error without an outcome.
+        if (res.status !== 409 && res.status !== 413 && !res.ok)
+          throw await this.failOnError(res, label);
+        const body = (await res.json()) as {
+          outcome?: unknown;
+          error?: unknown;
+        };
+        if (
+          body.outcome === 'saved' ||
+          body.outcome === 'stale' ||
+          body.outcome === 'too_large'
+        )
+          return body as DaemonGeneratedUiStateWriteResult;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          `${label}: ${typeof body.error === 'string' ? body.error : `HTTP ${res.status}`}`,
+        );
+      },
+      undefined,
+      'rest',
     );
   }
 
@@ -7997,9 +8623,10 @@ export class DaemonClient {
   async listSessionArtifacts(
     sessionId: string,
     clientId?: string,
+    filter?: DaemonSessionArtifactListFilter,
   ): Promise<DaemonSessionArtifactsEnvelope> {
     return await this.jsonRequest<DaemonSessionArtifactsEnvelope>(
-      `/session/${urlEncode(sessionId)}/artifacts`,
+      buildSessionArtifactsPath(sessionId, filter),
       'GET /session/:id/artifacts',
       { clientId },
     );
@@ -8013,11 +8640,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionArtifactMutationResult>(
       `/session/${urlEncode(sessionId)}/artifacts`,
       'POST /session/:id/artifacts',
-      {
-        method: 'POST',
-        body: artifact,
-        clientId,
-      },
+      { method: 'POST', body: artifact, clientId },
     );
   }
 
@@ -8029,10 +8652,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionArtifactMutationResult>(
       `/session/${urlEncode(sessionId)}/artifacts/${urlEncode(artifactId)}`,
       'DELETE /session/:id/artifacts/:artifactId',
-      {
-        method: 'DELETE',
-        clientId,
-      },
+      { method: 'DELETE', clientId },
     );
   }
 
@@ -8044,10 +8664,7 @@ export class DaemonClient {
    */
   async updateSessionMetadata(
     sessionId: string,
-    metadata: {
-      displayName?: string;
-      pr?: Omit<DaemonSessionPrInfo, 'issues'>;
-    },
+    metadata: import('./session-pr.js').SessionMetadataInput,
     clientId?: string,
   ): Promise<SessionMetadataResult> {
     return await this.fetchWithTimeout(
@@ -8087,6 +8704,50 @@ export class WorkspaceDaemonClient {
     private readonly client: DaemonClient,
     private readonly workspaceSelector: string,
   ) {}
+
+  async restoreWorktreeSession(
+    sessionId: string,
+    req: RestoreWorktreeSessionRequest = {},
+    clientId?: string,
+  ): Promise<DaemonRestoredSession> {
+    // workspaceByCwd stores an encoded URL selector, not a filesystem path.
+    const selector = decodeURIComponent(this.workspaceSelector);
+    const workspaceCwd =
+      req.workspaceCwd ??
+      (selector.startsWith('/') ||
+      /^[A-Za-z]:[\\/]/.test(selector) ||
+      selector.startsWith('\\\\')
+        ? selector
+        : undefined);
+    if (workspaceCwd === undefined) {
+      throw new Error('Worktree restore requires a registered workspace cwd');
+    }
+    return await this.client.restoreWorktreeSession(
+      sessionId,
+      { ...req, workspaceCwd },
+      clientId,
+    );
+  }
+
+  modelPreferences(): Promise<DaemonModelPreferences> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/model-preferences',
+      'GET /workspaces/:workspace/model-preferences',
+      { mode: 'rest' },
+    );
+  }
+
+  updateModelPreferences(
+    patch: DaemonModelPreferencesPatch,
+  ): Promise<DaemonModelPreferences> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/model-preferences',
+      'PATCH /workspaces/:workspace/model-preferences',
+      { method: 'PATCH', body: patch, mode: 'rest' },
+    );
+  }
 
   workspaceMcp(): Promise<DaemonWorkspaceMcpStatus> {
     return this.get('/mcp', 'GET /workspaces/:workspace/mcp');
@@ -8558,10 +9219,20 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceVoice(clientId?: string): Promise<DaemonWorkspaceVoiceStatus> {
+  imageModelConfigurations(): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
+  }
+
+  workspaceVoice(
+    clientId?: string,
+    options?: { refreshModels?: boolean },
+  ): Promise<DaemonWorkspaceVoiceStatus> {
     return this.client.workspaceJsonRequest<DaemonWorkspaceVoiceStatus>(
       this.workspaceSelector,
-      '/voice',
+      options?.refreshModels ? '/voice?refreshModels=true' : '/voice',
       'GET /workspaces/:workspace/voice',
       { clientId, mode: 'rest' },
     );
@@ -8728,6 +9399,8 @@ export class WorkspaceDaemonClient {
     if (range) params.set('range', range);
     if (options?.all) params.set('all', '1');
     if (options?.search) params.set('search', options.search);
+    if (options?.excludeRefs?.length)
+      params.set('exclude', options.excludeRefs.join(','));
     if (options?.sessionId != null) params.set('sessionId', options.sessionId);
     const qs = params.toString();
     return this.client.workspaceJsonRequest<DaemonGitLog>(
@@ -8776,6 +9449,11 @@ export class WorkspaceDaemonClient {
     ref: string,
     cwd?: string,
     sessionId?: string,
+    opts?: { stash?: boolean; force?: boolean },
+    // The stash/force flows chain several git commands server-side, each
+    // with its own budget, so callers can outsize the client's default
+    // fetch timeout instead of aborting mid-flow while the daemon runs on.
+    timeoutMs?: number,
   ): Promise<DaemonGitCheckoutResult> {
     const params = new URLSearchParams();
     if (cwd != null) params.set('cwd', cwd);
@@ -8786,7 +9464,12 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       suffix,
       'POST /workspaces/:workspace/git/checkout',
-      { method: 'POST', body: { ref }, mode: 'rest' },
+      {
+        method: 'POST',
+        body: { ref, ...opts },
+        mode: 'rest',
+        timeoutMs,
+      },
     );
   }
 
@@ -8973,6 +9656,46 @@ export class WorkspaceDaemonClient {
     );
   }
 
+  workspaceGitHubResolvePullRequest(
+    ref: string,
+    cwd?: string,
+    sessionId?: string,
+  ): Promise<DaemonGitHubPullRequestResolution> {
+    const params = new URLSearchParams();
+    params.set('ref', ref);
+    if (cwd != null) params.set('cwd', cwd);
+    if (sessionId != null) params.set('sessionId', sessionId);
+    const suffix = `/github/prs/resolve?${params.toString()}`;
+    return this.client.workspaceJsonRequest<DaemonGitHubPullRequestResolution>(
+      this.workspaceSelector,
+      suffix,
+      'GET /workspaces/:workspace/github/prs/resolve',
+      { mode: 'rest' },
+    );
+  }
+
+  workspaceGitHubPullRequestFiles(
+    number: number,
+    cwd?: string,
+    sessionId?: string,
+    repo?: string,
+  ): Promise<DaemonGitHubPullRequestFiles> {
+    const params = new URLSearchParams();
+    if (cwd != null) params.set('cwd', cwd);
+    if (sessionId != null) params.set('sessionId', sessionId);
+    // An empty repo means "not supplied" (resolve locally); omit it so the
+    // route never sees a supplied-but-empty value it must reject.
+    if (repo != null && repo !== '') params.set('repo', repo);
+    const query = params.toString();
+    const suffix = `/github/prs/${number}/files${query ? `?${query}` : ''}`;
+    return this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(
+      this.workspaceSelector,
+      suffix,
+      'GET /workspaces/:workspace/github/prs/:number/files',
+      { mode: 'rest' },
+    );
+  }
+
   workspaceGitHubCreatePullRequest(
     opts: {
       title: string;
@@ -9118,8 +9841,11 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceHooks(): Promise<DaemonWorkspaceHooksStatus> {
-    return this.get('/hooks', 'GET /workspaces/:workspace/hooks');
+  workspaceHooks(options?: {
+    includeHealth?: boolean;
+  }): Promise<DaemonWorkspaceHooksStatus> {
+    const query = options?.includeHealth ? '?includeHealth=true' : '';
+    return this.get(`/hooks${query}`, 'GET /workspaces/:workspace/hooks');
   }
 
   approveWorkspaceHooks(
@@ -9145,8 +9871,11 @@ export class WorkspaceDaemonClient {
     return this.get('/tools', 'GET /workspaces/:workspace/tools');
   }
 
-  workspaceMemory(): Promise<DaemonWorkspaceMemoryStatus> {
-    return this.get('/memory', 'GET /workspaces/:workspace/memory');
+  workspaceMemory(options?: {
+    includeContent?: boolean;
+  }): Promise<DaemonWorkspaceMemoryStatus> {
+    const query = options?.includeContent ? '?content=true' : '';
+    return this.get(`/memory${query}`, 'GET /workspaces/:workspace/memory');
   }
 
   previewMemoryImport(
@@ -9328,54 +10057,34 @@ export class WorkspaceDaemonClient {
 
   async listWorkspaceSessionsPage(
     options?: DaemonSessionListPageOptions,
+    opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.client.requireCapability('session_last_user_prompt_sort');
+      await this.client.requireCapability(
+        options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.client.requireCapability('session_source_metadata');
     }
-    const requestedPageSize =
-      options?.pageSize ?? DEFAULT_SESSION_LIST_PAGE_SIZE;
-    const pageSize = Math.max(
-      1,
-      Math.min(
-        1000,
-        Math.round(
-          Number.isFinite(requestedPageSize)
-            ? requestedPageSize
-            : DEFAULT_SESSION_LIST_PAGE_SIZE,
-        ),
-      ),
+    const suffix = sessionListPageSuffix(
+      options,
+      DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    const query = new URLSearchParams({ size: String(pageSize) });
-    if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
-    if (options?.cursor !== undefined) query.set('cursor', options.cursor);
-    if (options?.archiveState !== undefined) {
-      query.set('archiveState', options.archiveState);
-    }
-    if (options?.view !== undefined) query.set('view', options.view);
-    if (options?.group !== undefined) query.set('group', options.group);
-    if (options?.parentSessionId !== undefined) {
-      query.set('parentSessionId', options.parentSessionId);
-    }
-    if (options?.sourceType !== undefined) {
-      query.set('sourceType', options.sourceType);
-    }
-    if (options?.sourceId !== undefined) {
-      query.set('sourceId', options.sourceId);
-    }
-    if (options?.liveOnly === true) {
-      query.set('liveOnly', '1');
-    }
     // The ACP session/list mapping carries neither liveOnly nor sortBy; force
     // native REST rather than silently serving a different result.
     return await this.client.workspaceJsonRequest<DaemonSessionListPage>(
       this.workspaceSelector,
-      `/sessions?${query.toString()}`,
+      `/sessions${suffix}`,
       'GET /workspaces/:workspace/sessions',
-      options?.liveOnly === true || options?.sortBy !== undefined
-        ? { mode: 'rest' }
-        : {},
+      {
+        ...(options?.liveOnly === true || options?.sortBy !== undefined
+          ? { mode: 'rest' as const }
+          : {}),
+        conditionalGet: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
     );
   }
 
@@ -9503,18 +10212,32 @@ export class WorkspaceDaemonClient {
 
   updateSessionMetadata(
     sessionId: string,
-    metadata: {
-      displayName?: string;
-      pr?: Omit<DaemonSessionPrInfo, 'issues'>;
-    },
+    metadata: import('./session-pr.js').SessionMetadataInput,
     clientId?: string,
   ): Promise<SessionMetadataResult> {
-    return this.client.workspaceJsonRequest<SessionMetadataResult>(
+    return updateWorkspaceSessionMetadata(
+      this.client,
       this.workspaceSelector,
-      `/session/${urlEncode(sessionId)}/metadata`,
-      'PATCH /workspaces/:workspace/session/:id/metadata',
-      { method: 'PATCH', body: metadata, clientId, mode: 'rest' },
+      sessionId,
+      metadata,
+      clientId,
     );
+  }
+
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return postDaemonJsonNoTimeout(
+      this.client.restPostContext(),
+      `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /workspaces/:workspace/session/:id/title/suggest',
+      opts,
+    );
+  }
+
+  refreshSessionPr(...args: [sessionId: string, prNumber: number]) {
+    return refreshPr(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {
@@ -9574,17 +10297,25 @@ export class WorkspaceDaemonClient {
 
   deleteSessionsData(
     sessionIds: string[],
+    clientIdOrOptions?: string | { requireIdle?: boolean },
     clientId?: string,
   ): Promise<{
     removed: string[];
     notFound: string[];
     errors: Array<{ sessionId: string; error: string }>;
   }> {
+    const options =
+      typeof clientIdOrOptions === 'object' ? clientIdOrOptions : undefined;
     return this.post(
       '/sessions/delete',
       'POST /workspaces/:workspace/sessions/delete',
-      { sessionIds },
-      clientId,
+      {
+        sessionIds,
+        ...(options?.requireIdle !== undefined
+          ? { requireIdle: options.requireIdle }
+          : {}),
+      },
+      typeof clientIdOrOptions === 'string' ? clientIdOrOptions : clientId,
     );
   }
 
@@ -9782,23 +10513,41 @@ export class WorkspaceDaemonClient {
     scope: 'workspace',
     key: string,
     value: unknown,
-    opts?: {
-      clientId?: string;
-      mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
-    },
+    opts?: DaemonWorkspaceSettingWriteOptions,
   ): Promise<DaemonSettingUpdateResult> {
+    const body = opts?.mcpServerMutation
+      ? { scope, key, value, mcpServerMutation: opts.mcpServerMutation }
+      : { scope, key, value };
     return this.post(
       '/settings',
       'POST /workspaces/:workspace/settings',
-      {
-        scope,
-        key,
-        value,
-        ...(opts?.mcpServerMutation
-          ? { mcpServerMutation: opts.mcpServerMutation }
-          : {}),
-      },
+      body,
       opts?.clientId,
+    );
+  }
+
+  unsetWorkspaceSetting(
+    scope: 'workspace',
+    key: string,
+    opts?: { clientId?: string },
+  ): Promise<DaemonSettingUpdateResult> {
+    const query = new URLSearchParams({ scope, key });
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      `/settings?${query}`,
+      'DELETE /workspaces/:workspace/settings',
+      { method: 'DELETE', clientId: opts?.clientId },
+    );
+  }
+
+  setVisionBridgeSettings(
+    model: string,
+    timeoutMs: number,
+  ): Promise<DaemonSettingUpdateResult> {
+    return this.post(
+      '/settings/vision-bridge',
+      'POST /workspaces/:workspace/settings/vision-bridge',
+      { model, timeoutMs },
     );
   }
 
@@ -9956,11 +10705,12 @@ export class WorkspaceDaemonClient {
 
   reloadModelProviders(opts?: {
     clientId?: string;
+    refreshModels?: boolean;
   }): Promise<DaemonModelProviderRuntimeSyncResult> {
     return this.post(
       '/models/reload',
       'POST /workspaces/:workspace/models/reload',
-      {},
+      opts?.refreshModels === true ? { refreshModels: true } : {},
       opts?.clientId,
       35_000,
     );
@@ -10089,6 +10839,28 @@ export class WorkspaceDaemonClient {
       '/file/delete',
       'POST /workspaces/:workspace/file/delete',
       { method: 'POST', body: { path: filePath }, clientId, mode: 'rest' },
+    );
+  }
+
+  artifactLibrary(opts?: {
+    signal?: AbortSignal;
+    clientId?: string;
+  }): Promise<DaemonWorkspaceArtifactLibraryResult> {
+    return this.client.workspaceJsonRequest<DaemonWorkspaceArtifactLibraryResult>(
+      this.workspaceSelector,
+      '/artifact-library',
+      'GET /workspaces/:workspace/artifact-library',
+      { mode: 'rest', signal: opts?.signal, clientId: opts?.clientId },
+    );
+  }
+
+  artifactLibraryStream(opts?: {
+    signal?: AbortSignal;
+    clientId?: string;
+  }): AsyncGenerator<DaemonWorkspaceArtifactLibraryStreamEvent> {
+    return this.client.workspaceArtifactLibraryStream(
+      this.workspaceSelector,
+      opts,
     );
   }
 

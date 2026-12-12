@@ -5,16 +5,31 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  FileReadCache,
   SendMessageType,
+  ToolNames,
+  ToolRegistry,
   type Config,
   type LlmClient,
   type ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
 import { getToolCallFingerprint } from '@qwen-code/qwen-code-core/core/toolCallIdUtils.js';
-import type { AgentLoopToolExecutor } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import {
+  createSchedulerExecutor,
+  type AgentLoopToolExecutor,
+} from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import * as interactiveModSession from '../../services/interactive-mod-session.js';
+import {
+  CountingReadTool,
+  makeStreamingDispatchConfig,
+} from '../../test-utils/streaming-dispatch-read-tool.js';
+import {
+  startInkSharedLoopRound,
   startSharedLoopRound,
   type SharedLoopRoundOptions,
 } from './shared-loop-round.js';
@@ -227,5 +242,284 @@ describe.each([false, true])('startSharedLoopRound (kernel=%s)', (kernel) => {
         onToolResult: () => {},
       }),
     ).resolves.toEqual({ parts: [] });
+  });
+});
+
+describe('startSharedLoopRound streaming tool dispatch (ALS handoff + close cleanup)', () => {
+  it('preserves streaming dispatch context across runBatch AsyncLocalStorage.snapshot so CoreToolScheduler claims the early read without re-running', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-shared-loop-stream-'));
+    try {
+      const fileA = join(dir, 'a.txt');
+      writeFileSync(fileA, 'hello', 'utf8');
+      const cache = new FileReadCache();
+      const realConfig = makeStreamingDispatchConfig(
+        dir,
+        cache,
+        'shared-loop-stream-test',
+      );
+      let execCount = 0;
+      let streamDone = false;
+      let startedBeforeStreamDone = false;
+
+      const registry = new ToolRegistry(realConfig);
+      registry.registerTool(
+        new CountingReadTool(realConfig, async () => {
+          execCount++;
+          if (!streamDone) startedBeforeStreamDone = true;
+          return { llmContent: 'early-payload', returnDisplay: 'early' };
+        }),
+      );
+      vi.spyOn(realConfig, 'getToolRegistry').mockReturnValue(registry);
+
+      const client = {
+        sendMessageStream: vi.fn(async function* () {
+          yield {
+            type: 'tool_call_request',
+            value: {
+              callId: 'c1',
+              providerCallId: 'c1',
+              name: ToolNames.READ_FILE,
+              args: { file_path: fileA },
+              isClientInitiated: false,
+              prompt_id: 'p1',
+              streamingReady: true,
+            },
+          };
+          await vi.waitFor(() => {
+            expect(execCount).toBe(1);
+          });
+          // Shared cache stays untouched until runBatch accepts the call.
+          expect(cache.check(statSync(fileA)).state).toBe('unknown');
+          streamDone = true;
+        }),
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
+      } as unknown as LlmClient;
+
+      const turnContext = new AsyncLocalStorage<string>();
+      const shared = startSharedLoopRound(
+        client,
+        {
+          parts: [{ text: 'hi' }],
+          promptId: 'p1',
+          options: { type: SendMessageType.UserQuery },
+        },
+        {
+          config: realConfig,
+          signal: new AbortController().signal,
+          deferRecording: true,
+          useEventBus: true,
+          streamingToolDispatch: true,
+          onModelEvent: () => {},
+        },
+      );
+
+      await shared.model;
+      expect(startedBeforeStreamDone).toBe(true);
+      expect(execCount).toBe(1);
+
+      let seenTurnCtx: string | undefined;
+      const baseExecutor = createSchedulerExecutor(realConfig, {
+        onToolCallsUpdate: () => {
+          seenTurnCtx ??= turnContext.getStore();
+        },
+      });
+      const batch = await turnContext.run('acp-turn', () =>
+        shared.runBatch({
+          executor: baseExecutor,
+          handled: new Map(),
+          responded: new Set(),
+          onToolResult: () => {},
+        }),
+      );
+
+      // Both the turn ALS context AND the streaming dispatch context survived.
+      expect(seenTurnCtx).toBe('acp-turn');
+      expect(execCount).toBe(1);
+      expect(JSON.stringify(batch.parts)).toContain('early-payload');
+      expect(cache.check(statSync(fileA)).state).toBe('fresh');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts in-flight early reads and discards staged cache when close() ends the round without runBatch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-shared-loop-close-'));
+    try {
+      const fileA = join(dir, 'a.txt');
+      writeFileSync(fileA, 'hello', 'utf8');
+      const cache = new FileReadCache();
+      const realConfig = makeStreamingDispatchConfig(
+        dir,
+        cache,
+        'shared-loop-stream-test',
+      );
+      let execStarted = false;
+      let aborted = false;
+
+      const registry = new ToolRegistry(realConfig);
+      registry.registerTool(
+        new CountingReadTool(realConfig, async (_fp, signal) => {
+          execStarted = true;
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              aborted = true;
+              resolve();
+              return;
+            }
+            signal.addEventListener(
+              'abort',
+              () => {
+                aborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          return { llmContent: 'abandoned', returnDisplay: 'abandoned' };
+        }),
+      );
+      vi.spyOn(realConfig, 'getToolRegistry').mockReturnValue(registry);
+
+      const client = {
+        sendMessageStream: vi.fn(async function* () {
+          yield {
+            type: 'tool_call_request',
+            value: {
+              callId: 'c-close',
+              providerCallId: 'c-close',
+              name: ToolNames.READ_FILE,
+              args: { file_path: fileA },
+              isClientInitiated: false,
+              prompt_id: 'p1',
+              streamingReady: true,
+            },
+          };
+          await vi.waitFor(() => {
+            expect(execStarted).toBe(true);
+          });
+        }),
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
+      } as unknown as LlmClient;
+
+      const shared = startSharedLoopRound(
+        client,
+        {
+          parts: [{ text: 'hi' }],
+          promptId: 'p1',
+          options: { type: SendMessageType.UserQuery },
+        },
+        {
+          config: realConfig,
+          signal: new AbortController().signal,
+          deferRecording: true,
+          useEventBus: true,
+          streamingToolDispatch: true,
+          onModelEvent: () => {},
+        },
+      );
+
+      await shared.model;
+      await shared.close();
+
+      expect(aborted).toBe(true);
+      expect(cache.check(statSync(fileA)).state).toBe('unknown');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('startInkSharedLoopRound dispatches early when Mod tool hooks are absent and stays on end-of-stream when active', async () => {
+    for (const hasToolHooks of [false, true]) {
+      const dir = mkdtempSync(join(tmpdir(), 'qwen-ink-round-stream-'));
+      const modSpy = vi
+        .spyOn(interactiveModSession, 'getInteractiveModSession')
+        .mockReturnValue(
+          hasToolHooks
+            ? ({
+                hasToolHooks: true,
+              } as unknown as interactiveModSession.InteractiveModSession)
+            : undefined,
+        );
+      try {
+        const fileA = join(dir, 'a.txt');
+        writeFileSync(fileA, 'hello', 'utf8');
+        const cache = new FileReadCache();
+        const realConfig = makeStreamingDispatchConfig(
+          dir,
+          cache,
+          'shared-loop-stream-test',
+        );
+        let execCount = 0;
+        let streamDone = false;
+        let startedBeforeStreamDone = false;
+
+        const registry = new ToolRegistry(realConfig);
+        registry.registerTool(
+          new CountingReadTool(realConfig, async () => {
+            execCount++;
+            if (!streamDone) startedBeforeStreamDone = true;
+            return { llmContent: 'ink-payload', returnDisplay: 'ink' };
+          }),
+        );
+        vi.spyOn(realConfig, 'getToolRegistry').mockReturnValue(registry);
+
+        const client = {
+          sendMessageStream: vi.fn(async function* () {
+            yield {
+              type: 'tool_call_request',
+              value: {
+                callId: 'ink-c1',
+                providerCallId: 'ink-c1',
+                name: ToolNames.READ_FILE,
+                args: { file_path: fileA },
+                isClientInitiated: false,
+                prompt_id: 'p1',
+                streamingReady: true,
+              },
+            };
+            if (!hasToolHooks) {
+              await vi.waitFor(() => {
+                expect(execCount).toBe(1);
+              });
+            } else {
+              await new Promise((r) => setTimeout(r, 30));
+            }
+            streamDone = true;
+          }),
+          getHistoryToolCallFingerprints: () => new Map<string, string>(),
+          recordCompletedToolCall: vi.fn(),
+        } as unknown as LlmClient;
+
+        const signal = new AbortController().signal;
+        const shared = startInkSharedLoopRound({
+          client,
+          round: {
+            parts: [{ text: 'hi' }],
+            promptId: 'p1',
+            options: { type: SendMessageType.UserQuery },
+          },
+          config: realConfig,
+          signal,
+          toolSignal: signal,
+          onModelEvent: () => {},
+        });
+
+        await shared.model;
+        expect(startedBeforeStreamDone).toBe(!hasToolHooks);
+        const batch = await shared.runBatch({
+          executor: createSchedulerExecutor(realConfig, {}),
+          handled: new Map(),
+          responded: new Set(),
+          onToolResult: () => {},
+        });
+        expect(execCount).toBe(1);
+        expect(JSON.stringify(batch.parts)).toContain('ink-payload');
+      } finally {
+        modSpy.mockRestore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 });

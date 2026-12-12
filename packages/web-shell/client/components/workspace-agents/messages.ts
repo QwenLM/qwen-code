@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ruPlural } from '../../utils/plural.js';
+
 /**
  * Agent collaboration strings (the Agents page, agents' live runs in a chat
  * session, the @ picker's agent entries). Kept out of the main dictionary like Live
@@ -27,6 +29,11 @@ export const COLLAB_MESSAGES_EN: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} has shown no progress for ${v?.elapsed}. It may be stuck.`,
   'collab.run.stop': 'Stop',
+  'collab.remote.openSession': 'Open session',
+  'collab.remote.recentMessages': 'Recent messages from the Agent Host',
+  'collab.remote.unavailable':
+    'The remote session is unavailable on this connection.',
+  'collab.remote.empty': 'No messages yet.',
   'collab.run.retry': 'Retry',
   'collab.run.retrying': 'Retrying…',
   'collab.run.dismiss': 'Dismiss',
@@ -252,11 +259,11 @@ export const COLLAB_MESSAGES_EN: Record<string, CollabMessage> = {
   'collab.runtime.joinConnected': (v) =>
     `This computer joined ${v?.server} as a runtime.`,
   'collab.runtime.notSavedHere': (v) =>
-    `This computer joined, but could not save the connection, so it will not reconnect after a restart or a workspace reload${v?.error ? `: ${v.error}` : '.'}`,
+    `This computer joined, but could not save the connection, so it will not reconnect after a restart or a workspace reload${v?.error ? `: ${v.error}` : ''}.${v?.recorded === 'true' ? ' Run the same join command again to save it.' : ''}`,
   'collab.runtime.notSavedThere': (v) =>
     `That computer connected, but could not save the connection, so it will not reconnect after a restart or a workspace reload${v?.error ? `: ${v.error}` : '.'}`,
   'collab.runtime.joinTimedOut': (v) =>
-    `No answer from this computer’s daemon${v?.error ? ` (${v.error})` : ''}. It may still be joining: check on the coordinator before trying again, with a new join token if it did not join.`,
+    `No answer from this computer’s daemon${v?.error ? ` (${v.error})` : ''}. It may still be joining: check on the coordinator. If it did not join, try the same join again: if the daemon recorded this join’s token, it goes on with it; a token it refuses needs a new one.`,
   'collab.runtime.joinFailed': (v) => `This computer’s join: ${v?.error ?? ''}`,
   'collab.runtime.connectingHint':
     'Connecting a runtime… Actions that leave this page wait until it finishes.',
@@ -278,6 +285,10 @@ export const COLLAB_MESSAGES_ZH: Record<string, CollabMessage> = {
   'collab.run.stalled': (v) =>
     `${v?.agent} 已经 ${v?.elapsed} 没有进展，可能卡住了`,
   'collab.run.stop': '停止',
+  'collab.remote.openSession': '打开会话',
+  'collab.remote.recentMessages': 'Agent Host 会话的近期消息',
+  'collab.remote.unavailable': '此连接无法访问远端会话。',
+  'collab.remote.empty': '暂无消息。',
   'collab.run.retry': '重试',
   'collab.run.retrying': '正在重试…',
   'collab.run.dismiss': '忽略',
@@ -486,15 +497,510 @@ export const COLLAB_MESSAGES_ZH: Record<string, CollabMessage> = {
   'collab.runtime.joinConnected': (v) =>
     `这台电脑已作为 Runtime 加入 ${v?.server}。`,
   'collab.runtime.notSavedHere': (v) =>
-    `这台电脑已加入，但没能保存这次连接，重启或重新加载工作区后不会自动重连${v?.error ? `：${v.error}` : '。'}`,
+    `这台电脑已加入，但没能保存这次连接，重启或重新加载工作区后不会自动重连${v?.error ? `：${v.error}` : ''}。${v?.recorded === 'true' ? '再运行一次同样的加入命令即可保存。' : ''}`,
   'collab.runtime.notSavedThere': (v) =>
     `那台电脑已连接，但没能保存这次连接，重启或重新加载工作区后不会自动重连${v?.error ? `：${v.error}` : '。'}`,
   'collab.runtime.joinTimedOut': (v) =>
-    `这台电脑的守护进程没有应答${v?.error ? `（${v.error}）` : ''}，它可能仍在加入：请先在协调方确认；如果没有加入，再用新的加入令牌重试。`,
+    `这台电脑的守护进程没有应答${v?.error ? `（${v.error}）` : ''}，它可能仍在加入：请先在协调方确认。如果没有加入，再试一次同样的加入：若守护进程记录了本次加入的令牌，重跑会沿用这次尝试已完成的部分继续；若令牌被拒绝，则需要新的令牌。`,
   'collab.runtime.joinFailed': (v) => `这台电脑的加入请求：${v?.error ?? ''}`,
   'collab.runtime.connectingHint':
     '正在连接 Runtime…会离开本页的操作要等它完成。',
   'collab.runtime.joinNeedsHttp':
     '这个加入链接使用 HTTP 明文。如果网络可信，请勾选“允许 HTTP 明文”；否则请使用 HTTPS 链接。',
   'collab.runtime.joinCli': '也可以在这台电脑的终端里运行：',
+};
+
+export const COLLAB_MESSAGES_RU: Record<string, CollabMessage> = {
+  'agents.description':
+    'Управляйте повторно используемыми определениями агентов для задач, Agent Teams и @-упоминаний в чате.',
+  'collab.elapsed.seconds': (v) => `${v?.count ?? 0} с`,
+  'collab.elapsed.minutes': (v) =>
+    `${v?.minutes ?? 0} мин ${v?.seconds ?? 0} с`,
+  'collab.run.queued': (v) =>
+    `${v?.agent} в очереди и начнёт, когда освободится`,
+  'collab.run.queuedBehind': (v) =>
+    `${v?.agent} в очереди, впереди ${v?.count}`,
+  'collab.run.stopping': (v) => `Остановка ${v?.agent}…`,
+  'collab.run.stalled': (v) =>
+    `${v?.agent} не показывает прогресса уже ${v?.elapsed}. Возможно, застрял.`,
+  'collab.run.stop': 'Остановить',
+  'collab.remote.openSession': 'Открыть сеанс',
+  'collab.remote.recentMessages': 'Последние сообщения с хоста агента',
+  'collab.remote.unavailable':
+    'Удалённый сеанс недоступен через это подключение.',
+  'collab.remote.empty': 'Сообщений пока нет.',
+  'collab.run.retry': 'Повторить',
+  'collab.run.retrying': 'Повтор…',
+  'collab.run.dismiss': 'Скрыть',
+  'collab.run.pendingRecord':
+    'Этот ответ появится в чате, когда текущий ответ завершится.',
+  'collab.session.working': (v) => `${v?.agent} работает…`,
+  'collab.session.thinking': (v) => `${v?.agent} думает…`,
+  'collab.session.awaitingApproval': (v) =>
+    `${v?.agent} ждёт вашего подтверждения`,
+  'collab.session.offline': (v) => `Runtime ${v?.agent} не в сети`,
+  'collab.session.cancelled': (v) => `${v?.agent} остановлен`,
+  'collab.session.stopAll': 'Остановить всех агентов',
+  'collab.squad.new': 'Новый отряд',
+  'collab.squad.empty': 'Отрядов пока нет.',
+  'collab.squad.name': 'Имя',
+  'collab.squad.nameHint': 'Вызывается как @name в чатах',
+  'collab.squad.calledAs': (v) => `Вызывается как @${v?.name} в чатах`,
+  'collab.squad.description': 'Описание (необязательно)',
+  'collab.squad.instructions': 'Инструкции лидеру (необязательно)',
+  'collab.squad.leader': 'Лидер',
+  'collab.squad.leads': 'ведёт',
+  'collab.squad.leaderPick': 'Выберите лидера',
+  'collab.squad.members': 'Участники',
+  'collab.squad.role': 'Роль (необязательно)',
+  'collab.squad.save': 'Сохранить отряд',
+  'collab.squad.edit': 'Изменить',
+  'collab.squad.retire': 'Вывести',
+  'collab.squad.retireConfirm': (v) =>
+    `Вывести отряд «${v?.name}»? История сохранится, новую работу он не берёт.`,
+  'collab.squad.retired': 'Выведен',
+  'collab.squad.needsLeader': 'Нужен новый лидер',
+  'collab.squad.leaderPaused': 'Лидер на паузе',
+  'collab.squad.summary': (v) =>
+    `Лидер ${v?.leader} · ${v?.count} ${ruPlural(v?.count, 'участник', 'участника', 'участников')}`,
+  'collab.squad.engagement': (v) => `Отряд ${v?.squad}`,
+  'collab.squad.memberWorking': 'работает',
+  'collab.squad.memberReplied': 'ответил',
+  'collab.squad.leaderDeciding': 'решает',
+  'collab.mention.squad': 'Отряд',
+  'collab.mention.noSession':
+    'Не удалось начать сессию для этого сообщения. Попробуйте снова.',
+  'collab.runtime.addTitle': 'Добавить runtime',
+  'collab.runtime.addDescription':
+    'Пусть другой компьютер запускает агентов Qwen Code для этой рабочей области.',
+  'collab.runtime.replaceTitle': (v) => `Заменить ${v?.name}`,
+  'collab.runtime.replaceDescription': (v) =>
+    `Замените ${v?.name} новым хостом с помощью одноразовой команды присоединения.`,
+  'collab.runtime.replaceEffects':
+    'После регистрации нового хоста старые учётные данные отзываются, а привязки агентов переносятся на новый хост. Выполняющиеся или отменяемые задачи на старом хосте завершаются ошибкой; результаты, уже доходящие до финализации, сохраняются.',
+  'collab.runtime.replaceRecovery': (v) =>
+    `Возобновление замены ${v?.name} (${v?.id}). Истечение ссылки не отменяет ожидающую замену и не откатывает перенесённые привязки. Если команда истечёт, создайте здесь новую и выполните её на машине-замене.`,
+  'collab.runtime.refreshReplacement': 'Обновить команду замены',
+  'collab.runtime.methodCommand': 'Выполнить одну команду там',
+  'collab.runtime.methodExisting': 'У меня есть адрес и токен',
+  'collab.runtime.address':
+    'Адрес этого компьютера, как его видит другой компьютер',
+  'collab.runtime.addressHint':
+    'Другой компьютер подключается к этому адресу, поэтому он должен быть доступен оттуда.',
+  'collab.runtime.loopbackHint':
+    'localhost работает только на этом компьютере. Используйте сетевой адрес (например http://192.168.1.8:4170), чтобы другой компьютер мог достучаться.',
+  'collab.runtime.generate': 'Создать команду присоединения',
+  'collab.runtime.runThis':
+    'На другом компьютере выполните это в папке проекта:',
+  'collab.runtime.noQwen': 'Qwen Code там не установлен? Подойдёт и это:',
+  'collab.runtime.copy': 'Копировать',
+  'collab.runtime.copied': 'Скопировано',
+  'collab.runtime.expires': (v) =>
+    `Ссылка одноразовая и истекает через ${v?.minutes ?? 0} мин.`,
+  'collab.runtime.httpHint':
+    'Используется обычный HTTP, поэтому применяйте только в доверенной сети.',
+  'collab.runtime.waiting': 'Ожидание подключения…',
+  'collab.runtime.waitingFor': (v) =>
+    `Уже ${v?.seconds ?? 0} с. Обновится само, когда подключится.`,
+  'collab.runtime.closeKeepLink': 'Закрыть (ссылка продолжит работать)',
+  'collab.runtime.connected': (v) => `${v?.name} подключён`,
+  'collab.runtime.replaced': (v) => `${v?.oldName} заменён на ${v?.name}`,
+  'collab.runtime.replaceCompleted':
+    'Старые учётные данные отозваны, привязки агентов перенесены. Старые активные запуски завершены; результаты, уже доходящие до финализации, сохранены.',
+  'collab.runtime.offers': (v) => `Предлагает ${v?.programs}`,
+  'collab.runtime.done': 'Готово',
+  'collab.runtime.createAgentOn': (v) => `Создать агента на ${v?.name}`,
+  'collab.runtime.remoteUrl': 'Его адрес Qwen Code',
+  'collab.runtime.remoteToken': 'Его токен доступа',
+  'collab.runtime.remoteCwd': 'Папка проекта на том компьютере',
+  'collab.runtime.program': 'Программа',
+  'collab.runtime.allowHttp':
+    'Разрешить обычный HTTP (только доверенные сети; токен и задачи не шифруются)',
+  'collab.runtime.connect': 'Подключить',
+  'collab.share.title': (v) => `Поделиться ${v?.name}`,
+  'collab.share.description':
+    'Любой, у кого есть токен, может отправлять этому агенту работу по A2A. Она выполняется там, куда агент сейчас назначен, в рабочей области этого runtime, с текущими инструкциями и инструментами. Позднейшие изменения — включая перенос между этим компьютером и присоединённым runtime — действуют и для уже выданных доступов.',
+  'collab.share.copy': 'Копировать',
+  'collab.share.copied': 'Скопировано',
+  'collab.share.done': 'Готово',
+  'collab.share.create': 'Создать ссылку',
+  'collab.share.endpoint': 'Эндпоинт A2A',
+  'collab.share.token': 'Токен',
+  'collab.share.try': 'Попробовать',
+  'collab.share.once':
+    'Токен показывается только сейчас; отозвать его можно здесь в любой момент.',
+  'collab.share.onceUntil': (v) =>
+    `Токен показывается только сейчас. Истекает ${v?.date}; отозвать его можно здесь в любой момент.`,
+  'collab.share.loopback':
+    'Этот адрес работает только на этом компьютере. Откройте Web Shell через адрес, доступный вызывающей стороне, затем создайте доступ.',
+  'collab.share.active': (v) => `Активные доступы (${v?.count ?? 0})`,
+  'collab.share.until': (v) => `до ${v?.date}`,
+  'collab.share.revoke': 'Отозвать',
+  'collab.agent.share': 'Поделиться',
+  'collab.tabs.agents': 'Агенты',
+  'collab.tabs.squads': 'Отряды',
+  'collab.tabs.runtime': 'Runtime',
+  'collab.tabs.agentsHint':
+    'Агенты — товарищи, которых вы создаёте. Каждый работает на runtime с одной программой. @ агента в любом разговоре, чтобы привлечь его; он может привлечь других.',
+  'collab.tabs.runtimeHint':
+    'Runtime — компьютеры, на которых работают агенты: этот и те, что присоединились по ссылке.',
+  'collab.tabs.squadsHint':
+    'Отряд — лидер и агенты, которым он передаёт работу. @ отряд в любом чате, и лидер распределит работу и отчитается.',
+  'collab.agent.new': 'Новый агент',
+  'collab.agent.roles': 'Шаблоны ролей',
+  'collab.agent.mentionIt': 'Упомянуть в чате',
+  'collab.agent.more': (v) => `Другие действия для ${v?.name}`,
+  'collab.agent.configure': 'Настроить',
+  'collab.agent.pause': 'Пауза',
+  'collab.agent.resume': 'Продолжить',
+  'collab.agent.retire': 'Вывести',
+  'collab.agent.retireConfirm': (v) =>
+    `Вывести ${v?.name}? Он больше не берёт работу. Сообщения остаются, имя резервируется, чтобы никто не мог писать от его лица.`,
+  'collab.agent.joins': (v) => `Вступает в команду для ${v?.project}.`,
+  'collab.agent.nameHelp':
+    'Показывается в разговорах. Упомяните через @name, чтобы привлечь.',
+  'collab.agent.role': 'Начать с роли',
+  'collab.agent.roleNone': 'Без роли',
+  'collab.agent.roleHint':
+    'Роль из .qwen/agents задаёт базовые инструкции и инструменты; написанное ниже дополняет их.',
+  'collab.agent.instructions': 'Рабочие инструкции (необязательно)',
+  'collab.agent.instructionsHint':
+    'За что отвечает и как должен возвращать результаты.',
+  'collab.agent.description':
+    'Когда другие агенты должны его привлекать? (необязательно)',
+  'collab.agent.concurrency': 'Разговоров одновременно',
+  'collab.agent.concurrencyInvalid':
+    'Число одновременных разговоров должно быть от 1 до 8.',
+  'collab.agent.runsOn': 'Работает на',
+  'collab.agent.thisComputer': 'Этот компьютер',
+  'collab.agent.cwdUnknown': 'Папка ещё не сообщена',
+  'collab.agent.hostPersona':
+    'Удалённые агенты используют модель runtime и ваши инструкции здесь. Локальные переопределения роли и модели недоступны.',
+  'collab.agent.runsOnHint':
+    'Присоединённый runtime работает в своей папке, показанной под его именем. Файлы отсюда туда не копируются.',
+  'collab.agent.programLocal': 'Работает только на присоединённом runtime',
+  'collab.agent.programMissing': 'Не найдено на этом runtime',
+  'collab.error.dispatchAfterSave': (v) =>
+    `Изменение сохранено, но фоновая обработка не удалась: ${v?.error}`,
+  'collab.agent.afterCreate':
+    'Он начнёт работать, когда вы упомянете его в разговоре.',
+  'collab.noWorkspace': 'Откройте рабочую область, чтобы работать с агентами.',
+  'collab.agent.empty':
+    'Агентов пока нет. Создайте одного, затем @ его в любом разговоре.',
+  'collab.runtime.localNote':
+    'Этот компьютер. Его агенты работают в этой рабочей области с Qwen Code.',
+  'collab.runtime.remoteNote':
+    'Другой компьютер, присоединившийся к этой рабочей области. Назначенные ему агенты работают там.',
+  'collab.runtime.programs': 'Программы',
+  'collab.runtime.empty': 'Runtime пока нет.',
+  'collab.runtime.emptyHint':
+    'Добавьте runtime, чтобы другой компьютер запускал агентов, затем создайте агента на нём.',
+  'collab.runtime.badAddress': 'Введите адрес вида http://192.168.1.8:4170.',
+  'collab.run.failed': (v) => `${v?.agent} остановился с ошибкой`,
+  'collab.run.steps': (v) => `Шаги ${v?.agent}`,
+  'collab.mention.provider': 'Агенты',
+  'collab.mention.newAgent': 'Новый агент…',
+  'collab.mention.noAttachments':
+    'Вложения пока нельзя отправить агенту. Начните с текста.',
+  'collab.agentStatus.idle': 'Ожидание',
+  'collab.agentStatus.working': 'Работает',
+  'collab.agentStatus.offline': 'Runtime не в сети',
+  'collab.agentStatus.error': 'Требует внимания',
+  'collab.agentStatus.paused': 'На паузе',
+  'collab.agentStatus.retired': 'Выведен',
+  'collab.sharedThreads': 'Совместная работа агентов',
+  'collab.approval.title': (v) => `${v?.agent} хочет запустить инструмент`,
+  'collab.agent.waiting': (v) => `${v?.count} в ожидании`,
+  'collab.form.cancel': 'Отмена',
+  'collab.config.description': 'Роль',
+  'collab.config.descriptionHint':
+    'Например: проверять код и сообщать о проблемах лидеру',
+  'collab.config.instructions': 'Инструкции',
+  'collab.config.instructionsHint':
+    'Как работать и что сдавать. Инструкции не расширяют доступ к инструментам.',
+  'collab.config.agentType': 'Шаблон роли',
+  'collab.config.workspaceDefault': 'По умолчанию рабочей области',
+  'collab.config.model': 'Модель',
+  'collab.config.maxRuns': 'Разговоров одновременно',
+  'collab.config.note':
+    'Оставьте поле пустым, чтобы использовать значение шаблона роли по умолчанию.',
+  'collab.config.save': 'Сохранить',
+  'collab.agentStatus.online': 'В сети',
+  'collab.config.runtimes': 'Работает на',
+  'collab.config.runtimesHint':
+    'Если машина не выбрана, его запускает этот компьютер.',
+  'collab.runtime.folder': 'Рабочая папка',
+  'collab.runtime.agents': 'Агенты',
+  'collab.runtime.running': 'Выполняется',
+  'collab.runtime.queued': 'В очереди',
+  'collab.runtime.technical': 'Технические сведения',
+  'collab.runtime.id': (v) => `ID runtime: ${v?.id}`,
+  'collab.runtime.sessions': (v) => `Сессии: ${v?.count}`,
+  'collab.runtime.lastSeen': (v) => `Последний heartbeat: ${v?.time}`,
+  'collab.runtime.replace': 'Заменить Host',
+  'collab.runtime.remove': 'Удалить',
+  'collab.runtime.removeConfirm': (v) =>
+    `Удалить «${v?.name}»? Агенты, назначенные только ему, перейдут на этот компьютер, а его активные запуски остановятся.`,
+  'collab.runtime.methodJoin': 'Присоединиться к координатору',
+  'collab.runtime.joinDescription':
+    'Сделайте этот компьютер runtime другого Qwen Code: вставьте ссылку присоединения и токен, показанные там в Runtime › Добавить runtime.',
+  'collab.runtime.joinLink': 'Ссылка присоединения',
+  'collab.runtime.joinToken': 'Токен присоединения',
+  'collab.runtime.joinBadLink':
+    'Это не ссылка присоединения. Она выглядит как https://host:4170/join/<workspace>.',
+  'collab.runtime.joinConnected': (v) =>
+    `Этот компьютер присоединился к ${v?.server} как Runtime.`,
+  'collab.runtime.notSavedHere': (v) =>
+    `Этот компьютер присоединился, но не смог сохранить соединение, поэтому не переподключится после перезапуска или перезагрузки рабочей области${v?.error ? `: ${v.error}` : '.'}`,
+  'collab.runtime.notSavedThere': (v) =>
+    `Тот компьютер подключился, но не смог сохранить соединение, поэтому не переподключится после перезапуска или перезагрузки рабочей области${v?.error ? `: ${v.error}` : '.'}`,
+  'collab.runtime.joinTimedOut': (v) =>
+    `Нет ответа от демона этого компьютера${v?.error ? ` (${v.error})` : ''}. Он всё ещё может присоединяться: сначала проверьте на координаторе, с новым токеном присоединения, если он не присоединился.`,
+  'collab.runtime.joinFailed': (v) =>
+    `Присоединение этого компьютера: ${v?.error ?? ''}`,
+  'collab.runtime.connectingHint':
+    'Подключение runtime… Действия, которые покидают эту страницу, ждут завершения.',
+  'collab.runtime.joinNeedsHttp':
+    'Эта ссылка присоединения использует обычный HTTP. Отметьте «Разрешить обычный HTTP», если сеть доверенная, или используйте ссылку HTTPS.',
+  'collab.runtime.joinCli': 'Или из терминала на этом компьютере:',
+};
+
+export const COLLAB_MESSAGES_AR: Record<string, CollabMessage> = {
+  'agents.description':
+    'إدارة تعريفات الوكلاء القابلة لإعادة الاستخدام للمهام وفرق الوكلاء والتعاون عبر الإشارة بـ @ في المحادثة.',
+  'collab.elapsed.seconds': (v) => `${v?.count ?? 0}ث`,
+  'collab.elapsed.minutes': (v) => `${v?.minutes ?? 0}د ${v?.seconds ?? 0}ث`,
+  'collab.run.queued': (v) =>
+    `${v?.agent} في قائمة الانتظار وسيبدأ عندما يتفرغ`,
+  'collab.run.queuedBehind': (v) =>
+    `${v?.agent} في الانتظار، وأمامه ${v?.count}`,
+  'collab.run.stopping': (v) => `جارٍ إيقاف ${v?.agent}…`,
+  'collab.run.stalled': (v) =>
+    `لم يُظهر ${v?.agent} أي تقدم منذ ${v?.elapsed}. قد يكون عالقاً.`,
+  'collab.run.stop': 'إيقاف',
+  'collab.remote.openSession': 'فتح الجلسة',
+  'collab.remote.recentMessages': 'الرسائل الأخيرة من مضيف الوكيل',
+  'collab.remote.unavailable': 'الجلسة البعيدة غير متاحة عبر هذا الاتصال.',
+  'collab.remote.empty': 'لا توجد رسائل بعد.',
+  'collab.run.retry': 'إعادة المحاولة',
+  'collab.run.retrying': 'جارٍ إعادة المحاولة…',
+  'collab.run.dismiss': 'تجاهل',
+  'collab.run.pendingRecord':
+    'سيظهر هذا الرد في المحادثة عند انتهاء الرد الحالي.',
+  'collab.session.working': (v) => `${v?.agent} يعمل…`,
+  'collab.session.thinking': (v) => `${v?.agent} يفكّر…`,
+  'collab.session.awaitingApproval': (v) => `${v?.agent} ينتظر موافقتك`,
+  'collab.session.offline': (v) => `بيئة تشغيل ${v?.agent} غير متصلة`,
+  'collab.session.cancelled': (v) => `تم إيقاف ${v?.agent}`,
+  'collab.session.stopAll': 'إيقاف جميع الوكلاء',
+  'collab.squad.new': 'فريق جديد',
+  'collab.squad.empty': 'لا توجد فرق بعد.',
+  'collab.squad.name': 'الاسم',
+  'collab.squad.nameHint': 'يُستدعى بصيغة @name في المحادثات',
+  'collab.squad.calledAs': (v) => `يُستدعى بصيغة @${v?.name} في المحادثات`,
+  'collab.squad.description': 'الوصف (اختياري)',
+  'collab.squad.instructions': 'تعليمات للقائد (اختياري)',
+  'collab.squad.leader': 'القائد',
+  'collab.squad.leads': 'يقود',
+  'collab.squad.leaderPick': 'اختر قائداً',
+  'collab.squad.members': 'الأعضاء',
+  'collab.squad.role': 'الدور (اختياري)',
+  'collab.squad.save': 'حفظ الفريق',
+  'collab.squad.edit': 'تعديل',
+  'collab.squad.retire': 'إحالة للتقاعد',
+  'collab.squad.retireConfirm': (v) =>
+    `هل تريد إحالة الفريق "${v?.name}" للتقاعد؟ سيحتفظ بسجله ولن يستقبل أعمالاً جديدة.`,
+  'collab.squad.retired': 'متقاعد',
+  'collab.squad.needsLeader': 'يحتاج إلى قائد جديد',
+  'collab.squad.leaderPaused': 'القائد متوقف مؤقتاً',
+  'collab.squad.summary': (v) => `القائد ${v?.leader} · ${v?.count} أعضاء`,
+  'collab.squad.engagement': (v) => `الفريق ${v?.squad}`,
+  'collab.squad.memberWorking': 'يعمل',
+  'collab.squad.memberReplied': 'أجاب',
+  'collab.squad.leaderDeciding': 'يقرّر',
+  'collab.mention.squad': 'فريق',
+  'collab.mention.noSession': 'تعذر بدء جلسة لهذه الرسالة. حاول مرة أخرى.',
+  'collab.runtime.addTitle': 'إضافة بيئة تشغيل',
+  'collab.runtime.addDescription':
+    'السماح لحاسوب آخر بتشغيل وكلاء Qwen Code لمساحة العمل هذه.',
+  'collab.runtime.replaceTitle': (v) => `استبدال ${v?.name}`,
+  'collab.runtime.replaceDescription': (v) =>
+    `استبدال ${v?.name} بمضيف جديد باستخدام أمر انضمام لمرة واحدة.`,
+  'collab.runtime.replaceEffects':
+    'بعد تسجيل المضيف الجديد، تُبطَل بيانات الاعتماد القديمة وتنتقل ارتباطات الوكلاء إلى المضيف الجديد. تفشل المهام قيد التشغيل أو الإلغاء على المضيف القديم؛ وتُحفظ النتائج التي يجري إنهاؤها.',
+  'collab.runtime.replaceRecovery': (v) =>
+    `جارٍ استئناف استبدال ${v?.name} (${v?.id}). لا يلغي انتهاء صلاحية الرابط الاستبدال المعلق ولا يتراجع عن الارتباطات المنقولة. إذا انتهت صلاحية الأمر، أنشئ أمراً جديداً هنا وشغّله على الجهاز البديل.`,
+  'collab.runtime.refreshReplacement': 'تحديث أمر الاستبدال',
+  'collab.runtime.methodCommand': 'تشغيل أمر واحد هناك',
+  'collab.runtime.methodExisting': 'لدي عنوانه ورمزه',
+  'collab.runtime.address': 'عنوان هذا الحاسوب كما يراه الحاسوب الآخر',
+  'collab.runtime.addressHint':
+    'يتصل الحاسوب الآخر بهذا العنوان، لذا يكفي أن يكون قابلاً للوصول من هناك.',
+  'collab.runtime.loopbackHint':
+    'يعمل localhost على هذا الحاسوب فقط. استخدم عنوانه على الشبكة (مثل http://192.168.1.8:4170) ليتمكن الحاسوب الآخر من الوصول إليه.',
+  'collab.runtime.generate': 'إنشاء أمر انضمام',
+  'collab.runtime.runThis': 'على الحاسوب الآخر، شغّل هذا في مجلد المشروع:',
+  'collab.runtime.noQwen': 'Qwen Code غير مثبّت هناك؟ يعمل هذا أيضاً:',
+  'collab.runtime.copy': 'نسخ',
+  'collab.runtime.copied': 'تم النسخ',
+  'collab.runtime.expires': (v) =>
+    `يعمل الرابط لمرة واحدة وتنتهي صلاحيته خلال ${v?.minutes ?? 0} دقيقة.`,
+  'collab.runtime.httpHint':
+    'يستخدم HTTP غير مشفّر، لذا استخدمه فقط على شبكة تثق بها.',
+  'collab.runtime.waiting': 'في انتظار اتصاله…',
+  'collab.runtime.waitingFor': (v) =>
+    `${v?.seconds ?? 0}ث حتى الآن. سيتحدث هذا تلقائياً عند الاتصال.`,
+  'collab.runtime.closeKeepLink': 'إغلاق (يظل الرابط صالحاً)',
+  'collab.runtime.connected': (v) => `تم اتصال ${v?.name}`,
+  'collab.runtime.replaced': (v) => `تم استبدال ${v?.oldName} بـ ${v?.name}`,
+  'collab.runtime.replaceCompleted':
+    'تم إبطال بيانات الاعتماد القديمة وترحيل ارتباطات الوكلاء. تمت تسوية التشغيلات النشطة القديمة؛ وحُفظت النتائج التي كانت قيد الإنهاء.',
+  'collab.runtime.offers': (v) => `يوفّر ${v?.programs}`,
+  'collab.runtime.done': 'تم',
+  'collab.runtime.createAgentOn': (v) => `إنشاء وكيل على ${v?.name}`,
+  'collab.runtime.remoteUrl': 'عنوان Qwen Code الخاص به',
+  'collab.runtime.remoteToken': 'رمز الوصول الخاص به',
+  'collab.runtime.remoteCwd': 'مجلد المشروع على ذلك الحاسوب',
+  'collab.runtime.program': 'البرنامج',
+  'collab.runtime.allowHttp':
+    'السماح بـ HTTP العادي (للشبكات الموثوقة فقط؛ الرمز والمهام غير مشفرة)',
+  'collab.runtime.connect': 'اتصال',
+  'collab.share.title': (v) => `مشاركة ${v?.name}`,
+  'collab.share.description':
+    'يمكن لأي شخص لديه الرمز إرسال عمل إلى هذا الوكيل عبر A2A. يعمل حيثما هو معيّن حالياً، في مساحة عمل بيئة التشغيل تلك، بتعليماته وأدواته الحالية. وتسري التغييرات اللاحقة — بما في ذلك نقله بين هذا الحاسوب وبيئة تشغيل منضمة — على المشاركات الصادرة بالفعل.',
+  'collab.share.copy': 'نسخ',
+  'collab.share.copied': 'تم النسخ',
+  'collab.share.done': 'تم',
+  'collab.share.create': 'إنشاء رابط',
+  'collab.share.endpoint': 'نقطة نهاية A2A',
+  'collab.share.token': 'الرمز',
+  'collab.share.try': 'جرّبه',
+  'collab.share.once': 'يظهر الرمز الآن فقط؛ يمكنك إبطاله هنا في أي وقت.',
+  'collab.share.onceUntil': (v) =>
+    `يظهر الرمز الآن فقط. تنتهي صلاحيته في ${v?.date}؛ ويمكنك إبطاله هنا في أي وقت.`,
+  'collab.share.loopback':
+    'يعمل هذا العنوان على هذا الحاسوب فقط. افتح Web Shell عبر عنوان يمكن للمتصل الوصول إليه، ثم أنشئ المشاركة.',
+  'collab.share.active': (v) => `المشاركات النشطة (${v?.count ?? 0})`,
+  'collab.share.until': (v) => `حتى ${v?.date}`,
+  'collab.share.revoke': 'إبطال',
+  'collab.agent.share': 'مشاركة',
+  'collab.tabs.agents': 'الوكلاء',
+  'collab.tabs.squads': 'الفرق',
+  'collab.tabs.runtime': 'بيئات التشغيل',
+  'collab.tabs.agentsHint':
+    'الوكلاء هم زملاء فريق تنشئهم. يعمل كل منهم على بيئة تشغيل ببرنامج واحد. أشر إلى الوكيل بـ @ في أي محادثة لإحضاره؛ ويمكنه إحضار آخرين.',
+  'collab.tabs.runtimeHint':
+    'بيئات التشغيل هي الحواسيب التي يعمل عليها الوكلاء: هذا الحاسوب، وأي حاسوب انضم برابط.',
+  'collab.tabs.squadsHint':
+    'يتكون الفريق من قائد ووكلاء يسند إليهم العمل. أشر إلى الفريق بـ @ في أي محادثة وسيتولى القائد تقسيم العمل ورفع النتائج.',
+  'collab.agent.new': 'وكيل جديد',
+  'collab.agent.roles': 'قوالب الأدوار',
+  'collab.agent.mentionIt': 'إشارة في المحادثة',
+  'collab.agent.more': (v) => `مزيد من الإجراءات لـ ${v?.name}`,
+  'collab.agent.configure': 'تهيئة',
+  'collab.agent.pause': 'إيقاف مؤقت',
+  'collab.agent.resume': 'استئناف',
+  'collab.agent.retire': 'إحالة للتقاعد',
+  'collab.agent.retireConfirm': (v) =>
+    `إحالة ${v?.name} للتقاعد؟ لن يستقبل مزيداً من العمل. ستبقى رسائله واسمه محجوزين فلا يمكن لأحد غيره النشر بهويته.`,
+  'collab.agent.joins': (v) => `ينضم إلى فريق ${v?.project}.`,
+  'collab.agent.nameHelp': 'يظهر في المحادثات. أشر إليه بـ @name لإحضاره.',
+  'collab.agent.role': 'ابدأ من دور',
+  'collab.agent.roleNone': 'بدون دور',
+  'collab.agent.roleHint':
+    'يوفر الدور من .qwen/agents التعليمات والأدوات الأساسية؛ وما تكتبه أدناه يضاف إليه.',
+  'collab.agent.instructions': 'تعليمات العمل (اختياري)',
+  'collab.agent.instructionsHint': 'ما المسؤول عنه وكيف يجب أن يسلم النتائج.',
+  'collab.agent.description': 'متى ينبغي للوكلاء الآخرين إحضاره؟ (اختياري)',
+  'collab.agent.concurrency': 'المحادثات المتزامنة',
+  'collab.agent.concurrencyInvalid':
+    'يجب أن يكون عدد المحادثات المتزامنة بين 1 و8.',
+  'collab.agent.runsOn': 'يعمل على',
+  'collab.agent.thisComputer': 'هذا الحاسوب',
+  'collab.agent.cwdUnknown': 'لم يُبلغ عن المجلد بعد',
+  'collab.agent.hostPersona':
+    'يستخدم الوكلاء البعيدون نموذج بيئة التشغيل وتعليماتك هنا. وتجاوزات الدور والنموذج المحلية غير متاحة.',
+  'collab.agent.runsOnHint':
+    'تعمل بيئة التشغيل المنضمة في مجلدها الخاص الظاهر تحت اسمها. ولا تُنسخ الملفات هنا إليها.',
+  'collab.agent.programLocal': 'يعمل فقط على بيئة تشغيل منضمة',
+  'collab.agent.programMissing': 'غير موجود على بيئة التشغيل هذه',
+  'collab.error.dispatchAfterSave': (v) =>
+    `تم حفظ التغيير، ولكن فشلت المعالجة في الخلفية: ${v?.error}`,
+  'collab.agent.afterCreate': 'يبدأ العمل عندما تشير إليه في محادثة.',
+  'collab.noWorkspace': 'افتح مساحة عمل للتعاون مع الوكلاء.',
+  'collab.agent.empty':
+    'لا يوجد وكلاء بعد. أنشئ واحداً، ثم أشر إليه بـ @ في أي محادثة.',
+  'collab.runtime.localNote':
+    'هذا الحاسوب. يعمل وكلاؤه في مساحة العمل هذه باستخدام Qwen Code.',
+  'collab.runtime.remoteNote':
+    'حاسوب آخر انضم إلى مساحة العمل هذه. يعمل الوكلاء المعينون له هناك.',
+  'collab.runtime.programs': 'البرامج',
+  'collab.runtime.empty': 'لا توجد بيئة تشغيل بعد.',
+  'collab.runtime.emptyHint':
+    'أضف بيئة تشغيل للسماح لحاسوب آخر بتشغيل الوكلاء، ثم أنشئ وكيلاً عليها.',
+  'collab.runtime.badAddress': 'أدخل عنواناً مثل http://192.168.1.8:4170.',
+  'collab.run.failed': (v) => `توقف ${v?.agent} بسبب خطأ`,
+  'collab.run.steps': (v) => `خطوات ${v?.agent}`,
+  'collab.mention.provider': 'الوكلاء',
+  'collab.mention.newAgent': 'وكيل جديد…',
+  'collab.mention.noAttachments':
+    'لا يمكن إرسال مرفقات إلى وكيل بعد. أرسل نصاً للبدء.',
+  'collab.agentStatus.idle': 'خامل',
+  'collab.agentStatus.working': 'يعمل',
+  'collab.agentStatus.offline': 'بيئة التشغيل غير متصلة',
+  'collab.agentStatus.error': 'يتطلب انتباهاً',
+  'collab.agentStatus.paused': 'متوقف مؤقتاً',
+  'collab.agentStatus.retired': 'متقاعد',
+  'collab.sharedThreads': 'تعاون الوكلاء',
+  'collab.approval.title': (v) => `يريد ${v?.agent} تشغيل أداة`,
+  'collab.agent.waiting': (v) => `${v?.count} بانتظار الرد`,
+  'collab.form.cancel': 'إلغاء',
+  'collab.config.description': 'الدور',
+  'collab.config.descriptionHint':
+    'مثال: مراجعة الكود والإبلاغ عن المشكلات للقائد',
+  'collab.config.instructions': 'التعليمات',
+  'collab.config.instructionsHint':
+    'كيفية العمل وما المطلوب تسليمه. لا يمكن للتعليمات توسيع صلاحيات الأدوات.',
+  'collab.config.agentType': 'قالب الدور',
+  'collab.config.workspaceDefault': 'افتراضي مساحة العمل',
+  'collab.config.model': 'النموذج',
+  'collab.config.maxRuns': 'المحادثات المتزامنة',
+  'collab.config.note': 'اترك الحقل فارغاً لاستخدام افتراضي قالب الدور.',
+  'collab.config.save': 'حفظ',
+  'collab.agentStatus.online': 'متصل',
+  'collab.config.runtimes': 'يعمل على',
+  'collab.config.runtimesHint': 'عند عدم اختيار أي جهاز، يشغّله هذا الحاسوب.',
+  'collab.runtime.folder': 'مجلد العمل',
+  'collab.runtime.agents': 'الوكلاء',
+  'collab.runtime.running': 'قيد التشغيل',
+  'collab.runtime.queued': 'في الانتظار',
+  'collab.runtime.technical': 'تفاصيل تقنية',
+  'collab.runtime.id': (v) => `معرّف بيئة التشغيل: ${v?.id}`,
+  'collab.runtime.sessions': (v) => `الجلسات: ${v?.count}`,
+  'collab.runtime.lastSeen': (v) => `آخر نبضة اتصال: ${v?.time}`,
+  'collab.runtime.replace': 'استبدال المضيف',
+  'collab.runtime.remove': 'إزالة',
+  'collab.runtime.removeConfirm': (v) =>
+    `إزالة “${v?.name}”؟ سينتقل الوكلاء المعيّنون له فقط إلى هذا الحاسوب، وستتوقف تشغيلاته النشطة.`,
+  'collab.runtime.methodJoin': 'الانضمام إلى منسّق',
+  'collab.runtime.joinDescription':
+    'اجعل هذا الحاسوب بيئة تشغيل لـ Qwen Code آخر: الصق رابط الانضمام والرمز المعروضين هناك تحت بيئات التشغيل ‹ إضافة بيئة تشغيل.',
+  'collab.runtime.joinLink': 'رابط الانضمام',
+  'collab.runtime.joinToken': 'رمز الانضمام',
+  'collab.runtime.joinBadLink':
+    'هذا ليس رابط انضمام. يبدو مثل https://host:4170/join/<workspace>.',
+  'collab.runtime.joinConnected': (v) =>
+    `انضم هذا الحاسوب إلى ${v?.server} كبيئة تشغيل.`,
+  'collab.runtime.notSavedHere': (v) =>
+    `انضم هذا الحاسوب، لكن تعذر حفظ الاتصال، ولن يعيد الاتصال تلقائياً بعد إعادة التشغيل أو إعادة تحميل مساحة العمل${v?.error ? `: ${v.error}` : ''}.${v?.recorded === 'true' ? ' أعد تشغيل أمر الانضمام نفسه لحفظه.' : ''}`,
+  'collab.runtime.notSavedThere': (v) =>
+    `اتصل ذلك الحاسوب، لكن تعذر حفظ الاتصال، ولن يعيد الاتصال تلقائياً بعد إعادة التشغيل أو إعادة تحميل مساحة العمل${v?.error ? `: ${v.error}` : '.'}`,
+  'collab.runtime.joinTimedOut': (v) =>
+    `لا توجد استجابة من الخادم الخفي لهذا الحاسوب${v?.error ? ` (${v.error})` : ''}. قد يكون لا يزال قيد الانضمام: تحقق من المنسّق قبل المحاولة مجدداً برمز انضمام جديد إذا لم ينضم.`,
+  'collab.runtime.joinFailed': (v) => `انضمام هذا الحاسوب: ${v?.error ?? ''}`,
+  'collab.runtime.connectingHint':
+    'جارٍ توصيل بيئة تشغيل… الإجراءات التي تغادر هذه الصفحة ستنتظر حتى يكتمل.',
+  'collab.runtime.joinNeedsHttp':
+    'يستخدم رابط الانضمام هذا HTTP غير مشفّر. حدّد “السماح بـ HTTP العادي” إذا كانت هذه الشبكة موثوقة، أو استخدم رابط HTTPS.',
+  'collab.runtime.joinCli': 'أو من طرفية على هذا الحاسوب:',
 };

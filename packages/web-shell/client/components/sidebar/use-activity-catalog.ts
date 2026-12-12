@@ -6,6 +6,10 @@ import {
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
 import type { ActivityEntry } from './activity-model';
+import {
+  ActivityPreviewTooLargeError,
+  isTranscriptTooLargeError,
+} from './activity-preview';
 
 const EMPTY_QUERIES: SessionCatalogQuery[] = [];
 
@@ -69,6 +73,7 @@ interface ActivityCatalogOptions {
   enabled: boolean;
   open: boolean;
   liveStateEnabled: boolean;
+  recencySortSupported?: boolean;
   currentKey?: string;
   onArchivedCurrent: (entry: ActivityEntry) => void;
 }
@@ -79,27 +84,30 @@ export function useActivityCatalog({
   enabled,
   open,
   liveStateEnabled,
+  recencySortSupported = false,
   currentKey,
   onArchivedCurrent,
 }: ActivityCatalogOptions) {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
-  const scope = JSON.stringify([...workspaceCwds].sort());
+  const workspaceScope = JSON.stringify([...workspaceCwds].sort());
+  const scope = JSON.stringify([workspaceScope, recencySortSupported]);
   const owner = useMemo(() => ({ client, scope }), [client, scope]);
   const latest = useRef({ owner, currentKey, onArchivedCurrent });
   latest.current = { owner, currentKey, onArchivedCurrent };
   const initialQueries = useMemo<SessionCatalogQuery[]>(
     () =>
-      (JSON.parse(scope) as string[]).map((workspaceCwd) => ({
+      (JSON.parse(workspaceScope) as string[]).map((workspaceCwd) => ({
         routeKind: 'qualified',
         workspaceCwd,
         options: {
           archiveState: 'active',
+          ...(recencySortSupported ? { sortBy: 'recencyAt' as const } : {}),
           view: 'organized',
           group: 'all',
           pageSize: 100,
         },
       })),
-    [scope],
+    [workspaceScope, recencySortSupported],
   );
   const [pages, setPages] = useState<{
     client: DaemonClient;
@@ -114,13 +122,20 @@ export function useActivityCatalog({
     () => [...initialQueries, ...extraQueries],
     [initialQueries, extraQueries],
   );
+  const pollQueries = useCallback(
+    (_query: SessionCatalogQuery, index: number) =>
+      index < initialQueries.length,
+    [initialQueries.length],
+  );
   const snapshots = useSessionCatalogQueries(
     client,
     enabled ? queries : EMPTY_QUERIES,
     {
       enabled,
       autoLoad: enabled,
-      ...(!liveStateEnabled && enabled ? { pollIntervalMs: 30_000 } : {}),
+      ...(!liveStateEnabled && enabled
+        ? { pollIntervalMs: 30_000, pollQueries }
+        : {}),
     },
   );
   useEffect(() => {
@@ -250,6 +265,12 @@ export function useActivityCatalog({
         if (page.partial || page.replayError)
           throw new Error('Session preview is temporarily unavailable.');
         return activityPreview(page.events);
+      } catch (error) {
+        // A size cap is static and the transcript is append-only, so a retry
+        // cannot succeed while the file stays over the limit.
+        if (isTranscriptTooLargeError(error))
+          throw new ActivityPreviewTooLargeError();
+        throw error;
       } finally {
         const next = previewQueue.waiting.shift();
         if (next) next();
@@ -260,9 +281,17 @@ export function useActivityCatalog({
   );
   const retry = useCallback(() => {
     setPages({ client, scope, queries: [] });
-    for (const query of initialQueries)
-      void store.refresh(query, { interactive: true }).catch(() => undefined);
-  }, [client, initialQueries, scope, store]);
+    queries.forEach((query, index) => {
+      const snapshot = snapshots[index];
+      if (
+        index < initialQueries.length ||
+        snapshot?.error ||
+        snapshot?.page?.truncated ||
+        snapshot?.page?.liveMergeFailed
+      )
+        void store.refresh(query, { interactive: true }).catch(() => undefined);
+    });
+  }, [client, initialQueries.length, queries, scope, snapshots, store]);
   const loading =
     enabled && snapshots.some((snapshot) => !snapshot.page && !snapshot.error);
   const unavailable = snapshots.some(

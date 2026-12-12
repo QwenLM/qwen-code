@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs';
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
+import fs, { type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
@@ -12,7 +13,17 @@ import {
   captureRuntimeFileVersion,
   writeRuntimeFile,
 } from '../sandbox/runtime-file.js';
-import { isAnyAutoMemPath, isTeamAutoMemPath } from '../memory/paths.js';
+import { getSandboxFileVersion } from '../sandbox/file-version.js';
+import {
+  getAutoMemoryRoot,
+  isAnyAutoMemPath,
+  isTeamAutoMemPath,
+} from '../memory/paths.js';
+import {
+  commitProjectMemoryWrite,
+  getProjectMemoryWriteRoot,
+  projectMemoryIndexWriteError,
+} from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
   checkWorkspaceTeamMemorySecrets,
@@ -37,6 +48,7 @@ import {
   FileEncoding,
   needsUtf8Bom,
   detectLineEnding,
+  encodeTextFileContentAsync,
 } from '../services/fileSystemService.js';
 import type {
   LineEnding,
@@ -157,7 +169,13 @@ class WriteFileToolInvocation extends BaseToolInvocation<
     if (isTeamAutoMemPath(filePath, projectRoot)) {
       return 'ask';
     }
-    if (isAnyAutoMemPath(filePath, projectRoot)) {
+    if (
+      isAnyAutoMemPath(
+        filePath,
+        projectRoot,
+        this.config.getProjectMemoryOwner?.(),
+      )
+    ) {
       return 'allow';
     }
     return 'ask';
@@ -333,8 +351,18 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       this.params;
 
     let sandboxFileVersion: ReturnType<typeof captureRuntimeFileVersion>;
+    const owner = this.config.getProjectMemoryOwner?.();
+    const projectMemoryRoot =
+      mutation || this.config.getShellExecutionSandbox?.()
+        ? undefined
+        : getProjectMemoryWriteRoot(
+            getAutoMemoryRoot(this.config.getProjectRoot(), owner),
+            file_path,
+          );
     try {
-      sandboxFileVersion = captureRuntimeFileVersion(this.config, file_path);
+      sandboxFileVersion = projectMemoryRoot
+        ? getSandboxFileVersion(file_path)
+        : captureRuntimeFileVersion(this.config, file_path);
     } catch (error) {
       const message = `${file_path}: ${getErrorMessage(error)}`;
       return {
@@ -572,10 +600,11 @@ class WriteFileToolInvocation extends BaseToolInvocation<
     // directories on the failure path (rejected new-file writes
     // would otherwise litter the filesystem with empty mkdir'd
     // ancestors).
-    if (!mutation && !fileExists && !this.config.getShellExecutionSandbox?.()) {
+    const createParent =
+      !mutation && !fileExists && !this.config.getShellExecutionSandbox?.();
+    if (createParent && !projectMemoryRoot) {
       fs.mkdirSync(dirName, { recursive: true });
     }
-
     try {
       const writeParams = {
         path: file_path,
@@ -587,15 +616,29 @@ class WriteFileToolInvocation extends BaseToolInvocation<
           lineEnding: detectedLineEnding,
         },
       };
-      const committedStats = mutation
-        ? await mutation.write(writeParams)
-        : (await writeRuntimeFile(
-            this.config,
-            writeParams,
-            sandboxFileVersion,
-            abortSignal,
+      let committedStats: Stats | undefined;
+      if (mutation) {
+        committedStats = await mutation.write(writeParams);
+      } else if (projectMemoryRoot) {
+        await commitProjectMemoryWrite(
+          projectMemoryRoot,
+          file_path,
+          sandboxFileVersion,
+          await encodeTextFileContentAsync(
+            file_path,
+            content,
+            writeParams._meta,
           ),
-          undefined);
+          owner,
+        );
+      } else {
+        await writeRuntimeFile(
+          this.config,
+          writeParams,
+          sandboxFileVersion,
+          abortSignal,
+        );
+      }
 
       // Track AI contribution for commit attribution.
       // Pass null only when the file truly did not exist before this write;
@@ -703,6 +746,7 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       };
 
       return {
+        ...codeModeFields(() => ({ created: !fileExists })),
         llmContent: llmSuccessMessageParts.join(' '),
         returnDisplay: displayResult,
         ...(artifact ? { artifacts: [artifact] } : {}),
@@ -765,12 +809,13 @@ export class WriteFileTool
   implements ModifiableDeclarativeTool<WriteFileToolParams>
 {
   static readonly Name: string = ToolNames.WRITE_FILE;
+  override readonly codeModeResultSignature = 'created?: boolean';
 
   constructor(private readonly config: Config) {
     super(
       WriteFileTool.Name,
       ToolDisplayNames.WRITE_FILE,
-      `Writes content to a specified file in the local filesystem. A request to create or generate a file does not establish that the target path is new. Unless the target's absence or current text contents have already been established in this session, you MUST use the ${ToolNames.READ_FILE} tool first; if the file does not exist, then create it. With prior-read enforcement enabled, blind overwrites are rejected. The file_path argument MUST be an absolute path. Always construct it by combining the project root with the file's relative path (e.g. project root '/path/to/project/' + relative 'foo/bar.txt' = '/path/to/project/foo/bar.txt'). If the user provides a relative path, resolve it against the project root first.
+      `Writes content to a specified file in the local filesystem. A request to create or generate a file does not establish that the target path is new. Unless the target's absence or current text contents have already been established in this session, you MUST use the ${ToolNames.READ_FILE} tool first; if the file does not exist, then create it. With prior-read enforcement enabled, blind overwrites are rejected. The file_path argument MUST be an absolute path. Resolve relative user paths against the applicable project root first.
 
 ${WRITE_FILE_ARTIFACT_DESCRIPTION}
 
@@ -814,6 +859,15 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     if (!path.isAbsolute(filePath)) {
       return `File path must be absolute: ${filePath}`;
     }
+    const indexError = projectMemoryIndexWriteError(
+      getAutoMemoryRoot(
+        this.config.getProjectRoot(),
+        this.config.getProjectMemoryOwner?.(),
+      ),
+      filePath,
+      !this.config.getFileSystemService().textFileIo,
+    );
+    if (indexError) return indexError;
 
     try {
       if (

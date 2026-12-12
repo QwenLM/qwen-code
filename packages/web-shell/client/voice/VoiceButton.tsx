@@ -5,8 +5,17 @@
  */
 
 import type React from 'react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { XIcon } from 'lucide-react';
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowUpIcon, PencilIcon, XIcon } from 'lucide-react';
 import type { DaemonVoiceMode } from '@qwen-code/sdk';
 import {
   useConnection,
@@ -27,16 +36,37 @@ import styles from './VoiceButton.module.css';
 
 /** Live waveform bar count in the recording pill. */
 const BAR_COUNT = 16;
+const COLLAPSED_BAR_COUNT = 8;
 const NOTICE_TIMEOUT_MS = 2_000;
 const HOLD_THRESHOLD_MS = 250;
 
 export interface VoiceButtonProps {
   /** Insert the final transcript into the composer (user reviews, then sends). */
-  onInsert: (text: string) => void;
+  onInsert: (text: string, options?: { focus?: boolean }) => void;
   onActiveChange?: (active: boolean) => void;
+  onAvailableChange?: (available: boolean) => void;
   disabled?: boolean;
   target: VoiceWorkspaceTarget | undefined;
   statusRevision?: VoiceStatusRevision;
+  portalContainer?: HTMLElement | null;
+  portalVariant?: 'collapsed';
+  /** Direct send while recording in collapsed mode (flushes and submits). */
+  onSend?: () => void;
+  /** Submit a reviewed transcript directly from the collapsed review card. */
+  onSendTranscript?: (text: string) => void;
+  /** Current session identifier so pending collapsed previews clear on switch. */
+  sessionKey?: string;
+  sendDisabled?: boolean;
+  sendLoading?: boolean;
+}
+
+export interface VoiceButtonHandle {
+  /**
+   * Finalize an active capture for a send: resolves with the final transcript
+   * ('' when idle, empty, failed, or aborted) without inserting it — the
+   * caller owns insertion so the text lands in the message being sent.
+   */
+  flush: () => Promise<string>;
 }
 
 const MicIcon = (): React.JSX.Element => (
@@ -71,140 +101,204 @@ function formatElapsed(ms: number): string {
   return `${mm}:${ss}`;
 }
 
-export function VoiceButton({
-  onInsert,
-  onActiveChange,
-  disabled,
-  target,
-  statusRevision = { user: 0, workspace: 0 },
-}: VoiceButtonProps): React.JSX.Element | null {
-  const workspace = useWorkspace();
-  const connection = useConnection();
-  const signals = useWorkspaceEventSignals();
-  const { t } = useI18n();
-  const features = workspace.capabilities?.features ?? [];
-  const captureSupported = supportsVoiceCapture(target, features);
-  const settingsVersion =
-    target?.sessionId &&
-    target.sessionId === connection.sessionId &&
-    (!target.cwd || target.cwd === connection.workspaceCwd)
-      ? signals?.settingsVersion
-      : undefined;
-  const [localRevision, setLocalRevision] = useState(0);
-  const [capabilityRefreshFailed, setCapabilityRefreshFailed] = useState(false);
-  const queryKey = useMemo(
-    () =>
-      target
-        ? JSON.stringify([
-            target.workspaceKey,
-            target.ownerKey,
-            settingsVersion ?? null,
-            statusRevision.user,
-            statusRevision.workspace,
-            localRevision,
-          ])
-        : undefined,
-    [
-      localRevision,
-      settingsVersion,
-      statusRevision.user,
-      statusRevision.workspace,
+export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
+  function VoiceButton(
+    {
+      onInsert,
+      onActiveChange,
+      onAvailableChange,
+      disabled,
       target,
-    ],
-  );
-  const [voiceGate, setVoiceGate] = useState<{
-    queryKey: string | undefined;
-    enabled: boolean;
-    mode: DaemonVoiceMode;
-  }>(() => ({
-    queryKey,
-    enabled: false,
-    mode: 'hold',
-  }));
-  const holdPointerIdRef = useRef<number | null>(null);
-  const controlRef = useRef<HTMLButtonElement>(null);
-  const holdStartedAtRef = useRef(0);
-  const ignoreNextClickRef = useRef(false);
-  const targetRef = useRef(target);
-  targetRef.current = target;
-  const requestGenerationRef = useRef(0);
-  const capabilityRefreshGenerationRef = useRef(0);
-  const mountedRef = useRef(false);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      capabilityRefreshGenerationRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    const generation = ++requestGenerationRef.current;
-    const requestTarget = targetRef.current;
-    let current = true;
-    setVoiceGate({
+      statusRevision = { user: 0, workspace: 0 },
+      portalContainer,
+      portalVariant,
+      onSend,
+      onSendTranscript,
+      sessionKey,
+      sendDisabled,
+      sendLoading,
+    },
+    ref,
+  ): React.JSX.Element | null {
+    const workspace = useWorkspace();
+    const connection = useConnection();
+    const signals = useWorkspaceEventSignals();
+    const { t } = useI18n();
+    const onInsertRef = useRef(onInsert);
+    onInsertRef.current = onInsert;
+    const onSendTranscriptRef = useRef(onSendTranscript);
+    onSendTranscriptRef.current = onSendTranscript;
+    const isCollapsed = Boolean(
+      portalContainer && portalVariant === 'collapsed',
+    );
+    const isCollapsedRef = useRef(isCollapsed);
+    isCollapsedRef.current = isCollapsed;
+    const sessionKeyRef = useRef(sessionKey);
+    sessionKeyRef.current = sessionKey;
+    const captureSessionKeyRef = useRef<string | undefined>(sessionKey);
+    const captureOwnerKeyRef = useRef<string | undefined>(target?.ownerKey);
+    const [pendingTranscript, setPendingTranscript] = useState<string | null>(
+      null,
+    );
+    const interimScrollRef = useRef<HTMLSpanElement>(null);
+    const features = workspace.capabilities?.features ?? [];
+    const captureSupported = supportsVoiceCapture(target, features);
+    const settingsVersion =
+      target?.sessionId &&
+      target.sessionId === connection.sessionId &&
+      (!target.cwd || target.cwd === connection.workspaceCwd)
+        ? signals?.settingsVersion
+        : undefined;
+    const [localRevision, setLocalRevision] = useState(0);
+    const [capabilityRefreshFailed, setCapabilityRefreshFailed] =
+      useState(false);
+    const queryKey = useMemo(
+      () =>
+        target
+          ? JSON.stringify([
+              target.workspaceKey,
+              target.ownerKey,
+              settingsVersion ?? null,
+              statusRevision.user,
+              statusRevision.workspace,
+              localRevision,
+            ])
+          : undefined,
+      [
+        localRevision,
+        settingsVersion,
+        statusRevision.user,
+        statusRevision.workspace,
+        target,
+      ],
+    );
+    const [voiceGate, setVoiceGate] = useState<{
+      queryKey: string | undefined;
+      enabled: boolean;
+      mode: DaemonVoiceMode;
+      settled: boolean;
+    }>(() => ({
       queryKey,
       enabled: false,
       mode: 'hold',
-    });
-    if (
-      !requestTarget ||
-      !queryKey ||
-      !captureSupported ||
-      capabilityRefreshFailed
-    ) {
-      return undefined;
-    }
+      settled: false,
+    }));
+    const holdPointerIdRef = useRef<number | null>(null);
+    const controlRef = useRef<HTMLButtonElement>(null);
+    const holdStartedAtRef = useRef(0);
+    const ignoreNextClickRef = useRef(false);
+    const targetRef = useRef(target);
+    targetRef.current = target;
+    const requestGenerationRef = useRef(0);
+    const capabilityRefreshGenerationRef = useRef(0);
+    const mountedRef = useRef(false);
 
-    void loadVoiceStatus(workspace.client, requestTarget)
-      .then((voice) => {
-        if (current && requestGenerationRef.current === generation) {
-          setVoiceGate({
-            queryKey,
-            enabled: voice.enabled === true,
-            mode: voice.mode,
-          });
-        }
-      })
-      .catch((error: unknown) => {
-        console.warn('[web-shell] Voice status probe failed:', error);
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        capabilityRefreshGenerationRef.current += 1;
+      };
+    }, []);
+
+    useEffect(() => {
+      const generation = ++requestGenerationRef.current;
+      const requestTarget = targetRef.current;
+      let current = true;
+      const canProbe = Boolean(
+        requestTarget &&
+          queryKey &&
+          captureSupported &&
+          !capabilityRefreshFailed,
+      );
+      setVoiceGate({
+        queryKey,
+        enabled: false,
+        mode: 'hold',
+        settled: !canProbe,
       });
+      if (!canProbe || !requestTarget || !queryKey) {
+        return undefined;
+      }
 
-    return () => {
-      current = false;
-    };
-  }, [capabilityRefreshFailed, captureSupported, queryKey, workspace.client]);
+      void loadVoiceStatus(workspace.client, requestTarget)
+        .then((voice) => {
+          if (current && requestGenerationRef.current === generation) {
+            setVoiceGate({
+              queryKey,
+              enabled: voice.enabled === true,
+              mode: voice.mode,
+              settled: true,
+            });
+          }
+        })
+        .catch((error: unknown) => {
+          // Keep `settled: false` on transient probe errors so a one-off
+          // transport blip hides the trigger (fail-closed) without wiping an
+          // unreviewed collapsed transcript; only a definitive `enabled: false`
+          // settlement clears `pendingTranscript`.
+          console.warn('[web-shell] Voice status probe failed:', error);
+        });
 
-  const voiceEnabled =
-    captureSupported &&
-    !capabilityRefreshFailed &&
-    voiceGate.queryKey === queryKey &&
-    voiceGate.enabled;
-  // Surfaced when a recording finalizes with no transcript (e.g. silence).
-  const [hasNoSpeech, setHasNoSpeech] = useState(false);
-  const noticeMessage = hasNoSpeech ? t('voice.noSpeech') : undefined;
-  useEffect(() => {
-    if (!hasNoSpeech) return undefined;
-    const timer = window.setTimeout(
-      () => setHasNoSpeech(false),
-      NOTICE_TIMEOUT_MS,
-    );
-    return () => window.clearTimeout(timer);
-  }, [hasNoSpeech]);
+      return () => {
+        current = false;
+      };
+    }, [capabilityRefreshFailed, captureSupported, queryKey, workspace.client]);
 
-  const { status, interimText, audioLevel, errorMessage, start, stop, abort } =
-    useVoiceCapture({
+    const voiceEnabled =
+      captureSupported &&
+      !capabilityRefreshFailed &&
+      voiceGate.queryKey === queryKey &&
+      voiceGate.enabled;
+    const voiceDisabledSettled =
+      !captureSupported ||
+      capabilityRefreshFailed ||
+      (voiceGate.queryKey === queryKey &&
+        voiceGate.settled &&
+        !voiceGate.enabled);
+    // Surfaced when a recording finalizes with no transcript (e.g. silence).
+    const [hasNoSpeech, setHasNoSpeech] = useState(false);
+    const noticeMessage = hasNoSpeech ? t('voice.noSpeech') : undefined;
+    useEffect(() => {
+      if (!hasNoSpeech) return undefined;
+      const timer = window.setTimeout(
+        () => setHasNoSpeech(false),
+        NOTICE_TIMEOUT_MS,
+      );
+      return () => window.clearTimeout(timer);
+    }, [hasNoSpeech]);
+
+    const {
+      status,
+      interimText,
+      audioLevel,
+      errorMessage,
+      start,
+      stop,
+      abort,
+      flush,
+    } = useVoiceCapture({
       baseUrl: workspace.baseUrl,
       token: workspace.token,
       target: target
         ? { ownerKey: target.ownerKey, streamPath: target.streamPath }
         : undefined,
+      sessionId: sessionKey,
       onFinal: (text) => {
+        if (
+          captureSessionKeyRef.current !== sessionKeyRef.current ||
+          captureOwnerKeyRef.current !== targetRef.current?.ownerKey
+        ) {
+          return;
+        }
         const trimmed = text.trim();
         if (trimmed) {
           setHasNoSpeech(false);
-          onInsert(trimmed);
+          if (isCollapsedRef.current && onSendTranscriptRef.current) {
+            setPendingTranscript(trimmed);
+          } else {
+            onInsertRef.current(trimmed);
+          }
         } else {
           setHasNoSpeech(true);
         }
@@ -240,273 +334,487 @@ export function VoiceButton({
       },
     });
 
-  const isActive =
-    status === 'connecting' ||
-    status === 'recording' ||
-    status === 'transcribing';
-  const isRecording = status === 'recording';
+    const isActive =
+      status === 'connecting' ||
+      status === 'recording' ||
+      status === 'transcribing';
 
-  useEffect(() => {
-    onActiveChange?.(isActive);
-  }, [isActive, onActiveChange]);
-
-  useEffect(
-    () => () => {
-      onActiveChange?.(false);
-    },
-    [onActiveChange],
-  );
-
-  // Rolling waveform history, fed by the live RMS meter while recording.
-  const [levels, setLevels] = useState<number[]>(() =>
-    new Array(BAR_COUNT).fill(0),
-  );
-  useEffect(() => {
-    if (!isRecording) {
-      setLevels(new Array(BAR_COUNT).fill(0));
-      return;
-    }
-    // Amplify the raw RMS for a livelier meter, clamped to [0, 1].
-    setLevels((prev) => [...prev.slice(1), Math.min(1, audioLevel * 8)]);
-  }, [audioLevel, isRecording]);
-
-  // Elapsed timer, reset on each recording session.
-  const [elapsedMs, setElapsedMs] = useState(0);
-  useEffect(() => {
-    if (!isRecording) {
-      setElapsedMs(0);
-      return;
-    }
-    const startedAt = performance.now();
-    const id = setInterval(
-      () => setElapsedMs(performance.now() - startedAt),
-      200,
+    useImperativeHandle(
+      ref,
+      () => ({
+        flush: async () => {
+          const ownerKey = captureOwnerKeyRef.current;
+          const captureSessionKey = captureSessionKeyRef.current;
+          const generation = capabilityRefreshGenerationRef.current;
+          const text = await flush();
+          // Ignore transcripts if the capture was superseded mid-flush
+          // (session switch, workspace/owner switch, unmount, or capability
+          // refresh): neither return stale text nor show a no-speech notice
+          // on a session that never owned the capture.
+          if (
+            !mountedRef.current ||
+            capabilityRefreshGenerationRef.current !== generation ||
+            targetRef.current?.ownerKey !== ownerKey ||
+            sessionKeyRef.current !== captureSessionKey
+          ) {
+            return '';
+          }
+          if (isActive && !text.trim()) {
+            setHasNoSpeech(true);
+          }
+          return text;
+        },
+      }),
+      [flush, isActive],
     );
-    return () => clearInterval(id);
-  }, [isRecording]);
+    const isRecording = status === 'recording';
 
-  useLayoutEffect(() => {
-    if (
-      !voiceEnabled &&
-      (status === 'recording' ||
-        status === 'connecting' ||
-        status === 'transcribing')
-    ) {
-      abort();
-    }
-  }, [abort, status, voiceEnabled]);
+    useEffect(() => {
+      if (isActive || status === 'error' || voiceDisabledSettled) {
+        setPendingTranscript(null);
+      }
+    }, [isActive, status, voiceDisabledSettled]);
 
-  const previousOwnerRef = useRef(target?.ownerKey);
-  useLayoutEffect(() => {
-    if (previousOwnerRef.current === target?.ownerKey) return;
-    previousOwnerRef.current = target?.ownerKey;
-    capabilityRefreshGenerationRef.current += 1;
-    setHasNoSpeech(false);
-    setCapabilityRefreshFailed(false);
-  }, [target?.ownerKey]);
+    useEffect(() => {
+      if (!isActive) {
+        captureSessionKeyRef.current = sessionKey;
+        captureOwnerKeyRef.current = target?.ownerKey;
+      }
+    }, [isActive, sessionKey, target?.ownerKey]);
 
-  if (!voiceEnabled) return null;
+    useEffect(() => {
+      if (!isCollapsed || status !== 'recording' || !interimText) return;
+      const el = interimScrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    }, [interimText, isCollapsed, status]);
 
-  const isConnecting = status === 'connecting';
-  const isTranscribing = status === 'transcribing';
-  const isError = status === 'error';
-  const localizedError = isError
-    ? formatVoiceError(errorMessage, t)
-    : undefined;
-  const isNotice = Boolean(noticeMessage) && !isError;
-  // Stopping/aborting an in-progress capture must stay available even when the
-  // composer is disabled (e.g. mid-turn) — only starting a new one is blocked.
-  const canCancel = isRecording || isConnecting;
-
-  const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    if (voiceGate.mode === 'hold') {
-      const ignore = event.detail !== 0 && ignoreNextClickRef.current;
-      ignoreNextClickRef.current = false;
-      if (ignore || (event.detail !== 0 && !isRecording && !isConnecting)) {
+    const prevSessionKeyRef = useRef(sessionKey);
+    const prevOwnerKeyRef = useRef(target?.ownerKey);
+    useEffect(() => {
+      const sessionChanged = prevSessionKeyRef.current !== sessionKey;
+      const ownerChanged = prevOwnerKeyRef.current !== target?.ownerKey;
+      prevSessionKeyRef.current = sessionKey;
+      prevOwnerKeyRef.current = target?.ownerKey;
+      if (sessionChanged || ownerChanged) {
+        setPendingTranscript(null);
         return;
       }
-    }
-    if (isRecording) {
-      stop();
-    } else if (isConnecting) {
-      abort();
-    } else if (!disabled) {
-      setHasNoSpeech(false);
-      start();
-    }
-  };
+      if (!isCollapsed && pendingTranscript !== null) {
+        const text = pendingTranscript;
+        setPendingTranscript(null);
+        onInsertRef.current(text, { focus: false });
+      }
+    }, [isCollapsed, pendingTranscript, sessionKey, target?.ownerKey]);
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (voiceGate.mode === 'hold' && holdPointerIdRef.current === null) {
-      ignoreNextClickRef.current = false;
-    }
-    if (
-      voiceGate.mode !== 'hold' ||
-      event.button !== 0 ||
-      disabled ||
-      isConnecting ||
-      isRecording
-    ) {
-      return;
-    }
-    event.preventDefault();
-    holdPointerIdRef.current = event.pointerId;
-    holdStartedAtRef.current = event.timeStamp;
-    ignoreNextClickRef.current = true;
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture is best-effort; release on the button still works.
-    }
-    setHasNoSpeech(false);
-    start();
-  };
+    useEffect(() => {
+      onActiveChange?.(isActive);
+    }, [isActive, onActiveChange]);
 
-  const handlePointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (
-      voiceGate.mode !== 'hold' ||
-      holdPointerIdRef.current !== event.pointerId
-    ) {
-      return;
-    }
-    holdPointerIdRef.current = null;
-    if (
-      event.timeStamp - holdStartedAtRef.current >= HOLD_THRESHOLD_MS &&
-      (isConnecting || isRecording)
-    ) {
-      stop();
-    }
-  };
-
-  const handlePointerCancel = (
-    event: React.PointerEvent<HTMLButtonElement>,
-  ) => {
-    if (
-      voiceGate.mode !== 'hold' ||
-      holdPointerIdRef.current !== event.pointerId
-    ) {
-      return;
-    }
-    holdPointerIdRef.current = null;
-    ignoreNextClickRef.current = false;
-    abort();
-  };
-
-  const label = isRecording
-    ? t('voice.stopDictation')
-    : isTranscribing
-      ? t('voice.transcribing')
-      : isConnecting
-        ? t('voice.starting')
-        : isError
-          ? t('voice.errorRetry', { message: localizedError ?? '' })
-          : isNotice
-            ? t('voice.noSpeechRetry')
-            : t('voice.startDictation');
-
-  let control: React.JSX.Element;
-  if (isRecording) {
-    control = (
-      <button
-        ref={controlRef}
-        type="button"
-        className={styles.pill}
-        onClick={handleClick}
-        onPointerDown={handlePointerDown}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerCancel}
-        aria-label={label}
-        title={label}
-      >
-        <span className={styles.recDot} aria-hidden="true" />
-        <span
-          className={styles.wave}
-          data-web-shell-voice-waveform
-          aria-hidden="true"
-        >
-          {levels.map((lvl, i) => (
-            <span
-              key={i}
-              className={styles.bar}
-              style={{ height: `${2 + Math.round(lvl * 14)}px` }}
-            />
-          ))}
-        </span>
-        <span className={styles.time}>{formatElapsed(elapsedMs)}</span>
-        <span className={styles.stop} aria-hidden="true">
-          <StopIcon />
-        </span>
-      </button>
+    useEffect(
+      () => () => {
+        onActiveChange?.(false);
+      },
+      [onActiveChange],
     );
-  } else if (isTranscribing) {
-    control = (
+
+    useEffect(() => {
+      onAvailableChange?.(voiceEnabled);
+    }, [onAvailableChange, voiceEnabled]);
+
+    useEffect(
+      () => () => {
+        onAvailableChange?.(false);
+      },
+      [onAvailableChange],
+    );
+
+    // Rolling waveform history, fed by the live RMS meter while recording.
+    const [levels, setLevels] = useState<number[]>(() =>
+      new Array(BAR_COUNT).fill(0),
+    );
+    useEffect(() => {
+      if (!isRecording) {
+        setLevels(new Array(BAR_COUNT).fill(0));
+        return;
+      }
+      // Amplify the raw RMS for a livelier meter, clamped to [0, 1].
+      setLevels((prev) => [...prev.slice(1), Math.min(1, audioLevel * 8)]);
+    }, [audioLevel, isRecording]);
+
+    // Elapsed timer, reset on each recording session.
+    const [elapsedMs, setElapsedMs] = useState(0);
+    useEffect(() => {
+      if (!isRecording) {
+        setElapsedMs(0);
+        return;
+      }
+      const startedAt = performance.now();
+      const id = setInterval(
+        () => setElapsedMs(performance.now() - startedAt),
+        200,
+      );
+      return () => clearInterval(id);
+    }, [isRecording]);
+
+    useLayoutEffect(() => {
+      if (
+        !voiceEnabled &&
+        (status === 'recording' ||
+          status === 'connecting' ||
+          status === 'transcribing')
+      ) {
+        abort();
+      }
+    }, [abort, status, voiceEnabled]);
+
+    const previousOwnerRef = useRef(target?.ownerKey);
+    useLayoutEffect(() => {
+      if (previousOwnerRef.current === target?.ownerKey) return;
+      previousOwnerRef.current = target?.ownerKey;
+      capabilityRefreshGenerationRef.current += 1;
+      setHasNoSpeech(false);
+      setCapabilityRefreshFailed(false);
+    }, [target?.ownerKey]);
+
+    if (!voiceEnabled) return null;
+
+    const isConnecting = status === 'connecting';
+    const isTranscribing = status === 'transcribing';
+    const isError = status === 'error';
+    const localizedError = isError
+      ? formatVoiceError(errorMessage, t)
+      : undefined;
+    const isNotice = Boolean(noticeMessage) && !isError;
+    // Stopping/aborting an in-progress capture must stay available even when the
+    // composer is disabled (e.g. mid-turn) — only starting a new one is blocked.
+    const canCancel = isRecording || isConnecting;
+
+    const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (voiceGate.mode === 'hold') {
+        const ignore = event.detail !== 0 && ignoreNextClickRef.current;
+        ignoreNextClickRef.current = false;
+        if (ignore || (event.detail !== 0 && !isRecording && !isConnecting)) {
+          return;
+        }
+      }
+      if (isRecording) {
+        stop();
+      } else if (isConnecting) {
+        abort();
+      } else if (!disabled) {
+        setHasNoSpeech(false);
+        setPendingTranscript(null);
+        captureSessionKeyRef.current = sessionKeyRef.current;
+        captureOwnerKeyRef.current = targetRef.current?.ownerKey;
+        start();
+      }
+    };
+
+    const handlePointerDown = (
+      event: React.PointerEvent<HTMLButtonElement>,
+    ) => {
+      if (voiceGate.mode === 'hold' && holdPointerIdRef.current === null) {
+        ignoreNextClickRef.current = false;
+      }
+      if (
+        voiceGate.mode !== 'hold' ||
+        event.button !== 0 ||
+        disabled ||
+        isConnecting ||
+        isRecording
+      ) {
+        return;
+      }
+      event.preventDefault();
+      holdPointerIdRef.current = event.pointerId;
+      holdStartedAtRef.current = event.timeStamp;
+      ignoreNextClickRef.current = true;
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Pointer capture is best-effort; release on the button still works.
+      }
+      setHasNoSpeech(false);
+      setPendingTranscript(null);
+      captureSessionKeyRef.current = sessionKeyRef.current;
+      captureOwnerKeyRef.current = targetRef.current?.ownerKey;
+      start();
+    };
+
+    const handlePointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (
+        voiceGate.mode !== 'hold' ||
+        holdPointerIdRef.current !== event.pointerId
+      ) {
+        return;
+      }
+      holdPointerIdRef.current = null;
+      if (
+        event.timeStamp - holdStartedAtRef.current >= HOLD_THRESHOLD_MS &&
+        (isConnecting || isRecording)
+      ) {
+        stop();
+      }
+    };
+
+    const handlePointerCancel = (
+      event: React.PointerEvent<HTMLButtonElement>,
+    ) => {
+      if (
+        voiceGate.mode !== 'hold' ||
+        holdPointerIdRef.current !== event.pointerId
+      ) {
+        return;
+      }
+      holdPointerIdRef.current = null;
+      ignoreNextClickRef.current = false;
+      abort();
+    };
+
+    const handleContextMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (voiceGate.mode === 'hold') {
+        event.preventDefault();
+      }
+    };
+
+    const visibleLevels = isCollapsed
+      ? levels.slice(-COLLAPSED_BAR_COUNT)
+      : levels;
+
+    const label = isRecording
+      ? t('voice.stopDictation')
+      : isTranscribing
+        ? t('voice.transcribing')
+        : isConnecting
+          ? t('voice.starting')
+          : isError
+            ? t('voice.errorRetry', { message: localizedError ?? '' })
+            : isNotice
+              ? t('voice.noSpeechRetry')
+              : t('voice.startDictation');
+
+    // Keep the primary interactive <button> at child index 0 across idle,
+    // connecting, and recording so React reuses the DOM node and preserves
+    // active setPointerCapture during hold-to-talk on touch browsers.
+    let control: React.JSX.Element;
+    if (isRecording) {
+      control = (
+        <button
+          ref={controlRef}
+          type="button"
+          className={`${styles.pill}${isCollapsed ? ` ${styles.collapsedPill}` : ''}`}
+          onClick={handleClick}
+          onPointerDown={handlePointerDown}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onContextMenu={handleContextMenu}
+          data-web-shell-collapsed-voice-pill={isCollapsed ? '' : undefined}
+          aria-label={label}
+          title={label}
+        >
+          <span className={styles.recDot} aria-hidden="true" />
+          <span
+            className={styles.wave}
+            data-web-shell-voice-waveform
+            aria-hidden="true"
+          >
+            {visibleLevels.map((lvl, i) => (
+              <span
+                key={i}
+                className={styles.bar}
+                style={{ height: `${2 + Math.round(lvl * 14)}px` }}
+              />
+            ))}
+          </span>
+          <span className={styles.time}>{formatElapsed(elapsedMs)}</span>
+          <span className={styles.stop} aria-hidden="true">
+            <StopIcon />
+          </span>
+        </button>
+      );
+    } else if (isTranscribing) {
+      control = (
+        <span
+          className={`${styles.pill} ${styles.transcribing}${isCollapsed ? ` ${styles.collapsedPill}` : ''}`}
+          role="status"
+          aria-label={label}
+        >
+          <span className={styles.spinner} aria-hidden="true" />
+          <span className={styles.time}>…</span>
+        </span>
+      );
+    } else {
+      // idle / connecting / error / notice → icon button
+      const iconClass = [
+        styles.iconBtn,
+        isCollapsed ? styles.collapsedIconBtn : '',
+        isError ? styles.error : '',
+        isConnecting ? styles.connecting : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      control = (
+        <button
+          ref={controlRef}
+          type="button"
+          className={iconClass}
+          onClick={handleClick}
+          onPointerDown={handlePointerDown}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onContextMenu={handleContextMenu}
+          disabled={Boolean(disabled) && !canCancel}
+          data-web-shell-collapsed-voice-trigger={isCollapsed ? '' : undefined}
+          aria-label={label}
+          title={localizedError ?? noticeMessage ?? label}
+        >
+          <MicIcon />
+        </button>
+      );
+    }
+
+    const showReviewCard =
+      isCollapsed && !isActive && !isError && pendingTranscript !== null;
+    const showInterim =
+      !showReviewCard && ((isRecording && interimText) || isError || isNotice);
+    const showCollapsedSend =
+      isCollapsed &&
+      isRecording &&
+      Boolean(onSend) &&
+      interimText.trim().length > 0;
+    const sendLabel = sendLoading ? t('common.loading') : t('editor.send');
+
+    const content = (
       <span
-        className={`${styles.pill} ${styles.transcribing}`}
-        role="status"
-        aria-label={label}
+        className={`${styles.root}${isCollapsed ? ` ${styles.collapsedRoot}` : ''}`}
       >
-        <span className={styles.spinner} aria-hidden="true" />
-        <span className={styles.time}>…</span>
+        {control}
+        {showCollapsedSend && (
+          <button
+            type="button"
+            className={styles.collapsedSendBtn}
+            disabled={Boolean(sendDisabled || sendLoading)}
+            data-web-shell-collapsed-voice-send
+            aria-label={sendLabel}
+            title={sendLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (!sendDisabled && !sendLoading) onSend?.();
+            }}
+          >
+            {sendLoading ? (
+              <span className={styles.sendSpinner} aria-hidden="true" />
+            ) : (
+              <ArrowUpIcon size={18} aria-hidden="true" />
+            )}
+          </button>
+        )}
+        {showReviewCard && (
+          <div
+            className={styles.reviewCard}
+            data-web-shell-collapsed-voice-review=""
+          >
+            <div
+              className={styles.reviewText}
+              data-web-shell-collapsed-voice-review-text=""
+              role="status"
+              aria-live="polite"
+            >
+              {pendingTranscript}
+            </div>
+            <div className={styles.reviewActions}>
+              <button
+                type="button"
+                className={styles.reviewDiscardBtn}
+                data-web-shell-collapsed-voice-discard=""
+                aria-label={t('queue.delete')}
+                title={t('queue.delete')}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setPendingTranscript(null);
+                }}
+              >
+                <XIcon size={16} aria-hidden="true" />
+              </button>
+              <div className={styles.reviewPrimaryActions}>
+                <button
+                  type="button"
+                  className={styles.reviewEditBtn}
+                  data-web-shell-collapsed-voice-edit=""
+                  aria-label={t('queue.edit')}
+                  title={t('queue.edit')}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    const text = pendingTranscript;
+                    setPendingTranscript(null);
+                    onInsertRef.current(text, { focus: false });
+                  }}
+                >
+                  <PencilIcon size={14} aria-hidden="true" />
+                  <span>{t('queue.edit')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.reviewSendBtn}
+                  disabled={Boolean(sendDisabled || sendLoading)}
+                  data-web-shell-collapsed-voice-review-send=""
+                  aria-label={sendLabel}
+                  title={sendLabel}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (sendDisabled || sendLoading) return;
+                    const text = pendingTranscript;
+                    setPendingTranscript(null);
+                    onSendTranscriptRef.current?.(text);
+                  }}
+                >
+                  {sendLoading ? (
+                    <span className={styles.sendSpinner} aria-hidden="true" />
+                  ) : (
+                    <ArrowUpIcon size={18} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        {showInterim && (
+          <span
+            ref={isCollapsed && isRecording ? interimScrollRef : undefined}
+            className={`${styles.interim}${isCollapsed && isRecording ? ` ${styles.collapsedInterim}` : ''}${isError ? ` ${styles.error}` : ''}${isError || isNotice ? ` ${styles.feedback}` : ''}`}
+            data-web-shell-collapsed-voice-interim={
+              isCollapsed && isRecording ? '' : undefined
+            }
+          >
+            <span role="status" aria-live="polite">
+              {isError
+                ? localizedError
+                : isNotice
+                  ? noticeMessage
+                  : interimText}
+            </span>
+            {(isError || isNotice) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className={styles.dismiss}
+                aria-label={t('voice.dismissFeedback')}
+                title={t('voice.dismissFeedback')}
+                onClick={() => {
+                  setHasNoSpeech(false);
+                  if (isError) abort();
+                  controlRef.current?.focus();
+                }}
+              >
+                <XIcon aria-hidden="true" />
+              </Button>
+            )}
+          </span>
+        )}
       </span>
     );
-  } else {
-    // idle / connecting / error / notice → icon button
-    const iconClass = [
-      styles.iconBtn,
-      isError ? styles.error : '',
-      isConnecting ? styles.connecting : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-    control = (
-      <button
-        ref={controlRef}
-        type="button"
-        className={iconClass}
-        onClick={handleClick}
-        onPointerDown={handlePointerDown}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerCancel}
-        disabled={Boolean(disabled) && !canCancel}
-        aria-label={label}
-        title={localizedError ?? noticeMessage ?? label}
-      >
-        <MicIcon />
-      </button>
-    );
-  }
 
-  const showInterim = (isRecording && interimText) || isError || isNotice;
-
-  return (
-    <span className={styles.root}>
-      {control}
-      {showInterim && (
-        <span
-          className={`${styles.interim}${isError ? ` ${styles.error}` : ''}${isError || isNotice ? ` ${styles.feedback}` : ''}`}
-        >
-          <span role="status" aria-live="polite">
-            {isError ? localizedError : isNotice ? noticeMessage : interimText}
-          </span>
-          {(isError || isNotice) && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className={styles.dismiss}
-              aria-label={t('voice.dismissFeedback')}
-              title={t('voice.dismissFeedback')}
-              onClick={() => {
-                setHasNoSpeech(false);
-                if (isError) abort();
-                controlRef.current?.focus();
-              }}
-            >
-              <XIcon aria-hidden="true" />
-            </Button>
-          )}
-        </span>
-      )}
-    </span>
-  );
-}
+    return portalContainer ? createPortal(content, portalContainer) : content;
+  },
+);

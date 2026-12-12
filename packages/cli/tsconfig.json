@@ -66,7 +66,9 @@
         "../sdk-typescript/src/daemon/ui/transcript.ts"
       ],
       "@qwen-code/sdk/daemon/types": ["../sdk-typescript/src/daemon/types.ts"],
-      "@qwen-code/sdk/*": ["../sdk-typescript/src/*"]
+      "@qwen-code/sdk/*": ["../sdk-typescript/src/*"],
+      "@qwen-code/serve/*": ["../serve/src/*"],
+      "@qwen-code/settings/*": ["../settings/src/*"]
     }
   },
   "include": [
@@ -144,7 +146,6 @@
     "src/ui/hooks/useFolderTrust.test.ts",
     "src/ui/hooks/use-llm-stream.test.tsx",
     "src/ui/hooks/useKeypress.test.ts",
-    "src/ui/hooks/usePhraseCycler.test.ts",
     "src/ui/utils/computeStats.test.ts",
     "src/ui/themes/theme.test.ts",
     "src/validateNonInterActiveAuth.test.ts",
@@ -156,6 +157,8 @@
     { "path": "../acp-bridge" },
     { "path": "../audio-capture" },
     { "path": "../sdk-typescript/tsconfig.reference.json" },
+    { "path": "../serve" },
+    { "path": "../settings" },
     { "path": "../channels/base" },
     { "path": "../channels/telegram" },
     { "path": "../channels/weixin" },
@@ -164,6 +167,7 @@
     { "path": "../channels/email" },
     { "path": "../channels/wecom" },
     { "path": "../channels/feishu" },
+    { "path": "../channels/generic-webhook" },
     { "path": "../channels/gitlab" }
   ]
 }
