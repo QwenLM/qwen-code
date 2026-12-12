@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.catalog.ManagedSessionResourcesService;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellActivityQueryRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellDiagnosticStatsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellDiagnosticTraceRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -46,14 +47,15 @@ public class ManagedDiagnosticsController {
     }
 
     @GetMapping("/v1/agents/sessions/{sessionId}/stats")
-    public ResponseEntity<JsonNode> statistics(TenantContext tenant, @PathVariable String sessionId) {
-        return noStore(diagnostics.statistics(tenant.tenantId(), tenant.requireActorId(), sessionId));
+    public ResponseEntity<JsonNode> statistics(TenantContext tenant, @PathVariable String sessionId,
+            @RequestParam(defaultValue = "false") boolean includeChildren) {
+        return noStore(diagnostics.statistics(tenant.tenantId(), tenant.requireActorId(), sessionId, includeChildren));
     }
 
     @PostMapping("/api/agent/web-shell/v1/session-stats/query")
     public ResponseEntity<JsonNode> queryStatistics(TenantContext tenant,
-            @Valid @RequestBody WebShellSessionRequest request) {
-        return statistics(tenant, request.sessionId());
+            @Valid @RequestBody WebShellDiagnosticStatsRequest request) {
+        return statistics(tenant, request.sessionId(), Boolean.TRUE.equals(request.includeChildren()));
     }
 
     @GetMapping("/v1/agents/sessions/{sessionId}/resources")
@@ -81,13 +83,15 @@ public class ManagedDiagnosticsController {
     }
 
     @GetMapping("/v1/agents/sessions/{sessionId}/activity-stats")
-    public ResponseEntity<JsonNode> activityStatistics(TenantContext tenant, @PathVariable String sessionId) {
-        return noStore(activity.statistics(tenant.tenantId(), tenant.requireActorId(), sessionId));
+    public ResponseEntity<JsonNode> activityStatistics(TenantContext tenant, @PathVariable String sessionId,
+            @RequestParam(defaultValue = "false") boolean includeChildren) {
+        return noStore(activity.statistics(tenant.tenantId(), tenant.requireActorId(), sessionId, includeChildren));
     }
 
     @PostMapping("/api/agent/web-shell/v1/session-activity-stats/query")
-    public ResponseEntity<JsonNode> queryActivityStatistics(TenantContext tenant, @Valid @RequestBody WebShellSessionRequest request) {
-        return activityStatistics(tenant, request.sessionId());
+    public ResponseEntity<JsonNode> queryActivityStatistics(TenantContext tenant,
+            @Valid @RequestBody WebShellDiagnosticStatsRequest request) {
+        return activityStatistics(tenant, request.sessionId(), Boolean.TRUE.equals(request.includeChildren()));
     }
 
     @GetMapping("/v1/agents/sessions/{sessionId}/activity")

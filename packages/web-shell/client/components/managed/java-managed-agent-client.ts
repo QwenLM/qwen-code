@@ -539,20 +539,56 @@ export class JavaManagedAgentClient {
     );
   }
 
-  getDiagnosticStatistics(sessionId: string, signal?: AbortSignal) {
-    return this.post<Schemas['ManagedDiagnosticStats']>(
+  getDiagnosticStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    includeChildren?: boolean,
+  ) {
+    return this.queryStatistics<Schemas['ManagedDiagnosticStats']>(
       '/session-stats/query',
-      { sessionId },
+      sessionId,
       signal,
+      includeChildren,
     );
   }
 
-  getActivityStatistics(sessionId: string, signal?: AbortSignal) {
-    return this.post<Schemas['ManagedDiagnosticActivityStats']>(
+  getActivityStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    includeChildren?: boolean,
+  ) {
+    return this.queryStatistics<Schemas['ManagedDiagnosticActivityStats']>(
       '/session-activity-stats/query',
-      { sessionId },
+      sessionId,
       signal,
+      includeChildren,
     );
+  }
+
+  private async queryStatistics<T>(
+    path: string,
+    sessionId: string,
+    signal?: AbortSignal,
+    includeChildren?: boolean,
+  ) {
+    if (includeChildren) {
+      try {
+        return await this.post<T>(path, { sessionId, includeChildren }, signal);
+      } catch (error) {
+        // Only an explicit rejection of the new field permits a self-only retry.
+        if (
+          !(error instanceof JavaManagedAgentHttpError) ||
+          error.status !== 400 ||
+          !/\bincludeChildren\b/i.test(error.message) ||
+          !/\b(unknown|unrecognized|unexpected|unsupported|not allowed)\b/i.test(
+            error.message,
+          )
+        )
+          throw error;
+        signal?.throwIfAborted();
+      }
+    }
+    return this.post<T>(path, { sessionId }, signal);
   }
 
   listActivity(

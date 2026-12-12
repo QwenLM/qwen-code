@@ -485,7 +485,11 @@ export function createJavaManagedAgentProvider(
     diagnostics: {
       async getActivityStatistics(sessionId, request) {
         return requireDiagnosticSnapshot(
-          await client.getActivityStatistics(sessionId, request.signal),
+          await client.getActivityStatistics(
+            sessionId,
+            request.signal,
+            request.includeChildren,
+          ),
           sessionId,
         );
       },
@@ -511,7 +515,11 @@ export function createJavaManagedAgentProvider(
       },
       async getStatistics(sessionId, request) {
         return requireDiagnosticSnapshot(
-          await client.getDiagnosticStatistics(sessionId, request.signal),
+          await client.getDiagnosticStatistics(
+            sessionId,
+            request.signal,
+            request.includeChildren,
+          ),
           sessionId,
         );
       },

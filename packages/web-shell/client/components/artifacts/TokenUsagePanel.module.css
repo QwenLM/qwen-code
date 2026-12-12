@@ -10,6 +10,15 @@
   padding: 4px 2px;
 }
 
+.notice {
+  background: var(--muted);
+  color: var(--usage-secondary);
+  border-radius: 6px;
+  padding: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .heroMeta {
   display: flex;
   align-items: center;

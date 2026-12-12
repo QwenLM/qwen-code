@@ -243,6 +243,10 @@ public final class ManagedActivityDiagnostics {
     }
 
     public static void contribute(ObjectNode summary, JsonNode before, JsonNode after) {
+        if (!summary.has("toolTimingStart") && (before == null || !before.has("measurements"))
+                && after.path("measurements").path("executionDurationMs").isTextual()) {
+            summary.set("toolTimingStart", after.path("measurements").get("sourceSequence"));
+        }
         if (before != null) {
             contribution(summary, before, -1);
         }
@@ -274,12 +278,15 @@ public final class ManagedActivityDiagnostics {
     private static void contribution(ObjectNode summary, JsonNode fact, int delta) {
         add((ObjectNode) summary.path("tools"), fact, delta);
         if ("unknown".equals(fact.path("toolKind").asText())) {
-            add((ObjectNode) summary.path("otherTools"), fact, delta);
+            ObjectNode otherTools = (ObjectNode) summary.path("otherTools");
+            add(otherTools, fact, delta);
+            ManagedToolMeasurements.contributeTiming(summary, otherTools, fact, delta);
         } else {
             String key = DigestUtils.sha256Hex(JSON.arrayNode().add(fact.path("toolKind")).add(fact.path("serverId"))
                     .add(fact.path("toolName")).toString().getBytes(StandardCharsets.UTF_8));
             String label = fact.path("toolKind").asText() + ": " + fact.path("toolName").asText();
-            bucket(summary, "toolBuckets", "otherTools", key, label, fact, delta);
+            ObjectNode toolMetrics = bucket(summary, "toolBuckets", "otherTools", key, label, fact, delta);
+            ManagedToolMeasurements.contributeTiming(summary, toolMetrics, fact, delta);
         }
         if (!fact.path("file").isNull()) {
             add((ObjectNode) summary.path("files"), fact, delta);
@@ -295,7 +302,7 @@ public final class ManagedActivityDiagnostics {
         }
     }
 
-    private static void bucket(ObjectNode summary, String field, String overflow, String key, String label, JsonNode fact, int delta) {
+    private static ObjectNode bucket(ObjectNode summary, String field, String overflow, String key, String label, JsonNode fact, int delta) {
         ArrayNode buckets = (ArrayNode) summary.path(field);
         ObjectNode selected = null;
         for (JsonNode bucket : buckets) {
@@ -317,7 +324,9 @@ public final class ManagedActivityDiagnostics {
         if (selected == null && delta > 0) {
             summary.put(field + "Closed", true);
         }
-        add(selected == null ? (ObjectNode) summary.path(overflow) : (ObjectNode) selected.path("metrics"), fact, delta);
+        ObjectNode target = selected == null ? (ObjectNode) summary.path(overflow) : (ObjectNode) selected.path("metrics");
+        add(target, fact, delta);
+        return target;
     }
 
     public static ObjectNode skillIdentity(JsonNode resource) {

@@ -107,6 +107,17 @@ class ManagedToolMeasurementsTest {
         assertThat(summary.path("tools").path("measurements").path("executionDurationSamples").asText()).isEqualTo("1");
         assertThat(summary.path("tools").path("measurements").path("availability").asText()).isEqualTo("partial");
         assertThat(summary.path("toolBuckets").get(0).path("metrics").has("measurements")).isFalse();
+        var metrics = (ObjectNode) summary.path("toolBuckets").get(0).path("metrics");
+        assertThat(metrics.at("/timing/executionDurationSamples").asText()).isEqualTo("1");
+        metrics.remove("timing");
+        summary.remove("toolTimingStart");
+        ObjectNode latest = after.deepCopy().put("invocationId", "c".repeat(64));
+        ((ObjectNode) latest.get("measurements")).put("executionDurationMs", "12").put("sourceSequence", "3");
+        ManagedActivityDiagnostics.contribute(summary, null, latest);
+        ManagedActivityDiagnostics.contribute(summary, after, merged);
+        ManagedActivityDiagnostics.contribute(summary, latest, latest.deepCopy());
+        assertThat(metrics.at("/timing/executionDurationSamples").asText()).isEqualTo("1");
+        assertThat(metrics.at("/timing/executionDurationMs").asText()).isEqualTo("12");
         ObjectNode unknown = after.deepCopy().put("execution", "error").put("_measurementOutcomeKnown", false);
         assertThat(ManagedActivityDiagnostics.merge(unknown, before.deepCopy().put("execution", "success"), true).path("execution").asText()).isEqualTo("success");
     }
