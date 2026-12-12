@@ -723,6 +723,33 @@ export function ToolApproval({
             }),
     [request.content, hostOwnsEditDiffPreview],
   );
+  const diffRegion = useRef<HTMLDivElement>(null);
+  const hasDiff = diffs.length > 0;
+  useLayoutEffect(() => {
+    const region = diffRegion.current;
+    if (!region || variant !== 'floating' || !hasDiff) return;
+    const change = region.querySelector('[data-diff-change]');
+    if (!change) return;
+
+    const reveal = () => {
+      const viewport = region.getBoundingClientRect();
+      if (!viewport.height) return false;
+      const offset = change.getBoundingClientRect().top - viewport.top;
+      if (offset > viewport.height / 2) {
+        region.scrollTop += offset - viewport.height / 4;
+      }
+      return true;
+    };
+
+    // A hidden split pane can mount an approval before it has a layout.
+    if (reveal() || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (reveal()) observer.disconnect();
+    });
+    observer.observe(region);
+    return () => observer.disconnect();
+  }, [request.id, variant, hasDiff]);
+
   const command = getCommandFromRawInput(request);
   // `rawInput.command` is model-supplied and reaches this block verbatim, so
   // neutralise the invisible controls `sanitizeControlChars` covers — C0/ANSI,
@@ -914,12 +941,17 @@ export function ToolApproval({
         </pre>
       ) : null}
 
-      {diffs.length > 0 && (
+      {hasDiff && (
         // `data-plan-interactive` is the existing Escape-exempt opt-out the
         // panel's handleKeyDown already recognises: it lets Arrow/j/k/Home/End
         // reach the focused diff row for native scroll instead of moving the
         // approval selection, while Escape still bubbles up and rejects.
-        <div className={styles.content} data-plan-interactive>
+        <div
+          key={request.id}
+          ref={diffRegion}
+          className={styles.content}
+          data-plan-interactive
+        >
           {diffs.map((block, index) => (
             <div key={index}>
               <div>{sanitizeControlChars(block.path ?? '')}</div>

@@ -40,6 +40,9 @@ export const DiffView = memo(function DiffView({
         {lines.map((line, i) => (
           <div
             key={i}
+            data-diff-change={
+              line.type === 'add' || line.type === 'del' ? '' : undefined
+            }
             className={`${styles.line} ${styles[`line${line.type[0].toUpperCase()}${line.type.slice(1)}`]}`}
           >
             <span className={styles.lineNo}>
