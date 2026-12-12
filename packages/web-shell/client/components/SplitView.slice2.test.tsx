@@ -828,7 +828,132 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     ).toBe(true);
   });
 
-  it('fails closed when the locked workspace is absent from the advertised trusted list', () => {
+  it('measures pane width inside the row padding so the model floor matches the rendered floor', () => {
+    renderSplit({ sessionIds: ['s1', 's2'] });
+    const row = container.querySelector('[data-pane-session-id="s1"]')!
+      .parentElement as HTMLElement;
+    const clientWidth = vi
+      .spyOn(row, 'clientWidth', 'get')
+      .mockReturnValue(1220);
+    const originalStyle = window.getComputedStyle.bind(window);
+    const computedStyle = vi.spyOn(window, 'getComputedStyle');
+    computedStyle.mockImplementation((element, pseudo) => {
+      const actual = originalStyle(element, pseudo);
+      return element === row
+        ? ({
+            ...actual,
+            paddingInlineStart: '10px',
+            paddingInlineEnd: '10px',
+          } as CSSStyleDeclaration)
+        : actual;
+    });
+    try {
+      const divider = container.querySelector('[role="separator"]')!;
+      act(() => {
+        divider.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key: 'Home',
+          }),
+        );
+      });
+      const weights = [
+        ...container.querySelectorAll<HTMLElement>('[data-pane-session-id]'),
+      ].map((node) => Number(node.style.flexGrow));
+      expect(weights.every(Number.isFinite)).toBe(true);
+      expect(
+        (weights[0]! / weights.reduce((a, b) => a + b, 0)) * (1200 - 10),
+      ).toBeGreaterThanOrEqual(300 - 1e-6);
+    } finally {
+      computedStyle.mockRestore();
+      clientWidth.mockRestore();
+    }
+  });
+
+  it('allows a locked trusted workspace from the merged list before the capability snapshot includes it', () => {
+    connectionState.capabilities.workspaces = [
+      {
+        id: 'stale-snapshot',
+        cwd: '/repo/stale',
+        primary: true,
+        trusted: true,
+      },
+    ];
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      workspaceCwd: '/repo/locked',
+      workspaces: [
+        {
+          id: 'locked',
+          cwd: '/repo/locked',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    });
+    const createBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(createBtn.disabled).toBe(false);
+    workspaceClient.createOrAttachSession.mockResolvedValue({
+      sessionId: 's-locked',
+      workspaceCwd: '/repo/locked',
+    });
+    act(() => createBtn.click());
+    expect(
+      workspaceClient.createOrAttachSession,
+    ).toHaveBeenCalledExactlyOnceWith(
+      { sessionScope: 'thread', workspaceCwd: '/repo/locked' },
+      expect.stringMatching(/^split-pane:/),
+    );
+  });
+
+  it('restores the workspace trigger when a selected workspace creation is rejected', async () => {
+    connectionState.capabilities.workspaces.push({
+      id: 'secondary',
+      cwd: '/repo/secondary',
+      primary: false,
+      trusted: true,
+    });
+    const error = new Error('workspace unavailable');
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockRejectedValue(error);
+    renderSplit({ sessionIds: ['s1', 's2'], onError });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Enter',
+        }),
+      );
+    });
+    const item = document.querySelector<HTMLElement>(
+      '[data-testid="split-new-session-menu"] [role="menuitem"]',
+    )!;
+    await act(async () => {
+      item.click();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledWith(
+      { sessionScope: 'thread', workspaceCwd: '/repo/primary' },
+      expect.stringMatching(/^split-pane:/),
+    );
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      error,
+      'Failed to create session',
+    );
+    expect(document.activeElement).toBe(trigger);
+    expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
+  it('fails closed when the locked workspace is absent from both workspace lists', () => {
     connectionState = {
       sessionId: 's1',
       workspaceCwd: '/repo/locked',
@@ -852,6 +977,20 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     act(() => createBtn.click());
     expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
     expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
+  it('does not treat an explicitly empty merged list as the legacy fallback', () => {
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      workspaceCwd: '/repo/locked',
+      workspaces: [],
+    });
+    const createBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(createBtn.disabled).toBe(true);
+    act(() => createBtn.click());
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
   });
 
   it('scroll-focuses a pane appended by a controlled parent', () => {

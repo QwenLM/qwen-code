@@ -161,6 +161,139 @@ describe('SplitNewSessionControl', () => {
     ).toBeNull();
   });
 
+  it('restores trigger focus after an asynchronous creation failure while preserving successful handoff and Escape focus', async () => {
+    let settleCreate!: (created: boolean) => void;
+    const onCreateSession = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settleCreate = resolve;
+        }),
+    );
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SplitNewSessionControl
+            workspaces={[ws('/work/a', { primary: true }), ws('/work/b')]}
+            disabled={false}
+            creating={false}
+            onCreateSession={onCreateSession}
+          />
+        </I18nProvider>,
+      );
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    openRadixMenu(trigger);
+    const item = document.querySelector<HTMLElement>(
+      '[data-testid="split-new-session-menu"] [role="menuitem"]',
+    )!;
+    await act(async () => {
+      item.click();
+      await Promise.resolve();
+    });
+    expect(onCreateSession).toHaveBeenCalledExactlyOnceWith('/work/a');
+    expect(
+      document.querySelector('[data-testid="split-new-session-menu"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      settleCreate(true);
+      await Promise.resolve();
+    });
+    expect(document.activeElement).not.toBe(trigger);
+
+    openRadixMenu(trigger);
+    const failedItem = document.querySelector<HTMLElement>(
+      '[data-testid="split-new-session-menu"] [role="menuitem"]',
+    )!;
+    await act(async () => {
+      failedItem.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      settleCreate(false);
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(trigger);
+
+    openRadixMenu(trigger);
+    const menu = document.querySelector<HTMLElement>(
+      '[data-testid="split-new-session-menu"]',
+    )!;
+    await act(async () => {
+      menu.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Escape',
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(trigger);
+    expect(onCreateSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores single-workspace trigger focus after failure and drops stale requests if disabled meanwhile', async () => {
+    let settleCreate!: (created: boolean) => void;
+    const onCreateSession = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settleCreate = resolve;
+        }),
+    );
+    const renderSingle = (disabled: boolean, creating: boolean) => {
+      root.render(
+        <I18nProvider language="en">
+          <SplitNewSessionControl
+            workspaces={[ws('/work/only', { primary: true })]}
+            disabled={disabled}
+            creating={creating}
+            onCreateSession={onCreateSession}
+          />
+        </I18nProvider>,
+      );
+    };
+    act(() => renderSingle(false, false));
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    act(() => {
+      trigger.focus();
+      trigger.click();
+    });
+    act(() => renderSingle(false, true));
+    (document.activeElement as HTMLElement | null)?.blur();
+    await act(async () => {
+      settleCreate(false);
+      await Promise.resolve();
+    });
+    act(() => renderSingle(false, false));
+    expect(document.activeElement).toBe(trigger);
+
+    // If the button stays externally disabled after failure (e.g. capacity or
+    // overload), clear the pending focus request so re-enabling later cannot
+    // steal focus from wherever the user moved.
+    const bystander = document.createElement('button');
+    document.body.appendChild(bystander);
+    try {
+      act(() => trigger.click());
+      act(() => renderSingle(true, true));
+      await act(async () => {
+        settleCreate(false);
+        await Promise.resolve();
+      });
+      act(() => renderSingle(true, false));
+      act(() => bystander.focus());
+      expect(document.activeElement).toBe(bystander);
+      act(() => renderSingle(false, false));
+      expect(document.activeElement).toBe(bystander);
+    } finally {
+      bystander.remove();
+    }
+  });
+
   it('shows busy state and respects disabled', () => {
     const onCreateSession = vi.fn();
     act(() => {
@@ -184,28 +317,34 @@ describe('SplitNewSessionControl', () => {
     expect(button.textContent).toContain('Creating…');
   });
 
-  it('announces the creating state in the multi-workspace accessible name and live region', () => {
+  it('updates the already-mounted live region and accessible name for creating', () => {
     const workspaces = [ws('/work/a', { primary: true }), ws('/work/b')];
-    act(() => {
+    const renderControl = (creating: boolean) => {
       root.render(
         <I18nProvider language="en">
           <SplitNewSessionControl
             workspaces={workspaces}
             disabled
-            creating
+            creating={creating}
             onCreateSession={vi.fn()}
           />
         </I18nProvider>,
       );
-    });
+    };
+    act(() => renderControl(false));
+    const status = container.querySelector(
+      '[role="status"][data-testid="split-new-session-status"]',
+    )!;
+    expect(status.textContent).toBe('');
+    act(() => renderControl(true));
     const button = container.querySelector<HTMLButtonElement>(
       '[data-testid="split-new-session"]',
     )!;
     expect(button.getAttribute('aria-label')).toBe('Creating…');
+    expect(status.isConnected).toBe(true);
     expect(
-      container.querySelector(
-        '[role="status"][data-testid="split-new-session-status"]',
-      )?.textContent,
-    ).toBe('Creating…');
+      container.querySelector('[data-testid="split-new-session-status"]'),
+    ).toBe(status);
+    expect(status.textContent).toBe('Creating…');
   });
 });

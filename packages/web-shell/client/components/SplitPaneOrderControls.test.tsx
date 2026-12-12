@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
 import {
@@ -93,6 +93,141 @@ describe('SplitPaneOrderControls', () => {
     });
     expect(onMove).toHaveBeenNthCalledWith(1, 1);
     expect(onMove).toHaveBeenNthCalledWith(2, -1);
+  });
+
+  it('leaves modified arrows to the browser and disables horizontal shortcuts in grid', () => {
+    const onMove = vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SplitPaneDragHandle
+            title="Pane Alpha"
+            canMoveEarlier
+            canMoveLater
+            keyboardReorderEnabled={false}
+            onMove={onMove}
+          />
+        </I18nProvider>,
+      );
+    });
+    const handle = container.querySelector<HTMLElement>(
+      '[data-testid="pane-drag-handle"]',
+    )!;
+    expect(handle.getAttribute('aria-keyshortcuts')).toBeNull();
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key,
+        }),
+      );
+    }
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      for (const modifier of ['altKey', 'ctrlKey', 'metaKey']) {
+        handle.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key,
+            [modifier]: true,
+          }),
+        );
+      }
+    }
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SplitPaneDragHandle
+            title="Pane Alpha"
+            canMoveEarlier
+            canMoveLater
+            onMove={onMove}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (const modifier of ['altKey', 'ctrlKey', 'metaKey']) {
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'ArrowLeft',
+          [modifier]: true,
+        }),
+      );
+    }
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('focuses the stable grip after a button moves its pane to a disabled-button boundary', async () => {
+    const focusSpy = vi
+      .spyOn(HTMLButtonElement.prototype, 'focus')
+      .mockImplementation(() => {});
+    function ReorderFixture() {
+      const [ids, setIds] = useState(['A', 'B', 'C']);
+      const move = (index: number, direction: -1 | 1) => {
+        setIds((previous) => {
+          const next = [...previous];
+          const [id] = next.splice(index, 1);
+          next.splice(index + direction, 0, id!);
+          return next;
+        });
+        // Observe the restoration call directly; jsdom is not the authority
+        // for native focus loss during a real browser's DOM move.
+      };
+      return (
+        <I18nProvider language="en">
+          {ids.map((id, index) => (
+            <header key={id}>
+              <SplitPaneDragHandle
+                title={id}
+                canMoveEarlier={index > 0}
+                canMoveLater={index + 1 < ids.length}
+                onMove={(direction) => move(index, direction)}
+              />
+              <SplitPaneMoveButtons
+                canMoveEarlier={index > 0}
+                canMoveLater={index + 1 < ids.length}
+                onMove={(direction) => move(index, direction)}
+              />
+            </header>
+          ))}
+        </I18nProvider>
+      );
+    }
+    act(() => root.render(<ReorderFixture />));
+    const earlier = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="pane-move-earlier"]',
+    )[1]!;
+    await act(async () => {
+      earlier.focus();
+      earlier.click();
+      await Promise.resolve();
+    });
+    const movedGrip = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Drag to reorder B"]',
+    )!;
+    expect(focusSpy.mock.contexts.at(-1)).toBe(movedGrip);
+    expect(
+      [
+        ...container.querySelectorAll(
+          'header [data-testid="pane-drag-handle"]',
+        ),
+      ].map((node) => node.getAttribute('title')),
+    ).toEqual(['Drag to reorder B', 'Drag to reorder A', 'Drag to reorder C']);
+
+    focusSpy.mockClear();
+    act(() => {
+      movedGrip.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'ArrowRight',
+        }),
+      );
+    });
+    expect(focusSpy.mock.contexts.at(-1)).toBe(movedGrip);
   });
 
   it('respects boundary disabled states on move buttons', () => {

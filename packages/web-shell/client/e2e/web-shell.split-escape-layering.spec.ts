@@ -85,21 +85,19 @@ test('maximized pane keeps solo when Escape closes the workspace menu @smoke', a
     'solo',
   );
 
-  // Second Escape restores the tiled layout. Wait for the menu to hand focus
-  // back to its trigger first, then retry the press: WebKit was observed to
-  // swallow a keypress while the overlay tears down. Retrying asserts the end
-  // state (Escape must eventually restore tiling) instead of assuming how many
-  // presses a given engine needs. Extra presses are inert here — SplitView only
-  // listens for Escape while a pane is maximized.
+  // A single subsequent Escape restores the tiled layout. Wait for Radix's
+  // popper to unmount, not just hide: its capture listener consumes Escape
+  // during the exit phase, especially in WebKit. Retrying the key would turn
+  // this into a different assertion and conceal a swallowed user keypress.
   await expect(trigger).toBeFocused();
-  await expect(async () => {
-    await page.keyboard.press('Escape');
-    await expect(page.locator('[data-layout]')).toHaveAttribute(
-      'data-layout',
-      'columns',
-      { timeout: 250 },
-    );
-  }).toPass({ timeout: 5000 });
+  await expect(page.locator('[data-radix-popper-content-wrapper]')).toHaveCount(
+    0,
+  );
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-layout]')).toHaveAttribute(
+    'data-layout',
+    'columns',
+  );
 });
 
 test('maximized pane keeps solo when Escape closes composer history search @smoke', async ({
@@ -122,7 +120,7 @@ test('maximized pane keeps solo when Escape closes composer history search @smok
   // Focus the field explicitly: the menu that opened it also restores focus to
   // its own trigger on close, and on WebKit that restore can land after the
   // search autofocus. The contract under test is Escape *inside the field*.
-  await search.focus();
+  await expect(search).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(search).toBeHidden();
   await expect(page.locator('[data-layout]')).toHaveAttribute(

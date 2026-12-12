@@ -1264,6 +1264,7 @@ const {
         showSessionDetails?: boolean;
         includeOtherWorkspaces?: boolean;
         workspaceCwd?: string;
+        overloadPaused?: boolean;
         sessionWorkflowEnabled?: boolean;
         modelManagement?: WebShellModelManagementOptions;
       } | null,
@@ -3061,7 +3062,7 @@ vi.doMock('../components/SplitView', async () => {
         workspaceCwd?: string;
         sessionActions?: typeof mockSessionActions;
       }) => unknown;
-      voiceWorkspaces?: readonly unknown[];
+      workspaces?: readonly unknown[];
     }) => {
       testState.latestSplitViewProps = props;
       const artifact = {
@@ -3125,9 +3126,11 @@ vi.doMock('../components/SplitView', async () => {
         React.createElement(
           'span',
           { 'data-testid': 'split-voice-workspaces' },
-          props.voiceWorkspaces === undefined
-            ? 'legacy'
-            : String(props.voiceWorkspaces.length),
+          JSON.stringify({
+            workspaces:
+              props.workspaces === undefined ? null : props.workspaces.length,
+            overloadPaused: props.overloadPaused ?? false,
+          }),
         ),
         // Simulate the real SplitView reporting its live pane set up to the App.
         React.createElement(

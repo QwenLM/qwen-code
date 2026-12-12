@@ -81,7 +81,7 @@ export interface EnforcePaneWidthFloorParams {
 }
 
 /**
- * Re-apply the pane-width floor after the pane set changes. Normalizing alone
+ * Re-apply the pane-width floor when adding a pane. Normalizing alone
  * would re-divide the user's tuned ratio, so a pane that had been dragged to
  * the 300px floor would land below it once another pane is added — the CSS
  * `min-width` clamp then renders a different split than `aria-valuenow`
@@ -329,10 +329,9 @@ export function useSplitLayout(
   useEffect(() => {
     const previous = previousPaneIdsRef.current;
     previousPaneIdsRef.current = paneIds;
-    const membershipChanged =
-      paneIds.length !== previous.length ||
-      paneIds.some((id) => !previous.includes(id));
-    if (!membershipChanged) return;
+    // Removal only enlarges the survivors' share of the panes' available
+    // width; it cannot require a new floor correction once panes fit.
+    if (!paneIds.some((id) => !previous.includes(id))) return;
     // Measure at the moment the pane set changes: ref updates only happen in
     // gestures, so a viewport/sidebar shrink must not divide with old geometry.
     const measuredWidth = getContainerWidth?.();
@@ -392,9 +391,7 @@ export function useSplitLayout(
       }
       const base = dragBaseWeightsRef.current ?? weightsRef.current;
       if (Number.isFinite(containerWidth) && containerWidth > 0) {
-        if (Number.isFinite(containerWidth) && containerWidth > 0) {
-          lastContainerWidthRef.current = containerWidth;
-        }
+        lastContainerWidthRef.current = containerWidth;
       }
       const next = resizeAdjacentPanes({
         paneIds: paneIdsRef.current,

@@ -345,6 +345,8 @@ export interface ChatPaneProps {
   paneOrderCount?: number;
   /** Move this pane earlier (-1) or later (+1) in SplitView. */
   onMovePane?: (direction: -1 | 1) => void;
+  /** Grid uses the labelled move buttons rather than diagonal arrow moves. */
+  keyboardReorderEnabled?: boolean;
   onPaneDragStart?: (event: React.DragEvent<HTMLButtonElement>) => void;
   onPaneDragEnd?: (event: React.DragEvent<HTMLButtonElement>) => void;
   onError?: (error: unknown, fallback: string) => void;
@@ -413,6 +415,7 @@ export function ChatPane({
   paneOrderIndex,
   paneOrderCount,
   onMovePane,
+  keyboardReorderEnabled,
   onPaneDragStart,
   onPaneDragEnd,
   onError,
@@ -2523,6 +2526,7 @@ export function ChatPane({
               canMoveEarlier={paneOrderIndex > 0}
               canMoveLater={paneOrderIndex + 1 < paneOrderCount}
               onMove={onMovePane!}
+              keyboardReorderEnabled={keyboardReorderEnabled}
               onDragStart={onPaneDragStart}
               onDragEnd={onPaneDragEnd}
             />

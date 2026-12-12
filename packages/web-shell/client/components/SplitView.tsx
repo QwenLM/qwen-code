@@ -198,7 +198,8 @@ export interface SplitViewProps {
   historyPageSize?: number;
   voiceUserRevision?: number;
   voiceWorkspaceRevisions?: Readonly<Record<string, number>>;
-  voiceWorkspaces?: readonly DaemonWorkspaceCapability[];
+  /** Merged daemon workspaces used by voice and trusted session creation. */
+  workspaces?: readonly DaemonWorkspaceCapability[];
   sessionWorkflowEnabled?: boolean;
   planControlVisible?: boolean;
   /** Disable in-split new session creation while the daemon is overloaded. */
@@ -245,7 +246,7 @@ export function SplitView({
   historyPageSize = WEB_SHELL_HISTORY_PAGE_SIZE,
   voiceUserRevision = 0,
   voiceWorkspaceRevisions = {},
-  voiceWorkspaces,
+  workspaces,
   sessionWorkflowEnabled = false,
   showResponseTokensPerSecond = false,
   planControlVisible = false,
@@ -476,10 +477,15 @@ export function SplitView({
       mountedRef.current = false;
     };
   }, []);
-  const getContainerWidth = useCallback(
-    () => panesRef.current?.clientWidth ?? 0,
-    [],
-  );
+  const getContainerWidth = useCallback(() => {
+    const row = panesRef.current;
+    if (!row) return 0;
+    const style = getComputedStyle(row);
+    const padding =
+      (Number.parseFloat(style.paddingInlineStart) || 0) +
+      (Number.parseFloat(style.paddingInlineEnd) || 0);
+    return Math.max(0, row.clientWidth - padding);
+  }, []);
   const {
     layoutMode,
     setLayoutMode,
@@ -745,7 +751,11 @@ export function SplitView({
     [onPanesChange, sessionIdsControlled],
   );
 
-  const advertisedWorkspaces = connection.capabilities?.workspaces;
+  // Only the merged list includes dynamically registered or locked workspaces
+  // missing from a stale capabilities snapshot. Older callers fall back to the
+  // snapshot; a known catalog never permits an unknown locked cwd.
+  const advertisedWorkspaces =
+    workspaces ?? connection.capabilities?.workspaces;
   const trustedWorkspaces = useMemo(() => {
     if (workspaceCwd || !includeOtherWorkspaces) return [];
     return (advertisedWorkspaces ?? []).filter(
@@ -753,7 +763,10 @@ export function SplitView({
     );
   }, [workspaceCwd, includeOtherWorkspaces, advertisedWorkspaces]);
   const canCreateInTrustedWorkspace = useMemo(() => {
-    if (!advertisedWorkspaces || advertisedWorkspaces.length === 0) {
+    if (
+      !advertisedWorkspaces ||
+      (advertisedWorkspaces.length === 0 && workspaces === undefined)
+    ) {
       return true;
     }
     if (workspaceCwd) {
@@ -774,6 +787,7 @@ export function SplitView({
     includeOtherWorkspaces,
     trustedWorkspaces.length,
     workspaceCwd,
+    workspaces,
   ]);
 
   const createNewPaneSession = useCallback(
@@ -783,16 +797,16 @@ export function SplitView({
         overloadPaused ||
         !canCreateInTrustedWorkspace
       ) {
-        return;
+        return false;
       }
-      if (paneIdsRef.current.length >= MAX_PANES) return;
+      if (paneIdsRef.current.length >= MAX_PANES) return false;
       const targetCwd =
         workspaceCwd ?? requestedWorkspaceCwd ?? workspace.workspaceCwd;
       const paneClientId = `split-pane:${instanceId}:new:${++createSeqRef.current}`;
 
       creatingPaneRef.current = true;
       setCreatingPane(true);
-      void workspace.client
+      return workspace.client
         .createOrAttachSession(
           {
             sessionScope: 'thread',
@@ -812,7 +826,7 @@ export function SplitView({
               void workspace.client
                 .detachSession(created.sessionId, attachedClientId)
                 .catch(() => undefined);
-              return;
+              return false;
             }
             const resolvedCwd = created.workspaceCwd ?? targetCwd;
             createdPaneClientIdsRef.current.set(
@@ -840,10 +854,13 @@ export function SplitView({
             if (resolvedCwd && resolvedCwd !== workspace.workspaceCwd) {
               void reloadOther().catch(() => undefined);
             }
+            return true;
           },
           (error: unknown) => {
-            if (!mountedRef.current) return;
-            onError?.(error, t('splitView.newSessionFailed'));
+            if (mountedRef.current) {
+              onError?.(error, t('splitView.newSessionFailed'));
+            }
+            return false;
           },
         )
         .finally(() => {
@@ -1551,7 +1568,7 @@ export function SplitView({
                         hidden={isHidden}
                         voiceUserRevision={voiceUserRevision}
                         voiceWorkspaceRevisions={voiceWorkspaceRevisions}
-                        voiceWorkspaces={voiceWorkspaces}
+                        voiceWorkspaces={workspaces}
                         onClose={() => removePane(sessionId)}
                         onToggleMaximize={
                           canMaximize
@@ -1561,6 +1578,7 @@ export function SplitView({
                         isMaximized={isMaximized}
                         paneOrderIndex={index}
                         paneOrderCount={paneIds.length}
+                        keyboardReorderEnabled={effectiveLayout !== 'grid'}
                         onMovePane={
                           canMaximize
                             ? (direction) =>
@@ -1609,24 +1627,16 @@ export function SplitView({
                       resizeFromStart(
                         index,
                         totalDeltaPx,
-                        panesRef.current?.clientWidth ?? 0,
+                        getContainerWidth(),
                         resizeToken,
                       )
                     }
                     onResizeEnd={endResize}
                     onNudge={(direction) =>
-                      nudgeDivider(
-                        index,
-                        direction,
-                        panesRef.current?.clientWidth ?? 0,
-                      )
+                      nudgeDivider(index, direction, getContainerWidth())
                     }
                     onJumpExtreme={(extreme) =>
-                      jumpDividerExtreme(
-                        index,
-                        extreme,
-                        panesRef.current?.clientWidth ?? 0,
-                      )
+                      jumpDividerExtreme(index, extreme, getContainerWidth())
                     }
                     onReset={resetWeights}
                   />

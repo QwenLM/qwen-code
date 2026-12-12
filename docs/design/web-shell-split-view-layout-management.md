@@ -110,7 +110,7 @@ To minimize merge conflicts in `SplitView.tsx`, `App.tsx`, and `WebShellSidebar.
 
 ### 3.6 Split Link Sharing Security Boundary
 
-- **Copy link**: calls `buildShareableSplitUrl(paneIds, window.location.href)`, which reuses `buildSplitUrl` without a token and explicitly strips any `token` parameter from both query params and fragment hash, guaranteeing the copied clipboard URL never leaks daemon bearer tokens even if the current URL previously contained one.
+- **Copy link**: calls `buildShareableSplitUrl(paneIds, window.location.href)`, which reuses `buildSplitUrl` without a token and explicitly strips any `token` parameter from both query params and fragment hash, guaranteeing the copied clipboard URL never leaks daemon bearer tokens even if the current URL previously contained one; see §3.8 for slash-routed hash handling.
 - **Open in new tab**: reuses `SessionOverviewPanel`'s established pattern `buildSplitUrl(paneIds, window.location.href, getDaemonToken())` opened via `window.open(url, '_blank', 'noopener,noreferrer')`, placing any token only in the URL fragment (`#token=...`) for the newly opened local tab.
 
 ### 3.7 Toolbar Live Regions And Escape Layering
@@ -143,7 +143,20 @@ The first floor-on-add approach applied `enforcePaneWidthFloor` only in the rend
 - SplitView supplies a live container-width getter to the layout hook. Positive measurements survive so viewport changes are accounted for the next time membership changes; rejected reads never overwrite the last valid geometry instead of forcing a reset. Ratio-preserving redistribution still favours the user's tuned above-floor shares rather than equal weights, and requires no unused width/min-width override switches.
 - A controlled append sets the same focus target as an in-split create, so it scroll-focuses the new pane on an overflowing row. Keyboard and pointer paths share the resize base, including RTL-mirrored cumulative pointer deltas.
 - App's variable `closeUsageTabs` function is read through a ref and deliberately kept outside its dependent list. Its identity may vary by language without republishing the current pane set, while controlled/host-provided lists still report only actual membership changes.
-- When a locked workspaceCwd is not present in the daemon's workspace catalogue, in-split creation is disabled (fail closed). No fallback to the primary or an unknown workspace is acceptable.
+- When a locked workspaceCwd is not present in the authoritative workspace list available to the component, in-split creation is disabled (fail closed). No fallback to the primary or an unknown workspace is acceptable.
+
+### 3.11 Merged-source Trust And Failure Focus
+
+- `SplitView` receives App's merged ordinary-workspace list through the general `workspaces` prop and passes the same list to each pane's voice controls. The daemon capability snapshot is a legacy fallback only when this list is unavailable; a provided empty list never admits an unknown cwd. Only a legacy caller without the prop and without an advertised catalog retains the older single-workspace fallback. This permits a dynamically registered or locked trusted workspace while its capability snapshot is stale, without weakening the unknown-workspace refusal.
+- Floor correction applies when a new pane id appears, including a same-count replacement. Removal alone requires no additional floor: if every pane already fits its minimum, removing another pane cannot reduce the width available to the survivors. The earlier claim of a remove-side "mirror case" was therefore withdrawn rather than keeping a test that could not distinguish the correction from no correction. `enforcePaneWidthFloor` still has a discriminating pure-helper fixture that proves recovery of a below-floor weight without flattening tuned survivors.
+- A workspace selection yields a boolean creation result (or a promise of one). The trigger's deliberate focus-restoration suppression is retained only for a successful asynchronous handoff to a new composer; a refused or failed creation restores focus to the trigger. Escape and cancelled selections still use Radix's normal trigger restoration. Unit coverage distinguishes success and failure, while the parent component test exercises an actual rejected daemon request.
+
+### 3.12 Review Geometry And Keyboard Closure
+
+- The row's measurement is its content box: `clientWidth` minus inline-start/end padding. The divider hook still subtracts the divider widths itself, so padding, dividers, and pane weights each have one owner. Tests stub positive horizontal padding instead of inheriting jsdom's empty CSS metrics, and derive expected widths from the shared divider constant with a small floating-point tolerance. Ultra-wide rows also pin the shared `SPLIT_MIN_WEIGHT_FLOOR` through both adjacent resize and pair-extreme helpers.
+- Reordering keeps a stable grip as the keyboard focus destination after React commits the new pane order, including when the clicked move button becomes disabled at a boundary. This works for both the grip shortcut and move buttons. Modified arrows stay available to the browser/OS. Grid no longer advertises horizontal shortcuts whose ±1 result would jump diagonally; its labelled earlier/later buttons remain available.
+- Workspace labels repeat collision detection after adding the parent directory. If two labels still collide, each gets its full cwd. The single-pass fallback is shared with the other workspace pickers, and the selected menu item has its unique label as its accessible name.
+- The creation live region stays mounted while `creating` transitions from false to true, rather than appearing already populated. App's overload wiring is exercised at the App level for both local and managed providers. The Escape browser test waits for the real Radix popper to unmount before one subsequent Escape; it must not retry and hide a swallowed keypress.
 
 ## 4. Accessibility, i18n, and CSS Conventions
 

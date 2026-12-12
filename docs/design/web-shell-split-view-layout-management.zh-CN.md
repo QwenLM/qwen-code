@@ -113,9 +113,9 @@
 - **复制分屏链接**：调用 `buildShareableSplitUrl(paneIds, window.location.href)`，该函数在复用 `buildSplitUrl` 且不传 token 的基础上显式清除 query 与 hash 中的任意 `token` 参数，保证写入剪贴板的分享 URL 绝不泄露 daemon bearer token（即使当前地址栏曾带 token）；斜杠路由 hash 按其路由后 query 单独清理，详见 §3.8。
 - **在新标签页打开分屏**：沿用 `SessionOverviewPanel` 既有受控方式 `buildSplitUrl(paneIds, window.location.href, getDaemonToken())`，以 `window.open(url, '_blank', 'noopener,noreferrer')` 打开，仅将 token 放入本地新标签页的 URL fragment（`#token=...`）。
 
-多工作区触发器在创建会话时会同步改变可访问名，并播报 sr-only `role="status"`（`split-new-session-status`），让用户选择工作区后能明确听到创建已开始。
-
 ### 3.7 工具栏 live region 与 Escape 分层
+
+多工作区触发器在创建会话时会同步改变可访问名，并播报 sr-only `role="status"`（`split-new-session-status`），让用户选择工作区后能明确听到创建已开始。
 
 分屏工具栏承载两个相互独立、常驻挂载的 `role="status"` live region，各自带专属 test id，使断言明确指向哪一个区域，而不依赖 DOM 顺序：
 
@@ -143,7 +143,20 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - SplitView 向布局 hook 提供实时容器宽度读取。仅接受有效正数读数，使窗格集合变化时反映当前视口；非法读取不会覆盖最后一次有效几何，也不会强行重置为等宽。高于下限的窗格仍按原比例让出份额，不保留无人设置的宽度/分隔线覆盖参数。
 - 受控父级追加与分屏内新建一样设置聚焦目标，因此行内溢出时也会滚动并聚焦新窗格；指针与键盘共享调整起点，RTL 累计拖拽量同样镜像。
 - App 中 `closeUsageTabs` 之类会随语言变身份的函数通过 ref 调用，且不进入重建依赖；窗格列表只在实际集合变化时上报，不因语言切换重发。
-- 锁定的 workspaceCwd 不在 daemon 公布的工作区目录内时禁用分屏内创建（失效关闭），绝不回退到 primary 或未知工作区。
+- 锁定的 workspaceCwd 不在组件实际拥有的权威工作区列表内时禁用分屏内创建（失效关闭），绝不回退到 primary 或未知工作区。
+
+### 3.11 合并列表信任与创建失败焦点
+
+- `SplitView` 通过通用 `workspaces` 属性接收 App 已合并的普通工作区列表，并把同一列表传给每个窗格的语音控件。只有旧调用方没有提供该列表时，才回退到 daemon capability 快照；显式空列表不会放行未知 cwd。只有旧调用方完全不提供该属性且 daemon 未公布工作区目录时，才保留原有的单工作区回退语义。这样既允许尚未进入旧快照的动态注册或锁定受信任工作区，也保持对未知工作区的拒绝。
+- 下限修正只在出现新窗格 id 时进行，也覆盖等数量替换。单纯移除不需要再次修正下限：所有窗格都满足最小宽度后，移除其他窗格不可能减少幸存窗格可用宽度。因此撤回此前声称的「移除侧镜像用例」，不保留一个无法区分有无修正的测试。`enforcePaneWidthFloor` 仍有具备判别力的纯 helper 用例，验证恢复低于下限的权重且不把调过的幸存窗格压平等宽。
+- 工作区创建返回布尔结果或其 Promise。仅在创建成功、焦点异步移交给新输入框时，保留选择工作区对 Radix 触发器焦点还原的抑制；拒绝或创建失败时恢复到触发按钮。Escape 与取消选择仍由 Radix 按正常语义恢复焦点。组件单测区别对待成功和失败，父组件测试则驱动真实拒绝的 daemon 请求。
+
+### 3.12 评审几何与键盘收口
+
+- 行宽按 content box 测量：`clientWidth` 减去左右 inline padding。分割线宽度仍由布局 hook 单独扣除，padding、分割线、窗格权重各自只有一个计算所有者。测试桩住正值横向 padding，不依赖 jsdom 的空 CSS 度量；期望有效宽度从共享分割线常量推导并保留小幅浮点容差。超宽行同时经相邻拖拽与极值 helper 钉住共享 `SPLIT_MIN_WEIGHT_FLOOR`。
+- React 提交新顺序后，窗格重排把键盘焦点还给稳定的抓手；即使被点击的移动按钮在边界变成禁用，键盘抓手与按钮操作都遵循同一契约。带修饰符的方向键留给浏览器／操作系统。网格不再宣告会让窗格沿对角线移动的左右快捷键，仍保留有明确标签的前移／后移按钮。
+- 工作区标签在追加父目录后重新检查碰撞；若仍相同，分别给出完整 cwd。第二轮去重与其他工作区选择器共享，菜单项也以唯一标签作为可访问名。
+- 创建中 live region 保持挂载，仅让 `creating` 从 false 到 true 改变内容，而不是与文本一起首次插入。App 级用例分别验证本地与 managed provider 的过载传递。Escape 浏览器用例等待真实 Radix popper 卸载后只再按一次 Escape，不用重试掩盖被吞掉的按键。
 
 ## 4. 无障碍、i18n 与 CSS 规范
 

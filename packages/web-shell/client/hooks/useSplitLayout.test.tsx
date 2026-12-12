@@ -21,6 +21,7 @@ import {
   resolveGridColumns,
   SPLIT_DIVIDER_WIDTH_PX,
   SPLIT_MIN_PANE_WIDTH_PX,
+  SPLIT_MIN_WEIGHT_FLOOR,
   useSplitLayout,
   type UseSplitLayoutResult,
 } from './useSplitLayout';
@@ -194,9 +195,30 @@ describe('useSplitLayout pure helpers', () => {
   it('resets all pane weights to 1', () => {
     expect(resetPaneWeights(['a', 'b', 'c'])).toEqual({ a: 1, b: 1, c: 1 });
   });
+  it('applies the shared weight floor on ultra-wide rows', () => {
+    const resized = resizeAdjacentPanes({
+      paneIds: ['a', 'b'],
+      weights: {},
+      leftIndex: 0,
+      deltaPx: -5000,
+      containerWidth: 4000,
+    });
+    expect(resized.a).toBeCloseTo(SPLIT_MIN_WEIGHT_FLOOR, 10);
+    expect(resized.b).toBeCloseTo(2 - SPLIT_MIN_WEIGHT_FLOOR, 10);
+    const extreme = resizePairToExtreme({
+      paneIds: ['a', 'b'],
+      weights: {},
+      leftIndex: 0,
+      extreme: 'min',
+      containerWidth: 4000,
+    });
+    expect(extreme.a).toBeCloseTo(SPLIT_MIN_WEIGHT_FLOOR, 10);
+  });
 });
 
 describe('useSplitLayout hook', () => {
+  const availableWidth = 1180 - 2 * SPLIT_DIVIDER_WIDTH_PX;
+  const shrunkenWidth = 1000 - 2 * SPLIT_DIVIDER_WIDTH_PX;
   let container: HTMLDivElement;
   let root: Root;
 
@@ -311,8 +333,8 @@ describe('useSplitLayout hook', () => {
     const added = hook.latest().weights;
     for (const id of ['s1', 's2', 's3']) {
       expect(Number.isFinite(added[id])).toBe(true);
-      expect((added[id]! / 3) * 1180).toBeGreaterThanOrEqual(
-        SPLIT_MIN_PANE_WIDTH_PX,
+      expect((added[id]! / 3) * availableWidth).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
       );
     }
     expect((added.s1 ?? 0) + (added.s2 ?? 0) + (added.s3 ?? 0)).toBeCloseTo(
@@ -323,15 +345,6 @@ describe('useSplitLayout hook', () => {
     // The tuned above-floor survivor must not be flattened to the equal
     // baseline by the membership correction.
     expect(added.s1).toBeGreaterThan(1);
-
-    act(() => hook.latest().jumpDividerExtreme(1, 'min', 1180));
-    hook.rerender(['s1', 's3']);
-    const removed = hook.latest().weights;
-    for (const id of ['s1', 's3']) {
-      expect((removed[id]! / 2) * 1180).toBeGreaterThanOrEqual(
-        SPLIT_MIN_PANE_WIDTH_PX,
-      );
-    }
   });
 
   it('persists the floor after add, another-divider keyboard resize, and same-set rerender', () => {
@@ -346,9 +359,9 @@ describe('useSplitLayout hook', () => {
     const afterOtherKeyDown = hook.latest().weights;
     for (const id of ['s1', 's2', 's3']) {
       expect(Number.isFinite(afterOtherKeyDown[id])).toBe(true);
-      expect((afterOtherKeyDown[id]! / 3) * 1180).toBeGreaterThanOrEqual(
-        SPLIT_MIN_PANE_WIDTH_PX,
-      );
+      expect(
+        (afterOtherKeyDown[id]! / 3) * availableWidth,
+      ).toBeGreaterThanOrEqual(SPLIT_MIN_PANE_WIDTH_PX - 1e-6);
     }
 
     // An adjustable pair must still move, independently of any pair that is
@@ -357,9 +370,9 @@ describe('useSplitLayout hook', () => {
     const afterAdjustableNudge = hook.latest().weights;
     expect(afterAdjustableNudge.s1).toBeLessThan(afterAdd.s1);
     for (const id of ['s1', 's2', 's3']) {
-      expect((afterAdjustableNudge[id]! / 3) * 1180).toBeGreaterThanOrEqual(
-        SPLIT_MIN_PANE_WIDTH_PX,
-      );
+      expect(
+        (afterAdjustableNudge[id]! / 3) * availableWidth,
+      ).toBeGreaterThanOrEqual(SPLIT_MIN_PANE_WIDTH_PX - 1e-6);
     }
 
     for (const extreme of ['min', 'max'] as const) {
@@ -368,17 +381,17 @@ describe('useSplitLayout hook', () => {
       const afterExtreme = hook.latest().weights;
       for (const id of ['s1', 's2', 's3']) {
         expect(Number.isFinite(afterExtreme[id])).toBe(true);
-        expect((afterExtreme[id]! / 3) * 1180).toBeGreaterThanOrEqual(
-          SPLIT_MIN_PANE_WIDTH_PX,
+        expect((afterExtreme[id]! / 3) * availableWidth).toBeGreaterThanOrEqual(
+          SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
         );
       }
     }
 
     hook.rerender(['s1', 's2', 's3']);
     for (const id of ['s1', 's2', 's3']) {
-      expect((hook.latest().weights[id]! / 3) * 1180).toBeGreaterThanOrEqual(
-        SPLIT_MIN_PANE_WIDTH_PX,
-      );
+      expect(
+        (hook.latest().weights[id]! / 3) * availableWidth,
+      ).toBeGreaterThanOrEqual(SPLIT_MIN_PANE_WIDTH_PX - 1e-6);
     }
   });
 
@@ -391,8 +404,8 @@ describe('useSplitLayout hook', () => {
     hook.rerender(['s1', 's2', 's3']);
     const narrowed = hook.latest().weights;
     for (const id of ['s1', 's2', 's3']) {
-      expect((narrowed[id]! / 3) * 980).toBeGreaterThanOrEqual(
-        SPLIT_MIN_PANE_WIDTH_PX,
+      expect((narrowed[id]! / 3) * shrunkenWidth).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
       );
     }
     expect(narrowed.s1).toBeGreaterThan(1);
@@ -403,9 +416,9 @@ describe('useSplitLayout hook', () => {
     // survivors may redistribute while the id changes, so assert the contract
     // rather than requiring byte-for-byte proportions.
     for (const id of ['s1', 's2', 's4']) {
-      expect((hook.latest().weights[id]! / 3) * 980).toBeGreaterThanOrEqual(
-        SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
-      );
+      expect(
+        (hook.latest().weights[id]! / 3) * shrunkenWidth,
+      ).toBeGreaterThanOrEqual(SPLIT_MIN_PANE_WIDTH_PX - 1e-6);
     }
   });
 

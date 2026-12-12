@@ -25,7 +25,8 @@ export interface SplitNewSessionControlProps {
   workspaces: readonly DaemonWorkspaceCapability[];
   disabled: boolean;
   creating: boolean;
-  onCreateSession: (workspaceCwd?: string) => void;
+  /** Returns whether creation succeeded, waiting for the pane handoff if needed. */
+  onCreateSession: (workspaceCwd?: string) => boolean | Promise<boolean>;
 }
 
 export function SplitNewSessionControl({
@@ -37,6 +38,7 @@ export function SplitNewSessionControl({
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const selectedWorkspaceRef = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const multiWorkspace = workspaces.length > 1;
 
   useEffect(() => {
@@ -45,21 +47,38 @@ export function SplitNewSessionControl({
     }
   }, [disabled, menuOpen, multiWorkspace]);
 
+  const [failedFocus, setFailedFocus] = useState(false);
+  useEffect(() => {
+    if (creating || menuOpen || !failedFocus) return;
+    setFailedFocus(false);
+    if (!disabled) triggerRef.current?.focus();
+  }, [creating, disabled, menuOpen, failedFocus]);
+
   const label = creating
     ? t('splitView.newSessionCreating')
     : t('splitView.newSession');
+
+  const selectWorkspace = async (workspaceCwd?: string) => {
+    let created = false;
+    try {
+      created = await onCreateSession(workspaceCwd);
+    } finally {
+      if (!created) setFailedFocus(true);
+    }
+  };
 
   if (!multiWorkspace) {
     return (
       <div className={styles.wrap}>
         <button
+          ref={triggerRef}
           type="button"
           className={styles.button}
           data-testid="split-new-session"
           disabled={disabled}
           aria-busy={creating || undefined}
           title={t('splitView.newSession')}
-          onClick={() => onCreateSession(workspaces[0]?.cwd)}
+          onClick={() => void selectWorkspace(workspaces[0]?.cwd)}
         >
           <SquarePlus size={14} strokeWidth={1.75} aria-hidden="true" />
           <span>{label}</span>
@@ -81,6 +100,7 @@ export function SplitNewSessionControl({
       <DropdownMenu open={menuOpen && !disabled} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
+            ref={triggerRef}
             type="button"
             className={styles.button}
             data-testid="split-new-session"
@@ -98,9 +118,9 @@ export function SplitNewSessionControl({
         </DropdownMenuTrigger>
         <DropdownMenuContent
           onCloseAutoFocus={(event) => {
-            // A deliberate workspace choice transfers focus to the new pane;
-            // do not restore the trigger over that handoff. Cancellation still
-            // uses the normal trigger-restoration behavior.
+            // Leave focus free to move to the newly created composer on success.
+            // Cancellation still uses the normal trigger-restoration behavior;
+            // a failed creation restores it explicitly after the busy state settles.
             if (selectedWorkspaceRef.current) {
               event.preventDefault();
               selectedWorkspaceRef.current = false;
@@ -123,10 +143,11 @@ export function SplitNewSessionControl({
               key={ws.cwd}
               className={styles.menuItem}
               title={ws.cwd}
+              aria-label={itemLabel}
               onSelect={() => {
                 selectedWorkspaceRef.current = true;
                 setMenuOpen(false);
-                onCreateSession(ws.cwd);
+                void selectWorkspace(ws.cwd);
               }}
             >
               <span className={styles.menuItemName}>{itemLabel}</span>

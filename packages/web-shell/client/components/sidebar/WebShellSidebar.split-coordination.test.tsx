@@ -206,4 +206,73 @@ describe('WebShellSidebar split coordination', () => {
     await act(async () => click(candidateText as HTMLElement));
     expect(onLoadSession).toHaveBeenCalledWith('candidate', '/tmp/project');
   });
+
+  it('keeps numbered pane badges reachable in touch/action-sheet mode without inline quick-add', async () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: query.includes('pointer: coarse'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    try {
+      active.sessions.push(
+        {
+          sessionId: 'current',
+          workspaceCwd: '/tmp/project',
+          displayName: 'Current session',
+        },
+        {
+          sessionId: 'pane-two',
+          workspaceCwd: '/tmp/project',
+          displayName: 'Second pane',
+        },
+        {
+          sessionId: 'candidate',
+          workspaceCwd: '/tmp/project',
+          displayName: 'Candidate session',
+        },
+      );
+      const onFocusSplitPane = vi.fn();
+      const onLoadSession = vi.fn();
+      renderSidebar({
+        canOpenSplitView: true,
+        splitSessionIds: ['current', 'pane-two'],
+        onFocusSplitPane,
+        onLoadSession,
+        onAddSessionToSplitView: vi.fn(),
+      });
+      await expandWorkspace('project');
+
+      const badges = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="sidebar-split-badge"]',
+        ),
+      );
+      expect(
+        badges.map((b) => b.getAttribute('data-web-shell-split-pane-index')),
+      ).toEqual(['1', '2']);
+      expect(
+        container.querySelector('[data-testid="sidebar-split-quick-add"]'),
+      ).toBeNull();
+
+      await act(async () => click(badges[1]!));
+      expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('pane-two');
+      expect(onLoadSession).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });

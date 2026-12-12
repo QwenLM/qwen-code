@@ -971,13 +971,16 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(document.activeElement).toBe(moreBtn);
   });
 
-  it('aligns --session-actions-width with containerWidth <= 280px data-narrow', async () => {
+  it('aligns --session-actions-width with the <=280px ultra-narrow host', async () => {
     setTouchMedia(true);
     renderSidebar({ containerWidth: 260 });
     await flushSidebar();
 
     const aside = container.querySelector('aside')!;
-    expect(aside.hasAttribute('data-narrow')).toBe(true);
+    // This is a docked embedded host, so `data-ultra-narrow` is what drives the
+    // compact controls. `data-narrow` is drawer-scoped — every rule consuming it
+    // sits under `.sidebar.mobileOpen` — so it is not the attribute to pin here.
+    expect(aside.hasAttribute('data-ultra-narrow')).toBe(true);
     const metaSlot = container.querySelector<HTMLElement>(
       '[class*="sessionMetaSlot"]',
     )!;

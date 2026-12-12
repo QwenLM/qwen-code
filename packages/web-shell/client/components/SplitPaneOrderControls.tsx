@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useId } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, GripVertical } from 'lucide-react';
 import { useI18n } from '../i18n';
 import styles from './SplitPaneOrderControls.module.css';
@@ -14,6 +14,7 @@ export interface SplitPaneDragHandleProps {
   canMoveEarlier: boolean;
   canMoveLater: boolean;
   onMove: (direction: -1 | 1) => void;
+  keyboardReorderEnabled?: boolean;
   onDragStart?: (event: React.DragEvent<HTMLButtonElement>) => void;
   onDragEnd?: (event: React.DragEvent<HTMLButtonElement>) => void;
 }
@@ -23,14 +24,30 @@ export function SplitPaneDragHandle({
   canMoveEarlier,
   canMoveLater,
   onMove,
+  keyboardReorderEnabled = true,
   onDragStart,
   onDragEnd,
 }: SplitPaneDragHandleProps) {
   const { t } = useI18n();
   const hintId = useId();
   const label = t('splitView.dragPaneToReorder', { title });
+  const gripRef = useRef<HTMLButtonElement>(null);
+  const [focusTick, setFocusTick] = useState(0);
+  useLayoutEffect(() => {
+    if (focusTick === 0) return;
+    gripRef.current?.focus();
+  }, [focusTick]);
+
+  const handleMove = (direction: -1 | 1) => {
+    // The parent's reorder can blur the moved DOM node and disable its button
+    // at a boundary, so focus the stable grip in the same batched commit.
+    setFocusTick((tick) => tick + 1);
+    onMove(direction);
+  };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (!keyboardReorderEnabled) return;
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     const isRtl =
       typeof window !== 'undefined' &&
@@ -41,22 +58,25 @@ export function SplitPaneDragHandle({
     if (direction === 1 && !canMoveLater) return;
     event.preventDefault();
     event.stopPropagation();
-    onMove(direction);
+    handleMove(direction);
   };
 
   return (
     <>
       <span id={hintId} className="sr-only">
-        {t('splitView.reorderHint')}
+        {keyboardReorderEnabled ? t('splitView.reorderHint') : ''}
       </span>
       <button
+        ref={gripRef}
         type="button"
         draggable
         className={styles.dragHandle}
         data-testid="pane-drag-handle"
         aria-label={label}
-        aria-describedby={hintId}
-        aria-keyshortcuts="ArrowLeft ArrowRight"
+        aria-describedby={keyboardReorderEnabled ? hintId : undefined}
+        aria-keyshortcuts={
+          keyboardReorderEnabled ? 'ArrowLeft ArrowRight' : undefined
+        }
         title={label}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={handleKeyDown}
@@ -81,8 +101,21 @@ export function SplitPaneMoveButtons({
   onMove,
 }: SplitPaneMoveButtonsProps) {
   const { t } = useI18n();
+  const moveGroupRef = useRef<HTMLSpanElement>(null);
+  const [focusTick, setFocusTick] = useState(0);
+  useLayoutEffect(() => {
+    if (focusTick === 0) return;
+    moveGroupRef.current
+      ?.closest('header')
+      ?.querySelector<HTMLButtonElement>('[data-testid="pane-drag-handle"]')
+      ?.focus();
+  }, [focusTick]);
+  const handleMove = (direction: -1 | 1) => {
+    setFocusTick((tick) => tick + 1);
+    onMove(direction);
+  };
   return (
-    <span className={styles.moveGroup}>
+    <span ref={moveGroupRef} className={styles.moveGroup}>
       <button
         type="button"
         className={styles.moveButton}
@@ -90,7 +123,7 @@ export function SplitPaneMoveButtons({
         disabled={!canMoveEarlier}
         aria-label={t('splitView.movePaneEarlier')}
         title={t('splitView.movePaneEarlier')}
-        onClick={() => onMove(-1)}
+        onClick={() => handleMove(-1)}
       >
         <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />
       </button>
@@ -101,7 +134,7 @@ export function SplitPaneMoveButtons({
         disabled={!canMoveLater}
         aria-label={t('splitView.movePaneLater')}
         title={t('splitView.movePaneLater')}
-        onClick={() => onMove(1)}
+        onClick={() => handleMove(1)}
       >
         <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
       </button>

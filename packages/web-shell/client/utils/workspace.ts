@@ -84,13 +84,26 @@ export function disambiguateWorkspaceLabels<
   for (const entry of entries) {
     counts.set(entry.label, (counts.get(entry.label) ?? 0) + 1);
   }
-  return entries.map((entry) => {
+  const disambiguated = entries.map((entry) => {
     if ((counts.get(entry.label) ?? 0) < 2) return entry;
     const parent = entry.cwd
       .split(/[\\/]+/)
       .filter(Boolean)
       .at(-2);
     return parent ? { ...entry, label: `${entry.label} (${parent})` } : entry;
+  });
+  const candidateCounts = new Map<string, number>();
+  for (const entry of disambiguated) {
+    candidateCounts.set(
+      entry.label,
+      (candidateCounts.get(entry.label) ?? 0) + 1,
+    );
+  }
+  return disambiguated.map((entry) => {
+    if ((candidateCounts.get(entry.label) ?? 0) < 2) return entry;
+    return entry.cwd && entry.cwd !== entry.label
+      ? { ...entry, label: `${entry.label} (${entry.cwd})` }
+      : entry;
   });
 }
 

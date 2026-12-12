@@ -1101,7 +1101,7 @@ describe('SplitView', () => {
   it('forwards the merged Voice workspace list to every pane', () => {
     render({
       sessionIds: ['s1', 's2'],
-      voiceWorkspaces: [
+      workspaces: [
         { id: 'primary', cwd: '/w', primary: true },
         { id: 'secondary', cwd: '/other', primary: false, trusted: true },
       ],
