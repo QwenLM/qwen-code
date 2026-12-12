@@ -47,6 +47,8 @@ import {
 import {
   escapeXml,
   escapeXmlWithinBudget,
+  TASK_NOTIFICATION_CLOSE,
+  TASK_NOTIFICATION_OPEN,
 } from '@qwen-code/qwen-code-core/utils/xml.js';
 import {
   APPROVAL_MODES,
@@ -175,7 +177,7 @@ const MAX_RESULT_CHARS = 32_000;
 /** Agent-side validation applies to the fully serialized model text. */
 const MAX_SENT_COMPLETION_MODEL_TEXT_CHARS = 32_768;
 
-const SENT_COMPLETION_RESULT_SUFFIX = '</result></task-notification>';
+const SENT_COMPLETION_RESULT_SUFFIX = `</result>${TASK_NOTIFICATION_CLOSE}`;
 const SENT_COMPLETION_RESULT_TRUNCATION_MARKER = '\n[…result truncated]';
 
 /** Cap on the session display name (a label, not the full prompt). */
@@ -730,7 +732,7 @@ function buildSentCompletionNotification(
   const modelSessionId = truncateCodePoints(sessionId, 256);
   const modelLabel = truncateUtf16(label, 256);
   const modelTextPrefix = [
-    '<task-notification>',
+    TASK_NOTIFICATION_OPEN,
     `<task-id>${escapeXml(modelSessionId)}</task-id>`,
     `<status>${status}</status>`,
     personMessage === undefined
