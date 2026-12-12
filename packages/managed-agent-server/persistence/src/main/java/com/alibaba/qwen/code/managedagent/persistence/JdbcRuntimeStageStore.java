@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -61,6 +62,12 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     private final TransactionTemplate transactions;
     private final long stagedBytesWatermark;
     private final long stagedBytesHardCap;
+    private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
+
+    @Autowired(required = false)
+    public void configureActionParkingMetrics(ActionParkingMetrics value) {
+        this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
+    }
 
     @Autowired
     public JdbcRuntimeStageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -358,7 +365,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         nowMs,
                         request.tenantId(),
                         request.harnessSessionId());
-                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(), nowMs);
+                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(),
+                        nowMs, "background_stage", actionParkingMetrics);
             }
             return new StageOutcome(true, stagedThrough, terminalSettled, batchWakeWorthy, hardCapReached);
         });
