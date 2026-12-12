@@ -169,7 +169,9 @@ Shell mobile sidebar drawer:
   them from taps. Only an open drawer suppresses the hint outright.
 - `railHintDisabled` is therefore `Boolean(mobileOpen)`, used for clearing stale
   state and gating the `Popover` surface; the event handlers delegate to the
-  helper instead of repeating the predicate.
+  helper instead of repeating the predicate — including the pointer-kind check,
+  so a pen hover is decided by the helper's `pointerType !== 'touch'` arm rather
+  than filtered out by the caller.
 - On `onFocusCapture`, only show the hint when the button matches
   `:focus-visible` (guarded for environments without `:focus-visible` support).
   **Measured boundary:** in the real app the rail label does not surface on
@@ -219,6 +221,11 @@ Shell mobile sidebar drawer:
   keying suppression on `useActionSheet` would make its popover-only content
   unreachable for mouse and keyboard users. Each tooltip already early-returns
   on `pointerType === 'touch'`, which is the per-input-modality gate.
+- `WorkspaceDetailsTooltip` suppresses **hover only**. Its popover carries
+  actions with no action-sheet equivalent (open folder, terminal, the sessions
+  breakdown), and an open drawer is a layout state a desktop keyboard user also
+  reaches by narrowing the window, so its focus path opens regardless of the
+  flag and a focus-opened popover is not torn down by it.
 - The row-hover hide rules for `.sessionAttention` / `.sessionContinuation` are
   scoped to `.sessionMetaSlot` descendants. On two-line rows those pills live in
   the `.sessionSecondaryMeta` sibling, where the drawer's `opacity: 1` protection

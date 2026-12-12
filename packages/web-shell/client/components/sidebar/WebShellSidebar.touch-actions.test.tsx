@@ -1556,4 +1556,41 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     ).not.toBeNull();
     expect(container.querySelector('a[data-web-shell-pr-badge]')).toBeNull();
   });
+
+  it('lets the rail-hint helper decide the pointer kind, so a pen hover keeps its label', async () => {
+    // The caller used to return early for every non-mouse pointer, which made
+    // the helper's `pointerType !== 'touch'` arm unreachable for pen even though
+    // the design calls the helper the single owner of the decision.
+    setTouchMedia(true);
+    renderSidebar({ mobileOpen: false, layout: 'rail', containerWidth: 1280 });
+    await flushSidebar();
+    const rail = container.querySelector<HTMLElement>(
+      '[data-web-shell-navigation-rail]',
+    )!;
+    const home = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+
+    await act(async () => {
+      home.dispatchEvent(
+        makePointerEvent('pointerover', { pointerType: 'pen' }),
+      );
+    });
+    await flushSidebar();
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'Home',
+    );
+
+    // Touch is still rejected by the helper, not by a caller-side guard.
+    await act(async () => {
+      rail.dispatchEvent(
+        makePointerEvent('pointerout', { pointerType: 'pen' }),
+      );
+      home.dispatchEvent(
+        makePointerEvent('pointerover', { pointerType: 'touch' }),
+      );
+    });
+    await flushSidebar();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  });
 });

@@ -134,7 +134,8 @@ Web Shell 移动端侧栏抽屉存在 8 项影响可读性、视觉对齐与 iOS
   而 `pointerType !== 'touch'` 与 `:focus-visible` 已把他们与触摸点按区分开。只有抽屉
   打开才彻底抑制提示。
 - 因此 `railHintDisabled` 为 `Boolean(mobileOpen)`，用于清除残留状态与门控 `Popover`
-  展示面；事件处理器改为委托 helper，不再重复同一谓词。
+  展示面；事件处理器改为委托 helper，不再重复同一谓词——包括指针类型判定，
+  因此 pen 悬停由 helper 的 `pointerType !== 'touch'` 分支决定，而不是被调用方过滤掉。
 - `onFocusCapture` 仅在按钮匹配 `:focus-visible` 时显示提示（对不支持该伪类的测试环境
   做好降级保护）。**实测边界：** 真实应用中，rail 标签在**两种指针类型**下都不会因键盘
   聚焦而出现。在真实 daemon 上的三臂探针（coarse 键盘、coarse 指针、fine-pointer 桌面
@@ -170,6 +171,9 @@ Web Shell 移动端侧栏抽屉存在 8 项影响可读性、视觉对齐与 iOS
   coarse，而 `WorkspaceDetailsTooltip` 没有 action sheet 等价物，按 `useActionSheet`
   抑制会让其仅存在于弹层中的内容对鼠标与键盘用户彻底不可达。各 tooltip 自身已在
   `pointerType === 'touch'` 时早退，那才是按输入模态区分的门。
+- `WorkspaceDetailsTooltip` **只抑制 hover**。它的弹层承载无 action-sheet 等价物的操作
+  （打开目录、终端、会话分类），而抽屉打开是桌面键盘用户缩小窗口也会进入的布局状态，
+  因此其焦点路径无视该标志照常开启，且焦点开启的弹层不会被该标志拆除。
 - `.sessionAttention` / `.sessionContinuation` 的行悬停隐藏规则限定为 `.sessionMetaSlot`
   后代。两行布局下这两个药丸位于 `.sessionSecondaryMeta` 兄弟节点，抽屉的 `opacity: 1`
   保护无法覆盖到那里；不限定的后代隐藏会在桌面窄窗打开抽屉时抹掉唯一的

@@ -10351,7 +10351,6 @@ export function WebShellSidebar({
             <nav
               ref={railNavRef}
               onPointerOver={(event) => {
-                if (event.pointerType !== 'mouse') return;
                 const button = (event.target as Element).closest('button');
                 const suppressed =
                   moreOpen ||
