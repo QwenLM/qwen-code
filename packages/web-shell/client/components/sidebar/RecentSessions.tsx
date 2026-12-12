@@ -21,6 +21,7 @@ import {
   readWorkspaceExpanded,
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
+import { SessionList } from './SessionList';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
@@ -789,7 +790,7 @@ export function RecentSessions({
         </div>
       </div>
       {expanded && (
-        <div className={styles.pinnedSessionList}>
+        <SessionList className={styles.pinnedSessionList} scope={sortBy}>
           {failed && (
             <button
               className={styles.retry}
@@ -831,7 +832,7 @@ export function RecentSessions({
               })}
             </button>
           )}
-        </div>
+        </SessionList>
       )}
     </section>
   );

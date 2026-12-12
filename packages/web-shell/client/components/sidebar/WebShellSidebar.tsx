@@ -202,6 +202,7 @@ import {
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
 import { SessionGroupSection } from './SessionGroupSection';
+import { SessionList } from './SessionList';
 import { SelectableSessionRow } from './SelectableSessionRow';
 import { SessionRenameEditor } from './SessionRenameEditor';
 import { SessionRowMeta, hasMobileSecondaryMeta } from './SessionRowMeta';
@@ -11859,14 +11860,15 @@ export function WebShellSidebar({
                             }
                           />
                           {ws.primary && projectExpanded ? (
-                            <div
+                            <SessionList
+                              scope={workspaceDrag ? null : sessionSort}
                               className={styles.workspaceSessionBody}
                               style={
                                 workspaceDrag ? { display: 'none' } : undefined
                               }
                             >
                               {body}
-                            </div>
+                            </SessionList>
                           ) : null}
                         </div>
                       ))}

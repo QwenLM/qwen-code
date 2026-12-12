@@ -51,6 +51,7 @@ import {
 } from './workspaceExpansion';
 import { sshWorkspaceLabel, workspaceLabel } from '../../utils/workspace';
 import { SessionGroupSection } from './SessionGroupSection';
+import { SessionList } from './SessionList';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import {
   mergeSessionContentHits,
@@ -1427,7 +1428,12 @@ export function WorkspaceSection({
       {renderSessions &&
         (expanded || Boolean(searchQuery.trim())) &&
         !disabled && (
-          <div
+          <SessionList
+            scope={
+              searchActive || temporarilyCollapsed
+                ? null
+                : `${sourceType}:${sortBy}`
+            }
             className={styles.sessions}
             style={temporarilyCollapsed ? { display: 'none' } : undefined}
           >
@@ -1678,7 +1684,7 @@ export function WorkspaceSection({
                 )}
               </>
             )}
-          </div>
+          </SessionList>
         )}
     </div>
   );
