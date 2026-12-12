@@ -20,6 +20,12 @@ import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channe
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
+import { postDaemonJsonNoTimeout } from './restJson.js';
+import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
+import type {
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionResult,
+} from './titleSuggestionTypes.js';
 import {
   isDaemonSessionPrInfo,
   refreshWorkspaceSessionPr as refreshPr,
@@ -384,7 +390,6 @@ import type {
 import { parseNamedSseStream, parseSseStream, SseFramingError } from './sse.js';
 import {
   parseArtifactLibraryStreamEvent,
-  parseSessionGenerationEvent,
   parseSessionSearchStreamEvent,
 } from './stream-event-parsers.js';
 import type {
@@ -5144,6 +5149,41 @@ export class DaemonClient {
     );
     if (!res.ok) throw await this.failOnError(res, 'POST /session/:id/recap');
     return (await res.json()) as DaemonSessionRecapResult;
+  }
+
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return postDaemonJsonNoTimeout(
+      this.restPostContext(),
+      `/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /session/:id/title/suggest',
+      opts,
+    );
+  }
+
+  async suggestStandaloneSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
+    return postDaemonJsonNoTimeout(
+      this.restPostContext(),
+      `/standalone/sessions/${urlEncode(sessionId)}/title/suggest`,
+      'POST /standalone/sessions/:id/title/suggest',
+      opts,
+    );
+  }
+
+  /** @internal */
+  restPostContext() {
+    return {
+      baseUrl: this.baseUrl,
+      fetch: this._fetch,
+      headers: this.headers.bind(this),
+      failOnError: this.failOnError.bind(this),
+    };
   }
 
   /**
@@ -10174,6 +10214,18 @@ export class WorkspaceDaemonClient {
       sessionId,
       metadata,
       clientId,
+    );
+  }
+
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return postDaemonJsonNoTimeout(
+      this.client.restPostContext(),
+      `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /workspaces/:workspace/session/:id/title/suggest',
+      opts,
     );
   }
 
