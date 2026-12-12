@@ -364,6 +364,7 @@ export class SubSessionLaunchRefusal extends Error {
   constructor(
     readonly code:
       | 'too_many'
+      | 'session_not_found'
       | 'parent_not_persisted'
       | 'unauthorized'
       | 'approval_mode_incompatible',
@@ -831,6 +832,7 @@ function linkedCompletionNotification(
   label: string,
   remote: Record<string, unknown> | undefined,
   lostContactNote: string,
+  taskId = sessionId,
 ): BridgeBackgroundNotification {
   const remoteStatus = remote?.['status'];
   const status =
@@ -854,7 +856,7 @@ function linkedCompletionNotification(
         'The linked daemon did not provide a readable result.');
   const modelTextPrefix = [
     '<task-notification>',
-    `<task-id>${escapeXml(sessionId)}</task-id>`,
+    `<task-id>${escapeXml(taskId)}</task-id>`,
     `<status>${status}</status>`,
     `<summary>Sub-session &quot;${escapeXml(label)}&quot; ${statusText}.</summary>`,
     `<daemon>${escapeXml(link)}</daemon>`,
@@ -872,7 +874,7 @@ function linkedCompletionNotification(
         : sessionId
     } on daemon "${link}": ${statusText}.`,
     modelText: formatSentCompletionModelText(modelTextPrefix, result),
-    taskId: sessionId,
+    taskId,
     status,
     kind: 'agent',
     ...(label.trim() ? { label } : {}),
@@ -1540,18 +1542,18 @@ export function createSubSessionLauncher(
 
   /**
    * Restore an existing session in this workspace, so a follow-up prompt can
-   * be queued on it. Any session but the caller itself can be named; its
-   * metadata comes from the live entry or, for one that was reaped, from its
-   * transcript, and the session keeps its own lineage.
+   * be queued on it. A linked caller can only continue its own child.
+   * Local follow-ups may name any other session and keep its lineage.
    */
   const resumeExistingSession = async (
     bridge: AcpSessionBridge,
     sessionId: string,
     callerSessionId: string,
     byPerson: boolean,
+    linked: boolean,
   ): Promise<{
     session: BridgeSession;
-    assertWorktreeReady(sessionId: string): void;
+    assertTargetReady(sessionId: string): void;
   }> => {
     if (sessionId === normalizeSessionIdForLookup(callerSessionId)) {
       throw new Error('A session cannot send a message to itself.');
@@ -1561,7 +1563,14 @@ export function createSubSessionLauncher(
       runtimeBaseDir,
       ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
     });
-    const storedId = await resolveSessionIdForRestore(service, sessionId);
+    const unavailable = () =>
+      new SubSessionLaunchRefusal(
+        'session_not_found',
+        'No active sub-session for this caller in the target workspace.',
+      );
+    const storedId = linked
+      ? sessionId
+      : await resolveSessionIdForRestore(service, sessionId);
     let metadata:
       | { parentSessionId?: string; sourceType?: string; sourceId?: string }
       | undefined;
@@ -1580,12 +1589,26 @@ export function createSubSessionLauncher(
       };
     } catch (error) {
       if (!(error instanceof SessionNotFoundError)) throw error;
-      if (storedId !== undefined) {
-        metadata = await service.readCreationMetadataIfReadable(
-          storedId,
-          'active',
-        );
+    }
+    // The grant-scoped parent written by B is the authority, even on a warm
+    // attach. A caller-supplied id alone cannot claim a local session.
+    if (linked) {
+      const stored =
+        (await service.getSessionLocation(sessionId)) === 'active'
+          ? await service.readCreationMetadataIfReadable(sessionId, 'active')
+          : undefined;
+      if (
+        stored?.parentSessionId !== callerSessionId ||
+        stored.sourceType !== SUB_SESSION_SOURCE_TYPE
+      ) {
+        throw unavailable();
       }
+      metadata = stored;
+    } else if (!isLive && storedId !== undefined) {
+      metadata = await service.readCreationMetadataIfReadable(
+        storedId,
+        'active',
+      );
     }
     if (!metadata) {
       throw new Error(
@@ -1629,7 +1652,18 @@ export function createSubSessionLauncher(
       result.state === 'valid' ? [result.session.worktreePath] : [],
     );
     let checkedRoot: string | undefined;
-    const assertWorktreeReady = (targetId: string) => {
+    const assertTargetReady = (targetId: string) => {
+      if (linked) {
+        const live = bridge.getSessionSummary(targetId);
+        if (
+          targetId !== sessionId ||
+          live.workspaceCwd !== boundWorkspace ||
+          live.parentSessionId !== callerSessionId ||
+          live.sourceType !== SUB_SESSION_SOURCE_TYPE
+        ) {
+          throw unavailable();
+        }
+      }
       if (!sidecarsUnchanged()) {
         throw new Error(
           'The destination worktree changed. Retry the follow-up.',
@@ -1658,13 +1692,13 @@ export function createSubSessionLauncher(
     };
     // Recheck live targets after reading storage. If one closed in the
     // meantime, do not let the bridge fall back to restoring it cold.
-    if (isLive) assertWorktreeReady(sessionId);
+    if (isLive) assertTargetReady(sessionId);
     const session = await bridge.resumeSession({
       sessionId,
       workspaceCwd: boundWorkspace,
       ...metadata,
     });
-    return { session, assertWorktreeReady };
+    return { session, assertTargetReady };
   };
 
   const run = async (
@@ -1877,16 +1911,17 @@ export function createSubSessionLauncher(
     let promptAdmission: Promise<void> | undefined;
     const prepareAndQueue = async (): Promise<BridgeSession> => {
       let sub: BridgeSession;
-      let assertWorktreeReady: (() => void) | undefined;
+      let assertTargetReady: (() => void) | undefined;
       if (followUpSessionId !== undefined) {
         const resumed = await resumeExistingSession(
           bridge,
           followUpSessionId,
           info.callerSessionId,
           byPerson,
+          remote?.link !== undefined,
         );
         sub = resumed.session;
-        assertWorktreeReady = () => resumed.assertWorktreeReady(sub.sessionId);
+        assertTargetReady = () => resumed.assertTargetReady(sub.sessionId);
         // The bridge keys the session by the id it resumed, which can differ
         // in spelling from the one the caller passed.
         if (sub.clientId !== undefined) {
@@ -2048,7 +2083,7 @@ export function createSubSessionLauncher(
       const sessionId = sub.sessionId;
       // Without the marker on disk, a restart would let the child delegate
       // again and lose where it came from.
-      if (remote?.link && sub.parentSessionPersisted !== true) {
+      if (remote?.link && !reusing && sub.parentSessionPersisted !== true) {
         throw new SubSessionLaunchRefusal(
           'parent_not_persisted',
           'The sub-session could not record where it came from; it was not used.',
@@ -2160,7 +2195,7 @@ export function createSubSessionLauncher(
           sessionId,
         );
         assertLocalCurrent?.();
-        assertWorktreeReady?.();
+        assertTargetReady?.();
         if (remote && stopAc.signal.aborted) {
           throw new Error('The target workspace stopped before dispatch.');
         }
@@ -2231,10 +2266,10 @@ export function createSubSessionLauncher(
                     }
                   : {}),
                 ...dispatchApproval,
-                assertCanDispatch: assertWorktreeReady
+                assertCanDispatch: assertTargetReady
                   ? () => {
                       assertApprovalCurrent?.();
-                      assertWorktreeReady();
+                      assertTargetReady();
                     }
                   : assertApprovalCurrent,
               },
@@ -3032,13 +3067,9 @@ export function createSubSessionLauncher(
     } = info;
     const report = outgoingReport(info.callerSessionId);
     if (daemon !== undefined) {
-      if (
-        byPerson ||
-        workspace === undefined ||
-        local.sessionId !== undefined
-      ) {
+      if (byPerson || workspace === undefined) {
         throw new Error(
-          'A sub-session on another daemon needs a workspace there and cannot follow up a session.',
+          'A sub-session on another daemon requires a tool call and a workspace there.',
         );
       }
       return runOnLinkedDaemon(
@@ -3167,6 +3198,7 @@ export function createSubSessionLauncher(
       link,
       target.workspace,
       stopAc.signal,
+      local.sessionId !== undefined,
     );
     if (
       !target.workspaceGeneration ||
@@ -3225,6 +3257,7 @@ export function createSubSessionLauncher(
       approvalMode: callerApproval.mode,
       callerSessionId,
       callerWorkspaceCwd: boundWorkspace,
+      ...(local.sessionId !== undefined ? { sessionId: local.sessionId } : {}),
       ...(title ? { callerTitle: title } : {}),
       ...(name ? { name } : {}),
       ...(local.model ? { model: local.model } : {}),
@@ -3232,6 +3265,7 @@ export function createSubSessionLauncher(
 
     return new Promise<CreateSubSessionResult>((resolve, reject) => {
       let sessionId: string | undefined;
+      let taskId: string | undefined;
       let workspaceCwd = binding.workspaceCwd;
       let answered = false;
       let firstTurnSeen = false;
@@ -3278,9 +3312,10 @@ export function createSubSessionLauncher(
             case 'accepted': {
               if (sessionId !== undefined) return;
               sessionId = event.sessionId;
+              taskId = local.sessionId !== undefined ? event.taskId : sessionId;
               workspaceCwd = event.workspaceCwd;
               record?.started({
-                id: sessionId,
+                id: taskId ?? sessionId,
                 sessionId,
                 workspaceCwd,
                 label,
@@ -3290,7 +3325,7 @@ export function createSubSessionLauncher(
                 workspaceGeneration: event.workspaceGeneration,
               });
               if (sent) {
-                answer({ sessionId, workspaceCwd, taskId: sessionId });
+                answer({ sessionId, workspaceCwd, taskId });
                 return;
               }
               // Bounded here too, whatever the target does.
@@ -3343,6 +3378,7 @@ export function createSubSessionLauncher(
                   label,
                   event.notification,
                   '',
+                  taskId,
                 ),
               );
               return;
@@ -3370,6 +3406,7 @@ export function createSubSessionLauncher(
                   label,
                   undefined,
                   ended,
+                  taskId,
                 ),
               );
             }
@@ -3399,6 +3436,7 @@ export function createSubSessionLauncher(
                   label,
                   undefined,
                   `${message}${note}`,
+                  taskId,
                 ),
               );
             }
