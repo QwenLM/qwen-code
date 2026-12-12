@@ -1,16 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import {
-  FolderClosedIcon,
-  FolderOpenIcon,
-  LibraryBigIcon,
-  SquarePenIcon,
-} from 'lucide-react';
+import { LibraryBigIcon, SquarePenIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { Button } from '../ui/button';
-import {
-  readWorkspaceExpanded,
-  writeWorkspaceExpanded,
-} from '../sidebar/workspaceExpansion';
+import { ShowMoreButton } from '../../sidebar-core/ShowMoreButton';
+import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
@@ -204,14 +196,12 @@ export function ManagedWorkspaceNavigation({
         <p className={sectionStyles.empty}>{t('managed.workspaceEmpty')}</p>
       )}
       {nextCursor && (
-        <Button
-          variant="ghost"
+        <ShowMoreButton
           disabled={loading}
           onClick={() => void loadMore()}
-          aria-label={`${t('managed.more')} ${t('managed.workspaceLabel')}`}
-        >
-          {t('managed.more')} · {t('managed.workspaceLabel')}
-        </Button>
+          ariaLabel={`${t('managed.more')} ${t('managed.workspaceLabel')}`}
+          label={`${t('managed.more')} · ${t('managed.workspaceLabel')}`}
+        />
       )}
     </>
   );
@@ -247,94 +237,68 @@ function ManagedWorkspaceGroup({
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(() =>
-    readWorkspaceExpanded(storageKey),
-  );
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
   );
-  useEffect(() => {
-    if (active && containsSelection) setExpanded(true);
-  }, [active, containsSelection, sessionId]);
-  const open = expanded || searchActive;
-  const Icon = open ? FolderOpenIcon : FolderClosedIcon;
   return (
-    <div
-      className={sectionStyles.section}
-      data-managed-workspace={workspaceId ?? ''}
+    <WorkspaceGroup
+      storageKey={storageKey}
+      revealWhen={active && containsSelection}
+      revealKey={sessionId}
+      searchActive={searchActive}
+      label={label}
+      labelTitle={workspaceId}
+      sectionProps={{ 'data-managed-workspace': workspaceId ?? '' }}
+      headerRowProps={{ className: 'group/managed-workspace' }}
+      headerActions={
+        workspaceId &&
+        (onSelectWorkspace || (onOpenArtifactLibrary && canOpenLibrary)) ? (
+          <div
+            className={`${sidebarStyles.workspaceHeaderActions} invisible group-hover/managed-workspace:visible group-focus-within/managed-workspace:visible [@media(pointer:coarse)]:visible`}
+          >
+            {onOpenArtifactLibrary && canOpenLibrary && (
+              <button
+                type="button"
+                className={sidebarStyles.workspaceHeaderAction}
+                aria-label={`${t('managed.artifactLibrary.title')}: ${label}`}
+                title={t('managed.artifactLibrary.title')}
+                onClick={() => onOpenArtifactLibrary(workspaceId, label)}
+              >
+                <LibraryBigIcon
+                  size={16}
+                  strokeWidth={1.2}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+            {onSelectWorkspace && (
+              <button
+                type="button"
+                className={sidebarStyles.workspaceHeaderAction}
+                disabled={!canCreate}
+                aria-label={`${t('sidebar.newTask')}: ${label}`}
+                title={t('sidebar.newTask')}
+                onClick={() => onSelectWorkspace(workspaceId)}
+              >
+                <SquarePenIcon size={16} strokeWidth={1.2} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        ) : undefined
+      }
+      isEmpty={!sessions.length}
+      emptyLabel={t('sidebar.noSessions')}
     >
-      <div className={`${sectionStyles.headerRow} group/managed-workspace`}>
-        <button
-          type="button"
-          className={sectionStyles.header}
-          aria-expanded={open}
-          onClick={() => {
-            const next = !expanded;
-            setExpanded(next);
-            writeWorkspaceExpanded(storageKey, next);
-          }}
-        >
-          <Icon size={14} strokeWidth={1.4} aria-hidden="true" />
-          <span className={sectionStyles.name} title={workspaceId}>
-            {label}
-          </span>
-        </button>
-        {workspaceId &&
-          (onSelectWorkspace || (onOpenArtifactLibrary && canOpenLibrary)) && (
-            <div
-              className={`${sidebarStyles.workspaceHeaderActions} invisible group-hover/managed-workspace:visible group-focus-within/managed-workspace:visible [@media(pointer:coarse)]:visible`}
-            >
-              {onOpenArtifactLibrary && canOpenLibrary && (
-                <button
-                  type="button"
-                  className={sidebarStyles.workspaceHeaderAction}
-                  aria-label={`${t('managed.artifactLibrary.title')}: ${label}`}
-                  title={t('managed.artifactLibrary.title')}
-                  onClick={() => onOpenArtifactLibrary(workspaceId, label)}
-                >
-                  <LibraryBigIcon
-                    size={16}
-                    strokeWidth={1.2}
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-              {onSelectWorkspace && (
-                <button
-                  type="button"
-                  className={sidebarStyles.workspaceHeaderAction}
-                  disabled={!canCreate}
-                  aria-label={`${t('sidebar.newTask')}: ${label}`}
-                  title={t('sidebar.newTask')}
-                  onClick={() => onSelectWorkspace(workspaceId)}
-                >
-                  <SquarePenIcon
-                    size={16}
-                    strokeWidth={1.2}
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-            </div>
-          )}
-      </div>
-      {open && (
-        <div className={sectionStyles.sessions}>
-          {sessions.map((session) => (
-            <ManagedSessionNavigationRow
-              key={session.sessionId}
-              session={session}
-              active={active && sessionId === session.sessionId}
-              workspaceLabel={label}
-              onSelect={() => onSelectSession(session.sessionId, workspaceId)}
-              actions={renderSessionActions?.(session)}
-            />
-          ))}
-          {!sessions.length && (
-            <p className={sectionStyles.empty}>{t('sidebar.noSessions')}</p>
-          )}
-        </div>
-      )}
-    </div>
+      {sessions.map((session) => (
+        <ManagedSessionNavigationRow
+          key={session.sessionId}
+          session={session}
+          active={active && sessionId === session.sessionId}
+          workspaceLabel={label}
+          onSelect={() => onSelectSession(session.sessionId, workspaceId)}
+          actions={renderSessionActions?.(session)}
+        />
+      ))}
+    </WorkspaceGroup>
   );
 }

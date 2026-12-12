@@ -1,5 +1,12 @@
-import { EllipsisVerticalIcon, MoreHorizontalIcon } from 'lucide-react';
+import { MoreHorizontalIcon } from 'lucide-react';
+import { useContext, useState } from 'react';
+import {
+  SidebarActionSheet,
+  type SidebarSheetAction,
+} from '../../sidebar-core/SidebarActionSheet';
+import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
+import { SessionMenuTrigger } from '../../sidebar-core/SessionActions';
 import { Button } from '../ui/button';
 import {
   DropdownMenu,
@@ -8,7 +15,6 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { DialogShell } from '../dialogs/DialogShell';
-import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import type {
   ManagedAgentSessionSummary,
   ManagedLifecycleAction,
@@ -70,19 +76,92 @@ export function ManagedSessionActions({
   const canManage = Object.entries(session.capabilities).some(
     ([key, value]) => key.startsWith('session') && value === true,
   );
+  const sheet = useContext(ManagedSheetContext);
+  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   if (!actions.length && !onExport && !state && !onRename) return null;
+  const disabled = Boolean(state?.canConfirm || state?.busy);
+  const confirm =
+    state?.canConfirm && !state.busy && (canManage || state.status !== 'failed')
+      ? t(
+          state.status === 'failed'
+            ? 'managed.lifecycle.retry'
+            : 'managed.lifecycle.confirm',
+        )
+      : undefined;
+  if (sidebar && sheet) {
+    const items: SidebarSheetAction[] = [];
+    if (onRename)
+      items.push({
+        id: 'rename',
+        icon: null,
+        label: t('sidebar.rename'),
+        disabled,
+        opensDialog: true,
+        onSelect: onRename,
+      });
+    if (confirm)
+      items.push({
+        id: 'confirm',
+        icon: null,
+        label: confirm,
+        onSelect: () => onConfirm(session.sessionId),
+      });
+    for (const action of actions)
+      items.push({
+        id: action,
+        icon: null,
+        label: t(`managed.lifecycle.${action}`),
+        disabled,
+        destructive: action === 'delete',
+        opensDialog: ['close', 'close_archive', 'delete'].includes(action),
+        onSelect: () => onAction(session, action),
+      });
+    if (onExport)
+      for (const format of ['html', 'md'] as const)
+        items.push({
+          id: format,
+          icon: null,
+          label: t(
+            format === 'html' ? 'managed.exportHtml' : 'managed.exportMarkdown',
+          ),
+          disabled: exporting,
+          onSelect: () => onExport(session.sessionId, format),
+        });
+    return (
+      <>
+        <SessionMenuTrigger
+          aria-label={`${t('managed.sessionActions')}: ${session.title}`}
+          title={t('sidebar.moreActions')}
+          aria-haspopup="dialog"
+          onClick={(event) => setTrigger(event.currentTarget)}
+        />
+        <SidebarActionSheet
+          open={Boolean(trigger)}
+          onOpenChange={(open) => {
+            if (!open) setTrigger(null);
+          }}
+          targetId={session.sessionId}
+          label={session.title || session.sessionId}
+          actions={items}
+          returnFocusEl={trigger}
+          details={
+            <>
+              {exporting && <p>{t('managed.exporting')}</p>}
+              {state && <p>{t(`managed.lifecycle.${state.status}`)}</p>}
+            </>
+          }
+        />
+      </>
+    );
+  }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         {sidebar ? (
-          <button
-            type="button"
-            className={sidebarStyles.sessionActionButton}
+          <SessionMenuTrigger
             aria-label={`${t('managed.sessionActions')}: ${session.title}`}
             title={t('sidebar.moreActions')}
-          >
-            <EllipsisVerticalIcon aria-hidden="true" />
-          </button>
+          />
         ) : (
           <Button
             type="button"
@@ -99,10 +178,7 @@ export function ManagedSessionActions({
         className={onExport ? 'w-72 max-w-[calc(100vw-1rem)]' : undefined}
       >
         {onRename && (
-          <DropdownMenuItem
-            disabled={Boolean(state?.canConfirm || state?.busy)}
-            onSelect={onRename}
-          >
+          <DropdownMenuItem disabled={disabled} onSelect={onRename}>
             {t('sidebar.rename')}
           </DropdownMenuItem>
         )}
@@ -114,21 +190,15 @@ export function ManagedSessionActions({
             {t(`managed.lifecycle.${state.status}`)}
           </DropdownMenuItem>
         )}
-        {state?.canConfirm &&
-          !state.busy &&
-          (canManage || state.status !== 'failed') && (
-            <DropdownMenuItem onSelect={() => onConfirm(session.sessionId)}>
-              {t(
-                state.status === 'failed'
-                  ? 'managed.lifecycle.retry'
-                  : 'managed.lifecycle.confirm',
-              )}
-            </DropdownMenuItem>
-          )}
+        {confirm && (
+          <DropdownMenuItem onSelect={() => onConfirm(session.sessionId)}>
+            {confirm}
+          </DropdownMenuItem>
+        )}
         {actions.map((action) => (
           <DropdownMenuItem
             key={action}
-            disabled={Boolean(state?.canConfirm || state?.busy)}
+            disabled={disabled}
             onSelect={() => onAction(session, action)}
           >
             {t(`managed.lifecycle.${action}`)}

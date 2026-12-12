@@ -71,6 +71,8 @@ describe('Managed session navigation row', () => {
 
   it('keeps mouse and keyboard actions independent from opening the session', async () => {
     const action = vi.fn();
+    const rowDoubleClick = vi.fn();
+    document.body.addEventListener('dblclick', rowDoubleClick);
     props.actions = <button onClick={action}>Action</button>;
     await render();
     await act(async () => {
@@ -80,9 +82,14 @@ describe('Managed session navigation row', () => {
         .dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
         );
+      container
+        .querySelector('button')!
+        .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     });
+    document.body.removeEventListener('dblclick', rowDoubleClick);
     expect(action).toHaveBeenCalledOnce();
     expect(props.onSelect).not.toHaveBeenCalled();
+    expect(rowDoubleClick).not.toHaveBeenCalled();
     expect(row().getAttribute('aria-current')).toBe('page');
     await act(async () => {
       row().click();

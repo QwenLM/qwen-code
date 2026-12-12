@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Sidebar parity — Managed host-slot harness</title>
+    <style>
+      body {
+        margin: 0;
+        height: 100vh;
+        display: flex;
+      }
+      /* Test host chrome: a navigation column comparable to the Daemon
+         sidebar's 300px default so row geometry is measured at equal width.
+         On phone widths it mirrors the Daemon drawer's 85% band. */
+      #host-nav-slot {
+        flex: 0 0 auto;
+        width: 300px;
+        height: 100%;
+        overflow-y: auto;
+        border-inline-end: 1px solid rgba(128, 128, 128, 0.35);
+        /* Test host chrome: a real embedding host paints its own nav column
+           background; model a theme-consistent one so rows stay readable. */
+        background: #f7f8fa;
+      }
+      #host-nav-slot[data-theme='dark'] {
+        background: #101418;
+      }
+      @media (max-width: 480px) {
+        #host-nav-slot {
+          width: 85vw;
+        }
+      }
+      #root {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./sidebar-parity-managed.tsx"></script>
+  </body>
+</html>
