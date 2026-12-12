@@ -103,11 +103,12 @@
 
 - **文件行数棘轮**：`chatRecordingService.ts`、`sessionService.ts`、`session-transcript-reader.ts`、`client.ts`、`config.ts` 均受 `scripts/ts-file-size-ratchet.json` 约束。将 sidecar 读写与辅助逻辑收敛在 `session-attribution-sidecar.ts` 可保证所有改动文件均不突破棘轮上限。
 - **跨版本降级回切**：若会话在新版本写入 `.attribution.json` 后降级到旧版本（向 `.jsonl` 追加较新快照）再升级回新版本，sidecar 会优先被读取直到下一次回合覆写。鉴于归因属辅助元数据且正常升级不会再向 `.jsonl` 追加快照，此权衡可接受。
-- **与 PR #20110 的冲突面**：刻意避开 PR #20110 在 `client.ts`、`config.ts`、`commitAttribution.ts` 中对 `CommitAttributionService` 实例化改造的改动行，保持双向无冲突合并。
+- **与 PR #20110 的冲突面**：初版刻意避开 PR #20110 在 `client.ts`、`config.ts`、`commitAttribution.ts` 中对 `CommitAttributionService` 实例化改造的改动行，保持双向无冲突合并。
+- **#20110 落地后的融合**：本 PR 开放期间 #20110 已合入 main，因此本分支合入该提交，并在唯一的 `client.ts` 冲突处保留双方语义：恢复仍经 `resolveRestoredAttributionSnapshot` 按「sidecar 优先于旧记录」解析，解析出的快照交给 `config.getCommitAttributionService()` 的按会话服务，而非进程级单例。sidecar 负责提供值，#20110 负责决定归属哪个会话。
 
 ## 验证计划
 
-1. `packages/core/src/services/session-attribution-sidecar.test.ts`：覆盖 sidecar 读写往返、软链/目录/FIFO 加固（含「FIFO 内已缓冲合法载荷」这一臂——正是它让「必须是常规文件」这步承重）、读写两侧的字节上限、AbortSignal、best-effort close、写入串行化、`assertCanCommit` 围栏、EXDEV 搬运回退、`SessionTranscriptReader` 恢复优先级与回退、`SessionService` 归档/取消归档/冲突/删除、HEAD 与检查点 fork（旧格式源与仅 sidecar 源），以及畸形尾部旧记录跳过。
+1. `packages/core/src/services/session-attribution-sidecar.test.ts`：覆盖 sidecar 读写往返、软链/目录/FIFO 加固（含「FIFO 内已缓冲合法载荷」这一臂：字节可被完整读出并解析，但下一次非阻塞读在任何 EOF 之前抛 `EAGAIN`，helper 仍 fail-closed，因此 `fstat.isFile()` 属纵深防御）、读写两侧的字节上限、AbortSignal、best-effort close、写入串行化、`assertCanCommit` 围栏、EXDEV 搬运回退、`SessionTranscriptReader` 恢复优先级与回退、`SessionService` 归档/取消归档/冲突/删除、HEAD 与检查点 fork（旧格式源与仅 sidecar 源），以及畸形尾部旧记录跳过。
 2. `packages/core/src/services/session-attribution-sidecar.recording.test.ts`：在真实临时文件系统上驱动真实 `ChatRecordingService`——20 回合零 JSONL 膨胀验证、Managed sink 保持不变、新格式与已升级旧会话的 rewind 失效、转录被外部改动后 leased 写入被拒、archive/lease 围栏，以及 `restoreToolBranch` 不留下归因行或陈旧 sidecar。
 3. 更新 `packages/core/src/services/chatRecordingService.test.ts` 与 `packages/core/src/config/config.test.ts`。
 4. 回归套件：`sessionService.test.ts`、`session-transcript-reader.test.ts`、`client.test.ts`、`managed-session-record-sink.test.ts`、`persisted-session-list-cache.test.ts`。

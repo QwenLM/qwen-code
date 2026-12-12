@@ -122,7 +122,6 @@ import {
 
 // Services
 import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { resolveRestoredAttributionSnapshot } from '../services/session-attribution-sidecar.js';
 import type {
   NotificationRecordPayload,
@@ -1034,9 +1033,9 @@ export class LlmClient {
     );
     if (lastSnapshot) {
       try {
-        CommitAttributionService.getInstance().restoreFromSnapshot(
-          lastSnapshot,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .restoreFromSnapshot(lastSnapshot);
         debugLogger.debug('Restored attribution state from session snapshot');
       } catch {
         debugLogger.warn('Failed to restore attribution snapshot');
@@ -4948,13 +4947,12 @@ export class LlmClient {
         // turn. Counting them inflates the "N-shotted" label in the PR
         // attribution trailer (one user message becomes "10-shotted" when it
         // triggered ten tool calls).
-        const attributionService = CommitAttributionService.getInstance();
         // A prompt a Mod submitted is not one the user typed either.
         if (
           messageType === SendMessageType.UserQuery &&
           options?.submittedByMod === undefined
         ) {
-          attributionService.incrementPromptCount();
+          this.config.getCommitAttributionService?.().incrementPromptCount();
         }
 
         // record user/cron message for session management
@@ -5023,11 +5021,9 @@ export class LlmClient {
         // Attribution snapshots are recorded on every non-retry turn. File
         // history snapshots are created only at UserQuery boundaries; later
         // tool edits update that latest snapshot through trackEdit().
-        this.config
-          .getChatRecordingService()
-          ?.recordAttributionSnapshot(
-            CommitAttributionService.getInstance().toSnapshot(),
-          );
+        const snap = this.config.getCommitAttributionService?.().toSnapshot();
+        const recorder = this.config.getChatRecordingService();
+        if (snap) recorder?.recordAttributionSnapshot(snap);
 
         this.sessionTurnCount++;
 
@@ -6051,7 +6047,9 @@ export class LlmClient {
         const contextUsage = buildContextUsage(
           this.config.getContentGeneratorConfig()?.contextWindowSize ??
             DEFAULT_TOKEN_LIMIT,
-          uiTelemetryService.getLastPromptTokenCount(),
+          this.getChat().peekLastPromptTokenCount?.(
+            Boolean(options?.modelOverride),
+          ) ?? 0,
         );
 
         const response = await messageBus.request<

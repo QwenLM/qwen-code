@@ -431,7 +431,11 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
    */
   async function acquireShardForFreshSession(
     engine: BridgeExecutionEngine | undefined = defaultEngine,
-  ): Promise<{ channel: HarnessChannel; releaseReservation: () => void }> {
+  ): Promise<{
+    channel: HarnessChannel;
+    releaseReservation: () => void;
+    channelPath?: 'reused' | 'joined' | 'spawned_on_request';
+  }> {
     if (!shardingEnabled || engine !== undefined) {
       return {
         channel: await ensureChannel(engine),
@@ -453,8 +457,34 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         : {}),
     });
     if (chosen) {
-      return { channel: chosen, releaseReservation: reserveLiveShard(chosen) };
+      return {
+        channel: chosen,
+        releaseReservation: reserveLiveShard(chosen),
+        channelPath: 'reused',
+      };
     }
+
+    const fallbackOnCapacityExceeded = (
+      err: unknown,
+    ):
+      | {
+          channel: HarnessChannel;
+          releaseReservation: () => void;
+          channelPath: 'reused';
+        }
+      | undefined => {
+      if (!(err instanceof AcpChildCapacityExceededError)) return undefined;
+      const fallback = selectFallbackHealthyShard(buildShardCandidates());
+      if (!fallback) return undefined;
+      writeStderrLine(
+        `qwen serve: ACP child capacity reached (${err.committedAcpChildren}/${err.maxConcurrentChildren}); falling back to healthy shard ${fallback.id}`,
+      );
+      return {
+        channel: fallback,
+        releaseReservation: reserveLiveShard(fallback),
+        channelPath: 'reused',
+      };
+    };
 
     const pending = shardStartups.tryReserve(maxSessionsPerChild);
     if (pending) {
@@ -463,23 +493,17 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         if (!started.isDying && channelLifecycle.has(started)) {
           const releaseLive = reserveLiveShard(started);
           pending.release();
-          return { channel: started, releaseReservation: releaseLive };
+          return {
+            channel: started,
+            releaseReservation: releaseLive,
+            channelPath: 'joined',
+          };
         }
         pending.release();
       } catch (err) {
         pending.release();
-        if (err instanceof AcpChildCapacityExceededError) {
-          const fallback = selectFallbackHealthyShard(buildShardCandidates());
-          if (fallback) {
-            writeStderrLine(
-              `qwen serve: ACP child capacity reached (${err.committedAcpChildren}/${err.maxConcurrentChildren}); falling back to healthy shard ${fallback.id}`,
-            );
-            return {
-              channel: fallback,
-              releaseReservation: reserveLiveShard(fallback),
-            };
-          }
-        }
+        const fallback = fallbackOnCapacityExceeded(err);
+        if (fallback) return fallback;
         throw err;
       }
     }
@@ -490,21 +514,15 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       const started = await startedPromise;
       const releaseLive = reserveLiveShard(started);
       reservation.release();
-      return { channel: started, releaseReservation: releaseLive };
+      return {
+        channel: started,
+        releaseReservation: releaseLive,
+        channelPath: 'spawned_on_request',
+      };
     } catch (err) {
       reservation.release();
-      if (err instanceof AcpChildCapacityExceededError) {
-        const fallback = selectFallbackHealthyShard(buildShardCandidates());
-        if (fallback) {
-          writeStderrLine(
-            `qwen serve: ACP child capacity reached (${err.committedAcpChildren}/${err.maxConcurrentChildren}); falling back to healthy shard ${fallback.id}`,
-          );
-          return {
-            channel: fallback,
-            releaseReservation: reserveLiveShard(fallback),
-          };
-        }
-      }
+      const fallback = fallbackOnCapacityExceeded(err);
+      if (fallback) return fallback;
       throw err;
     }
   }
@@ -600,7 +618,14 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       return channelLifecycle.starting;
     },
     currentFor: channelLifecycle.currentFor,
-    startingFor: channelLifecycle.startingFor,
+    startingFor(engine?: BridgeExecutionEngine) {
+      return (
+        channelLifecycle.startingFor(engine) ??
+        (shardingEnabled && engine === undefined
+          ? shardStartups.startups().next().value
+          : undefined)
+      );
+    },
     startups: allStartups,
     shardingEnabled,
     acquireShardForFreshSession,

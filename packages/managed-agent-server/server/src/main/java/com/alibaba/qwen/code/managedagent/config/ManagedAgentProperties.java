@@ -89,6 +89,7 @@ public class ManagedAgentProperties
     private final Channels channels = new Channels();
     private final EventTransport eventTransport = new EventTransport();
     private final Telemetry telemetry = new Telemetry();
+    private final ActionParking actionParking = new ActionParking();
     private String agentRevision = "1";
     private boolean sideQueriesEnabled;
     // The tool profiles a stored AgentDefinition may select (D8c-1).
@@ -111,6 +112,23 @@ public class ManagedAgentProperties
     // Null on a plain `new`; the sweep then falls back to magnitude bands.
     @Getter(AccessLevel.NONE)
     private Environment environment;
+
+    @Getter
+    @Setter
+    public static class ActionParking {
+        private boolean enabled;
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration idleDelay = Duration.ofSeconds(60);
+
+        void validate() {
+            if (idleDelay == null || idleDelay.toMillis() < 1000
+                    || idleDelay.compareTo(Duration.ofMinutes(10)) > 0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.action-parking.idle-delay must be between 1s and 10m;"
+                                + " a suffix-less number binds as seconds, so write 60s rather than 60000");
+            }
+        }
+    }
 
     @Getter
     @Setter
@@ -390,9 +408,14 @@ public class ManagedAgentProperties
         applySessionStoreDefaults();
         applyClientFilesDefaults();
         applyHarnessCredentialsFile();
-        if (environment != null
-                && environment.getProperty("qwen.managed-agent.action-parking.enabled", Boolean.class, false)
-                && !environment.getProperty("qwen.managed-agent.wake-dispatch.enabled", Boolean.class, false)) {
+        boolean actionParkingEnabled = actionParking.isEnabled()
+                || (environment != null
+                        && environment.getProperty(
+                                "qwen.managed-agent.action-parking.enabled", Boolean.class, false));
+        if (actionParkingEnabled
+                && (environment == null
+                        || !environment.getProperty(
+                                "qwen.managed-agent.wake-dispatch.enabled", Boolean.class, false))) {
             throw new IllegalStateException(
                     "qwen.managed-agent.action-parking.enabled requires qwen.managed-agent.wake-dispatch.enabled");
         }
@@ -401,6 +424,7 @@ public class ManagedAgentProperties
         // boot, and the refusal message itself names the convention.
         warnOnSecondScaleOverrides();
         warnOnRetiredRetentionToggle();
+        actionParking.validate();
         if (runtimeBroker.getSsh().isEnabled() && (!harness.isWorkspaceFilesEnabled()
                 || runtimeBroker.getSsh().getNodes().isEmpty())) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
@@ -1238,6 +1262,13 @@ public class ManagedAgentProperties
         // The parent topic the per-Session LiteTopics (journal and public
         // envelopes alike) and the wake bootstrap LiteTopic live under.
         private String topic = "";
+        // Optional RocketMQ 5.x namespace (for example, an Aliyun RocketMQ instance namespace).
+        private String namespace = "";
+        // Whether the RocketMQ gRPC client uses TLS (matches rocketmq-client-java default).
+        private boolean sslEnabled = true;
+        // Optional RocketMQ ACL credentials; both must be set together or left blank.
+        private String accessKey = "";
+        private String secretKey = "";
         // The group the startup capability probe subscribes in; pre-created
         // as a LITE group bound to the topic like the lane groups.
         private String capabilityProbeGroup =
