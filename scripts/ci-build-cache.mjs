@@ -354,7 +354,12 @@ export async function main(argv) {
 
   const testTreeEnv = { ...process.env, QWEN_CI_TEST_TREE: '1' };
   const hashFile = join(cacheDir, HASHES);
-  const hasCache = existsSync(hashFile) && existsSync(join(cacheDir, TREE));
+  // Interrupted restores can leave both files on disk. Local builds have
+  // no Actions restore step and still reuse manually populated caches.
+  const hasCache =
+    process.env.QWEN_CI_TREE_RESTORED !== 'false' &&
+    existsSync(hashFile) &&
+    existsSync(join(cacheDir, TREE));
   if (scope) {
     const name = workspaceName(workspaces, scope);
     if (

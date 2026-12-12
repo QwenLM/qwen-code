@@ -799,6 +799,7 @@ jobs:
         timeout-minutes: 25
         env:
           DEV: 'true'
+          QWEN_CI_TREE_RESTORED: "${{ steps.build_cache.outcome == 'success' && steps.build_cache.outputs.cache-matched-key != '' }}"
         run: 'node scripts/ci-build-cache.mjs build .qwen-build-cache'
 
       # Full Linux runs check the same bundle the shards use, avoiding a

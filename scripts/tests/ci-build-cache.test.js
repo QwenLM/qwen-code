@@ -512,6 +512,9 @@ describe('ci-build-cache CLI', () => {
       expect(run('family').stdout).toBe(family);
       stage('tsconfig.json');
       expect(run('family').stdout).not.toBe(family);
+      env.QWEN_CI_TREE_RESTORED = 'false';
+      writeFileSync(join(cache, 'hashes.json'), '{');
+      expect(run('build', cache).calls).toContain('run build');
     } finally {
       fixture.cleanup();
     }
@@ -594,7 +597,17 @@ describe('ci-build-cache CLI', () => {
       expect(warm).toContain('pnpm -r --filter {./packages/cli} run build');
       expect(warm).not.toContain('generate-settings-schema');
       expect(warm).toContain('npm run bundle');
-      const partial = run('build', join(repo, '.missing')).calls;
+      const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+      const build = ci.jobs.test_build.steps.find(
+        (step) => step.name === 'Build',
+      );
+      expect(build.env.QWEN_CI_TREE_RESTORED).toBe(
+        "${{ steps.build_cache.outcome == 'success' && steps.build_cache.outputs.cache-matched-key != '' }}",
+      );
+      env.QWEN_CI_TREE_RESTORED = 'false';
+      writeFileSync(join(cache, 'tree.tgz'), 'truncated');
+      const partial = run('build', cache).calls;
+      expect(partial).toEqual(run('build', join(repo, '.missing')).calls);
       expect(partial).toContain(
         'pnpm -r --filter {./packages/cli} --filter {./packages/other} run build',
       );
