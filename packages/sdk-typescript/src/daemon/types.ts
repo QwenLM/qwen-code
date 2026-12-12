@@ -2400,11 +2400,12 @@ export interface DaemonRestartRecoveryContinueResult {
   interruption?: 'none' | 'interrupted_prompt' | 'interrupted_turn';
   code?: string;
   /**
-   * Discriminator for `restore_in_progress`: an ordinary in-flight restore, or
-   * an abandoned registration whose cleanup has not settled. Matches the
-   * single-session REST and ACP mappers.
+   * Discriminator for `restore_in_progress`: `restore_in_progress` for an
+   * ordinary in-flight restore, `awaiting_abandoned_cleanup` when an abandoned
+   * registration's cleanup has not settled. Matches the single-session REST and
+   * ACP mappers.
    */
-  reason?: string;
+  reason?: 'restore_in_progress' | 'awaiting_abandoned_cleanup';
   /**
    * Set only on `restore_in_progress` results. `daemon_draining` and
    * `session_archiving` are retryable in nature but carry no flag, matching the
