@@ -10,6 +10,7 @@ import {
   type ReactElement,
 } from 'react';
 import type {
+  DaemonSessionArtifact,
   DaemonTranscriptBlock,
   SessionSource,
   DaemonSessionAttachmentReference,
@@ -32,9 +33,12 @@ import {
 } from '../customization';
 import { ErrorBoundary } from './ErrorBoundary';
 import { MessageList } from './MessageList';
+import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
+import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { RootErrorFallback } from './RootErrorFallback';
 import {
   I18nProvider,
+  languageDirection,
   normalizeLanguage,
   useTranslator,
   type WebShellLanguage,
@@ -42,6 +46,7 @@ import {
 import { transcriptBlocksToLocalizedMessages } from '../adapters/localizedMessages';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { computeTodoDetails, computeTodoTimeline } from '../utils/todos';
+import { useShallowMemo } from '../hooks/useShallowMemo';
 import {
   ThemeProvider,
   WebShellThemeId,
@@ -75,7 +80,9 @@ export interface WebShellTranscriptProps {
     | 'zh-MO'
     | 'zh-mo'
     | 'ru'
-    | 'ru-ru';
+    | 'ru-ru'
+    | 'ar'
+    | 'ar-sa';
   className?: string;
   style?: CSSProperties;
   chatMaxWidth?: number;
@@ -97,6 +104,11 @@ export interface WebShellTranscriptProps {
   composerTagIcons?: WebShellComposerTagIconMap;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;
   artifact?: WebShellArtifactCustomization;
+  /**
+   * Artifacts keyed by the ID of the transcript block that starts each turn.
+   * Reuse the map while its contents are unchanged and pass a new map for updates.
+   */
+  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>;
   parseUserMessageContent?: UserMessageContentParser;
   renderUserMessageContent?: UserMessageContentRenderer;
   renderComposerTag?: ComposerTagRenderer;
@@ -160,7 +172,8 @@ function WebShellTranscriptContent({
   getAssistantSourcesIcon,
   onSourceOpen,
   composerTagIcons,
-  artifact,
+  artifact: artifactProp,
+  turnArtifacts,
   renderToolHeaderExtra,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -174,6 +187,7 @@ function WebShellTranscriptContent({
     !documentMode && (collapseCompletedTurns ?? true);
   const effectiveMarkdownTableMode = documentMode ? 'basic' : markdownTableMode;
   const resolvedLanguage = resolveLanguage(language);
+  const artifact = useShallowMemo(artifactProp);
   const t = useTranslator(resolvedLanguage);
   const messages = useMemo(
     () => transcriptBlocksToLocalizedMessages(blocks, t, documentMode),
@@ -262,6 +276,7 @@ function WebShellTranscriptContent({
       portalRoot.dataset.webShellShadcn = '';
       portalRoot.classList.toggle('dark', theme === WebShellThemeId.Dark);
       portalRoot.lang = resolvedLanguage;
+      portalRoot.dir = languageDirection(resolvedLanguage);
       for (let index = 0; index < computedStyle.length; index += 1) {
         const name = computedStyle[index];
         if (!name.startsWith('--')) continue;
@@ -285,7 +300,7 @@ function WebShellTranscriptContent({
     while (element) {
       observer.observe(element, {
         attributes: true,
-        attributeFilter: ['class', 'style', 'data-theme', 'lang'],
+        attributeFilter: ['class', 'style', 'data-theme', 'lang', 'dir'],
       });
       element = element.parentElement;
     }
@@ -309,45 +324,53 @@ function WebShellTranscriptContent({
                     timeline={todoTimeline}
                     details={todoDetails}
                   >
-                    {/* Embedded read-only transcript API (not the main chat):
-                      keep tool groups unmerged so hosts see the full record,
-                      independent of the main app's always-on compact view. */}
-                    <CompactModeContext.Provider value={false}>
-                      <div
-                        ref={rootRef}
-                        className={rootClassName}
-                        style={rootStyle}
-                        data-web-shell-root
-                        data-web-shell-shadcn
-                        data-transcript-render-mode={renderMode}
-                        data-document-expanded={
-                          documentMode ? String(documentExpanded) : undefined
-                        }
-                        lang={resolvedLanguage}
-                      >
+                    <DaemonStatusCardsContext.Provider
+                      value={DAEMON_STATUS_CARD_RENDERERS}
+                    >
+                      {/* Embedded read-only transcript API (not the main chat):
+                        keep tool groups unmerged so hosts see the full record,
+                        independent of the main app's always-on compact view. */}
+                      <CompactModeContext.Provider value={false}>
                         <div
-                          className={`${styles.content} ${styles.contentHasMessages}`}
+                          ref={rootRef}
+                          className={rootClassName}
+                          style={rootStyle}
+                          data-web-shell-root
+                          data-web-shell-shadcn
+                          data-transcript-render-mode={renderMode}
+                          data-document-expanded={
+                            documentMode ? String(documentExpanded) : undefined
+                          }
+                          lang={resolvedLanguage}
+                          dir={languageDirection(resolvedLanguage)}
                         >
-                          <MessageList
-                            messages={messages}
-                            sourceSessionId={sourceSessionId}
-                            sourceEntries={
-                              documentMode ? undefined : sourceEntries
-                            }
-                            onSourceOpen={onSourceOpen}
-                            pendingApproval={null}
-                            isResponding={false}
-                            workspaceCwd={workspaceCwd}
-                            virtualScrollThreshold={
-                              documentMode
-                                ? Number.MAX_SAFE_INTEGER
-                                : virtualScrollThreshold
-                            }
-                            hideSessionTimeline={documentMode}
-                          />
+                          <div
+                            className={`${styles.content} ${styles.contentHasMessages}`}
+                          >
+                            <MessageList
+                              messages={messages}
+                              sourceSessionId={sourceSessionId}
+                              turnArtifacts={
+                                documentMode ? undefined : turnArtifacts
+                              }
+                              sourceEntries={
+                                documentMode ? undefined : sourceEntries
+                              }
+                              onSourceOpen={onSourceOpen}
+                              pendingApproval={null}
+                              isResponding={false}
+                              workspaceCwd={workspaceCwd}
+                              virtualScrollThreshold={
+                                documentMode
+                                  ? Number.MAX_SAFE_INTEGER
+                                  : virtualScrollThreshold
+                              }
+                              hideSessionTimeline={documentMode}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    </CompactModeContext.Provider>
+                      </CompactModeContext.Provider>
+                    </DaemonStatusCardsContext.Provider>
                   </TodoContextsProvider>
                 </WebShellCustomizationProvider>
               </TranscriptDocumentExpandedProvider>

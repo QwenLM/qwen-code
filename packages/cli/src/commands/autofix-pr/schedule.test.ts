@@ -86,9 +86,97 @@ describe('runSchedule', () => {
     rmSync(repo, { recursive: true, force: true });
   });
 
-  it('refuses an in-place watch: its rounds run only when asked', () => {
+  it('schedules an in-place watch prepared with --watch, adding --in-place to the tick prompt and durable in a daemon session', () => {
+    write({
+      inPlace: true,
+      inPlaceWatch: true,
+      worktreePath: repo,
+      branch: 'main',
+    });
+    writeFileSync(paths.instructionsPath, 'keep exports stable\n', 'utf8');
+    process.env['QWEN_CODE_SERVE'] = '1';
+    const task = runSchedule({
+      pr: 7,
+      every: 5,
+      noReply: true,
+      instructions: true,
+    });
+    expect(task).toEqual({
+      cron: '*/5 * * * *',
+      recurring: true,
+      gate: `${GATE}${task.task}`,
+      prompt: `Run /autofix-pr tick o/r#7 --task ${task.task} --in-place --no-reply -- keep exports stable`,
+      durable: true,
+      sessionMode: 'current',
+      every: 5,
+      reply: false,
+      resolve: true,
+      instructions: 'keep exports stable',
+      task: expect.stringMatching(TASK),
+    });
+    expect(state().watch).toEqual({
+      every: 5,
+      reply: false,
+      resolve: true,
+      instructions: 'keep exports stable',
+      task: task.task,
+    });
+    // --again preserves --in-place and options under a new task id.
+    const again = runSchedule({ pr: 7, again: true });
+    expect(again.task).not.toBe(task.task);
+    expect(again).toMatchObject({
+      cron: '*/5 * * * *',
+      durable: true,
+      sessionMode: 'current',
+      prompt: `Run /autofix-pr tick o/r#7 --task ${again.task} --in-place --no-reply -- keep exports stable`,
+    });
+  });
+
+  it('refuses scheduling a one-shot in-place watch that was not prepared with --watch', () => {
     write({ inPlace: true, worktreePath: repo, branch: 'main' });
-    expect(() => runSchedule({ pr: 7 })).toThrow(/in-place watch/);
+    expect(() => runSchedule({ pr: 7, every: 5 })).toThrow(
+      /one-shot in-place watch.*--in-place --watch/,
+    );
+    expect(state().watch).toBeUndefined();
+  });
+
+  it('still allows --again on a legacy scheduled in-place state that has watch set without inPlaceWatch', () => {
+    write({
+      inPlace: true,
+      worktreePath: repo,
+      branch: 'main',
+      watch: { every: 5, reply: true, instructions: '', task: 'aaaaaaaaaaaa' },
+    });
+    const again = runSchedule({ pr: 7, again: true });
+    expect(again.task).not.toBe('aaaaaaaaaaaa');
+    expect(again.prompt).toBe(
+      `Run /autofix-pr tick o/r#7 --task ${again.task} --in-place`,
+    );
+  });
+
+  it('refuses --again on an unscheduled in-place watch, naming --in-place --watch', () => {
+    write({
+      inPlace: true,
+      inPlaceWatch: true,
+      worktreePath: repo,
+      branch: 'main',
+    });
+    expect(() => runSchedule({ pr: 7, again: true })).toThrow(
+      /--in-place --watch/,
+    );
+  });
+
+  it('still refuses scheduling an in-place watch when the PR author cannot push', () => {
+    write({
+      inPlace: true,
+      inPlaceWatch: true,
+      worktreePath: repo,
+      branch: 'main',
+      authorCanPush: false,
+    });
+    expect(() => runSchedule({ pr: 7 })).toThrow(
+      /only --once, --audit, or a one-shot --in-place/,
+    );
     expect(state().watch).toBeUndefined();
   });
 
@@ -101,12 +189,14 @@ describe('runSchedule', () => {
       prompt: `Run /autofix-pr tick o/r#7 --task ${task.task}`,
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: expect.stringMatching(TASK),
     });
     expect(state().watch).toEqual({
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: task.task,
     });
@@ -124,6 +214,7 @@ describe('runSchedule', () => {
       sessionMode: 'current',
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: expect.stringMatching(TASK),
     });
@@ -133,7 +224,7 @@ describe('runSchedule', () => {
     expect(again).toMatchObject({ durable: true, sessionMode: 'current' });
   });
 
-  it("puts --no-reply and the user's instructions, on one line, into the prompt", () => {
+  it("puts --no-reply, --no-resolve and the user's instructions, on one line, into the prompt", () => {
     writeFileSync(
       paths.instructionsPath,
       'do not touch\n  the public\u0085API\u2028\u202e\n',
@@ -143,34 +234,42 @@ describe('runSchedule', () => {
       pr: 7,
       every: 60,
       noReply: true,
+      noResolve: true,
       instructions: true,
     });
     expect(task).toMatchObject({
       cron: '0 * * * *',
-      prompt: `Run /autofix-pr tick o/r#7 --task ${task.task} --no-reply -- do not touch the public API`,
+      prompt: `Run /autofix-pr tick o/r#7 --task ${task.task} --no-reply --no-resolve -- do not touch the public API`,
     });
     expect(state().watch).toMatchObject({
       every: 60,
       reply: false,
+      resolve: false,
       instructions: 'do not touch the public API',
     });
   });
 
   it('schedules the recorded task again, under a new id, for the session that took the watch over', () => {
-    const first = runSchedule({ pr: 7, every: 5, noReply: true });
+    const first = runSchedule({
+      pr: 7,
+      every: 5,
+      noReply: true,
+      noResolve: true,
+    });
     write({ sessionId: 'session-b', watch: state().watch });
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     const again = runSchedule({ pr: 7, again: true });
     expect(again).toMatchObject({
       cron: '*/5 * * * *',
       gate: `${GATE.replace('session-a', 'session-b')}${again.task}`,
-      prompt: `Run /autofix-pr tick o/r#7 --task ${again.task} --no-reply`,
+      prompt: `Run /autofix-pr tick o/r#7 --task ${again.task} --no-reply --no-resolve`,
     });
     // The task made from the first output answers stop from now on.
     expect(again.task).not.toBe(first.task);
     expect(state().watch).toEqual({
       every: 5,
       reply: false,
+      resolve: false,
       instructions: '',
       task: again.task,
     });
@@ -184,6 +283,9 @@ describe('runSchedule', () => {
       /no scheduled task recorded/,
     );
     expect(() => runSchedule({ pr: 7, again: true, every: 5 })).toThrow(
+      /--again schedules the task recorded already/,
+    );
+    expect(() => runSchedule({ pr: 7, again: true, noResolve: true })).toThrow(
       /--again schedules the task recorded already/,
     );
     expect(() => runSchedule({ pr: 7, instructions: true })).toThrow(
@@ -237,12 +339,14 @@ describe('runSchedule', () => {
       prompt: `Run /autofix-pr tick o/r#7 --task ${again.task}`,
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: expect.stringMatching(TASK),
     });
     expect(state().watch).toEqual({
       every: 2,
       reply: true,
+      resolve: true,
       instructions: '',
       task: again.task,
     });
@@ -255,13 +359,33 @@ describe('runSchedule', () => {
     );
   });
 
-  it('refuses a watch of a PR whose author cannot push, which is --once only', () => {
+  it('refuses a watch of a PR whose author cannot push, which is --once or --audit only', () => {
     write({ authorCanPush: false });
-    expect(() => runSchedule({ pr: 7 })).toThrow(/only --once/);
+    expect(() => runSchedule({ pr: 7 })).toThrow(/only --once or --audit/);
     // A state that does not say the author can push gives no permission.
     write({ authorCanPush: undefined });
-    expect(() => runSchedule({ pr: 7 })).toThrow(/only --once/);
+    expect(() => runSchedule({ pr: 7 })).toThrow(/only --once or --audit/);
     expect(state().watch).toBeUndefined();
+  });
+
+  it('clears saved lastWatch settings once a new watch is scheduled', () => {
+    write({
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'old',
+      },
+    });
+    runSchedule({ pr: 7, every: 5, noReply: true, noResolve: true });
+    expect(state().watch).toEqual({
+      every: 5,
+      reply: false,
+      resolve: false,
+      instructions: '',
+      task: expect.stringMatching(TASK),
+    });
+    expect(state().lastWatch).toBeUndefined();
   });
 
   it("refuses another session's watch", () => {

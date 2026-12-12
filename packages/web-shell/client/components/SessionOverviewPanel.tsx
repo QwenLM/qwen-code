@@ -4,12 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useDaemonAvailability } from '../daemon/availability-context.js';
+import {
+  useDaemonAvailability,
+  useDaemonAvailabilityController,
+} from '../daemon/availability-context.js';
+import { isDaemonUnavailableError } from '../daemon/availability.js';
 import {
   useCallback,
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,6 +33,7 @@ import {
   type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
   type DaemonStatusReportSession,
+  type DaemonSessionClient,
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -64,12 +70,16 @@ import { workspaceLabel, workspaceLabelForCwd } from '../utils/workspace';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
 import { useWorkspaceSessionLiveState } from '../session-catalog/workspace-session-live-state';
-import { useSessionCatalogController } from '../session-catalog/session-catalog-hooks';
+import {
+  useSessionCatalogController,
+  useWorkspaceLiveStateCoverage,
+} from '../session-catalog/session-catalog-hooks';
 import { hasLiveWork } from '../session-catalog/session-live-work';
 import { getDaemonToken } from '../config/daemon';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
+  SESSION_LIVE_STATE_BATCH_FEATURE,
   SESSION_LIVE_STATE_FEATURE,
   SESSION_ORGANIZATION_FEATURE,
 } from '../constants/sessions';
@@ -79,6 +89,11 @@ import {
   type BindSessionPrPayload,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import {
+  SESSION_PR_REFRESH_FEATURE,
+  createSessionPrRefreshAction,
+  resolveSessionPrWorkspaceScope,
+} from './sidebar/session-pr-refresh';
 import { isAbsolutePath } from './sidebar/WorkspaceSection';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
@@ -107,10 +122,11 @@ import styles from './SessionOverviewPanel.module.css';
 
 // The daemon's live-state channel (2s, coordinated through the shared session
 // catalog) is the primary refresh path when advertised; the full-list catalog
-// poll is only the fallback for daemons without the feature. Full status fans
-// out expensive diagnostics, so poll it less often, pause while hidden, and
-// never overlap requests.
+// poll is only the fallback for workspaces without live-state coverage. Full
+// status fans out expensive diagnostics, so request it only when an uncovered
+// non-live workspace remains, pause while hidden, and never overlap requests.
 const LIST_POLL_MS = 3000;
+const STANDALONE_IDLE_POLL_MS = 15000;
 const STATUS_POLL_MS = 10000;
 const PAGE_SIZE = 50;
 // The standalone route accepts up to 100 entries per page; 50 matches the
@@ -159,6 +175,7 @@ export interface SessionCard {
   workspaceCwd: string;
   /** Catalog the session came from; 'standalone' has no workspace of its own. */
   sourceType?: string;
+  worktree?: DaemonSessionSummary['worktree'];
 }
 
 type SessionStatusFilter = 'all' | 'attention' | 'running' | 'idle';
@@ -280,6 +297,7 @@ export function deriveSessionCards(
         session.branch?.name,
       workspaceCwd: session.workspaceCwd,
       sourceType: session.sourceType,
+      ...(session.worktree ? { worktree: session.worktree } : {}),
     };
   });
   cards.sort((a, b) => {
@@ -324,11 +342,13 @@ function SessionOverviewPanelInner({
   workspaceCwd,
   manageLiveState,
   onLiveStateWorkspaceCwdsChange,
+  hostLiveStateWorkspaceCwds,
 }: {
   onOpenSession: (
     sessionId: string,
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
+    restoredSession?: DaemonSessionClient,
   ) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (
@@ -338,12 +358,20 @@ function SessionOverviewPanelInner({
   workspaceCwd?: string;
   manageLiveState: boolean;
   onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+  hostLiveStateWorkspaceCwds?: readonly string[];
 }) {
   const { t } = useI18n();
   const generatedUiOwner = useContext(McpAppGeneratedUiOwnerContext);
   const connection = useConnection();
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const workspace = useWorkspace();
   const sessionCatalogController = useSessionCatalogController(
     workspace.client,
@@ -363,6 +391,10 @@ function SessionOverviewPanelInner({
     false;
   const sessionArchiveEnabled =
     connection.capabilities?.features?.includes('session_archive') ?? false;
+  const sessionPrRefreshEnabled =
+    (
+      connection.capabilities?.features ?? workspace.capabilities?.features
+    )?.includes(SESSION_PR_REFRESH_FEATURE) ?? false;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -372,6 +404,10 @@ function SessionOverviewPanelInner({
   const canExportWorkspaceSessions =
     connection.capabilities?.features?.includes('workspace_session_export') ??
     false;
+  const restoreWorktreeEnabled =
+    connection.capabilities?.features?.includes(
+      'session_worktree_restore_v1',
+    ) ?? false;
   const registeredWorkspaces =
     connection.capabilities?.workspaces ?? workspace.capabilities?.workspaces;
   const workspaceCatalogAdvertised =
@@ -387,11 +423,12 @@ function SessionOverviewPanelInner({
   const currentWorkspaceCwd =
     connection.workspaceCwd || workspaceCwd || primaryCwd;
 
-  // Live-state is the sidebar's refresh path: it patches the
-  // catalog store's sessions with hasActivePrompt / isWaitingForPermission /
+  // Live-state is the shared refresh path: it patches the catalog store's
+  // sessions with hasActivePrompt / isWaitingForPermission /
   // isWaitingForUserQuestion and coordinates full-catalog reconciles only when
-  // something actually changed. Adopt it only when trusted live-state routes
-  // cover every visible workspace; otherwise fall back to catalog polling.
+  // something actually changed. Evaluate eligibility and coverage per
+  // workspace so a `kind: 'live'` runtime or untrusted workspace never forces
+  // trusted ordinary workspaces back to 3s full-list and 10s full-status polls.
   const visibleWorkspaces = useMemo(() => {
     if (!workspaceCatalogAdvertised) return undefined;
     return workspaceCwd
@@ -402,67 +439,103 @@ function SessionOverviewPanelInner({
           (entry) => entry.primary || entry.trusted,
         );
   }, [registeredWorkspaces, workspaceCatalogAdvertised, workspaceCwd]);
-  const liveStateWorkspaceCwds = useMemo(() => {
+  const pollableLiveStateWorkspaceCwds = useMemo(() => {
     if (!visibleWorkspaces) {
       const legacyCwd = workspaceCwd || primaryCwd;
       return legacyCwd ? [legacyCwd] : [];
     }
-    return visibleWorkspaces.length > 0 &&
-      visibleWorkspaces.every((entry) => entry.trusted && entry.kind !== 'live')
-      ? visibleWorkspaces.map((entry) => entry.cwd)
-      : [];
-  }, [visibleWorkspaces, primaryCwd, workspaceCwd]);
-  // The app-level sidebarless poller covers workspaces per entry, so report
-  // the pollable subset of the displayed set even when the panel's own
-  // all-or-nothing adoption above falls back to catalog polling (#16355).
-  const reportableLiveStateWorkspaceCwds = useMemo(() => {
-    if (!visibleWorkspaces) return liveStateWorkspaceCwds;
     return visibleWorkspaces
       .filter(
         (entry) =>
           entry.trusted && entry.kind !== 'live' && isAbsolutePath(entry.cwd),
       )
       .map((entry) => entry.cwd);
-  }, [visibleWorkspaces, liveStateWorkspaceCwds]);
-  useEffect(() => {
-    onLiveStateWorkspaceCwdsChange?.(reportableLiveStateWorkspaceCwds);
-  }, [onLiveStateWorkspaceCwdsChange, reportableLiveStateWorkspaceCwds]);
-  useEffect(
+  }, [visibleWorkspaces, primaryCwd, workspaceCwd]);
+  const pollableLiveStateWorkspaceCwdSet = useMemo(
+    () => new Set(pollableLiveStateWorkspaceCwds),
+    [pollableLiveStateWorkspaceCwds],
+  );
+  // Report in layout phase so a host that computes its own coverage can refine
+  // it. The host must declare coverage on the panel's first commit: a report
+  // alone only schedules the host's re-render, and `useDaemonResource` arms its
+  // fetch from a passive effect that a later re-render cannot cancel.
+  useLayoutEffect(() => {
+    onLiveStateWorkspaceCwdsChange?.(pollableLiveStateWorkspaceCwds);
+  }, [onLiveStateWorkspaceCwdsChange, pollableLiveStateWorkspaceCwds]);
+  useLayoutEffect(
     () => () => onLiveStateWorkspaceCwdsChange?.([]),
     [onLiveStateWorkspaceCwdsChange],
   );
-  const liveStateEnabled =
-    (connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) ??
-      false) &&
-    liveStateWorkspaceCwds.length > 0;
-  // Live state only replaces catalog/status polling when this panel runs the
-  // channel itself. When another view owns it, keep the fallback because that
-  // view may cover a narrower workspace set.
-  const liveStateActive = manageLiveState && liveStateEnabled;
+  const liveStateSupported =
+    connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) ??
+    false;
+  const liveStateBatchEnabled = Boolean(
+    connection.capabilities?.features?.includes(
+      SESSION_LIVE_STATE_BATCH_FEATURE,
+    ) && typeof workspace.client.getSessionsLiveState === 'function',
+  );
+  const ownLiveStateActive =
+    manageLiveState &&
+    liveStateSupported &&
+    pollableLiveStateWorkspaceCwds.length > 0;
   useWorkspaceSessionLiveState(workspace.client, {
-    enabled: liveStateActive,
+    enabled: ownLiveStateActive,
+    batchEnabled: liveStateBatchEnabled,
     pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    workspaceCwds: liveStateWorkspaceCwds,
+    workspaceCwds: pollableLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
   });
+  const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
+  const hostLiveStateWorkspaceCwdSet = useMemo(
+    () => new Set(hostLiveStateWorkspaceCwds ?? []),
+    [hostLiveStateWorkspaceCwds],
+  );
+  const isWorkspaceCoveredByLiveState = useCallback(
+    (cwd: string | undefined): boolean => {
+      if (!cwd) return false;
+      if (ownLiveStateActive && pollableLiveStateWorkspaceCwdSet.has(cwd)) {
+        return true;
+      }
+      if (hostLiveStateWorkspaceCwdSet.has(cwd)) {
+        return true;
+      }
+      return liveStateCoverage.isEnabled(cwd);
+    },
+    [
+      hostLiveStateWorkspaceCwdSet,
+      liveStateCoverage,
+      ownLiveStateActive,
+      pollableLiveStateWorkspaceCwdSet,
+    ],
+  );
+  const scopedWorkspaceCwd = workspaceCwd || primaryCwd;
+  const scopedCoveredByLiveState =
+    isWorkspaceCoveredByLiveState(scopedWorkspaceCwd);
 
   const { sessions, loading, error, reload } = useScopedSessions(workspaceCwd, {
     autoLoad: true,
-    pollIntervalMs: liveStateActive ? undefined : LIST_POLL_MS,
+    pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
     ...(organizationEnabled
       ? { view: 'organized' as const, group: 'all' }
       : {}),
   });
+  const shouldPollOtherWorkspace = useCallback(
+    (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
+    [isWorkspaceCoveredByLiveState],
+  );
   // Fold in the live sessions of the daemon's other workspaces (empty on a
   // single-workspace daemon), so the overview is mission control for every
   // workspace, not just the primary one.
   const { sessions: otherSessions, reload: reloadOther } =
     useOtherWorkspaceSessions(
       includeOtherWorkspaces && !workspaceCwd,
-      liveStateActive ? undefined : LIST_POLL_MS,
+      LIST_POLL_MS,
+      shouldPollOtherWorkspace,
     );
+  const available = useDaemonAvailability() === 'available';
+  const availability = useDaemonAvailabilityController();
   // Standalone (no-workspace) sessions never appear in any workspace catalog,
   // so without this the overview would miss every conversation the user has
   // outside a workspace. Gated on the capability: daemons without the route
@@ -480,19 +553,25 @@ function SessionOverviewPanelInner({
   // A re-run or unmount supersedes an in-flight walk: its pages must not
   // land after the effect they belonged to is gone.
   const standalonePollGenerationRef = useRef(0);
-  const standaloneWalkInFlightRef = useRef(false);
+  const standaloneWalkGenerationRef = useRef<number | null>(null);
   // One full paginated walk, shared by the poll interval and post-mutation
   // refreshes. A partial walk would hide the tail of the list for a whole
-  // poll interval, and an in-flight walk is never overlapped, so a stale page
-  // set cannot overwrite a newer one.
+  // poll interval, and an in-flight walk is never overlapped within the same
+  // generation, so a stale page set cannot overwrite a newer one.
   const reloadStandalone = useCallback(async () => {
     if (!standaloneSessionsSupported) {
       setStandaloneSessions((prev) => (prev.length === 0 ? prev : []));
       return;
     }
-    if (standaloneWalkInFlightRef.current) return;
-    standaloneWalkInFlightRef.current = true;
+    if (
+      !available ||
+      (availability && availability.getSnapshot() !== 'available')
+    ) {
+      return;
+    }
     const generation = standalonePollGenerationRef.current;
+    if (standaloneWalkGenerationRef.current === generation) return;
+    standaloneWalkGenerationRef.current = generation;
     const collected: DaemonStandaloneSessionSummary[] = [];
     let cursor: string | undefined;
     try {
@@ -510,36 +589,73 @@ function SessionOverviewPanelInner({
         setStandaloneSessions(collected);
       }
     } catch (error) {
-      if (standalonePollGenerationRef.current === generation) {
+      if (
+        standalonePollGenerationRef.current === generation &&
+        !isDaemonUnavailableError(error) &&
+        (!availability || availability.getSnapshot() === 'available')
+      ) {
         console.warn(
           '[web-shell] overview standalone sessions list failed:',
           error,
         );
       }
     } finally {
-      standaloneWalkInFlightRef.current = false;
+      if (standaloneWalkGenerationRef.current === generation) {
+        standaloneWalkGenerationRef.current = null;
+      }
     }
-  }, [standaloneSessionsSupported, workspace.client]);
+  }, [availability, available, standaloneSessionsSupported, workspace.client]);
   useEffect(() => {
     if (!standaloneSessionsSupported) {
+      standalonePollGenerationRef.current += 1;
       setStandaloneSessions([]);
       return;
     }
+    if (!available) return;
     standalonePollGenerationRef.current += 1;
     void reloadStandalone();
-    // Same cadence as the workspace catalog poll above; unlike that poll,
-    // the live-state channel does not cover standalone sessions, so this is
-    // their only refresh path — it pauses only while the tab is hidden,
-    // like the status poll below.
+    return () => {
+      standalonePollGenerationRef.current += 1;
+    };
+  }, [available, reloadStandalone, standaloneSessionsSupported]);
+  const hasActiveStandaloneSessions = useMemo(
+    () =>
+      standaloneSessions.some(
+        (entry) =>
+          entry.isWaitingForPermission === true ||
+          entry.isWaitingForUserQuestion === true ||
+          hasLiveWork(entry),
+      ),
+    [standaloneSessions],
+  );
+  const standalonePollMs = hasActiveStandaloneSessions
+    ? LIST_POLL_MS
+    : STANDALONE_IDLE_POLL_MS;
+  useEffect(() => {
+    if (!standaloneSessionsSupported || !available) return;
+    // Live-state does not cover standalone sessions, so this poll is their
+    // refresh path: fast while a standalone session is active or waiting for
+    // input, slower while idle, paused while hidden, and woken immediately on
+    // visibility return.
     const timer = window.setInterval(() => {
       if (document.hidden) return;
       void reloadStandalone();
-    }, LIST_POLL_MS);
+    }, standalonePollMs);
+    const onVisibilityChange = () => {
+      if (document.hidden) return;
+      void reloadStandalone();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.clearInterval(timer);
-      standalonePollGenerationRef.current += 1;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [standaloneSessionsSupported, reloadStandalone]);
+  }, [
+    available,
+    reloadStandalone,
+    standalonePollMs,
+    standaloneSessionsSupported,
+  ]);
   const mergedSessions = useMemo(() => {
     // Deduplicate on the row identity (workspaceCwd + sessionId): a session
     // can surface in more than one of the lists, and duplicate row ids would
@@ -569,17 +685,30 @@ function SessionOverviewPanelInner({
     !workspaceCwd &&
     includeOtherWorkspaces &&
     (registeredWorkspaces?.length ?? 0) > 1;
+  // `daemon/status?detail=full` excludes internal live-conversation runtimes
+  // (`item.internal !== true`), so only uncovered non-live workspaces benefit
+  // from full-status polling.
+  const needsFullStatusReport = useMemo(() => {
+    if (!visibleWorkspaces) return !scopedCoveredByLiveState;
+    return visibleWorkspaces.some(
+      (entry) =>
+        entry.kind !== 'live' && !isWorkspaceCoveredByLiveState(entry.cwd),
+    );
+  }, [
+    isWorkspaceCoveredByLiveState,
+    scopedCoveredByLiveState,
+    visibleWorkspaces,
+  ]);
   const status = useStatusReport({
-    autoLoad: !liveStateActive,
+    autoLoad: needsFullStatusReport,
     detail: 'full',
   });
   const statusReload = status.reload;
   const statusReport = status.report;
 
-  const available = useDaemonAvailability() === 'available';
   const statusInFlight = useRef(false);
   useEffect(() => {
-    if (!available || liveStateActive) return;
+    if (!available || !needsFullStatusReport) return;
     const timer = window.setInterval(() => {
       if (document.hidden || statusInFlight.current) return;
       statusInFlight.current = true;
@@ -588,14 +717,29 @@ function SessionOverviewPanelInner({
       });
     }, STATUS_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [available, liveStateActive, statusReload]);
+  }, [available, needsFullStatusReport, statusReload]);
+
+  const fallbackStatusSessions = useMemo(() => {
+    if (!needsFullStatusReport) return [];
+    const reportSessions = statusReport?.full?.sessions ?? [];
+    if (reportSessions.length === 0) return reportSessions;
+    return reportSessions.filter(
+      (entry) =>
+        !isWorkspaceCoveredByLiveState(entry.workspaceCwd || primaryCwd),
+    );
+  }, [
+    isWorkspaceCoveredByLiveState,
+    needsFullStatusReport,
+    primaryCwd,
+    statusReport,
+  ]);
 
   const cards = useMemo(
     () =>
       deriveSessionCards(
         mergedSessions,
         currentSessionId,
-        liveStateActive ? [] : (statusReport?.full?.sessions ?? []),
+        fallbackStatusSessions,
         currentWorkspaceCwd,
         currentContextKind,
       ),
@@ -604,8 +748,7 @@ function SessionOverviewPanelInner({
       currentSessionId,
       currentWorkspaceCwd,
       currentContextKind,
-      liveStateActive,
-      statusReport,
+      fallbackStatusSessions,
     ],
   );
   const [popupBlocked, setPopupBlocked] = useState(false);
@@ -627,6 +770,9 @@ function SessionOverviewPanelInner({
   const detailsOpenRef = useRef(detailsOpen);
   detailsOpenRef.current = detailsOpen;
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const [restoringIds, setRestoringIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
     null,
@@ -722,6 +868,7 @@ function SessionOverviewPanelInner({
   const sessionDetailsProps = useCallback(
     (card: SessionCard, click = false) => {
       const identity = getSessionIdentity(card);
+      const isStandaloneCard = Boolean(openSessionContext(card));
       return {
         openOnClick: click,
         ownerToken: sessionDetailsOwner,
@@ -747,15 +894,51 @@ function SessionOverviewPanelInner({
         // A standalone row's cwd is the daemon's internal Conversations root,
         // a routing detail that must not be shown as a project — the sidebar
         // labels the same session "No workspace".
-        workspaceLabel: openSessionContext(card)
-          ? t('sidebar.noWorkspace')
-          : undefined,
+        workspaceLabel: isStandaloneCard ? t('sidebar.noWorkspace') : undefined,
+        readOnly:
+          isStandaloneCard ||
+          Boolean(
+            registeredWorkspaces?.some(
+              (entry) => entry.cwd === card.workspaceCwd && !entry.trusted,
+            ),
+          ),
+        onRefreshPr: createSessionPrRefreshAction(
+          {
+            scope: resolveSessionPrWorkspaceScope({
+              sessionWorkspaceCwd: card.workspaceCwd,
+              workspaces: registeredWorkspaces,
+              primaryWorkspaceCwd: primaryCwd,
+            }),
+            client: workspace.client,
+            sessionPrRefreshEnabled,
+            standalone: isStandaloneCard,
+            refreshWorkspace: async (cwd) => {
+              sessionCatalogController.refreshWorkspace(cwd);
+              const targetReload =
+                cwd === (workspaceCwd || primaryCwd) ? reload : reloadOther;
+              await Promise.resolve(targetReload()).catch(() => undefined);
+            },
+          },
+          card.sessionId,
+        ),
         label: card.label,
         time: card.updatedAt ? formatRelativeTime(card.updatedAt, t) : '',
         completedUnread: false,
       };
     },
-    [sessionByIdentity, sessionDetailsOwner, t],
+    [
+      primaryCwd,
+      registeredWorkspaces,
+      reload,
+      reloadOther,
+      sessionByIdentity,
+      sessionCatalogController,
+      sessionDetailsOwner,
+      sessionPrRefreshEnabled,
+      t,
+      workspace.client,
+      workspaceCwd,
+    ],
   );
 
   const isPrimaryCard = useCallback(
@@ -878,16 +1061,23 @@ function SessionOverviewPanelInner({
   }, []);
 
   const reloadData = useCallback(
-    () =>
-      Promise.all([
-        reload().catch(() => undefined),
-        reloadOther().catch(() => undefined),
-        liveStateActive
-          ? Promise.resolve()
-          : statusReload().catch(() => undefined),
-        reloadStandalone().catch(() => undefined),
-      ]),
-    [liveStateActive, reload, reloadOther, reloadStandalone, statusReload],
+    (options?: { failOnError?: boolean }) => {
+      const settle = <T,>(request: Promise<T>) =>
+        options?.failOnError ? request : request.catch(() => undefined);
+      return Promise.all([
+        settle(reload()),
+        settle(reloadOther()),
+        needsFullStatusReport ? settle(statusReload()) : Promise.resolve(),
+        settle(reloadStandalone()),
+      ]);
+    },
+    [
+      needsFullStatusReport,
+      reload,
+      reloadOther,
+      reloadStandalone,
+      statusReload,
+    ],
   );
   const refresh = useCallback(() => {
     if (refreshing) return;
@@ -1001,6 +1191,19 @@ function SessionOverviewPanelInner({
         const ids = batch.map((card) => card.sessionId);
         try {
           if (mutation === 'archive') {
+            const selectedSessionId = connectionRef.current.sessionId;
+            const selectedClientId = connectionRef.current.clientId;
+            // Standalone archives require no active prompt or attached client.
+            if (
+              selectedSessionId &&
+              selectedClientId &&
+              batch.some((card) => card.sessionId === selectedSessionId)
+            ) {
+              await workspace.client.detachSession(
+                selectedSessionId,
+                selectedClientId,
+              );
+            }
             const result =
               await workspace.client.archiveStandaloneSessions(ids);
             for (const id of [
@@ -1071,6 +1274,97 @@ function SessionOverviewPanelInner({
       }
     },
     [],
+  );
+
+  const restoreWorktree = useCallback(
+    (card: SessionCard) => {
+      if (
+        !restoreWorktreeEnabled ||
+        card.worktree?.worktreeRemoved === undefined ||
+        card.worktree.canRestore !== true
+      ) {
+        return;
+      }
+      const identity = getSessionIdentity(card);
+      const busy = busyIds.has(identity) || restoringIds.has(identity);
+      if (busy || batchBusy) return;
+      setActionError(null);
+      setRestoringIds((prev) => new Set(prev).add(identity));
+      void runBusy(card, async () => {
+        let restoredSession: DaemonSessionClient | undefined;
+        let handedOff = false;
+        try {
+          const restored = await actions.restoreWorktreeSession(
+            card.sessionId,
+            {
+              workspaceCwd: card.workspaceCwd,
+            },
+          );
+          restoredSession = restored;
+          if (!mountedRef.current) return;
+          await reloadData({ failOnError: true });
+          if (!mountedRef.current) return;
+          onOpenSession(
+            card.sessionId,
+            card.workspaceCwd,
+            openSessionContext(card),
+            restored,
+          );
+          handedOff = true;
+        } catch (error) {
+          setActionError(
+            `${t('sessionsOverview.restoreWorktreeFailed')}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        } finally {
+          if (restoredSession && !handedOff) {
+            await restoredSession.detach().catch((error: unknown) => {
+              console.warn(
+                '[web-shell] worktree restore detach failed:',
+                error,
+              );
+            });
+          }
+        }
+      }).finally(() => {
+        setRestoringIds((prev) => {
+          const next = new Set(prev);
+          next.delete(identity);
+          return next;
+        });
+      });
+    },
+    [
+      actions,
+      batchBusy,
+      busyIds,
+      onOpenSession,
+      reloadData,
+      restoreWorktreeEnabled,
+      restoringIds,
+      runBusy,
+      t,
+    ],
+  );
+
+  const openSession = useCallback(
+    (card: SessionCard) => {
+      if (card.worktree?.worktreeRemoved === undefined) {
+        onOpenSession(
+          card.sessionId,
+          card.workspaceCwd,
+          openSessionContext(card),
+        );
+        return;
+      }
+      if (!restoreWorktreeEnabled || card.worktree.canRestore !== true) {
+        setActionError(t('sessionsOverview.restoreWorktreeUnavailable'));
+        return;
+      }
+      restoreWorktree(card);
+    },
+    [onOpenSession, restoreWorktree, restoreWorktreeEnabled, t],
   );
 
   const startRename = useCallback((card: SessionCard) => {
@@ -1536,7 +1830,7 @@ function SessionOverviewPanelInner({
                     <SessionDetailsTooltip {...sessionDetailsProps(card)}>
                       <button
                         type="button"
-                        className="inline-block w-fit min-w-0 max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-sm leading-5 text-current"
+                        className="inline-block w-fit min-w-0 max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-start text-sm leading-5 text-current"
                         data-web-shell-session-title
                         onClick={(event) => {
                           event.stopPropagation();
@@ -1545,11 +1839,7 @@ function SessionOverviewPanelInner({
                             window.getSelection()?.isCollapsed === false
                           )
                             return;
-                          onOpenSession(
-                            card.sessionId,
-                            card.workspaceCwd,
-                            openSessionContext(card),
-                          );
+                          openSession(card);
                         }}
                       >
                         {card.label}
@@ -1598,7 +1888,49 @@ function SessionOverviewPanelInner({
                     </span>
                   </>
                 )}
-                <SessionPrBadge prs={card.prs ?? []} />
+                {card.worktree?.worktreeRemoved && (
+                  <span
+                    className="inline-flex shrink-0 items-center"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="shrink-0"
+                      data-web-shell-session-restore-worktree
+                      title={
+                        card.worktree.canRestore === true
+                          ? t('sessionsOverview.restoreWorktree')
+                          : t('sessionsOverview.restoreWorktreeUnavailable')
+                      }
+                      aria-label={
+                        card.worktree.canRestore === true
+                          ? t('sessionsOverview.restoreWorktree')
+                          : t('sessionsOverview.restoreWorktreeUnavailable')
+                      }
+                      aria-busy={
+                        restoringIds.has(getSessionIdentity(card)) || undefined
+                      }
+                      disabled={
+                        batchBusy ||
+                        busyIds.has(getSessionIdentity(card)) ||
+                        restoringIds.has(getSessionIdentity(card)) ||
+                        !restoreWorktreeEnabled ||
+                        card.worktree.canRestore !== true
+                      }
+                      onClick={() => restoreWorktree(card)}
+                    >
+                      {restoringIds.has(getSessionIdentity(card))
+                        ? t('sessionsOverview.restoringWorktree')
+                        : t('sessionsOverview.restoreWorktree')}
+                    </Button>
+                  </span>
+                )}
+                <SessionPrBadge
+                  prs={card.prs ?? []}
+                  sessionId={card.sessionId}
+                />
               </div>
             </div>
           );
@@ -1828,8 +2160,11 @@ function SessionOverviewPanelInner({
       editingIdentity,
       handleExport,
       isCurrentCard,
-      onOpenSession,
+      openSession,
       registeredWorkspaces,
+      restoreWorktree,
+      restoreWorktreeEnabled,
+      restoringIds,
       sessionMetadataEnabled,
       sessionDetailsProps,
       startBindPr,
@@ -1946,12 +2281,12 @@ function SessionOverviewPanelInner({
   const toolbar = (
     <div className="flex flex-wrap items-center gap-2">
       <div className="relative w-full max-w-[300px]">
-        <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <SearchIcon className="pointer-events-none absolute top-1/2 start-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
           placeholder={t('sessionsOverview.searchPlaceholder')}
-          className="h-7 w-full pl-7 text-xs"
+          className="h-7 w-full ps-7 text-xs"
           aria-label={t('sessionsOverview.searchPlaceholder')}
         />
       </div>
@@ -2045,7 +2380,7 @@ function SessionOverviewPanelInner({
         type="button"
         size="sm"
         variant="outline"
-        className="ml-auto"
+        className="ms-auto"
         disabled={refreshing}
         onClick={refresh}
       >
@@ -2136,12 +2471,7 @@ function SessionOverviewPanelInner({
           onRowClick={(row) => {
             if (editingCard || window.getSelection()?.isCollapsed === false)
               return;
-            const card = row.original;
-            onOpenSession(
-              card.sessionId,
-              card.workspaceCwd,
-              openSessionContext(card),
-            );
+            openSession(row.original);
           }}
           data-web-shell-session-table-viewport
         />
@@ -2346,11 +2676,13 @@ export function SessionOverviewPanel({
   workspaceCwd,
   manageLiveState = true,
   onLiveStateWorkspaceCwdsChange,
+  hostLiveStateWorkspaceCwds,
 }: {
   onOpenSession: (
     sessionId: string,
     workspaceCwd?: string,
     sessionContext?: DaemonProductSessionContext,
+    restoredSession?: DaemonSessionClient,
   ) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (
@@ -2360,6 +2692,7 @@ export function SessionOverviewPanel({
   workspaceCwd?: string;
   manageLiveState?: boolean;
   onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+  hostLiveStateWorkspaceCwds?: readonly string[];
 }) {
   const { t } = useI18n();
   return (
@@ -2381,6 +2714,7 @@ export function SessionOverviewPanel({
         workspaceCwd={workspaceCwd}
         manageLiveState={manageLiveState}
         onLiveStateWorkspaceCwdsChange={onLiveStateWorkspaceCwdsChange}
+        hostLiveStateWorkspaceCwds={hostLiveStateWorkspaceCwds}
       />
     </ErrorBoundary>
   );

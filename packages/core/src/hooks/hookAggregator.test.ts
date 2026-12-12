@@ -6,7 +6,14 @@
 
 import { describe, it, expect } from 'vitest';
 import { HookAggregator } from './hookAggregator.js';
-import { HookEventName, HookType, createHookOutput } from './types.js';
+import { blockOnFailure } from './hook-on-failure.js';
+import { HookRunner } from './hookRunner.js';
+import {
+  HookEventName,
+  HookType,
+  createHookOutput,
+  isBlockingHookOutput,
+} from './types.js';
 import type {
   DefaultHookOutput,
   HookExecutionResult,
@@ -14,13 +21,17 @@ import type {
   PermissionRequestHookOutput,
   PostToolBatchHookOutput,
   PreToolUseHookOutput,
+  StopHookOutput,
 } from './types.js';
 
 describe('HookAggregator', () => {
   const aggregator = new HookAggregator();
 
   type ResultFields = Partial<
-    Pick<HookExecutionResult, 'success' | 'output' | 'error' | 'duration'>
+    Pick<
+      HookExecutionResult,
+      'success' | 'output' | 'error' | 'duration' | 'exitCode'
+    >
   > & { command?: string };
 
   /** Aggregates `event` results; defaults: `echo test`, success, 100ms. */
@@ -53,6 +64,197 @@ describe('HookAggregator', () => {
     createHookOutput(event, aggregate(event, outputs).finalOutput ?? {}) as T;
 
   describe('aggregateResults', () => {
+    it.each([
+      HookEventName.PreToolUse,
+      HookEventName.PostToolUse,
+      HookEventName.PostToolUseFailure,
+      HookEventName.PostToolBatch,
+      HookEventName.PreCompact,
+    ])(
+      'ignores control decisions from a non-blocking command failure on %s',
+      (event) => {
+        const failed = {
+          success: false,
+          exitCode: 1,
+          output: {
+            continue: false,
+            stopReason: 'partial result',
+            systemMessage: 'check failed',
+            suppressOutput: true,
+            hookSpecificOutput: {
+              additionalContext: 'partial diagnostics',
+              artifacts: [{ title: 'log' }],
+            },
+          },
+        };
+        const alone = aggregateAll(event, failed).finalOutput;
+        expect(alone?.continue).toBeUndefined();
+        expect(alone?.systemMessage).toBe('check failed');
+        expect(alone?.suppressOutput).toBe(true);
+        expect(alone?.hookSpecificOutput).toEqual(
+          failed.output.hookSpecificOutput,
+        );
+
+        const stop = { continue: false, stopReason: 'budget spent' };
+        const combined = aggregateAll(
+          event,
+          { output: stop },
+          {
+            ...failed,
+            output: {
+              ...failed.output,
+              decision: 'block',
+              hookSpecificOutput: { permissionDecision: 'deny' },
+            },
+          },
+        ).finalOutput;
+        expect(combined).toMatchObject(stop);
+        expect(isBlockingHookOutput(event, combined ?? {})).toBe(false);
+      },
+    );
+
+    it.each([
+      HookEventName.PreToolUse,
+      HookEventName.PostToolUse,
+      HookEventName.PostToolUseFailure,
+      HookEventName.PostToolBatch,
+    ])(
+      'preserves an exit-code-2 block when a %s hook requests a turn stop',
+      (event) => {
+        const stop = { continue: false, stopReason: 'Budget spent' };
+
+        expect(
+          aggregateAll(event, { success: false, exitCode: 2, output: stop })
+            .finalOutput,
+        ).toMatchObject({ ...stop, decision: 'deny' });
+        expect(
+          aggregateAll(event, { success: false, exitCode: 2 }, { output: stop })
+            .finalOutput,
+        ).toMatchObject({ ...stop, decision: 'deny' });
+        expect(
+          aggregateAll(event, { output: stop }).finalOutput,
+        ).not.toMatchObject({ decision: 'deny' });
+      },
+    );
+
+    it.each([
+      HookEventName.PreToolUse,
+      HookEventName.PostToolUse,
+      HookEventName.PostToolBatch,
+      HookEventName.PreCompact,
+    ])(
+      'keeps the block of a failed onFailure "block" command over an allow on %s',
+      (event) => {
+        const blocked = blockOnFailure({
+          hookConfig: {
+            type: HookType.Command,
+            command: 'guard',
+            onFailure: 'block',
+          },
+          eventName: event,
+          success: false,
+          outcome: 'non_blocking_error',
+          stderr: 'guard crashed',
+          exitCode: 1,
+          duration: 100,
+        });
+        const allowed: HookExecutionResult = {
+          hookConfig: { type: HookType.Command, command: 'echo ok' },
+          eventName: event,
+          success: true,
+          exitCode: 0,
+          duration: 100,
+          output: {
+            decision: 'allow',
+            hookSpecificOutput: {
+              hookEventName: event,
+              permissionDecision: 'allow',
+            },
+          },
+        };
+
+        for (const results of [[blocked], [allowed, blocked]]) {
+          const { finalOutput } = aggregator.aggregateResults(results, event);
+          expect(isBlockingHookOutput(event, finalOutput ?? {})).toBe(true);
+        }
+      },
+    );
+
+    it('denies a PermissionRequest when a failed onFailure "block" hook sits beside an allow', () => {
+      const event = HookEventName.PermissionRequest;
+      const blocked = blockOnFailure({
+        hookConfig: {
+          type: HookType.Command,
+          command: 'guard',
+          onFailure: 'block',
+        },
+        eventName: event,
+        success: false,
+        outcome: 'timeout',
+        duration: 100,
+      });
+      const allowed: HookExecutionResult = {
+        hookConfig: { type: HookType.Command, command: 'echo ok' },
+        eventName: event,
+        success: true,
+        exitCode: 0,
+        duration: 100,
+        output: {
+          hookSpecificOutput: {
+            hookEventName: event,
+            decision: { behavior: 'allow' },
+          },
+        },
+      };
+
+      const { finalOutput } = aggregator.aggregateResults(
+        [allowed, blocked],
+        event,
+      );
+      const output = createHookOutput(
+        event,
+        finalOutput ?? {},
+      ) as PermissionRequestHookOutput;
+
+      expect(output.isPermissionDenied()).toBe(true);
+      expect(output.getDenyMessage()).toBe(
+        'Command hook timed out; blocking because onFailure is "block"',
+      );
+    });
+
+    it('keeps the successful PreToolUse input when a failed command also rewrites it', () => {
+      const result = aggregateAll(
+        HookEventName.PreToolUse,
+        {
+          output: {
+            hookSpecificOutput: { updatedInput: { path: 'validated' } },
+          },
+        },
+        {
+          success: false,
+          exitCode: 1,
+          output: { hookSpecificOutput: { updatedInput: { path: 'partial' } } },
+        },
+      );
+
+      expect(result.finalOutput?.hookSpecificOutput?.['updatedInput']).toEqual({
+        path: 'validated',
+      });
+    });
+
+    it('does not add a new PostToolUse decision for exit code 2 alone', () => {
+      const { finalOutput } = aggregateAll(HookEventName.PostToolUse, {
+        success: false,
+        exitCode: 2,
+        output: { reason: 'Blocking error' },
+      });
+
+      expect(finalOutput).toMatchObject({
+        decision: 'allow',
+        reason: 'Blocking error',
+      });
+    });
+
     it.each([HookEventName.SessionStart, HookEventName.FileChanged])(
       'ignores watchPaths from a failed %s hook without mutating its other fields',
       (eventName) => {
@@ -145,6 +347,19 @@ describe('HookAggregator', () => {
         { continue: false, stopReason: 'second stop' },
       ]);
       expect(result.finalOutput?.stopReason).toBe('second stop');
+    });
+
+    it('ignores malformed reason fields when combining matching hooks', () => {
+      const invalid = JSON.parse(
+        '{"continue":false,"stopReason":44,"reason":{"toString":null}}',
+      ) as HookOutput;
+      const output = accessorsFor(HookEventName.PreToolUse, [
+        { continue: false, stopReason: 'first stop', reason: 'Valid reason' },
+        invalid,
+      ]);
+
+      expect(output.reason).toBe('Valid reason');
+      expect(output.getEffectiveReason()).toBe('first stop');
     });
 
     it('keeps the last updatedInput in hook order as a whole object', () => {
@@ -447,6 +662,64 @@ describe('HookAggregator', () => {
     });
   });
 
+  describe.each([HookEventName.Stop, HookEventName.SubagentStop])(
+    '%s command feedback',
+    (event) => {
+      const runner = new HookRunner();
+      const commandResult = (stdout: string, exitCode = 0, stderr = '') =>
+        runner.commandResult(
+          { type: HookType.Command, command: 'check' },
+          event,
+          stdout,
+          stderr,
+          exitCode,
+          0,
+        );
+      const continuationFor = (...results: HookExecutionResult[]) => {
+        const { finalOutput } = aggregator.aggregateResults(results, event);
+        const stopOutput = finalOutput as StopHookOutput | undefined;
+        return stopOutput?.getContinuationReason();
+      };
+      const feedback = (additionalContext: string) =>
+        JSON.stringify({
+          hookSpecificOutput: { hookEventName: event, additionalContext },
+        });
+
+      it('ignores a single malformed hookSpecificOutput', () => {
+        const malformed = commandResult('{"hookSpecificOutput":"diagnostic"}');
+
+        expect(continuationFor(malformed)).toBeUndefined();
+      });
+
+      it('keeps valid feedback when another hook returns a malformed hookSpecificOutput', () => {
+        const malformed = commandResult('{"hookSpecificOutput":"diagnostic"}');
+        const successful = commandResult(feedback('Run <tests>'));
+
+        expect(continuationFor(malformed, successful)).toBe(
+          'Run &lt;tests&gt;',
+        );
+      });
+
+      it('discards feedback from a non-blocking command failure', () => {
+        const failed = commandResult(feedback('Partial result'), 1);
+        const successful = commandResult(feedback('Run tests'));
+
+        expect(continuationFor(failed)).toBeUndefined();
+        expect(continuationFor(failed, successful)).toBe('Run tests');
+      });
+
+      it('continues with stderr on exit code 2', () => {
+        const blocked = commandResult(
+          feedback('Ignored stdout'),
+          2,
+          'Run checks',
+        );
+
+        expect(continuationFor(blocked)).toBe('Run checks');
+      });
+    },
+  );
+
   describe('SubagentStop - mergeWithOrLogic', () => {
     it('should use mergeWithOrLogic for SubagentStop event', () => {
       const result = aggregate(HookEventName.SubagentStop, [
@@ -532,6 +805,51 @@ describe('HookAggregator', () => {
       expect(result.finalOutput?.reason).toBe(
         'already completed elsewhere\ncompletion approved',
       );
+    });
+  });
+
+  describe('PreCompact - mergeWithOrLogic', () => {
+    it('keeps a block when a later hook allows, and joins the instructions', () => {
+      const result = aggregate(HookEventName.PreCompact, [
+        { decision: 'block', reason: 'deploy in progress' },
+        {
+          decision: 'allow',
+          hookSpecificOutput: { additionalContext: 'keep file list' },
+        },
+        { hookSpecificOutput: { additionalContext: 'keep open todos' } },
+      ]);
+      expect(result.finalOutput?.decision).toBe('block');
+      expect(result.finalOutput?.reason).toBe('deploy in progress');
+      expect(
+        result.finalOutput?.hookSpecificOutput?.['additionalContext'],
+      ).toBe('keep file list\nkeep open todos');
+    });
+
+    it('reports only the effective reasons from PreCompact vetoes', () => {
+      const output = accessorsFor(HookEventName.PreCompact, [
+        { decision: 'block', reason: 'archive pending' },
+        { decision: 'deny', continue: false, stopReason: 'deploy pending' },
+        {
+          decision: 'allow',
+          reason: 'preflight allowed',
+          continue: false,
+          stopReason: 'preflight finished',
+        },
+      ]);
+
+      expect(output.isBlockingDecision()).toBe(true);
+      expect(output.getEffectiveReason()).toBe(
+        'archive pending\ndeploy pending',
+      );
+    });
+
+    it('does not report an allowing reason for a reasonless PreCompact veto', () => {
+      const output = accessorsFor(HookEventName.PreCompact, [
+        { decision: 'block' },
+        { decision: 'allow', reason: 'preflight allowed' },
+      ]);
+
+      expect(output.getEffectiveReason()).toBe('No reason provided');
     });
   });
 

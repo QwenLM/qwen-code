@@ -120,6 +120,15 @@ export interface ServeOptions {
    */
   maxTotalSessions?: number;
   /**
+   * Load-based admission for fresh child spawns. When enabled (the
+   * default), a periodic monitor refuses new sessions with 503
+   * `system_overloaded` while host load stays past its enter threshold
+   * corroborated by daemon event-loop lag, or while event-loop lag alone
+   * is severe; live sessions and the control plane are never gated.
+   * `false` disables the monitor entirely.
+   */
+  loadAdmission?: boolean;
+  /**
    * Per-session cap on accepted prompts that have not settled yet.
    * Defaults to 5. `0` or `Infinity` disables the cap.
    */
@@ -220,13 +229,7 @@ export interface ServeOptions {
    */
   workspace?: string;
   /**
-   * Project-memory partitioning for every runtime owned by `runQwenServe`.
-   * `workspace` keys memory by the exact registered workspace; `git-root`
-   * preserves the legacy behavior that shares memory among workspaces
-   * resolved to the same Git root. When omitted,
-   * `QWEN_CODE_MEMORY_PROJECT_SCOPE` is read from the environment before
-   * defaulting to `workspace`. Direct `createServeApp` callers must instead
-   * provide the scope through `deps.daemonEnv`.
+   * @deprecated Project memory uses the registered workspace path.
    */
   memoryProjectScope?: MemoryProjectScope;
   /**
@@ -315,15 +318,16 @@ export interface ServeOptions {
   /**
    * Whether the daemon derives and acts on a memory-pressure level.
    *
-   * `observe` (default) reports the level alongside the raw figures and raises
-   * a status issue when it leaves `normal`. `off` still reports the figures —
-   * the point of this phase is to gather data, including from deployments that
-   * do not want the signal acting on them yet — but raises no issue, so the
-   * daemon's overall `status` rollup is unchanged.
+   * `observe` (default) reports the level alongside the raw figures, raises
+   * a status issue when it leaves `normal`, and at `hard` / `critical`
+   * pressure releases eligible detached-retention entries through the child's
+   * conditional-close guard (attached sessions and reported background work
+   * remain protected; there is no general heap reduction). `off` still reports
+   * the figures, but suppresses both the issue and this targeted reclamation,
+   * leaving the daemon's overall `status` rollup unchanged.
    *
-   * There is deliberately no `enforce`: nothing here remediates, and a value a
-   * caller can pass but never use is a dead switch. It arrives with the
-   * enforcement.
+   * There is deliberately no `enforce` general heap-reduction mode; an
+   * unrecognized value fails boot rather than silently downgrading.
    */
   memoryPressureMode?: 'off' | 'observe';
   /**
@@ -392,8 +396,6 @@ export interface ServeOptions {
   managedRuntimeBrokerToken?: string;
   /** Deployment-generated digest for the Hosted Harness private contract. */
   hostedHarnessCapabilityDigest?: string;
-  /** Trusted startup URL for the operator-only original CSI attachment. */
-  hostedCsiSessionStoreUrl?: string;
   /**
    * Per-SSE-connection writer stall budget (ms). A stream whose write is
    * stuck waiting for `drain` (the consumer stopped reading) for longer
@@ -412,12 +414,22 @@ export interface ServeOptions {
   /** Session idle timeout in ms. 0 = disabled. Default: 1800000 (30 min). */
   sessionIdleTimeoutMs?: number;
   /**
-   * Grace period after a prompt settles before an otherwise-idle session may
-   * be auto-closed, in ms. 0 = disabled (original behavior). Set to a value
-   * greater than the client's max SSE poll interval to prevent session rebuilds
-   * for poll-based clients. Default: 0.
+   * Grace period after a prompt settles or the last registered client detaches
+   * before an otherwise-idle session may be auto-closed, in ms. `0` = disabled
+   * (immediate close). Clients use this window to reconnect without triggering
+   * a session rebuild, unless released early by hard/critical memory pressure
+   * (in `observe` mode), `maxSessions` admission eviction, worktree reset,
+   * condemned-channel drain, or explicit close/kill/shutdown.
+   * Default: `90000` for `runQwenServe` (bare Bridge embedders retain `0`).
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum concurrent live sessions hosted by a single ACP child process per
+   * workspace before overflowing to a new ACP child shard. `0` disables
+   * sharding (legacy single-channel mode). Default: `8` for `runQwenServe`
+   * (disabled when `experimentalPairedEngines` is enabled).
+   */
+  maxSessionsPerChild?: number;
   /**
    * ACP child request timeout, including the `initialize` handshake,
    * in ms. Must be a positive
@@ -552,6 +564,8 @@ export interface CapabilitiesEnvelope {
     ssh?: { host: string; port?: number; directory: string };
     primary: boolean;
     trusted: boolean;
+    /** New whenever the workspace is registered again; routing only. */
+    workspaceGeneration?: string;
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;
@@ -692,6 +706,7 @@ export interface ServeAuthProviderInstallResult {
 
 export interface ServeModelProviderRuntimeSyncResult {
   status: 'applied' | 'deferred' | 'failed';
+  modelCatalogWarning?: string;
 }
 
 export const CAPABILITIES_SCHEMA_VERSION = 1 as const;

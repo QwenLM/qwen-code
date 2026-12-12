@@ -30,6 +30,7 @@ vi.mock('../telemetry/loggers.js', () => ({
   logFileOperation: vi.fn(),
 }));
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import type { Mock } from 'vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { EditToolParams } from './edit.js';
@@ -1447,9 +1448,12 @@ describe('EditTool', () => {
     it('should successfully replace multiple occurrences when replace_all is true', async () => {
       seedFile(filePath, 'old text\nold text\nold text');
 
-      const result = await run(
-        edit(filePath, 'old', 'new', { replace_all: true }),
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run(edit(filePath, 'old', 'new', { replace_all: true })),
       );
+      expect(result.codeModeData).toEqual({
+        fields: { created: false, replacements: 3 },
+      });
 
       expect(result.llmContent).toBe(`The file: ${filePath} has been updated.`);
       expect(result.llmContent).not.toMatch(/Showing lines/);

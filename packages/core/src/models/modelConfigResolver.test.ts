@@ -181,6 +181,26 @@ describe('modelConfigResolver', () => {
         expect(result.config.model).toBe('qwen-model');
         expect(result.sources['model'].envKey).toBe('QWEN_MODEL');
       });
+
+      it('reads QWEN_MODEL as fallback for OPENAI_MODEL under USE_OPENAI_RESPONSES', () => {
+        const fallback = resolve({
+          authType: AuthType.USE_OPENAI_RESPONSES,
+          env: { QWEN_MODEL: 'qwen3.8-omni-flash', OPENAI_API_KEY: 'key' },
+        });
+        expect(fallback.config.model).toBe('qwen3.8-omni-flash');
+        expect(fallback.sources['model'].envKey).toBe('QWEN_MODEL');
+
+        const preferred = resolve({
+          authType: AuthType.USE_OPENAI_RESPONSES,
+          env: {
+            OPENAI_MODEL: 'gpt-5',
+            QWEN_MODEL: 'qwen3.8-omni-flash',
+            OPENAI_API_KEY: 'key',
+          },
+        });
+        expect(preferred.config.model).toBe('gpt-5');
+        expect(preferred.sources['model'].envKey).toBe('OPENAI_MODEL');
+      });
     });
 
     describe('Qwen OAuth auth type', () => {
@@ -870,18 +890,20 @@ describe('Qwen Subscription model resolution', () => {
     },
   );
 
-  it('rejects a configured provider attempting to redirect the subscription token', () => {
-    vi.stubEnv('DEV', true);
-    process.env['DEV'] = 'true';
-    expect(() =>
-      resolve({
-        authType: AuthType.QWEN_SUBSCRIPTION,
-        modelProvider: {
-          id: QWEN_SUBSCRIPTION_MODEL,
-          baseUrl: 'https://another-gateway.example/v1',
-        },
-      }),
-    ).toThrow('does not support gateway overrides');
+  it.each([
+    'https://pre-api.qwen.ai/compatible-mode/v1',
+    'https://another-gateway.example/v1',
+    undefined,
+  ])('uses the current gateway for a saved provider URL %s', (baseUrl) => {
+    const result = resolve({
+      authType: AuthType.QWEN_SUBSCRIPTION,
+      modelProvider: { id: 'saved-chat', baseUrl },
+    });
+    expect(result.config).toMatchObject({
+      model: 'saved-chat',
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+      apiKey: QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
+    });
   });
 
   it('retains the existing environment timeout override', () => {

@@ -331,6 +331,49 @@ describe('voice-transcriber', () => {
     }
   });
 
+  it('reports batch transcription usage with the resolved model id', async () => {
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        choices: [{ message: { content: 'hello' } }],
+        usage: {
+          prompt_tokens: 60,
+          completion_tokens: 16,
+          total_tokens: 76,
+          prompt_tokens_details: { audio_tokens: 60, text_tokens: 0 },
+          seconds: 2,
+        },
+      }),
+    });
+    const onUsage = vi.fn();
+
+    await expect(
+      transcribeVoiceAudio(
+        { data: new Uint8Array([1, 2, 3]), mimeType: 'audio/wav' },
+        {
+          config: createConfig([
+            {
+              id: 'qwen3-asr-flash',
+              label: 'Qwen ASR',
+              authType: AuthType.USE_OPENAI,
+              baseUrl: 'https://dashscope.example/v1',
+              envKey: 'DASHSCOPE_API_KEY',
+            },
+          ]),
+          settings: createSettings({ DASHSCOPE_API_KEY: 'sk-test' }),
+          voiceModel: 'qwen3-asr-flash',
+          lookupHost: lookupPublicHost,
+          fetchFn,
+          onUsage,
+        },
+      ),
+    ).resolves.toBe('hello');
+    expect(onUsage).toHaveBeenCalledWith(
+      { inputTokens: 60, outputTokens: 16, cachedTokens: 0, totalTokens: 76 },
+      'qwen3-asr-flash',
+    );
+  });
+
   it('does not include project path metadata in voice keyterms', () => {
     const config = {
       ...createConfig([

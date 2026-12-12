@@ -35,7 +35,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex items-baseline justify-between gap-4 border-b py-2 text-sm">
       <span className="text-muted-foreground">{label}</span>
-      <span className="break-all text-right tabular-nums">{children}</span>
+      <span className="break-all text-end tabular-nums">{children}</span>
     </div>
   );
 }
@@ -316,6 +316,11 @@ function ResourcesSnapshot({ value }: { value: ManagedDiagnosticResources }) {
                 {t(server.origin)}
                 {server.extensionId ? ` · ${server.extensionId}` : ''}
               </p>
+              {server.description && (
+                <p className="text-sm text-muted-foreground">
+                  {server.description}
+                </p>
+              )}
               <Field label={t('selectedRevision')}>
                 {server.serverRevision}
               </Field>
@@ -394,6 +399,7 @@ export function ManagedDiagnosticsPanel({
   clientId,
   running,
   revision,
+  initialTab = 'context',
   onClose,
   restoreFocus,
   onOpenChild,
@@ -403,12 +409,13 @@ export function ManagedDiagnosticsPanel({
   clientId: string;
   running: boolean;
   revision?: string;
+  initialTab?: ManagedDiagnosticsTab;
   onClose(): void;
   restoreFocus(): void;
   onOpenChild?(sessionId: string): void;
 }) {
   const t = useManagedDiagnosticsText();
-  const [tab, setTab] = useState<ManagedDiagnosticsTab>('context');
+  const [tab, setTab] = useState<ManagedDiagnosticsTab>(initialTab);
   const [statisticsKind, setStatisticsKind] = useState<
     'model' | 'tools' | 'files' | 'skills'
   >('model');
