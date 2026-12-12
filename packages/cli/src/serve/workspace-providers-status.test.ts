@@ -1707,6 +1707,139 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     });
   });
 
+  it.each([
+    ['https://service.example:8443 admin@example.com', 'https://<redacted>'],
+    ['https://user : sample@host.example/v1', 'https://host.example/v1'],
+    ['https:// user:sample@host.example/v1', 'https://host.example/v1'],
+    ['https://user: sample@host.example/v1', 'https://<redacted>'],
+    ['https://user: my secret@host.io/v1', 'https://<redacted>'],
+    ['https://user.name: my secret@host.io', 'https://<redacted>'],
+    ['https://user.name :secret word@host.io', 'https://host.io'],
+    ['https://user:p@ss.tail word tail@host.io', 'https://<redacted>'],
+    ['https://user: correct horse@host.io/v1', 'https://<redacted>'],
+    ['https://user :secret word@host.io/v1', 'https://host.io/v1'],
+    ['https://user:p@ss word tail@host.io/v1', 'https://<redacted>'],
+    ['https://user:my pa@ss word@host.io/v1', 'https://<redacted>'],
+    ['https://user:2024/01/15@host.example/v1', 'https://<redacted>'],
+    [
+      'https://api.example : admin@example.com',
+      'https://api.example : admin@example.com',
+    ],
+    [
+      'https://user:sample@host.example，admin@example.com',
+      'https://<redacted>',
+    ],
+    [
+      'https://user:sample@host.example；admin@example.com',
+      'https://<redacted>',
+    ],
+    [
+      'https://api.example:8443/v1 admin@example.com',
+      'https://api.example:8443/v1 admin@example.com',
+    ],
+    ['https://user:1234 5678@host.example/v1', 'https://<redacted>'],
+    ['https://user:1234 5678 90@host.example/v1', 'https://<redacted>'],
+    ['https://user:1 2 3@host.io/v1', 'https://<redacted>'],
+    ['https://user:123 a b@host.io/v1', 'https://<redacted>'],
+    ['https://user:99999/sample@host.io/v1', 'https://<redacted>'],
+    [
+      'https://user:Zm9v/YmFy@api.host.com/v1 — contact support@corp.com',
+      'https://api.host.com/v1 — contact support@corp.com',
+    ],
+    [
+      'https://user:pass#frag@api.host.com/v1 (mail admin@corp.com)',
+      'https://api.host.com/v1 (mail admin@corp.com)',
+    ],
+    [
+      'https://user:pass?frag@api.host.com/v1 admin@corp.com',
+      'https://api.host.com/v1 admin@corp.com',
+    ],
+    ['https://vault:8200 placeholder@host.example/v1', 'https://<redacted>'],
+    ['https://user:2024/sample@host.example/v1', 'https://<redacted>'],
+    ['https://user:123?sample@host.example', 'https://<redacted>'],
+    [
+      'https://user:sample@host.example admin@example.com',
+      'https://<redacted>',
+    ],
+    [
+      'https://user:sample@host.example,admin@example.com',
+      'https://<redacted>',
+    ],
+    [
+      'https://api.example : login failed for admin@example.com',
+      'https://api.example : login failed for admin@example.com',
+    ],
+    [
+      'https://api.example:8443/v1 — contact admin@example.com',
+      'https://api.example:8443/v1 — contact admin@example.com',
+    ],
+    [
+      'https://api.example admin@example.com',
+      'https://api.example admin@example.com',
+    ],
+    [
+      'https://api.example:8443 — contact admin@example.com',
+      'https://api.example:8443 — contact admin@example.com',
+    ],
+    [
+      'https://host.io: contact admin@example.com',
+      'https://host.io: contact admin@example.com',
+    ],
+    [
+      'https://api.example — contact admin@example.com',
+      'https://api.example — contact admin@example.com',
+    ],
+    [
+      'https://user:pass@host.io please contact admin@corp.io',
+      'https://host.io please contact admin@corp.io',
+    ],
+    [
+      'https://user:pa ss@host.io/v1 — contact admin@example.com',
+      'https://host.io/v1 — contact admin@example.com',
+    ],
+    [
+      'https://user:pa ss@host.io — contact admin@example.com',
+      'https://host.io — contact admin@example.com',
+    ],
+    [
+      'https://user:a b c@host.io/v1 — contact admin@example.com',
+      'https://host.io/v1 — contact admin@example.com',
+    ],
+  ])(
+    'sanitizes the endpoint in a provider warning: %s',
+    async (input, expected) => {
+      coreMock.throwModelsConfigError = true;
+      coreMock.modelsConfigErrorMessage = 'Cannot reach ' + input;
+      const provider = createWorkspaceProvidersStatusProvider({ env: {} });
+      await writeUserSettings({
+        security: { auth: { selectedType: 'openai' } },
+        modelProviders: { openai: [{ id: 'model-a', name: 'Model A' }] },
+      });
+
+      const result = await provider(workspace, true);
+      expect(result.errors?.[0]?.error).toBe('Cannot reach ' + expected);
+    },
+  );
+
+  it('strips the whole userinfo when the password holds an unescaped @', async () => {
+    coreMock.throwModelsConfigError = true;
+    coreMock.modelsConfigErrorMessage =
+      'Failed loading provider https://user:p@ssw0rd-tail@broken.example/v1';
+    const provider = createWorkspaceProvidersStatusProvider({ env: {} });
+    await writeUserSettings({
+      security: { auth: { selectedType: 'openai' } },
+      modelProviders: {
+        openai: [{ id: 'model-a', name: 'Model A' }],
+      },
+    });
+
+    const result = await provider(workspace, true);
+
+    expect(result.errors?.[0]?.error).toBe(
+      'Failed loading provider https://broken.example/v1',
+    );
+  });
+
   it('sanitizes credentials from provider construction errors', async () => {
     coreMock.throwModelsConfigError = true;
     coreMock.modelsConfigErrorMessage =

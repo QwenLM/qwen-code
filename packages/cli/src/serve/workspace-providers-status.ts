@@ -542,7 +542,6 @@ function resolveApprovalMode(settings: Settings): ApprovalMode {
   return ApprovalMode.AUTO;
 }
 
-const URL_LIKE_PATTERN = /\b[A-Za-z][A-Za-z\d+.-]*:\/\/[^\s'"`<>]+/g;
 const URL_START_PATTERN = /\b[A-Za-z][A-Za-z\d+.-]*:\/\//g;
 
 function sanitizeProviderWarning(warning: string): string {
@@ -553,11 +552,9 @@ function sanitizeProviderWarning(warning: string): string {
   while (next) {
     result += warning.slice(index, next.index);
 
-    const segmentEnd = findUrlSegmentEnd(warning, next.index, next.marker);
-    const segment = warning.slice(next.index, segmentEnd);
-    result += sanitizeProviderWarningSegment(segment, next.marker.length);
-
-    index = segmentEnd;
+    const segment = readWarningUrl(warning, next.index, next.marker);
+    result += segment.display;
+    index = segment.end;
     next = findNextUrlStart(warning, index);
   }
 
@@ -573,11 +570,11 @@ function findNextUrlStart(
   return match ? { index: match.index, marker: match[0] } : undefined;
 }
 
-function findUrlSegmentEnd(
+function readWarningUrl(
   value: string,
   start: number,
   marker: string,
-): number {
+): { end: number; display: string } {
   const afterMarker = start + marker.length;
   const carriageReturn = value.indexOf('\r', afterMarker);
   const lineFeed = value.indexOf('\n', afterMarker);
@@ -587,37 +584,75 @@ function findUrlSegmentEnd(
 
   const nextUrl = findNextUrlStart(value, afterMarker);
 
-  return Math.min(lineEnd, nextUrl?.index ?? value.length);
-}
+  const end = Math.min(lineEnd, nextUrl?.index ?? value.length);
+  const text = value.slice(afterMarker, end).trimStart();
+  const textStart = end - text.length;
 
-function sanitizeProviderWarningSegment(
-  segment: string,
-  markerLength: number,
-): string {
-  const at = segment.indexOf('@', markerLength);
-  if (
-    at !== -1 &&
-    hasCredentialPrefix(segment, markerLength, at) &&
-    segment[at + 1] !== undefined &&
-    /[A-Za-z0-9.[\]-]/.test(segment[at + 1])
-  ) {
-    return `${segment.slice(0, markerLength)}${segment.slice(at + 1)}`;
+  function render(until: number, ambiguous = false) {
+    const url = value.slice(start, until);
+    const authority =
+      value.slice(afterMarker, until).split(/[/?#]/, 1)[0] ?? '';
+    const firstAt = authority.indexOf('@');
+    const lastAt = authority.lastIndexOf('@');
+    // Keep raw @ inside an otherwise plain password. If punctuation
+    // separates addresses, neither one is a reliable endpoint.
+    const joinedAddresses =
+      lastAt > firstAt &&
+      /[^a-zA-Z0-9._~%@-]/.test(authority.slice(firstAt + 1, lastAt));
+    return {
+      end: until,
+      display:
+        ambiguous || joinedAddresses
+          ? marker + '<redacted>'
+          : sanitizeProviderBaseUrl(url),
+    };
   }
 
-  return segment.replace(URL_LIKE_PATTERN, (url) =>
-    sanitizeProviderBaseUrl(url),
-  );
-}
+  // Only extend a whitespace-delimited token with evidence of userinfo
+  // anchored at the scheme. A colon in the message cannot start a password.
+  const space = text.search(/\s/);
+  if (space === -1) return render(end);
+  const wordEnd = textStart + space;
+  if (!/^[^\s/?#@:'"`<>[\]]+\s*:/.test(text)) return render(wordEnd);
 
-function hasCredentialPrefix(
-  segment: string,
-  markerLength: number,
-  at: number,
-): boolean {
-  const colon = segment.indexOf(':', markerLength);
-  if (colon === -1 || colon > at) return false;
-  const username = segment.slice(markerLength, colon);
-  return !/[/?#\s'"`<>]/.test(username);
+  const prefix = text.slice(0, space);
+  const rest = text.slice(space).trimStart();
+  const at = rest.indexOf('@');
+  if (at === -1) return render(wordEnd);
+
+  const complete = URL.canParse(marker + prefix);
+  if (/[/?#]/.test(prefix) && (complete || prefix.includes('@'))) {
+    return render(wordEnd);
+  }
+
+  // A separate colon or contact label can introduce a bare address.
+  // Otherwise keep looking for the end of pasted userinfo, even if the
+  // username resembles a hostname or the password spans several words.
+  function addressEnd(index: number) {
+    const space = rest.slice(index + 1).search(/\s/);
+    return space < 0 ? rest.length : index + 1 + space;
+  }
+  const firstEnd = addressEnd(at);
+  const separator = /^(?:[—–-]|:|(?:please\s+)?contact)\s/i;
+  if (
+    complete &&
+    separator.test(rest) &&
+    !/[/?#]/.test(rest.slice(0, firstEnd))
+  ) {
+    return render(wordEnd);
+  }
+
+  // An @ in the first word after the space can itself be part of the
+  // password. Never publish the remaining words as a putative host.
+  const restStart = end - rest.length;
+  const lastAt = rest.lastIndexOf('@');
+  if (lastAt >= firstEnd && !separator.test(rest.slice(firstEnd).trimStart())) {
+    return render(restStart + addressEnd(lastAt), true);
+  }
+
+  // A port, an empty password or an @ within a password can make the
+  // first token parse on its own. Do not publish either candidate host.
+  return render(restStart + firstEnd, complete && prefix.includes(':'));
 }
 
 function buildCurrent(
