@@ -266,7 +266,7 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
           .filter((event) => event['detail'] !== undefined)
           .map((event) => event['detail']),
       ).toEqual(
-        Array.from({ length: 10 }, () => ({
+        Array.from({ length: quietRound }, () => ({
           filtered: reason === 'reason_filter' ? 79 : 80,
         })),
       );
