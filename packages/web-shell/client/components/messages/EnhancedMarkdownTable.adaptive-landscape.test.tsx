@@ -1317,6 +1317,51 @@ describe('touch scroll vs tap vs long-press range selection', () => {
     );
   });
 
+  it('cancels an inline pending touch hold when a second finger lands outside the table', () => {
+    vi.useFakeTimers();
+    const { container } = renderSimpleTable();
+    const cell = container.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="0"][data-column-index="0"]',
+    )!;
+    const outside = document.createElement('div');
+    document.body.appendChild(outside);
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const finger1 = { clientX: 10, clientY: 10 };
+    const finger2 = { clientX: 200, clientY: 400 };
+    const pinchMove = touchEvent('touchmove', [finger1, finger2]);
+
+    try {
+      act(() => {
+        cell.dispatchEvent(touchEvent('touchstart', [finger1]));
+        vi.advanceTimersByTime(50);
+        outside.dispatchEvent(touchEvent('touchstart', [finger1, finger2]));
+        vi.advanceTimersByTime(300);
+        window.dispatchEvent(pinchMove);
+      });
+
+      // The pending-hold guard is a window listener, so a second finger landing
+      // anywhere in the document cancels the hold — the table subtree is not the
+      // boundary, and no dialog need be open.
+      const addedStarts = addSpy.mock.calls.filter(
+        ([type]) => type === 'touchstart',
+      );
+      const removedStarts = removeSpy.mock.calls.filter(
+        ([type]) => type === 'touchstart',
+      );
+      expect(addedStarts).toHaveLength(1);
+      expect(removedStarts).toHaveLength(1);
+      expect(removedStarts[0]![1]).toBe(addedStarts[0]![1]);
+      expect(pinchMove.defaultPrevented).toBe(false);
+      expect(container.querySelector('[class*="dragging"]')).toBeNull();
+      expect(
+        container.querySelectorAll('[class*="selectedCell"]'),
+      ).toHaveLength(0);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it('cancels a pending touch hold when fullscreen toggles before the timer fires', () => {
     vi.useFakeTimers();
     setViewport(390, 844, true);
