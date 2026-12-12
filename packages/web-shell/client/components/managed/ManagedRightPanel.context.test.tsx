@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { ManagedRightPanel } from './ManagedRightPanel';
+import { artifact, result } from './managed-tool-result.test-fixtures';
+import type { ManagedToolResultReader } from './managed-tool-result-types';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+  ManagedDiagnosticContextUsage,
+  ManagedDiagnosticsProvider,
+} from './managed-agent-provider';
+import { diagnosticContext } from './managed-diagnostics.test-fixtures';
+
+function stubMatchMedia(docked: boolean) {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn().mockImplementation((query: string) => ({
+      matches: docked && query.includes('1001'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  );
+}
+
+function richContext(): ManagedDiagnosticContextUsage {
+  return {
+    ...diagnosticContext,
+    sessionId: 'session-1',
+    context: {
+      ...diagnosticContext.context!,
+      inputTokens: 60_000,
+      contextWindowSize: 200_000,
+      details: [{ category: 'builtinTools', name: 'read_file', tokens: 20 }],
+    },
+  };
+}
+
+describe('ManagedRightPanel context contribution (S5)', () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  let reader: ManagedToolResultReader;
+  let diagnostics: ManagedDiagnosticsProvider;
+  let onClose: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    stubMatchMedia(true);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    onClose = vi.fn();
+    reader = {
+      canDownload: true,
+      getResult: vi
+        .fn()
+        .mockResolvedValue({ result, access: { can_read_content: true } }),
+      getArtifact: vi
+        .fn()
+        .mockResolvedValue({ artifact, access: { can_read_content: true } }),
+      listArtifacts: vi.fn().mockResolvedValue({
+        data: [],
+        hasMore: false,
+        nextCursor: null,
+      }),
+      readRange: vi.fn().mockResolvedValue(new Uint8Array()),
+      downloadArtifact: vi.fn().mockResolvedValue(undefined),
+    };
+    diagnostics = {
+      getContextUsage: vi.fn().mockResolvedValue(richContext()),
+      getStatistics: vi.fn(),
+      getResources: vi.fn(),
+      listAgentTrace: vi.fn(),
+    } as unknown as ManagedDiagnosticsProvider;
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  const flush = async () => {
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+  };
+
+  async function render(props: {
+    reader?: ManagedToolResultReader;
+    diagnostics?: ManagedDiagnosticsProvider;
+    initialKind?: string;
+    compression?: {
+      canCompress: boolean;
+      compressing: boolean;
+      compress: () => Promise<void>;
+    };
+  }) {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedRightPanel
+            reader={props.reader}
+            provider={
+              { diagnostics: props.diagnostics } as ManagedAgentProvider
+            }
+            capabilities={
+              props.diagnostics
+                ? ({
+                    diagnostics: true,
+                  } as ManagedAgentSessionSummary['capabilities'])
+                : undefined
+            }
+            running={false}
+            compression={props.compression}
+            sessionId="session-1"
+            clientId="client"
+            initialKind={props.initialKind}
+            onClose={onClose}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+  }
+
+  const tabTitles = () =>
+    [...document.body.querySelectorAll('[role="tab"]')].map(
+      (tab) => tab.textContent,
+    );
+
+  it('opens the context tab for diagnostics-only sessions', async () => {
+    await render({ diagnostics, initialKind: 'context' });
+    expect(tabTitles()).toEqual(['Context Usage']);
+    expect(document.body.textContent).toContain('30.0%');
+    expect(document.body.textContent).toContain('read_file');
+    expect(diagnostics.getContextUsage).toHaveBeenCalledWith('session-1', {
+      clientId: 'client',
+      signal: expect.any(AbortSignal),
+    });
+    // The tool-results contribution stays hidden without a reader.
+    expect(document.body.textContent).not.toContain('Outputs');
+  });
+
+  it('keeps tool-results-only sessions unchanged', async () => {
+    await render({ reader });
+    expect(tabTitles()).toEqual(['Outputs']);
+    expect(document.body.textContent).not.toContain('Context Usage');
+  });
+
+  it('lists both contributions when both capabilities exist', async () => {
+    await render({ reader, diagnostics, initialKind: 'context' });
+    expect(tabTitles()).toEqual(['Context Usage']);
+    const add = [...document.body.querySelectorAll('button')].find(
+      (node) => node.getAttribute('aria-label') === 'Add panel',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      add.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      add.click();
+    });
+    await flush();
+    const labels = [...document.body.querySelectorAll('[role="menuitem"]')].map(
+      (item) => item.textContent,
+    );
+    expect(labels.some((label) => label?.includes('Outputs'))).toBe(true);
+    expect(labels.some((label) => label?.includes('Context Usage'))).toBe(true);
+  });
+
+  it('falls back to the first registered contribution when the requested kind is unavailable', async () => {
+    await render({ reader, initialKind: 'context' });
+    expect(tabTitles()).toEqual(['Outputs']);
+    expect(document.body.textContent).not.toContain('Context Usage');
+  });
+
+  it('wires compression controls into the context tab', async () => {
+    const compress = vi.fn(async () => {});
+    await render({
+      diagnostics,
+      initialKind: 'context',
+      compression: { canCompress: true, compressing: false, compress },
+    });
+    const button = [...document.body.querySelectorAll('button')].find(
+      (node) => node.textContent === 'Compress context',
+    ) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    await act(async () => button.click());
+    expect(compress).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders no tabs or actions without any capability', async () => {
+    await render({});
+    expect(tabTitles()).toEqual([]);
+    expect(document.body.textContent).not.toContain('Outputs');
+    expect(document.body.textContent).not.toContain('Context Usage');
+  });
+});

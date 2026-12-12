@@ -103,6 +103,14 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} tok/s`,
   'tokenUsage.failuresByKind': (v) => `Failed: ${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': 'Unavailable',
+  'tokenUsage.apiTimeOnly': 'API time',
+  'tokenUsage.toolTimeUnavailable':
+    'Tool time is unavailable from this backend.',
+  'tokenUsage.allModels': 'All models',
+  'tokenUsage.otherModels': 'Other models',
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `Input ${v?.input ?? 0} · Output ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'Usage is unavailable for this session.',
   'tokenUsage.bar.turns': (v) =>
     `${v?.count ?? 0} ${Number(v?.count) === 1 ? 'turn' : 'turns'}`,
@@ -200,6 +208,13 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} tok/s`,
   'tokenUsage.failuresByKind': (v) => `失败：${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': '不可用',
+  'tokenUsage.apiTimeOnly': 'API 耗时',
+  'tokenUsage.toolTimeUnavailable': '此后端不提供工具耗时。',
+  'tokenUsage.allModels': '全部模型',
+  'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `输入 ${v?.input ?? 0} · 输出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '当前会话无法读取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 轮`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,
@@ -301,6 +316,14 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} ток/с`,
   'tokenUsage.failuresByKind': (v) => `Ошибки: ${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': 'Недоступно',
+  'tokenUsage.apiTimeOnly': 'Время API',
+  'tokenUsage.toolTimeUnavailable':
+    'Время инструментов для этого бэкенда недоступно.',
+  'tokenUsage.allModels': 'Все модели',
+  'tokenUsage.otherModels': 'Другие модели',
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `Ввод ${v?.input ?? 0} · Вывод ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'Расход для этой сессии недоступен.',
   'tokenUsage.bar.turns': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
@@ -403,6 +426,13 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} رمز/ث`,
   'tokenUsage.failuresByKind': (v) => `فشل: ${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': 'غير متوفر',
+  'tokenUsage.apiTimeOnly': 'وقت API',
+  'tokenUsage.toolTimeUnavailable': 'وقت الأدوات غير متوفر من هذا الخادم.',
+  'tokenUsage.allModels': 'جميع النماذج',
+  'tokenUsage.otherModels': 'نماذج أخرى',
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `الإدخال ${v?.input ?? 0} · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} جولات`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} رمز`,

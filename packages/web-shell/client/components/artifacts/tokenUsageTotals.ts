@@ -22,6 +22,28 @@ export interface SessionUsageGeneration {
   readonly totalOutputSpeedDurationMs?: number;
 }
 
+export interface SessionUsageTimingSample {
+  /** Event time, epoch ms. */
+  readonly at: number;
+  readonly ttftMs: number;
+  /** From the first to the last visible output. */
+  readonly generationMs: number;
+  readonly outputTokens: number;
+  /** Subagent that issued the request; absent for the main conversation. */
+  readonly source?: string;
+}
+
+export interface SessionUsageFailures {
+  /** Count per HTTP status code, else error type, else `unknown`. */
+  readonly byKind: Record<string, number>;
+  /** Most recent failures, oldest first. */
+  readonly recent: Array<{
+    readonly at: number;
+    readonly kind: string;
+    readonly source?: string;
+  }>;
+}
+
 export interface SessionUsageModelMetrics {
   readonly api: {
     readonly totalRequests: number;
@@ -30,6 +52,12 @@ export interface SessionUsageModelMetrics {
   };
   readonly tokens: SessionUsageTokens;
   readonly generation?: SessionUsageGeneration;
+  /** Display name; the record key is shown when absent (daemon behavior). */
+  readonly label?: string;
+  /** Timed, non-internal responses, oldest first; absent when unrecorded. */
+  readonly timingSamples?: SessionUsageTimingSample[];
+  /** Failed API calls; absent until the first failure. */
+  readonly failures?: SessionUsageFailures;
 }
 
 export interface SessionUsageStatsSnapshot {
@@ -41,6 +69,46 @@ export interface SessionUsageStatsSnapshot {
    * so the bar omits the cache-hit segment instead of showing `0%`.
    */
   readonly cacheHitUnknown?: boolean;
+}
+
+export interface SessionUsageToolMetrics {
+  readonly count: number;
+  readonly success: number;
+  readonly fail: number;
+  readonly durationMs: number;
+  /** Measured parts of the raw duration, in milliseconds. */
+  readonly timing?: {
+    readonly attributedMs: number;
+    readonly overlapMs: number;
+  };
+}
+
+/** One subagent invocation's token consumption, with readable labels. */
+export interface SessionUsageSource {
+  readonly id: string;
+  readonly type: string;
+  readonly name: string;
+  readonly tokens: SessionUsageTokens;
+}
+
+/**
+ * The full panel snapshot: the composer's neutral totals plus the optional
+ * tool-time and subagent boards. Backends that cannot report a board omit it
+ * and the panel renders an unavailable state instead of fabricating zeros.
+ */
+export interface SessionUsagePanelSnapshot extends SessionUsageStatsSnapshot {
+  readonly tools?: {
+    readonly totalCalls: number;
+    readonly totalFail: number;
+    readonly totalDurationMs: number;
+    readonly byName?: Readonly<Record<string, SessionUsageToolMetrics>>;
+  };
+  readonly sources?: ReadonlyArray<SessionUsageSource>;
+}
+
+/** The narrow statistics read both backends satisfy; no daemon protocol. */
+export interface UsageStatsReader {
+  getStats(): Promise<SessionUsagePanelSnapshot>;
 }
 
 /**

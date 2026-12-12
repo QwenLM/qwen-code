@@ -725,20 +725,33 @@ function ManagedSessionsContent({
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
+    kind?: string;
   }>();
   useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
   useEffect(() => {
-    if (detail.summary && !detail.summary.capabilities.artifacts)
+    if (
+      detail.summary &&
+      !detail.summary.capabilities.artifacts &&
+      !detail.summary.capabilities.diagnostics
+    )
       setOutputTarget(undefined);
   }, [detail.summary]);
   const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  // The right panel hosts capability-gated contributions (tool results,
+  // usage & time); either capability keeps it reachable.
+  const rightPanelAvailable = Boolean(
+    (summary?.capabilities.artifacts && provider.toolResults) ||
+      (summary?.capabilities.diagnostics &&
+        !detail.signals?.session &&
+        provider.diagnostics),
+  );
   const outputPanelVisible = Boolean(
     interactive &&
       outputTarget &&
       outputTarget.sessionId === sessionId &&
       sessionId &&
-      (!summary || summary.capabilities.artifacts) &&
-      provider.toolResults,
+      (!summary || rightPanelAvailable) &&
+      (provider.toolResults || provider.diagnostics),
   );
   // The wide task panel owns the dock; the right panel floats over it rather
   // than squeezing the chat column, mirroring the daemon split-view choice.
@@ -1955,6 +1968,9 @@ function ManagedSessionsContent({
       !detail.signals?.session &&
       provider.diagnostics,
   );
+  const contextUsageRevision = currentSummary
+    ? `${currentSummary.compactionRevision}:${currentSummary.modelSelection?.revision}:${currentSummary.workspace?.contextRevision}:${currentSummary.phase}:${currentSummary.activeTurnId}`
+    : undefined;
   const openDiagnostics = useCallback(
     (initialTab: ManagedDiagnosticsTab, trigger?: HTMLElement | null) => {
       if (!currentSummary || !diagnosticsAvailable) return;
@@ -2723,9 +2739,7 @@ function ManagedSessionsContent({
                   setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
                 }
                 rightPanelOpen={Boolean(outputTarget)}
-                rightPanelAvailable={Boolean(
-                  summary.capabilities.artifacts && provider.toolResults,
-                )}
+                rightPanelAvailable={rightPanelAvailable}
                 onToggleRightPanel={() =>
                   setOutputTarget(
                     outputTarget ? undefined : { sessionId: summary.sessionId },
@@ -3367,7 +3381,10 @@ function ManagedSessionsContent({
                     ? compression.controls
                     : undefined,
                   onOpenContextUsage: diagnosticsAvailable
-                    ? () => openDiagnostics('context')
+                    ? () => {
+                        if (sessionId)
+                          setOutputTarget({ sessionId, kind: 'context' });
+                      }
                     : undefined,
                   currentMode: summary?.approvalMode ?? '',
                   planMode: summary?.planMode === true,
@@ -3785,17 +3802,24 @@ function ManagedSessionsContent({
           outputTarget &&
           outputTarget.sessionId === sessionId &&
           sessionId &&
-          (!summary || summary.capabilities.artifacts) &&
-          provider.toolResults && (
+          (!summary || rightPanelAvailable) &&
+          (provider.toolResults || provider.diagnostics) && (
             <ManagedRightPanel
               key={sessionId}
-              reader={provider.toolResults}
+              reader={
+                !summary || summary.capabilities.artifacts
+                  ? provider.toolResults
+                  : undefined
+              }
               provider={provider}
               capabilities={summary?.capabilities}
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
+              compression={compression.controls}
+              contextRevision={contextUsageRevision}
               initialItemId={outputTarget.itemId}
+              initialKind={outputTarget.kind}
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
               restoreFocus={() =>

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { PackageIcon } from 'lucide-react';
+import { GaugeIcon, LayersIcon, PackageIcon } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
+import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
 import { languageDirection, useI18n } from '../../i18n';
 import {
   RightPanelShell,
@@ -23,7 +24,10 @@ import {
 } from '../right-panel/RightPanelShell';
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
+import { ManagedContextUsagePanel } from './ManagedContextUsagePanel';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
+import { ManagedUsageTab } from './ManagedUsageTab';
+import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -43,7 +47,7 @@ import type { ManagedToolResultReader } from './managed-tool-result-types';
  */
 
 export interface ManagedRightPanelHost {
-  reader: ManagedToolResultReader;
+  reader?: ManagedToolResultReader;
   provider: ManagedAgentProvider;
   /** Session capability flags for contribution gating; absent while loading. */
   capabilities?: ManagedAgentSessionSummary['capabilities'];
@@ -51,6 +55,8 @@ export interface ManagedRightPanelHost {
   running: boolean;
   sessionId: string;
   clientId: string;
+  compression?: ContextCompressionControls;
+  contextRevision?: string;
 }
 
 export interface ManagedRightPanelTab {
@@ -69,13 +75,17 @@ export interface ManagedRightPanelContribution {
 }
 
 export interface ManagedRightPanelProps {
-  reader: ManagedToolResultReader;
+  reader?: ManagedToolResultReader;
   provider: ManagedAgentProvider;
   capabilities?: ManagedAgentSessionSummary['capabilities'];
   running: boolean;
   sessionId: string;
   clientId: string;
+  compression?: ContextCompressionControls;
+  contextRevision?: string;
   initialItemId?: string;
+  /** Contribution kind to open on mount; defaults to tool_results. */
+  initialKind?: string;
   onClose: () => void;
   restoreFocus?: () => void;
   /** Render as a drawer even on large screens (the wide task panel owns the dock). */
@@ -94,12 +104,16 @@ export function ManagedRightPanel({
   running,
   sessionId,
   clientId,
+  compression,
+  contextRevision,
   initialItemId,
+  initialKind,
   onClose,
   restoreFocus,
   floating = false,
 }: ManagedRightPanelProps) {
   const { t, language } = useI18n();
+  const diagnosticsText = useManagedDiagnosticsText();
   const canDock = useIsLargeScreen('(min-width: 1001px)') && !floating;
   const [tabs, setTabs] = useState<ManagedRightPanelTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -116,30 +130,101 @@ export function ManagedRightPanel({
     running,
     sessionId,
     clientId,
+    compression,
+    contextRevision,
   };
 
   const contributions = useMemo<ManagedRightPanelContribution[]>(
     () => [
-      {
-        kind: 'tool_results',
-        title: t('managed.result.outputs'),
-        hint: t('managed.result.description'),
-        icon: (
-          <PackageIcon className={shellStyles.tabIconSvg} strokeWidth={1.6} />
-        ),
-        tabId: (itemId) => `tool_results:${itemId ?? 'all'}`,
-        render: (tab, panelHost) => (
-          <ManagedToolResultsTab
-            reader={panelHost.reader}
-            sessionId={panelHost.sessionId}
-            clientId={panelHost.clientId}
-            itemId={tab.itemId}
-          />
-        ),
-      },
+      ...(reader !== undefined
+        ? [
+            {
+              kind: 'tool_results',
+              title: t('managed.result.outputs'),
+              hint: t('managed.result.description'),
+              icon: (
+                <PackageIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: (itemId?: string) => `tool_results:${itemId ?? 'all'}`,
+              render: (
+                tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.reader ? (
+                  <ManagedToolResultsTab
+                    reader={panelHost.reader}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                    itemId={tab.itemId}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
+      // S4: one contribution, gated on the diagnostics capability/provider.
+      ...(capabilities?.diagnostics && provider.diagnostics
+        ? [
+            {
+              kind: 'usage',
+              title: t('tokenUsage.title'),
+              hint: t('tokenUsage.open'),
+              icon: (
+                <GaugeIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'usage',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.provider.diagnostics ? (
+                  <ManagedUsageTab
+                    diagnostics={panelHost.provider.diagnostics}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
+      // S5: one contribution, gated on the diagnostics capability/provider.
+      ...(capabilities?.diagnostics && provider.diagnostics
+        ? [
+            {
+              kind: 'context',
+              title: t('contextUsage.title'),
+              hint: diagnosticsText('description'),
+              icon: (
+                <LayersIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'context:usage',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.provider.diagnostics ? (
+                  <ManagedContextUsagePanel
+                    provider={panelHost.provider.diagnostics}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                    compression={panelHost.compression}
+                    revision={panelHost.contextRevision}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
       // S3–S8: add one contribution per slice here, from its own module.
     ],
-    [t],
+    [t, diagnosticsText, reader, capabilities, provider],
   );
 
   const openTab = useCallback(
@@ -160,13 +245,26 @@ export function ManagedRightPanel({
   // Open on mount and when the requested scope changes — not when a lazy
   // catalog rebuilds `t` (and thus openTab), which would yank the user's
   // active tab back to the initial one.
-  const openedInitialRef = useRef<{ itemId?: string } | undefined>(undefined);
+  const openedInitialRef = useRef<
+    { itemId?: string; kind?: string } | undefined
+  >(undefined);
   useEffect(() => {
     const opened = openedInitialRef.current;
-    if (opened && opened.itemId === initialItemId) return;
-    openedInitialRef.current = { itemId: initialItemId };
-    openTab('tool_results', initialItemId);
-  }, [openTab, initialItemId]);
+    if (
+      opened &&
+      opened.itemId === initialItemId &&
+      opened.kind === initialKind
+    )
+      return;
+    openedInitialRef.current = { itemId: initialItemId, kind: initialKind };
+    const requested = initialKind ?? 'tool_results';
+    // Fall back to the first registered contribution when the requested kind
+    // is unavailable (e.g. tool_results on a diagnostics-only session).
+    const kind = contributions.some((entry) => entry.kind === requested)
+      ? requested
+      : contributions[0]?.kind;
+    if (kind) openTab(kind, initialItemId);
+  }, [openTab, initialItemId, initialKind, contributions]);
 
   const closeTab = (tabId: string) => {
     const index = tabs.findIndex((tab) => tab.id === tabId);
@@ -181,7 +279,12 @@ export function ManagedRightPanel({
     }
   };
 
-  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => {
+  // A capability can drop while its tab is open (summary reload); the
+  // contribution then leaves the list, so derive the visible tab set from it.
+  const visibleTabs = tabs.filter((tab) =>
+    contributions.some((entry) => entry.kind === tab.kind),
+  );
+  const tabDescriptors: RightPanelTabDescriptor[] = visibleTabs.map((tab) => {
     const contribution = contributions.find((entry) => entry.kind === tab.kind);
     return {
       id: tab.id,
@@ -209,7 +312,8 @@ export function ManagedRightPanel({
       onSelect: () => openTab(contribution.kind),
     }),
   );
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const activeTab =
+    visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
   const activeContribution = contributions.find(
     (entry) => entry.kind === activeTab?.kind,
   );
@@ -217,7 +321,7 @@ export function ManagedRightPanel({
   const shell = (
     <RightPanelShell
       tabs={tabDescriptors}
-      activeTabId={activeTabId}
+      activeTabId={activeTab?.id ?? null}
       onSelectTab={setActiveTabId}
       onCloseTab={closeTab}
       menuEntries={menuEntries}

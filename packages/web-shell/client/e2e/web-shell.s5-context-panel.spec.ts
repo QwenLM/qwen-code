@@ -1,0 +1,190 @@
+import { expect, test } from './utils/test';
+import {
+  mockManagedRightPanelRoutes,
+  openManagedSession,
+  RP_SESSION_1,
+  RP_SESSION_2,
+} from './utils/managedRightPanel';
+import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
+
+function summaryWithDiagnostics(
+  sessionId: string,
+  title: string,
+  diagnostics: boolean,
+  artifacts: boolean,
+): JavaAgentSession {
+  return {
+    sessionId,
+    title,
+    agentId: 'qwen-code',
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 1,
+    lastSequence: 0,
+    modelContext: { inputTokens: 60_000, contextWindowSize: 200_000 },
+    capabilities: {
+      actions: false,
+      artifacts,
+      tasks: false,
+      workspaceTurns: false,
+      inputAttachments: false,
+      diagnostics,
+    },
+  } as JavaAgentSession;
+}
+
+const CONTEXT_USAGE = {
+  schemaVersion: 1,
+  readRevision: '12',
+  availability: 'available',
+  coverageReasons: [],
+  sourceSequence: '10',
+  stale: false,
+  staleReasons: [],
+  estimated: true,
+  context: {
+    version: 1,
+    attemptId: 'attempt',
+    turnId: 'turn',
+    model: 'model-a',
+    observedAt: 1_700_000_000_000,
+    inputTokens: 60_000,
+    cachedTokens: 12_000,
+    contextWindowSize: 200_000,
+    breakdown: {
+      systemPrompt: 100,
+      builtinTools: 20,
+      mcpTools: 10,
+      instructionFiles: 30,
+      memoryFiles: 5,
+      skills: 5,
+      startupContext: 0,
+      messages: 200,
+    },
+    thresholds: null,
+    details: [
+      { category: 'builtinTools', name: 'read_file', tokens: 20 },
+      { category: 'memoryFiles', name: 'QWEN.md', tokens: 5 },
+    ],
+    attributionComplete: true,
+    detailsTruncated: false,
+  },
+};
+
+async function mockContextRoutes(page: import('@playwright/test').Page) {
+  await mockManagedRightPanelRoutes(page);
+  const summaries = [
+    summaryWithDiagnostics(RP_SESSION_1, 'First conversation', true, true),
+    summaryWithDiagnostics(RP_SESSION_2, 'Second conversation', true, false),
+  ];
+  await page.route('**/sessions/query', (route) =>
+    route.fulfill({ json: { data: summaries, hasMore: false } }),
+  );
+  await page.route('**/sessions/get', (route) => {
+    const body = route.request().postDataJSON();
+    const found = summaries.find((s) => s.sessionId === body.sessionId);
+    return route.fulfill({ json: found ?? summaries[0] });
+  });
+  await page.route('**/session-context-usage/query', (route) => {
+    const body = route.request().postDataJSON();
+    return route.fulfill({
+      json: { ...CONTEXT_USAGE, sessionId: body.sessionId },
+    });
+  });
+}
+
+async function openContextPanel(page: import('@playwright/test').Page) {
+  // The Managed ring action opens the shared panel directly (no popover step).
+  await page.locator('[data-web-shell-context-usage]').click();
+}
+
+test('composer context ring opens the shared right panel context tab', async ({
+  page,
+}, testInfo) => {
+  await mockContextRoutes(page);
+  const errors = await openManagedSession(page, RP_SESSION_1);
+  await openContextPanel(page);
+  const aside = page.locator('aside[aria-label="Right panel"]');
+  await expect(aside).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Context Usage' })).toBeVisible();
+  await expect(aside.locator('[data-web-shell-context-meter]')).toBeVisible();
+  await expect(aside).toContainText('30.0%');
+  await expect(aside).toContainText('read_file');
+  await expect(aside).toContainText('Categories are local estimates');
+  // The diagnostics dialog is not the context surface anymore.
+  await expect(
+    page.locator('[role="dialog"]', { hasText: 'Session diagnostics' }),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath('context-panel-docked-desktop.png'),
+  });
+
+  // Both contributions list in the add menu while a tab is active.
+  await page.locator('button[aria-label="Add panel"]').click();
+  await expect(page.getByRole('menuitem', { name: 'Outputs' })).toBeVisible();
+  await expect(
+    page.getByRole('menuitem', { name: 'Context Usage' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // The diagnostics button still opens the shared diagnostics dialog.
+  await page.getByRole('button', { name: 'Session diagnostics' }).click();
+  const dialog = page.locator('[role="dialog"]', {
+    hasText: 'Session diagnostics',
+  });
+  await expect(dialog).toBeVisible();
+  // Capture the legacy context surface (plain field list) for before/after.
+  await dialog.getByRole('tab', { name: 'Context', exact: true }).click();
+  await page.screenshot({
+    path: testInfo.outputPath('context-dialog-before-surface.png'),
+  });
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  // Session switch closes the panel (no tab carries across tenants).
+  await page.getByText('Second conversation').click();
+  await expect(aside).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('diagnostics-only sessions get the context tab without tool results', async ({
+  page,
+}, testInfo) => {
+  await mockContextRoutes(page);
+  const errors = await openManagedSession(page, RP_SESSION_2);
+  await openContextPanel(page);
+  const aside = page.locator('aside[aria-label="Right panel"]');
+  await expect(aside).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Context Usage' })).toBeVisible();
+  await expect(aside).toContainText('30.0%');
+  await expect(aside).not.toContainText('Outputs');
+  await page.screenshot({
+    path: testInfo.outputPath('context-panel-diagnostics-only.png'),
+  });
+  expect(errors).toEqual([]);
+});
+
+test('without the diagnostics capability the context contribution stays hidden', async ({
+  page,
+}) => {
+  await mockManagedRightPanelRoutes(page);
+  await page.route('**/sessions/get', (route) => {
+    const body = route.request().postDataJSON();
+    return route.fulfill({
+      json: summaryWithDiagnostics(
+        body.sessionId,
+        'First conversation',
+        false,
+        true,
+      ),
+    });
+  });
+  const errors = await openManagedSession(page, RP_SESSION_1);
+  await page.getByRole('button', { name: 'Outputs', exact: true }).click();
+  await page.locator('button[aria-label="Add panel"]').click();
+  await expect(page.getByRole('menuitem', { name: 'Outputs' })).toBeVisible();
+  await expect(
+    page.getByRole('menuitem', { name: 'Context Usage' }),
+  ).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

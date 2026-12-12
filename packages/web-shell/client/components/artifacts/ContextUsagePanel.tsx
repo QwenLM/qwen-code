@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { RefreshCwIcon } from 'lucide-react';
 import type {
   DaemonContextMemoryDetail,
@@ -10,7 +10,14 @@ import { isTransientSessionReadError } from '../../utils/sessionErrors';
 import { ContextUsageMessage } from '../messages/ContextUsageMessage';
 import { Button } from '../ui/button';
 import { ContextCompressionFeedback } from '../ContextCompressionFeedback';
-import type { ContextUsageControls } from '../../hooks/useContextUsageControls';
+import type {
+  ContextCompressionControls,
+  ContextUsageControls,
+} from '../../hooks/useContextUsageControls';
+import type {
+  ContextUsageReading,
+  ContextUsageSource,
+} from './contextUsageView';
 import styles from './ContextUsagePanel.module.css';
 
 interface InFlightRead {
@@ -24,19 +31,24 @@ export function ContextUsagePanel({
   sessionId,
   controls,
   onOpenMemoryFile,
+  source,
+  notices,
 }: {
   sessionActions?: DaemonSessionActions;
   sessionId: string;
-  controls?: Omit<ContextUsageControls, 'captureOwner'>;
+  controls?: ContextCompressionControls &
+    Partial<Pick<ContextUsageControls, 'sessionId' | 'getContextUsage'>>;
   onOpenMemoryFile?: (
     file: DaemonContextMemoryDetail,
     workspaceCwd: string,
   ) => void;
+  /** Backend-neutral reader; replaces the daemon transport when present. */
+  source?: ContextUsageSource;
+  /** Backend-specific honesty annotations rendered above the reading. */
+  notices?: ReactNode;
 }) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<DaemonSessionContextUsageStatus | null>(
-    null,
-  );
+  const [status, setStatus] = useState<ContextUsageReading | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<false | 'transient' | 'hard'>(false);
   const compressionRevision = useRef(0);
@@ -47,8 +59,11 @@ export function ContextUsagePanel({
   const liveControls = controls?.sessionId === sessionId ? controls : undefined;
   const getContextUsage =
     liveControls?.getContextUsage ?? sessionActions?.getContextUsage;
+  const hasReader = Boolean(source || getContextUsage);
   const controlsRef = useRef(liveControls);
   controlsRef.current = liveControls;
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
   const compressionResult = liveControls?.result;
   const [dismissedResult, setDismissedResult] = useState(compressionResult);
   const showCompressionResult = Boolean(
@@ -62,12 +77,20 @@ export function ContextUsagePanel({
       compressionRevision.current++;
       setStatus(compressionResult.usage);
       setError(false);
+    } else if (
+      sourceRef.current &&
+      (compressionResult?.kind === 'compressed' ||
+        compressionResult?.kind === 'noop')
+    ) {
+      // Managed compression results carry no usage payload; re-read instead.
+      refreshRef.current();
     }
   }, [compressionResult]);
 
   useEffect(() => {
     let active = true;
     let pending = false;
+    const abort = new AbortController();
     const previousResult = controlsRef.current?.result;
     setStatus((current) =>
       current?.sessionId === sessionId
@@ -77,45 +100,52 @@ export function ContextUsagePanel({
           : null,
     );
     setError(false);
-    setLoading(Boolean(getContextUsage));
+    setLoading(hasReader);
 
     const refresh = async () => {
-      if (!active || pending || !getContextUsage) return;
+      if (!active || pending || !hasReader) return;
       pending = true;
       setLoading(true);
       setError(false);
       const revision = compressionRevision.current;
-      const inFlight = inFlightRef.current;
-      const entry =
-        inFlight &&
-        inFlight.getContextUsage === getContextUsage &&
-        inFlight.sessionId === sessionId
-          ? inFlight
-          : {
-              getContextUsage,
-              sessionId,
-              promise: getContextUsage({
-                detail: true,
-                silent: true,
-                ...(controlsRef.current?.result ? { syncCounters: true } : {}),
-              }),
-            };
-      inFlightRef.current = entry;
+      let entry: InFlightRead | null = null;
       try {
-        const snapshot = await entry.promise;
+        let snapshot: ContextUsageReading | null;
+        if (source) {
+          snapshot = await source.read({ signal: abort.signal });
+        } else {
+          const inFlight = inFlightRef.current;
+          entry =
+            inFlight &&
+            inFlight.getContextUsage === getContextUsage &&
+            inFlight.sessionId === sessionId
+              ? inFlight
+              : {
+                  getContextUsage: getContextUsage!,
+                  sessionId,
+                  promise: getContextUsage!({
+                    detail: true,
+                    silent: true,
+                    ...(controlsRef.current?.result
+                      ? { syncCounters: true }
+                      : {}),
+                  }),
+                };
+          inFlightRef.current = entry;
+          const raw = await entry.promise;
+          snapshot =
+            raw.sessionId === sessionId && raw.usage.contextWindowSize > 0
+              ? raw
+              : null;
+        }
         if (!active || revision !== compressionRevision.current) return;
-        setStatus(
-          snapshot.sessionId === sessionId &&
-            snapshot.usage.contextWindowSize > 0
-            ? snapshot
-            : null,
-        );
+        setStatus(snapshot);
       } catch (err) {
         if (!active || revision !== compressionRevision.current) return;
         setError(isTransientSessionReadError(err) ? 'transient' : 'hard');
       } finally {
         pending = false;
-        if (inFlightRef.current === entry) inFlightRef.current = null;
+        if (entry && inFlightRef.current === entry) inFlightRef.current = null;
         if (active) setLoading(false);
       }
     };
@@ -123,11 +153,11 @@ export function ContextUsagePanel({
     void refresh();
     return () => {
       active = false;
+      abort.abort();
     };
-  }, [getContextUsage, sessionId]);
+  }, [getContextUsage, source, sessionId, hasReader]);
 
-  const refreshDisabled =
-    !getContextUsage || loading || liveControls?.compressing;
+  const refreshDisabled = !hasReader || loading || liveControls?.compressing;
   const handleRefresh = () => {
     setDismissedResult(compressionResult);
     refreshRef.current();
@@ -182,6 +212,7 @@ export function ContextUsagePanel({
           className={styles.feedback}
         />
       )}
+      {notices}
       {error === 'transient' && status && (
         <div className={styles.feedback} role="status">
           {t('contextUsage.previousReading')}
@@ -200,7 +231,7 @@ export function ContextUsagePanel({
             {t('contextUsage.retry')}
           </Button>
         </div>
-      ) : !getContextUsage ? (
+      ) : !hasReader ? (
         <div className={styles.state}>{t('contextUsage.unavailable')}</div>
       ) : loading && !status ? (
         <div className={styles.state} role="status">
@@ -212,14 +243,13 @@ export function ContextUsagePanel({
           compact
           onOpenMemoryFile={
             onOpenMemoryFile
-              ? (file) =>
+              ? (file) => {
                   // Resolve the owner from the stable admission root, not the
                   // live cwd: a worktree/relocated session's cwd is under the
                   // registered root and would not match it exactly.
-                  onOpenMemoryFile(
-                    file,
-                    status.workspaceRoot ?? status.workspaceCwd,
-                  )
+                  const root = status.workspaceRoot ?? status.workspaceCwd;
+                  if (root !== undefined) onOpenMemoryFile(file, root);
+                }
               : undefined
           }
         />
