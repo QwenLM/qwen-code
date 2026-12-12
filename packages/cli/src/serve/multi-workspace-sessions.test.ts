@@ -4501,12 +4501,41 @@ describe('multi-workspace session dispatch', () => {
         title: 'Secondary artifact',
         url: 'https://example.com/secondary',
         retention: 'ephemeral',
+        turnId: 'turn-route-1',
       });
     expect(addArtifact.status).toBe(200);
     expect(addArtifact.body).toMatchObject({
       v: 1,
       sessionId: '22222222-2222-4222-a222-222222222222',
     });
+
+    const listSpy = vi.fn(async () => ({
+      v: 1 as const,
+      sessionId: '22222222-2222-4222-a222-222222222222',
+      artifacts: [],
+      generatedAt: new Date().toISOString(),
+      limits: { maxArtifacts: 200 },
+    }));
+    secondaryBridge.getSessionArtifacts = listSpy;
+    const filteredList = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=turn-route-1&turnIds=turn%2C2&turnIds=turn-route-3',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(filteredList.status).toBe(200);
+    expect(listSpy).toHaveBeenCalledWith(
+      '22222222-2222-4222-a222-222222222222',
+      { clientId: 'secondary-client' },
+      { turnId: 'turn-route-1', turnIds: ['turn,2', 'turn-route-3'] },
+    );
+
+    const invalidFilter = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=bad%00turn',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(invalidFilter.status).toBe(400);
+    expect(invalidFilter.body.error.code).toBe('VALIDATION_FAILED');
 
     const removeArtifact = await auth(
       request(app).delete(
@@ -4543,6 +4572,7 @@ describe('multi-workspace session dispatch', () => {
           title: 'Secondary artifact',
           url: 'https://example.com/secondary',
           retention: 'ephemeral',
+          turnId: 'turn-route-1',
         }),
         context: { clientId: 'secondary-client' },
       }),
