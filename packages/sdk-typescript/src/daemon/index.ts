@@ -686,6 +686,7 @@ export type {
   DaemonSessionPrInfo,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrRole,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,

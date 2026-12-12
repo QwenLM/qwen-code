@@ -132,6 +132,10 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     return {
       post: (body: object) =>
         authorized(request(app).post('/sessions/catalog')).send(body),
+      postRaw: (rawBody: string) =>
+        authorized(request(app).post('/sessions/catalog'))
+          .set('Content-Type', 'application/json')
+          .send(rawBody),
       get: (query: string, etag?: string) => {
         const r = authorized(
           request(app).get(
@@ -551,5 +555,21 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     // reusing the batch record would answer 304 for bytes the GET never sent.
     const single = await get('size=20', etag).expect(200);
     expect(single.body.sessions).toHaveLength(1);
+  });
+
+  it('sets Cache-Control: no-store on body-parser rejections for POST /sessions/catalog without altering single-workspace GET', async () => {
+    const { postRaw, get } = makePrimaryApp();
+
+    const malformed = await postRaw('{"workspaces": [').expect(400);
+    expect(malformed.headers['cache-control']).toBe('no-store');
+
+    const oversized = await postRaw(
+      `{"workspaces":"all","pad":"${'a'.repeat(10 * 1024 * 1024 + 64)}"}`,
+    ).expect(413);
+    expect(oversized.headers['cache-control']).toBe('no-store');
+
+    // Negative control: sibling GET must keep its documented private, no-cache header.
+    const single = await get('size=20').expect(200);
+    expect(single.headers['cache-control']).toBe('private, no-cache');
   });
 });

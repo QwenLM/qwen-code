@@ -740,46 +740,89 @@ describe('recent sessions', () => {
     ]);
   });
 
-  it('falls back to single-workspace GET when a daemon violates protocol by returning notModified without a sent etag', async () => {
-    listSessionsCatalog.mockResolvedValueOnce({
-      v: 1,
-      workspaces: [
-        {
-          workspace: '/project',
-          workspaceId: 'p',
-          cwd: '/project',
-          ok: true,
-          status: 304,
-          notModified: true,
-          etag: 'W/"unsolicited-304"',
-        },
-        {
-          workspace: '/other',
-          workspaceId: 'other',
-          cwd: '/other',
-          sessions: [session('o1', '2026-10-20T11:00:00Z')],
-        },
-      ],
-    });
-    listWorkspaceSessionsPage.mockResolvedValue({
-      sessions: [session('p1', '2026-10-20T10:00:00Z')],
-    });
+  it('drops the stale cache entry and retries unconditionally when notModified returns a rotated validator', async () => {
+    vi.useFakeTimers();
+    listSessionsCatalog
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            workspaceId: 'p',
+            cwd: '/project',
+            sessions: [session('p-v1', '2026-10-20T10:00:00Z')],
+            etag: 'W/"project-v1"',
+          },
+          {
+            workspace: '/other',
+            workspaceId: 'other',
+            cwd: '/other',
+            sessions: [session('o1', '2026-10-20T11:00:00Z')],
+            etag: 'W/"other-v1"',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            workspaceId: 'p',
+            cwd: '/project',
+            ok: true,
+            status: 304,
+            notModified: true,
+            etag: 'W/"project-rotated-v2"',
+          },
+          {
+            workspace: '/other',
+            workspaceId: 'other',
+            cwd: '/other',
+            ok: true,
+            status: 304,
+            notModified: true,
+            etag: 'W/"other-v1"',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            workspaceId: 'p',
+            cwd: '/project',
+            sessions: [session('p-v2', '2026-10-20T12:00:00Z')],
+            etag: 'W/"project-v2"',
+          },
+        ],
+      });
 
     await render(undefined, false, undefined, undefined, undefined, {
       batchCatalogEnabled: true,
     });
-
-    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
-    expect(
-      listSessionsCatalog.mock.calls[0]![0].workspaces[0].etag,
-    ).toBeUndefined();
-    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
-      '/project',
-      expect.any(Object),
-    );
     expect(buttons().map((button) => button.title)).toEqual([
       'o1 · other',
-      'p1 · project',
+      'p-v1 · project',
+    ]);
+
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+
+    // Call 1: initial full read. Call 2: conditional read with v1 etags,
+    // /project receives a mismatched rotated validator while /other replays.
+    // Call 3: /project retries unconditionally (no etag) within the same pass.
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+    expect(listSessionsCatalog.mock.calls[1]![0].workspaces).toEqual([
+      { workspace: '/project', etag: 'W/"project-v1"' },
+      { workspace: '/other', etag: 'W/"other-v1"' },
+    ]);
+    expect(listSessionsCatalog.mock.calls[2]![0].workspaces).toEqual([
+      { workspace: '/project' },
+    ]);
+    expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
+    expect(buttons().map((button) => button.title)).toEqual([
+      'p-v2 · project',
+      'o1 · other',
     ]);
   });
 

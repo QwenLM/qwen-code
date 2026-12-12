@@ -152,13 +152,16 @@ CI 也复现了继承的生产行数棘轮问题，因为它检查 PR head 而�
 - **多客户端 / 跨源快速记录槽：** `buildFastEtagCacheKey` 按工作区而非 Origin/Host 键控。两个客户端轮询同一工作区共享一个 LRU 槽；最坏情况是互相驱逐 → 完整读取（正确性不受影响）。常见的每工作区单客户端空闲刷新收益成立。
 - **`includeGroups` 使用面：** Web Shell `RecentSessions` 不带 groups 调用 catalog；`includeGroups` 缓存键维度由原生 REST 调用方使用，并由契约与真实文件系统套件钉住。
 - **OpenAPI 稳定性承诺：** `x-qwen-stability: stable` 明确覆盖增量的 `etag` / `notModified` 校验器契约。旧 daemon 不会收到抢先发送的校验器（客户端只发送已学习的 ETag；HTTP 400 清空缓存并无条件重试）。
-- **降级 watcher 读穿成本：** 在 Linux 上强制 `fs.watch` 失败（非 darwin 回退路径），5 工作区 × 50 行，`includeGroups: true`，无条件全量批量：healthy 中位 **39.02 ms**，degraded 中位 **70.95 ms**（+31.93 ms / +81.8%）。该成本仅影响无条件全量重建路径；条件 304 快速路径不重读 sidecar，因此空闲刷新收益（PR 的核心场景）在降级主机上于快速路径自身的 2 秒年龄界内仍然成立（见下方范围限定）。取舍是正确性：watcher 无法保证失效时不提供过期 sidecar 数据。范围限定：降级 watcher 上条件快速路径自身在 `UNWATCHED_ETAG_MAX_AGE_MS = 2_000 ms` 后过期，因此慢于 2 秒的轮询节奏会退回上表实测的全量重建，而不是停留在 304 路径。降级主机的空闲刷新收益因此只在该 2 秒界内的节奏下成立；该常量与控制流是既有实现，非本改动引入。
+- **降级 watcher 读穿成本：** 在 Linux 上强制 `fs.watch` 失败（非 darwin 回退路径），5 工作区 × 50 行，`includeGroups: true`，无条件全量批量：healthy 中位 **39.02 ms**，degraded 中位 **70.95 ms**（+31.93 ms / +81.8%）。在降级或无 watcher 主机（如 macOS）上，两项收益明确分离：
+  - **延迟 / 页面构造节省：** 受既有常量与控制流 `UNWATCHED_ETAG_MAX_AGE_MS = 2_000 ms` 限制。在该 2 秒窗口内快速路径跳过重建与 sidecar 读取；更慢的轮询节奏下快速检查过期，路由需承担上述全量重建延迟。
+  - **字节传输节省：** 在**任意**轮询节奏下均成立。慢速降级轮询重建成员后，未命中路径的校验比对（`session-catalog.ts:463-467`，不检查 watcher 健康状态、也不依赖 2 秒快速路径）仍会匹配客户端校验器并返回紧凑的 `{ status: 304, notModified: true, etag }` 成员而非完整页面。
+    重建路径的取舍是正确性：watcher 降级时绕过保留的行级 sidecar 读取，避免返回过期投影。
 
 ## 第 4 轮评审闭环（2026-12-12，main `a9a529b4a5c`）
 
 第 4 轮评审发出 1 条 Critical 与 11 条 Suggestion；第 3/4 轮验证报告另留有 `F2-residual`（两个缓存键位未被作者套件钉住）与降级主机 2 秒范围限定。全部已在当前 head 闭环。
 
-- **R1-1（Critical，文档承诺的响应头从未发送）：** `POST /sessions/catalog` 现在在 handler 入口设置 `Cache-Control: no-store`，因此成功信封与两个 `400` 出口都携带它。协议段落改为声明「每个 catalog 响应都携带」。`gzip-response.ts` 不受影响：它只对 `GET` 且响应不含 `no-store` 时镜像 ETag。
+- **R1-1（Critical，文档承诺的响应头从未发送）：** `POST /sessions/catalog` 现在在 handler 入口设置 `Cache-Control: no-store`，覆盖成功信封与全部三个 handler `400` 出口（schema、semantic/source 与 `too_many_workspaces`）；第 5 轮同时在 `error-handlers.ts` 中为该路由的 JSON body-parser `400`/`413` 路径补设该头。`gzip-response.ts` 不受影响：它只对 `GET` 且响应不含 `no-store` 时镜像 ETag。
 - **R1-7 + F2-residual R2/R3（快速命中判据空转）：** 统计 `listSessions` / `listGroups` **不是**决定性的快速命中判据——当持久化快照与 `page.groups` 已热时，重建同样跳过两者；而重建后重算标签恰好再匹配客户端校验器时，返回的 `notModified` 成员完全相同。套件改为通过对 `session-list.js` 的委托式 `vi.mock` 统计页面构造器调用次数，并用有界 warm-settle 循环：只有当某次请求返回 `notModified` **且**页面构造器未运行时才接受其 settle。新增两个用例钉住键位：organized 视图下的 `includeGroups` 切换（两种取值读取同一 org-store 戳，故只有键位能区分），以及两侧均 `includeGroups: false` 的「批量记录后单工作区 GET」用例（故只有 `paginateMerged` 能区分）。
 - **R1-8（不可达的重试上限）：** `conditionalRetries` 守卫永不触发——检查前缓存项已被删除，而只有完整成员会重建缓存项，重建前又会先清掉重试标记。已移除该集合与死分支；`!cached` 的 GET 兜底本就给循环设了界。行为不变。
 - **R1-10（OpenAPI 窄于实际载荷）：** 新增 `SessionCatalogListSummary`，声明全部 36 个实际发出的列表字段，并把 `SessionCatalogPage.sessions` 指向它；`SessionSummary` 保持不动，继续服务 `/session/{id}/status`。新增兄弟契约测试：用穷举的 `Record<keyof BridgeSessionSummary, true>` 经真实 `projectListSummary` 派生期望字段集，因此 schema 漂移与生产方漂移都会判红，并断言请求 `sortBy` 的每个枚举值都已声明。
@@ -167,9 +170,23 @@ CI 也复现了继承的生产行数棘轮问题，因为它检查 PR head 而�
 - **R1-4：** 两份 `daemon-rest-api-reference` 设计稿共 8 处操作计数由 25 改为 26。
 - **R1-5 / R1-12：** 协议文档与设计稿中英两版现在精确写出哈希输入——规范化成员，即完整成员去掉回显的 `workspace` 选择器、再去掉 `etag`。
 - **R1-6：** 示例中的 `notModified` 成员改为回显请求发送的校验器，这是 daemon 唯一可能呈现的形状。
-- **R1-9 / F3：** getter 盲区那条不再声称 15 秒界。watcher 健康时快速记录没有年龄过期；唯一的年龄上限是 watcher 不健康时的 `UNWATCHED_ETAG_MAX_AGE_MS = 2_000 ms`。降级主机那条现在把空闲刷新主张先限定在该 2 秒节奏界内。
+- **R1-9 / F3：** getter 盲区那条不再声称 15 秒界。watcher 健康时快速记录没有年龄过期；唯一的年龄上限是 watcher 不健康时的 `UNWATCHED_ETAG_MAX_AGE_MS = 2_000 ms`。降级主机那条现明确拆分延迟节省（受 2 秒限制）与字节传输节省（经未命中路径比对在任意节奏下均成立）。
 - **R1-11：** 畸形信封表新增 257 字符 `etag` 行，断言 `400` 且未调用 list/groups。
 
 本 head 的验证：全量 build 与全仓 typecheck 通过；CLI 专项 210/210、SDK 2710/2710、Web Shell 54/54；20 个改动 TypeScript 文件全部通过 ESLint（已确认非空跑）与全部改动文件通过 Prettier；测试体积 evaluator 报 0 个阻断项、1 个既有 advisory；生产行数棘轮通过 4,165 个文件。8 条变异各自被点名断言击杀并逐字节还原：live 投影、`includeGroups` 键位、`paginateMerged` 键位、`no-store` 头、`etag` 长度界、`notModified` 分支、OpenAPI 删 `recencyAt`、穷举 Record 的编译期围栏。正对照整体禁用快速路径后，5 个真实文件系统用例全红。打包 daemon 通过 9/9 真实对抗场景（20 工作区 × 50 会话，含真实 PR/artifact/goal/ledger sidecar），其中新增 `Cache-Control` 契约覆盖完整响应、`notModified`、schema `400`、语义 `400` 与超长 `etag` 响应，单工作区 GET 仍为 `private, no-cache`；热批量中位 32.64 ms，613,136 B → 5,176 B，单工作区 304 中位 2.63 ms。
 
 CI 归因：本 head 的两条红车道（`Linux unit tests (shard 2/2)` 及其聚合门 `Test (ubuntu-latest, Node 22.x)`）继承自 main。一次纯 main push run（`2252cd31147`）以完全相同的断言（`promise resolved "undefined" instead of rejecting`）失败于同样 4 个 `packages/acp-bridge` 用例；本 PR 未触碰任何 `acp-bridge` 文件。此前继承的 TS 行数棘轮红已由上游 `#20036` 解决，该修复随本次合并进入。
+
+## 第 5 轮评审与验证闭环（2026-12-12，main `f197feea1c4`）
+
+合入最新 `origin/main`（`f197feea1c4`，带入修复 `packages/acp-bridge` shard 2/2 继承红的 `#20065`；`Linux unit tests (shard 2/2)` 与 `Test (ubuntu-latest, Node 22.x)` 均已转绿）。闭环评审 `6308278083` 的全部 5 条跟进线程、正文 1 条 deferred OpenAPI 400 注记、验证报告 `7640970910` 的全部 5 条发现，以及本地对抗审计新发现的 2 处边角：
+
+- **R1-10（fix-induced，PR 绑定 OpenAPI 与 SDK 漂移）：** 在 `docs/developers/daemon-rest-api.openapi.json` 新增 `SessionPrCommentActivity`（3 字段）与 `SessionPrActivity`（17 字段），以追加方式为 `SessionPr` 补齐可选 `source`、`role` 与 `activity` 并保持 `additionalProperties: false`（外科改动 134 增 / 1 删）。在 `packages/sdk-typescript` 导出 `DaemonSessionPrRole` 并为 `DaemonSessionPrInfo` 补齐可选 `role?: DaemonSessionPrRole`，由 `daemon-public-surface.test.ts`（`npm run typecheck:public-surface`）和 `DaemonClient.catalog.test.ts` 钉住。扩展 `rest-integration-docs-contract.catalog.test.ts`，通过真实 `toSessionPrInfo` 及 Core 生产类型的穷举 `Record` 派生并断言 PR、activity 与 comment 全部字段集。
+- **R2-2（body-parser 缺少 `Cache-Control: no-store` 与 handler 出口计数）：** `installJsonBodyParser`（`packages/cli/src/serve/server/error-handlers.ts`）现对 `POST /sessions/catalog` 的错误响应设置 `Cache-Control: no-store`（覆盖畸形 JSON `400` 与超 10 MiB `413`），不影响单工作区 `GET /workspaces/:ws/sessions`（保持 `private, no-cache`）或其他 POST 端点。协议措辞收窄为路由及其 JSON body parser 发出的响应，更正第 4 轮说明中 handler `400` 出口为 3 个（schema、semantic/source、`too_many_workspaces`），并新增经由真实 `createServeApp` 的畸形 JSON `400`、超 10 MiB `413` 及 `GET` 负向控制测试。
+- **R1-9（fix-induced，降级 watcher 两项收益拆分）：** 中英双语设计文档明确拆分降级或无 watcher 主机上的两项收益——延迟/页面构造节省受 `UNWATCHED_ETAG_MAX_AGE_MS = 2_000 ms` 限制，而 99.2% 字节传输节省在任意轮询节奏下均成立（未命中路径 `session-catalog.ts:463-467` 重建后仍比较 validator 并返回紧凑 `notModified` 成员）。
+- **R2-1（sidecar 新鲜度上界）：** `docs/design/2026-12-03-rust-session-scanner` 中英两版第 108 行收窄为实际强制上界——健康 watcher 若静默丢失或合并写事件最多滞后 `WATCHED_PERSISTED_SIDECAR_TTL_MS = 15_000 ms`，降级 watcher 时仍立即透读。
+- **R2-3（sortBy 路由/文档漂移守卫）：** 从 `session-catalog.ts` 导出 `SESSION_CATALOG_SORT_KEYS` 并用于构建 `catalogRequestSchema.options.sortBy`，`rest-integration-docs-contract.catalog.test.ts` 改为与 OpenAPI 枚举双向比对，同时保留侧栏重放的 4 键存在性循环。
+- **Deferred OpenAPI `400` 注记（`openapi.json:217`）：** 明确顶层 `400` 涵盖畸形 JSON、信封/selector 语法（含超长 cursor/validator）、共享选项与工作区数量上限；而工作区查找、trust、runtime 不可用与 cursor 解码失败作为隔离成员错误在 `200` 信封内返回，不匹配的 validator 回退完整成员。
+- **本地对抗审计加固：** 在 `RecentSessions.tsx` 为每个发出的 chunk 保留局部 `sentEntries` 映射，避免并发 LRU 驱逐把合法的 `notModified` 误判为未请求协议违规；在 `RecentSessions.test.tsx` 用专用的 rotated-validator 见证替换重复的 unsolicited-`notModified` 用例，断言删除陈旧缓存并在同次刷新内立即无条件重试。
+
+本 head 验证结果：全量 `npm run build`、`npm run bundle`、全仓 `npm run typecheck` 与 SDK `npm run typecheck:public-surface` 全部通过；CLI 专项 8 文件（含 `error-handlers.test.ts`）215/215、SDK 全量 77 文件 2711/2711、Web Shell 54/54；22 个改动 TS/TSX 文件 ESLint 报告 0 errors / 0 warnings / 0 ignored；全部改动文件 Prettier 校验通过；测试体积 evaluator 报 0 阻断（1 既有 advisory）；生产行数棘轮通过 4,165 个文件。6 条新增变异各自被点名断言击杀并逐字节还原（body-parser `no-store`、路由单边 `sortBy` 漂移、OpenAPI 删 `SessionPr.role`、OpenAPI 删 `SessionPrActivity.approvedByTotal`、SDK `typecheck:public-surface` 删 `DaemonSessionPrInfo.role`、Web Shell 忽略 rotated-validator 不匹配）。真实打包 daemon（`dist/cli.js serve`，20 工作区 × 50 会话）通过 **10/10** 对抗端到端场景——热批量 304 中位 48.24 ms（613,136 B → 5,176 B）、单工作区 304 中位 7.83 ms、覆盖 body-parser 畸形 JSON `400` 与超 10 MiB `413` 的完整 `Cache-Control` 契约，以及真实 `.pr.json`（含 `source`/`role`/`activity`/`issues`）经真实 HTTP 响应体通过 Ajv 对照 `docs/developers/daemon-rest-api.openapi.json` 的全量校验。`installJsonBodyParser` 的压缩尾部数据行为另经直连探针证实无回归（`COMPRESSED_AND_NO_STORE_SCOPING_PASS`）；独立的 `compressed-body-security.test.ts` 在本机 load 34.27 下因 `tsx` 子进程冷启动耗时 11.55 s 略超其写死的 10 s 启动超时（进程退出码 0）。

@@ -8,6 +8,8 @@ import { describe, it, expect, expectTypeOf } from 'vitest';
 import type {
   DaemonContinueSessionResult,
   DaemonSessionPrActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionPrRole,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -1215,4 +1217,7 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
     unresolvedReviewThreadsTruncated: false,
   };
   expect(rejectedFalse.observedAt).toBe('2026-12-09T00:00:00Z');
+  expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
+    DaemonSessionPrRole | undefined
+  >();
 });

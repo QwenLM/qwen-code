@@ -214,7 +214,7 @@
             }
           },
           "400": {
-            "description": "The batch envelope, selector, cursor, validator, or shared options are invalid.",
+            "description": "Malformed JSON body, invalid batch envelope, invalid selector syntax (including over-long cursor or validator strings), invalid shared options, or too many workspaces. Per-workspace lookup, trust, runtime availability, and cursor-decoding failures are returned as isolated member errors inside the 200 envelope; non-matching validators fall back to full members.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4100,6 +4100,128 @@
         },
         "additionalProperties": false
       },
+      "SessionPrCommentActivity": {
+        "type": "object",
+        "required": ["id", "createdAt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrActivity": {
+        "type": "object",
+        "required": ["observedAt"],
+        "properties": {
+          "observedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "commentsObservedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "headSha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "isDraft": {
+            "type": "boolean"
+          },
+          "mergeable": {
+            "type": "string",
+            "enum": ["mergeable", "conflicting", "unknown"]
+          },
+          "mergeStateStatus": {
+            "type": "string",
+            "enum": [
+              "behind",
+              "blocked",
+              "clean",
+              "dirty",
+              "draft",
+              "has_hooks",
+              "unknown",
+              "unstable"
+            ]
+          },
+          "checks": {
+            "type": "string",
+            "enum": ["none", "passing", "failing", "pending"]
+          },
+          "failingChecks": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "failingChecksTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "pendingChecks": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "pendingChecksTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "reviewDecision": {
+            "type": "string",
+            "enum": ["approved", "changes_requested", "review_required"]
+          },
+          "approvedBy": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "approvedByTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "latestComment": {
+            "$ref": "#/components/schemas/SessionPrCommentActivity"
+          },
+          "unresolvedReviewThreads": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "unresolvedReviewThreadsTruncated": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
       "SessionPr": {
         "type": "object",
         "required": ["number", "url"],
@@ -4116,6 +4238,17 @@
           "state": {
             "type": "string",
             "enum": ["open", "merged", "closed"]
+          },
+          "source": {
+            "type": "string",
+            "enum": ["create", "worktree", "review"]
+          },
+          "role": {
+            "type": "string",
+            "enum": ["review", "verify", "fix"]
+          },
+          "activity": {
+            "$ref": "#/components/schemas/SessionPrActivity"
           },
           "issues": {
             "type": "array",

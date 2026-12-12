@@ -587,6 +587,7 @@ describe('POST /sessions/catalog', () => {
       .post('/sessions/catalog')
       .send({ workspaces: 'all' });
     expect(res.status).toBe(400);
+    expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body.code).toBe('too_many_workspaces');
     expect(list).not.toHaveBeenCalled();
   });

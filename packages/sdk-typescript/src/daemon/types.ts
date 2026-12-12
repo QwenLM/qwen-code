@@ -57,6 +57,7 @@ export type {
   DaemonSessionPrInfo,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrRole,
 } from './session-pr-types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';

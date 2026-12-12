@@ -55,6 +55,12 @@ import {
 
 const READ_CONCURRENCY = 4;
 
+export const SESSION_CATALOG_SORT_KEYS = [
+  'updatedAt',
+  'lastUserPromptAt',
+  'recencyAt',
+] as const;
+
 const catalogRequestSchema = z
   .object({
     workspaces: z.union([
@@ -74,9 +80,7 @@ const catalogRequestSchema = z
     ]),
     options: z
       .object({
-        sortBy: z
-          .enum(['updatedAt', 'lastUserPromptAt', 'recencyAt'])
-          .optional(),
+        sortBy: z.enum(SESSION_CATALOG_SORT_KEYS).optional(),
         size: z.number().int().min(1).max(100).optional(),
         archiveState: z.enum(['active', 'archived']).optional(),
         view: z.literal('organized').optional(),

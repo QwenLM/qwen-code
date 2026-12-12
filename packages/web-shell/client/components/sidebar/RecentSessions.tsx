@@ -236,12 +236,19 @@ async function readBatchedWorkspacePages(
         if (isDisposed()) return;
         let members: BatchCatalogMember[];
         let sentConditional = false;
+        const sentEntries = new Map<
+          BatchWorkspaceState,
+          BatchCatalogCacheEntry
+        >();
         try {
           const result = await client.listSessionsCatalog(
             {
               workspaces: chunk.map((state) => {
                 const cached = pageCache.get(cacheKeyFor(state));
-                if (cached) sentConditional = true;
+                if (cached) {
+                  sentConditional = true;
+                  sentEntries.set(state, cached);
+                }
                 return {
                   workspace: state.cwd,
                   ...(state.cursor ? { cursor: state.cursor } : {}),
@@ -310,7 +317,7 @@ async function readBatchedWorkspacePages(
             continue;
           }
           if (isBatchMemberNotModified(member)) {
-            const cached = pageCache.get(cacheKey);
+            const cached = pageCache.get(cacheKey) ?? sentEntries.get(state);
             if (cached?.etag === member.etag) {
               member = cached.page;
             } else if (!cached) {
