@@ -210,6 +210,7 @@ import {
 } from './workspaceExpansion';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionRenameEditor } from './SessionRenameEditor';
+import { useSidebarSessionTitleSuggester } from './sessionTitleSuggestion';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import { groupSessionsByChannelType } from './channelSessionGroups';
@@ -4914,7 +4915,11 @@ export function WebShellSidebar({
       workspace.client,
     ],
   );
-
+  const suggestTitle = useSidebarSessionTitleSuggester(
+    workspace.client,
+    workspace.capabilities,
+    getSessionWorkspaceCwd,
+  );
   const saveRename = useCallback(
     (displayName: string) => {
       const nextName = displayName.trim();
@@ -4947,7 +4952,6 @@ export function WebShellSidebar({
       submitSessionRename,
     ],
   );
-
   const openRenameDialog = useCallback(
     (session: DaemonSessionSummary) => {
       if (!canRenameSession(session)) return;
@@ -6994,6 +6998,19 @@ export function WebShellSidebar({
           )}
         </Fragment>
       );
+      const renameEditor = isEditing ? (
+        <SessionRenameEditor
+          label={label}
+          initialName={renameDraftsRef.current.get(sessionIdentity) ?? label}
+          onDraftChange={(value) => {
+            renameDraftsRef.current.set(sessionIdentity, value);
+          }}
+          onCommit={saveRename}
+          onCancel={cancelRename}
+          onSuggestTitle={suggestTitle(session)}
+          onSuggestError={onError}
+        />
+      ) : null;
       if (isArchived) {
         const archivedExportWorkspaceCwd =
           getArchivedExportWorkspaceCwd(session);
@@ -7035,19 +7052,7 @@ export function WebShellSidebar({
             }
           >
             {isEditing ? (
-              <div className={styles.archivedCardTitle}>
-                <SessionRenameEditor
-                  label={label}
-                  initialName={
-                    renameDraftsRef.current.get(sessionIdentity) ?? label
-                  }
-                  onDraftChange={(value) => {
-                    renameDraftsRef.current.set(sessionIdentity, value);
-                  }}
-                  onCommit={saveRename}
-                  onCancel={cancelRename}
-                />
-              </div>
+              <div className={styles.archivedCardTitle}>{renameEditor}</div>
             ) : (
               <span
                 className={cx(styles.sessionText, styles.archivedCardTitle)}
@@ -7520,17 +7525,7 @@ export function WebShellSidebar({
             ) : null}
           </span>
           {isEditing && showRename ? (
-            <SessionRenameEditor
-              label={label}
-              initialName={
-                renameDraftsRef.current.get(sessionIdentity) ?? label
-              }
-              onDraftChange={(value) => {
-                renameDraftsRef.current.set(sessionIdentity, value);
-              }}
-              onCommit={saveRename}
-              onCancel={cancelRename}
-            />
+            renameEditor
           ) : (
             <>
               <span className={styles.sessionText} data-web-shell-session-title>
@@ -7961,6 +7956,8 @@ export function WebShellSidebar({
       isSessionSelectable,
       canRenameSession,
       canMutateSessionMetadata,
+      onError,
+      suggestTitle,
       canUnarchiveSession,
       canMutateSessionArchive,
       canOpenSplitView,
@@ -10025,6 +10022,7 @@ export function WebShellSidebar({
               submitSessionRename(target, displayName);
             }}
             onClose={() => setRenameDialogTarget(null)}
+            onSuggestTitle={suggestTitle(renameDialogTarget.session)}
           />
         )}
         {deleteCandidate && (

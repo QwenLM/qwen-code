@@ -120,6 +120,10 @@ const PRIMARY_ATTENTION_PRIORITY: PrAttentionSignalKind[] = [
   'review_required',
   'ready_to_merge',
   'approved',
+  // Weakest signals: a new comment or a remote update is worth surfacing only
+  // when no review/CI conclusion competes for the one primary slot.
+  'comment',
+  'remote',
 ];
 
 export function selectPrimaryPrAttentionItem(
