@@ -705,6 +705,137 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
     },
   );
 
+  it
+    .skipIf(!resolveSessionScanner())
+    .each([
+      'control',
+      'physical count',
+      'offset floor',
+      'sequence floor',
+      'replay length',
+      'anchor depth',
+      'hook sequence',
+      'Bloom bit',
+      'explicit fallback',
+    ])(
+    'checks %s on a native append before accepting its state',
+    async (scenario) => {
+      const user = (uuid: string, parentUuid: string | null) =>
+        makeRecord({
+          uuid,
+          parentUuid,
+          type: 'user',
+          message: { parts: [{ text: uuid }] },
+        });
+      const pad = scenario === 'explicit fallback' ? 'x'.repeat(65536) : '';
+      const base =
+        user('root', null) +
+        '\n' +
+        makeRecord({
+          uuid: 'leaf',
+          parentUuid: 'root',
+          type: 'tool_result',
+          pad,
+        }) +
+        '\n';
+      await fs.writeFile(filePath, base);
+      const reader = newReader();
+      await reader.readTurnIndexPage(SESSION_ID);
+      const hook = { promptId: 'p', executionId: 'e' };
+      const delta = [
+        user('next', 'leaf'),
+        makeHookRecord({
+          ...hook,
+          uuid: 'h1',
+          parentUuid: 'next',
+          phase: 'started',
+        }),
+        makeHookRecord({
+          ...hook,
+          uuid: 'h2',
+          parentUuid: 'h1',
+          phase: 'ended',
+        }),
+        '',
+      ].join('\n');
+      await fs.appendFile(filePath, delta);
+      clearSessionTranscriptIndexCacheEntriesForTest();
+      clearTurnProjectionCache();
+      const modes: string[] = [];
+      setSessionTranscriptTurnProjectionModeHookForTest((e) =>
+        modes.push(e.mode),
+      );
+      let frames = 0;
+      setSessionScannerSpawnForTesting(((
+        bin: string,
+        args: readonly string[],
+        opts: Parameters<typeof spawn>[2],
+      ) => {
+        const child = spawn(bin, args, opts);
+        if (!args.includes('--initial-state-stdin')) return child;
+        const source = child.stdout!;
+        const output = new PassThrough();
+        let text = '';
+        source.setEncoding('utf8').on('data', (chunk) => {
+          text += chunk;
+        });
+        source.on('end', () => {
+          const [header, frame, hash] = text.split('\n');
+          const p = JSON.parse(frame!.slice(6));
+          expect(p.status).toBe('ok');
+          expect(p.bloom.mode).toBe('delta_bits');
+          expect(p.events[0].slice(0, 2)).toEqual([
+            'u',
+            Buffer.byteLength(base),
+          ]);
+          frames++;
+          switch (scenario) {
+            case 'physical count':
+              p.physicalRecordCount++;
+              break;
+            case 'offset floor':
+              p.events[0][1]--;
+              break;
+            case 'sequence floor':
+              p.events[0][3]--;
+              break;
+            case 'replay length':
+              p.baseReplayLength = p.replayLength = p.physicalRecordCount + 1;
+              break;
+            case 'anchor depth':
+              p.anchorLeaf = 'unexpected';
+              break;
+            case 'hook sequence': {
+              const packed = Buffer.from(p.hooks[0][1], 'base64');
+              expect(packed.at(-1)).toBe(1);
+              packed[packed.length - 1] = 0;
+              p.hooks[0][1] = packed.toString('base64');
+              break;
+            }
+            case 'Bloom bit':
+              p.bloom.bits = Buffer.from([0x80, 0x80, 0x08]).toString('base64');
+              break;
+            case 'explicit fallback':
+              output.end(
+                `${header}\n#proj\t{"version":1,"status":"fallback"}\n`,
+              );
+              return;
+            default:
+              break;
+          }
+          output.end(`${header}\n#proj\t${JSON.stringify(p)}\n${hash}\n`);
+        });
+        return Object.assign(child, { stdout: output });
+      }) as SessionScannerSpawn);
+      const page = await reader.readTurnIndexPage(SESSION_ID);
+      expect(frames).toBe(1);
+      expect(modes).toEqual([
+        scenario === 'control' ? 'incremental' : 'fallback',
+      ]);
+      expect(page.turns.map((t) => t.turnId)).toEqual(['root', 'next']);
+    },
+  );
+
   it.skipIf(!resolveSessionScanner())(
     'rejects mismatched projection headers and stray frames in collapsed protocol mode',
     async () => {
