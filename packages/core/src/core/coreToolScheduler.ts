@@ -2428,23 +2428,8 @@ export class CoreToolScheduler {
       const toolInstance = currentCall.tool;
       const invocation = currentCall.invocation;
 
-      if (
-        invocation?.release &&
-        (newStatus === 'success' ||
-          newStatus === 'error' ||
-          newStatus === 'cancelled')
-      ) {
-        this.invocationReleases.set(
-          targetCallId,
-          Promise.resolve()
-            .then(() => invocation.release!())
-            .catch((error: unknown) => {
-              debugLogger.warn(
-                'Tool invocation resource cleanup failed:',
-                error,
-              );
-            }),
-        );
+      if (['success', 'error', 'cancelled'].includes(newStatus)) {
+        this.releaseInvocation(targetCallId, invocation);
       }
 
       const outcome = currentCall.outcome;
@@ -2611,6 +2596,20 @@ export class CoreToolScheduler {
     });
   }
 
+  private releaseInvocation(id: string, invocation?: AnyToolInvocation) {
+    if (!invocation?.release) return;
+    const release = Promise.resolve()
+      .then(() => invocation.release!())
+      .catch((error: unknown) => {
+        debugLogger.warn('Tool invocation resource cleanup failed:', error);
+      });
+    const earlier = this.invocationReleases.get(id);
+    this.invocationReleases.set(
+      id,
+      earlier ? Promise.all([earlier, release]).then(() => undefined) : release,
+    );
+  }
+
   private setArgsInternal(targetCallId: string, args: unknown): boolean {
     let invocationError: Error | undefined;
     let argsUpdated = false;
@@ -2633,6 +2632,8 @@ export class CoreToolScheduler {
           call.request.executionOrigin?.kind === 'client',
         ),
       );
+      // The terminal-status release can no longer reach the superseded one.
+      this.releaseInvocation(targetCallId, call.invocation);
       if (invocationOrError instanceof Error) {
         invocationError = invocationOrError;
         const response = createErrorResponse(

@@ -2097,7 +2097,6 @@ describe('Session', () => {
               }
 
               it('when the replacement runs', async () => {
-                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool();
                 await promptWith({ path: '/tmp/a.txt' });
 
@@ -2108,7 +2107,6 @@ describe('Session', () => {
               });
 
               it('when a permission rule denies the replacement', async () => {
-                pinLegacyLoop();
                 mockConfig.getPermissionManager = vi.fn().mockReturnValue({
                   isToolEnabled: vi.fn().mockResolvedValue(true),
                   hasRelevantRules: () => true,
@@ -2128,7 +2126,6 @@ describe('Session', () => {
               });
 
               it('when the call is cancelled while checking the replacement', async () => {
-                pinLegacyLoop();
                 const { executed, released } = releasingWriteTool((params) => ({
                   getDefaultPermission: vi.fn(async () => {
                     if (params['path'] === '/tmp/c.txt') {
