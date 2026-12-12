@@ -8,7 +8,7 @@ import {
   TurnBoundaryCompactionEngine,
   type JournalGrowthSessionLimit,
 } from './compactionEngine.js';
-import { EventBus } from './eventBus.js';
+import { EventBus, type BridgeEvent } from './eventBus.js';
 import { writeStderrLine } from './internal/stderrLine.js';
 import type { JournalGrowthPolicy } from './journalGrowthPolicy.js';
 
@@ -24,6 +24,8 @@ export interface BuildSessionEventBusOptions {
   isSessionAccounted: () => boolean;
   teeServeDebugLine: (message: string) => void;
   onLastSubscriberRemoved?: (bus: EventBus) => void;
+  onPublish?: (event: Omit<BridgeEvent, 'id' | 'v'>, bus: EventBus) => void;
+  onClose?: (bus: EventBus) => void;
 }
 
 export function buildSessionEventBus(
@@ -84,6 +86,10 @@ export function buildSessionEventBus(
       ...(opts.onLastSubscriberRemoved
         ? { onLastSubscriberRemoved: () => opts.onLastSubscriberRemoved!(bus) }
         : {}),
+      ...(opts.onPublish
+        ? { onPublish: (event) => opts.onPublish!(event, bus) }
+        : {}),
+      ...(opts.onClose ? { onClose: () => opts.onClose!(bus) } : {}),
     },
   );
   return bus;

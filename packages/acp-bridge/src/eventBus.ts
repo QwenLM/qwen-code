@@ -207,6 +207,16 @@ export interface EventBusOptions {
    */
   onLastSubscriberRemoved?: () => void;
   /**
+   * Invoked synchronously on every accepted `publish()` (before summary-mode
+   * filtering) while the bus is open. Exceptions are swallowed to preserve the
+   * publish never-throws contract.
+   */
+  onPublish?: (event: Omit<BridgeEvent, 'id' | 'v'>) => void;
+  /**
+   * Invoked once when `close()` transitions the bus from open to closed.
+   */
+  onClose?: () => void;
+  /**
    * Retained event size threshold (bytes) above which an entry is subject to
    * bounded oversized-frame ring retention. Default: 256 KiB.
    */
@@ -525,6 +535,8 @@ export class EventBus {
   private projectionWatermark = 0;
   private readonly onCompactionError?: (err: unknown) => void;
   private readonly onLastSubscriberRemoved?: () => void;
+  private readonly onPublish?: (event: Omit<BridgeEvent, 'id' | 'v'>) => void;
+  private readonly onClose?: () => void;
   private readonly ring: Array<{
     event: BridgeEvent;
     bytes: number;
@@ -570,6 +582,8 @@ export class EventBus {
     this.replayBudgetBytes = normalizeReplayBudgetBytes(opts.replayBudgetBytes);
     this.onCompactionError = opts.onCompactionError;
     this.onLastSubscriberRemoved = opts.onLastSubscriberRemoved;
+    this.onPublish = opts.onPublish;
+    this.onClose = opts.onClose;
   }
 
   snapshotReplay(
@@ -887,6 +901,13 @@ export class EventBus {
     // straightforward; nobody can observe a frame nobody can subscribe
     // to anyway.
     if (this.closed) return undefined;
+    if (this.onPublish) {
+      try {
+        this.onPublish(input);
+      } catch {
+        // Observer callback must not break the publish() never-throws contract.
+      }
+    }
     const existingMeta = input._meta;
     let event: BridgeEvent = {
       // Read WITHOUT incrementing: a rejected event must not burn an id —
@@ -1516,6 +1537,13 @@ export class EventBus {
     this.subs.clear();
     this.clearRetention();
     this.compactionEngine?.close();
+    if (this.onClose) {
+      try {
+        this.onClose();
+      } catch {
+        // Observer callback must not break EventBus close().
+      }
+    }
   }
 }
 

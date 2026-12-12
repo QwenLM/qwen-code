@@ -7,8 +7,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   SESSION_STATS_CACHE_TTL_MS,
-  SessionStatsCache,
-} from './session-stats-cache.js';
+  SessionStatusReadCache,
+} from './session-status-read-cache.js';
 import { SessionNotFoundError } from './bridgeErrors.js';
 import {
   SERVE_CONTROL_EXT_METHODS,
@@ -55,10 +55,10 @@ function makeStats(
   };
 }
 
-describe('SessionStatsCache', () => {
+describe('SessionStatusReadCache (stats kind)', () => {
   it('returns cached snapshot within TTL and re-fetches once TTL expires', async () => {
     let clock = 10_000;
-    const cache = new SessionStatsCache({ now: () => clock });
+    const cache = new SessionStatusReadCache({ now: () => clock });
     const entry = { id: 's-1' };
     const first = makeStats('s-1', 1);
     const second = makeStats('s-1', 2);
@@ -67,22 +67,22 @@ describe('SessionStatsCache', () => {
       .mockResolvedValueOnce(first)
       .mockResolvedValueOnce(second);
 
-    await expect(cache.get(entry, fetcher)).resolves.toBe(first);
+    await expect(cache.get(entry, 'stats', fetcher)).resolves.toEqual(first);
     expect(fetcher).toHaveBeenCalledTimes(1);
 
     clock += SESSION_STATS_CACHE_TTL_MS - 1;
-    await expect(cache.get(entry, fetcher)).resolves.toBe(first);
+    await expect(cache.get(entry, 'stats', fetcher)).resolves.toEqual(first);
     expect(fetcher).toHaveBeenCalledTimes(1);
 
     // At the exact 2,000 ms boundary the snapshot is expired so a stuck child
     // is never masked past the shortest client poll interval.
     clock += 1;
-    await expect(cache.get(entry, fetcher)).resolves.toBe(second);
+    await expect(cache.get(entry, 'stats', fetcher)).resolves.toEqual(second);
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('coalesces concurrent lookups for the same entry into one RPC', async () => {
-    const cache = new SessionStatsCache();
+    const cache = new SessionStatusReadCache();
     const entry = { id: 's-1' };
     let resolveRpc!: (value: ServeSessionStatsStatus) => void;
     const fetcher = vi.fn<() => Promise<ServeSessionStatsStatus>>(
@@ -92,9 +92,9 @@ describe('SessionStatsCache', () => {
         }),
     );
 
-    const p1 = cache.get(entry, fetcher);
-    const p2 = cache.get(entry, fetcher);
-    const p3 = cache.get(entry, fetcher);
+    const p1 = cache.get(entry, 'stats', fetcher);
+    const p2 = cache.get(entry, 'stats', fetcher);
+    const p3 = cache.get(entry, 'stats', fetcher);
     expect(fetcher).toHaveBeenCalledTimes(1);
 
     const stats = makeStats('s-1', 3);
@@ -108,7 +108,7 @@ describe('SessionStatsCache', () => {
 
   it('does not cache failures and retries fresh on the next lookup', async () => {
     const clock = 1_000;
-    const cache = new SessionStatsCache({ now: () => clock });
+    const cache = new SessionStatusReadCache({ now: () => clock });
     const entry = { id: 's-1' };
     const recovered = makeStats('s-1', 1);
     const fetcher = vi
@@ -116,14 +116,16 @@ describe('SessionStatsCache', () => {
       .mockRejectedValueOnce(new Error('timeout'))
       .mockResolvedValueOnce(recovered);
 
-    await expect(cache.get(entry, fetcher)).rejects.toThrow('timeout');
-    await expect(cache.get(entry, fetcher)).resolves.toBe(recovered);
+    await expect(cache.get(entry, 'stats', fetcher)).rejects.toThrow('timeout');
+    await expect(cache.get(entry, 'stats', fetcher)).resolves.toEqual(
+      recovered,
+    );
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('surfaces child failure on the next poll after TTL instead of returning stale data', async () => {
     let clock = 1_000;
-    const cache = new SessionStatsCache({ now: () => clock });
+    const cache = new SessionStatusReadCache({ now: () => clock });
     const entry = { id: 's-1' };
     const initial = makeStats('s-1', 1);
     const fetcher = vi
@@ -131,9 +133,9 @@ describe('SessionStatsCache', () => {
       .mockResolvedValueOnce(initial)
       .mockRejectedValueOnce(new Error('child stuck timeout'));
 
-    await expect(cache.get(entry, fetcher)).resolves.toBe(initial);
+    await expect(cache.get(entry, 'stats', fetcher)).resolves.toEqual(initial);
     clock += SESSION_STATS_CACHE_TTL_MS;
-    await expect(cache.get(entry, fetcher)).rejects.toThrow(
+    await expect(cache.get(entry, 'stats', fetcher)).rejects.toThrow(
       'child stuck timeout',
     );
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -141,7 +143,7 @@ describe('SessionStatsCache', () => {
 
   it('invalidates cached snapshots and prevents post-invalidation callers from joining a stale in-flight RPC', async () => {
     const clock = 5_000;
-    const cache = new SessionStatsCache({ now: () => clock });
+    const cache = new SessionStatusReadCache({ now: () => clock });
     const entry = { id: 's-1' };
 
     let resolveStale!: (value: ServeSessionStatsStatus) => void;
@@ -164,31 +166,33 @@ describe('SessionStatsCache', () => {
           }),
       );
 
-    const beforeTurnEnd = cache.get(entry, fetcher);
+    const beforeTurnEnd = cache.get(entry, 'stats', fetcher);
     expect(fetcher).toHaveBeenCalledTimes(1);
 
     // Turn settles before the pre-settlement stats RPC resolves.
-    cache.invalidate(entry);
+    cache.invalidate(entry, 'stats');
 
     // Post-turn caller must start a fresh RPC instead of joining the stale one.
-    const afterTurnEnd = cache.get(entry, fetcher);
+    const afterTurnEnd = cache.get(entry, 'stats', fetcher);
     expect(fetcher).toHaveBeenCalledTimes(2);
 
     // Even if the stale RPC resolves after the fresh RPC, it must not overwrite
     // the fresh snapshot.
     resolveFresh(freshStats);
-    await expect(afterTurnEnd).resolves.toBe(freshStats);
+    await expect(afterTurnEnd).resolves.toEqual(freshStats);
 
     resolveStale(staleStats);
-    await expect(beforeTurnEnd).resolves.toBe(staleStats);
+    await expect(beforeTurnEnd).resolves.toEqual(staleStats);
 
     // Subsequent poll within TTL must observe freshStats, not staleStats.
-    await expect(cache.get(entry, fetcher)).resolves.toBe(freshStats);
+    await expect(cache.get(entry, 'stats', fetcher)).resolves.toEqual(
+      freshStats,
+    );
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('isolates distinct SessionEntry instances even if a sessionId is recreated', async () => {
-    const cache = new SessionStatsCache();
+    const cache = new SessionStatusReadCache();
     const firstEntry = { id: 's-1' };
     const recreatedEntry = { id: 's-1' };
     const s1 = makeStats('s-1', 5);
@@ -198,8 +202,10 @@ describe('SessionStatsCache', () => {
       .mockResolvedValueOnce(s1)
       .mockResolvedValueOnce(s2);
 
-    await expect(cache.get(firstEntry, fetcher)).resolves.toBe(s1);
-    await expect(cache.get(recreatedEntry, fetcher)).resolves.toBe(s2);
+    await expect(cache.get(firstEntry, 'stats', fetcher)).resolves.toEqual(s1);
+    await expect(cache.get(recreatedEntry, 'stats', fetcher)).resolves.toEqual(
+      s2,
+    );
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
