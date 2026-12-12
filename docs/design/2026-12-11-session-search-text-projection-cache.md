@@ -78,7 +78,7 @@ projection construction**:
   current projection or delegates to the existing `scan_one_search_file`. It
   performs no write of any kind.
 - `build-search-text` builds and extends projections. It is fired by TypeScript
-  as a detached, throttled, byte-bounded background task after a successful
+  as a background, throttled, byte-bounded task after a successful
   cached search, and never runs on the request path.
 
 ### Projection sidecar
@@ -220,7 +220,7 @@ default of 200. Cache hits consume no raw budget, so:
   a disabled or unavailable helper never turns into an unbounded scan.
 
 `AbortSignal` is honored throughout: the existing helper watchdog, the in-order
-emission merge, and the mid-loop yields are unchanged. The detached builder uses
+emission merge, and the mid-loop yields are unchanged. The background builder uses
 `unrefSessionScannerChild` and `terminateSessionScannerChild` with an idempotent
 settlement guard on its 5-minute deadline, never inherits the caller's signal,
 and ignores exit codes so it never gates or retires the helper binary.
@@ -231,7 +231,7 @@ and ignores exit codes so it never gates or retires the helper binary.
   more work than a matcher that stops at the first hit. Measured on the real
   corpus, folding a common query's 200 files costs ~91 s while the legacy matcher
   answers it in ~0.7 s. Doing that work inside the search would be a severe
-  regression, so the builder is detached, throttled and byte-bounded instead.
+  regression, so the builder runs in background, throttled and byte-bounded instead.
 - **Folded text, not raw text.** Storing the folded form makes a warm search a
   plain substring test and keeps the sidecar small. The fold is shared with the
   matching path through a single `select_search_text` selector, so the two cannot
@@ -269,9 +269,9 @@ and ignores exit codes so it never gates or retires the helper binary.
   `done`), so the TypeScript consumer, gate, cooldown and watchdog are reused
   verbatim.
 - The existing parity harnesses pin "one native search spawn per search". They
-  disable the detached builder via `setSessionSearchTextBuildForTesting(false)`
+  disable the background builder via `setSessionSearchTextBuildForTesting(false)`
   so every spawn is counted verbatim and no unawaited background helper runs
-  during parity tests; the detached builder has its own dedicated suite.
+  during parity tests; the background builder has its own dedicated suite.
 
 ## Risks
 
@@ -325,7 +325,7 @@ and ignores exit codes so it never gates or retires the helper binary.
   survives in the projection fold, with anti-vacuity guards on the number of
   checks, hits, distinct hitting queries, and explicit cross-part hits.
 - TypeScript tests: cold search answers from the legacy matcher and schedules a
-  throttled, in-flight-deduplicated detached build; the build deadline timer is
+  throttled, in-flight-deduplicated background build; the build deadline timer is
   unref'd, kills a stalled child and frees the in-flight slot so a later search
   can warm again; warm search reuses the
   projection without rewriting it (sidecar inode stability); stale-candidate
@@ -419,7 +419,7 @@ on either arm.
 ## Acceptance criteria
 
 - The search subcommand never writes a cache file — warming happens only in the
-  detached, throttled builder — and a search never regresses cold-disk latency
+  background, throttled builder — and a search never regresses cold-disk latency
   (including large uncached transcripts via shared tail-chunk fan-out).
 - An unchanged transcript is searched from its sidecar; the sidecar is not
   rewritten and no raw transcript byte is read for the match decision.
