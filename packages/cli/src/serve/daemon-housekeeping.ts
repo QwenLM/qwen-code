@@ -371,16 +371,22 @@ export async function runDaemonHousekeepingPass(
         knownCustomOpenAIDir,
         undefined,
       ])) {
-        let knownOpenAILogDir: string;
+        let nominalOpenAILogDir: string;
         try {
-          knownOpenAILogDir = resolve(
+          nominalOpenAILogDir = resolve(
             resolveOpenAILogDir(candidateCustomDir, canonicalWsCwd),
           );
-          knownOpenAILogDir = realpathSync.native(knownOpenAILogDir);
         } catch {
-          // Non-string config or unresolvable path: keep nominal workspace root
+          // Non-string config or unresolvable path: fall back to default dir
           // so the loop never aborts other workspaces' cleanup.
-          knownOpenAILogDir = resolve(canonicalWsCwd, 'logs', 'openai');
+          nominalOpenAILogDir = resolve(canonicalWsCwd, 'logs', 'openai');
+        }
+        let knownOpenAILogDir = nominalOpenAILogDir;
+        try {
+          knownOpenAILogDir = realpathSync.native(nominalOpenAILogDir);
+        } catch {
+          // Keep per-candidate nominal path when realpath fails, matching
+          // shared.ts canonicalizePath's parent-walk fallback semantics.
         }
         skippedOpenAILogDirs.add(knownOpenAILogDir);
         openAILogTargets.delete(knownOpenAILogDir);

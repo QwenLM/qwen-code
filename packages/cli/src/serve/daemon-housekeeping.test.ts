@@ -2311,6 +2311,13 @@ describe('daemon-housekeeping', () => {
       '44444444-4444-4444-8444-444444444444.txt',
     );
     seedFileWithAge(wsBDebug, 45 * MS_PER_DAY, 'stale-wsb-debug');
+    const wsBOpenAI = path.join(
+      wsB,
+      'logs',
+      'openai',
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(wsBOpenAI, 45 * MS_PER_DAY, 'stale-wsb-openai');
 
     await runDaemonHousekeepingPass(
       {
@@ -2344,5 +2351,6 @@ describe('daemon-housekeeping', () => {
     );
 
     expect(fs.existsSync(wsBDebug)).toBe(false);
+    expect(fs.existsSync(wsBOpenAI)).toBe(false);
   });
 });
