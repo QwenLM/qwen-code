@@ -8,7 +8,12 @@ import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  readSettingsSnapshot,
+  SettingScope,
+  workspaceTightenOnlyVerdict,
+} from '../../config/settings.js';
 import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
@@ -26,6 +31,7 @@ import {
   validateSettingValue,
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTING_KEYS,
+  WORKSPACE_TIGHTEN_ONLY_SETTINGS,
 } from '../../config/settingsUtils.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
@@ -140,6 +146,9 @@ interface SettingDescriptor {
   category: string;
   description?: string;
   requiresRestart: boolean;
+  scopePolicy?: 'user-only' | 'tighten-only';
+  minimum?: number;
+  maximum?: number;
   default: SettingsValue;
   unsetToggleValue?: boolean;
   options?: readonly SettingEnumOption[];
@@ -167,6 +176,12 @@ const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
 ]);
+
+const WORKSPACE_TIGHTEN_ONLY_KEYS = new Set<string>(
+  WORKSPACE_TIGHTEN_ONLY_SETTINGS.map(
+    ({ section, key }) => `${section}.${key}`,
+  ),
+);
 
 /**
  * Refuse a workspace-scope write of a setting the merge strips anyway.
@@ -201,6 +216,85 @@ function rejectWorkspaceRestrictedWrite(
   return false;
 }
 
+/**
+ * Decides a workspace-scope tighten-only write.
+ *
+ * `looser` is refused: the merge strips it, so accepting one persists a
+ * committable dead key while GET serves `workspace: false` beside
+ * `effective: true`.
+ *
+ * `same` and `system-sets` both mean the merge already strips the workspace
+ * value. If the workspace stores an override, the write is a *clear*: the key
+ * must be deleted, because persisting the incoming value would leave a dead
+ * key the merge keeps stripping and the panel keeps badging. Deleting an
+ * already-stripped override loosens nothing, so this is also the only way to
+ * remove an override that System later made dead. With no stored override the
+ * write is a no-op and is refused for the same dead-key reason.
+ */
+function decideWorkspaceTightenOnlyWrite(
+  res: Response,
+  scope: string,
+  key: string,
+  value: unknown,
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  workspaceTrusted: boolean,
+  routeLabel: string,
+): 'allow' | 'clear' | 'reject' {
+  if (scope !== 'workspace') return 'allow';
+  if (!WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)) return 'allow';
+  let loaded: ReturnType<typeof readSettingsSnapshot>;
+  try {
+    // Snapshot read keeps a refused write non-destructive (no corruption
+    // rewrite or `.corrupted` backup), evaluates ${VAR} against the runtime's
+    // environment to match GET, and keeps load failures inside the route's
+    // JSON error contract.
+    loaded = readSettingsSnapshot(workspaceCwd, {
+      environment,
+      workspaceTrusted,
+      tolerateUnsupportedVersion: true,
+    });
+  } catch (error) {
+    writeStderrLine(
+      `qwen serve: ${routeLabel} failed to load settings for tighten-only check: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    res.status(500).json({
+      error: 'Failed to load settings',
+      code: 'internal_error',
+    });
+    return 'reject';
+  }
+  const verdict = workspaceTightenOnlyVerdict(key, value, {
+    system: loaded.system.settings,
+    systemDefaults: loaded.systemDefaults.settings,
+    user: loaded.user.settings,
+  });
+  if (!verdict || verdict.kept) return 'allow';
+  if (verdict.reason === 'same' || verdict.reason === 'system-sets') {
+    const section = key.slice(0, key.lastIndexOf('.'));
+    const leaf = key.slice(key.lastIndexOf('.') + 1);
+    const stored = (loaded.workspace.settings as Record<string, unknown>)[
+      section
+    ] as Record<string, unknown> | undefined;
+    if (stored && Object.prototype.hasOwnProperty.call(stored, leaf)) {
+      return 'clear';
+    }
+  }
+  const reason =
+    verdict.reason === 'system-sets'
+      ? 'System scope settings also set it'
+      : verdict.reason === 'looser'
+        ? `it would loosen the ${verdict.against} value`
+        : 'it would not make the setting stricter and no workspace override exists to clear';
+  res.status(400).json({
+    error: `Setting "${key}" is tighten-only at workspace scope: ${reason}. A workspace may only make this setting stricter.`,
+    code: 'workspace_tighten_only_setting',
+  });
+  return 'reject';
+}
+
 /** Keys the daemon may serve to Web Shell clients; exported for tests. */
 export function getAllowedKeys(includeLiveVoice = false): Set<string> {
   const keys = new Set(
@@ -231,15 +325,26 @@ function getReadableKeys(allowedKeys: ReadonlySet<string>): Set<string> {
   return keys;
 }
 
+/**
+ * Builds the GET settings payload from a non-destructive snapshot.
+ *
+ * Unlike `loadSettings`, `readSettingsSnapshot` never repairs a malformed file
+ * or writes a `.corrupted` backup, so malformed settings throw and the GET
+ * route answers `500` (`code: 'internal_error'`) rather than silently
+ * recovering and emitting `warnings: [{ type: 'corrupted' }]`. The optional
+ * `warnings` field stays on `SettingsResponse` for wire compatibility with
+ * clients talking to older daemons.
+ */
 function buildSettingsResponse(
   boundWorkspace: string,
   keys: ReadonlySet<string>,
+  environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted = true,
 ): SettingsResponse {
-  const loaded = loadSettings(boundWorkspace, {
-    skipLoadEnvironment: true,
-    skipWorkspaceSettings: !workspaceTrusted,
+  const loaded = readSettingsSnapshot(boundWorkspace, {
+    environment,
     workspaceTrusted,
+    tolerateUnsupportedVersion: true,
   });
   const settings: SettingDescriptor[] = [];
   for (const key of keys) {
@@ -286,6 +391,12 @@ function buildSettingsResponse(
         ? OUTPUT_LANGUAGE_OPTIONS
         : undefined;
 
+    const scopePolicy: SettingDescriptor['scopePolicy'] =
+      WORKSPACE_RESTRICTED_KEYS.has(key)
+        ? 'user-only'
+        : WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)
+          ? 'tighten-only'
+          : undefined;
     const writableScopes: ReadonlyArray<'workspace' | 'user'> =
       READ_ONLY_SETTINGS.has(key) ||
       LIVE_MANAGED_SETTINGS.has(key) ||
@@ -302,6 +413,9 @@ function buildSettingsResponse(
       category: def.category,
       ...(def.description ? { description: def.description } : {}),
       requiresRestart: def.requiresRestart,
+      ...(scopePolicy ? { scopePolicy } : {}),
+      ...(def.minimum !== undefined ? { minimum: def.minimum } : {}),
+      ...(def.maximum !== undefined ? { maximum: def.maximum } : {}),
       default: def.default,
       ...(def.unsetToggleValue !== undefined
         ? { unsetToggleValue: def.unsetToggleValue }
@@ -312,17 +426,8 @@ function buildSettingsResponse(
     });
   }
 
-  const warnings: SettingsResponse['warnings'] = [];
-  if (loaded.corruptedPath) {
-    warnings.push({
-      type: 'corrupted',
-      recovered: loaded.wasRecovered,
-    });
-  }
-
   return {
     v: 1,
-    ...(warnings.length ? { warnings } : {}),
     settings,
   };
 }
@@ -539,6 +644,7 @@ async function reloadLiveGeneratedUi(
 
 export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
+  env: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
@@ -664,6 +770,7 @@ export function registerWorkspaceSettingsRoutes(
       const response = buildSettingsResponse(
         boundWorkspace,
         readableKeys,
+        deps.env,
         deps.isWorkspaceTrusted?.() ?? true,
       );
       res.status(200).json(response);
@@ -788,6 +895,24 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
+    const tightenOnlyWrite =
+      mode === 'set'
+        ? decideWorkspaceTightenOnlyWrite(
+            res,
+            scope,
+            key,
+            value,
+            boundWorkspace,
+            deps.env,
+            deps.isWorkspaceTrusted?.() ?? true,
+            routeLabel,
+          )
+        : 'allow';
+    if (tightenOnlyWrite === 'reject') return;
+    // A tighten-only 'clear' deletes the workspace override through the same
+    // path an explicit unset uses, instead of persisting an inert default.
+    const effectiveMode = tightenOnlyWrite === 'clear' ? 'unset' : mode;
+
     const clientId = parseAndValidateClientId(req, res);
     if (clientId === null) return;
 
@@ -805,7 +930,7 @@ export function registerWorkspaceSettingsRoutes(
         try {
           const persist = async () => {
             let persistedValue: unknown;
-            if (mode === 'set') {
+            if (effectiveMode === 'set') {
               const prepared = prepareSettingWrite(
                 boundWorkspace,
                 settingScope,
@@ -956,7 +1081,7 @@ export function registerWorkspaceSettingsRoutes(
     res.status(200).json({
       key,
       scope,
-      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
+      ...(effectiveMode === 'unset' ? { unset: true } : { value: publicValue }),
       requiresRestart:
         (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
         imageSyncFailed,
@@ -1024,6 +1149,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
         readableKeys,
+        runtime.env.effectiveEnv ?? {},
       );
       res.status(200).json(response);
     } catch (err) {
@@ -1135,6 +1261,21 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         return;
       }
     }
+    const tightenOnlyWrite =
+      mode === 'set'
+        ? decideWorkspaceTightenOnlyWrite(
+            res,
+            scope,
+            key,
+            value,
+            runtime.workspaceCwd,
+            runtime.env.effectiveEnv ?? {},
+            runtime.trusted !== false,
+            routeLabel,
+          )
+        : 'allow';
+    if (tightenOnlyWrite === 'reject') return;
+    const effectiveMode = tightenOnlyWrite === 'clear' ? 'unset' : mode;
     const clientId = parseAndValidateWorkspaceClientId(
       req,
       res,
@@ -1158,7 +1299,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         try {
           const persist = async () => {
             let persistedValue: unknown;
-            if (mode === 'set') {
+            if (effectiveMode === 'set') {
               const prepared = prepareSettingWrite(
                 runtime.workspaceCwd,
                 settingScope,
@@ -1299,7 +1440,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     res.status(200).json({
       key,
       scope,
-      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
+      ...(effectiveMode === 'unset' ? { unset: true } : { value: publicValue }),
       requiresRestart:
         (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
         imageSyncFailed,

@@ -6,6 +6,10 @@
 
 import { lookup } from 'node:dns';
 import type { Agent } from 'undici';
+import {
+  normalizeSessionIdForLookup,
+  parseCallerSuppliedSessionId,
+} from '@qwen-code/serve/support/config/session-id.js';
 import { loadUndici } from '@qwen-code/serve/support/utils/load-undici.js';
 import { daemonLinkUrl, type DaemonLink } from './daemon-links.js';
 import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
@@ -52,12 +56,13 @@ export interface LinkedLaunchRequest extends LinkedWorkspace {
   callerSessionId: string;
   callerWorkspaceCwd: string;
   callerTitle?: string;
+  sessionId?: string;
   name?: string;
   model?: string;
 }
 
 export type LinkedLaunchEvent =
-  | ({ type: 'accepted'; sessionId: string } & LinkedWorkspace)
+  | ({ type: 'accepted'; sessionId: string; taskId?: string } & LinkedWorkspace)
   | { type: 'waiting'; waitingForInput: boolean }
   | { type: 'first_turn'; result: string; stopReason: string }
   | { type: 'completion'; notification: Record<string, unknown> }
@@ -230,6 +235,7 @@ export async function resolveLinkedWorkspace(
   link: DaemonLink,
   selector: string,
   signal?: AbortSignal,
+  requireFollowUp = false,
 ): Promise<LinkedWorkspace> {
   // The URL policy is checked before anything is sent.
   const url = endpoint(link, 'daemon-link/sub-sessions/resolve');
@@ -257,6 +263,17 @@ export async function resolveLinkedWorkspace(
       false,
     );
   }
+  if (
+    requireFollowUp &&
+    (body['protocolVersion'] !== PROTOCOL_VERSION ||
+      body['supportsSessionFollowUp'] !== true)
+  ) {
+    throw new DaemonLinkError(
+      `Daemon "${link.name}" does not support sub-session follow-ups. Upgrade the target daemon.`,
+      'follow_up_unsupported',
+      false,
+    );
+  }
   return {
     workspaceId: body['workspaceId'] as string,
     workspaceCwd: body['workspaceCwd'] as string,
@@ -279,6 +296,9 @@ function parseEvent(
         ? {
             type: 'accepted',
             sessionId: value['sessionId'],
+            ...(typeof value['taskId'] === 'string'
+              ? { taskId: value['taskId'] }
+              : {}),
             workspaceId: value['workspaceId'] as string,
             workspaceCwd: value['workspaceCwd'] as string,
             workspaceGeneration: value['workspaceGeneration'] as string,
@@ -451,11 +471,33 @@ export async function streamLinkedLaunch(
           if (field === 'event') name = value;
           else if (field === 'data') data.push(value);
         }
-        if (data.length === 0) continue;
+        const followUpId = name === 'accepted' ? request.sessionId : undefined;
+        if (data.length === 0 && followUpId === undefined) continue;
         const event = parseEvent(link, name, data.join('\n'));
         if (event instanceof DaemonLinkError) {
           await reader.cancel().catch(() => undefined);
           throw event;
+        }
+        if (followUpId !== undefined) {
+          const sessionId = normalizeSessionIdForLookup(followUpId);
+          const prefix = `${sessionId}:`;
+          if (
+            event?.type !== 'accepted' ||
+            event.sessionId !== sessionId ||
+            event.workspaceId !== request.workspaceId ||
+            event.workspaceCwd !== request.workspaceCwd ||
+            event.workspaceGeneration !== request.workspaceGeneration ||
+            !event.taskId?.startsWith(prefix) ||
+            parseCallerSuppliedSessionId(event.taskId.slice(prefix.length))
+              .kind !== 'valid'
+          ) {
+            await reader.cancel().catch(() => undefined);
+            throw new DaemonLinkError(
+              `Daemon "${link.name}" sent an invalid follow-up receipt.`,
+              'invalid_response',
+              true,
+            );
+          }
         }
         if (!event) continue;
         onEvent(event);

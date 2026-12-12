@@ -82,11 +82,13 @@ jobs:
               ],
               input: [
                 /^packages\/cli\/src\/(ui\/.*(input|keypress|key-map|keyMatchers|kitty|mouse|focus|editor|clipboard|paste|text-buffer|line-edit|vim|completion|atCommandProcessor|useShellHistory)|utils\/.*(clipboard|paste|editor))/i,
+                /^packages\/settings\/src\/utils\/.*editor/i,
                 /^packages\/core\/src\/(utils\/editor|services\/visionBridge)/i,
                 /^integration-tests\/interactive\/tui-(input-ownership|editor-parity|clipboard-source)/i,
               ],
               recovery: [
                 /^packages\/cli\/src\/ui\/.*(session|resume|rewind|restore|checkpoint|history|item-projection|exit-|backgroundWork|useBranchCommand|commands\/(clear|quit))/i,
+                /^packages\/serve\/src\/support\/ui\/voice\/.*session/i,
                 /^packages\/core\/src\/(core\/session-recovery|services\/(session|chatRecording|fileHistory|chatCompression|visionBridge)|config\/storage|tools\/(edit|write-file)|utils\/(api-history-metadata|transcript-records|conversation-chain|jsonl-utils|sessionStorageUtils|atomicFileWrite|paths))/i,
                 /^integration-tests\/interactive\/tui-(session-recovery|checkpoint-restore)/i,
               ],
@@ -170,10 +172,30 @@ jobs:
                   }
                 }
               }
-            } catch {
+            } catch (error) {
               all();
+              const sanitize = (v) =>
+                String(v)
+                  .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+              const status = error?.status ? sanitize(`HTTP ${error.status}`) : '';
+              const rawMessage =
+                typeof error === 'string'
+                  ? error
+                  : typeof error?.message === 'string'
+                    ? error.message
+                    : '';
+              const detail = [status, sanitize(rawMessage)]
+                .filter(Boolean)
+                .join(': ')
+                .slice(0, 300);
               reasons.add('Impact detection failed: conservative full acceptance');
-              core.setFailed('Cannot classify a complete PR diff; full acceptance requested');
+              core.setFailed(
+                detail
+                  ? `Cannot classify a complete PR diff (${detail}); full acceptance requested`
+                  : 'Cannot classify a complete PR diff; full acceptance requested',
+              );
             }
             if (!reasons.size) reasons.add('No TUI impact');
             const reason = [...reasons].join('; ');

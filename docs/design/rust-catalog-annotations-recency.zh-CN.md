@@ -48,7 +48,7 @@
 
 ### 原生 catalog
 
-- 仅移除 annotation 触发的 `Err(())`；全空白 annotated prompt（可能投影为空串并继续读取后续用户记录或 title sidecar）、`inputAnnotations` 中含原始非法 UTF-8 字节，以及既有超 64 KiB 初始窗口单条记录等情况继续回退到 TypeScript。
+- 仅移除 annotation 触发的整体 `Err(())`；全空白 annotated prompt（可能投影为空串并继续读取后续用户记录或 title sidecar）、`inputAnnotations` 中含原始非法 UTF-8 字节、既有超 64 KiB 初始窗口单条记录、annotated 头部超出 64 KiB 序列化字节预算（`MAX_ANNOTATED_PROMPT_BYTES`），或按候选顺序计算时抵达 16 MiB 序列化目录预算（`MAX_TOTAL_ANNOTATED_BYTES`）的条目，保留有意的逐条回退。
 - 在 catalog 条目中携带合法 UTF-8 的原始 annotations，不在 Rust 实现其显示语义。
 - 在现有 `read_dir` 中按 session ID 记录 recency sidecar 候选。在现有原生 worker 中用 `open_regular_nofollow` 打开已发现的 sidecar，要求是不超过 4096 字节的常规文件，按数值 `version === 1` 校验并用迭代式 JSON 跳过器解析（支持 4096 字节内任意合法嵌套以及 `turnId`/未知键中的孤立代理，对齐 `JSON.parse`），并且只接受可原样 round-trip 的 24 字符规范 ECMAScript UTC ISO 时间戳（`0000`–`9999`，含闰年 `0000-02-29`）。非法、超大、软链、缺失或不可读的 sidecar 都省略 `recencyAt`，不让整个转录条目失败。
 
@@ -66,11 +66,11 @@
 
 ## 兼容性与失败行为
 
-新增原生输出字段和 `SessionListItem.recencyAt` 都是可选且增量的。在 S6 中，`SessionListItem.recencyAt` 有意仅由原生 catalog 路径填充（JavaScript 列表路径保持不变，留待 S1 消费）。Annotated 条目会使原生 stdout JSON 负载按原始 `displayText` 与 `inputAnnotations` 大小同比例增长，受既有头部扫描窗口约束，且在 `SessionListItem.prompt` 上仍截断回 200 code point。缺失或畸形 recency 元数据等价于当前没有 sidecar。合法 UTF-8 数组中可被现有 TypeScript helper 忽略的畸形 annotation 元素不再强迫转录回退；含非 UTF-8 字节的 annotations、全空白 annotated prompt 以及超出 64 KiB 初始窗口的记录保留既有回退行为。recency sidecar 打开或解析失败绝不使本来合法的 catalog 行失效。
+新增原生输出字段和 `SessionListItem.recencyAt` 都是可选且增量的。在 S6 中，`SessionListItem.recencyAt` 有意仅由原生 catalog 路径填充（JavaScript 列表路径保持不变，留待 S1 消费）。Annotated 条目会使原生 stdout JSON 负载随 `displayText` 与 `inputAnnotations` 增长，且 `SessionListItem.prompt` 仍截断回 200 code point。每个 annotated 头部按 JSON 转义后的 `displayText` 加原始 `inputAnnotations` 字节计算，受 64 KiB 预算（`MAX_ANNOTATED_PROMPT_BYTES`）约束，整个目录的 annotated 携带总量受 16 MiB 预算（`MAX_TOTAL_ANNOTATED_BYTES`）约束。每个分块完成后按候选顺序应用预算，因此携带名称集合不取决于 worker 完成顺序或线程数。每个完整分块的候选数不少于活跃 worker 数且最多为 256，计费前待处理的 annotated 负载因此最多额外占 16 MiB。超出任一携带预算时只让该条回退。预算不包含其他字段：如果 stdout 总量超过 TypeScript 扫描器的 64 MiB `maxBuffer`（`MAX_SCAN_STDOUT_BYTES`），整个目录仍会退回 JavaScript。未能在初始 64 KiB 头窗内结束的单条记录保留既有回退行为。缺失或畸形 recency 元数据等价于当前没有 sidecar。合法 UTF-8 数组中可被现有 TypeScript helper 忽略的畸形 annotation 元素不再强迫转录回退；含非 UTF-8 字节的 annotations、全空白 annotated prompt 以及超出 64 KiB 初始窗口的记录保留既有回退行为。recency sidecar 打开或解析失败绝不使本来合法的 catalog 行失效。
 
 ## 验证计划
 
-1. 运行 Rust 单测，覆盖 annotated prompt 携带、普通 prompt 不变、合法 recency、畸形 JSON、错误版本、非规范时间戳、超大文件与软链拒绝。
+1. 运行 Rust 单测，覆盖 annotated prompt 携带、普通 prompt 不变、单条与聚合预算边界、JSON 转义膨胀负载、多次运行与不同线程数下确定的携带名称集合、合法 recency、畸形 JSON、错误版本、非规范时间戳、超大文件与软链拒绝。
 2. 运行聚焦的 TypeScript 双轨测试，覆盖多个与畸形 annotations、内置引用、空标签、Unicode 与代理对、超过 200 code point 的输出，以及两种归档状态下的可选 recency 透传。
 3. 按现有构建管线重编仓库要求的全部 vendored 原生二进制，并运行 committed-binary freshness 检查。
 4. 运行 `cargo test`、聚焦 Vitest 套件、`npm run build`、`npm run typecheck`、格式化和 lint 检查。
@@ -78,7 +78,7 @@
 
 ## 验收标准
 
-- 不再因 `inputAnnotations` 发生原生 catalog 回退；真实语料上的 annotation 回退数降为零，无关回退原因保持原行为。
+- 不再整体因 `inputAnnotations` 发生原生 catalog 回退，真实语料上的 annotation 回退数降为零，无关回退原因保持原行为；annotated 头部默认原生携带，仅在超出单条或目录携带预算时让该条单独回退。
 - 真实语料所有稳定行与 JavaScript 路径逐字段一致，包括 annotation 投影和截断后的 prompt。
 - 合法 recency sidecar 产生规范的 `recencyAt`，不需要额外 TypeScript 文件系统查询；非法与软链 sidecar 被忽略。
 - 既有测试与原生二进制 freshness 检查通过，且不修改 S1 或 S7/S8 文件。

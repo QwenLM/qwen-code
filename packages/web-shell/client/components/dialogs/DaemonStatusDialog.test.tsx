@@ -5,15 +5,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonMetricsSeriesBucket } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
 import { getDaemonToken, persistDaemonToken } from '../../config/daemon';
+import {
+  makeDaemonStatusReport,
+  topBadgeText,
+} from './daemon-status-test-fixtures';
 
 import { DaemonAvailabilityContext } from '../../daemon/availability-context.js';
 import { offlineDaemon } from '../../daemon/availability.test-fixtures.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const summaryReport = {
-  v: 1,
-  detail: 'summary',
+const summaryReport = makeDaemonStatusReport({
   generatedAt: '2026-07-03T08:00:00.000Z',
   status: 'warning',
   issues: [
@@ -23,66 +25,7 @@ const summaryReport = {
       message: '2 permission requests are waiting for a client response',
     },
   ],
-  daemon: {
-    pid: 4242,
-    uptimeMs: 3_723_000,
-    mode: 'http-bridge',
-    workspaceCwd: '/work/demo',
-    qwenCodeVersion: '0.9.0',
-  },
-  security: {
-    tokenConfigured: true,
-    requireAuth: false,
-    loopbackBind: true,
-    allowOriginConfigured: false,
-    allowOriginMode: 'default',
-    sessionShellCommandEnabled: false,
-  },
-  limits: {
-    maxSessions: 8,
-    maxPendingPromptsPerSession: 5,
-    listenerMaxConnections: null,
-    eventRingSize: 1024,
-    eventRingMaxBytes: 8 * 1024 * 1024,
-    promptDeadlineMs: 120_000,
-    writerIdleTimeoutMs: null,
-    channelIdleTimeoutMs: 60_000,
-    sessionIdleTimeoutMs: 300_000,
-    acpConnectionCap: null,
-  },
-  capabilities: {
-    protocolVersions: { serve: 1 },
-    features: ['daemon_status', 'session_events'],
-  },
-  runtime: {
-    sessions: { active: 3 },
-    permissions: { pending: 2, policy: 'vote' },
-    channel: { live: true },
-    channelWorker: { enabled: false, state: 'disabled', channels: [] },
-    transport: {
-      restSseActive: 1,
-      acp: {
-        enabled: true,
-        connections: 2,
-        connectionStreams: 2,
-        sessionStreams: 1,
-        sseStreams: 1,
-        wsStreams: 0,
-        pendingClientRequests: 0,
-      },
-    },
-    // Real daemon rate-limit tiers (RateLimitTier = prompt | mutation | read).
-    rateLimit: {
-      enabled: true,
-      rejectedSinceStart: { prompt: 37, mutation: 3, read: 1 },
-    },
-    process: {
-      rss: 200 * 1024 * 1024,
-      heapTotal: 80 * 1024 * 1024,
-      heapUsed: 50 * 1024 * 1024,
-    },
-  },
-};
+});
 
 const fullReport = {
   ...summaryReport,
@@ -319,16 +262,6 @@ function mountConnections(
       </StandaloneContext.Provider>,
     );
   });
-}
-
-// The toolbar status badge is the first span whose text is a level label; it
-// renders before the issues card, so `find` returns the top badge.
-function topBadgeText(): string | undefined {
-  return Array.from(container!.querySelectorAll('span'))
-    .map((s) => s.textContent?.trim() ?? '')
-    .find(
-      (label) => label === 'OK' || label === 'Warning' || label === 'Error',
-    );
 }
 
 // Diagnostics (sessions / workspace / auth) live under their own tab now;
@@ -1049,12 +982,16 @@ describe('DaemonStatusDialog', () => {
     expect(text).not.toContain('daemon_status');
     openConfigSection();
     expect(container!.textContent ?? '').toContain('daemon_status');
-    // rate-limit rejects are summed across tiers (37 + 4)
-    expect(text).toContain('41');
+    // rate-limit rejects are summed across tiers (5 + 11 + 13 = 29); check the
+    // row's own value span so an unrelated substring (like :4170) cannot match.
+    const rateLimitLabel = Array.from(container!.querySelectorAll('span')).find(
+      (span) => span.textContent?.trim() === 'Rate-limit rejects',
+    );
+    expect(rateLimitLabel?.nextElementSibling?.textContent?.trim()).toBe('29');
     // The badge + issues reflect the full rollup (error + preflight), not the
     // summary (warning) — otherwise the dialog would read "OK/Warning" while a
     // loaded full diagnostic is failing.
-    expect(topBadgeText()).toBe('Error');
+    expect(topBadgeText(container!)).toBe('Error');
     expect(text).toContain('preflight failed: node version too old');
   });
 
@@ -1451,7 +1388,7 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('4242');
     // Before the full report lands the badge reflects the summary rollup, and
     // the full-only preflight issue is not shown yet.
-    expect(topBadgeText()).toBe('Warning');
+    expect(topBadgeText(container!)).toBe('Warning');
     expect(text).not.toContain('preflight failed: node version too old');
     // ...while the detail sections (under the Diagnostics tab) show a loading
     // placeholder rather than the report.
@@ -1489,7 +1426,7 @@ describe('DaemonStatusDialog', () => {
     // ...the toolbar does NOT show the summary-failure banner...
     expect(text).not.toContain('Failed to load daemon status');
     // With no full report, the badge falls back to the summary rollup.
-    expect(topBadgeText()).toBe('Warning');
+    expect(topBadgeText(container!)).toBe('Warning');
     // ...and the failure is confined to the diagnostics section (its tab).
     openDiagnostics();
     text = container!.textContent ?? '';
@@ -3945,6 +3882,7 @@ describe('DaemonStatusDialog', () => {
   it('renders DiskSpaceDiagnosticsCard, suppresses duplicate daemon_disk_* issues, copies diagnostics, and clears when fresher summary recovers', async () => {
     const GIB = 1024 ** 3;
     const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
@@ -4015,95 +3953,103 @@ describe('DaemonStatusDialog', () => {
         );
       });
     };
-    renderView(1);
 
-    const card = container.querySelector('[data-daemon-disk-card]');
-    expect(card).not.toBeNull();
-    expect(card!.getAttribute('data-level')).toBe('critical');
-    expect(card!.textContent).toContain('磁盘空间诊断');
-    expect(card!.textContent).toContain('/home/dev/.qwen');
-    expect(card!.textContent).toContain('420 MB');
-    expect(card!.textContent).toContain('< 5.0 GB / < 1.0 GB');
-    // Raw English issue row is suppressed while the localized card accounts for it.
-    expect(container.textContent).not.toContain(
-      'Disk space critically low on /home/dev',
-    );
-    // Toolbar badge reflects critical error status and Runtime card shows Disk space row.
-    expect(
-      container.querySelector('[role="status"]')?.getAttribute('aria-label'),
-    ).toContain('错误');
-    expect(container.textContent).toContain('磁盘空间');
-    expect(container.textContent).toContain('危急（剩余 420 MB）');
+    try {
+      renderView(1);
 
-    // Copy diagnostics copies plain text summary.
-    const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('复制诊断信息'),
-    );
-    expect(copyBtn).not.toBeNull();
-    await act(async () => {
-      copyBtn!.click();
-      await Promise.resolve();
-    });
-    expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText.mock.calls[0]?.[0]).toContain(
-      'Daemon disk space diagnostics (critical)',
-    );
+      const card = container.querySelector('[data-daemon-disk-card]');
+      expect(card).not.toBeNull();
+      expect(card!.getAttribute('data-level')).toBe('critical');
+      expect(card!.textContent).toContain('磁盘空间诊断');
+      expect(card!.textContent).toContain('/home/dev/.qwen');
+      expect(card!.textContent).toContain('420 MB');
+      expect(card!.textContent).toContain('< 5.0 GB / < 1.0 GB');
+      // Raw English issue row is suppressed while the localized card accounts for it.
+      expect(container.textContent).not.toContain(
+        'Disk space critically low on /home/dev',
+      );
+      // Toolbar badge reflects critical error status and Runtime card shows Disk space row.
+      expect(
+        container.querySelector('[role="status"]')?.getAttribute('aria-label'),
+      ).toContain('错误');
+      expect(container.textContent).toContain('磁盘空间');
+      expect(container.textContent).toContain('危急（剩余 420 MB）');
 
-    // Fresher summary recovery clears card, stale full issue, and toolbar Error badge.
-    fullState = {
-      report: {
-        ...fullReport,
-        generatedAt: '2026-12-10T08:00:00.000Z',
-        status: 'error',
-        issues: [
-          {
-            code: 'daemon_disk_critical',
-            severity: 'error',
-            message: 'Disk space critically low on /home/dev (420 MB free).',
-          },
-        ],
-        runtime: {
-          ...fullReport.runtime,
-          diskSpace: criticalDisk,
-        },
-      },
-      loading: false,
-      error: undefined,
-    };
-    summaryState = {
-      report: {
-        ...summaryReport,
-        generatedAt: '2026-12-10T08:01:00.000Z',
-        status: 'ok',
-        issues: [],
-        runtime: {
-          ...summaryReport.runtime,
-          diskSpace: {
-            ...criticalDisk,
-            level: 'ok',
-            mounts: [
-              {
-                ...criticalDisk.mounts[0]!,
-                level: 'ok',
-                reason: null,
-                freeBytes: 25 * GIB,
-                freeRatio: 25 / 200,
-              },
-            ],
+      // Copy diagnostics copies plain text summary.
+      const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('复制诊断信息'),
+      );
+      expect(copyBtn).not.toBeNull();
+      await act(async () => {
+        copyBtn!.click();
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText.mock.calls[0]?.[0]).toContain(
+        'Daemon disk space diagnostics (critical)',
+      );
+
+      // Fresher summary recovery clears card, stale full issue, and toolbar Error badge.
+      fullState = {
+        report: {
+          ...fullReport,
+          generatedAt: '2026-12-10T08:00:00.000Z',
+          status: 'error',
+          issues: [
+            {
+              code: 'daemon_disk_critical',
+              severity: 'error',
+              message: 'Disk space critically low on /home/dev (420 MB free).',
+            },
+          ],
+          runtime: {
+            ...fullReport.runtime,
+            diskSpace: criticalDisk,
           },
         },
-      },
-      loading: false,
-      error: undefined,
-    };
-    renderView(2);
-    expect(container.querySelector('[data-daemon-disk-card]')).toBeNull();
-    expect(container.textContent).not.toContain(
-      'Disk space critically low on /home/dev',
-    );
-    expect(
-      container.querySelector('[role="status"]')?.getAttribute('aria-label'),
-    ).toContain('正常');
+        loading: false,
+        error: undefined,
+      };
+      summaryState = {
+        report: {
+          ...summaryReport,
+          generatedAt: '2026-12-10T08:01:00.000Z',
+          status: 'ok',
+          issues: [],
+          runtime: {
+            ...summaryReport.runtime,
+            diskSpace: {
+              ...criticalDisk,
+              level: 'ok',
+              mounts: [
+                {
+                  ...criticalDisk.mounts[0]!,
+                  level: 'ok',
+                  reason: null,
+                  freeBytes: 25 * GIB,
+                  freeRatio: 25 / 200,
+                },
+              ],
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      renderView(2);
+      expect(container.querySelector('[data-daemon-disk-card]')).toBeNull();
+      expect(container.textContent).not.toContain(
+        'Disk space critically low on /home/dev',
+      );
+      expect(
+        container.querySelector('[role="status"]')?.getAttribute('aria-label'),
+      ).toContain('正常');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
   });
 
   it('renders Memory & pressure card with pressure levels, child coverage, child heap peaks, and budget policy', () => {
