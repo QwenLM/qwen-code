@@ -17,6 +17,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type {
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
+  DaemonStatusReport,
+} from '@qwen-code/web-shell';
 import { I18nProvider } from '../../i18n';
 import {
   makeDaemonStatusReport,
@@ -45,7 +50,7 @@ const criticalDiskIssue = {
   message: DISK_ISSUE_MESSAGE,
 };
 
-const criticalMount = {
+const criticalMount: DaemonDiskSpaceMountSnapshot = {
   deviceKey: 'dev:1',
   probePath: '/home/dev',
   paths: ['/home/dev/.qwen'],
@@ -69,7 +74,7 @@ const criticalMount = {
 };
 
 type HookState = {
-  report: unknown;
+  report: DaemonStatusReport | undefined;
   loading: boolean;
   error: Error | undefined;
 };
@@ -155,7 +160,7 @@ function fullWithCriticalDisk(generatedAt: string) {
 
 function summaryWithDisk(
   generatedAt: string,
-  diskSpace: Record<string, unknown>,
+  diskSpace: DaemonDiskSpaceSnapshot,
 ) {
   return {
     ...baseReport,
