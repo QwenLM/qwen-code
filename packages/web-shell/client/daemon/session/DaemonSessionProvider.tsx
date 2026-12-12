@@ -47,6 +47,7 @@ import {
   parseQwenAgentMessageMeta,
   QWEN_AGENT_MESSAGE_META_KEY,
   rebuildDaemonTranscriptBlockIndex,
+  type CreateSessionRequest,
   type CreateStandaloneSessionOptions,
   type DaemonEvent,
   type DaemonSessionContextStatus,
@@ -62,6 +63,10 @@ import {
   type RestoreStandaloneSessionRequest,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
+import {
+  AdapterSessionMismatch,
+  requireWorkspaceSession,
+} from './session-adapter.js';
 import {
   buildDetachedSessionCreateRequest,
   type DetachedCreateSessionOverrides,
@@ -1069,6 +1074,36 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           }))
     );
   }, [resolvedBaseUrl, resolvedToken]);
+  const createWorkspaceSession = useCallback(
+    async (
+      client: DaemonClient,
+      request: CreateSessionRequest,
+      requestClientId?: string,
+    ) => {
+      const adapter = sessionAdapterRef.current;
+      if (!adapter?.supportsWorkspace) {
+        return DaemonSessionClient.createOrAttach(
+          client,
+          request,
+          requestClientId,
+        );
+      }
+      const { workspaceCwd } = request;
+      if (!workspaceCwd) {
+        throw new AdapterSessionMismatch('Missing adapter workspace');
+      }
+      const owner = await adapter.create(
+        client,
+        { ...request, workspaceCwd },
+        DaemonSessionClient,
+        requestClientId,
+      );
+      requireWorkspaceSession(owner, workspaceCwd, request.sessionId);
+      adapterOwnedSessionsRef.current.add(owner);
+      return owner;
+    },
+    [],
+  );
   const sessionContextResolution = useMemo(() => {
     try {
       return {
@@ -2743,7 +2778,38 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 };
               }
             }
-            if (restoreSessionId) {
+            const workspaceAdapter =
+              effectSessionContext?.kind === 'workspace' &&
+              sessionAdapterRef.current?.supportsWorkspace
+                ? sessionAdapterRef.current
+                : undefined;
+            if (
+              targetSessionId &&
+              workspaceAdapter &&
+              effectWorkspaceCwd &&
+              !suppliedSession
+            ) {
+              nextSession = await workspaceAdapter.load(
+                client,
+                targetSessionId,
+                {
+                  ...restoreRequest,
+                  workspaceCwd: effectWorkspaceCwd,
+                  signal: abort.signal,
+                  ...(shouldResumeRequestedSession ? { resume: true } : {}),
+                },
+                requestClientId,
+                DaemonSessionClient,
+              );
+              requireWorkspaceSession(
+                nextSession,
+                effectWorkspaceCwd,
+                targetSessionId,
+              );
+              adapterOwnedSessions.add(nextSession);
+              inFlight.set(nextSession);
+              await nextSession.hydrateReplaySnapshot(abort.signal);
+            } else if (restoreSessionId) {
               if (effectSessionContext?.kind === 'standalone') {
                 nextSession = await restoreStandaloneSession(
                   restoreSessionId,
@@ -2821,9 +2887,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 productContextFailure = true;
                 throw new Error('Live session context does not support create');
               }
-              nextSession = await DaemonSessionClient.createOrAttach(
+              // Reconnecting must not repeat an adapter write whose outcome is unknown.
+              productContextFailure = Boolean(workspaceAdapter);
+              nextSession = await createWorkspaceSession(
                 client,
                 {
+                  ...(workspaceAdapter
+                    ? createSessionRequestRef.current
+                    : undefined),
                   ...(modelServiceId !== undefined ? { modelServiceId } : {}),
                   ...(shouldCreateFreshSession
                     ? { sessionScope: 'thread' as const }
@@ -2834,6 +2905,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 },
                 requestClientId,
               );
+              productContextFailure = false;
             }
             loadingRequestedSession = false;
             inFlight.set(nextSession);
@@ -5292,6 +5364,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeSessionContextRef.current?.kind === 'standalone' &&
               isSessionWriterBlockedCode(getDaemonErrorCode(error))) ||
             productContextFailure ||
+            error instanceof AdapterSessionMismatch ||
             error instanceof DaemonCapabilityMissingError ||
             (session === undefined &&
               activeSessionContextRef.current?.kind !== 'workspace' &&
@@ -5625,6 +5698,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     resolvedBaseUrl,
     resolvedToken,
     resolveSessionClient,
+    createWorkspaceSession,
     resolveGeneratedUiScope,
     sessionEffectContext,
     hasSessionAdapter,
@@ -5898,12 +5972,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           workspaceCwd?: string,
           overrides?: DetachedCreateSessionOverrides,
         ) => {
-          const client =
-            workspaceClientRef.current ??
-            createDaemonClient({
-              baseUrl: resolvedBaseUrl!,
-              token: resolvedToken,
-            });
+          const client = resolveSessionClient();
           const request = buildDetachedSessionCreateRequest(
             createSessionRequestRef.current,
             workspaceCwd ??
@@ -5914,16 +5983,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const requestClientId = clientId
             ? clientIdRef.current
             : getStableClientId(undefined);
-          return DaemonSessionClient.createOrAttach(
-            client,
-            request,
-            requestClientId,
-          ).then((owner) => {
-            const ownerContext = daemonClientSessionContext(owner);
-            return ownerContext
-              ? turnNotifications.remember(owner, ownerContext)
-              : owner;
-          });
+          return createWorkspaceSession(client, request, requestClientId).then(
+            (owner) => {
+              const ownerContext = daemonClientSessionContext(owner);
+              return ownerContext
+                ? turnNotifications.remember(owner, ownerContext)
+                : owner;
+            },
+          );
         },
         createDetachedStandaloneSession: (overrides) => {
           const adapter = sessionAdapterRef.current;
@@ -6080,6 +6147,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       publishPromptSettlement,
       resolvedToken,
       resolveSessionClient,
+      createWorkspaceSession,
       restartEventStreamOnPrompt,
       settleAdmittedPrompt,
       turnNotifications,

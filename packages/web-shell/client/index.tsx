@@ -15,8 +15,11 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WorkspaceSessionProvider } from './components/WorkspaceSessionProvider';
 import { normalizeLanguage, type WebShellLanguage } from './i18n';
-import type { WebShellSessionAdapter } from './daemon/session/session-adapter';
-export type { WebShellSessionAdapter } from './daemon/session/session-adapter';
+import type { SessionAdapter } from './daemon/session/session-adapter';
+export type {
+  WebShellSessionAdapter,
+  WebShellWorkspaceSessionAdapter,
+} from './daemon/session/session-adapter';
 export { WebShellTranscript } from './components/WebShellTranscript';
 export type { WebShellTranscriptProps } from './components/WebShellTranscript';
 export * from './daemon-react-sdk';
@@ -110,8 +113,8 @@ export interface WebShellWithProvidersProps extends WebShellProps {
    * subsequent refreshes or reconnects continue fetching live data.
    */
   initialCapabilities?: DaemonInitialCapabilities;
-  /** Optional host integration for an explicitly selected standalone session. */
-  sessionAdapter?: WebShellSessionAdapter;
+  /** Standalone by default. Workspace adapters must opt in via supportsWorkspace. */
+  sessionAdapter?: SessionAdapter;
   /** Bearer token passed to daemon requests. */
   token?: string;
   /** Session id to load. Undefined starts on an empty page. */
@@ -211,11 +214,14 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
     ...webShellProps
   } = props;
   const resolvedBaseUrl = resolveBaseUrl(baseUrl);
-  const standaloneAdapter =
-    sessionContext?.kind === 'standalone' &&
-    !lockWorkspaceCwd &&
-    !workspaceCwd &&
-    !workspaceId
+  const explicitlyScopedWorkspace =
+    sessionContext?.kind === 'workspace' ||
+    Boolean(lockWorkspaceCwd || workspaceCwd || workspaceId);
+  const activeAdapter =
+    (sessionContext?.kind === 'standalone' && !explicitlyScopedWorkspace) ||
+    (sessionAdapter?.supportsWorkspace &&
+      explicitlyScopedWorkspace &&
+      (!sessionContext || sessionContext.kind === 'workspace'))
       ? sessionAdapter
       : undefined;
   const shell = (
@@ -223,7 +229,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
       baseUrl={resolvedBaseUrl}
       token={token}
       initialCapabilities={initialCapabilities}
-      sessionAdapter={standaloneAdapter}
+      sessionAdapter={activeAdapter}
     >
       <WorkspaceSessionProvider
         urlNavigation={urlNavigation}
@@ -231,7 +237,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
         workspaceId={workspaceId}
         workspaceCwd={workspaceCwd}
         sessionContext={sessionContext}
-        sessionAdapter={standaloneAdapter}
+        sessionAdapter={activeAdapter}
         lockWorkspaceCwd={lockWorkspaceCwd}
         clientId={clientId}
         restartSseOnPrompt={restartSseOnPrompt}

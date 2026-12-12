@@ -170,6 +170,26 @@ it('forwards initialCapabilities through the public provider wrapper', async () 
   );
 });
 
+it.each([true, false])(
+  'keeps a locked cwd and only enables opted-in workspace adapters (%s)',
+  (supportsWorkspace) => {
+    const adapter = { supportsWorkspace };
+    render(
+      <WebShellWithProviders
+        lockWorkspaceCwd="/workspace"
+        sessionAdapter={adapter}
+      />,
+    );
+    const expected = supportsWorkspace ? adapter : undefined;
+    expect(workspaceProviderProps.at(-1)?.sessionAdapter).toBe(expected);
+    expect(sessionProviderProps.at(-1)?.sessionAdapter).toBe(expected);
+    expect(sessionProviderProps.at(-1)?.sessionContext).toEqual({
+      kind: 'workspace',
+      cwd: '/workspace',
+    });
+  },
+);
+
 it('re-exports the published setting item ids from the public entry', async () => {
   const { WEB_SHELL_SETTING_ITEM_IDS: direct } = await import('./settings');
   expect(WEB_SHELL_SETTING_ITEM_IDS).toBe(direct);
@@ -366,6 +386,19 @@ describe('WebShellWithProviders top-level boundary', () => {
     expect(addWorkspace).not.toHaveBeenCalled();
     expect(sessionProviderProps).toHaveLength(0);
     expect(container.textContent).toContain('Workspace not found');
+  });
+
+  it('retries a missing adapter workspace without opening the primary workspace', () => {
+    refreshCapabilities.mockResolvedValue(undefined);
+    const container = render(
+      <WebShellWithProviders
+        workspaceId="missing"
+        sessionAdapter={{ supportsWorkspace: true }}
+      />,
+    );
+    act(() => container.querySelector('button')!.click());
+    expect(refreshCapabilities).toHaveBeenCalledOnce();
+    expect(sessionProviderProps).toHaveLength(0);
   });
 
   it('locks directly to an already registered workspace path', () => {
