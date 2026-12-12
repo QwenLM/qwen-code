@@ -1717,6 +1717,11 @@ export interface DaemonSession {
    * instead of assuming the requested model is live.
    */
   modelApplied?: boolean;
+  /**
+   * Present and true on a fresh spawn (`attached: false`) when `planMode: true`
+   * was requested and applied together with `approvalMode`.
+   */
+  planModeApplied?: boolean;
   /** Present when the session was created with worktree isolation. */
   worktree?: DaemonWorktreeInfo;
   /** Durable worktree metadata/ownership attestation from the daemon. */
@@ -2230,25 +2235,11 @@ export type {
   DaemonSessionCatalogResult,
 } from './session-catalog.js';
 
-/** One content-search hit: the matching session plus an excerpt of the match. */
-export interface DaemonSessionSearchMatch {
-  session: DaemonSessionSummary;
-  /** Short single-line excerpt of the first matching message. */
-  snippet: string;
-}
-
-export interface DaemonSessionSearchResult {
-  results: DaemonSessionSearchMatch[];
-}
-
-export interface DaemonSessionSearchOptions {
-  /**
-   * Maximum matching sessions to return; the server rejects values outside
-   * 1–50 with 400 `invalid_search_max_results`.
-   */
-  maxResults?: number;
-  signal?: AbortSignal;
-}
+export type {
+  DaemonSessionSearchMatch,
+  DaemonSessionSearchOptions,
+  DaemonSessionSearchResult,
+} from './session-search-types.js';
 
 export interface DaemonSessionCatalogVersion {
   generation: string;
