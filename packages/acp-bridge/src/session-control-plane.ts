@@ -15022,6 +15022,7 @@ export function createSessionControlPlane(
     },
 
     async getSessionTasksStatus(sessionId, reqOpts) {
+      const entryBeforeTasks = byId.get(sessionId);
       return resolveSessionTasksStatus({
         includeWorkflows: reqOpts?.includeWorkflows === true,
         request: (p) =>
@@ -15031,7 +15032,7 @@ export function createSessionControlPlane(
             p,
           ),
         readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
-        lookupEntry: () => byId.get(sessionId),
+        lookupEntry: () => entryBeforeTasks,
         fallbackCwd: boundWorkspace,
       });
     },

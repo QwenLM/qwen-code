@@ -4203,6 +4203,9 @@ export class Session implements SessionContext {
           ...(typeof resp['taskId'] === 'string' && resp['taskId']
             ? { taskId: resp['taskId'] }
             : {}),
+          ...(typeof resp['worktreePath'] === 'string'
+            ? { worktreePath: resp['worktreePath'] }
+            : {}),
           ...(typeof resp['workspaceCwd'] === 'string'
             ? { workspaceCwd: resp['workspaceCwd'] }
             : {}),

@@ -1909,6 +1909,78 @@ describe('WebShellSidebar bind PR', () => {
     expect(menuItem(menu, 'PR #303 watch (Retrying)')).not.toBeUndefined();
   });
 
+  it('offers autofix once per PR when a binding repeats, keeping its newest state', async () => {
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    const lists = new Map([['', { available: true, watches: [] }]]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(lists, new Map([['', '/tmp/project']])),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession,
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+    active.sessions = [
+      makeSession('s-repeated', {
+        prs: [
+          {
+            number: 401,
+            url: 'https://github.com/o/r/pull/401',
+            state: 'open',
+          },
+          {
+            number: 402,
+            url: 'https://github.com/o/r/pull/402',
+            state: 'merged',
+          },
+          {
+            number: 404,
+            url: 'https://github.com/o/r/pull/404',
+            state: 'open',
+          },
+          // A later entry repeats #401 with its newest state.
+          {
+            number: 401,
+            url: 'https://GITHUB.com/o/r/pull/401/',
+            state: 'merged',
+          },
+          {
+            number: 403,
+            url: 'https://github.com/o/r/pull/403',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({ autofixCtx: ctx });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    const prItems = Array.from(
+      menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    )
+      .map((item) => item.textContent?.trim() ?? '')
+      .filter((label) => /PR #\d+/.test(label));
+    // The newest copy of #401 is merged, so no autofix is offered for it at
+    // all; each active PR is offered once, newest binding first.
+    expect(prItems).toEqual([
+      'Autofix PR #403 in this session',
+      'Autofix PR #404 in this session',
+    ]);
+
+    act(() => click(menuItem(menu, 'Autofix PR #403 in this session')!));
+    await flushSidebar();
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt: '/autofix-pr https://github.com/o/r/pull/403 --in-place --watch',
+      sessionId: 's-repeated',
+      workspaceCwd: '/tmp/project',
+    });
+  });
+
   it('dispatches hover SessionDetailsTooltip Autofix in the hovered session in place, and withholds it on archived and removed-worktree rows', async () => {
     vi.useFakeTimers();
     try {

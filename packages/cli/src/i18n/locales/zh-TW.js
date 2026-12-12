@@ -2495,6 +2495,8 @@ export default {
   'Unable to check for updates: {{reason}}': '無法檢查更新：{{reason}}',
   'Update successful! The new version will be used on your next run.':
     '更新成功！新版本將在下次執行時生效。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新正在進行中。請在更新完成後重新啟動 Qwen Code。',
   'Update downloaded. It will be applied after you exit this session.':
     '更新已下載。將在結束目前工作階段後套用。',
   'Update failed: {{error}}': '更新失敗：{{error}}',

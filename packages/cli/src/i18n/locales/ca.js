@@ -2146,6 +2146,8 @@ export default {
     'No es poden comprovar les actualitzacions: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     "Actualització correcta! La nova versió s'utilitzarà en la propera execució.",
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Ja hi ha una actualització en curs. Reinicieu Qwen Code quan acabi.',
   'Update downloaded. It will be applied after you exit this session.':
     "Actualització descarregada. S'aplicarà després de sortir d'aquesta sessió.",
   'Update failed: {{error}}': 'Actualització fallida: {{error}}',
