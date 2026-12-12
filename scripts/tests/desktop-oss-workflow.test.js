@@ -818,6 +818,30 @@ describe('Desktop release event', () => {
     );
   });
 
+  it('checks the embedded RPM signature on every leg that signs', () => {
+    const { build } = releaseYaml.jobs;
+    const installers = build.steps.find((step) => step.id === 'installers');
+    expect(installers.run).toContain(
+      `else\n  echo 'rpm_signing=true' >> "$GITHUB_OUTPUT"\nfi`,
+    );
+    const whenSigned =
+      "if [ '${{ steps.installers.outputs.rpm_signing }}' = 'true' ]; then";
+    const runtimes = build.steps.find(
+      (step) => step.name === 'Verify Linux installer runtimes',
+    );
+    expect(runtimes.run).toContain(whenSigned);
+    expect(runtimes.run).toContain(
+      'rpmkeys --dbpath "$keydb" --define "_pkgverify_level all" --checksig',
+    );
+    const collect = build.steps.find(
+      (step) => step.name === 'Collect artifacts',
+    );
+    expect(collect.run).toContain(whenSigned);
+    expect(collect.run).toContain(
+      'cp "$RUNNER_TEMP/RPM-GPG-KEY-Qwen-Code" "$destination/"',
+    );
+  });
+
   it('compiles the RPM application before exposing signing credentials to the bundler', () => {
     const { steps } = releaseYaml.jobs.build;
     const compile = steps.find((step) => step.run?.includes('--no-bundle'));
