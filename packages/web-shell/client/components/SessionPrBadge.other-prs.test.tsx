@@ -113,6 +113,24 @@ describe('SessionPrBadge other-PR summary', () => {
     ).toEqual([newest.url]);
   });
 
+  it('collapses a padded copy of a binding the URL parser rejects', () => {
+    // A trailing space passes the daemon's URL validator (it is not a
+    // control character), and the parser ignores surrounding whitespace, so
+    // the fallback key has to as well.
+    const rejected = {
+      ...pr(601, 'open'),
+      url: 'https://github.com:99999/o/r/pull/601',
+    };
+    const newest = {
+      ...rejected,
+      state: 'merged' as const,
+      url: `${rejected.url}  `,
+    };
+    expect(
+      openableSessionPrs([rejected, newest]).map((entry) => entry.url),
+    ).toEqual([newest.url]);
+  });
+
   it('drops a binding whose url is missing instead of throwing', () => {
     // The daemon's reader refuses such a sidecar; this guards the helper's
     // own contract, which the openability gate upholds before any key is built.
