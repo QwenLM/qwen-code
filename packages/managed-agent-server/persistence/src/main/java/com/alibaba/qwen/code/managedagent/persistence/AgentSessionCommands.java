@@ -200,6 +200,10 @@ final class AgentSessionCommands {
                     AgentStateStore.HARNESS_ACTION_PARKED, now, tenantId, sessionId, turnId);
             commandEffect = updated == 1;
             if (commandEffect) {
+                if (AgentStateStore.HARNESS_ACTION_PARKED.equals(turn.errorCode())) {
+                    AgentActionParking.recordCancelUnpark(storeRows.actionParkingMetrics(),
+                            tenantId, sessionId, turnId, Math.max(0L, now - turn.updatedAt()), now);
+                }
                 eventJournal.appendEvent(tenantId, sessionId, turnId,
                         "turn.cancel.requested", Map.of("turnId", turnId),
                         false, null, now);
