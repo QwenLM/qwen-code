@@ -744,6 +744,39 @@ describe('runGate', () => {
     assert.equal(withTeams(fx).state, 'success');
   });
 
+  it('treats a structurally incomplete ledger finding as requiring a maintainer', () => {
+    const reviews = [review('alice', 'APPROVED')];
+    const fx = makeFixture({
+      files: [{ filename: 'src/helper.ts', changes: 1 }],
+      reviews,
+      permissions: { alice: 'write' },
+    });
+    const ledger = {
+      ...review('automation', 'COMMENTED'),
+      submitted_at: '2026-12-12T01:00:00Z',
+      body: '',
+    };
+    reviews.push(ledger);
+    // A complete anchored Critical relies on thread resolution, so its ledger
+    // clears the body-only path instead of escalating.
+    ledger.body =
+      '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"src/helper.ts","line":3}]} -->';
+    assert.equal(withTeams(fx).state, 'success');
+    for (const findings of [
+      '[{"sev":"C"}]',
+      '[{"file":"(body)"}]',
+      '[{"sev":"C","file":"(body)","k":"yes"}]',
+      '[{"sev":"X","file":"(body)"}]',
+    ]) {
+      ledger.body = `<!-- qwen-review-ledger {"v":1,"findings":${findings}} -->`;
+      assert.equal(
+        withTeams(fx).description,
+        '0/1 maintainer team approvals',
+        findings,
+      );
+    }
+  });
+
   it('clears a prior approval before rejecting bad policy or unreadable rosters', () => {
     const fx = makeFixture({
       reviews: [review('bob', 'APPROVED')],
@@ -2011,6 +2044,33 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
       ...review('automation', 'COMMENTED'),
       body: '<!-- qwen-review-ledger {"v":1,"findings":[]} -->',
     });
+    assert.deepEqual(withTeams(fx).counted, ['alice']);
+  });
+
+  it('carries a body-only Critical across consecutive no-op syncs to a third equivalent revision', () => {
+    const synced = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    const ledger = {
+      ...review('automation', 'COMMENTED', synced),
+      submitted_at: '2026-12-01T10:02:00Z',
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+    };
+    const reviews = [
+      {
+        ...review('alice', 'APPROVED', OLD),
+        submitted_at: '2026-12-01T10:00:00Z',
+      },
+      ledger,
+    ];
+    const sameDiff = makeDiff();
+    const fx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews,
+      diffs: { [HEAD]: sameDiff, [OLD]: sameDiff, [synced]: sameDiff },
+    });
+    // The approval sits on OLD and the Critical on a later no-op sync, so
+    // neither the head nor the approved commit alone carries the finding.
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+    ledger.body = '<!-- qwen-review-ledger {"v":1,"findings":[]} -->';
     assert.deepEqual(withTeams(fx).counted, ['alice']);
   });
 

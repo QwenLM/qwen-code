@@ -40,9 +40,12 @@ the maintainer team can approve a PR with any of these conditions:
 - The bot's latest submitted review ledger on the current head lists a
   body-only Critical. This covers findings moved into the body after a
   GitHub 422. When a no-op sync preserves an approval and the new head has
-  no ledger, check the ledger on the approved commit with the same diff.
+  no ledger, check the ledger on every revision carrying the same diff, not
+  only the approved commit — consecutive syncs can leave the finding on a
+  revision that never received an approval.
   A new ledger on the current head can clear these findings. An incomplete or
-  unreadable ledger requires a maintainer. Plain review prose is never a signal.
+  unreadable ledger requires a maintainer, including a finding record missing
+  its severity or path. Plain review prose is never a signal.
 
 Both tiers require one approval. Existing author, bot, dismissal, write-access,
 signal-workflow, file-list completeness and no-op sync checks still apply.

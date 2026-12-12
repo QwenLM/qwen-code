@@ -391,6 +391,7 @@ export function preservedApprovalReviews({
   permissionToken,
   gh = defaultGh,
   sleep = defaultSleep,
+  hashes = new Map(),
 }) {
   const headSha = pull?.head?.sha;
   const baseSha = pull?.base?.sha;
@@ -429,36 +430,29 @@ export function preservedApprovalReviews({
   });
   if (afterBaseChange.length === 0) return [];
 
-  const headDiff = readCompareDiff({
+  const headHash = readDiffHash({
     repo,
     baseSha,
     targetSha: headSha,
+    changedFiles,
     gh,
     sleep,
+    hashes,
   });
-  const headHash = canonicalDiffHash(headDiff, changedFiles);
   if (!headHash) return [];
 
-  const hashByCommit = new Map();
-  const preserved = [];
-  for (const review of afterBaseChange) {
-    let commitHash = hashByCommit.get(review.commit_id);
-    if (commitHash === undefined) {
-      const diff = readCompareDiff({
+  return afterBaseChange.filter(
+    (review) =>
+      readDiffHash({
         repo,
         baseSha,
         targetSha: review.commit_id,
+        changedFiles,
         gh,
         sleep,
-      });
-      commitHash = canonicalDiffHash(diff, changedFiles);
-      hashByCommit.set(review.commit_id, commitHash);
-    }
-    if (commitHash === headHash) {
-      preserved.push(review);
-    }
-  }
-  return preserved;
+        hashes,
+      }) === headHash,
+  );
 }
 
 // GitHub only enqueues PRs into a merge_group after every PR-stage required
@@ -547,22 +541,36 @@ function readTeams({ repo, config, permissionToken, reviewBot, gh, sleep }) {
   };
 }
 
+const LEDGER_MARKER = '<!-- qwen-review-ledger ';
+const LEDGER_STATES = ['COMMENTED', 'CHANGES_REQUESTED', 'APPROVED'];
+
+function isLedgerReview(review, reviewBot) {
+  return (
+    review?.user?.login?.toLowerCase() === reviewBot &&
+    LEDGER_STATES.includes(review.state) &&
+    review.body?.includes(LEDGER_MARKER)
+  );
+}
+
+// The body-only test keys on `sev`, `file` and `k`; a record missing one of
+// them cannot be classified, so the ledger is incomplete rather than clean.
+function isCompleteFinding(finding) {
+  return (
+    (finding?.sev === 'C' || finding?.sev === 'S') &&
+    typeof finding.file === 'string' &&
+    (finding.k === undefined || finding.k === 1)
+  );
+}
+
 // Unanchorable findings (including 422 retries) have no thread to resolve.
 // Missing evidence differs from a later ledger that explicitly clears a finding.
 function hasBodyCritical(reviews, headSha, reviewBot) {
-  const marker = '<!-- qwen-review-ledger ';
   const latest = reviews
-    .filter(
-      (r) =>
-        r.user?.login?.toLowerCase() === reviewBot &&
-        r.commit_id === headSha &&
-        ['COMMENTED', 'CHANGES_REQUESTED', 'APPROVED'].includes(r.state) &&
-        r.body?.includes(marker),
-    )
+    .filter((r) => r.commit_id === headSha && isLedgerReview(r, reviewBot))
     .sort((a, b) => (reviewTimestamp(a) ?? 0) - (reviewTimestamp(b) ?? 0))
     .at(-1);
   if (!latest) return undefined;
-  const start = latest.body.lastIndexOf(marker) + marker.length;
+  const start = latest.body.lastIndexOf(LEDGER_MARKER) + LEDGER_MARKER.length;
   const end = latest.body.indexOf(' -->', start);
   if (end < 0) return true;
   try {
@@ -572,12 +580,75 @@ function hasBodyCritical(reviews, headSha, reviewBot) {
       Boolean(ledger.dropped) ||
       !Array.isArray(ledger.findings) ||
       ledger.findings.some(
-        (f) => f.sev === 'C' && f.file === '(body)' && f.k !== 1,
+        (f) =>
+          !isCompleteFinding(f) ||
+          (f.sev === 'C' && f.file === '(body)' && f.k !== 1),
       )
     );
   } catch {
     return true;
   }
+}
+
+// One compare per revision, shared by approval preservation and the body-only
+// carry-over so a no-op sync chain is never hashed twice.
+function readDiffHash({
+  repo,
+  baseSha,
+  targetSha,
+  changedFiles,
+  gh,
+  sleep,
+  hashes,
+}) {
+  if (!hashes.has(targetSha)) {
+    const diff = readCompareDiff({ repo, baseSha, targetSha, gh, sleep });
+    hashes.set(targetSha, canonicalDiffHash(diff, changedFiles));
+  }
+  return hashes.get(targetSha);
+}
+
+// A body-only Critical has no thread to resolve, so it stays open on every
+// revision carrying the same diff until a ledger supersedes it — including
+// revisions that never received the preserved approval.
+function carriesBodyCritical({
+  repo,
+  pull,
+  reviews,
+  preserved,
+  reviewBot,
+  gh,
+  sleep,
+  hashes,
+}) {
+  const headSha = pull.head.sha;
+  const headHash = hashes.get(headSha);
+  const commits = new Set(preserved.map((review) => review.commit_id));
+  for (const review of reviews) {
+    const commit = review.commit_id;
+    if (
+      commit !== headSha &&
+      HEAD_SHA_RE.test(String(commit ?? '')) &&
+      isLedgerReview(review, reviewBot)
+    ) {
+      commits.add(commit);
+    }
+  }
+  for (const commit of commits) {
+    const hash = readDiffHash({
+      repo,
+      baseSha: pull.base.sha,
+      targetSha: commit,
+      changedFiles: pull.changed_files,
+      gh,
+      sleep,
+      hashes,
+    });
+    if (hash === headHash && hasBodyCritical(reviews, commit, reviewBot)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasOpenCritical({ repo, pr, headSha, reviewBot, gh, sleep }) {
@@ -853,6 +924,7 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
       readPermission({ repo, login, permissionToken, gh, sleep }),
     ),
   );
+  const diffHashes = new Map();
   let preserved =
     !blocked && countedCurrent.length < REQUIRED_APPROVALS
       ? preservedApprovalReviews({
@@ -863,6 +935,7 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
           permissionToken,
           gh,
           sleep,
+          hashes: diffHashes,
         })
       : [];
   // No-op syncs carry the reviewed diff and its body-only findings together.
@@ -870,9 +943,17 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
     teams &&
     tier === 'review team' &&
     bodyCritical === undefined &&
-    preserved.some((r) =>
-      hasBodyCritical(allReviews, r.commit_id, teams.reviewBot),
-    )
+    preserved.length > 0 &&
+    carriesBodyCritical({
+      repo,
+      pull,
+      reviews: allReviews,
+      preserved,
+      reviewBot: teams.reviewBot,
+      gh,
+      sleep,
+      hashes: diffHashes,
+    })
   ) {
     tier = 'maintainer team';
     preserved = preserved.filter((r) =>
