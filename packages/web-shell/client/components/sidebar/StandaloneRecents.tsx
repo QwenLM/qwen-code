@@ -15,6 +15,7 @@ import {
 import {
   STANDALONE_SESSIONS_CAPABILITY,
   type DaemonSessionArchiveState,
+  type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -75,6 +76,7 @@ interface StandaloneRecentsProps {
       onDelete: () => void;
     },
   ) => ReactNode;
+  renderRecent?: (adapter?: StandaloneAdapter) => ReactNode;
   onLoadSession: (
     sessionId: string,
     displayName?: string,
@@ -92,8 +94,12 @@ interface StandaloneRecentsProps {
   onNotice: (message: string) => void;
 }
 
+type StandaloneAdapter = (
+  session: DaemonSessionSummary,
+) => Parameters<StandaloneRecentsProps['renderSession']>[1];
+
 const PAGE_SIZE = 50;
-function sessionLabel(session: DaemonStandaloneSessionSummary): string {
+function sessionLabel(session: DaemonSessionSummary): string {
   return session.displayName?.trim() || session.sessionId.slice(0, 8);
 }
 
@@ -147,6 +153,7 @@ export function StandaloneRecents({
   onNewSession,
   newSessionDisabled = false,
   renderSession,
+  renderRecent,
   onLoadSession,
   onRenameSession,
   onMutated,
@@ -192,10 +199,10 @@ export function StandaloneRecents({
     retry: () => void;
   }>();
   const [renameCandidate, setRenameCandidate] =
-    useState<DaemonStandaloneSessionSummary>();
+    useState<DaemonSessionSummary>();
   const [renameValue, setRenameValue] = useState('');
   const [deleteCandidate, setDeleteCandidate] =
-    useState<DaemonStandaloneSessionSummary>();
+    useState<DaemonSessionSummary>();
   const supported =
     workspace.capabilities?.features?.includes(
       STANDALONE_SESSIONS_CAPABILITY,
@@ -424,7 +431,7 @@ export function StandaloneRecents({
   );
 
   const archiveSession = useCallback(
-    async (session: DaemonStandaloneSessionSummary) => {
+    async (session: DaemonSessionSummary) => {
       await run(session.sessionId, async () => {
         const result = await workspace.client.archiveStandaloneSessions([
           session.sessionId,
@@ -450,7 +457,7 @@ export function StandaloneRecents({
   );
 
   const unarchiveSession = useCallback(
-    async (session: DaemonStandaloneSessionSummary) => {
+    async (session: DaemonSessionSummary) => {
       await run(session.sessionId, async () => {
         const result = await workspace.client.unarchiveStandaloneSessions([
           session.sessionId,
@@ -476,7 +483,7 @@ export function StandaloneRecents({
   );
 
   const deleteSession = useCallback(
-    async (session: DaemonStandaloneSessionSummary): Promise<boolean> => {
+    async (session: DaemonSessionSummary): Promise<boolean> => {
       const succeeded = await run(session.sessionId, async () => {
         const result = await workspace.client.deleteStandaloneSessions([
           session.sessionId,
@@ -504,7 +511,8 @@ export function StandaloneRecents({
   );
 
   const openSession = useCallback(
-    async (sessionId: string) => {
+    async (session: DaemonSessionSummary) => {
+      const { sessionId } = session;
       const generation = ++openGenerationRef.current;
       openingSessionIdRef.current = sessionId;
       setSessionError(undefined);
@@ -512,7 +520,7 @@ export function StandaloneRecents({
         await onLoadSession(
           sessionId,
           sessionsRef.current.find((session) => session.sessionId === sessionId)
-            ?.displayName,
+            ?.displayName ?? session.displayName,
         );
       } catch (error) {
         if (generation !== openGenerationRef.current) return;
@@ -523,7 +531,7 @@ export function StandaloneRecents({
           kind: 'open',
           messageKey: 'session.loadFailed',
           retry: () => {
-            void openSession(sessionId);
+            void openSession(session);
           },
         });
       }
@@ -531,27 +539,14 @@ export function StandaloneRecents({
     [onLoadSession],
   );
 
-  if (!supported) return null;
-  if (
-    !loadError &&
-    !sessionError &&
-    !loading &&
-    sessions.length === 0 &&
-    !cursor
-  ) {
-    return null;
-  }
-  if (
-    hideWhenSearchEmpty &&
-    Boolean(query) &&
+  if (!supported) return renderRecent?.(undefined) ?? null;
+  const hideGroup =
     !loadError &&
     !sessionError &&
     !loading &&
     !hasMore &&
-    visibleSessions.length === 0
-  ) {
-    return null;
-  }
+    (sessions.length === 0 ||
+      (hideWhenSearchEmpty && Boolean(query) && visibleSessions.length === 0));
   const sessionsLimited =
     archiveState === 'active' &&
     !query &&
@@ -560,42 +555,42 @@ export function StandaloneRecents({
     ? visibleSessions.slice(0, visibleCount)
     : visibleSessions;
 
-  const renderRows = () =>
-    displayedSessions.map((session) => {
-      const isCurrent = session.sessionId === currentSessionId;
-      return renderSession(session, {
-        active: isCurrent,
-        busy: busySessionId === session.sessionId,
-        isArchived: archiveState === 'archived',
-        onOpen: () => void openSession(session.sessionId),
-        onRename: () => {
-          setRenameCandidate(session);
-          setRenameValue(sessionLabel(session));
-        },
-        onExport: () => {
-          void run(session.sessionId, async () => {
-            downloadExport(
-              await workspace.client.exportStandaloneSession(
-                session.sessionId,
-                { format: 'html' },
-              ),
-            );
-          });
-        },
-        onArchive:
-          archiveState === 'active'
-            ? () => void archiveSession(session)
-            : undefined,
-        onUnarchive:
-          archiveState === 'archived'
-            ? () => void unarchiveSession(session)
-            : undefined,
-        onDelete: () => setDeleteCandidate(session),
+  const adapter: StandaloneAdapter = (session) => ({
+    active: session.sessionId === currentSessionId,
+    busy: busySessionId === session.sessionId,
+    isArchived: archiveState === 'archived',
+    onOpen: () => void openSession(session),
+    onRename: () => {
+      setRenameCandidate(session);
+      setRenameValue(sessionLabel(session));
+    },
+    onExport: () => {
+      void run(session.sessionId, async () => {
+        downloadExport(
+          await workspace.client.exportStandaloneSession(session.sessionId, {
+            format: 'html',
+          }),
+        );
       });
-    });
+    },
+    onArchive:
+      archiveState === 'active'
+        ? () => void archiveSession(session)
+        : undefined,
+    onUnarchive:
+      archiveState === 'archived'
+        ? () => void unarchiveSession(session)
+        : undefined,
+    onDelete: () => setDeleteCandidate(session),
+  });
+  const renderRows = () =>
+    displayedSessions.map((session) =>
+      renderSession(session, adapter(session)),
+    );
 
-  return (
-    <>
+  function renderGroup() {
+    if (hideGroup) return null;
+    return (
       <section
         className={
           archiveState === 'active'
@@ -774,6 +769,13 @@ export function StandaloneRecents({
           </SessionList>
         )}
       </section>
+    );
+  }
+
+  return (
+    <>
+      {renderGroup()}
+      {renderRecent?.(adapter)}
       {renameCandidate && (
         <SessionRenameDialog
           value={renameValue}
@@ -803,6 +805,7 @@ export function StandaloneRecents({
                 ),
               );
               onRenameSession?.(renameCandidate.sessionId, displayName);
+              onMutated?.();
             }).then((succeeded) => {
               if (succeeded) setRenameCandidate(undefined);
             });

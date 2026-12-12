@@ -1,35 +1,16 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-} from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   DaemonSessionGroupColor,
   DaemonSessionGroupPresetColor,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { ArrowLeftIcon, CheckIcon, PlusIcon, XIcon } from 'lucide-react';
 import {
-  ArchiveIcon,
-  ArchiveRestoreIcon,
-  ArrowLeftIcon,
-  CheckIcon,
-  ChevronRightIcon,
-  Columns2Icon,
-  DownloadIcon,
-  EyeIcon,
-  FolderInputIcon,
-  FolderSymlinkIcon,
-  GitPullRequestIcon,
-  PencilIcon,
-  PinIcon,
-  PlusIcon,
-  RotateCwIcon,
-  Trash2Icon,
-  WrenchIcon,
-  XIcon,
-} from 'lucide-react';
+  getGroupDotClass,
+  getGroupDotStyle,
+  sessionActionGroups,
+  SessionActionContent,
+} from './SessionActionMenuItems';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
@@ -41,6 +22,7 @@ import {
 import styles from './WebShellSidebar.module.css';
 
 export type SessionActionSheetItemId =
+  | 'copyLink'
   | 'pin'
   | 'rename'
   | 'bindPr'
@@ -65,6 +47,7 @@ export interface SessionActionSheetItem {
   opensDialog?: boolean;
   opensGroupSubpage?: boolean;
   trailingLabel?: string;
+  trailingColor?: DaemonSessionGroupColor;
   onSelect: () => void;
 }
 
@@ -112,69 +95,6 @@ type SheetPage = 'root' | 'group';
 // begins so handed-off rename/delete dialogs are immediately interactive.
 const ACTION_SHEET_Z_CLASS =
   'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)] data-[state=closed]:pointer-events-none';
-
-function getGroupDotClass(color: DaemonSessionGroupColor): string | undefined {
-  if (color.startsWith('#')) return styles.groupColorCustom;
-  switch (color) {
-    case 'red':
-      return styles.groupColorRed;
-    case 'orange':
-      return styles.groupColorOrange;
-    case 'yellow':
-      return styles.groupColorYellow;
-    case 'green':
-      return styles.groupColorGreen;
-    case 'blue':
-      return styles.groupColorBlue;
-    case 'purple':
-      return styles.groupColorPurple;
-    default:
-      return undefined;
-  }
-}
-
-function getGroupDotStyle(
-  color: DaemonSessionGroupColor,
-): CSSProperties | undefined {
-  return color.startsWith('#') ? { backgroundColor: color } : undefined;
-}
-
-function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
-  switch (id) {
-    case 'pin':
-      return <PinIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'rename':
-      return <PencilIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'bindPr':
-      return (
-        <GitPullRequestIcon className="size-4 shrink-0" aria-hidden="true" />
-      );
-    case 'autofixOpen':
-      return <EyeIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'autofixResume':
-      return <RotateCwIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'autofixStart':
-      return <WrenchIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'group':
-      return <FolderInputIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'move':
-      return (
-        <FolderSymlinkIcon className="size-4 shrink-0" aria-hidden="true" />
-      );
-    case 'archive':
-      return <ArchiveIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'unarchive':
-      return (
-        <ArchiveRestoreIcon className="size-4 shrink-0" aria-hidden="true" />
-      );
-    case 'export':
-      return <DownloadIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'split':
-      return <Columns2Icon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'delete':
-      return <Trash2Icon className="size-4 shrink-0" aria-hidden="true" />;
-  }
-}
 
 export function SessionActionSheet({
   open,
@@ -297,8 +217,6 @@ export function SessionActionSheet({
     item.onSelect();
   };
 
-  const standardActions = actions.filter((item) => !item.destructive);
-  const destructiveActions = actions.filter((item) => item.destructive);
   const ungroupedSelected =
     groupPicker !== undefined &&
     groupPicker.selectedGroupId === null &&
@@ -386,82 +304,36 @@ export function SessionActionSheet({
                   onActionTriggered={() => handleOpenChange(false)}
                 />
               )}
-              {standardActions.length > 0 && (
-                <div className="flex flex-col gap-0.5" role="group">
-                  {standardActions.map((item) => {
-                    const isDisabled =
-                      Boolean(item.disabled) ||
-                      (Boolean(item.opensGroupSubpage) &&
-                        (loadingGroups || Boolean(groupPicker?.loading)));
-                    return (
-                      <button
-                        key={item.key ?? item.id}
-                        type="button"
-                        disabled={isDisabled}
-                        title={item.disabledTitle}
-                        className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-normal text-popover-foreground transition-colors active:bg-accent disabled:pointer-events-none disabled:opacity-50"
-                        onClick={() => handleActionClick(item)}
-                      >
-                        <ActionIcon id={item.id} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate">{item.label}</span>
-                          {isDisabled && item.disabledTitle && (
-                            <span
-                              className="block whitespace-normal text-xs leading-snug text-muted-foreground"
-                              data-web-shell-action-disabled-reason
-                            >
-                              {item.disabledTitle}
-                            </span>
-                          )}
-                        </span>
-                        {item.trailingLabel && (
-                          <span className="max-w-28 truncate text-xs text-muted-foreground">
-                            {item.trailingLabel}
-                          </span>
-                        )}
-                        {item.opensGroupSubpage && (
-                          <ChevronRightIcon
-                            className="size-4 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {destructiveActions.length > 0 && (
-                <>
-                  {standardActions.length > 0 && (
-                    <div className="my-1 h-px bg-border" role="separator" />
+              {sessionActionGroups(actions).map((group, index) => (
+                <Fragment key={group[0].key ?? group[0].id}>
+                  {index > 0 && (
+                    <div className="h-px bg-border" role="separator" />
                   )}
                   <div className="flex flex-col gap-0.5" role="group">
-                    {destructiveActions.map((item) => (
-                      <button
-                        key={item.key ?? item.id}
-                        type="button"
-                        disabled={item.disabled}
-                        title={item.disabledTitle}
-                        className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-normal text-destructive transition-colors active:bg-destructive/10 disabled:pointer-events-none disabled:opacity-50"
-                        onClick={() => handleActionClick(item)}
-                      >
-                        <ActionIcon id={item.id} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate">{item.label}</span>
-                          {item.disabled && item.disabledTitle && (
-                            <span
-                              className="block whitespace-normal text-xs leading-snug text-muted-foreground"
-                              data-web-shell-action-disabled-reason
-                            >
-                              {item.disabledTitle}
-                            </span>
-                          )}
-                        </span>
-                      </button>
-                    ))}
+                    {group.map((item) => {
+                      const isDisabled =
+                        Boolean(item.disabled) ||
+                        (Boolean(item.opensGroupSubpage) &&
+                          (loadingGroups || Boolean(groupPicker?.loading)));
+                      const reason = isDisabled
+                        ? (item.disabledTitle ?? t('sidebar.actionBusy'))
+                        : undefined;
+                      return (
+                        <button
+                          key={item.key ?? item.id}
+                          type="button"
+                          disabled={isDisabled}
+                          title={reason}
+                          className={`flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-normal transition-colors disabled:pointer-events-none disabled:opacity-50 ${item.destructive ? 'text-destructive active:bg-destructive/10' : 'text-popover-foreground active:bg-accent'}`}
+                          onClick={() => handleActionClick(item)}
+                        >
+                          <SessionActionContent item={item} reason={reason} />
+                        </button>
+                      );
+                    })}
                   </div>
-                </>
-              )}
+                </Fragment>
+              ))}
             </div>
           )}
           {page === 'group' && groupPicker && (

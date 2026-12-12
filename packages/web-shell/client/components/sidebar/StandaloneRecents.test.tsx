@@ -137,6 +137,7 @@ describe('StandaloneRecents', () => {
       onLoadSession?: (sessionId: string) => Promise<void> | void;
       onNewSession?: () => void;
       onMutated?: () => void;
+      renderRecent?: Parameters<typeof StandaloneRecents>[0]['renderRecent'];
     } = {},
   ) {
     const onError = options.onError ?? vi.fn();
@@ -179,6 +180,7 @@ describe('StandaloneRecents', () => {
           sortBy={options.sortBy}
           onNewSession={options.onNewSession}
           renderSession={renderSession}
+          renderRecent={options.renderRecent}
           onLoadSession={options.onLoadSession ?? vi.fn()}
           onError={onError}
           onRenameSession={onRenameSession}
@@ -958,8 +960,46 @@ describe('StandaloneRecents', () => {
     expect(document.querySelector('input')?.value).toBe('AI title');
   });
 
+  it('keeps workspace recents without standalone support', async () => {
+    const capabilities = workspace.capabilities;
+    try {
+      workspace.capabilities = { qwenCodeVersion: '1.2.3', features: [] };
+      const renderRecent = vi.fn(() => 'Workspace recents');
+      await render({ renderRecent });
+      expect(renderRecent).toHaveBeenCalledWith(undefined);
+      expect(container.textContent).toBe('Workspace recents');
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      workspace.capabilities = capabilities;
+    }
+  });
+
+  it('keeps Recent actions and dialogs when the standalone group is empty', async () => {
+    list.mockResolvedValue({ sessions: [] });
+    const onLoadSession = vi.fn();
+    await render({
+      onLoadSession,
+      renderRecent: (adapter) => {
+        const actions = adapter?.(summary('recent', 'Recent chat'));
+        return (
+          <>
+            <button onClick={actions?.onOpen}>Open</button>
+            <button onClick={actions?.onRename}>Rename</button>
+          </>
+        );
+      },
+    });
+    expect(container.querySelector('section')).toBeNull();
+    const [open, edit] = container.querySelectorAll('button');
+    await act(async () => open.click());
+    expect(onLoadSession).toHaveBeenCalledWith('recent', 'Recent chat');
+    await act(async () => edit.click());
+    expect(container.querySelector('input')?.value).toBe('Recent chat');
+    expect(container.querySelector('section')).toBeNull();
+  });
+
   it('reports a confirmed rename', async () => {
-    const { onRenameSession } = await render();
+    const { onRenameSession, onMutated } = await render();
     const renameButton = Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent?.includes('sidebar.rename'),
     );
@@ -985,6 +1025,7 @@ describe('StandaloneRecents', () => {
 
     expect(rename).toHaveBeenCalledWith('active', 'Renamed chat');
     expect(onRenameSession).toHaveBeenCalledWith('active', 'Renamed chat');
+    expect(onMutated).toHaveBeenCalledOnce();
   });
   it.each([
     'session_writer_conflict',
