@@ -90,6 +90,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachment;
@@ -632,14 +633,10 @@ class HostedPublicWorkspaceIT {
                 .isEqualTo("hosted_harness_capacity_unavailable");
         assertThat(terminalEvents(waiting, unclaimed)).containsExactly("turn.failed");
         assertThat(placements.get(tenant, waiting)).isNull();
+        assertThat(placements.unclaimedDemandAgeMillis(tenant, waiting)).isNull();
 
-        // A poller that frees a slot claims the demand the failed Turn left, and the next Turn completes.
+        // The failed Turn left no demand. Once a poller frees a slot, it claims the next Turn's, and that completes.
         recoveryClaimsByA = true;
-        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            assertThat(modelFailure.get()).isNull();
-            assertThat(placements.get(tenant, waiting)).isNotNull()
-                    .extracting(HarnessPlacementStore.Placement::instanceId).isEqualTo("pool-a");
-        });
         String recovered = request("POST", "/v1/agents/sessions/" + waiting + "/events",
                 Map.of("type", "agent.session.input.message",
                         "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_RECOVERED"))),
@@ -2410,7 +2407,7 @@ class HostedPublicWorkspaceIT {
                 tenant, session);
         verify(observed).createOrLoad(tenant, session, false);
         verify(observed).submit(eq(tenant), eq(session), eq((String) admitted.get("prompt_id")),
-                any(), anyString(), eq((String) admitted.get("turn_id")));
+                any(), anyString(), eq((String) admitted.get("turn_id")), any(BooleanSupplier.class));
         assertThat(modelRequests).hasSize(4);
         assertThat(modelFailure.get()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
@@ -2494,7 +2491,8 @@ class HostedPublicWorkspaceIT {
         verify(observed, never()).createOrLoad(eq(tenant), eq(session), anyBoolean());
         verify(observed, never()).recoverManagedRuntime(eq(tenant), eq(session), anyBoolean());
         verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString());
-        verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString(), anyString());
+        verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString(), anyString(),
+                any(BooleanSupplier.class));
         assertThat(modelRequests).isEmpty();
         assertThat(modelFailure.get()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
@@ -2988,7 +2986,7 @@ class HostedPublicWorkspaceIT {
         assertThat(parked.actionId()).startsWith("command_approval_");
         assertThat(workspace.resolve("park-proof.txt")).doesNotExist();
 
-        replaceParkingHarness();
+        replaceParkingHarness(session);
         allowParkedAction(session, parked, "run_shell_command");
 
         await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
@@ -3242,7 +3240,7 @@ class HostedPublicWorkspaceIT {
         Path effect = workspace.resolve("park-proof.txt");
         assertThat(effect).doesNotExist();
 
-        replaceParkingHarness();
+        replaceParkingHarness(session);
         allowParkedAction(session, action, "run_shell_command");
 
         await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
@@ -3362,7 +3360,7 @@ class HostedPublicWorkspaceIT {
     private void decideParkedShellAfterReplacement(String session, String turn, Path workspace,
             HostedParkedAction parked) throws Exception {
         assertThat(workspace.resolve("park-proof.txt")).doesNotExist();
-        replaceParkingHarness();
+        replaceParkingHarness(session);
         allowParkedAction(session, parked, "run_shell_command");
         await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
             assertThat(modelFailure.get()).isNull();
@@ -3411,12 +3409,20 @@ class HostedPublicWorkspaceIT {
                         .at("/action_resolution/outcome").asText()).isEqualTo("decided"));
     }
 
-    private void replaceParkingHarness() throws Exception {
+    private void replaceParkingHarness(String session) throws Exception {
+        awaitParkedPlacementRelease(session);
         long oldPid = harness.pid();
         harness.destroyForcibly();
         assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
         startHarness(Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath(), port);
         assertThat(harness.pid()).isNotEqualTo(oldPid);
+    }
+
+    private void awaitParkedPlacementRelease(String session) {
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        // The park marker and wake seal precede the durable placement release.
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED"));
     }
 
     private Map<String, Object> parkingChannelInput(String source) {
@@ -3543,11 +3549,10 @@ class HostedPublicWorkspaceIT {
         HarnessPlacementStore placements = pullQuestion ? spring.getBean(HarnessPlacementStore.class) : null;
         HarnessPlacementStore.Placement original = placements == null ? null : placements.get(tenant, session);
         long oldLease = 0;
+        awaitParkedPlacementRelease(session);
         if (placements != null) {
             assertThat(original).isNotNull();
             assertThat(original.instanceId()).isEqualTo("pool-a");
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                    assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED"));
             oldLease = jdbc.queryForObject("""
                     SELECT writer_lease_until FROM ma_session_head
                     WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'

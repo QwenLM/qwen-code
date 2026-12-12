@@ -67,7 +67,24 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.description.voiceModel':
     'Model used for voice transcription. Add a custom model with Voice transcription purpose, then select it here.',
 
+  'settings.category.Review': 'Review',
   'settings.category.Archived': 'Archived conversations',
+  'settings.category.Desktop': 'Desktop',
+  'desktopConversations.title': 'Conversations folder',
+  'desktopConversations.description':
+    'Where standalone conversations keep their working files. Choose a local folder outside iCloud to keep these files off iCloud storage. With no folder chosen, the daemon’s default applies.',
+  'desktopConversations.warning':
+    'Changing the folder restarts Qwen Code. Existing conversations stay in the old folder — nothing is moved or deleted — and only new conversations use the new folder.',
+  'desktopConversations.daemonDefault': 'Daemon default',
+  'desktopConversations.default': 'Default',
+  'desktopConversations.choose': 'Choose folder…',
+  'desktopConversations.reset': 'Use default',
+  'desktopConversations.loading': 'Loading…',
+  'desktopConversations.loadFailed':
+    'Could not read the Conversations folder setting.',
+  'desktopConversations.restarting':
+    'Saved. Qwen Code is restarting with the new folder.',
+  'desktopConversations.changeFailed': 'Could not change the folder',
   'settings.title': 'Settings',
   'settings.loading': 'Loading settings...',
   'settings.empty': 'No settings available.',
@@ -77,19 +94,47 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.footer.theme': '↑↓ Navigate  Enter Select  ESC Back',
   'settings.scope.user': 'User',
   'settings.scope.workspace': 'Workspace',
+  'settings.scope.browser': 'This browser',
+  'settings.scope.daemon': 'Daemon',
+  'settings.scope.desktop': 'Desktop',
+  'settings.scope.workspaceFileHint':
+    'Saved to this workspace (.qwen/settings.json).',
+  'settings.scope.userFileHint':
+    'Saved globally for all workspaces (~/.qwen/settings.json).',
+  'settings.search.placeholder': 'Search settings…',
+  'settings.search.ariaLabel': 'Search settings',
+  'settings.search.clear': 'Clear search',
+  'settings.search.clearFilters': 'Clear filters',
+  'settings.search.resultsCount': (v) => {
+    const count = Number(v?.count ?? 0);
+    return count === 1 ? '1 matching setting' : `${count} matching settings`;
+  },
+  'settings.search.noResults':
+    'No settings match your current search or filter.',
+  'settings.filter.modifiedOnly': 'Modified only',
+  'settings.filter.noModified': (v) =>
+    `No settings have overrides in ${v?.scope ?? ''}.`,
   'settings.value.on': 'ON',
   'settings.value.off': 'OFF',
   'settings.value.unset': 'Not set',
   'settings.action.edit': 'Edit',
   'settings.action.select': 'Select',
   'settings.action.save': 'Save',
+  'settings.action.reset': 'Reset',
+  'settings.reset.ariaLabel': (v) => `Reset ${v?.label ?? ''} override`,
+  'settings.reset.unsupported': 'Resetting overrides requires a newer daemon.',
+  'settings.source.default': 'Default',
+  'settings.source.inherited': (v) => `Inherited from ${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `Overridden in ${v?.scope ?? ''}`,
+  'settings.defaultValue': (v) => `Default: ${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
-  'settings.autoCompactThreshold.reset': 'Reset',
   'settings.autoCompactThreshold.invalid':
     'Enter a percentage between 1 and 100.',
   'settings.requiresRestart': 'This change requires a restart to take effect.',
+  'settings.requiresRestartHint': 'Restart required',
+  'settings.requiresRestartItems': (v) => `Pending: ${v?.items ?? ''}`,
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':
     'Continue this Qwen Code session from a phone on the same trusted network.',
@@ -108,6 +153,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'This Mac may sleep',
   'settings.localControl.urlRedacted':
     'The pairing URL is not shown here because this daemon has no bearer token. It was printed to the terminal where the daemon is running — pair from there.',
+  'settings.localControl.openDaemonStatus': 'Daemon status',
+  'settings.localControl.openConnections': 'Remote access & connections',
+  'settings.localControl.openInSettings': 'Open Local Control in Settings',
   'settings.models.title': 'Models',
   'settings.models.context': (v) => `Context: ${v?.tokens ?? ''} tokens`,
   'settings.models.credentialEnv': 'Key environment variable',
@@ -150,7 +198,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Show context-aware follow-up suggestions after a task completes. Press Tab or Right Arrow to insert, Enter to accept and submit.',
   'settings.label.ui.followupSuggestionCount': 'Follow-up Suggestion Count',
   'settings.description.ui.followupSuggestionCount':
-    'How many clickable follow-up prompts to generate after each answer. 1 keeps the single inline suggestion; 2-3 replaces it with a clickable list above the composer.',
+    'How many clickable follow-up prompts to generate after each answer. 1 keeps the single inline suggestion; 2-3 replaces it with a clickable list below the latest response.',
   'settings.option.ui.chatWidth.1000': 'Regular',
   'settings.option.ui.chatWidth.wide': 'Ultra wide',
   'settings.label.visionModel': 'Vision Model',
@@ -220,15 +268,39 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.value.on': '开',
   'settings.value.off': '关',
   'settings.value.unset': '未设置',
+  'settings.scope.browser': '仅本浏览器',
+  'settings.scope.daemon': '守护进程',
+  'settings.scope.desktop': '桌面应用',
+  'settings.scope.workspaceFileHint':
+    '修改将写入当前工作区的 .qwen/settings.json。',
+  'settings.scope.userFileHint':
+    '修改将写入全局配置 ~/.qwen/settings.json，对所有工作区生效。',
+  'settings.search.placeholder': '搜索设置…',
+  'settings.search.ariaLabel': '搜索设置',
+  'settings.search.clear': '清空搜索',
+  'settings.search.clearFilters': '清除筛选',
+  'settings.search.resultsCount': (v) => `共找到 ${v?.count ?? 0} 项设置`,
+  'settings.search.noResults': '没有匹配当前搜索或筛选条件的设置项。',
+  'settings.filter.modifiedOnly': '仅看已修改',
+  'settings.filter.noModified': (v) =>
+    `当前${v?.scope ?? ''}作用域下暂无已覆盖的设置项。`,
   'settings.action.edit': '编辑',
   'settings.action.select': '选择',
   'settings.action.save': '保存',
+  'settings.action.reset': '重置',
+  'settings.reset.ariaLabel': (v) => `清除 ${v?.label ?? ''} 覆盖`,
+  'settings.reset.unsupported': '清除覆盖需要更新版本的守护进程。',
+  'settings.source.default': '默认',
+  'settings.source.inherited': (v) => `继承自${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `由${v?.scope ?? ''}覆盖`,
+  'settings.defaultValue': (v) => `默认：${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
-  'settings.autoCompactThreshold.reset': '重置',
   'settings.autoCompactThreshold.invalid': '请输入 1 到 100 之间的百分比。',
   'settings.requiresRestart': '此更改需要重启后才能生效。',
+  'settings.requiresRestartHint': '需重启',
+  'settings.requiresRestartItems': (v) => `待生效项：${v?.items ?? ''}`,
   'settings.localControl.title': '本地控制',
   'settings.localControl.description':
     '通过同一受信任网络中的手机继续当前 Qwen Code 会话。',
@@ -247,6 +319,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': '这台 Mac 可能进入睡眠',
   'settings.localControl.urlRedacted':
     '由于该守护进程未配置 bearer token，配对 URL 不在此显示。它已打印到运行守护进程的终端，请到该终端获取配对 URL 完成配对。',
+  'settings.localControl.openDaemonStatus': '守护进程状态',
+  'settings.localControl.openConnections': '远程访问与连接',
+  'settings.localControl.openInSettings': '在设置中打开本地控制',
   'settings.models.title': '模型',
   'settings.models.context': (v) => `上下文：${v?.tokens ?? ''} Token`,
   'settings.models.credentialEnv': '密钥环境变量',
@@ -286,6 +361,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.1000': '常规',
   'settings.option.ui.chatWidth.wide': '超宽',
   'settings.category.General': '通用',
+  'settings.category.Review': '代码评审',
   'settings.category.UI': '界面',
   'settings.category.Privacy': '隐私',
   'settings.category.Model': '模型',
@@ -294,6 +370,20 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.category.Daemon': '守护进程',
   'settings.category.Connections': '连接',
   'settings.category.Archived': '归档会话',
+  'settings.category.Desktop': '桌面',
+  'desktopConversations.title': '会话文件夹',
+  'desktopConversations.description':
+    '独立会话存放工作文件的位置。选择 iCloud 之外的本地文件夹，可避免这些文件占用 iCloud 存储空间。未选择文件夹时，使用守护进程的默认位置。',
+  'desktopConversations.warning':
+    '更换文件夹会重启 Qwen Code。已有会话仍保留在旧文件夹中——不会移动或删除任何文件——只有新会话使用新文件夹。',
+  'desktopConversations.daemonDefault': '守护进程默认',
+  'desktopConversations.default': '默认',
+  'desktopConversations.choose': '选择文件夹…',
+  'desktopConversations.reset': '使用默认位置',
+  'desktopConversations.loading': '加载中…',
+  'desktopConversations.loadFailed': '无法读取会话文件夹设置。',
+  'desktopConversations.restarting': '已保存，Qwen Code 正在用新文件夹重启。',
+  'desktopConversations.changeFailed': '无法更换文件夹',
   'settings.category.Experimental': '实验性',
   'settings.category.Advanced': '高级',
   'settings.label.general.enableAutoUpdate': '启用自动更新',
@@ -385,7 +475,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '任务完成后显示上下文相关的后续建议。按 Tab 或右方向键插入，按 Enter 接受并提交。',
   'settings.label.ui.followupSuggestionCount': '后续建议条数',
   'settings.description.ui.followupSuggestionCount':
-    '每次回答后生成的可点击后续问题数量。1 保留输入框内的一条建议；2-3 改为在输入框上方显示可点击列表。',
+    '每次回答后生成的可点击后续问题数量。1 保留输入框内的一条建议；2-3 改为在最新回答下方显示可点击列表。',
   'settings.label.ui.compactMode': '紧凑模式',
   'settings.description.ui.compactMode':
     '已退役：紧凑视图在 TUI 和 Web Shell 中都始终开启。保留此键是为了让既有设置文件不再出现告警。',
@@ -543,10 +633,13 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
   'settings.label.experimental.unifiedAgentLoop': '统一 Agent Loop',
   'settings.description.experimental.unifiedAgentLoop':
-    '让会话运行在共享的 agent loop 上。未设置时，每个入口使用自己的默认值：headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理运行在共享 loop 上，Hosted Harness 仍用自己的 loop（在该入口上属实验性）。设为 `true` 时它们都运行在共享 loop 上（Hosted Harness 的模型轮运行在它上面，同时保留其 journal 化工具派发），设为 `false` 时它们都用各自的 loop，headless、ACP 会话、两个 TUI 和子代理也是。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 环境变量按入口覆盖此设置：`1` 开启所有入口，`0` 关闭所有入口，逗号分隔的列表（如 `headless,acp=0`）强制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作为整值识别，不在列表内生效；列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
+    '让会话运行在共享的 agent loop 上。未设置时，所有入口都运行在共享 loop 上：headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI、子代理、speculation（Ink TUI 对下一条输入的预测）和 Hosted Harness（它的模型轮运行在共享 loop 上，同时保留其 journal 化工具派发）。设为 `true` 时相同，设为 `false` 时 speculation 和 Hosted Harness 用各自的 loop。headless 会话、ACP 会话、Ink TUI、OpenTUI 和子代理总是运行在共享 loop 上，不受此设置和环境变量影响，因此留在自己 loop 上的会话启动的子代理仍运行在共享 loop 上。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 环境变量按入口覆盖此设置：`1` 开启所有入口，`0` 关闭所有入口，逗号分隔的列表（如 `speculation,hosted=0`）强制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作为整值识别，不在列表内生效；列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
   'settings.label.experimental.eventBusAgentLoop': '事件总线 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
-    '让共享 agent loop 运行在事件总线架构上。对运行在共享 agent loop 上的入口生效：默认是 headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留现有的 loop 内部实现。未设置时，headless 会话、ACP 会话、Ink TUI 和子代理运行在内核上，其他运行共享 loop 的入口使用过程式路径。设为 `true` 时使用内核，设为 `false` 时使用过程式路径，这四个入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 环境变量覆盖此设置：`1` 开启，`0` 关闭，逗号分隔的列表（如 `headless=0`）强制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 为保留名）。今天只有这些已接线的入口生效；裸 `1`/`0` 只作为整值识别，不在列表内生效，列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
+    '让共享 agent loop 运行在事件总线架构上。对运行在共享 agent loop 上的入口生效：默认是 headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留现有的 loop 内部实现。未设置时，headless 会话、ACP 会话、Ink TUI、OpenTUI 和子代理运行在内核上。设为 `true` 时使用内核，设为 `false` 时使用过程式路径，这五个入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 环境变量覆盖此设置：`1` 开启，`0` 关闭，逗号分隔的列表（如 `headless=0`）强制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 为保留名）。今天只有这些已接线的入口生效；裸 `1`/`0` 只作为整值识别，不在列表内生效，列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
+  'settings.label.experimental.streamingToolDispatch': '流式工具提前调度',
+  'settings.description.experimental.streamingToolDispatch':
+    '在事件总线内核上，当 OpenAI Responses 标记单个工具调用完成（response.output_item.done）时，立即提前启动符合条件的本地只读工具（read_file、grep_search、glob、list_directory），无需等待完整模型流结束。存在工具生命周期 Hook、Mod 工具 Hook、托管远端执行或有限 headless 工具预算时自动回退标准批处理路径。可通过 QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 或 =0 覆盖；项目级 `.env` 或 `settings.env` 无法设置该变量。',
   'settings.label.experimental.modelAvailabilityTracking': '模型可用性台账',
   'settings.description.experimental.modelAvailabilityTracking':
     '在会话内跨请求记住模型健康状态（实验性）。当某个 fallback 模型在容量错误（429/503/529）上耗尽重试后，模型 fallback 链在本轮剩余请求中跳过它，并在下一轮重新探测一次；显式重试也会重新探测被跳过的模型。primary 模型仍每个请求都会被尝试。永久配额耗尽仍快速失败，不视为瞬时容量跳过。关闭时 fallback 链行为与之前完全一致。',
@@ -645,6 +738,22 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Модель для голосовой транскрипции. Добавьте пользовательскую модель с назначением «голосовая транскрипция», затем выберите её здесь.',
 
   'settings.category.Archived': 'Архивные разговоры',
+  'settings.category.Desktop': 'Десктоп',
+  'desktopConversations.title': 'Папка разговоров',
+  'desktopConversations.description':
+    'Где автономные разговоры хранят рабочие файлы. Выберите локальную папку вне iCloud, чтобы эти файлы не занимали хранилище iCloud. Если папка не выбрана, применяется значение по умолчанию демона.',
+  'desktopConversations.warning':
+    'Смена папки перезапускает Qwen Code. Существующие разговоры остаются в старой папке — ничего не перемещается и не удаляется — и только новые разговоры используют новую папку.',
+  'desktopConversations.daemonDefault': 'По умолчанию демона',
+  'desktopConversations.default': 'По умолчанию',
+  'desktopConversations.choose': 'Выбрать папку…',
+  'desktopConversations.reset': 'Использовать по умолчанию',
+  'desktopConversations.loading': 'Загрузка…',
+  'desktopConversations.loadFailed':
+    'Не удалось прочитать настройку папки разговоров.',
+  'desktopConversations.restarting':
+    'Сохранено. Qwen Code перезапускается с новой папкой.',
+  'desktopConversations.changeFailed': 'Не удалось сменить папку',
   'settings.title': 'Настройки',
   'settings.loading': 'Загрузка настроек...',
   'settings.empty': 'Настройки недоступны.',
@@ -660,12 +769,40 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.action.edit': 'Изменить',
   'settings.action.select': 'Выбрать',
   'settings.action.save': 'Сохранить',
+  'settings.scope.browser': 'Этот браузер',
+  'settings.scope.daemon': 'Демон',
+  'settings.scope.desktop': 'Приложение',
+  'settings.scope.workspaceFileHint':
+    'Сохраняется в эту рабочую область (.qwen/settings.json).',
+  'settings.scope.userFileHint':
+    'Сохраняется глобально для всех рабочих областей (~/.qwen/settings.json).',
+  'settings.search.placeholder': 'Поиск настроек…',
+  'settings.search.ariaLabel': 'Поиск настроек',
+  'settings.search.clear': 'Очистить поиск',
+  'settings.search.clearFilters': 'Сбросить фильтры',
+  'settings.search.resultsCount': (v) => `Найдено настроек: ${v?.count ?? 0}`,
+  'settings.search.noResults':
+    'Нет настроек, соответствующих текущему поиску или фильтру.',
+  'settings.filter.modifiedOnly': 'Только изменённые',
+  'settings.filter.noModified': (v) =>
+    `В области «${v?.scope ?? ''}» нет переопределённых настроек.`,
+  'settings.action.reset': 'Сбросить',
+  'settings.reset.ariaLabel': (v) =>
+    `Сбросить переопределение «${v?.label ?? ''}»`,
+  'settings.reset.unsupported':
+    'Для сброса переопределений требуется более новая версия демона.',
+  'settings.source.default': 'По умолчанию',
+  'settings.source.inherited': (v) => `Унаследовано из «${v?.scope ?? ''}»`,
+  'settings.source.overriddenIn': (v) => `Переопределено в «${v?.scope ?? ''}»`,
+  'settings.defaultValue': (v) => `По умолчанию: ${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
-  'settings.autoCompactThreshold.reset': 'Сбросить',
   'settings.autoCompactThreshold.invalid': 'Введите процент от 1 до 100.',
   'settings.requiresRestart': 'Это изменение вступит в силу после перезапуска.',
+  'settings.requiresRestartHint': 'Нужен перезапуск',
+  'settings.requiresRestartItems': (v) =>
+    `Ожидают перезапуска: ${v?.items ?? ''}`,
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':
     'Продолжите эту сессию Qwen Code с телефона в той же доверенной сети.',
@@ -684,6 +821,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'Этот Mac может уснуть',
   'settings.localControl.urlRedacted':
     'URL сопряжения здесь не показан, потому что у этого демона нет bearer token. Он напечатан в терминале, где запущен демон — сопрягите оттуда.',
+  'settings.localControl.openDaemonStatus': 'Состояние демона',
+  'settings.localControl.openConnections': 'Удалённый доступ и подключения',
+  'settings.localControl.openInSettings': 'Открыть Local Control в настройках',
   'settings.models.title': 'Модели',
   'settings.models.context': (v) => `Контекст: ${v?.tokens ?? ''} токенов`,
   'settings.models.credentialEnv': 'Переменная окружения ключа',
@@ -729,13 +869,14 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.ui.followupSuggestionCount':
     'Количество предложений следующих шагов',
   'settings.description.ui.followupSuggestionCount':
-    'Сколько кликабельных вопросов генерировать после каждого ответа. 1 — одно встроенное предложение; 2-3 — вместо него кликабельный список над полем ввода.',
+    'Сколько кликабельных вопросов генерировать после каждого ответа. 1 — одно встроенное предложение; 2-3 — вместо него кликабельный список под последним ответом.',
   'settings.option.ui.chatWidth.1000': 'Обычная',
   'settings.option.ui.chatWidth.wide': 'Сверхширокая',
   'settings.label.visionModel': 'Модель зрения',
   'settings.description.visionModel':
     'Модель с поддержкой изображений, используемая как мост зрения. Оставьте пустым для автовыбора.',
   'settings.category.General': 'Общие',
+  'settings.category.Review': 'Ревью',
   'settings.category.UI': 'Интерфейс',
   'settings.category.Privacy': 'Конфиденциальность',
   'settings.category.Model': 'Модель',
@@ -995,10 +1136,14 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить сотрудничество устойчивых агентов рабочей области в общих потоках задач (экспериментально). Независимо от Agent Team: ни один переключатель не подразумевает другой. Включение только разрешает сотрудничество; открытие агента внешним вызывающим, доверие к соединению и регистрация host по-прежнему требуют явной настройки. Также включается QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.',
   'settings.label.experimental.unifiedAgentLoop': 'Единый Agent Loop',
   'settings.description.experimental.unifiedAgentLoop':
-    'Запускать сессии на общем agent loop. Если настройка не задана, headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты работают на общем loop, а Hosted Harness — на своём (для него общий loop экспериментальный). `true` переводит всех на общий loop (раунд модели Hosted Harness тоже на нём, с сохранением journal-диспетчеризации инструментов), `false` — всех на свои loop, включая headless, ACP, оба TUI и субагентов. QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP перекрывает по входам: `1` включает все, `0` выключает все, список через запятую (например `headless,acp=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core, speculation, hosted). Голые `1`/`0` распознаются только как целое значение, не внутри списка; неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
+    'Запускать сессии на общем agent loop. Если настройка не задана, все входы работают на общем loop: headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI, субагенты, speculation (предсказание следующего запроса в Ink TUI) и Hosted Harness (его раунд модели на общем loop, с сохранением journal-диспетчеризации инструментов). `true` — то же самое, `false` — speculation и Hosted Harness на свои loop. Headless, ACP, Ink TUI, OpenTUI и субагенты всегда работают на общем loop, независимо от этой настройки и переменной окружения, поэтому субагент сессии, оставленной на своём loop, всё равно работает на общем loop. QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP перекрывает по входам: `1` включает все, `0` выключает все, список через запятую (например `speculation,hosted=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core, speculation, hosted). Голые `1`/`0` распознаются только как целое значение, не внутри списка; неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
   'settings.label.experimental.eventBusAgentLoop': 'Agent Loop на шине событий',
   'settings.description.experimental.eventBusAgentLoop':
-    'Запускать общий agent loop на архитектуре шины событий. Действует для входов, использующих общий agent loop: по умолчанию это headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты; остальные входы сохраняют свою реализацию loop. Если настройка не задана, headless, ACP, Ink TUI и субагенты работают на ядре, а остальные входы на общем loop — на процедурном пути. `true` выбирает ядро, `false` — процедурный путь, в том числе для этих четырёх входов. QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP перекрывает: `1` включает, `0` выключает, список через запятую (например `headless=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core; `speculation` зарезервировано). Сегодня действуют только уже подключённые входы; голые `1`/`0` — только как целое значение, не внутри списка, неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
+    'Запускать общий agent loop на архитектуре шины событий. Действует для входов, использующих общий agent loop: по умолчанию это headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты; остальные входы сохраняют свою реализацию loop. Если настройка не задана, headless, ACP, Ink TUI, OpenTUI и субагенты работают на ядре. `true` выбирает ядро, `false` — процедурный путь, в том числе для этих пяти входов. QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP перекрывает: `1` включает, `0` выключает, список через запятую (например `headless=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core; `speculation` зарезервировано). Сегодня действуют только уже подключённые входы; голые `1`/`0` — только как целое значение, не внутри списка, неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
+  'settings.label.experimental.streamingToolDispatch':
+    'Потоковая диспетчеризация инструментов',
+  'settings.description.experimental.streamingToolDispatch':
+    'Запускать подходящие локальные инструменты только для чтения (read_file, grep_search, glob, list_directory) на ядре шины событий сразу после завершения отдельного вызова OpenAI Responses (response.output_item.done), не дожидаясь окончания всего потока модели. Отключается при наличии хуков жизненного цикла инструментов, Mod-хуков, удалённого managed-выполнения или конечного бюджета вызовов в headless. Перекрывается через QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 или =0; проектные `.env` и `settings.env` не могут задавать переменную.',
   'settings.label.experimental.artifact': 'Включить Artifacts',
   'settings.description.experimental.artifact':
     'Включить инструменты artifact, по умолчанию включены. В интерактивных не-SDK сессиях модель может публиковать самодостаточные HTML-страницы как интерактивный Artifact и открывать их в браузере; не-SDK сессии daemon могут использовать record_artifact, который пишет только метаданные. false или QWEN_CODE_DISABLE_ARTIFACT=1 отключают оба.',
@@ -1064,17 +1209,44 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.footer.theme': '↑↓ للتنقل  Enter للاختيار  ESC للرجوع',
   'settings.scope.user': 'المستخدم',
   'settings.scope.workspace': 'مساحة العمل',
+  'settings.scope.browser': 'هذا المتصفح',
+  'settings.scope.daemon': 'الخادم الخفي',
+  'settings.scope.desktop': 'تطبيق سطح المكتب',
+  'settings.scope.workspaceFileHint':
+    'يُحفظ في مساحة العمل هذه (.qwen/settings.json).',
+  'settings.scope.userFileHint':
+    'يُحفظ بشكل عام لجميع مساحات العمل (~/.qwen/settings.json).',
+  'settings.search.placeholder': 'ابحث في الإعدادات…',
+  'settings.search.ariaLabel': 'البحث في الإعدادات',
+  'settings.search.clear': 'مسح البحث',
+  'settings.search.clearFilters': 'مسح الفلاتر',
+  'settings.search.resultsCount': (v) =>
+    `تم العثور على ${v?.count ?? 0} إعدادات مطابقة`,
+  'settings.search.noResults': 'لا توجد إعدادات تطابق البحث أو الفلتر الحالي.',
+  'settings.filter.modifiedOnly': 'المعدّلة فقط',
+  'settings.filter.noModified': (v) =>
+    `لا توجد إعدادات مخصّصة في نطاق ${v?.scope ?? ''}.`,
   'settings.value.on': 'مفعّل',
   'settings.value.off': 'معطّل',
   'settings.action.edit': 'تعديل',
   'settings.action.select': 'اختيار',
   'settings.action.save': 'حفظ',
+  'settings.action.reset': 'إعادة تعيين',
+  'settings.reset.ariaLabel': (v) => `إعادة تعيين تخصيص ${v?.label ?? ''}`,
+  'settings.reset.unsupported':
+    'تتطلب إعادة تعيين التخصيصات إصداراً أحدث من الخادم الخفي.',
+  'settings.source.default': 'افتراضي',
+  'settings.source.inherited': (v) => `موروث من ${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `مخصّص في ${v?.scope ?? ''}`,
+  'settings.defaultValue': (v) => `الافتراضي: ${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'رقم غير صالح',
-  'settings.autoCompactThreshold.reset': 'إعادة ضبط',
   'settings.autoCompactThreshold.invalid': 'أدخل نسبة مئوية بين 1 و100.',
   'settings.requiresRestart': 'يتطلب هذا التغيير إعادة التشغيل لتفعيله.',
+  'settings.requiresRestartHint': 'يتطلب إعادة تشغيل',
+  'settings.requiresRestartItems': (v) =>
+    `بانتظار إعادة التشغيل: ${v?.items ?? ''}`,
   'settings.localControl.title': 'التحكم المحلي',
   'settings.localControl.description':
     'تابع جلسة Qwen Code هذه من هاتف على نفس الشبكة الموثوقة.',
@@ -1093,6 +1265,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'قد يدخل جهاز Mac هذا في وضع السكون',
   'settings.localControl.urlRedacted':
     'لا يُعرض رابط الاقتران هنا لأن هذا الخادم الخفي لا يملك bearer token. تم طباعته في الطرفية التي يعمل بها الخادم الخفي — أتمّ الاقتران من هناك.',
+  'settings.localControl.openDaemonStatus': 'حالة الخادم الخفي',
+  'settings.localControl.openConnections': 'الوصول عن بُعد والاتصالات',
+  'settings.localControl.openInSettings': 'فتح التحكم المحلي في الإعدادات',
   'settings.models.title': 'النماذج',
   'settings.models.context': (v) => `السياق: ${v?.tokens ?? ''} رمز`,
   'settings.models.credentialEnv': 'متغير بيئة المفتاح',
@@ -1128,6 +1303,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.1000': 'عادي',
   'settings.option.ui.chatWidth.wide': 'عريض جداً',
   'settings.category.General': 'عام',
+  'settings.category.Review': 'المراجعة',
   'settings.category.UI': 'الواجهة',
   'settings.category.Privacy': 'الخصوصية',
   'settings.category.Model': 'النموذج',
@@ -1136,6 +1312,21 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.category.Daemon': 'الخادم الخفي',
   'settings.category.Connections': 'الاتصالات',
   'settings.category.Archived': 'المحادثات المؤرشفة',
+  'settings.category.Desktop': 'سطح المكتب',
+  'desktopConversations.title': 'مجلد المحادثات',
+  'desktopConversations.description':
+    'مكان حفظ ملفات عمل المحادثات المستقلة. اختر مجلداً محلياً خارج iCloud لإبقاء هذه الملفات بعيداً عن تخزين iCloud. عند عدم اختيار مجلد، يُطبَّق الافتراضي الخاص بالخادم الخفي.',
+  'desktopConversations.warning':
+    'تغيير المجلد يعيد تشغيل Qwen Code. تبقى المحادثات الحالية في المجلد القديم — لا يُنقل أو يُحذف أي شيء — وتستخدم المحادثات الجديدة فقط المجلد الجديد.',
+  'desktopConversations.daemonDefault': 'الافتراضي للخادم الخفي',
+  'desktopConversations.default': 'افتراضي',
+  'desktopConversations.choose': 'اختيار مجلد…',
+  'desktopConversations.reset': 'استخدام الافتراضي',
+  'desktopConversations.loading': 'جارٍ التحميل…',
+  'desktopConversations.loadFailed': 'تعذّرت قراءة إعداد مجلد المحادثات.',
+  'desktopConversations.restarting':
+    'تم الحفظ. يعاد تشغيل Qwen Code بالمجلد الجديد.',
+  'desktopConversations.changeFailed': 'تعذّر تغيير المجلد',
   'settings.category.Experimental': 'تجريبي',
   'settings.category.Advanced': 'متقدم',
   'settings.label.general.enableAutoUpdate': 'تفعيل التحديث التلقائي',
@@ -1226,7 +1417,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'عرض اقتراحات متابعة مرتبطة بالسياق بعد اكتمال المهمة. اضغط Tab أو سهم اليمين للإدراج، وEnter للقبول والإرسال.',
   'settings.label.ui.followupSuggestionCount': 'عدد اقتراحات المتابعة',
   'settings.description.ui.followupSuggestionCount':
-    'عدد أسئلة المتابعة القابلة للنقر التي يتم إنشاؤها بعد كل إجابة. 1 يبقي الاقتراح المضمن الواحد؛ 2-3 يستبدله بقائمة قابلة للنقر أعلى مربع الإدخال.',
+    'عدد أسئلة المتابعة القابلة للنقر التي يتم إنشاؤها بعد كل إجابة. 1 يبقي الاقتراح المضمن الواحد؛ 2-3 يستبدله بقائمة قابلة للنقر أسفل أحدث إجابة.',
   'settings.label.ui.compactMode': 'الوضع المضغوط',
   'settings.description.ui.compactMode':
     'مهجور: العرض المضغوط مفعّل دائماً في كل من TUI وWeb Shell.',
@@ -1383,6 +1574,10 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.eventBusAgentLoop': 'حلقة الوكيل بناقل الأحداث',
   'settings.description.experimental.eventBusAgentLoop':
     'تشغيل حلقة الوكيل المشتركة على بنية ناقل الأحداث (تجريبي).',
+  'settings.label.experimental.streamingToolDispatch':
+    'إرسال الأدوات أثناء البث',
+  'settings.description.experimental.streamingToolDispatch':
+    'تشغيل أدوات القراءة المحلية المؤهلة على نواة ناقل الأحداث فور اكتمال كل استدعاء في OpenAI Responses (response.output_item.done) دون انتظار انتهاء بث النموذج بالكامل.',
   'settings.label.experimental.artifact': 'تفعيل المخرجات (Artifacts)',
   'settings.description.experimental.artifact':
     'تفعيل أداة نشر وعرض المخرجات التفاعلية في الجلسات.',

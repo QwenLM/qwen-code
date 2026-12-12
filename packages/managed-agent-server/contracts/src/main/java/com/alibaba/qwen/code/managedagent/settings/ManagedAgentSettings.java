@@ -157,6 +157,10 @@ public interface ManagedAgentSettings {
         public default List<String> getMcpTrustAllowedActors() { return List.of(); }
         public default List<String> getMcpTrustAllowedSources() { return List.of(); }
         public default List<String> getMcpTrustAllowedServers() { return List.of(); }
+        public default boolean isSubagentApprovalModeEnabled() { return false; }
+        public default List<String> getSubagentApprovalModeAllowedActors() { return List.of(); }
+        public default List<String> getSubagentApprovalModeAllowedSources() { return List.of(); }
+        public default String getSubagentApprovalModeMax() { return "default"; }
         public String getArtifactDirectory();
         public List<String> getAllowedActors();
     }
@@ -184,6 +188,7 @@ public interface ManagedAgentSettings {
         public Duration getStreamTimeout();
         public Duration getBatchInterval();
         public Duration getMaterializeInterval();
+        public Duration getDeltaMaterializeDelay();
         public int getBatchMaxEvents();
         public int getBatchMaxBytes();
         public boolean isReplayFloorEnabled();
@@ -199,7 +204,6 @@ public interface ManagedAgentSettings {
             public Duration getScanDelay();
         }
         public interface Retention {
-            public boolean isEnabled();
             public Duration getMaxAge();
             public int getBatchSize();
             public Duration getScanDelay();
@@ -223,6 +227,16 @@ public interface ManagedAgentSettings {
 
         /** Whether placed Workspaces gain the user-terminal surface. */
         public default boolean isWebTerminal() {
+            return false;
+        }
+
+        /**
+         * Whether external Shell workers ({@code hosted-workspace-external-shell/1}
+         * and developer-capability {@code hosted-workspace-shell/1}) admit direct
+         * user-initiated {@code !cmd} commands. Kept distinct from {@link #isWebTerminal()}
+         * so external hosts opt in explicitly without exposing interactive WebSocket PTYs.
+         */
+        public default boolean isExternalUserShell() {
             return false;
         }
 

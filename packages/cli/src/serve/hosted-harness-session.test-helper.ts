@@ -47,8 +47,8 @@ import {
   HostedToolRecoveryRequiredError,
   type HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
-import { createSettleTimeout } from '../test-utils/settle-timeout.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
+import { createSettleTimeout } from '@qwen-code/serve/support/test-utils/settle-timeout.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type {
   ManagedHookCatalog,
@@ -166,6 +166,7 @@ const state = vi.hoisted(() => ({
   backgroundActionParking: false,
   wakeActionParking: false,
   suspensionPlacementRelease: false,
+  ephemeralTextDeltas: false,
   wakeStamps: [] as unknown[],
   assertWritable: vi.fn(async () => undefined),
   toolResults: null as DurableToolResultResourceStore | null,
@@ -221,6 +222,8 @@ const state = vi.hoisted(() => ({
       promptId?: string;
       modelScope?: import('@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js').ManagedHookModelScope;
       resumeFromToolResults?: readonly unknown[];
+      initialRound?: number;
+      maxRounds?: number;
       textDeltas?: import('./hosted-text-deltas.js').HostedTextDeltaStream;
       workspaceContext?: { read(): string | undefined };
       modelSelection?: { modelId: string; revision: number };
@@ -383,6 +386,7 @@ vi.mock(
         supportsWakeActionParking: () => state.wakeActionParking,
         supportsSuspensionPlacementRelease: () =>
           state.suspensionPlacementRelease,
+        supportsEphemeralTextDeltas: () => state.ephemeralTextDeltas,
         journalStore,
         resourceStore,
         toolResultResources: state.toolResults ?? resourceStore,
@@ -640,6 +644,7 @@ async function app(
     suspendReconcileMs?: number;
     coldOpenLimit?: number;
     maxSessions?: number;
+    maxTurns?: number;
     insecureSessionStoreOrigin?: string;
   },
   caps?: SseAdmissionCaps,
@@ -1095,10 +1100,6 @@ function runnerApiHistory(input: {
 }
 
 async function setupHostedTextSession() {
-  vi.spyOn(
-    HostedWorkspaceBroker.prototype,
-    'workspaceContext',
-  ).mockResolvedValue([]);
   resetManagedRuntimeDispatchGatesForTest();
   vi.spyOn(HostedWorkspaceBroker.prototype, 'fileHistory').mockResolvedValue({
     ownerSessionId: SESSION_ID,
@@ -1108,6 +1109,7 @@ async function setupHostedTextSession() {
   state.root = await mkdtemp(path.join(tmpdir(), 'hosted-harness-test-'));
   state.toolResults = null;
   state.suspensionPlacementRelease = false;
+  state.ephemeralTextDeltas = false;
   state.ownershipQuiesces.length = 0;
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;

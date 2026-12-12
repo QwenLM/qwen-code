@@ -34,21 +34,20 @@ export function useDaemonSettings(options: DaemonSettingsOptions = {}) {
   );
   const result = useDaemonResource(load, resourceOptions);
   const setValue = useCallback<typeof workspaceActions.setWorkspaceSetting>(
-    (scope, key, value, ...options) => {
+    (scope, key, value) => {
       if (scope === 'workspace' && workspaceClient) {
-        return workspaceClient.setWorkspaceSetting(
-          'workspace',
-          key,
-          value,
-          ...options,
-        );
+        return workspaceClient.setWorkspaceSetting('workspace', key, value);
       }
-      return workspaceActions.setWorkspaceSetting(
-        scope,
-        key,
-        value,
-        ...options,
-      );
+      return workspaceActions.setWorkspaceSetting(scope, key, value);
+    },
+    [workspaceActions, workspaceClient],
+  );
+  const unsetValue = useCallback<typeof workspaceActions.unsetWorkspaceSetting>(
+    (scope, key) => {
+      if (scope === 'workspace' && workspaceClient) {
+        return workspaceClient.unsetWorkspaceSetting('workspace', key);
+      }
+      return workspaceActions.unsetWorkspaceSetting(scope, key);
     },
     [workspaceActions, workspaceClient],
   );
@@ -63,5 +62,6 @@ export function useDaemonSettings(options: DaemonSettingsOptions = {}) {
     status: result.data,
     settings: result.data?.settings ?? [],
     setValue,
+    unsetValue,
   };
 }

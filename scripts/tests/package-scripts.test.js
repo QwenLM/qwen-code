@@ -12,7 +12,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,8 +28,19 @@ import { hooks as pnpmHooks, workspacePackageNames } from '../../.pnpmfile.mjs';
 import { checkReleaseTarballExecBits } from '../check-release-tarball-exec-bits.mjs';
 import { getPinnedPnpmPackage } from '../pnpm-package.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
-import { INDEPENDENT_PACKAGES } from '../release-packages.mjs';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import {
+  CORE_NATIVE_PLATFORM_SPECS,
+  INDEPENDENT_PACKAGES,
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../release-packages.mjs';
+import {
+  isSessionScanPlatformSupported,
+  setupRipgrepBinaries,
+  setupSessionScanBinary,
+} from '../../packages/core/scripts/postinstall.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
 
@@ -1076,7 +1089,12 @@ describe('package scripts', () => {
     );
 
     // A post-merge run is the only witness of a regression on main, so
-    // consecutive merges must not cancel each other.
+    // consecutive merges must not cancel each other — neither in-progress nor
+    // while queued (GitHub keeps only one pending run per concurrency group
+    // regardless of cancel-in-progress).
+    expect(workflow.concurrency.group).toBe(
+      "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+    );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
     );
@@ -1375,7 +1393,7 @@ describe('package scripts', () => {
       "QWEN_CI_SKIP_STANDALONE_RUNTIMES: \"${{ matrix.shard != 1 && '1' || '' }}\"",
     );
     // The step hands the shard and the retry to the lane script, which
-    // passes them to all three of its Vitest runs: the CLI and core suites in the main lane, and
+    // passes them to all three of its Vitest runs: the CLI, serve, and core suites in the main lane, and
     // the other workspaces and scripts/tests in the side lane.
     expect(step).toContain(
       '.github/scripts/ci/run-unit-test-lanes.sh "${retry_arg[@]}"',
@@ -1406,7 +1424,7 @@ describe('package scripts', () => {
 
   it('prints the side lane of a test step killed before its replay', () => {
     // The lane script replays the side lane only after the main lane ends,
-    // so a timeout or a cancel would lose every suite but the CLI and core
+    // so a timeout or a cancel would lose every suite but the CLI, serve, and core
     // ones. The step names the log outside the TMPDIR it removes, and the
     // next step prints whatever is left of it.
     const job = getWorkflowJob(
@@ -1473,12 +1491,14 @@ describe('package scripts', () => {
 
   // `tail --pid` is GNU; the script runs only in the Linux test job.
   it.runIf(process.platform === 'linux')(
-    'runs every other suite beside the CLI and core suites',
+    'runs every other suite beside the CLI, serve, and core suites',
     () => {
-      // The CLI and core suites keep their workers busy for most of the
-      // step, while the other suites are small or wait on a few files and the
-      // standalone regression starts one runtime at a time, so the lane
-      // script runs all of those beside the CLI and core suites. Run it
+      // The CLI and core suites keep their workers busy for most of the step;
+      // serve is in the main lane because its runtime tests came here from the
+      // CLI suite and the rest of its suite is arriving. The other suites are
+      // small or wait on a few files and the standalone regression starts one
+      // runtime at a time, so the lane script runs all of those beside the CLI,
+      // serve, and core suites. Run it
       // against a stub npm: each lane runs what it should, beside the other,
       // every failure reaches the exit code, and the side lane's log comes
       // out whole after the main lane's.
@@ -1551,6 +1571,7 @@ describe('package scripts', () => {
         const allWorkspaces = {
           '@qwen-code/acp-bridge': 'vitest run',
           '@qwen-code/qwen-code': 'vitest run',
+          '@qwen-code/serve': 'vitest run',
           '@qwen-code/qwen-code-core': 'vitest run',
           '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
           '@qwen-code/web-templates': {},
@@ -1640,7 +1661,7 @@ describe('package scripts', () => {
               : [],
           };
         };
-        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
+        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
         const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
         const standalone =
           'npm run test:standalone:runtimes:ci heap= workers=4/6';
@@ -1749,19 +1770,20 @@ describe('package scripts', () => {
           );
         }
 
-        // With nothing left beside the CLI and core suites, the step fails
+        // With nothing left beside the CLI, serve, and core suites, the step fails
         // rather than fall back to the root's test:ci, which reruns every
         // suite.
         const nothingElse = run('nothing-else', {
           workspaces: {
             '@qwen-code/qwen-code': 'vitest run',
+            '@qwen-code/serve': 'vitest run',
             '@qwen-code/qwen-code-core': 'vitest run',
             '@qwen-code/web-templates': {},
           },
         });
         expect(nothingElse.rc).toBe('1');
         expect(nothingElse.stdout).toContain(
-          '::error::Found no workspaces to test beside the CLI and core suites.',
+          '::error::Found no workspaces to test beside the CLI, serve, and core suites.',
         );
         expect(nothingElse.calls).toEqual([]);
 
@@ -1881,29 +1903,29 @@ describe('package scripts', () => {
 
   it('keeps every copy of the permission-bit probe identical', () => {
     // The probe is copied, not shared: each package that uses it keeps its
-    // own copy, and cli, core and browser-use also keep its tests (wecom
+    // own copy, and serve, core and browser-use also keep its tests (wecom
     // inlines a smaller probe for its one case). A fix to one copy has to
     // reach the others, or the packages measure differently.
     const copies = {
       'permission-bits.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
         'packages/sdk-typescript/test/test-utils',
         'integrations/test-failure-explorer/src/test-utils',
       ],
       'permission-bits.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-fs.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-path.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
@@ -1930,6 +1952,7 @@ describe('package scripts', () => {
     const allWorkspaces = {
       '@qwen-code/acp-bridge': 'vitest run',
       '@qwen-code/qwen-code': 'vitest run',
+      '@qwen-code/serve': 'vitest run',
       '@qwen-code/qwen-code-core': 'vitest run',
       '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
       '@qwen-code/web-templates': {},
@@ -2563,12 +2586,12 @@ describe('package scripts', () => {
 
   it('keeps both copies of the slow-test-host predicate identical', () => {
     // The predicate is copied, not shared, and each copy's header says to keep
-    // them in sync. The files are not byte-identical (only the cli copy also
+    // them in sync. The files are not byte-identical (only the serve copy also
     // exports slowHostBudgetMs), so compare the shared function itself. A
     // threshold tweak that reaches one copy and not the other silently splits
     // the suites the two packages put on the raised budgets.
     const copies = [
-      'packages/cli/src/test-utils/slow-test-host.ts',
+      'packages/serve/src/support/test-utils/slow-test-host.ts',
       'packages/core/src/test-utils/slow-test-host.ts',
     ];
     const bodies = copies.map((file) => {
@@ -2588,12 +2611,20 @@ describe('package scripts', () => {
   it('bounds the CI unit step so a hang fails instead of stalling', () => {
     // #10490's run 3 was cancelled at ~60 minutes, leaving behind
     // orphaned test processes; a stall reads as a timeout, not a failure.
+    // The cap is 55, not the earlier 45: the coverage-bearing post-merge main
+    // lane measured 41.1min honest on the two-leg lane of that date, so 45 left
+    // under four minutes of headroom and contended push runs timed out with
+    // zero assertion failures.
+    // Coverage is not the only route there — a pull_request run with coverage
+    // off timed out at 45 too, its CLI leg alone at 34.8min. Both events need
+    // the headroom; the measurements are in docs/developers/development/
+    // ci-variables.md.
     const job = getWorkflowJob(
       readWorkflow('.github/workflows/ci.yml'),
       'test',
     );
     const step = getWorkflowStep(job, 'Run tests and generate reports');
-    expect(step).toContain('timeout-minutes: 45');
+    expect(step).toContain('timeout-minutes: 55');
     // The step cap is the one that must fire: it fails the step and leaves
     // the job alive for the diagnostic steps below it, while a job timeout
     // cancels the job and skips them.
@@ -2994,9 +3025,19 @@ describe('package scripts', () => {
     );
 
     expect(buildJob).toContain("name: 'Check Serve Fast Path Bundle'");
-    expect(buildJob).toContain('npm run check:serve-fast-path-bundle');
+    expect(buildJob).not.toContain('npm run check:serve-fast-path-bundle');
+    expect(serveFastPathStep).toContain("DEV: 'true'");
+    expect(serveFastPathStep).toContain('npm run bundle');
+    expect(serveFastPathStep).not.toContain('npm run build');
+    expect(serveFastPathStep).not.toContain('scripts/build.js');
+    expect(serveFastPathStep).toContain(
+      'node scripts/check-serve-fast-path-bundle.js',
+    );
+    expect(buildJob.indexOf(buildStep)).toBeLessThan(
+      buildJob.indexOf(serveFastPathStep),
+    );
     expect(buildJob.indexOf(serveFastPathStep)).toBeLessThan(
-      buildJob.indexOf(buildStep),
+      buildJob.indexOf(packStep),
     );
     expect(buildJob.indexOf(uploadStep)).toBeGreaterThan(
       buildJob.indexOf(packStep),
@@ -3055,8 +3096,11 @@ describe('package scripts', () => {
 
     for (const jobName of ['integration_none', 'integration_docker']) {
       const integrationJob = getWorkflowJob(workflow, jobName);
+      expect(integrationJob).toContain('- *download_release_build');
+      expect(integrationJob).toContain('- *unpack_release_build');
       const buildStep = getWorkflowStep(integrationJob, 'Build Bundle');
-      expect(buildStep).toContain('npm run build && npm run bundle');
+      expect(buildStep).toContain('npm run bundle');
+      expect(buildStep).not.toContain('npm run build');
     }
 
     const publishJob = getWorkflowJob(workflow, 'publish');
@@ -3260,6 +3304,312 @@ describe('package scripts', () => {
         }
       } finally {
         rmSync(fixture, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'release tarball gate verifies split dist-native platform packages and rejects leaked main binaries',
+    () => {
+      const workspace = mkdtempSync(path.join(tmpdir(), 'cli-split-gate-'));
+      const distDir = path.join(workspace, 'dist');
+      const nativeRoot = path.join(workspace, 'dist-native');
+      try {
+        mkdirSync(path.join(distDir, 'vendor', 'tree-sitter'), {
+          recursive: true,
+        });
+        writeFileSync(
+          path.join(distDir, 'vendor', 'tree-sitter', 'tree-sitter-bash.wasm'),
+          'wasm',
+        );
+        writeFileSync(
+          path.join(distDir, 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            files: ['vendor'],
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        for (const spec of NATIVE_PLATFORM_SPECS) {
+          const pkgDir = path.join(nativeRoot, spec.id);
+          mkdirSync(pkgDir, { recursive: true });
+          writeFileSync(
+            path.join(pkgDir, 'package.json'),
+            JSON.stringify({
+              name: spec.packageName,
+              version: '1.2.3',
+              os: [spec.os],
+              cpu: [spec.cpu],
+              files: ['vendor'],
+            }),
+          );
+          for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+            if (!spec.requiredTools.includes(tool)) continue;
+            const binPath = path.join(
+              pkgDir,
+              'vendor',
+              tool,
+              spec.vendorDir,
+              binaryName(spec.os),
+            );
+            mkdirSync(path.dirname(binPath), { recursive: true });
+            writeFileSync(binPath, '#!/bin/sh\n');
+            chmodSync(binPath, spec.os === 'win32' ? 0o644 : 0o755);
+          }
+        }
+
+        const { entries } = checkReleaseTarballExecBits(distDir);
+        expect(entries.map(([name]) => name)).toContain(
+          'linux-x64:package/vendor/ripgrep/x64-linux/rg',
+        );
+        expect(entries.map(([name]) => name)).toContain(
+          'linux-riscv64:package/vendor/session-scan/riscv64-linux/qwen-session-scan',
+        );
+        expect(entries.map(([name]) => name)).toContain(
+          'darwin-arm64:package/vendor/session-scan/arm64-darwin/qwen-session-scan',
+        );
+        for (const [name, mode] of entries) {
+          expect(mode & 0o111, name).toBe(0o111);
+        }
+
+        // Dropping exec bit in a native package must fail.
+        const linuxRg = path.join(
+          nativeRoot,
+          'linux-x64',
+          'vendor',
+          'ripgrep',
+          'x64-linux',
+          'rg',
+        );
+        chmodSync(linuxRg, 0o644);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-x64: package\/vendor\/ripgrep\/x64-linux\/rg: 0644 lacks an exec bit/,
+        );
+        chmodSync(linuxRg, 0o755);
+
+        // Missing or mismatched optionalDependencies pin in dist/package.json must fail.
+        const distPkgPath = path.join(distDir, 'package.json');
+        const originalDistPkg = readFileSync(distPkgPath, 'utf8');
+        const badDistPkg = JSON.parse(originalDistPkg);
+        badDistPkg.optionalDependencies['@qwen-code/native-darwin-arm64'] =
+          '0.0.1';
+        writeFileSync(distPkgPath, JSON.stringify(badDistPkg));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /darwin-arm64: main optionalDependencies\[@qwen-code\/native-darwin-arm64\] \(0\.0\.1\) !== 1\.2\.3/,
+        );
+        const extraNativePkg = JSON.parse(originalDistPkg);
+        extraNativePkg.optionalDependencies['@qwen-code/native-freebsd-x64'] =
+          '1.2.3';
+        writeFileSync(distPkgPath, JSON.stringify(extraNativePkg));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /unexpected native optionalDependency in main package\.json: @qwen-code\/native-freebsd-x64/,
+        );
+
+        // A malformed 6-package manifest with an empty or mismatched RISC-V pin must fail.
+        const emptyRiscvPin = JSON.parse(originalDistPkg);
+        emptyRiscvPin.optionalDependencies['@qwen-code/native-linux-riscv64'] =
+          '';
+        writeFileSync(distPkgPath, JSON.stringify(emptyRiscvPin));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: main optionalDependencies\[@qwen-code\/native-linux-riscv64\] \(\) !== 1\.2\.3/,
+        );
+
+        // Removing the RISC-V directory while the 6-package manifest declares it must fail.
+        writeFileSync(distPkgPath, originalDistPkg);
+        const riscvDir = path.join(nativeRoot, 'linux-riscv64');
+        const riscvBackup = path.join(workspace, 'linux-riscv64-backup');
+        renameSync(riscvDir, riscvBackup);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: missing native package directory/,
+        );
+
+        // A historical 5-package commit (frozen to the literal 5 pre-riscv64
+        // package names without linux-riscv64) must pass with all 9 Unix
+        // executables verified.
+        const fivePkgManifest = {
+          ...JSON.parse(originalDistPkg),
+          optionalDependencies: {
+            '@qwen-code/native-linux-x64': '1.2.3',
+            '@qwen-code/native-linux-arm64': '1.2.3',
+            '@qwen-code/native-darwin-arm64': '1.2.3',
+            '@qwen-code/native-darwin-x64': '1.2.3',
+            '@qwen-code/native-win32-x64': '1.2.3',
+          },
+        };
+        writeFileSync(distPkgPath, JSON.stringify(fivePkgManifest));
+        const fivePkgResult = checkReleaseTarballExecBits(distDir);
+        expect(fivePkgResult.entries).toHaveLength(9);
+        expect(
+          fivePkgResult.entries.some(([name]) =>
+            name.startsWith('linux-riscv64:'),
+          ),
+        ).toBe(false);
+
+        // Dropping one of the 5 core platforms from a split manifest must still fail.
+        const fourCoreManifest = JSON.parse(JSON.stringify(fivePkgManifest));
+        delete fourCoreManifest.optionalDependencies[
+          '@qwen-code/native-linux-x64'
+        ];
+        writeFileSync(distPkgPath, JSON.stringify(fourCoreManifest));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-x64: main optionalDependencies\[@qwen-code\/native-linux-x64\] \(undefined\) !== 1\.2\.3/,
+        );
+
+        // Restore 6-package state before checking leaked binaries.
+        renameSync(riscvBackup, riscvDir);
+        writeFileSync(distPkgPath, originalDistPkg);
+        expect(CORE_NATIVE_PLATFORM_SPECS).toHaveLength(5);
+
+        // Leaking vendored binary back into dist/ must fail.
+        const leakedRg = path.join(
+          distDir,
+          'vendor',
+          'ripgrep',
+          'x64-linux',
+          'rg',
+        );
+        mkdirSync(path.dirname(leakedRg), { recursive: true });
+        writeFileSync(leakedRg, '#!/bin/sh\n');
+        chmodSync(leakedRg, 0o755);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /the CLI tarball still bundles split vendored binaries/,
+        );
+      } finally {
+        rmSync(workspace, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'core postinstall restores 0755 on linux/riscv64 session-scan helper and skips unsupported pairs',
+    () => {
+      expect(isSessionScanPlatformSupported('linux', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'riscv64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'riscv64')).toBe(false);
+      expect(isSessionScanPlatformSupported('win32', 'x64')).toBe(false);
+
+      const tmp = mkdtempSync(path.join(tmpdir(), 'core-postinstall-riscv64-'));
+      try {
+        const riscvBin = path.join(tmp, 'riscv64-linux', 'qwen-session-scan');
+        mkdirSync(path.dirname(riscvBin), { recursive: true });
+        writeFileSync(riscvBin, '#!/bin/sh\n');
+        chmodSync(riscvBin, 0o644);
+
+        const darwinRiscvBin = path.join(
+          tmp,
+          'riscv64-darwin',
+          'qwen-session-scan',
+        );
+        mkdirSync(path.dirname(darwinRiscvBin), { recursive: true });
+        writeFileSync(darwinRiscvBin, '#!/bin/sh\n');
+        chmodSync(darwinRiscvBin, 0o644);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'linux',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(true);
+        expect(statSync(riscvBin).mode & 0o777).toBe(0o755);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'darwin',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(false);
+        expect(statSync(darwinRiscvBin).mode & 0o777).toBe(0o644);
+      } finally {
+        rmSync(tmp, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'core postinstall clears macOS quarantine via execFileSync without shell interpolation on hostile paths',
+    () => {
+      const postinstallSource = readFileSync(
+        path.join(root, 'packages/core/scripts/postinstall.js'),
+        'utf8',
+      );
+      expect(postinstallSource).not.toMatch(/\bexecSync\b/);
+
+      const tmp = mkdtempSync(path.join(tmpdir(), 'core-postinstall-xattr-'));
+      const originalPath = process.env.PATH;
+      try {
+        const marker = path.join(tmp, 'pwned-marker');
+        const argsLog = path.join(tmp, 'xattr-args.log');
+        const binDir = path.join(tmp, 'bin');
+        mkdirSync(binDir, { recursive: true });
+        const fakeXattr = path.join(binDir, 'xattr');
+        writeFileSync(
+          fakeXattr,
+          `#!/bin/sh\nprintf '%s\\t%s\\t%s\\t%s\\n' "$#" "$1" "$2" "$3" >> ${JSON.stringify(argsLog)}\n`,
+        );
+        chmodSync(fakeXattr, 0o755);
+
+        // Directory name containing $(...), backticks, and embedded double quotes
+        // that would execute via /bin/sh if passed to execSync(`xattr ... "${path}"`).
+        const hostileVendorDir = path.join(
+          tmp,
+          `dir-$(touch ${marker})-\`touch ${marker}\`-"quote"`,
+        );
+        const sessionBin = path.join(
+          hostileVendorDir,
+          'arm64-darwin',
+          'qwen-session-scan',
+        );
+        const rgBin = path.join(hostileVendorDir, 'arm64-darwin', 'rg');
+        mkdirSync(path.dirname(sessionBin), { recursive: true });
+        writeFileSync(sessionBin, '#!/bin/sh\n');
+        writeFileSync(rgBin, '#!/bin/sh\n');
+        chmodSync(sessionBin, 0o644);
+        chmodSync(rgBin, 0o644);
+
+        process.env.PATH = `${binDir}${path.delimiter}${originalPath ?? ''}`;
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'darwin',
+            arch: 'arm64',
+            vendorDir: hostileVendorDir,
+          }),
+        ).toBe(true);
+        expect(
+          setupRipgrepBinaries({
+            platform: 'darwin',
+            arch: 'arm64',
+            vendorDir: hostileVendorDir,
+          }),
+        ).toBe(true);
+
+        expect(existsSync(marker)).toBe(false);
+        expect(statSync(sessionBin).mode & 0o777).toBe(0o755);
+        expect(statSync(rgBin).mode & 0o777).toBe(0o755);
+
+        const lines = readFileSync(argsLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((l) => l.split('\t'));
+        expect(lines).toEqual([
+          ['3', '-d', 'com.apple.quarantine', sessionBin],
+          ['3', '-d', 'com.apple.quarantine', rgBin],
+        ]);
+      } finally {
+        if (originalPath === undefined) {
+          delete process.env.PATH;
+        } else {
+          process.env.PATH = originalPath;
+        }
+        rmSync(tmp, { force: true, recursive: true });
       }
     },
   );

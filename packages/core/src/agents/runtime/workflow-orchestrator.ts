@@ -2196,7 +2196,9 @@ async function createSchemaConfigOverride(
   schema: Record<string, unknown>,
   validate: WorkflowSchemaValidate,
 ): Promise<Config> {
-  const override = deriveConfig(base);
+  const override = deriveConfig(base, {
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
+  });
   // Same session-global revision contract as the dir-scoped dispatch
   // wrappers — the schema wrapper is the outermost layer when both
   // apply, so its write-through must also reach the wrapped Config

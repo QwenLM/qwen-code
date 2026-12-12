@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, useState, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import type {
   DaemonSettingDescriptor,
   DaemonSettingUpdateResult,
-  DaemonWorkspaceSettingsStatus,
-  DaemonWorkspaceProviderStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   WEB_SHELL_SETTING_ITEM_IDS,
@@ -14,12 +12,29 @@ import {
   type WebShellSettingsOptions,
 } from '../../settings';
 import { I18nProvider } from '../../i18n';
+import { SettingsMessage } from './SettingsMessage';
+import type { SettingsMessageSettingsState } from './SettingsMessage';
 import {
-  SettingsMessage,
-  type SettingsMessageSettingsState,
-} from './SettingsMessage';
-import type { ModelManagementProps } from './ModelManagementSection';
-import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
+  cleanupMounted,
+  mounted,
+  render,
+  boolSetting,
+  unsetBoolSetting,
+  integerSetting,
+  themeSetting,
+  languageSetting,
+  subDialogSetting,
+  outputLanguageSetting,
+  liveEnabledSetting,
+  liveSetup,
+  makeState,
+  makeModelManagement,
+  noop,
+  renderPanel,
+  clickUserTab,
+  switchButton,
+  chooseLightTheme,
+} from '../../test/settingsMessageHarness';
 
 // The Daemon category renders LocalControlSettingsCard, which reads the
 // workspace connection from context; stub it so the category can be
@@ -55,438 +70,9 @@ vi.mock('../../browser-turn-notifications', () => ({
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-
 afterEach(() => {
   browserNotificationsStub.current = undefined;
-  for (const { root, container } of mounted.splice(0)) {
-    act(() => root.unmount());
-    container.remove();
-  }
-});
-
-function render(node: ReactNode): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => root.render(node));
-  mounted.push({ root, container });
-  return container;
-}
-
-function boolSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'general.testFlag',
-    type: 'boolean',
-    label: 'Test Flag',
-    category: 'General',
-    requiresRestart: false,
-    default: false,
-    values: { effective: false },
-  };
-}
-
-function unsetBoolSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'experimental.unifiedAgentLoop',
-    type: 'boolean',
-    label: 'Unified Agent Loop',
-    category: 'Experimental',
-    requiresRestart: true,
-    default: undefined,
-    unsetToggleValue: true,
-    values: { effective: undefined },
-  };
-}
-
-function integerSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'tools.webSearch.maxPerSession',
-    type: 'integer',
-    label: 'Max Searches per Session',
-    category: 'Tools',
-    requiresRestart: true,
-    default: undefined,
-    values: { effective: 200 },
-  };
-}
-
-function themeSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'ui.theme',
-    type: 'string',
-    label: 'Theme',
-    category: 'UI',
-    requiresRestart: false,
-    default: 'Qwen Dark',
-    values: { effective: 'Qwen Dark' },
-  };
-}
-
-function languageSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'general.language',
-    type: 'enum',
-    label: 'Language: UI',
-    category: 'General',
-    requiresRestart: true,
-    default: 'auto',
-    values: { effective: 'en' },
-  };
-}
-
-function subDialogSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'fastModel',
-    type: 'string',
-    label: 'Fast Model',
-    category: 'Model',
-    requiresRestart: false,
-    default: '',
-    values: { effective: '' },
-  };
-}
-
-function outputLanguageSetting(effective: string): DaemonSettingDescriptor {
-  return {
-    key: 'general.outputLanguage',
-    type: 'string',
-    label: 'Language: Model',
-    category: 'General',
-    requiresRestart: true,
-    default: 'auto',
-    options: [
-      { value: 'English', label: 'English' },
-      { value: 'Traditional Chinese', label: '繁體中文 (Traditional Chinese)' },
-      { value: 'Chinese', label: '中文 (Chinese)' },
-      { value: 'Japanese', label: '日本語 (Japanese)' },
-    ],
-    values: { effective },
-  };
-}
-
-function liveEnabledSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'experimental.liveVoice.enabled',
-    type: 'boolean',
-    label: 'Qwen Live',
-    category: 'Experimental',
-    requiresRestart: false,
-    default: false,
-    values: { effective: false },
-  };
-}
-
-function liveSetup(keyConfigured: boolean): UseLiveVoiceSetupResult {
-  return {
-    supported: true,
-    status: {
-      v: 1,
-      enabled: false,
-      keyConfigured,
-      model: 'qwen3.5-omni-plus-realtime',
-      shortcut: 'Command+E',
-      install: { state: 'missing' },
-      live: {
-        v: 1,
-        available: false,
-        state: 'unavailable',
-        shortcut: 'Command+E',
-      },
-    },
-    loading: false,
-    mutating: false,
-    error: undefined,
-    refresh: vi.fn(async () => {}),
-    update: vi.fn(async () => {}),
-    retryInstall: vi.fn(async () => {}),
-    launchHost: vi.fn(async () => {}),
-  };
-}
-
-function makeState(
-  settings: DaemonSettingDescriptor[],
-  setValue: SettingsMessageSettingsState['setValue'],
-  setup?: UseLiveVoiceSetupResult,
-): SettingsMessageSettingsState {
-  const status: DaemonWorkspaceSettingsStatus = { v: 1, settings };
-  return {
-    status,
-    settings,
-    loading: false,
-    error: undefined,
-    reload: vi.fn(async () => status),
-    setValue,
-    ...(setup ? { liveSetup: setup } : {}),
-  };
-}
-
-function makeModelManagement(): ModelManagementProps {
-  const providers: DaemonWorkspaceProviderStatus[] = [
-    {
-      kind: 'model_provider',
-      status: 'ok',
-      authType: 'openai',
-      current: true,
-      models: [
-        {
-          modelId: 'gpt-4o(openai)',
-          baseModelId: 'gpt-4o',
-          name: 'GPT-4o',
-          isCurrent: true,
-          isRuntime: false,
-        },
-      ],
-    },
-  ];
-  return {
-    providers,
-    currentModelId: 'gpt-4o(openai)',
-    loading: false,
-    error: undefined,
-    busy: false,
-    onSelectModel: vi.fn(),
-    onDeleteModel: vi.fn(),
-    onAddModel: vi.fn(),
-  };
-}
-
-const noop = () => {};
-
-function renderPanel(
-  state: SettingsMessageSettingsState,
-  overrides: Partial<{
-    onSubDialog: (key: string, scope: 'workspace' | 'user') => void;
-    onLanguageChange: (
-      language: 'en' | 'zh-CN',
-      scope: 'workspace' | 'user',
-    ) => void;
-    onThemeChange: (theme: 'dark' | 'light') => void;
-    onOutputLanguageChange: (language: string) => void;
-    modelManagementSectionProps: ModelManagementProps;
-    initialCategory: string;
-    presentation: WebShellSettingsOptions;
-    connections: ReactNode;
-    archivedSessions: ReactNode;
-    workspaceDirectoriesSection: ReactNode;
-    workspaceSettingsWritable: boolean;
-  }> = {},
-): HTMLElement {
-  return render(
-    <I18nProvider language="en">
-      <SettingsMessage
-        settingsState={state}
-        embedded
-        initialCategory={overrides.initialCategory}
-        presentation={overrides.presentation}
-        onLanguageChange={overrides.onLanguageChange ?? noop}
-        onOutputLanguageChange={overrides.onOutputLanguageChange ?? noop}
-        onThemeChange={overrides.onThemeChange ?? noop}
-        onSubDialog={overrides.onSubDialog ?? noop}
-        chatWidthMode="1000"
-        onChatWidthModeChange={noop}
-        modelManagementSectionProps={overrides.modelManagementSectionProps}
-        connections={overrides.connections}
-        archivedSessions={overrides.archivedSessions}
-        workspaceDirectoriesSection={overrides.workspaceDirectoriesSection}
-        workspaceSettingsWritable={overrides.workspaceSettingsWritable}
-      />
-    </I18nProvider>,
-  );
-}
-
-/**
- * The second scope tab (radix TabsTrigger) is "User". Radix Tabs default to
- * automatic activation (on focus), so focus it then click to flip to user.
- */
-function clickUserTab(container: HTMLElement): void {
-  const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-  const userTab = tabs[1];
-  if (!userTab) throw new Error('User scope tab not found');
-  act(() => {
-    userTab.focus();
-    userTab.click();
-  });
-  expect(userTab.getAttribute('aria-selected')).toBe('true');
-}
-
-/** The boolean control is a radix Switch (button[role="switch"]). */
-function switchButton(container: HTMLElement): HTMLButtonElement {
-  const el = container.querySelector<HTMLButtonElement>(
-    'button[role="switch"]',
-  );
-  if (!el) throw new Error('boolean switch not found');
-  return el;
-}
-
-async function chooseLightTheme(container: HTMLElement): Promise<void> {
-  const trigger = container.querySelector<HTMLButtonElement>(
-    'button[aria-label="Theme"]',
-  );
-  if (!trigger) throw new Error('Theme selector not found');
-  await act(async () => trigger.click());
-  const option = Array.from(
-    document.querySelectorAll<HTMLElement>('[role="option"]'),
-  ).find((item) => item.textContent?.trim() === 'Light');
-  if (!option) throw new Error('Light theme option not found');
-  await act(async () => option.click());
-}
-
-function thresholdSetting(
-  effective: number | undefined,
-): DaemonSettingDescriptor {
-  return {
-    key: 'context.autoCompactThreshold',
-    type: 'number',
-    label: 'Auto-Compact Threshold',
-    category: 'Context',
-    requiresRestart: false,
-    default: 0.85,
-    values: { effective },
-  };
-}
-
-describe('SettingsMessage auto-compaction threshold', () => {
-  function okSetValue() {
-    return vi.fn((scope: 'workspace' | 'user', key: string, value: unknown) =>
-      Promise.resolve({
-        key,
-        scope,
-        value,
-        requiresRestart: false,
-      } as DaemonSettingUpdateResult),
-    );
-  }
-
-  function thresholdInput(container: HTMLElement): HTMLInputElement {
-    const input = container.querySelector<HTMLInputElement>(
-      'input[name="context.autoCompactThreshold"]',
-    );
-    if (!input) throw new Error('threshold input not found');
-    return input;
-  }
-
-  function typePercent(container: HTMLElement, text: string): void {
-    const input = thresholdInput(container);
-    act(() => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )!.set!.call(input, text);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-  }
-
-  async function blurThreshold(container: HTMLElement): Promise<void> {
-    await act(async () => {
-      thresholdInput(container).dispatchEvent(
-        new FocusEvent('focusout', { bubbles: true }),
-      );
-    });
-  }
-
-  it('shows the unset default as 85 and commits a typed percent as a fraction', async () => {
-    const setValue = okSetValue();
-    const container = renderPanel(
-      makeState([thresholdSetting(undefined)], setValue),
-    );
-    expect(thresholdInput(container).value).toBe('85');
-
-    typePercent(container, '65%');
-    await blurThreshold(container);
-
-    expect(setValue).toHaveBeenCalledWith(
-      'workspace',
-      'context.autoCompactThreshold',
-      0.65,
-    );
-  });
-
-  it.each(['0', '101', 'abc'])(
-    'rejects %s without saving and restores the current percent',
-    async (text) => {
-      const setValue = okSetValue();
-      const container = renderPanel(
-        makeState([thresholdSetting(0.65)], setValue),
-      );
-      expect(thresholdInput(container).value).toBe('65');
-
-      typePercent(container, text);
-      await blurThreshold(container);
-
-      expect(setValue).not.toHaveBeenCalled();
-      expect(thresholdInput(container).value).toBe('65');
-    },
-  );
-
-  it.each(['20', 'abc'])(
-    'cancels the draft %s on Escape without saving or reporting an error',
-    async (text) => {
-      const setValue = okSetValue();
-      const container = renderPanel(
-        makeState([thresholdSetting(0.85)], setValue),
-      );
-      const input = thresholdInput(container);
-      act(() => input.focus());
-      typePercent(container, text);
-      await act(async () => {
-        input.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-        );
-      });
-      expect(input.value).toBe('85');
-      await blurThreshold(container);
-      expect(setValue).not.toHaveBeenCalled();
-      expect(container.textContent).not.toContain('Enter a percentage');
-    },
-  );
-
-  it('clears a workspace override even when it equals the default', async () => {
-    const setValue = okSetValue();
-    const container = renderPanel(
-      makeState(
-        [
-          {
-            ...thresholdSetting(0.85),
-            values: { effective: 0.85, user: 0.65, workspace: 0.85 },
-          },
-        ],
-        setValue,
-      ),
-    );
-    const reset = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((button) => button.textContent === 'Reset');
-    expect(reset).toBeDefined();
-    expect(reset!.disabled).toBe(false);
-
-    await act(async () => reset!.click());
-
-    expect(setValue).toHaveBeenCalledWith(
-      'workspace',
-      'context.autoCompactThreshold',
-      undefined,
-      { unset: true },
-    );
-  });
-
-  it('disables workspace reset when the threshold comes from the user scope', () => {
-    const container = renderPanel(
-      makeState(
-        [
-          {
-            ...thresholdSetting(0.65),
-            values: { effective: 0.65, user: 0.65 },
-          },
-        ],
-        okSetValue(),
-      ),
-    );
-    const reset = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((button) => button.textContent === 'Reset');
-    expect(reset?.disabled).toBe(true);
-  });
+  cleanupMounted();
 });
 
 describe('SettingsMessage initialCategory', () => {
@@ -618,6 +204,43 @@ describe('SettingsMessage initialCategory', () => {
       container.querySelector('[data-testid="workspace-directories"]'),
     ).toBeNull();
     expect(container.querySelectorAll('[role="tab"]')).toHaveLength(0);
+  });
+
+  it('shows the desktop Conversations section in its own category under both scopes', () => {
+    const container = renderPanel(makeState([boolSetting()], vi.fn()), {
+      desktopConversationsSection: <div data-testid="desktop-conversations" />,
+    });
+    const desktopCategory = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((button) => button.textContent?.startsWith('Desktop'))!;
+    expect(desktopCategory()).toBeDefined();
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).toBeNull();
+    act(() => desktopCategory().click());
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).not.toBeNull();
+    clickUserTab(container);
+    act(() => desktopCategory().click());
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).not.toBeNull();
+  });
+
+  it('honors the desktop-conversations presentation exclusion', () => {
+    const container = renderPanel(makeState([boolSetting()], vi.fn()), {
+      desktopConversationsSection: <div data-testid="desktop-conversations" />,
+      presentation: { excludeItems: ['builtin:desktop-conversations'] },
+    });
+    const desktopCategory = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((button) => button.textContent?.startsWith('Desktop'));
+    expect(desktopCategory).toBeUndefined();
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).toBeNull();
   });
 
   it('keeps a pending restart visible when archive management hides the scope tabs', async () => {
@@ -1728,12 +1351,12 @@ describe('SettingsMessage user-scope editing', () => {
 
     clickUserTab(container);
 
-    // The fastModel sub-dialog Button is the only control button outside the
-    // scope tabs and the category nav.
-    const nav = container.querySelector('nav');
+    // The fastModel sub-dialog Button is the control button inside the
+    // settings content section.
+    const section = container.querySelector('section');
     const modelButton = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.getAttribute('role') !== 'tab' && !nav?.contains(b));
+      section?.querySelectorAll<HTMLButtonElement>('button') ?? [],
+    ).find((b) => !b.hasAttribute('data-reset-setting'));
     if (!modelButton) throw new Error('sub-dialog button not found');
     act(() => modelButton.click());
 
