@@ -34,23 +34,6 @@ vi.mock('node:https', () => ({
   get: vi.fn(),
 }));
 
-vi.mock('./github.js', async (importOriginal) => {
-  // Real pure URL predicates (isSupportedArchiveUrl / isArchiveShapedUrl):
-  // they do no I/O, so there is nothing to isolate and the suite that owns
-  // the new policy asserts against the actual classifier, not a copy.
-  const actual = await importOriginal<typeof import('./github.js')>();
-  return {
-    ...actual,
-    parseGitHubRepoForReleases: vi.fn((url: string) => {
-      const match = url.match(/github\.com\/([^/]+)\/([^/]+)/);
-      if (match) {
-        return { owner: match[1], repo: match[2] };
-      }
-      throw new Error('Not a GitHub URL');
-    }),
-  };
-});
-
 type Get = typeof http.get | typeof https.get;
 
 /**
@@ -295,6 +278,21 @@ describe('parseInstallSource', () => {
   });
 
   describe('git@ URL parsing', () => {
+    it.each([
+      ['git@gitlab.com:group/repo.git', undefined],
+      ['git@gitlab.com:group/repo.git', 'chosen'],
+      ['git@gitlab.com:group/../owner/repo.git', undefined],
+      ['git@gitlab.com:group/../owner/repo.git', 'chosen'],
+    ] as const)(
+      'skips GitHub discovery for %s (plugin: %s)',
+      async (source, pluginName) => {
+        const input = pluginName ? `${source}:${pluginName}` : source;
+        await expectParsed(input, { source, type: 'git', pluginName });
+        expect(http.get).not.toHaveBeenCalled();
+        expect(https.get).not.toHaveBeenCalled();
+      },
+    );
+
     it('should parse git@ URL without plugin name', () =>
       expectParsed('git@github.com:owner/repo.git', {
         source: 'git@github.com:owner/repo.git',
