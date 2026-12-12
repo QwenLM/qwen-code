@@ -384,8 +384,23 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     setSelectedIndex(index);
   };
 
+  // The second half of a double-click that answered the previous question
+  // arrives after the auto-advance rendered the next screen, on the same cell
+  // — an option row, a multi-select checkbox, the custom-input row, or a row
+  // of the Submit tab, depending on where the layout moved it. Drop the whole
+  // press: no highlight change, no checkbox toggle, no TextInput focus, no
+  // submit/cancel action.
+  const dropsPostAdvanceClick = (): boolean => {
+    const advancedAt = lastAutoAdvanceAtRef.current;
+    return (
+      advancedAt !== null &&
+      Date.now() - advancedAt < AUTO_ADVANCE_CLICK_GUARD_MS
+    );
+  };
+
   const handleClickOption = (index: number) => {
     if (!currentQuestion || index < 0 || index >= totalOptions) return;
+    if (dropsPostAdvanceClick()) return;
     setSelectedIndex(index);
     if (index === currentQuestion.options.length) {
       return;
@@ -396,22 +411,12 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     }
     const option = currentQuestion.options[index];
     if (option) {
-      // The second half of a double-click that answered the previous question
-      // arrives here (same cell, now the next question's first row). Drop it
-      // rather than record an answer the user never saw; multi-select toggles
-      // and the submit row are deliberately not gated.
-      const advancedAt = lastAutoAdvanceAtRef.current;
-      if (
-        advancedAt !== null &&
-        Date.now() - advancedAt < AUTO_ADVANCE_CLICK_GUARD_MS
-      ) {
-        return;
-      }
       selectAndAdvance(option.label);
     }
   };
 
   const handleClickSubmitOption = (index: number) => {
+    if (dropsPostAdvanceClick()) return;
     setSelectedIndex(index);
     if (index === 0) {
       void handleSubmit();

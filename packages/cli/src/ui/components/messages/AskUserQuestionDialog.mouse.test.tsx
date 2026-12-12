@@ -178,6 +178,12 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       'Ready to submit your answers?',
     );
 
+    // Let the post-advance guard window expire before clicking the Submit tab
+    // row; this test is about the checkbox/tab wiring, not that guard.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+
     // Click "1. Submit answers" on the Submit tab
     const submitRow = findTextPosition(
       lastRenderedFrame(result),
@@ -765,6 +771,243 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     expect(submitFrame).toContain('Ready to submit your answers?');
     expect(submitFrame).toContain('First: Gamma');
     expect(submitFrame).toContain('Second: Beta');
+
+    result.unmount();
+  });
+
+  it("does not tick the next question's multi-select checkbox when a double-click straddles the advance", async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'First',
+          question: 'Pick the first',
+          multiSelect: false,
+          options: [{ label: 'Alpha', description: '' }],
+        },
+        {
+          header: 'Second',
+          question: 'Pick the second',
+          multiSelect: true,
+          options: [{ label: 'Frontend', description: 'UI' }],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(lastRenderedFrame(result)).toContain('Pick the second');
+    expect(lastRenderedFrame(result)).toContain('❯ [ ] 1. Frontend');
+
+    // Same cell, now the second question's first checkbox row.
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    expect(lastRenderedFrame(result)).toContain('❯ [ ] 1. Frontend');
+    expect(lastRenderedFrame(result)).not.toContain('[✓] 1. Frontend');
+    expect(lastRenderedFrame(result)).not.toContain(
+      'Ready to submit your answers?',
+    );
+
+    // Control: once the window has passed, the same click ticks the box.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    expect(lastRenderedFrame(result)).toContain('[✓] 1. Frontend');
+
+    result.unmount();
+  });
+
+  it("does not focus the next question's custom input when a double-click straddles the advance", async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'First',
+          question: 'Pick the first',
+          multiSelect: false,
+          options: [
+            { label: 'Alpha', description: '' },
+            { label: 'Bravo', description: '' },
+            { label: 'Charlie', description: '' },
+            { label: 'Delta', description: '' },
+          ],
+        },
+        {
+          header: 'Second',
+          question: 'Pick the second',
+          multiSelect: false,
+          options: [
+            { label: 'Echo', description: '' },
+            { label: 'Foxtrot', description: '' },
+            { label: 'Golf', description: '' },
+          ],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Answer the first question from its fourth row, so the advance moves the
+    // custom-input row of the second question under the same cell.
+    const deltaPos = findTextPosition(lastRenderedFrame(result), 'Delta');
+    await sendMouse(deltaPos.col, deltaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(lastRenderedFrame(result)).toContain('Pick the second');
+    expect(lastRenderedFrame(result)).toContain('❯ 1. Echo');
+
+    await sendMouse(deltaPos.col, deltaPos.row, 'click');
+    // Still on the first option, not inside the TextInput.
+    expect(lastRenderedFrame(result)).toContain('❯ 1. Echo');
+
+    // Control: past the window the same cell focuses the custom input.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    await sendMouse(deltaPos.col, deltaPos.row, 'click');
+    expect(lastRenderedFrame(result)).not.toContain('❯ 1. Echo');
+
+    result.unmount();
+  });
+
+  it('does not let the Submit tab row cancel the answers when a double-click straddles the advance', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'First',
+          question: 'Pick the first',
+          multiSelect: false,
+          options: [{ label: 'Alpha', description: '' }],
+        },
+        {
+          header: 'Second',
+          question: 'Pick the second',
+          multiSelect: false,
+          options: [{ label: 'Beta', description: '' }],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    // Wait past the guard window so answering the second question is a
+    // deliberate click, then let its own auto-advance reach the Submit tab.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
+    await sendMouse(betaPos.col, betaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(lastRenderedFrame(result)).toContain(
+      'Ready to submit your answers?',
+    );
+
+    // The straddling press lands on the Submit tab's Cancel row.
+    const cancelPos = findTextPosition(lastRenderedFrame(result), 'Cancel');
+    await sendMouse(cancelPos.col, cancelPos.row, 'click');
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(lastRenderedFrame(result)).toContain(
+      'Ready to submit your answers?',
+    );
+
+    // Control: past the window the Cancel row acts normally.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    await sendMouse(cancelPos.col, cancelPos.row, 'click');
+    expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel);
 
     result.unmount();
   });
