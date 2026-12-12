@@ -92,6 +92,7 @@ import { isManagedSessionRunning } from './managed-agent-provider';
 import { ManagedToolResultPanel } from './ManagedToolResultPanel';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
+import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { useManagedTasks } from './use-managed-tasks';
 import { ManagedChildSessionView } from './ManagedChildSessionView';
@@ -2596,7 +2597,8 @@ function ManagedSessionsContent({
         />
       )}
       {home && (
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end">
+          {interactive && !hostSessionOnly && <ManagedUpgrade />}
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
@@ -2614,6 +2616,7 @@ function ManagedSessionsContent({
             {t('managed.new')}
           </Button>
           <div className="flex flex-wrap items-center gap-2">
+            {interactive && <ManagedUpgrade />}
             <ManagedSurfaceDecisionsDialog />
             <Button variant="ghost" onClick={refresh}>
               {t('managed.refresh')}

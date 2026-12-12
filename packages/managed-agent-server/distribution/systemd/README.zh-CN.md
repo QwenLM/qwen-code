@@ -4,6 +4,16 @@
 
 面向已接受的单机拓扑：同一台可信 Linux 主机上运行一个 Hosted Harness、一个 Java 控制面与 MySQL。这两个 unit 只管理 Harness 与控制面，MySQL 不在其范围内。启用前请逐项核对路径与服务账号。
 
+## 可选：从 Managed Web Shell 升级整机
+
+仅用于可信的单机管理站点。升级会影响所有租户。以下配置让反向代理有权触发 root 操作；不能把权限授予普通会话、工作区进程或客户端传入的身份头。必须隔离不可信的同源内容。默认不启用。
+
+1. 锁定 `/opt/qwen-managed-agent` 为实际安装路径。由 root 离线校验新版及配套 Harness，在 `/opt/qwen-managed-agent-candidates/<version>/` 原子发布解压后的发行目录，根部含 `manifest.json`。发布即授权执行；禁止就地修改、非 root 写入或指向非可信文件。使用不带构建元数据的语义版本，如 `0.1.0-alpha.1` 或 `x.y.z`。
+2. 在 `/etc/qwen-managed-agent/upgrade-hooks/` 安装五个 root 专有可执行文件，唯一参数为目标版本号，非零退出即停止。`preflight` 检查配置、unit、V1 schema 兼容性、备份空间、配套 Harness 和既有凭据；需要人工迁移时拒绝。`drain` 禁止新任务并等待已有工作结束；`harness` 切换预置的匹配版本和 `harness.env`；`verify` 检查实际安装版本、历史会话并通过受信入口完成真实回合；`resume` 才恢复流量。为站点操作设置超时，保留管理路径可用，不记录密钥。
+3. 将 `bin/qwen-managed-agent-upgrade.mjs`、`bin/managed-web-upgrade.mjs` 和 `bin/managed-upgrade-runner.mjs` 复制到独立的 `/usr/local/lib/qwen-managed-upgrade/`，两个 `qwen-managed-upgrade.*` unit 复制到 `/etc/systemd/system/`。确认 `/usr/bin/node` 为 Node 22+。在 `/etc/qwen-managed-agent/upgrade.env` 设置 `MANAGED_UPGRADE_ORIGIN=https://admin.example.org`（改为实际页面源，不含路径或尾斜线）。上述文件和上级目录均由 root 控制。
+4. 将 socket 的 `SocketGroup` 改为代理专用组。代理对 `GET /managed-upgrade/v1/status` 和 `POST /managed-upgrade/v1/apply` 强制校验部署管理员身份，覆盖 `X-Managed-Admin: 1`，保留原始路径、Origin 和 `X-Managed-Upgrade`，禁用缓存、CORS 和 POST 重试，转发到 `/run/qwen-managed-upgrade.sock`。拒绝其他访问。运行 `systemctl daemon-reload` 和 `systemctl enable --now qwen-managed-upgrade.socket`。
+5. 在 Managed 页面检查并确认。服务执行预检、排空、停服、备份、安装、切换 Harness、启动、验证、恢复流量。失败或中断后不自动回滚或重试。查 `journalctl -u qwen-managed-upgrade.service`；失败时页面版本为升级前快照。按部署指南人工核实数据库、状态和两个服务，完成恢复并确认无在途任务后，停掉 socket 和服务，移走 `/var/lib/qwen-managed-upgrade/state.json`，再启动 socket。独立升级服务本身由运维在空闲时更新。
+
 ## 安装
 
 1. 把分发产物解压到 `/opt/qwen-managed-agent`。
