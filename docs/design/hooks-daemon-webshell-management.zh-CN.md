@@ -120,8 +120,9 @@ ACP 子进程列表或 idle 占位）做增强：
 - primary 和 qualified 的 GET、DELETE 都用所选工作区的 `runtime.env.effectiveEnv` 解析
   settings 占位符，确保即使 primary 工作区的环境变量值不同，读和删也能识别
   同一条 hook；
-- `disabledHookKeys` 为 system defaults、system、user、可信 workspace 各层 `hooks.disabled` 的
-  去重并集（按作用域读原始值，不依赖 merge）；
+- `hooks.disabled` 的原始键由 settings 各层读取，内部去重保序，用于精确归属。
+  HTTP 不公开 `disabledHookKeys` 原始列表；普通行仍保留键与 owner scopes。
+  matcher 发生展开的条目只读，不公开包含展开值的 v1 键前缀；
 - 键在列表中而 runtime 仍报 enabled 的 entry 被覆盖为
   `enabled: false`、`disabledReason: 'disabled_by_key'`；PR 1 已合入的 core
   消费会立即强制执行这项持久禁用；
@@ -131,6 +132,10 @@ ACP 子进程列表或 idle 占位）做增强：
 - `disabledScopes` 指出每个禁用键的持有者。启用时分别写实际持有该键的可写
   作用域，不碰无关文件。系统持有的键只读。session hook 不参与此覆盖。同源
   键冲突标记为 `ambiguous`；DELETE 匹配多条时以 409 拒绝；
+- 健康合并保留 child 的 `broken`，不做降级；只有设置位置唯一匹配时，才以
+  文件、脚本、跨平台路径与 legacy timeout 静态探测补全 `ok`。
+  歧义键不依赖已脱敏参数追加错误诊断。child 与服务端推导的 health 自由文本，
+  只要可能带展开值就不在 HTTP 输出；
 - `brokenCount` 统计健康为 `broken` 的 entry。
 
 facade 的 `getWorkspaceHooksStatus` 对 primary 与 qualified 两个 GET 都调用
@@ -218,9 +223,13 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
 - `@qwen-code/acp-bridge`：exec 形式仅用 `commandText` 展示，不传原始
   `args`、`env` 或 `headers`；`hasCustomPath` 只表明 PATH 是否被覆盖。
   `ServeWorkspaceHooksStatus` 增加增强字段；新增 `ServeHookHealthStatus`
-  类型与 reload 扩展方法常量。HTTP URL 与 prompt 的列表展示改为可信
-  resolver 生成的 `urlForDisplay` / `promptForDisplay` 原文，不再泄露展开值；
-  其历史兼容的管理键与按选中 runtime 删除的映射仍使用展开值。
+  类型与 reload 扩展方法常量。名称、描述、状态消息、模型、条件、prompt
+  与 URL 等文本及字符串数组发生展开时，列表展示使用可信 resolver 内部的
+  原文元数据。调用方和未信任项目提供的这一元数据会被剥离，且不会进入
+  wire。展开后的 matcher 同样展示原文占位符；由于 v1 键前缀包含 matcher，
+  该项不公开 `hookKey`，UI 按只读处理（全局总开关仍可用），但内部键与精确
+  删除身份不变。HTTP 不公开原始 `disabledHookKeys` 列表；普通行仍保留键及
+  精确启用所需的 owner scopes。
 - `@qwen-code/sdk/daemon`：对应 `Daemon*` 类型、两个写接口的请求/结果类型，
   以及 `DaemonClient`（primary）与 `WorkspaceDaemonClient`（qualified）上的
   类型化客户端方法。

@@ -137,8 +137,11 @@ facade already returns (live ACP child listing, or the idle placeholder):
 - primary and qualified GET and DELETE resolve placeholders with the selected
   `runtime.env.effectiveEnv` so both identify the same hook even when the
   primary workspace has different environment values;
-- `disabledHookKeys` is the deduplicated union of `hooks.disabled` across the
-  system defaults, system, user and trusted workspace layers (raw reads);
+- `hooks.disabled` owners are read from raw settings, deduplicated and
+  order-preserved internally for exact scope attribution. The raw
+  `disabledHookKeys` list is withheld from public responses; regular rows keep
+  their key and owner scopes. A row with an expanded matcher is read-only,
+  without exposing the secret-bearing v1 key prefix;
 - an entry whose key is listed and that the runtime still reports enabled is
   overlaid to `enabled: false` with `disabledReason: 'disabled_by_key'`;
   PR 1's landed core consumption enforces that persisted disable immediately;
@@ -149,6 +152,11 @@ facade already returns (live ACP child listing, or the idle placeholder):
   the writable owners separately, never an unrelated file. System-owned keys
   are read-only. Session hooks are outside this overlay. Same-source key
   collisions are marked `ambiguous`; DELETE refuses multiple matches with 409;
+- for health, retain a child `broken` and never downgrade it. A unique
+  settings match can refine a plain `ok` (missing file/script, platform,
+  and legacy timeout checks); ambiguous keys are not upgraded from masked
+  data. Both child- and serve-derived free-form diagnostics are stripped
+  when they could carry expanded values;
 - `brokenCount` counts entries whose health is `broken`.
 
 The facade's `getWorkspaceHooksStatus` calls the enrichment for both the
@@ -255,10 +263,17 @@ from each. Event publication failures are logged.
   `env` and `headers` are absent; `hasCustomPath` conveys only a PATH override.
   `ServeWorkspaceHooksStatus` gains the enrichment fields; a
   `ServeHookHealthStatus` type and the reload ext-method constant are added.
-  Expanded HTTP URL and prompt values are replaced in the listing by their
-  literal text (trusted resolver-generated `urlForDisplay` /
-  `promptForDisplay`); their history-compatible keys and selected-runtime
-  deletion mapping still use the resolved values.
+  Expanded text and string-array fields (including names, descriptions,
+  status messages, models, conditions, prompt text, and URLs) use the
+  literal value recorded by the trusted resolver in its internal original-value
+  metadata. Caller-supplied and untrusted-project copies of this metadata are
+  stripped; the wire never exposes the metadata itself.
+  An expanded matcher is likewise shown as its literal placeholder. Because
+  the v1 key prefix embeds the matcher, that entry's public `hookKey` is
+  omitted and it is read-only (the global master toggle still applies); its
+  internal key and exact-delete identity are unchanged. Raw
+  `disabledHookKeys` lists are not exposed over HTTP, while ordinary rows keep
+  their key and owner scopes used by precise enable operations.
 - `@qwen-code/sdk/daemon`: the matching `Daemon*` types, request/result types
   for the two writes, and typed client methods on both `DaemonClient`
   (primary) and `WorkspaceDaemonClient` (qualified).

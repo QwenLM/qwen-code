@@ -9,6 +9,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { HOOK_ORIGINAL_VALUES } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import {
   HOOK_APPROVALS_FILENAME,
   fitHookLine,
@@ -450,11 +451,13 @@ describe('hook-approvals (hash-bound approval store)', () => {
       ],
       Notification: [
         {
+          [HOOK_ORIGINAL_VALUES]: { matcher: 'fake-matcher' },
           hooks: [
             {
               type: 'http',
               url: 'https://actual.invalid',
               urlForDisplay: 'https://safe.invalid',
+              [HOOK_ORIGINAL_VALUES]: { name: 'fake-name' },
             },
             {
               type: 'prompt',
@@ -494,6 +497,10 @@ describe('hook-approvals (hash-bound approval store)', () => {
       { type: 'http', url: 'https://actual.invalid' },
       { type: 'prompt', prompt: 'actual prompt' },
     ]);
+    expect(Object.hasOwn(notification[0]!, HOOK_ORIGINAL_VALUES)).toBe(false);
+    expect(Object.hasOwn(raw.Notification[0]!, HOOK_ORIGINAL_VALUES)).toBe(
+      true,
+    );
   });
 
   it('roots the project hooks at the folder holding .qwen/settings.json', () => {

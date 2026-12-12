@@ -8332,7 +8332,7 @@ describe('createServeApp', () => {
         ...hooks,
         hooks: [{ ...hooks.hooks[0], health: { status: 'ok' } }],
         allHooksDisabled: false,
-        disabledHookKeys: [],
+        disabledHookKeys: undefined,
         brokenCount: 0,
         writable: false,
       });

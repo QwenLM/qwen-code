@@ -19,6 +19,10 @@ import {
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import {
+  getHookOriginalText,
+  HOOK_ORIGINAL_VALUES,
+} from '../utils/envVarResolver.js';
 
 describe('hydrateString', () => {
   it('should replace a single variable', () => {
@@ -192,11 +196,13 @@ describe('substituteHookVariables', () => {
       ],
       Notification: [
         {
+          [HOOK_ORIGINAL_VALUES]: { matcher: 'spoofed-matcher' },
           hooks: [
             {
               type: HookType.Http,
               url: 'https://hooks.example.invalid',
               urlForDisplay: 'https://spoofed.invalid',
+              [HOOK_ORIGINAL_VALUES]: { url: 'https://valid.invalid' },
             } as unknown as HookConfig,
             {
               type: HookType.Prompt,
@@ -257,6 +263,18 @@ describe('substituteHookVariables', () => {
         >
       )['promptForDisplay'],
     ).toBe('spoofed');
+    expect(
+      getHookOriginalText(result?.Notification?.[0], 'matcher'),
+    ).toBeUndefined();
+    expect(
+      getHookOriginalText(result?.Notification?.[0]?.hooks[0], 'url'),
+    ).toBeUndefined();
+    expect(getHookOriginalText(preserved?.Notification?.[0], 'matcher')).toBe(
+      'spoofed-matcher',
+    );
+    expect(
+      getHookOriginalText(preserved?.Notification?.[0]?.hooks[0], 'url'),
+    ).toBe('https://valid.invalid');
   });
 });
 

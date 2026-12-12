@@ -19,9 +19,21 @@
 
 import type { ServeHookConfig } from '@qwen-code/acp-bridge/status';
 import {
+  getHookOriginalStringArray,
+  getHookOriginalText,
+} from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
+import {
   formatCommandHook,
   type HookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
+
+function displayHookText(
+  config: HookConfig,
+  field: string,
+  fallback: string | undefined,
+): string | undefined {
+  return getHookOriginalText(config, field) ?? fallback;
+}
 
 export function serializeHookConfig(config: HookConfig): ServeHookConfig {
   switch (config.type) {
@@ -45,15 +57,31 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
         ...(config.args !== undefined
           ? { commandText: formatCommandHook({ ...config, command }) }
           : {}),
-        ...(config.name !== undefined ? { name: config.name } : {}),
-        ...(config.description !== undefined
-          ? { description: config.description }
+        ...(displayHookText(config, 'name', config.name) !== undefined
+          ? { name: displayHookText(config, 'name', config.name) }
+          : {}),
+        ...(displayHookText(config, 'description', config.description) !==
+        undefined
+          ? {
+              description: displayHookText(
+                config,
+                'description',
+                config.description,
+              ),
+            }
           : {}),
         ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
         ...(config.async !== undefined ? { async: config.async } : {}),
         ...(config.shell ? { shell: config.shell } : {}),
-        ...(config.statusMessage !== undefined
-          ? { statusMessage: config.statusMessage }
+        ...(displayHookText(config, 'statusMessage', config.statusMessage) !==
+        undefined
+          ? {
+              statusMessage: displayHookText(
+                config,
+                'statusMessage',
+                config.statusMessage,
+              ),
+            }
           : {}),
       };
     }
@@ -63,18 +91,45 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
       };
       return {
         type: 'http',
-        url: typeof urlForDisplay === 'string' ? urlForDisplay : config.url,
-        ...(config.name !== undefined ? { name: config.name } : {}),
-        ...(config.description !== undefined
-          ? { description: config.description }
+        url:
+          getHookOriginalText(config, 'url') ??
+          (typeof urlForDisplay === 'string' ? urlForDisplay : config.url),
+        ...(displayHookText(config, 'name', config.name) !== undefined
+          ? { name: displayHookText(config, 'name', config.name) }
+          : {}),
+        ...(displayHookText(config, 'description', config.description) !==
+        undefined
+          ? {
+              description: displayHookText(
+                config,
+                'description',
+                config.description,
+              ),
+            }
           : {}),
         ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.allowedEnvVars
-          ? { allowedEnvVars: config.allowedEnvVars }
+        ...(getHookOriginalStringArray(config, 'allowedEnvVars') !== undefined
+          ? {
+              allowedEnvVars: getHookOriginalStringArray(
+                config,
+                'allowedEnvVars',
+              ),
+            }
+          : config.allowedEnvVars
+            ? { allowedEnvVars: config.allowedEnvVars }
+            : {}),
+        ...(displayHookText(config, 'if', config.if) !== undefined
+          ? { if: displayHookText(config, 'if', config.if) }
           : {}),
-        ...(config.if !== undefined ? { if: config.if } : {}),
-        ...(config.statusMessage !== undefined
-          ? { statusMessage: config.statusMessage }
+        ...(displayHookText(config, 'statusMessage', config.statusMessage) !==
+        undefined
+          ? {
+              statusMessage: displayHookText(
+                config,
+                'statusMessage',
+                config.statusMessage,
+              ),
+            }
           : {}),
         ...(config.once !== undefined ? { once: config.once } : {}),
       };
@@ -82,17 +137,42 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
     case 'function':
       return {
         type: 'function',
-        ...(config.id !== undefined ? { id: config.id } : {}),
-        ...(config.name !== undefined ? { name: config.name } : {}),
-        ...(config.description !== undefined
-          ? { description: config.description }
+        ...(displayHookText(config, 'id', config.id) !== undefined
+          ? { id: displayHookText(config, 'id', config.id) }
+          : {}),
+        ...(displayHookText(config, 'name', config.name) !== undefined
+          ? { name: displayHookText(config, 'name', config.name) }
+          : {}),
+        ...(displayHookText(config, 'description', config.description) !==
+        undefined
+          ? {
+              description: displayHookText(
+                config,
+                'description',
+                config.description,
+              ),
+            }
           : {}),
         ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.errorMessage !== undefined
-          ? { errorMessage: config.errorMessage }
+        ...(displayHookText(config, 'errorMessage', config.errorMessage) !==
+        undefined
+          ? {
+              errorMessage: displayHookText(
+                config,
+                'errorMessage',
+                config.errorMessage,
+              ),
+            }
           : {}),
-        ...(config.statusMessage !== undefined
-          ? { statusMessage: config.statusMessage }
+        ...(displayHookText(config, 'statusMessage', config.statusMessage) !==
+        undefined
+          ? {
+              statusMessage: displayHookText(
+                config,
+                'statusMessage',
+                config.statusMessage,
+              ),
+            }
           : {}),
       };
     case 'prompt': {
@@ -102,17 +182,36 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
       return {
         type: 'prompt',
         prompt:
-          typeof promptForDisplay === 'string'
+          getHookOriginalText(config, 'prompt') ??
+          (typeof promptForDisplay === 'string'
             ? promptForDisplay
-            : config.prompt,
-        ...(config.name !== undefined ? { name: config.name } : {}),
-        ...(config.description !== undefined
-          ? { description: config.description }
+            : config.prompt),
+        ...(displayHookText(config, 'name', config.name) !== undefined
+          ? { name: displayHookText(config, 'name', config.name) }
+          : {}),
+        ...(displayHookText(config, 'description', config.description) !==
+        undefined
+          ? {
+              description: displayHookText(
+                config,
+                'description',
+                config.description,
+              ),
+            }
           : {}),
         ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.model ? { model: config.model } : {}),
-        ...(config.statusMessage !== undefined
-          ? { statusMessage: config.statusMessage }
+        ...(displayHookText(config, 'model', config.model)
+          ? { model: displayHookText(config, 'model', config.model) }
+          : {}),
+        ...(displayHookText(config, 'statusMessage', config.statusMessage) !==
+        undefined
+          ? {
+              statusMessage: displayHookText(
+                config,
+                'statusMessage',
+                config.statusMessage,
+              ),
+            }
           : {}),
       };
     }

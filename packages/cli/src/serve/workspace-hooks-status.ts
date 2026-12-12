@@ -100,22 +100,29 @@ export function enrichWorkspaceHooksStatus(
       hookKey && (entry.source === 'user' || entry.source === 'project')
         ? positions[entry.source].get(hookKey)
         : undefined;
-    // Never expose a resolved argument, even in a missing-script message.
-    // Reuse child-computed health when present (e.g. includeHealth=true),
-    // still stripping potentially expanded messages on the wire.
-    const health = entry.health
-      ? { ...entry.health }
-      : checkHookHealth(
-          position?.config.type === 'command'
-            ? {
-                ...entry.config,
-                command: position.config.command,
-                args: position.config.args,
-              }
-            : entry.config,
-          status.workspaceCwd,
-          envPath,
-        );
+    // A unique settings match can refine a narrow child `ok` verdict, but
+    // never downgrade a child `broken` or guess from ambiguous redacted data.
+    const staticHealth = checkHookHealth(
+      position?.config.type === 'command'
+        ? {
+            ...entry.config,
+            command: position.config.command,
+            args: position.config.args,
+          }
+        : entry.config,
+      status.workspaceCwd,
+      envPath,
+    );
+    let health = entry.health ? { ...entry.health } : staticHealth;
+    if (
+      health.status !== 'broken' &&
+      staticHealth.status === 'broken' &&
+      (!entry.health || position)
+    ) {
+      health = staticHealth;
+    } else if (health.status === 'ok' && staticHealth.status === 'warning') {
+      health = staticHealth;
+    }
     if (health.status === 'broken') brokenCount += 1;
     if (
       health.code &&
@@ -158,7 +165,9 @@ export function enrichWorkspaceHooksStatus(
     ...status,
     hooks,
     ...readAllDisabled(settings),
-    disabledHookKeys: [...owners.keys()],
+    // These raw identifiers may embed an expanded matcher. Keep the list
+    // internal to writes/provenance instead of returning it on the wire.
+    disabledHookKeys: undefined,
     brokenCount,
   };
 }

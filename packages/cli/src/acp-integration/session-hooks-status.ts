@@ -17,6 +17,10 @@ import {
   type ServeWorkspaceHooksStatus,
 } from '@qwen-code/acp-bridge/status';
 import { serializeHookConfig } from './hooks-wire.js';
+import {
+  getHookOriginalText,
+  HOOK_ORIGINAL_VALUES,
+} from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import { workspaceCwd as liveWorkspaceCwd } from './workspace-settings.js';
 
 export { serializeHookConfig };
@@ -31,10 +35,13 @@ function sanitizeWireHealth(
   if (
     health.message !== undefined &&
     health.code !== 'legacy_ms_timeout' &&
-    config.type === 'command' &&
-    (config.args !== undefined ||
-      'commandForDisplay' in config ||
-      config.command.includes('$'))
+    (Object.hasOwn(config, HOOK_ORIGINAL_VALUES) ||
+      (config.type === 'command' &&
+        (config.args !== undefined ||
+          'commandForDisplay' in config ||
+          config.command.includes('$'))) ||
+      (config.type === 'http' && 'urlForDisplay' in config) ||
+      (config.type === 'prompt' && 'promptForDisplay' in config))
   ) {
     return {
       status: health.status,
@@ -62,23 +69,32 @@ export function buildWorkspaceHooksStatus(
   // in the registry too, but they are not workspace configuration.
   const hooks: ServeHookEntry[] = listing.rows
     .filter((row) => row.origin === 'registry' && row.agentScope === undefined)
-    .map(
-      (row): ServeHookEntry => ({
+    .map((row): ServeHookEntry => {
+      const matcher =
+        getHookOriginalText(row, 'matcher') ??
+        getHookOriginalText(row.config, 'matcher') ??
+        row.matcher;
+      return {
         kind: 'hook',
         eventName: row.eventName,
         config: serializeHookConfig(row.config),
         source: row.source as ServeHookSource,
-        ...(row.matcher ? { matcher: row.matcher } : {}),
+        ...(matcher ? { matcher } : {}),
         ...(row.sequential !== undefined ? { sequential: row.sequential } : {}),
         enabled: row.enabled,
         ...(row.disabledReason ? { disabledReason: row.disabledReason } : {}),
-        hookKey: row.hookKey,
+        // The v1 prefix embeds matcher. Do not leak expanded secret text as
+        // a management key; such rows remain usable through the global toggle.
+        hookKey:
+          getHookOriginalText(row.config, 'matcher') === undefined
+            ? row.hookKey
+            : undefined,
         ...(row.health
           ? { health: sanitizeWireHealth(row.health, row.config) }
           : {}),
         ...(row.muteMessage ? { muteMessage: row.muteMessage } : {}),
-      }),
-    );
+      };
+    });
   return {
     v: STATUS_SCHEMA_VERSION,
     workspaceCwd,
@@ -120,18 +136,23 @@ export function buildSessionHooksStatus(
   );
   const hooks: ServeHookEntry[] = sessionHooks.map((entry) => {
     const row = rowsByHookId.get(entry.hookId);
+    const matcher =
+      getHookOriginalText(entry.config, 'matcher') ?? entry.matcher;
     return {
       kind: 'hook',
       eventName: entry.eventName,
       config: serializeConfig(entry.config),
       source: 'session',
-      ...(entry.matcher ? { matcher: entry.matcher } : {}),
+      ...(matcher ? { matcher } : {}),
       ...(entry.sequential !== undefined
         ? { sequential: entry.sequential }
         : {}),
       enabled: row?.enabled ?? true,
       ...(row?.disabledReason ? { disabledReason: row.disabledReason } : {}),
-      ...(row?.hookKey ? { hookKey: row.hookKey } : {}),
+      ...(row?.hookKey &&
+      getHookOriginalText(entry.config, 'matcher') === undefined
+        ? { hookKey: row.hookKey }
+        : {}),
       ...(row?.health
         ? { health: sanitizeWireHealth(row.health, entry.config) }
         : {}),

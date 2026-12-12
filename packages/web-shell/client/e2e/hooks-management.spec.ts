@@ -8,6 +8,9 @@ import { expect, test } from '@playwright/test';
 import { openHooksManagementHarness } from './hooks-management-harness-utils';
 
 test('hooks management dialog @smoke', async ({ page }, testInfo) => {
+  // Cold Vite compilation approaches the default 60 s budget on this host.
+  // Keep the tighter individual behavioral waits unchanged.
+  test.setTimeout(120_000);
   await openHooksManagementHarness(page, String(testInfo.project.use.baseURL));
   const dialog = page.locator('[role="dialog"]');
   await expect(dialog).toContainText('Script not found');

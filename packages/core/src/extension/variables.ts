@@ -12,6 +12,7 @@ import type { HookEventName } from '../hooks/types.js';
 import * as fs from 'node:fs';
 import { glob } from 'glob';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { HOOK_ORIGINAL_VALUES } from '../utils/envVarResolver.js';
 
 const debugLogger = createDebugLogger('Extension:variables');
 
@@ -103,6 +104,9 @@ export function substituteHookVariables(
     if (eventHooks && Array.isArray(eventHooks)) {
       for (const hookDef of eventHooks) {
         if (hookDef.hooks && Array.isArray(hookDef.hooks)) {
+          if (!options?.preserveDisplayFields) {
+            delete (hookDef as Record<string, unknown>)[HOOK_ORIGINAL_VALUES];
+          }
           for (const hook of hookDef.hooks) {
             if (
               !options?.preserveDisplayFields &&
@@ -113,6 +117,7 @@ export function substituteHookVariables(
               delete hook.argsForDisplay;
               delete (hook as Record<string, unknown>)['urlForDisplay'];
               delete (hook as Record<string, unknown>)['promptForDisplay'];
+              delete (hook as Record<string, unknown>)[HOOK_ORIGINAL_VALUES];
             }
             if (hook.type === 'command' && hook.command) {
               hook.command = hook.command.replace(

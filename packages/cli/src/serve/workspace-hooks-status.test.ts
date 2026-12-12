@@ -95,7 +95,7 @@ describe('enrichWorkspaceHooksStatus', () => {
     expect(enriched.hooks[1].health?.status).toBe('broken');
     expect(enriched.brokenCount).toBe(1);
     expect(enriched.allHooksDisabled).toBe(false);
-    expect(enriched.disabledHookKeys).toEqual([]);
+    expect(enriched.disabledHookKeys).toBeUndefined();
   });
 
   it.each([{}, { commandText: 'node task.js' }])(
@@ -183,7 +183,7 @@ describe('enrichWorkspaceHooksStatus', () => {
       JSON.stringify({ hooks: { disabled: [key] } }),
     );
     const enriched = enrichWorkspaceHooksStatus(baseStatus(), load());
-    expect(enriched.disabledHookKeys).toEqual([key]);
+    expect(enriched.disabledHookKeys).toBeUndefined();
     expect(enriched.hooks[0].enabled).toBe(false);
     expect(enriched.hooks[0].disabledReason).toBe('disabled_by_key');
     expect(enriched.hooks[1].enabled).toBe(true);
@@ -200,7 +200,7 @@ describe('enrichWorkspaceHooksStatus', () => {
       JSON.stringify({ hooks: { disabled: ['shared', 'w1'] } }),
     );
     const enriched = enrichWorkspaceHooksStatus(baseStatus(), load());
-    expect(enriched.disabledHookKeys).toEqual(['u1', 'shared', 'w1']);
+    expect(enriched.disabledHookKeys).toBeUndefined();
   });
 
   it('reports the effective disableAllHooks and its supplying scope', () => {
@@ -290,7 +290,7 @@ describe('enrichWorkspaceHooksStatus', () => {
       { ...status.hooks[0], source: 'session' },
     );
     const result = enrichWorkspaceHooksStatus(status, load());
-    expect(result.disabledHookKeys).toEqual([key]);
+    expect(result.disabledHookKeys).toBeUndefined();
     expect(result.hooks[0].disabledScopes).toEqual(['user', 'workspace']);
     expect(result.hooks[0].enabled).toBe(false);
     expect(result.hooks[2].disabledScopes).toEqual(['user']);

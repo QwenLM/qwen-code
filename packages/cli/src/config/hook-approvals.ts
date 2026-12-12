@@ -8,7 +8,10 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
+import {
+  HOOK_ORIGINAL_VALUES,
+  resolveEnvVarsInObject,
+} from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
   formatCommandHook,
@@ -156,12 +159,14 @@ function stripUntrustedDisplayFields(
     for (const definition of definitions) {
       if (!isRecord(definition) || !Array.isArray(definition['hooks']))
         continue;
+      delete definition[HOOK_ORIGINAL_VALUES];
       for (const hook of definition['hooks']) {
         if (!isRecord(hook)) continue;
         delete hook['commandForDisplay'];
         delete hook['argsForDisplay'];
         delete hook['urlForDisplay'];
         delete hook['promptForDisplay'];
+        delete hook[HOOK_ORIGINAL_VALUES];
       }
     }
   }

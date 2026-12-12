@@ -6,6 +6,9 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
+  getHookOriginalStringArray,
+  getHookOriginalText,
+  HOOK_ORIGINAL_VALUES,
   resolveEnvVarsInString,
   resolveEnvVarsInObject,
 } from './envVarResolver.js';
@@ -371,6 +374,7 @@ describe('resolveEnvVarsInObject', () => {
       type: 'command',
       command: '/opt/bin/run.sh',
       commandForDisplay: '${HOOK_BIN}/run.sh',
+      [HOOK_ORIGINAL_VALUES]: { command: '${HOOK_BIN}/run.sh' },
     });
   });
 
@@ -397,6 +401,7 @@ describe('resolveEnvVarsInObject', () => {
         type,
         [field]: 'prefix-secret-suffix',
         [displayField]: raw[field],
+        [HOOK_ORIGINAL_VALUES]: { [field]: raw[field] },
       });
     }
 
@@ -411,5 +416,62 @@ describe('resolveEnvVarsInObject', () => {
         { resolveCommandHooks: true },
       ),
     ).toEqual({ type: 'http', url: 'https://hooks.example.invalid/literal' });
+  });
+
+  it('keeps original values for every expanded public text field and matcher', () => {
+    const definition = {
+      matcher: 'notify-$HOOK_TOKEN',
+      hooks: [
+        {
+          type: 'http',
+          url: 'https://$HOOK_TOKEN@example.invalid',
+          name: 'notify-$HOOK_TOKEN',
+          description: 'hook-$HOOK_TOKEN',
+          statusMessage: 'called-$HOOK_TOKEN',
+          if: '$HOOK_TOKEN',
+          allowedEnvVars: ['R8_$HOOK_TOKEN'],
+          [HOOK_ORIGINAL_VALUES]: { name: 'caller-forged' },
+        },
+      ],
+    };
+    const resolved = resolveEnvVarsInObject(
+      definition,
+      { HOOK_TOKEN: 'secret' },
+      { resolveCommandHooks: true, processEnvFallback: false },
+    );
+    expect(resolved.matcher).toBe('notify-secret');
+    const hook = resolved.hooks[0]!;
+    expect(hook.name).toBe('notify-secret');
+    expect(getHookOriginalText(resolved, 'matcher')).toBe('notify-$HOOK_TOKEN');
+    expect(getHookOriginalText(hook, 'matcher')).toBe('notify-$HOOK_TOKEN');
+    expect(getHookOriginalText(hook, 'url')).toBe(
+      'https://$HOOK_TOKEN@example.invalid',
+    );
+    expect(getHookOriginalText(hook, 'name')).toBe('notify-$HOOK_TOKEN');
+    expect(getHookOriginalText(hook, 'description')).toBe('hook-$HOOK_TOKEN');
+    expect(getHookOriginalText(hook, 'statusMessage')).toBe(
+      'called-$HOOK_TOKEN',
+    );
+    expect(getHookOriginalText(hook, 'if')).toBe('$HOOK_TOKEN');
+    expect(getHookOriginalStringArray(hook, 'allowedEnvVars')).toEqual([
+      'R8_$HOOK_TOKEN',
+    ]);
+
+    const literal = resolveEnvVarsInObject(
+      {
+        type: 'http',
+        url: 'https://literal.invalid',
+        name: 'literal',
+        [HOOK_ORIGINAL_VALUES]: { name: 'caller-forged' },
+      },
+      {},
+      { resolveCommandHooks: true },
+    );
+    expect(getHookOriginalText(literal, 'name')).toBeUndefined();
+    expect(literal).toEqual({
+      type: 'http',
+      url: 'https://literal.invalid',
+      name: 'literal',
+    });
   });
 });

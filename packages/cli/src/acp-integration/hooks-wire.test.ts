@@ -112,9 +112,32 @@ describe('serializeHookConfig wire boundary', () => {
         hooks: {
           Notification: [
             {
+              matcher: 'notification-$HOOK_TOKEN',
               hooks: [
-                { type: HookType.Http, url: literalUrl },
-                { type: HookType.Prompt, prompt: literalPrompt },
+                {
+                  type: HookType.Http,
+                  name: 'notify-$HOOK_TOKEN',
+                  description: 'http-$HOOK_TOKEN',
+                  statusMessage: 'called-$HOOK_TOKEN',
+                  if: '$HOOK_TOKEN',
+                  allowedEnvVars: ['R8_$HOOK_TOKEN'],
+                  url: literalUrl,
+                },
+                {
+                  type: HookType.Prompt,
+                  name: 'prompt-$HOOK_TOKEN',
+                  description: 'prompt-$HOOK_TOKEN',
+                  statusMessage: 'done-$HOOK_TOKEN',
+                  model: 'model-$HOOK_TOKEN',
+                  prompt: literalPrompt,
+                },
+                {
+                  type: HookType.Function,
+                  id: 'function-$HOOK_TOKEN',
+                  name: 'function-$HOOK_TOKEN',
+                  errorMessage: 'error-$HOOK_TOKEN',
+                  callback: async () => true,
+                },
               ],
             },
           ],
@@ -128,17 +151,40 @@ describe('serializeHookConfig wire boundary', () => {
     );
     expect(JSON.stringify(wire)).not.toContain('resolved-url-secret');
     expect(wire).toEqual([
-      expect.objectContaining({ type: HookType.Http, url: literalUrl }),
-      expect.objectContaining({ type: HookType.Prompt, prompt: literalPrompt }),
+      expect.objectContaining({
+        type: HookType.Http,
+        url: literalUrl,
+        name: 'notify-$HOOK_TOKEN',
+        description: 'http-$HOOK_TOKEN',
+        statusMessage: 'called-$HOOK_TOKEN',
+        if: '$HOOK_TOKEN',
+        allowedEnvVars: ['R8_$HOOK_TOKEN'],
+      }),
+      expect.objectContaining({
+        type: HookType.Prompt,
+        prompt: literalPrompt,
+        name: 'prompt-$HOOK_TOKEN',
+        description: 'prompt-$HOOK_TOKEN',
+        statusMessage: 'done-$HOOK_TOKEN',
+        model: 'model-$HOOK_TOKEN',
+      }),
+      expect.objectContaining({
+        type: HookType.Function,
+        id: 'function-$HOOK_TOKEN',
+        name: 'function-$HOOK_TOKEN',
+        errorMessage: 'error-$HOOK_TOKEN',
+      }),
     ]);
     for (const hook of resolved.hooks.Notification?.[0]?.hooks ?? []) {
-      expect(computeHookKey('Notification', undefined, hook)).toBe(
-        computeHookKey('Notification', undefined, {
-          type: hook.type,
-          ...(hook.type === HookType.Http
-            ? { url: hook.url }
-            : { prompt: (hook as { prompt?: string }).prompt }),
-        }),
+      const matcher = resolved.hooks.Notification?.[0]?.matcher;
+      const canonical =
+        hook.type === HookType.Http
+          ? { type: hook.type, url: hook.url }
+          : hook.type === HookType.Prompt
+            ? { type: hook.type, prompt: hook.prompt }
+            : { type: hook.type, id: hook.id };
+      expect(computeHookKey('Notification', matcher, hook)).toBe(
+        computeHookKey('Notification', matcher, canonical),
       );
     }
   });
