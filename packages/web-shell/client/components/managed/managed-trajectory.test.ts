@@ -735,13 +735,20 @@ describe('guard pins (verify round-2 survivors)', () => {
   });
 
   it.each([['-5'], [String(Number.MAX_SAFE_INTEGER + 1)]])(
-    'refuses a %s duration measurement',
+    'refuses a %s duration measurement at the frame layer',
     async (duration) => {
       const page = await pageWith(
         completion('completed'),
         vi.fn(async () => toolsPage([measured('call-1', duration)])),
       );
-      expect(toolRow(page.events)?.timing).toBeUndefined();
+      // Assert on the raw frames: the SDK reducer also rejects negative
+      // durations downstream, so a panel-level assertion would survive the
+      // adapter guard's mutation.
+      expect(
+        page.events.some((frame) =>
+          JSON.stringify(frame.data).includes('"timing"'),
+        ),
+      ).toBe(false);
     },
   );
 
@@ -756,6 +763,27 @@ describe('guard pins (verify round-2 survivors)', () => {
   });
 
   it('keeps the newest measurement when the same call appears on two pages', async () => {
+    // Two timed calls: the first page covers only one, so the walk must read
+    // the second page — a single-call fixture would early-stop and never
+    // exercise the dedupe guard.
+    const events = [
+      ...completion('completed'),
+      event(8, 'tool_requested', {
+        toolCallId: 'call-2',
+        toolName: 'grep',
+        status: 'pending',
+      }),
+      event(9, 'tool_started', {
+        toolCallId: 'call-2',
+        toolName: 'grep',
+        status: 'in_progress',
+      }),
+      event(10, 'tool_completed', {
+        toolCallId: 'call-2',
+        toolName: 'grep',
+        status: 'completed',
+      }),
+    ];
     const listActivity = vi
       .fn()
       .mockResolvedValueOnce(
@@ -764,9 +792,27 @@ describe('guard pins (verify round-2 survivors)', () => {
           nextCursor: 'older',
         }),
       )
-      .mockResolvedValueOnce(toolsPage([measured('call-1', '5')]));
-    const page = await pageWith(completion('completed'), listActivity);
-    expect(toolRow(page.events)?.timing?.durationMs).toBe(77);
+      .mockResolvedValueOnce(
+        toolsPage([
+          measured('call-1', '5'),
+          // The measurement's tool name must agree with the transcript block's
+          // (buildTrajectory refuses mismatched claims); production derives
+          // both from the same tool.
+          measured('call-2', '9', { toolName: 'grep' }),
+        ]),
+      );
+    const page = await pageWith(events, listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(2);
+    const durations = new Map(
+      buildTrajectory(projectTrajectoryWindow(page.events)).rows.flatMap(
+        (row) =>
+          row.kind === 'tool'
+            ? [[row.block.toolCallId, row.timing?.durationMs] as const]
+            : [],
+      ),
+    );
+    expect(durations.get('call-1')).toBe(77);
+    expect(durations.get('call-2')).toBe(9);
   });
 
   it('stops on a non-tools activity page', async () => {
