@@ -118,6 +118,30 @@ export function HookConfigDetailStep({
         </Box>
       )}
 
+      {hookConfig.health && hookConfig.health.status !== 'ok' && (
+        <Box>
+          <Box width={labelWidth}>
+            <Text color={theme.text.secondary}>{t('Health:')}</Text>
+          </Box>
+          <Text color={theme.status.error}>
+            {`[${hookConfig.health.status}] ${hookConfig.health.message ?? ''}`}
+          </Text>
+        </Box>
+      )}
+
+      {(hookConfig.disabledByList || hookConfig.disabledByConfig) && (
+        <Box>
+          <Box width={labelWidth}>
+            <Text color={theme.text.secondary}>{t('Status:')}</Text>
+          </Box>
+          <Text color={theme.status.warning}>
+            {hookConfig.disabledByList
+              ? t('disabled (hooks.disabled)')
+              : t('disabled (enabled: false)')}
+          </Text>
+        </Box>
+      )}
+
       {hookConfig.config.name && (
         <Box>
           <Box width={labelWidth}>
@@ -191,6 +215,12 @@ export function HookConfigDetailStep({
 
       <Box marginTop={1}>
         <Text color={theme.text.secondary}>
+          {t('Press Space or d to toggle this hook.')}
+        </Text>
+      </Box>
+
+      <Box marginTop={1}>
+        <Text color={theme.text.secondary}>
           {t(
             'To modify or remove this hook, edit settings.json directly or ask Qwen to help.',
           )}
@@ -198,7 +228,9 @@ export function HookConfigDetailStep({
       </Box>
 
       <Box marginTop={1}>
-        <Text color={theme.text.secondary}>{t('Esc to go back')}</Text>
+        <Text color={theme.text.secondary}>
+          {t('Space or d to toggle · Esc to go back')}
+        </Text>
       </Box>
     </Box>
   );

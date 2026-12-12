@@ -788,8 +788,6 @@ export default {
   'No hook events found.': 'Nenhum evento de hook encontrado.',
   '{{count}} hook configured': '{{count}} hook configurado',
   '{{count}} hooks configured': '{{count}} hooks configurados',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'Este menu é somente leitura. Para adicionar ou modificar hooks, edite settings.json diretamente ou pergunte ao Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Reabra este menu para recarregar as definições dos hooks.',
   'Hook controls and HTTP security settings require a restart.':
@@ -2320,4 +2318,85 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     'As alterações do gerenciador de habilidades automáticas estão disponíveis apenas em espaços de trabalho confiáveis. Marque esta pasta como confiável usando `/trust` e tente novamente.',
   'Kept model as {{model}}': 'Modelo mantido como {{model}}',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" corresponde a mais de um hook: {{candidates}}',
+  'No hook matches "{{target}}".': 'Nenhum hook corresponde a "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+    'Estado dos hooks: {{total}} configurados, {{broken}} quebrados, {{warning}} avisos.',
+  'No hook problems found.': 'Nenhum problema de hook encontrado.',
+  'Disable: /hooks disable {{key}}': 'Desativar: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Desativar todos os hooks quebrados: /hooks disable --broken',
+  'No broken hooks found.': 'Nenhum hook quebrado encontrado.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    '{{count}} hooks quebrados desativados nas configurações do usuário.',
+  'A target is required, or use --broken or --all.':
+    'Um alvo é necessário, ou use --broken ou --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '{{key}} adicionado a hooks.disabled nas configurações do usuário.',
+  'disableAllHooks set to false in user settings.':
+    'disableAllHooks definido como false nas configurações do usuário.',
+  'Another scope overrides disableAllHooks with false.':
+    'Outro escopo substitui disableAllHooks por false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks definido como true nas configurações do usuário.',
+  'Another scope still sets disableAllHooks: true.':
+    'Outro escopo ainda define disableAllHooks: true.',
+  'A target is required, or use --all.': 'Um alvo é necessário, ou use --all.',
+  'Removed {{key}} from hooks.disabled in user settings.':
+    '{{key}} removido de hooks.disabled nas configurações do usuário.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Ainda desativado por hooks.disabled em: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'Falha ao atualizar os hooks: {{error}}',
+  'Hook definitions reloaded.': 'Definições de hooks recarregadas.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Os hooks foram salvos, mas o recarregamento falhou: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Os hooks de sessão não podem ser alternados: são registrados apenas para esta sessão.',
+  'Hook enabled in {{scopes}} settings.':
+    'Hook ativado nas configurações de {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook desativado nas configurações de {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'hooks.disabled alterado nas configurações de {{scopes}}.',
+  'All hooks are disabled by disableAllHooks.':
+    'Todos os hooks estão desativados por disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Workspace is untrusted: its hooks are listed but do not run.',
+  'Already present in hooks.disabled in user settings: {{key}}.':
+    'Already present in hooks.disabled in user settings: {{key}}.',
+  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
+    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'All hooks are still disabled by disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}': 'Falha ao alternar o hook: {{error}}',
+  'disabled (hooks.disabled)': 'desativado (hooks.disabled)',
+  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Espaço ou d para alternar · Enter para selecionar · Esc para voltar',
+  'Health:': 'Estado:',
+  'Press Space or d to toggle this hook.':
+    'Pressione Espaço ou d para alternar este hook.',
+  'Space or d to toggle · Esc to go back':
+    'Espaço ou d para alternar · Esc para voltar',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'Para adicionar ou modificar hooks, edite settings.json diretamente ou pergunte ao Qwen Code.',
 };

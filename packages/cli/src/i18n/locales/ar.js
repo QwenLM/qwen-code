@@ -1208,8 +1208,6 @@ export default {
   'No hook events found.': 'لم يتم العثور على أحداث خطافات.',
   '{{count}} hook configured': '{{count}} خطاف مهيّأ',
   '{{count}} hooks configured': '{{count}} خطافات مهيّأة',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'هذه القائمة للقراءة فقط. لإضافة الخطافات أو تعديلها، عدّل settings.json مباشرة أو اطلب من Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'أعد فتح هذه القائمة لإعادة تحميل تعريفات الخطافات.',
   'Hook controls and HTTP security settings require a restart.':
@@ -3010,4 +3008,82 @@ export default {
     'نصيحة: استخدم ‎/btw لطرح سؤال جانبي سريع دون مقاطعة العمل الحالي',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(حاول النموذج استدعاء {{tool}} بدلاً من الإجابة مباشرة. جرّب إعادة الصياغة أو اطرح السؤال في المحادثة الرئيسية.)',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" يطابق أكثر من خطاف: {{candidates}}',
+  'No hook matches "{{target}}".': 'لا يوجد خطاف يطابق "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+    'حالة الخطافات: {{total}} مُهيأة، {{broken}} معطلة، {{warning}} تحذيرات.',
+  'No hook problems found.': 'لم يتم العثور على مشاكل في الخطافات.',
+  'Disable: /hooks disable {{key}}': 'تعطيل: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'تعطيل كل الخطافات المعطلة: /hooks disable --broken',
+  'No broken hooks found.': 'لم يتم العثور على خطافات معطلة.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'تم تعطيل {{count}} خطاف معطل في إعدادات المستخدم.',
+  'A target is required, or use --broken or --all.':
+    'يلزم تحديد هدف، أو استخدم --broken أو --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    'تمت إضافة {{key}} إلى hooks.disabled في إعدادات المستخدم.',
+  'disableAllHooks set to false in user settings.':
+    'تم ضبط disableAllHooks على false في إعدادات المستخدم.',
+  'Another scope overrides disableAllHooks with false.':
+    'يمنح نطاق آخر disableAllHooks القيمة false.',
+  'disableAllHooks set to true in user settings.':
+    'تم ضبط disableAllHooks على true في إعدادات المستخدم.',
+  'Another scope still sets disableAllHooks: true.':
+    'نطاق آخر لا يزال يضبط disableAllHooks: true.',
+  'A target is required, or use --all.': 'يلزم تحديد هدف، أو استخدم --all.',
+  'Removed {{key}} from hooks.disabled in user settings.':
+    'تمت إزالة {{key}} من hooks.disabled في إعدادات المستخدم.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'لا يزال معطلاً بواسطة hooks.disabled في: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'فشل تحديث الخطافات: {{error}}',
+  'Hook definitions reloaded.': 'تمت إعادة تحميل تعريفات الخطافات.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'تم حفظ الخطافات، لكن إعادة التحميل فشلت: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'لا يمكن تبديل خطافات الجلسة: فهي مسجلة لهذه الجلسة فقط.',
+  'Hook enabled in {{scopes}} settings.':
+    'تم تمكين الخطاف في إعدادات {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'تم تعطيل الخطاف في إعدادات {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'تم تغيير hooks.disabled في إعدادات {{scopes}}.',
+  'All hooks are disabled by disableAllHooks.':
+    'يتم تعطيل جميع الخطافات بواسطة disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Workspace is untrusted: its hooks are listed but do not run.',
+  'Already present in hooks.disabled in user settings: {{key}}.':
+    'Already present in hooks.disabled in user settings: {{key}}.',
+  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
+    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'All hooks are still disabled by disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}': 'فشل تبديل الخطاف: {{error}}',
+  'disabled (hooks.disabled)': 'معطل (hooks.disabled)',
+  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'مسافة أو d للتبديل · Enter للاختيار · Esc للرجوع',
+  'Press Space or d to toggle this hook.': 'اضغط مسافة أو d لتبديل هذا الخطاف.',
+  'Space or d to toggle · Esc to go back': 'مسافة أو d للتبديل · Esc للرجوع',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'لإضافة الخطافات أو تعديلها، عدّل settings.json مباشرة أو اطلب من Qwen Code.',
 };

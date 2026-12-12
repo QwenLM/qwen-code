@@ -22,9 +22,9 @@ export const commandMetadata = {
     describe: 'Configure authentication (removed)',
   },
   hooks: {
-    command: 'hooks',
+    command: 'hooks <command>',
     aliases: ['hook'],
-    describe: 'Manage Qwen Code hooks (use /hooks in interactive mode).',
+    describe: 'List, diagnose, disable, enable and remove hooks.',
   },
   channel: {
     command: 'channel',

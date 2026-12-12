@@ -971,7 +971,10 @@ describe('runCliEntry', () => {
     expect(helpText).toContain('Launch Qwen Code CLI');
     expect(helpText).toContain('[default]');
     expect(helpText).toContain('Positional prompt.');
-    expect(helpText).toContain('Manage Qwen Code hooks');
+    expect(helpText).toContain('hooks <command>');
+    expect(helpText).toContain(
+      'List, diagnose, disable, enable and remove hooks.',
+    );
     expect(helpText).toContain('Manage MCP servers');
     expect(helpText).toContain('Run Qwen Code as a local HTTP daemon');
     expect(helpText).toContain('--model');

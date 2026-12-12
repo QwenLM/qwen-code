@@ -35,8 +35,8 @@ const expected = [
   },
   {
     key: 'hooks',
-    command: 'hooks',
-    describe: 'Manage Qwen Code hooks (use /hooks in interactive mode).',
+    command: 'hooks <command>',
+    describe: 'List, diagnose, disable, enable and remove hooks.',
     aliases: ['hook'],
   },
   {

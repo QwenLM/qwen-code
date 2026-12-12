@@ -1215,8 +1215,6 @@ export default {
   'No hook events found.': 'No hook events found.',
   '{{count}} hook configured': '{{count}} hook configured',
   '{{count}} hooks configured': '{{count}} hooks configured',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Reopen this menu to reload hook definitions.',
   'Hook controls and HTTP security settings require a restart.':
@@ -3068,4 +3066,84 @@ export default {
     'Tip: Use /btw to ask a quick side question without interrupting the current work',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]',
+  'Remove: /hooks remove {{target}}': 'Remove: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Per-hook switches persist settings; they do not guarantee an immediate live-session change.',
+  'A target is required.': 'A target is required.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'System hooks live in an administrator-owned settings file and cannot be removed here.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+  'Removed {{key}} from {{scope}} settings.':
+    'Removed {{key}} from {{scope}} settings.',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" matches more than one hook: {{candidates}}',
+  'No hook matches "{{target}}".': 'No hook matches "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+    'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.',
+  'No hook problems found.': 'No hook problems found.',
+  'Disable: /hooks disable {{key}}': 'Disable: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Disable every broken hook: /hooks disable --broken',
+  'No broken hooks found.': 'No broken hooks found.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'Disabled {{count}} broken hook(s) in user settings.',
+  'A target is required, or use --broken or --all.':
+    'A target is required, or use --broken or --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    'Added {{key}} to hooks.disabled in user settings.',
+  'disableAllHooks set to false in user settings.':
+    'disableAllHooks set to false in user settings.',
+  'Another scope overrides disableAllHooks with false.':
+    'Another scope overrides disableAllHooks with false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks set to true in user settings.',
+  'Another scope still sets disableAllHooks: true.':
+    'Another scope still sets disableAllHooks: true.',
+  'A target is required, or use --all.': 'A target is required, or use --all.',
+  'Removed {{key}} from hooks.disabled in user settings.':
+    'Removed {{key}} from hooks.disabled in user settings.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Still disabled by hooks.disabled in: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'Failed to update hooks: {{error}}',
+  'Hook definitions reloaded.': 'Hook definitions reloaded.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Hooks were saved, but reloading failed: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Session hooks cannot be toggled: they are registered for this session only.',
+  'Hook enabled in {{scopes}} settings.':
+    'Hook enabled in {{scopes}} settings.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook disabled in {{scopes}} settings.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'Changed hooks.disabled in {{scopes}} settings.',
+  'All hooks are disabled by disableAllHooks.':
+    'All hooks are disabled by disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'Workspace is untrusted: its hooks are listed but do not run.',
+  'Already present in hooks.disabled in user settings: {{key}}.':
+    'Already present in hooks.disabled in user settings: {{key}}.',
+  'No matching entry for {{key}} was found in hooks.disabled in user settings.':
+    'No matching entry for {{key}} was found in hooks.disabled in user settings.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'All hooks are still disabled by disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}': 'Failed to toggle hook: {{error}}',
+  'disabled (hooks.disabled)': 'disabled (hooks.disabled)',
+  'disabled (enabled: false)': 'disabled (enabled: false)',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Space or d to toggle · Enter to select · Esc to go back',
+  'Press Space or d to toggle this hook.':
+    'Press Space or d to toggle this hook.',
+  'Space or d to toggle · Esc to go back':
+    'Space or d to toggle · Esc to go back',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'To add or modify hooks, edit settings.json directly or ask Qwen Code.',
 };

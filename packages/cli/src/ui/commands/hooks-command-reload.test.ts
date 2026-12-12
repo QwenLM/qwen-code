@@ -9,17 +9,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Config, HookSystem } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   loadSettings,
   LoadedSettings,
+  SettingScope,
   type Settings,
   type SettingsFile,
 } from '../../config/settings.js';
 import { resolveHookSettingsForConfig } from '../../config/hook-settings.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
+import { appEvents, AppEvent } from '../../utils/events.js';
 import { hooksCommand } from './hooksCommand.js';
 import { MessageType } from '../types.js';
 import {
+  getProjectHooksForApproval,
   hashProjectHooks,
   loadHookApprovals,
   resetHookApprovalsForTesting,
@@ -519,6 +523,118 @@ describe('/hooks reload with real settings files', () => {
     );
   });
 
+  it('surfaces a system settings reload error on both slash paths', async () => {
+    const { settings, context } = await setup();
+    fs.writeFileSync(path.join(directory, 'system.json'), '{ not json');
+
+    const dialog = await hooksCommand.action!(context, '');
+    expect(dialog).toEqual({ type: 'dialog', dialog: 'hooks' });
+    expect(context.ui.addItem).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: MessageType.ERROR,
+        text: expect.stringContaining('System settings could not be read'),
+      }),
+      expect.any(Number),
+    );
+
+    const enabled = await hooksCommand.action!(context, 'enable --all');
+    expect(enabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining(
+        'Hooks were saved, but reloading failed',
+      ),
+    });
+    expect(enabled).not.toMatchObject({
+      type: 'message',
+      content: expect.stringContaining('Hook definitions reloaded.'),
+    });
+    expect(settings.user.originalSettings.disableAllHooks).toBe(false);
+  });
+
+  it('reports an inactive hook system instead of claiming a completed reload', async () => {
+    const { config, settings, context } = await setup();
+    fs.writeFileSync(
+      settings.user.path,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              hooks: [
+                { type: 'command', command: 'echo healthy', name: 'healthy' },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    expect(settings.reloadScopesFromDiskAtomically([SettingScope.User])).toBe(
+      true,
+    );
+    vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
+    const disabled = await hooksCommand.action!(context, 'disable healthy');
+    expect(disabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining(
+        'Hooks were saved, but reloading failed',
+      ),
+    });
+    expect(disabled).toMatchObject({
+      content: expect.stringContaining('after restarting this session'),
+    });
+    expect(disabled).not.toMatchObject({
+      content: expect.stringContaining('Hook definitions reloaded.'),
+    });
+  });
+
+  it('opens the read-only menu when an initialized all-disabled session has no hook system', async () => {
+    const { config, context } = await setup();
+    vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
+    vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(true);
+    const result = await hooksCommand.action!(context, '');
+    expect(result).toEqual({ type: 'dialog', dialog: 'hooks' });
+    expect(context.ui.addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: MessageType.ERROR }),
+      expect.any(Number),
+    );
+  });
+
+  it('hot-applies disableAllHooks on a live Config and reports drift when locked', async () => {
+    const { config, settings, context } = await setup();
+    expect(config.getDisableAllHooks()).toBe(false);
+    const disabled = await hooksCommand.action!(context, 'disable --all');
+    expect(disabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining('Hook definitions reloaded.'),
+    });
+    expect(settings.user.originalSettings.disableAllHooks).toBe(true);
+    expect(config.getDisableAllHooks()).toBe(true);
+
+    // Negative control: when the running Config refuses to change the switch
+    // (e.g. policy-locked or legacy double), report restart-required instead.
+    vi.spyOn(config, 'setDisableAllHooks').mockResolvedValue(undefined);
+    const enabled = await hooksCommand.action!(context, 'enable --all');
+    expect(enabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining('restart this session to apply it'),
+    });
+    expect(settings.user.originalSettings.disableAllHooks).toBe(false);
+    expect(config.getDisableAllHooks()).toBe(true);
+  });
+
+  it('reports a missing Config after saving rather than claiming a reload', async () => {
+    const { settings, context } = await setup();
+    context.services.config = null;
+    const disabled = await hooksCommand.action!(context, 'disable --all');
+    expect(settings.user.originalSettings.disableAllHooks).toBe(true);
+    expect(disabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining('Config not loaded.'),
+    });
+    expect(disabled).not.toMatchObject({
+      content: expect.stringContaining('Hook definitions reloaded.'),
+    });
+  });
+
   it('does not admit project hooks from an untrusted startup workspace', async () => {
     const { settings, context, entries } = await setup(false, false);
     fs.writeFileSync(
@@ -531,5 +647,497 @@ describe('/hooks reload with real settings files', () => {
     expect(entries().some(({ eventName }) => eventName === 'PostToolUse')).toBe(
       false,
     );
+  });
+
+  it('does not flag disableAllHooks drift when bare or safe mode forces hooks off', async () => {
+    const { config, context } = await setup();
+    vi.spyOn(config, 'getBareMode').mockReturnValue(true);
+    vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(true);
+    const result = await hooksCommand.action!(context, '');
+    expect(result).toEqual({ type: 'dialog', dialog: 'hooks' });
+    expect(context.ui.addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: MessageType.ERROR }),
+      expect.any(Number),
+    );
+  });
+
+  it('does not mutate approval state or emit approval events in bare, safe, locked or inactive all-disabled sessions', async () => {
+    const { config, settings, context } = await setup();
+    fs.writeFileSync(
+      settings.workspace.path,
+      JSON.stringify({ hooks: { PostToolUse: hook('echo repo-hook') } }),
+    );
+    expect(
+      settings.reloadScopesFromDiskAtomically([SettingScope.Workspace]),
+    ).toBe(true);
+
+    // Simulate an ungated bare-mode session with no active HookSystem.
+    vi.spyOn(config, 'getBareMode').mockReturnValue(true);
+    vi.spyOn(config, 'getHookSystem').mockReturnValue(undefined);
+    vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(true);
+    const emitted: unknown[] = [];
+    const onPending = () => emitted.push('pending');
+    appEvents.on(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
+    try {
+      const pendingBefore = config.isProjectHooksPendingApproval();
+      const res = await hooksCommand.action!(context, 'disable --all');
+      expect(res).toMatchObject({
+        type: 'message',
+        content: expect.stringContaining(
+          'Hooks were saved, but reloading failed',
+        ),
+      });
+      expect(config.isProjectHooksPendingApproval()).toBe(pendingBefore);
+      expect(emitted).toEqual([]);
+    } finally {
+      appEvents.off(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
+    }
+  });
+
+  it('restores rejected/approved/pending project approval before lazy HookSystem init on enable --all, and suppresses prompt on disable --all', async () => {
+    const repo = path.join(directory, 'repo');
+    const makeAllDisabledSession = async (
+      approvalDecision: 'rejected' | 'approved' | 'pending',
+      folderTrust: boolean,
+    ) => {
+      fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+      resetHookApprovalsForTesting();
+      const settings = new LoadedSettings(
+        settingsFile(path.join(directory, 'system.json'), {}),
+        settingsFile(path.join(directory, 'defaults.json'), {}),
+        settingsFile(path.join(directory, 'user/settings.json'), {
+          disableAllHooks: true,
+          hooks: { Stop: hook('echo user') },
+          security: { folderTrust: { enabled: folderTrust } },
+        }),
+        settingsFile(path.join(repo, '.qwen/settings.json'), {
+          hooks: { PreToolUse: hook('echo project') },
+        }),
+        true,
+        new Set(),
+      );
+      const approval = getProjectHooksForApproval(settings)!;
+      if (approvalDecision !== 'pending') {
+        await loadHookApprovals().setState(approval, approvalDecision);
+      }
+      const config = new Config({
+        sessionId: `hooks-lazy-${approvalDecision}`,
+        targetDir: repo,
+        cwd: repo,
+        debugMode: false,
+        folderTrust,
+        trustedFolder: true,
+        usageStatisticsEnabled: false,
+        disableAllHooks: true,
+      });
+      await config.initialize();
+      expect(config.getHookSystem()).toBeUndefined();
+      const context = createMockCommandContext();
+      context.services.config = config;
+      context.services.settings = settings;
+      return { config, settings, context };
+    };
+
+    // Arm 1A: rejected project hooks must stay blocked even in an explicitly trusted folder.
+    const rejected = await makeAllDisabledSession('rejected', true);
+    await hooksCommand.action!(rejected.context, 'enable --all');
+    expect(rejected.config.isProjectHooksRejected()).toBe(true);
+    expect(
+      rejected.config
+        .getHookSystem()
+        ?.getRegistry()
+        .getAllHooks()
+        .some((entry) => entry.source === 'project'),
+    ).toBe(false);
+
+    // Arm 1B: approved project hooks load when folderTrust is off.
+    const approved = await makeAllDisabledSession('approved', false);
+    await hooksCommand.action!(approved.context, 'enable --all');
+    expect(
+      approved.config
+        .getHookSystem()
+        ?.getRegistry()
+        .getAllHooks()
+        .some((entry) => entry.source === 'project'),
+    ).toBe(true);
+
+    // Arm 1C: pending project hooks emit approval event on enable --all,
+    // while disable --all on an active HookSystem does not emit it.
+    const pending = await makeAllDisabledSession('pending', false);
+    const emitted: string[] = [];
+    const onPending = () => emitted.push('pending');
+    appEvents.on(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
+    try {
+      await hooksCommand.action!(pending.context, 'enable --all');
+      expect(pending.config.isProjectHooksPendingApproval()).toBe(true);
+      expect(pending.config.getProjectHooksApprovalSubject()).toBeDefined();
+      expect(emitted).toEqual(['pending']);
+
+      emitted.length = 0;
+      fs.writeFileSync(
+        pending.settings.workspace.path,
+        JSON.stringify({
+          $version: 4,
+          hooks: { PreToolUse: hook('echo edited-project') },
+        }),
+      );
+      await hooksCommand.action!(pending.context, 'disable --all');
+      expect(pending.config.getDisableAllHooks()).toBe(true);
+      expect(emitted).toEqual([]);
+    } finally {
+      appEvents.off(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
+    }
+
+    // Policy-locked retry & rejection rollback: repeated enable --all calls or
+    // a rejecting setDisableAllHooks must never leave pendingApproval/subject set.
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const lockedSettings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: { PreToolUse: hook('echo locked-project') },
+      }),
+      true,
+      new Set(),
+    );
+    const lockedConfig = new Config({
+      sessionId: 'hooks-locked-retry',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: true,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+    });
+    await lockedConfig.initialize();
+    const lockedCtx = createMockCommandContext();
+    lockedCtx.services.config = lockedConfig;
+    lockedCtx.services.settings = lockedSettings;
+    await hooksCommand.action!(lockedCtx, 'enable --all');
+    await hooksCommand.action!(lockedCtx, 'enable --all');
+    expect(lockedConfig.isProjectHooksPendingApproval()).toBe(false);
+    expect(lockedConfig.getProjectHooksApprovalSubject()).toBeUndefined();
+    // A refused toggle must leave the configured listing intact, not wipe it.
+    expect(lockedConfig.getHookSystem()).toBeUndefined();
+    expect(lockedConfig.getUserHooks()).toBeDefined();
+
+    vi.spyOn(lockedConfig, 'setDisableAllHooks').mockRejectedValueOnce(
+      new Error('init failed'),
+    );
+    await hooksCommand.action!(lockedCtx, 'enable --all');
+    expect(lockedConfig.isProjectHooksPendingApproval()).toBe(false);
+    expect(lockedConfig.getProjectHooksApprovalSubject()).toBeUndefined();
+    expect(lockedConfig.getHookSystem()).toBeUndefined();
+    expect(lockedConfig.getUserHooks()).toBeDefined();
+
+    // A real loadCliConfig session carries projectHooksApprovalSubject even
+    // when the gate is off (locked/sandbox/all-disabled). A refused enable
+    // must preserve that subject and never flip the session pending or gated.
+    const realSubject = getProjectHooksForApproval(lockedSettings);
+    expect(realSubject).toBeDefined();
+    const realConfig = new Config({
+      sessionId: 'hooks-locked-real-subject',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: true,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      projectHooksApprovalSubject: realSubject,
+    });
+    await realConfig.initialize();
+    expect(realConfig.getProjectHooksApprovalSubject()).toBeDefined();
+    expect(realConfig.isProjectHooksApprovalGated()).toBe(false);
+    const realCtx = createMockCommandContext();
+    realCtx.services.config = realConfig;
+    realCtx.services.settings = lockedSettings;
+    await hooksCommand.action!(realCtx, 'enable --all');
+    expect(realConfig.isProjectHooksPendingApproval()).toBe(false);
+    expect(realConfig.isProjectHooksApprovalGated()).toBe(false);
+    expect(realConfig.getProjectHooksApprovalSubject()).toEqual(realSubject);
+    expect(realConfig.getHookSystem()).toBeUndefined();
+    expect(realConfig.getUserHooks()).toBeDefined();
+
+    // Transient init failure on an unlocked, untrusted session must leave the
+    // gate exactly as startup so a later direct setDisableAllHooks(false)
+    // still withholds the unapproved project block.
+    const transientConfig = new Config({
+      sessionId: 'hooks-transient-init-fail',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: true,
+      trustedFolder: false,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+    });
+    await transientConfig.initialize();
+    const transientCtx = createMockCommandContext();
+    transientCtx.services.config = transientConfig;
+    transientCtx.services.settings = lockedSettings;
+    vi.spyOn(transientConfig, 'setDisableAllHooks').mockRejectedValueOnce(
+      new Error('transient init failure'),
+    );
+    await hooksCommand.action!(transientCtx, 'enable --all');
+    expect(transientConfig.isProjectHooksPendingApproval()).toBe(false);
+    expect(transientConfig.getProjectHooks()).toBeUndefined();
+    expect(transientConfig.getUserHooks()).toBeDefined();
+    await transientConfig.setDisableAllHooks(false);
+    expect(
+      transientConfig
+        .getHookSystem()
+        ?.getRegistry()
+        .getAllHooks()
+        .some((entry) => entry.source === 'project'),
+    ).toBe(false);
+  });
+
+  it('loads approved project hooks when command-line YOLO hot-enables from disableAllHooks', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: { PreToolUse: hook('echo approved-project') },
+      }),
+      true,
+      new Set(),
+    );
+    const approval = getProjectHooksForApproval(settings)!;
+    await loadHookApprovals().setState(approval, 'approved');
+    const config = new Config({
+      sessionId: 'hooks-yolo-approved',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: false,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      approvalMode: ApprovalMode.YOLO,
+      projectHooksYoloExempt: true,
+      projectHooksApprovalSubject: approval,
+    });
+    await config.initialize();
+    expect(config.getHookSystem()).toBeUndefined();
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(
+      config
+        .getHookSystem()
+        ?.getRegistry()
+        .getAllHooks()
+        .some((entry) => entry.source === 'project'),
+    ).toBe(true);
+  });
+
+  it('a refused lazy enable restores the startup project block, not a newly changed disk block under the stale gate', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const workspacePath = path.join(repo, '.qwen/settings.json');
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(workspacePath, {
+        hooks: { PreToolUse: hook('echo h1-approved') },
+      }),
+      true,
+      new Set(),
+    );
+    const config = new Config({
+      sessionId: 'hooks-locked-stale-gate',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: true,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      projectHooks: { PreToolUse: hook('echo h1-approved') },
+      projectHooksApproved: true,
+      projectHooksPendingApproval: false,
+    });
+    await config.initialize();
+    const startupProjectHooks = config.getProjectHooks();
+    expect(startupProjectHooks).toBeDefined();
+    // The repository block changes to an unreviewed one after startup.
+    fs.writeFileSync(
+      workspacePath,
+      JSON.stringify({
+        $version: 4,
+        hooks: { PreToolUse: hook('echo h2-unreviewed') },
+      }),
+    );
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(config.getHookSystem()).toBeUndefined();
+    expect(config.getProjectHooks()).toEqual(startupProjectHooks);
+    expect(JSON.stringify(config.getProjectHooks())).not.toContain(
+      'h2-unreviewed',
+    );
+    expect(config.getUserHooks()).toBeDefined();
+  });
+
+  it('never promotes the display-only untrusted workspace block into projectHooks on a failed lazy enable', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const rawRepoHooks = { PreToolUse: hook('echo untrusted-repo') };
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+        security: { folderTrust: { enabled: true } },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: rawRepoHooks,
+      }),
+      false,
+      new Set(),
+    );
+    const config = new Config({
+      sessionId: 'hooks-untrusted-displayonly',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: true,
+      trustedFolder: false,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      projectHooks: undefined,
+      projectHooksDisplayOnly: rawRepoHooks,
+      projectHooksPendingApproval: false,
+    });
+    await config.initialize();
+    expect(config.getProjectHooks()).toBeUndefined();
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(config.getHookSystem()).toBeUndefined();
+    expect(config.getProjectHooks()).toBeUndefined();
+    expect(config.getUserHooks()).toBeDefined();
+  });
+
+  it('keeps an approved project block on a locked command-line YOLO session after a refused enable', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: { PreToolUse: hook('echo yolo-approved') },
+      }),
+      true,
+      new Set(),
+    );
+    const approval = getProjectHooksForApproval(settings)!;
+    await loadHookApprovals().setState(approval, 'approved');
+    const config = new Config({
+      sessionId: 'hooks-locked-yolo-approved',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: false,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      approvalMode: ApprovalMode.YOLO,
+      projectHooksYoloExempt: true,
+      projectHooks: { PreToolUse: hook('echo yolo-approved') },
+      projectHooksApproved: true,
+      projectHooksPendingApproval: false,
+      projectHooksApprovalSubject: approval,
+    });
+    await config.initialize();
+    const startupProjectHooks = config.getProjectHooks();
+    expect(startupProjectHooks).toBeDefined();
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(config.getHookSystem()).toBeUndefined();
+    expect(config.getProjectHooks()).toEqual(startupProjectHooks);
+  });
+
+  it('a failed lazy enable never approves a withheld startup block using a different disk block decision', async () => {
+    const repo = path.join(directory, 'repo');
+    fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+    resetHookApprovalsForTesting();
+    // The disk now holds block B, which carries an approved decision.
+    const settings = new LoadedSettings(
+      settingsFile(path.join(directory, 'system.json'), {}),
+      settingsFile(path.join(directory, 'defaults.json'), {}),
+      settingsFile(path.join(directory, 'user/settings.json'), {
+        disableAllHooks: true,
+        hooks: { Stop: hook('echo user') },
+      }),
+      settingsFile(path.join(repo, '.qwen/settings.json'), {
+        hooks: { PreToolUse: hook('echo block-b-approved') },
+      }),
+      true,
+      new Set(),
+    );
+    const approvalB = getProjectHooksForApproval(settings)!;
+    await loadHookApprovals().setState(approvalB, 'approved');
+    // The session started with a different, explicitly rejected block A.
+    const config = new Config({
+      sessionId: 'hooks-rejected-startup-block',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: false,
+      trustedFolder: false,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      projectHooks: { PreToolUse: hook('echo block-a-rejected') },
+      projectHooksPendingApproval: true,
+      projectHooksRejected: true,
+    });
+    await config.initialize();
+    expect(config.getProjectHooks()).toBeUndefined();
+    expect(config.isProjectHooksRejected()).toBe(true);
+    const context = createMockCommandContext();
+    context.services.config = config;
+    context.services.settings = settings;
+    await hooksCommand.action!(context, 'enable --all');
+    expect(config.getHookSystem()).toBeUndefined();
+    expect(config.isProjectHooksRejected()).toBe(true);
+    expect(config.isProjectHooksPendingApproval()).toBe(true);
+    expect(config.getProjectHooks()).toBeUndefined();
   });
 });
