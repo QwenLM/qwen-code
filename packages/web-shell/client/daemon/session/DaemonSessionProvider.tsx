@@ -2483,15 +2483,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 );
                 return;
               }
-              // Fetch skills alongside providers so skill-backed slash
-              // commands (e.g. /review) can autocomplete before the first
-              // prompt. Both are session-less workspace queries; the
-              // session-scoped supported-commands snapshot (which also carries
-              // custom/MCP/workflow commands) still lands once the first prompt
-              // creates a session.
+              // Prefetch skills for slash autocomplete before the first prompt.
               const [providerResult, skillsResult, acpStatusResult, gitResult] =
                 await Promise.allSettled([
-                  client.workspaceProviders(),
+                  effectWorkspaceCwd && effectWorkspaceCwd !== caps.workspaceCwd
+                    ? client
+                        .workspaceByCwd(effectWorkspaceCwd)
+                        .workspaceProviders()
+                    : client.workspaceProviders(),
                   prefetchSkills
                     ? skillsRuntimeClient
                       ? skillsRuntimeClient.workspaceConfigSkills()
@@ -2508,6 +2507,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       : client.workspaceGit()
                     : Promise.resolve(undefined),
                 ]);
+              if (disposed || abort.signal.aborted) return;
               if (providerResult.status === 'rejected') {
                 console.warn(
                   '[DaemonSessionProvider] workspaceProviders failed in deferred connect:',
