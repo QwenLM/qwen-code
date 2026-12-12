@@ -25,6 +25,19 @@ import {
   summarizeUsageTranscriptsWithRust,
 } from './usage-scanner.js';
 
+it('imports the usage scanner without creating a readline interface', async () => {
+  const createInterface = vi.fn(() => ({ close: vi.fn() }));
+  vi.resetModules();
+  vi.doMock('node:readline', () => ({ default: { createInterface } }));
+  try {
+    await import('./usage-scanner.js');
+    expect(createInterface).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock('node:readline');
+    vi.resetModules();
+  }
+});
+
 const describeWithBinary =
   resolveSessionScanner() !== undefined ? describe : describe.skip;
 
