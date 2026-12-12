@@ -66,7 +66,8 @@ export interface NewSessionSuggestionState {
 
 export interface UseNewSessionSuggestionOptions {
   enabled: boolean;
-  messages: Message[];
+  messages?: readonly Message[];
+  getMessages?: () => readonly Message[];
   sessionId?: string;
   contextUsageRatio: number;
   isRunning: boolean;
@@ -100,7 +101,7 @@ type VisibleConversationMessage = Extract<
 };
 
 function summarizeMessages(
-  messages: Message[],
+  messages: readonly Message[],
 ): Array<{ role: 'user' | 'assistant'; text: string }> {
   const visible = messages.filter(
     (message): message is VisibleConversationMessage =>
@@ -193,6 +194,7 @@ function parseDecision(text: string): ComposerSuggestionDecision | null {
 export function useNewSessionSuggestion({
   enabled,
   messages,
+  getMessages,
   sessionId,
   contextUsageRatio,
   isRunning,
@@ -209,10 +211,14 @@ export function useNewSessionSuggestion({
   const suggestionRef = useRef<NewSessionSuggestionState | null>(null);
   const latestSessionIdRef = useRef(sessionId);
 
-  const recentMessages = useMemo(() => summarizeMessages(messages), [messages]);
+  const recentMessages = useMemo(
+    () => (messages ? summarizeMessages(messages) : null),
+    [messages],
+  );
   const optionsRef = useRef({
     enabled,
     recentMessages,
+    getMessages,
     sessionId,
     contextUsageRatio,
     isRunning,
@@ -223,6 +229,7 @@ export function useNewSessionSuggestion({
   optionsRef.current = {
     enabled,
     recentMessages,
+    getMessages,
     sessionId,
     contextUsageRatio,
     isRunning,
@@ -262,7 +269,8 @@ export function useNewSessionSuggestion({
       clearPending();
       const {
         enabled: currentEnabled,
-        recentMessages: currentRecentMessages,
+        recentMessages: currentMemoizedMessages,
+        getMessages: currentGetMessages,
         sessionId: currentSessionId,
         contextUsageRatio: currentContextUsageRatio,
         isRunning: currentIsRunning,
@@ -284,6 +292,9 @@ export function useNewSessionSuggestion({
         clearSuggestion();
         return;
       }
+      const currentRecentMessages =
+        currentMemoizedMessages ??
+        summarizeMessages(currentGetMessages ? currentGetMessages() : []);
       const allowBtw =
         currentHasAttachments === false &&
         currentRecentMessages.length >= MIN_BTW_MESSAGE_COUNT;
