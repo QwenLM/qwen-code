@@ -9,6 +9,7 @@ import request from 'supertest';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import { needsMcpServerMutationLock } from './workspace-settings.js';
 import {
   makeApp,
   makeQualifiedApp,
@@ -27,6 +28,27 @@ beforeEach(() => {
     workspace: { settings: {} },
     forScope: vi.fn().mockReturnValue({ settings: {} }),
   } as never);
+});
+
+describe('needsMcpServerMutationLock', () => {
+  it('locks only MCP-server mutations, including unset of mcpServers itself', () => {
+    expect(needsMcpServerMutationLock(undefined, 'unset', 'mcpServers')).toBe(
+      true,
+    );
+    expect(needsMcpServerMutationLock(undefined, 'unset', 'ui.theme')).toBe(
+      false,
+    );
+    expect(
+      needsMcpServerMutationLock(
+        { operation: 'set', name: 'demo' },
+        'set',
+        'mcpServers',
+      ),
+    ).toBe(true);
+    expect(needsMcpServerMutationLock(undefined, 'set', 'ui.theme')).toBe(
+      false,
+    );
+  });
 });
 
 describe('DELETE /workspace/settings', () => {
@@ -247,7 +269,9 @@ describe('DELETE /workspace/settings', () => {
     expect(nullScope.body.code).toBe('invalid_scope');
 
     const nullKey = await request(app)
-      .delete('/workspace/settings?scope=user')
+      // The query carries a valid fallback key, so a nullish-coalescing read
+      // would persist it instead of refusing — that is what this pins.
+      .delete('/workspace/settings?scope=user&key=ui.theme')
       .send({ key: null });
     expect(nullKey.status).toBe(400);
     expect(nullKey.body.code).toBe('invalid_key');
@@ -255,13 +279,21 @@ describe('DELETE /workspace/settings', () => {
     expect(persistSetting).not.toHaveBeenCalled();
   });
 
-  it('does not read targets from the query for set requests', async () => {
+  it('does not read scope or key from the query for set requests', async () => {
     const { app, persistSetting } = makeApp();
-    const res = await request(app)
+    const queryScope = await request(app)
       .post('/workspace/settings?scope=user&key=ui.theme')
       .send({ value: 'Qwen Dark' });
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe('invalid_scope');
+    expect(queryScope.status).toBe(400);
+    expect(queryScope.body.code).toBe('invalid_scope');
+
+    // A valid body scope still leaves key unset; a query key must not rescue
+    // it, otherwise POST silently gains a key-resolution contract.
+    const queryKey = await request(app)
+      .post('/workspace/settings?key=ui.theme')
+      .send({ scope: 'user', value: 'Qwen Dark' });
+    expect(queryKey.status).toBe(400);
+    expect(queryKey.body.code).toBe('invalid_key');
     expect(persistSetting).not.toHaveBeenCalled();
   });
 
@@ -600,7 +632,9 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     expect(nullScope.body.code).toBe('invalid_scope');
 
     const nullKey = await request(app)
-      .delete('/workspaces/secondary/settings?scope=workspace')
+      // Same fixture correction as on the primary route: without a valid key
+      // in the query the fallback is undefined and the test proves nothing.
+      .delete('/workspaces/secondary/settings?scope=workspace&key=ui.theme')
       .send({ key: null });
     expect(nullKey.status).toBe(400);
     expect(nullKey.body.code).toBe('invalid_key');
@@ -616,13 +650,19 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     expect(untrusted.persistSetting).not.toHaveBeenCalled();
   });
 
-  it('does not read targets from the query for qualified set requests', async () => {
+  it('does not read scope or key from the query for qualified set requests', async () => {
     const { app, persistSetting } = makeQualifiedApp();
-    const res = await request(app)
+    const queryScope = await request(app)
       .post('/workspaces/secondary/settings?scope=workspace&key=ui.theme')
       .send({ value: 'Qwen Dark' });
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe('invalid_scope');
+    expect(queryScope.status).toBe(400);
+    expect(queryScope.body.code).toBe('invalid_scope');
+
+    const queryKey = await request(app)
+      .post('/workspaces/secondary/settings?key=ui.theme')
+      .send({ scope: 'workspace', value: 'Qwen Dark' });
+    expect(queryKey.status).toBe(400);
+    expect(queryKey.body.code).toBe('invalid_key');
     expect(persistSetting).not.toHaveBeenCalled();
   });
 

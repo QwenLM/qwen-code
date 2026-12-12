@@ -126,8 +126,18 @@ const LIVE_MANAGED_SETTINGS = new Set<string>(LIVE_WEB_SHELL_SETTINGS);
 // The primary /workspace/settings route may write the global user scope
 // (~/.qwen/settings.json). The trust-gated workspace-qualified route stays
 // workspace-only by design.
-const VALID_WRITE_SCOPES = new Set(['workspace', 'user']);
-const QUALIFIED_WRITE_SCOPES = new Set(['workspace']);
+const VALID_WRITE_SCOPES = new Set(['workspace', 'user'] as const);
+const QUALIFIED_WRITE_SCOPES = new Set(['workspace'] as const);
+type SettingWriteScope =
+  typeof VALID_WRITE_SCOPES extends ReadonlySet<infer T> ? T : never;
+// Derives the union from the route's own accepted scopes rather than from the
+// SDK declaration, so narrowing the SDK union still makes a call site invalid.
+function isSettingWriteScope(value: unknown): value is SettingWriteScope {
+  return (
+    typeof value === 'string' &&
+    (VALID_WRITE_SCOPES as ReadonlySet<string>).has(value)
+  );
+}
 const mcpServerMutationQueues = new Map<string, Promise<void>>();
 
 export interface McpServerSettingMutation {
@@ -445,7 +455,7 @@ function parseSettingMutationTarget(
   return { scope, key, value };
 }
 
-function needsMcpServerMutationLock(
+export function needsMcpServerMutationLock(
   mcpServerMutation: McpServerSettingMutation | undefined,
   mode: 'set' | 'unset',
   key: string,
@@ -780,7 +790,7 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
-    if (typeof scope !== 'string' || !VALID_WRITE_SCOPES.has(scope)) {
+    if (!isSettingWriteScope(scope)) {
       res.status(400).json({
         error: `scope must be one of: ${[...VALID_WRITE_SCOPES].join(', ')}`,
         code: 'invalid_scope',
@@ -1018,9 +1028,7 @@ export function registerWorkspaceSettingsRoutes(
     res.status(200).json(
       settingUpdateResponse({
         key,
-        // VALID_WRITE_SCOPES / QUALIFIED_WRITE_SCOPES already narrowed this
-        // string to the SDK scope union at runtime.
-        scope: scope as DaemonSettingUpdateResult['scope'],
+        scope,
         mode,
         publicValue,
         def,
@@ -1137,7 +1145,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       }
     }
 
-    if (typeof scope !== 'string' || !QUALIFIED_WRITE_SCOPES.has(scope)) {
+    if (!isSettingWriteScope(scope) || scope !== 'workspace') {
       res.status(400).json({
         error: `scope must be one of: ${[...QUALIFIED_WRITE_SCOPES].join(', ')}`,
         code: 'invalid_scope',
@@ -1356,9 +1364,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     res.status(200).json(
       settingUpdateResponse({
         key,
-        // VALID_WRITE_SCOPES / QUALIFIED_WRITE_SCOPES already narrowed this
-        // string to the SDK scope union at runtime.
-        scope: scope as DaemonSettingUpdateResult['scope'],
+        scope,
         mode,
         publicValue,
         def,
