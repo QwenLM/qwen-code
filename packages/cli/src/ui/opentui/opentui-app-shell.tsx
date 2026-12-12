@@ -41,13 +41,10 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import {
-  ApprovalMode,
-  ToolConfirmationOutcome,
-  runOutsideAgentContext,
-  type Config,
-  type Logger,
-} from '@qwen-code/qwen-code-core';
+import type { Config, Logger } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { runOutsideAgentContext } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { PartListUnion } from '@google/genai';
 import { MessageSenderType } from '@qwen-code/qwen-code-core/core/logger.js';

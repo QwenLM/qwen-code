@@ -262,6 +262,70 @@ describe('Hosted Harness stored definitions', () => {
     );
   });
 
+  it('pins the instruction layers at creation and hands them to every Turn after a cold load', async () => {
+    const server = await app();
+    const resources = LocalManagedSessionResourceStore.create({
+      runtimeBaseDir: state.root,
+      sessionKey: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        sessionId: SESSION_ID,
+      },
+    });
+    const workspaceInstructionsRef = await resources.publish(
+      'managed-workspace-instructions',
+      Buffer.from('PROJECT_RULES'),
+    );
+    const userInstructionsRef = await resources.publish(
+      'managed-user-instructions',
+      Buffer.from('BE_BRIEF'),
+    );
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+      workspaceInstructionsRef,
+      userInstructionsRef,
+    });
+    expect(created.status).toBe(200);
+    const load = (extra: Record<string, unknown> = {}) =>
+      headers(supertest(server).post(`/session/${SESSION_ID}/load`)).send({
+        managedSessionStore: store(),
+        driveRuntimeRecovery: true,
+        ...extra,
+      });
+    expect((await load({ userInstructionsRef })).body.error).toBe(
+      'invalid_hosted_agent_definition',
+    );
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).expect(
+      204,
+    );
+    const loaded = await load();
+    expect(loaded.status).toBe(200);
+    const prompt = [{ type: 'text', text: 'hello' }];
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', loaded.body.clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+    await vi.waitFor(() => expect(state.model).toHaveBeenCalled());
+    const turn = state.model.mock.calls.at(-1)?.[0];
+    expect(turn).toMatchObject({ userInstructions: 'BE_BRIEF' });
+    expect(turn?.workspaceContext?.read()).toBe('PROJECT_RULES');
+    await vi.waitFor(
+      async () => {
+        const response = await headers(
+          supertest(server).delete(`/session/${SESSION_ID}`),
+        );
+        expect(response.status).toBe(204);
+      },
+      { timeout: settleTimeoutMs() },
+    );
+  });
+
   it('loads published Skills from the saved resource after detach and rejects unbound Skill definitions', async () => {
     const server = await app(true);
     const resources = LocalManagedSessionResourceStore.create({

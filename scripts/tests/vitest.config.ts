@@ -24,6 +24,7 @@ export default defineConfig({
             // Bash-driven workflow suites cannot run on Windows; pure
             // YAML-parse workflow suites still do.
             'scripts/tests/qwen-*-workflow.test.js',
+            'scripts/tests/qwen-triage-workflow.apt-resilience.test.js',
             // Bash-driven too, and its name does not match the glob above:
             // it runs real guard/checkout bodies against `#!/bin/sh` stubs
             // joined onto PATH with ':'.

@@ -295,12 +295,6 @@ const TOOL_GUIDANCE_LINE_GATES: ReadonlyArray<{
   tools: readonly string[];
 }> = [
   { prefix: '- **Prefer Dedicated Tools:**', tools: [ToolNames.SHELL] },
-  { prefix: '  - To read files use', tools: [ToolNames.READ_FILE] },
-  { prefix: '  - To edit files use', tools: [ToolNames.EDIT] },
-  { prefix: '  - To create files use', tools: [ToolNames.WRITE_FILE] },
-  { prefix: '  - To search for files use', tools: [ToolNames.GLOB] },
-  { prefix: '  - To search the content of files', tools: [ToolNames.GREP] },
-  { prefix: '  - Reserve using the', tools: [ToolNames.SHELL] },
   { prefix: '- **Task Management:**', tools: [ToolNames.TODO_WRITE] },
   {
     prefix: '- **File Paths:**',
@@ -315,8 +309,6 @@ const TOOL_GUIDANCE_LINE_GATES: ReadonlyArray<{
     tools: [ToolNames.AGENT, ToolNames.GREP, ToolNames.GLOB],
   },
 ];
-
-const PREFER_DEDICATED_TOOLS_PREFIX = '- **Prefer Dedicated Tools:**';
 
 /**
  * Drops tool-guidance lines whose tools the session cannot call. Agent policy
@@ -341,32 +333,22 @@ function gateToolGuidance(
   const declared = surface?.declaredTools;
   if (!declared) return section;
 
-  const kept = section.split('\n').filter((line) => {
-    const gate = TOOL_GUIDANCE_LINE_GATES.find((entry) =>
-      line.startsWith(entry.prefix),
-    );
-    return (
-      !gate ||
-      gate.tools.every(
-        (tool) =>
-          declared.has(tool) ||
-          (tool === ToolNames.AGENT && surface?.agentReachable === true),
-      )
-    );
-  });
-  // The "prefer dedicated tools" bullet only introduces its sub-bullets, so it
-  // goes when every tool it was going to recommend is gone.
-  const parentIndex = kept.findIndex((line) =>
-    line.startsWith(PREFER_DEDICATED_TOOLS_PREFIX),
-  );
-  if (
-    parentIndex !== -1 &&
-    !kept[parentIndex + 1]?.startsWith('  - To ') &&
-    !kept[parentIndex + 1]?.startsWith('  - Reserve using the')
-  ) {
-    kept.splice(parentIndex, 1);
-  }
-  return kept.join('\n');
+  return section
+    .split('\n')
+    .filter((line) => {
+      const gate = TOOL_GUIDANCE_LINE_GATES.find((entry) =>
+        line.startsWith(entry.prefix),
+      );
+      return (
+        !gate ||
+        gate.tools.every(
+          (tool) =>
+            declared.has(tool) ||
+            (tool === ToolNames.AGENT && surface?.agentReachable === true),
+        )
+      );
+    })
+    .join('\n');
 }
 
 // Every notation the example blocks use, because `getToolCallExamples` picks a
@@ -486,13 +468,7 @@ ${taskManagementToolGuidance}- **File Paths:** Always use absolute paths when re
   // reached as `tools.<jsName>` inside `exec` and are not declarations at all.
   const directGuidance = `
 ## Using Your Tools
-- **Prefer Dedicated Tools:** Do NOT use the '${ToolNames.SHELL}' to run commands when a relevant dedicated tool is provided. Dedicated tools make actions easier to review:
-  - To read files use '${ToolNames.READ_FILE}' instead of cat, head, tail, or sed
-  - To edit files use '${ToolNames.EDIT}' instead of sed or awk
-  - To create files use '${ToolNames.WRITE_FILE}' instead of cat with heredoc or echo redirection
-  - To search for files use '${ToolNames.GLOB}' instead of find or ls
-  - To search the content of files, use '${ToolNames.GREP}' instead of grep or rg
-  - Reserve using the '${ToolNames.SHELL}' for system commands and terminal operations that require shell execution.
+- **Prefer Dedicated Tools:** Use a dedicated file or search tool when available. Reserve the shell for terminal operations.
 - **Tool Fallback:** If a tool returns empty, unhelpful, or unexpected results, try an alternative tool that can accomplish the same goal before telling the user it cannot be done. Never give up after a single tool failure.
 ${taskManagementToolGuidance}- **Parallel Tool Calls:** Call independent tools in parallel; run dependent calls sequentially, using earlier results to supply later arguments.
 - **File Paths:** Always use absolute paths when referring to files with tools like '${ToolNames.READ_FILE}' or '${ToolNames.WRITE_FILE}'. Relative paths are not supported.

@@ -34,6 +34,7 @@ export const MANAGED_CHAT_CAPABILITY_MAP: Record<
   btw: [],
   recap: [],
   terminal: ['terminal'],
+  userShell: [],
   clientFiles: [],
 };
 

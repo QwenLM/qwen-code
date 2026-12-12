@@ -19,10 +19,9 @@ describe.skipIf(
       process.env['QWEN_SANDBOX'] && process.env['QWEN_SANDBOX'] !== 'false',
     ),
 )('Code Mode timing through the daemon', () => {
-  it.each(['legacy', 'shared', 'shared with concurrency cap of 1'] as const)(
+  it.each(['shared', 'shared with concurrency cap of 1'] as const)(
     'reports exec and nested prompt-hook timing (%s)',
     async (mode) => {
-      const shared = mode !== 'legacy';
       const capped = mode === 'shared with concurrency cap of 1';
       const root = mkdtempSync(join(tmpdir(), 'qwen-tool-timing-'));
       const workspace = join(root, 'project');
@@ -52,7 +51,7 @@ describe.skipIf(
             auth: { selectedType: 'openai' },
           },
           tools: { codeModeOnly: true },
-          experimental: { unifiedAgentLoop: shared, eventBusAgentLoop: false },
+          experimental: { eventBusAgentLoop: false },
           hooks: {
             Notification: [
               {
@@ -174,12 +173,7 @@ describe.skipIf(
         const { client } = daemon;
         const prompts = capped
           ? ['PARALLEL']
-          : [
-              'STANDALONE',
-              'NESTED',
-              'NESTED_NOTIFICATION',
-              ...(shared ? ['PARALLEL'] : []),
-            ];
+          : ['STANDALONE', 'NESTED', 'NESTED_NOTIFICATION', 'PARALLEL'];
         for (const text of prompts) {
           const lateNotification = text === 'NESTED_NOTIFICATION';
           const { sessionId, clientId } = await client.createOrAttachSession({
@@ -277,15 +271,14 @@ describe.skipIf(
               expect(api?.totalLatencyMs).toBeGreaterThanOrEqual(250);
             }
             // The shared scheduler starts the child timer after PreToolUse.
-            const shellOverlap =
-              postHook!.totalLatencyMs + (shared ? 0 : preHook!.totalLatencyMs);
+            const shellOverlap = postHook!.totalLatencyMs;
             expect(shell!.timing).toEqual({
               overlapMs: shellOverlap,
               attributedMs: shell!.durationMs - shellOverlap,
             });
             expect(shell!.timing!.attributedMs).toBeGreaterThan(0);
             expect(timing!.overlapMs).toBe(
-              shell!.durationMs + (shared ? preHook!.totalLatencyMs : 0),
+              shell!.durationMs + preHook!.totalLatencyMs,
             );
           } else if (text === 'PARALLEL') {
             const shell = tools.byName['run_shell_command'];

@@ -92,8 +92,22 @@ interface LoadMcpResourceOptions {
   validateServer?: boolean;
 }
 
+export interface AtMentionEditor {
+  getText: () => string;
+  getRevision: () => object | number;
+  isCurrent: () => boolean;
+  replace: (change: {
+    from: number;
+    to?: number;
+    insert: string;
+    tag?: WebShellComposerTag;
+    focus?: boolean;
+  }) => void;
+}
+
 export interface UseAtMentionMenuOptions {
   viewRef: RefObject<EditorView | null>;
+  getTouchEditor?: () => AtMentionEditor | null;
   disabledRef: RefObject<boolean>;
   shellModeRef: RefObject<boolean>;
   workspaceActionsRef: RefObject<AtMentionWorkspaceActions | undefined>;
@@ -354,24 +368,16 @@ function parentDirectoryPath(path: string): string {
   return slashIndex < 0 ? '.' : normalized.slice(0, slashIndex);
 }
 
-function parseAtMention(view: EditorView | null) {
-  if (!view) return null;
-  const selection = view.state.selection.main;
-  if (!selection.empty) return null;
-  const line = view.state.doc.lineAt(selection.head);
-  const textBefore = line.text.slice(0, selection.head - line.from);
+function parseAtMention(textBefore: string, lineFrom: number) {
   const match = textBefore.match(AT_PATTERN);
   if (!match) return null;
-  const from = selection.head - match[0].length;
-  if (from > line.from) {
-    const previous = view.state.doc.sliceString(from - 1, from);
-    if (!/[\s([{'"]/.test(previous)) {
-      return null;
-    }
+  const from = textBefore.length - match[0].length;
+  if (from > 0 && !/[\s([{'"]/.test(textBefore.charAt(from - 1))) {
+    return null;
   }
   return {
-    from,
-    to: selection.head,
+    from: lineFrom + from,
+    to: lineFrom + textBefore.length,
     query: match[1] ?? '',
   };
 }
@@ -388,6 +394,7 @@ function nextSelectionIndex(
 
 export function useAtMentionMenu({
   viewRef,
+  getTouchEditor,
   disabledRef,
   shellModeRef,
   workspaceActionsRef,
@@ -950,14 +957,9 @@ export function useAtMentionMenu({
     [loadMcpResourceItems, setMenu],
   );
 
-  const refreshForView = useCallback(
-    (view: EditorView | null) => {
-      if (disabledRef.current || shellModeRef.current) {
-        close();
-        return false;
-      }
-      const parsed = parseAtMention(view);
-      if (!parsed) {
+  const refresh = useCallback(
+    (parsed: ReturnType<typeof parseAtMention>) => {
+      if (!parsed || disabledRef.current || shellModeRef.current) {
         close();
         return false;
       }
@@ -1191,6 +1193,32 @@ export function useAtMentionMenu({
     ],
   );
 
+  const refreshForView = useCallback(
+    (view: EditorView | null) => {
+      if (!view) return refresh(null);
+      const selection = view.state.selection.main;
+      if (!selection.empty) return refresh(null);
+      const line = view.state.doc.lineAt(selection.head);
+      return refresh(
+        parseAtMention(
+          line.text.slice(0, selection.head - line.from),
+          line.from,
+        ),
+      );
+    },
+    [refresh],
+  );
+
+  const refreshForTextarea = useCallback(
+    (text: string, start: number, end: number, open = false) => {
+      const from = open ? start - 1 : stateRef.current?.from;
+      if (from === undefined) return false;
+      if (from < 0 || start <= from || start !== end) return refresh(null);
+      return refresh(parseAtMention(text.slice(from, start), from));
+    },
+    [refresh],
+  );
+
   const moveSelection = useCallback(
     (direction: 'up' | 'down') => {
       const current = stateRef.current;
@@ -1379,7 +1407,34 @@ export function useAtMentionMenu({
         return enterCategory(index);
       }
       const view = viewRef.current;
-      if (!view) return false;
+      const editor: AtMentionEditor | null = view
+        ? {
+            getText: () => view.state.doc.toString(),
+            getRevision: () => view.state.doc,
+            isCurrent: () => viewRef.current === view,
+            replace: ({ tag, focus, ...changes }) => {
+              const { from, insert } = changes;
+              const effects =
+                tag && createInlineTagEffect
+                  ? [
+                      createInlineTagEffect({
+                        from,
+                        to: from + insert.trimEnd().length,
+                        tag,
+                      }),
+                    ]
+                  : undefined;
+              view.dispatch({
+                changes,
+                selection: { anchor: from + insert.length },
+                ...(effects ? { effects } : {}),
+                ...(focus ? { scrollIntoView: true } : {}),
+              });
+              if (focus) view.focus();
+            },
+          }
+        : (getTouchEditor?.() ?? null);
+      if (!editor) return false;
       if (current.loading) return true;
       const item = current.items[index ?? current.selectedIndex];
       if (!item) return false;
@@ -1394,12 +1449,13 @@ export function useAtMentionMenu({
           close();
           return true;
         }
-        const removedText = view.state.sliceDoc(current.from, current.to);
-        view.dispatch({
-          changes: { from: current.from, to: current.to, insert: '' },
-          selection: { anchor: current.from },
+        const removedText = editor.getText().slice(current.from, current.to);
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert: '',
         });
-        const docAfterRemoval = view.state.doc;
+        const textAfterRemoval = editor.getText();
         // Typed queries (`@src/`) browse a directory derived from the query
         // text without syncing fileDirectoryRef, so re-derive the same
         // directory the panel is displaying.
@@ -1408,31 +1464,31 @@ export function useAtMentionMenu({
           fileDirectoryRef.current,
         );
         onUploadRequest(dirPath, () => {
-          const doc = view.state.doc;
+          const text = editor.getText();
           // Tolerate a pure end-append — the upload flow's own completed
           // `@file` tags land there while the picker is open and never move
           // the insertion point. Whole-doc session swaps flush this callback
           // before the swap, so a foreign doc never reaches here.
           if (
-            current.from > doc.length ||
-            doc.length < docAfterRemoval.length ||
-            doc.sliceString(0, docAfterRemoval.length) !==
-              docAfterRemoval.toString()
+            !editor.isCurrent() ||
+            current.from > text.length ||
+            !text.startsWith(textAfterRemoval)
           ) {
             return;
           }
-          view.dispatch({
-            changes: { from: current.from, insert: removedText },
-            selection: { anchor: current.from + removedText.length },
+          editor.replace({
+            from: current.from,
+            insert: removedText,
           });
         });
         close();
         return true;
       }
       if (item.onSelect) {
-        view.dispatch({
-          changes: { from: current.from, to: current.to, insert: '' },
-          selection: { anchor: current.from },
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert: '',
         });
         close();
         item.onSelect();
@@ -1478,7 +1534,8 @@ export function useAtMentionMenu({
         item.composerTag && !/\s$/.test(rawInsert)
           ? `${rawInsert} `
           : rawInsert;
-      const docLength = view.state.doc.length;
+      const text = editor.getText();
+      const docLength = text.length;
       if (
         current.from < 0 ||
         current.to < current.from ||
@@ -1492,10 +1549,7 @@ export function useAtMentionMenu({
         close();
         return true;
       }
-      const currentMention = view.state.doc.sliceString(
-        current.from,
-        current.to,
-      );
+      const currentMention = text.slice(current.from, current.to);
       if (!currentMention.startsWith('@')) {
         console.warn('[@mention] stale insertion text', {
           from: current.from,
@@ -1511,38 +1565,24 @@ export function useAtMentionMenu({
         insert,
       );
       const insertPrepared = (prepared: WebShellComposerTag | null) => {
-        const tagText = insert.trimEnd();
-        const effects =
-          prepared && createInlineTagEffect
-            ? [
-                createInlineTagEffect({
-                  from: current.from,
-                  to: current.from + tagText.length,
-                  tag: prepared,
-                }),
-              ]
-            : undefined;
-        view.dispatch({
-          changes: { from: current.from, to: current.to, insert },
-          ...(effects ? { effects } : {}),
-          selection: { anchor: current.from + insert.length },
-          scrollIntoView: true,
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert,
+          tag: prepared ?? undefined,
+          focus: true,
         });
-        view.focus();
         close({ preserveProviderSelection: true });
       };
       const actions = workspaceActionsRef.current;
       if (tag?.kind === 'file' && actions?.prepareFileReference) {
-        const document = view.state.doc;
+        const revision = editor.getRevision();
         close({ preserveProviderSelection: true });
         void actions
           .prepareFileReference(tag)
           .then((prepared) => {
-            if (
-              viewRef.current === view &&
-              workspaceActionsRef.current === actions
-            ) {
-              if (view.state.doc === document) insertPrepared(prepared);
+            if (editor.isCurrent() && workspaceActionsRef.current === actions) {
+              if (editor.getRevision() === revision) insertPrepared(prepared);
               else actions.onFileReferenceDiscarded?.();
             }
           })
@@ -1557,6 +1597,7 @@ export function useAtMentionMenu({
       scheduleLoadItems,
       scheduleLoadMcpResourceItems,
       disabledRef,
+      getTouchEditor,
       viewRef,
       onUploadRequest,
       workspaceActionsRef,
@@ -1568,6 +1609,7 @@ export function useAtMentionMenu({
     close,
     closeIfOpen,
     refreshForView,
+    refreshForTextarea,
     moveSelection,
     select,
     accept,

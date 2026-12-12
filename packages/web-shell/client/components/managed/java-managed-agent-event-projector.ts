@@ -28,6 +28,14 @@ export function projectJavaAgentEvent(
 export function projectJavaAgentItem(
   item: JavaAgentItem,
 ): ManagedAgentSessionEvent[] {
+  if (item.type === 'user_shell') {
+    return [
+      projectedItemEvent(item, item.firstSequence, 'user_shell', {
+        ...item.attributes,
+        itemId: item.itemId,
+      }),
+    ];
+  }
   if (item.type === 'message' && item.role === 'user') {
     return [
       projectedItemEvent(item, item.firstSequence, 'accepted', {
@@ -106,6 +114,8 @@ function eventType(
   data: Record<string, unknown> | undefined,
 ): ManagedAgentSessionEventType | undefined {
   switch (type) {
+    case 'user_shell.completed':
+      return 'user_shell';
     case 'turn.accepted':
     case 'item.input.added':
       return 'accepted';

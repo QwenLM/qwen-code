@@ -32,12 +32,22 @@ import {
   getWorkspaceScopeDirName,
   MAX_POLL_INTERVAL_MS,
   PairingStore,
-  type ChannelAgentBridge,
   type ChannelBoundSessions,
   type ChannelConfig,
   type Envelope,
-  type PrBindingSummary,
 } from '@qwen-code/channel-base';
+import {
+  boundDeadLetterPath,
+  inboundTaskPath,
+  makeInboundTaskRecord,
+  readInboundTasks,
+  writeInboundTasks,
+} from './__tests__/inbound-task-store-harness.js';
+import {
+  makeBinding,
+  makeBridge,
+  makeConfig,
+} from './__tests__/github-adapter-fixture.js';
 
 const mockExecFile = vi.hoisted(() => vi.fn());
 
@@ -53,61 +63,12 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual };
 });
 
-vi.mock('@octokit/rest', () => {
-  const mockOctokit = {
-    rest: {
-      users: {
-        getAuthenticated: vi.fn(),
-      },
-      activity: {
-        listNotificationsForAuthenticatedUser: vi.fn(),
-        markNotificationsAsRead: vi.fn(),
-      },
-      issues: {
-        listComments: vi.fn(),
-        listEvents: vi.fn(),
-        createComment: vi.fn(),
-        get: vi.fn(),
-      },
-      reactions: {
-        createForIssueComment: vi.fn(),
-        deleteForIssueComment: vi.fn(),
-      },
-      pulls: {
-        get: vi.fn(),
-        listReviewComments: vi.fn(),
-      },
-      checks: {
-        listForRef: vi.fn(),
-      },
-      repos: {
-        getCombinedStatusForRef: vi.fn(),
-      },
-    },
-    paginate: vi.fn(),
-    // connect() registers a request hook to record the success-path budget.
-    // Store the wrapper on a stable property (not the mock call log, which
-    // initChannel's clearAllMocks wipes) so a test can feed it a response
-    // with rate-limit headers. The real-paginator test uses a real Octokit.
-    hook: {
-      wrap: vi.fn((_name: string, wrapper: unknown) => {
-        (
-          mockOctokit as {
-            __requestWrapper?: unknown;
-            __requestHookName?: string;
-          }
-        ).__requestWrapper = wrapper;
-        (mockOctokit as { __requestHookName?: string }).__requestHookName =
-          _name;
-      }),
-    },
-    __requestWrapper: undefined as unknown,
-    __requestHookName: undefined as unknown,
-  };
-  return {
-    Octokit: vi.fn(() => mockOctokit),
-    __mockOctokit: mockOctokit,
-  };
+vi.mock('@octokit/rest', async () => {
+  const { createOctokitMock } = await import(
+    './__tests__/github-adapter-fixture.js'
+  );
+  const mockOctokit = createOctokitMock();
+  return { Octokit: vi.fn(() => mockOctokit), __mockOctokit: mockOctokit };
 });
 
 vi.mock('@qwen-code/channel-base', async (importOriginal) => {
@@ -124,6 +85,7 @@ import {
   GithubChannel,
   validateBoundSessionConfig,
 } from './GithubAdapter.js';
+import { RECOVERY_YIELD_BUDGET } from './inbound-task-helpers.js';
 
 const octokitModule = (await import('@octokit/rest')) as unknown as {
   Octokit: Mock;
@@ -165,35 +127,6 @@ const mockOctokit = octokitModule.__mockOctokit as {
   __requestWrapper: unknown;
   __requestHookName: unknown;
 };
-
-function makeConfig(
-  overrides: Record<string, unknown> = {},
-): ChannelConfig & Record<string, unknown> {
-  return {
-    type: 'github',
-    token: 'test-token',
-    senderPolicy: 'open',
-    allowedUsers: [],
-    sessionScope: 'chat_thread',
-    cwd: '/tmp/test',
-    groupPolicy: 'open',
-    dmPolicy: 'open',
-    groups: { '*': {} },
-    ...overrides,
-  };
-}
-
-function makeBridge(): ChannelAgentBridge {
-  return {
-    newSession: vi.fn().mockResolvedValue('session-1'),
-    loadSession: vi.fn(),
-    prompt: vi.fn().mockResolvedValue('response'),
-    cancelSession: vi.fn(),
-    on: vi.fn(),
-    off: vi.fn(),
-    emit: vi.fn(),
-  } as unknown as ChannelAgentBridge;
-}
 
 function makeNotification(overrides: Record<string, unknown> = {}) {
   return {
@@ -239,22 +172,6 @@ function makeIssueEvent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function inboundTaskPath(
-  cwd = '/tmp/test',
-  channelName = 'test-github',
-): string {
-  const nameHash = createHash('sha256')
-    .update(channelName)
-    .digest('hex')
-    .slice(0, 16);
-  return join(
-    process.env.QWEN_HOME!,
-    'channels',
-    getWorkspaceScopeDirName(cwd),
-    `${channelName}-${nameHash}-github-inbound-tasks.json`,
-  );
-}
-
 /** Mirrors channelFilePath('github-bound-delivered.json') for assertions. */
 function boundDeliveredRingPath(
   cwd = '/tmp/test',
@@ -297,65 +214,42 @@ function readChannelEvents(
 }
 
 /** Mirrors channelFilePath('github-bound-deadletter.jsonl') for assertions. */
-function boundDeadLetterPath(
-  cwd = '/tmp/test',
-  channelName = 'test-github',
-): string {
-  const nameHash = createHash('sha256')
-    .update(channelName)
-    .digest('hex')
-    .slice(0, 16);
-  return join(
-    process.env.QWEN_HOME!,
-    'channels',
-    getWorkspaceScopeDirName(cwd),
-    `${channelName}-${nameHash}-github-bound-deadletter.jsonl`,
-  );
-}
-
-function makeInboundTaskRecord(overrides: Record<string, unknown> = {}) {
-  const envelope = {
-    channelName: 'test-github',
-    senderId: 'alice',
-    senderName: 'alice',
-    chatId: 'owner/repo',
-    threadId: 'issue:42',
-    messageId: '1001',
-    text: 'please fix this',
-    isGroup: true,
-    isMentioned: true,
-    isExplicitMention: true,
-    isReplyToBot: false,
-    metadata: 'Trigger: mention.',
-  };
-  return {
-    version: 1,
-    id: 'inbound-task-1',
-    createdAt: '2026-07-02T10:00:00.000Z',
-    updatedAt: '2026-07-02T10:00:00.000Z',
-    state: 'accepted',
-    issueNumber: 42,
-    source: {
-      chatId: envelope.chatId,
-      threadId: envelope.threadId,
-      messageId: envelope.messageId,
-    },
-    envelope,
-    dedupe: { dispatchedComments: ['C_1001'] },
-    ...overrides,
-  };
-}
-
-function writeInboundTasks(records: unknown[]): void {
-  const path = inboundTaskPath();
-  mkdirSync(join(path, '..'), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(records)}\n`, 'utf-8');
-}
-
-function readInboundTasks(): Array<Record<string, unknown>> {
-  return JSON.parse(readFileSync(inboundTaskPath(), 'utf-8')) as Array<
-    Record<string, unknown>
-  >;
+function makePublicInboundTasks(
+  count: number,
+  options: {
+    chatId?: string;
+    idPrefix?: string;
+    messageIdPrefix?: string;
+    textLen?: number;
+    startIssue?: number;
+    overrides?: Record<string, unknown>;
+  } = {},
+): Array<ReturnType<typeof makeInboundTaskRecord>> {
+  const chatId = options.chatId ?? 'owner/repo';
+  const idPrefix = options.idPrefix ?? 'public';
+  const messageIdPrefix = options.messageIdPrefix ?? 'pub-msg';
+  const text = 'x'.repeat(options.textLen ?? 4096);
+  const startIssue = options.startIssue ?? 1;
+  const baseEnvelope = makeInboundTaskRecord().envelope;
+  return Array.from({ length: count }, (_, index) => {
+    const issueNumber = startIssue + index;
+    const threadId = `issue:${issueNumber}`;
+    const messageId = `${messageIdPrefix}-${issueNumber}`;
+    return makeInboundTaskRecord({
+      id: `${idPrefix}-${issueNumber}`,
+      issueNumber,
+      source: { chatId, threadId, messageId },
+      envelope: {
+        ...baseEnvelope,
+        chatId,
+        threadId,
+        messageId,
+        text,
+      },
+      dedupe: { dispatchedBodies: [`${chatId}|${threadId}`] },
+      ...options.overrides,
+    });
+  });
 }
 
 /** Subclass that captures envelopes instead of running the full ChannelBase pipeline. */
@@ -5360,9 +5254,7 @@ describe('GithubChannel', () => {
           read: true,
         });
         expect(stderrWrite).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'skipping notification (reason=comment not in reasonFilter, subject=https://api.github.com/repos/owner/repo/issues/42)',
-          ),
+          '[Channel:test-github] skipped 1 notification(s) by filters (repoFilter=0, reasonFilter=1)\n',
         );
       } finally {
         stderrWrite.mockRestore();
@@ -5474,9 +5366,7 @@ describe('GithubChannel', () => {
         expect(channel.inboundEnvelopes).toHaveLength(1);
         expect(channel.inboundEnvelopes[0]!.chatId).toBe('owner/repo');
         expect(stderrWrite).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'skipping notification (repository=noise/archive excluded by repoFilter allowlist',
-          ),
+          '[Channel:test-github] skipped 1 notification(s) by filters (repoFilter=1, reasonFilter=0)\n',
         );
         expect(
           readChannelEvents().filter(
@@ -5617,27 +5507,61 @@ describe('GithubChannel', () => {
       expect(channel.cursor.lastProcessedAt).toBe('2026-07-02T10:00:00.000Z');
     });
 
-    it('journals at most 20 individual skips plus one counted row', async () => {
+    it('collapses a mixed filter flood without losing observability', async () => {
       await initWithoutLoop({
         repoFilterMode: 'allowlist',
         repoFilter: ['owner/repo'],
+        reasonFilter: ['mention'],
       });
-      const flood = Array.from({ length: 25 }, (_, index) =>
+      const flood = Array.from({ length: 100 }, (_, index) =>
         notificationFor(`noise/repo-${index}`, 100 + index),
       );
-      mockOctokit.paginate.mockResolvedValueOnce(flood);
+      const reasonFlood = Array.from({ length: 100 }, (_, index) => ({
+        ...notificationFor('owner/repo', 300 + index),
+        reason: 'comment',
+      }));
+      mockOctokit.paginate
+        .mockResolvedValueOnce([
+          ...flood,
+          ...reasonFlood,
+          notificationFor('owner/repo', 42),
+        ])
+        .mockResolvedValueOnce([makeComment()]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      vi.stubEnv('QWEN_CHANNEL_DEBUG_PAYLOAD', 'test-github');
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
 
-      await pollOnce();
+      const filterLines = stderrLines.filter(
+        (line) =>
+          line.includes('skipping notification (') ||
+          line.includes('notification(s) by filters'),
+      );
+      expect(filterLines).toEqual([
+        '[Channel:test-github] skipped 200 notification(s) by filters (repoFilter=100, reasonFilter=100)\n',
+      ]);
+      expect(
+        ['repoFilter', 'reasonFilter'].map(
+          (kind) =>
+            stderrLines.filter((line) => line.includes(`"${kind}.skip"`))
+              .length,
+        ),
+      ).toEqual([100, 100]);
+      expect(channel.inboundEnvelopes).toHaveLength(1);
 
       const events = readChannelEvents().filter(
         (event) => event['reason'] === 'repo_filter',
       );
       expect(events).toHaveLength(21);
-      const individual = events.filter(
-        (event) => event['detail'] === undefined,
-      );
-      expect(individual).toHaveLength(20);
-      expect(individual[0]).toMatchObject({
+      expect(
+        events.filter((event) => event['detail'] === undefined),
+      ).toHaveLength(20);
+      expect(events[0]).toMatchObject({
         repository: 'noise/repo-0',
         thread: 'issue:100',
         number: 100,
@@ -5647,7 +5571,7 @@ describe('GithubChannel', () => {
           type: 'inbound',
           outcome: 'skipped',
           reason: 'repo_filter',
-          detail: { filtered: 5 },
+          detail: { filtered: 80 },
         }),
       );
       expect(events.at(-1)).not.toHaveProperty('repository');
@@ -11412,24 +11336,6 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
   };
   let savedQwenHome: string | undefined;
 
-  function makeBinding(
-    overrides: Partial<PrBindingSummary> = {},
-  ): PrBindingSummary {
-    return {
-      sessionId: 'bound-session',
-      workspaceCwd: '/tmp/test',
-      updatedAt: '2026-07-02T00:00:00.000Z',
-      prs: [
-        {
-          number: 42,
-          url: 'https://github.com/owner/repo/pull/42',
-          state: 'open',
-        },
-      ],
-      ...overrides,
-    };
-  }
-
   function makePrMeta(overrides: Record<string, unknown> = {}) {
     return {
       title: 'Test PR',
@@ -11711,6 +11617,130 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       release();
     });
 
+    it('does not flush or enqueue recovery work after disconnect retires the generation mid-pass', async () => {
+      // disconnect() is synchronous and can fire from an IPC handler while
+      // a production-size pass is suspended at a recovery yield. The
+      // end-of-loop generation gate must skip BOTH the final flush and the
+      // enqueue hand-off; seeding a statically denied task ahead of the
+      // RECOVERY_YIELD_BUDGET boundary populates batchRemovals so moving
+      // flushBatchRemovals() above the gate is caught directly.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const allowedCount = RECOVERY_YIELD_BUDGET + 4;
+      const tasks = [
+        ...makePublicInboundTasks(1, {
+          chatId: 'noise/archive',
+          idPrefix: 'noise',
+          messageIdPrefix: 'noise-msg',
+          startIssue: 9001,
+        }),
+        ...makePublicInboundTasks(allowedCount),
+      ];
+      writeInboundTasks(tasks);
+
+      const enqueueSpy = vi.spyOn(
+        channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+        'enqueuePublicTask',
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      // Coupled to the RECOVERY_YIELD_BUDGET setImmediate yield: queued
+      // before the pass starts, so this immediate fires in the check phase
+      // ahead of the recovery yield and retires the generation mid-loop.
+      setImmediate(() => channel.disconnect());
+      let enqueueCalls = 0;
+      let stderrLines: string[] = [];
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await new Promise((resolve) => setImmediate(resolve));
+        enqueueCalls = enqueueSpy.mock.calls.length;
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        enqueueSpy.mockRestore();
+        stderr.mockRestore();
+      }
+
+      expect(enqueueCalls).toBe(0);
+      const remaining = readInboundTasks();
+      expect(remaining).toHaveLength(tasks.length);
+      expect(remaining.some((record) => record['id'] === 'noise-9001')).toBe(
+        true,
+      );
+      expect(
+        stderrLines.filter((line) =>
+          line.includes('persisted inbound task(s) excluded by groupPolicy'),
+        ),
+      ).toHaveLength(0);
+      expect(
+        readChannelEvents().filter(
+          (event) => event['reason'] === 'group_not_allowlisted',
+        ),
+      ).toHaveLength(0);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+    });
+
+    it('stops bound deliveries when disconnect retires the generation mid-recovery', async () => {
+      // The loop-top break must stop the pass under the retired generation:
+      // without it the remaining bound tasks keep delivering and writing
+      // the store after the operator disconnected.
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = 30;
+      writeInboundTasks(
+        Array.from({ length: taskCount }, (_, index) =>
+          makeInboundTaskRecord({
+            id: `bound-${index + 1}`,
+            issueNumber: 42,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${index + 1}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${index + 1}`,
+              text: `bound comment ${index + 1}`,
+              isGroup: true,
+              isMentioned: true,
+              isExplicitMention: true,
+              isReplyToBot: false,
+              metadata: 'Trigger: mention.',
+            },
+            delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+            dedupe: { dispatchedComments: [`IC_bound_${index + 1}`] },
+          }),
+        ),
+      );
+
+      // The first bound task suspends at its deliverPrompt await; the
+      // disconnect immediate (queued first) fires at the post-task yield,
+      // so exactly one delivery may complete before the break.
+      setImmediate(() => channel.disconnect());
+      await (
+        channel as unknown as { recoverInboundTasks: () => Promise<void> }
+      ).recoverInboundTasks();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+      expect(readInboundTasks()).toHaveLength(taskCount - 1);
+    });
+
     it('recovery does not retarget a task the runner is executing', async () => {
       await initChannel({ deliverToBoundSessions: true }, { boundSessions });
       // A non-empty partial snapshot parks the PR event as backpressure
@@ -11867,6 +11897,1169 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       expect(commentFetches()).toBe(before);
       release();
       await channel.whenPublicTasksIdle();
+    });
+
+    it('yields to the event loop between synchronously-settling queued tasks so heartbeats fire', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: {
+            'owner/repo': {
+              senders: 'allowlist',
+              allowedUsers: ['only-alice'],
+            },
+          },
+        },
+        { boundSessions },
+      );
+      channel.usePreflight = true;
+
+      const taskCount = 6;
+      const tasks = Array.from({ length: taskCount }, (_, index) => {
+        const issueNumber = index + 1;
+        return makeInboundTaskRecord({
+          id: `sync-reject-${issueNumber}`,
+          issueNumber,
+          source: {
+            chatId: 'owner/repo',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'blocked-bob',
+            senderName: 'blocked-bob',
+            chatId: 'owner/repo',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+            text: `body ${issueNumber}`,
+            isGroup: true,
+            isMentioned: true,
+            isExplicitMention: true,
+            isReplyToBot: false,
+            metadata: 'Trigger: subscribed.',
+          },
+          dedupe: { dispatchedBodies: [`owner/repo|issue:${issueNumber}`] },
+        });
+      });
+      writeInboundTasks(tasks);
+
+      let started = 0;
+      let timerFiredMidDrain = false;
+      let immediateFiredMidDrain = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      channel.handleInboundHook = () => {
+        started += 1;
+        if (started === 1) {
+          setImmediate(() => {
+            if (started < taskCount) immediateFiredMidDrain = true;
+          });
+          timer = setTimeout(() => {
+            if (started < taskCount) timerFiredMidDrain = true;
+          }, 1);
+        }
+        // Hold each synchronous rejection past the 1ms timer floor so the next
+        // libuv turn deterministically enters the timers phase.
+        const end = performance.now() + 3;
+        while (performance.now() < end) {
+          // intentional sync work mimicking large inbound-task JSON rewrites
+        }
+      };
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+      } finally {
+        if (timer) clearTimeout(timer);
+        stderr.mockRestore();
+      }
+
+      expect(started).toBe(taskCount);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(immediateFiredMidDrain).toBe(true);
+      expect(timerFiredMidDrain).toBe(true);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields between retired deliveredAt tasks so probes fire before the RECOVERY_YIELD_BUDGET boundary', async () => {
+      // The production incident went through the recovery-side per-branch
+      // yields, not the runner: a large backlog of accepted-then-retired
+      // tasks does a full-file read+write per task. Keeping taskCount below
+      // RECOVERY_YIELD_BUDGET ensures the periodic budget yield never fires,
+      // so deleting the deliveredAt yield is killed directly, and busy-waiting
+      // 3ms after the first real store write deterministically crosses the
+      // 1ms libuv timer floor without writing hundreds of KB to disk.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = 5;
+      writeInboundTasks(
+        makePublicInboundTasks(taskCount, {
+          idPrefix: 'retired',
+          messageIdPrefix: 'retired-msg',
+          textLen: 256,
+          overrides: { deliveredAt: Date.now() },
+        }),
+      );
+
+      const target = channel as unknown as {
+        removeInboundTask: (id: string) => void;
+      };
+      const origRemove = target.removeInboundTask.bind(channel);
+      const removeSpy = vi
+        .spyOn(target, 'removeInboundTask')
+        .mockImplementation((id: string) => {
+          origRemove(id);
+          if (removeSpy.mock.calls.length === 1) {
+            const end = performance.now() + 3;
+            while (performance.now() < end) {
+              // cross the 1ms timer floor deterministically before the yield
+            }
+          }
+        });
+      let recoveryInFlight = false;
+      let timerRemovedAtFire = -1;
+      let immediateRemovedAtFire = -1;
+      const timer = setTimeout(() => {
+        if (recoveryInFlight) timerRemovedAtFire = removeSpy.mock.calls.length;
+      }, 1);
+      setImmediate(() => {
+        if (recoveryInFlight) {
+          immediateRemovedAtFire = removeSpy.mock.calls.length;
+        }
+      });
+      recoveryInFlight = true;
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+      } finally {
+        recoveryInFlight = false;
+        clearTimeout(timer);
+        removeSpy.mockRestore();
+      }
+
+      // The immediate is queued before the pass, so it fires at the first
+      // per-branch yield — exactly one task retired. The timer fires after
+      // the 3ms busy-wait crosses the 1ms floor, well before the pass ends
+      // and before the RECOVERY_YIELD_BUDGET boundary.
+      expect(immediateRemovedAtFire).toBe(1);
+      expect(timerRemovedAtFire).toBeGreaterThan(0);
+      expect(timerRemovedAtFire).toBeLessThan(taskCount);
+      expect(timerRemovedAtFire).toBeLessThan(RECOVERY_YIELD_BUDGET);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    // Helper for the remaining per-branch recovery yields: runs a 3-task pass
+    // (well below RECOVERY_YIELD_BUDGET so the budget yield never fires),
+    // busy-waits 3ms after the first real store write to cross the 1ms timer
+    // floor deterministically, and verifies both setImmediate and setTimeout
+    // probes fire mid-pass (two yields guarantee a timers turn before teardown).
+    async function runPerBranchRecoveryYieldProbes(): Promise<{
+      totalWrites: number;
+      immediateWrites: number;
+      timerWrites: number;
+    }> {
+      const adapterInternals = channel as unknown as {
+        writeInboundTasks: (records: unknown[]) => void;
+        recoverInboundTasks: () => Promise<void>;
+      };
+      const originalWrite = adapterInternals.writeInboundTasks.bind(channel);
+      let writes = 0;
+      const writeSpy = vi
+        .spyOn(adapterInternals, 'writeInboundTasks')
+        .mockImplementation((records: unknown[]) => {
+          originalWrite(records);
+          writes += 1;
+          if (writes === 1) {
+            const end = performance.now() + 3;
+            while (performance.now() < end) {
+              // Deterministic 1ms timer-floor crossing on fast hosts.
+            }
+          }
+        });
+      let recoveryInFlight = false;
+      let immediateWrites = -1;
+      let timerWrites = -1;
+      const timer = setTimeout(() => {
+        if (recoveryInFlight) timerWrites = writes;
+      }, 1);
+      setImmediate(() => {
+        if (recoveryInFlight) immediateWrites = writes;
+      });
+      recoveryInFlight = true;
+      try {
+        await adapterInternals.recoverInboundTasks();
+      } finally {
+        recoveryInFlight = false;
+        clearTimeout(timer);
+        writeSpy.mockRestore();
+      }
+      return { totalWrites: writes, immediateWrites, timerWrites };
+    }
+
+    it('yields between retired watch: tasks during recovery', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks(
+        makePublicInboundTasks(3, {
+          idPrefix: 'watch-retired',
+          messageIdPrefix: 'watch:state',
+          textLen: 256,
+        }),
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let probes: Awaited<ReturnType<typeof runPerBranchRecoveryYieldProbes>>;
+      try {
+        probes = await runPerBranchRecoveryYieldProbes();
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(probes.totalWrites).toBe(3);
+      expect(probes.immediateWrites).toBe(1);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields between role-aware gate-retired backpressure tasks during recovery', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          boundSessionActions: { 'verify:mention': 'Verify this PR.' },
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      boundSessions.listPrBindings.mockResolvedValue({
+        bindings: [
+          makeBinding({
+            sessionId: 'fix-only-session',
+            prs: [
+              {
+                number: 42,
+                url: 'https://github.com/owner/repo/pull/42',
+                state: 'open',
+                role: 'fix',
+              },
+            ],
+          }),
+        ],
+        partial: false,
+      });
+      await (
+        channel as unknown as { refreshBoundSessions: () => Promise<void> }
+      ).refreshBoundSessions();
+      writeInboundTasks(
+        Array.from({ length: 3 }, (_, index) =>
+          makeInboundTaskRecord({
+            id: `role-gate-${index + 1}`,
+            issueNumber: 42,
+            backpressure: true,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `rg-msg-${index + 1}`,
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: `rg-msg-${index + 1}`,
+            },
+            dedupe: { dispatchedComments: [`C_rg_${index + 1}`] },
+          }),
+        ),
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let probes: Awaited<ReturnType<typeof runPerBranchRecoveryYieldProbes>>;
+      try {
+        probes = await runPerBranchRecoveryYieldProbes();
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(probes.totalWrites).toBe(3);
+      expect(probes.immediateWrites).toBe(1);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields between legacy requireBoundWatch gate-retired backpressure tasks during recovery', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          requireBoundWatch: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      boundSessions.listPrBindings.mockResolvedValue({
+        bindings: [
+          makeBinding({
+            sessionId: 'unwatched-review-session',
+            prs: [
+              {
+                number: 42,
+                url: 'https://github.com/owner/repo/pull/42',
+                state: 'open',
+                role: 'review',
+                watching: false,
+              },
+            ],
+          }),
+        ],
+        partial: false,
+      });
+      await (
+        channel as unknown as { refreshBoundSessions: () => Promise<void> }
+      ).refreshBoundSessions();
+      writeInboundTasks(
+        Array.from({ length: 3 }, (_, index) =>
+          makeInboundTaskRecord({
+            id: `legacy-gate-${index + 1}`,
+            issueNumber: 42,
+            backpressure: true,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `lg-msg-${index + 1}`,
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: `lg-msg-${index + 1}`,
+            },
+            dedupe: { dispatchedComments: [`C_lg_${index + 1}`] },
+          }),
+        ),
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let probes: Awaited<ReturnType<typeof runPerBranchRecoveryYieldProbes>>;
+      try {
+        probes = await runPerBranchRecoveryYieldProbes();
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(probes.totalWrites).toBe(3);
+      expect(probes.immediateWrites).toBe(1);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields between reply_pending transitions during recovery', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const tasks = makePublicInboundTasks(3, {
+        idPrefix: 'pending-reply',
+        messageIdPrefix: 'pr-msg',
+        textLen: 256,
+      });
+      writeInboundTasks(tasks);
+      const pendingPath = inboundTaskPath().replace(
+        'github-inbound-tasks.json',
+        'github-pending-deliveries.json',
+      );
+      writeFileSync(
+        pendingPath,
+        `${JSON.stringify(
+          tasks.map((task, index) => ({
+            id: `delivery-${index + 1}`,
+            createdAt: '2026-07-02T10:00:00.000Z',
+            chatId: task.source.chatId,
+            threadId: task.source.threadId,
+            fullText: `pending reply ${index + 1}`,
+            sessionId: `sess-${index + 1}`,
+            sourceMessageId: task.source.messageId,
+          })),
+        )}\n`,
+        'utf-8',
+      );
+
+      const probes = await runPerBranchRecoveryYieldProbes();
+      expect(probes.totalWrites).toBe(3);
+      expect(probes.immediateWrites).toBe(1);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(
+        readInboundTasks().every(
+          (record) => record['state'] === 'reply_pending',
+        ),
+      ).toBe(true);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+    });
+
+    it('yields between bound crash-loop retirements during recovery', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks(
+        Array.from({ length: 3 }, (_, index) =>
+          makeInboundTaskRecord({
+            id: `crash-loop-${index + 1}`,
+            issueNumber: 42,
+            state: 'running',
+            attempts: 2,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `cl-msg-${index + 1}`,
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: `cl-msg-${index + 1}`,
+            },
+            delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+            dedupe: { dispatchedComments: [`C_cl_${index + 1}`] },
+          }),
+        ),
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let probes: Awaited<ReturnType<typeof runPerBranchRecoveryYieldProbes>>;
+      try {
+        probes = await runPerBranchRecoveryYieldProbes();
+      } finally {
+        stderr.mockRestore();
+      }
+
+      // Each crash-loop task writes twice (attempts charge + retire removal).
+      expect(probes.totalWrites).toBe(6);
+      expect(probes.immediateWrites).toBe(2);
+      expect(probes.timerWrites).toBeGreaterThan(0);
+      expect(probes.timerWrites).toBeLessThan(probes.totalWrites);
+      expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+
+    it('yields every RECOVERY_YIELD_BUDGET public recovery iterations so probes fire before the pass ends', async () => {
+      // Public tasks take the no-await enqueue branch, so the only yields
+      // inside the loop are the RECOVERY_YIELD_BUDGET cadence. Crossing the
+      // budget twice (256, 512) guarantees a timers phase between yields
+      // while the pass is still in flight (coupled to yieldToEventLoop()'s
+      // setImmediate scheduling).
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+      const taskCount = RECOVERY_YIELD_BUDGET * 2 + 88;
+      writeInboundTasks(makePublicInboundTasks(taskCount));
+
+      // No-op the hand-off so the runner never starts: this test pins the
+      // recovery-side budget yield, not the drain. A live runner would keep
+      // rewriting the multi-MB store in the background after the test body
+      // returns and block teardown.
+      const adapterInternals = channel as unknown as {
+        enqueuePublicTask: (task: unknown) => void;
+        readInboundTasks: () => unknown[];
+        recoverInboundTasks: () => Promise<void>;
+      };
+      const enqueueSpy = vi
+        .spyOn(adapterInternals, 'enqueuePublicTask')
+        .mockImplementation(() => {});
+      const originalRead = adapterInternals.readInboundTasks.bind(channel);
+      let readCount = 0;
+      const readSpy = vi
+        .spyOn(adapterInternals, 'readInboundTasks')
+        .mockImplementation(() => {
+          const records = originalRead();
+          readCount += 1;
+          if (readCount === 1) {
+            const end = performance.now() + 2;
+            while (performance.now() < end) {
+              // Cross the 1ms timer floor before the first budget yield even
+              // on a host where parsing 2.5 MB completes under 1ms.
+            }
+          }
+          return records;
+        });
+      let recoveryInFlight = false;
+      let timerFiredMidPass = false;
+      let immediateFiredMidPass = false;
+      const timer = setTimeout(() => {
+        if (recoveryInFlight) timerFiredMidPass = true;
+      }, 1);
+      setImmediate(() => {
+        if (recoveryInFlight) immediateFiredMidPass = true;
+      });
+      recoveryInFlight = true;
+      let enqueueCalls = 0;
+      try {
+        await adapterInternals.recoverInboundTasks();
+        enqueueCalls = enqueueSpy.mock.calls.length;
+      } finally {
+        recoveryInFlight = false;
+        clearTimeout(timer);
+        readSpy.mockRestore();
+        enqueueSpy.mockRestore();
+      }
+
+      expect(timerFiredMidPass).toBe(true);
+      expect(immediateFiredMidPass).toBe(true);
+      expect(enqueueCalls).toBe(taskCount);
+      // Recovery only enqueues public tasks; with the hand-off stubbed the
+      // store is untouched and every task stays durable for the next connect.
+      expect(readInboundTasks()).toHaveLength(taskCount);
+    });
+  });
+
+  describe('static groupPolicy filtering and backlog recovery', () => {
+    it('skips non-allowlisted notifications before fetching comments or persisting tasks', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+
+      const noiseNotifications = Array.from({ length: 22 }, (_, index) =>
+        makeNotification({
+          id: `noise-${index + 1}`,
+          reason: 'subscribed',
+          updated_at: `2026-07-02T10:00:${String(index).padStart(2, '0')}.000Z`,
+          subject: {
+            title: `Noise ${index + 1}`,
+            url: `https://api.github.com/repos/noise/archive/issues/${index + 1}`,
+            type: 'Issue',
+          },
+        }),
+      );
+      const allowedNotification = makeNotification({
+        id: 'allowed-1',
+        reason: 'mention',
+        updated_at: '2026-07-02T10:01:00.000Z',
+        subject: {
+          title: 'Allowed Issue',
+          url: 'https://api.github.com/repos/OWNER/Allowed/issues/77',
+          type: 'Issue',
+        },
+      });
+      mockOctokit.paginate
+        .mockResolvedValueOnce([...noiseNotifications, allowedNotification])
+        .mockResolvedValueOnce([
+          makeComment({ id: 7701, body: '@test-bot please check' }),
+        ]);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      // Only the allowlisted repository (matched case-insensitively) was fetched.
+      const commentCalls = mockOctokit.paginate.mock.calls.filter(
+        (call) => call[0] === mockOctokit.rest.issues.listComments,
+      );
+      expect(commentCalls).toHaveLength(1);
+      expect(commentCalls[0]![1]).toMatchObject({
+        owner: 'OWNER',
+        repo: 'Allowed',
+        issue_number: 77,
+      });
+      expect(mockOctokit.rest.issues.get).not.toHaveBeenCalled();
+      expect(channel.inboundEnvelopes.map((env) => env.chatId)).toEqual([
+        'OWNER/Allowed',
+      ]);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+
+      // Summary warning emitted once rather than 22 per-notification warnings.
+      const skipWarnings = stderrLines.filter((line) =>
+        line.includes('excluded by groupPolicy (group_not_allowlisted)'),
+      );
+      expect(skipWarnings).toEqual([
+        '[Channel:test-github] skipped 22 notification(s) excluded by groupPolicy (group_not_allowlisted)\n',
+      ]);
+
+      // Journal bounds individual rows at 20 and collapses the excess 2.
+      const skippedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(skippedEvents).toHaveLength(21);
+      expect(skippedEvents[20]).toMatchObject({
+        type: 'inbound',
+        outcome: 'skipped',
+        reason: 'group_not_allowlisted',
+        detail: { filtered: 2 },
+      });
+    });
+
+    it('skips all notifications under groupPolicy disabled without API fetches', async () => {
+      await initChannel({ groupPolicy: 'disabled' }, { boundSessions });
+      mockOctokit.paginate.mockResolvedValueOnce([
+        makeNotification({
+          subject: {
+            title: 'Disabled Repo',
+            url: 'https://api.github.com/repos/owner/repo/issues/5',
+            type: 'Issue',
+          },
+        }),
+      ]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(mockOctokit.paginate).toHaveBeenCalledTimes(1);
+      expect(mockOctokit.rest.issues.get).not.toHaveBeenCalled();
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+      expect(stderrLines).toContain(
+        '[Channel:test-github] skipped 1 notification(s) excluded by groupPolicy (group_disabled)\n',
+      );
+      expect(
+        readChannelEvents().filter(
+          (event) => event['reason'] === 'group_disabled',
+        ),
+      ).toHaveLength(1);
+    });
+
+    it('keeps repo_filter and reason_filter precedence over groupPolicy skip', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+          repoFilterMode: 'blocklist',
+          repoFilter: ['noise/blocked'],
+          reasonFilter: ['mention'],
+        },
+        { boundSessions },
+      );
+      mockOctokit.paginate.mockResolvedValueOnce([
+        makeNotification({
+          id: '1',
+          reason: 'subscribed',
+          subject: {
+            title: 'Blocked Repo',
+            url: 'https://api.github.com/repos/noise/blocked/issues/1',
+            type: 'Issue',
+          },
+        }),
+        makeNotification({
+          id: '2',
+          reason: 'subscribed',
+          subject: {
+            title: 'Wrong Reason',
+            url: 'https://api.github.com/repos/noise/other/issues/2',
+            type: 'Issue',
+          },
+        }),
+      ]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await pollOnce();
+      } finally {
+        stderr.mockRestore();
+      }
+      const reasons = readChannelEvents()
+        .filter((event) => event['outcome'] === 'skipped')
+        .map((event) => event['reason']);
+      expect(reasons).toEqual(['repo_filter', 'reason_filter']);
+    });
+
+    it('batch-prunes pre-existing non-allowlisted public backlog tasks in recovery while preserving allowlisted and reply_pending tasks', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+      const noiseTasks = Array.from({ length: 22 }, (_, index) => {
+        const issueNumber = index + 1;
+        return makeInboundTaskRecord({
+          id: `noise-task-${issueNumber}`,
+          issueNumber,
+          source: {
+            chatId: 'noise/archive',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'bob',
+            senderName: 'bob',
+            chatId: 'noise/archive',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+            text: `noise body ${issueNumber}`,
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+            metadata: 'Trigger: subscribed.',
+          },
+          dedupe: { dispatchedBodies: [`noise/archive|issue:${issueNumber}`] },
+        });
+      });
+      const pendingReplyTask = makeInboundTaskRecord({
+        id: 'noise-reply-pending',
+        issueNumber: 500,
+        source: {
+          chatId: 'noise/archive',
+          threadId: 'issue:500',
+          messageId: 'msg-500',
+        },
+        envelope: {
+          channelName: 'test-github',
+          senderId: 'bob',
+          senderName: 'bob',
+          chatId: 'noise/archive',
+          threadId: 'issue:500',
+          messageId: 'msg-500',
+          text: 'already answered before policy changed',
+          isGroup: true,
+          isMentioned: true,
+          isReplyToBot: false,
+          metadata: 'Trigger: mention.',
+        },
+        dedupe: { dispatchedComments: ['C_500'] },
+      });
+      const allowedTask = makeInboundTaskRecord({
+        id: 'allowed-task-1',
+        issueNumber: 99,
+        source: {
+          chatId: 'owner/allowed',
+          threadId: 'issue:99',
+          messageId: 'msg-99',
+        },
+        envelope: {
+          channelName: 'test-github',
+          senderId: 'alice',
+          senderName: 'alice',
+          chatId: 'owner/allowed',
+          threadId: 'issue:99',
+          messageId: 'msg-99',
+          text: 'real task',
+          isGroup: true,
+          isMentioned: true,
+          isReplyToBot: false,
+          metadata: 'Trigger: mention.',
+        },
+        dedupe: { dispatchedComments: ['C_99'] },
+      });
+      writeInboundTasks([...noiseTasks, pendingReplyTask, allowedTask]);
+
+      const pendingPath = inboundTaskPath().replace(
+        'github-inbound-tasks.json',
+        'github-pending-deliveries.json',
+      );
+      writeFileSync(
+        pendingPath,
+        `${JSON.stringify([
+          {
+            id: 'delivery-500',
+            createdAt: '2026-07-02T10:00:00.000Z',
+            chatId: 'noise/archive',
+            threadId: 'issue:500',
+            fullText: 'pending reply text',
+            sessionId: 'sess-500',
+            sourceMessageId: 'msg-500',
+          },
+        ])}\n`,
+        'utf-8',
+      );
+
+      const writeSpy = vi.spyOn(
+        channel as unknown as { writeInboundTasks: (r: unknown[]) => void },
+        'writeInboundTasks',
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      let writeCount = 0;
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+        writeCount = writeSpy.mock.calls.length;
+      } finally {
+        writeSpy.mockRestore();
+        stderr.mockRestore();
+      }
+
+      // 1 write for reply_pending + 1 batched write pruning all 22 noise tasks
+      // + 2 writes for the single allowlisted task (running + removal).
+      expect(writeCount).toBe(4);
+
+      // Only the allowlisted task executed.
+      expect(channel.inboundEnvelopes.map((env) => env.messageId)).toEqual([
+        'msg-99',
+      ]);
+      // Pending final delivery was preserved as reply_pending, not pruned.
+      const remaining = readInboundTasks();
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0]).toMatchObject({
+        id: 'noise-reply-pending',
+        state: 'reply_pending',
+      });
+      // Dedupe keys of pruned tasks were still applied to the cursor.
+      const cursor = (
+        channel as unknown as { cursor: { dispatchedBodies?: string[] } }
+      ).cursor;
+      expect(cursor.dispatchedBodies).toContain('noise/archive|issue:1');
+      expect(cursor.dispatchedBodies).toContain('noise/archive|issue:22');
+      // One summary stderr line + bounded journal (20 individual + 1 collapsed).
+      expect(
+        stderrLines.filter((line) =>
+          line.includes('pruned 22 persisted inbound task(s)'),
+        ),
+      ).toHaveLength(1);
+      expect(
+        stderrLines.filter((line) => line.includes('preflight rejected')),
+      ).toHaveLength(0);
+      const prunedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(prunedEvents).toHaveLength(21);
+      expect(prunedEvents[20]).toMatchObject({
+        reason: 'group_not_allowlisted',
+        detail: { filtered: 2 },
+      });
+    });
+
+    it('fails closed without logging pruned rows or enqueueing public tasks when batch prune write fails', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks([
+        makeInboundTaskRecord({
+          id: 'noise-1',
+          issueNumber: 1,
+          source: {
+            chatId: 'noise/archive',
+            threadId: 'issue:1',
+            messageId: 'issue-body-1',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'bob',
+            senderName: 'bob',
+            chatId: 'noise/archive',
+            threadId: 'issue:1',
+            messageId: 'issue-body-1',
+            text: 'noise',
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+          },
+          dedupe: { dispatchedBodies: ['noise/archive|issue:1'] },
+        }),
+        makeInboundTaskRecord({
+          id: 'allowed-1',
+          issueNumber: 2,
+          source: {
+            chatId: 'owner/allowed',
+            threadId: 'issue:2',
+            messageId: 'msg-2',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'alice',
+            senderName: 'alice',
+            chatId: 'owner/allowed',
+            threadId: 'issue:2',
+            messageId: 'msg-2',
+            text: 'allowed',
+            isGroup: true,
+            isMentioned: true,
+            isReplyToBot: false,
+          },
+          dedupe: { dispatchedComments: ['C_2'] },
+        }),
+      ]);
+
+      const writeSpy = vi
+        .spyOn(
+          channel as unknown as { writeInboundTasks: () => void },
+          'writeInboundTasks',
+        )
+        .mockImplementation(() => {
+          throw new Error('disk full');
+        });
+      // The name promises "without enqueueing public tasks": flushBatchRemovals
+      // throws before the enqueue loop by construction, and a wrongly reordered
+      // enqueue would die at the runner's first write (the spy throws on every
+      // write) before handleInbound — spy on the hand-off directly to catch it.
+      const enqueueSpy = vi.spyOn(
+        channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+        'enqueuePublicTask',
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      let enqueueCalls = 0;
+      try {
+        await expect(
+          (
+            channel as unknown as { recoverInboundTasks: () => Promise<void> }
+          ).recoverInboundTasks(),
+        ).rejects.toThrow('disk full');
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+        enqueueCalls = enqueueSpy.mock.calls.length;
+      } finally {
+        writeSpy.mockRestore();
+        enqueueSpy.mockRestore();
+        stderr.mockRestore();
+      }
+
+      expect(enqueueCalls).toBe(0);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(
+        stderrLines.filter((line) => line.includes('pruned')),
+      ).toHaveLength(0);
+      expect(
+        readChannelEvents().filter(
+          (event) => event['reason'] === 'group_not_allowlisted',
+        ),
+      ).toHaveLength(0);
+    });
+
+    it('emits one prune summary and enforces the per-poll journal bound when denied public tasks interleave with bound-session tasks', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+
+      const pairCount = 25;
+      const interleaved: Array<ReturnType<typeof makeInboundTaskRecord>> = [];
+      for (let i = 1; i <= pairCount; i++) {
+        interleaved.push(
+          makeInboundTaskRecord({
+            id: `noise-interleaved-${i}`,
+            issueNumber: i,
+            source: {
+              chatId: 'noise/archive',
+              threadId: `issue:${i}`,
+              messageId: `issue-body-${i}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'bob',
+              senderName: 'bob',
+              chatId: 'noise/archive',
+              threadId: `issue:${i}`,
+              messageId: `issue-body-${i}`,
+              text: `noise ${i}`,
+              isGroup: true,
+              isMentioned: false,
+              isReplyToBot: false,
+              metadata: 'Trigger: subscribed.',
+            },
+            dedupe: { dispatchedBodies: [`noise/archive|issue:${i}`] },
+          }),
+          makeInboundTaskRecord({
+            id: `bound-interleaved-${i}`,
+            issueNumber: 42,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${i}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${i}`,
+              text: `bound comment ${i}`,
+              isGroup: true,
+              isMentioned: true,
+              isExplicitMention: true,
+              isReplyToBot: false,
+              metadata: 'Trigger: mention.',
+            },
+            delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+            dedupe: { dispatchedComments: [`IC_bound_${i}`] },
+          }),
+        );
+      }
+      writeInboundTasks(interleaved);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(pairCount);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+
+      const pruneSummaries = stderrLines.filter((line) =>
+        line.includes('persisted inbound task(s) excluded by groupPolicy'),
+      );
+      expect(pruneSummaries).toEqual([
+        `[Channel:test-github] pruned ${pairCount} persisted inbound task(s) excluded by groupPolicy (group_not_allowlisted)\n`,
+      ]);
+
+      const prunedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(prunedEvents).toHaveLength(21);
+      expect(prunedEvents[20]).toMatchObject({
+        type: 'inbound',
+        outcome: 'skipped',
+        reason: 'group_not_allowlisted',
+        detail: { filtered: pairCount - 20 },
+      });
+    });
+
+    it('exempts privateOnly tasks from the recovery prune and retires them privately', async () => {
+      // A mention-waived task persisted while its repository was admitted,
+      // recovered after the repository left the allowlist: the privateOnly
+      // exemption must keep it out of the groupPolicy prune so it leaves
+      // through the private-only retire path with its own journal row.
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks([
+        makeInboundTaskRecord({
+          id: 'private-only-1',
+          issueNumber: 7,
+          privateOnly: true,
+          source: {
+            chatId: 'noise/archive',
+            threadId: 'issue:7',
+            messageId: '7001',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'alice',
+            senderName: 'alice',
+            chatId: 'noise/archive',
+            threadId: 'issue:7',
+            messageId: '7001',
+            text: 'mention-waived comment',
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+            metadata: 'Trigger: comment-watch.',
+          },
+          dedupe: { dispatchedComments: ['C_7001'] },
+        }),
+        makeInboundTaskRecord({
+          id: 'noise-public-1',
+          issueNumber: 8,
+          source: {
+            chatId: 'noise/archive',
+            threadId: 'issue:8',
+            messageId: 'issue-body-8',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'bob',
+            senderName: 'bob',
+            chatId: 'noise/archive',
+            threadId: 'issue:8',
+            messageId: 'issue-body-8',
+            text: 'overheard body',
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+            metadata: 'Trigger: subscribed.',
+          },
+          dedupe: { dispatchedBodies: ['noise/archive|issue:8'] },
+        }),
+      ]);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      // Store cleared (unlinkSync when empty); the private_only_no_target
+      // journal row below proves the private retire path ran after removal.
+      expect(existsSync(inboundTaskPath())).toBe(false);
+      const events = readChannelEvents();
+      const denied = events.filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({ messageId: 'issue-body-8' });
+      const privateRows = events.filter(
+        (event) => event['reason'] === 'private_only_no_target',
+      );
+      expect(privateRows).toHaveLength(1);
+      expect(privateRows[0]).toMatchObject({
+        type: 'task',
+        outcome: 'retired',
+        messageId: '7001',
+      });
+      expect(
+        stderrLines.some((line) =>
+          line.includes('retiring without public fallback'),
+        ),
+      ).toBe(true);
+      expect(
+        stderrLines.filter((line) =>
+          line.includes('pruned 1 persisted inbound task(s)'),
+        ),
+      ).toHaveLength(1);
     });
   });
 
@@ -19150,7 +20343,14 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
     });
 
     it('caps the reported session count at the retention cap', async () => {
-      await initChannel({ deliverToBoundSessions: true }, { boundSessions });
+      // Disable unrelated PR comment watch so polling 1,100 distinct PRs does
+      // not run 1,100 synchronous savePrWatchState() rewrites on the first pass
+      // (which pushed this refreshBoundSessions() test over the 5s timeout on
+      // slower container filesystems).
+      await initChannel(
+        { deliverToBoundSessions: true, prCommentWatch: false },
+        { boundSessions },
+      );
       // Nine partial scans list 1100 sessions each (listed rows are never
       // capped); the tenth lists NOTHING, so retention holds the newest 1024
       // (MAX_PARTIAL_RETAINED) of the 1100 and prunes the rest — exactly when
@@ -22633,6 +23833,743 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
           (call) => call[0],
         );
         expect(deliveredTo).not.toContain('author-A');
+      });
+
+      it('does not retarget an untargeted backpressure task to its excluded author under a partial snapshot (R1-6)', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'fix:comment': 'Address the findings.' },
+          },
+          { boundSessions },
+        );
+        const prEntry = {
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role: 'fix',
+        };
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-author-only',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_666',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_666',
+              text: 'Author self-comment',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_666'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [prEntry],
+            }),
+          ],
+          partial: true,
+        });
+        const recovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        expect(channel.inboundEnvelopes).toHaveLength(0);
+        const remaining = readInboundTasks();
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0]).toMatchObject({
+          id: 'bp-author-only',
+          backpressure: true,
+        });
+        expect(remaining[0]!['delivery']).toBeUndefined();
+      });
+
+      it('filters excluded authors and propagates authorExclude to retargeted fan-out siblings (R1-6)', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+              'verify:comment': 'Verify it.',
+            },
+          },
+          { boundSessions },
+        );
+        const makePr = (role: 'fix' | 'review' | 'verify') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-fanout-exclude',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_667',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_667',
+              text: 'Comment from author-A',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_667'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [makePr('fix')],
+            }),
+            makeBinding({
+              sessionId: 'reviewer-R',
+              updatedAt: '2026-07-02T00:00:00.000Z',
+              prs: [makePr('review')],
+            }),
+            makeBinding({
+              sessionId: 'verifier-V',
+              updatedAt: '2026-07-01T00:00:00.000Z',
+              prs: [makePr('verify')],
+            }),
+          ],
+          partial: false,
+        });
+        const recovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+
+        const deliveredTo = boundSessions.deliverPrompt.mock.calls.map(
+          (call) => call[0],
+        );
+        expect(deliveredTo).toEqual(['reviewer-R']);
+        expect(deliveredTo).not.toContain('author-A');
+        const sibling = readInboundTasks().find(
+          (record) =>
+            (record['delivery'] as { sessionId?: string } | undefined)
+              ?.sessionId === 'verifier-V',
+        );
+        expect(sibling).toBeDefined();
+        expect(sibling!['authorExclude']).toEqual(['author-A']);
+      });
+
+      it('does not retarget a legacy backpressure task to its excluded author under a partial snapshot (R1-6)', async () => {
+        await initChannel({ ...commentWatchConfig }, { boundSessions });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-legacy-author',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_668',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_668',
+              text: 'Legacy author comment',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_668'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [
+                {
+                  number: 42,
+                  url: 'https://github.com/owner/repo/pull/42',
+                  state: 'open',
+                },
+              ],
+            }),
+          ],
+          partial: true,
+        });
+        const recovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        const remaining = readInboundTasks();
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0]!['delivery']).toBeUndefined();
+
+        // Once the snapshot becomes complete with only the excluded author
+        // following, legacy recovery retires the task inline via
+        // retireBoundTask (not via publicTasksToEnqueue -> retirePrivateOnly).
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [
+                {
+                  number: 42,
+                  url: 'https://github.com/owner/repo/pull/42',
+                  state: 'open',
+                },
+              ],
+            }),
+          ],
+          partial: false,
+        });
+        const enqueueSpy = vi.spyOn(
+          channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+          'enqueuePublicTask',
+        );
+        try {
+          await recovery.refreshBoundSessions();
+          await recovery.recoverInboundTasks();
+          await channel.whenPublicTasksIdle();
+          expect(enqueueSpy).not.toHaveBeenCalled();
+        } finally {
+          enqueueSpy.mockRestore();
+        }
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        expect(channel.inboundEnvelopes).toHaveLength(0);
+        expect(existsSync(inboundTaskPath())).toBe(false);
+        expect(readFileSync(boundDeadLetterPath(), 'utf-8')).toContain(
+          'all matching bound sessions authored this comment (authorExclude)',
+        );
+      });
+
+      it('excludes the author before selecting same-role or legacy winners during recovery retarget and retires author-only complete snapshots inline', async () => {
+        // Role-aware: author-A is newer than fixer-B in the same role;
+        // recovery must exclude author-A before folding per-role winners so
+        // fixer-B receives the comment instead of being dropped.
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'fix:comment': 'Fix it.' },
+          },
+          { boundSessions },
+        );
+        const fixPr = {
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role: 'fix',
+        };
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-same-role-peer',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_669',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_669',
+              text: 'Same-role peer should still receive',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_669'] },
+          }),
+        ]);
+        // Use partial: true so delivery-time revalidateBoundTarget cannot mask
+        // a wrong retarget winner: recovery itself must exclude author-A before
+        // folding per-role winners, picking fixer-B directly.
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [fixPr],
+            }),
+            makeBinding({
+              sessionId: 'fixer-B',
+              updatedAt: '2026-07-02T00:00:00.000Z',
+              prs: [fixPr],
+            }),
+          ],
+          partial: true,
+        });
+        const recovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        expect(
+          boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
+        ).toEqual(['fixer-B']);
+
+        // Role-aware complete snapshot with ONLY author-A following: must
+        // retire inline with the authorExclude dead-letter reason, never
+        // enqueuing to the public runner.
+        boundSessions.deliverPrompt.mockClear();
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-role-author-only-complete',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_670',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_670',
+              text: 'Only author follows',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_670'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [fixPr],
+            }),
+          ],
+          partial: false,
+        });
+        const enqueueSpy = vi.spyOn(
+          channel as unknown as { enqueuePublicTask: (task: unknown) => void },
+          'enqueuePublicTask',
+        );
+        try {
+          await recovery.refreshBoundSessions();
+          await recovery.recoverInboundTasks();
+          expect(enqueueSpy).not.toHaveBeenCalled();
+        } finally {
+          enqueueSpy.mockRestore();
+        }
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        expect(existsSync(inboundTaskPath())).toBe(false);
+        expect(readFileSync(boundDeadLetterPath(), 'utf-8')).toContain(
+          'all matching bound sessions authored this comment (authorExclude)',
+        );
+
+        // Legacy mode with author-A (newer) + peer-B (older): must pick peer-B.
+        await initChannel({ ...commentWatchConfig }, { boundSessions });
+        boundSessions.deliverPrompt.mockClear();
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-legacy-peer',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_671',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_671',
+              text: 'Legacy peer should still receive',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_671'] },
+          }),
+        ]);
+        const untypedPr = {
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+        };
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [untypedPr],
+            }),
+            makeBinding({
+              sessionId: 'peer-B',
+              updatedAt: '2026-07-02T00:00:00.000Z',
+              prs: [untypedPr],
+            }),
+          ],
+          // partial: true mirrors the role-aware arm above so delivery-time
+          // revalidation cannot mask a regression in recovery retargeting.
+          partial: true,
+        });
+        const legacyRecovery = channel as unknown as {
+          recoverInboundTasks: () => Promise<void>;
+          refreshBoundSessions: () => Promise<void>;
+        };
+        await legacyRecovery.refreshBoundSessions();
+        await legacyRecovery.recoverInboundTasks();
+        expect(
+          boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
+        ).toEqual(['peer-B']);
+      });
+
+      it('persists excludeSessionIds on an untargeted claim during partial snapshots so recovery never hands the comment back to its author', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'fix:comment': 'Fix it.' },
+          },
+          { boundSessions },
+        );
+        const fixPr = {
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role: 'fix',
+        };
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [fixPr],
+            }),
+          ],
+          partial: true,
+        });
+        const internals = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          dispatchEnvelope: (
+            envelope: Envelope,
+            issueNumber: number,
+            dedupe: Record<string, string[]>,
+            privateOnly?: boolean,
+            excludeSessionIds?: ReadonlySet<string>,
+          ) => Promise<boolean>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await internals.refreshBoundSessions();
+        const envelope: Envelope = {
+          ...makeInboundTaskRecord().envelope,
+          threadId: 'pr:42',
+          messageId: 'IC_672',
+          text: 'Second author comment after earlier Gone+partial',
+          metadata: 'Trigger: comment.',
+        };
+        const settled = await internals.dispatchEnvelope(
+          envelope,
+          42,
+          { dispatchedComments: ['IC_672'] },
+          true,
+          new Set(['author-A']),
+        );
+        expect(settled).toBe(false);
+        const persisted = readInboundTasks();
+        expect(persisted).toHaveLength(1);
+        expect(persisted[0]!['authorExclude']).toEqual(['author-A']);
+        expect(persisted[0]!['backpressure']).toBe(true);
+
+        // Next recovery with author-A still following must never deliver back
+        // to author-A.
+        await internals.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [
+          'legacy + requireBoundWatch',
+          { ...commentWatchConfig, requireBoundWatch: true },
+        ],
+        [
+          'legacy without requireBoundWatch',
+          { ...commentWatchConfig, requireBoundWatch: false },
+        ],
+        [
+          'role-aware with matching template',
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'fix:comment': 'Fix it.' },
+          },
+        ],
+      ])(
+        'journals comment_watch_no_target (not no_role_matched) when dispatchEnvelope excludes the only follower (%s)',
+        async (_label, cfg) => {
+          await initChannel(cfg, { boundSessions });
+          boundSessions.listPrBindings.mockResolvedValue({
+            bindings: [
+              makeBinding({
+                sessionId: 'author-A',
+                updatedAt: '2026-07-03T00:00:00.000Z',
+                prs: [
+                  {
+                    number: 42,
+                    url: 'https://github.com/owner/repo/pull/42',
+                    state: 'open',
+                    role: 'fix',
+                  },
+                ],
+              }),
+            ],
+            partial: false,
+          });
+          const internals = channel as unknown as {
+            refreshBoundSessions: () => Promise<void>;
+            dispatchEnvelope: (
+              envelope: Envelope,
+              issueNumber: number,
+              dedupe: Record<string, string[]>,
+              privateOnly?: boolean,
+              excludeSessionIds?: ReadonlySet<string>,
+            ) => Promise<boolean>;
+          };
+          await internals.refreshBoundSessions();
+          const stderr = vi
+            .spyOn(process.stderr, 'write')
+            .mockReturnValue(true);
+          let stderrLines: string[] = [];
+          try {
+            const settled = await internals.dispatchEnvelope(
+              {
+                ...makeInboundTaskRecord().envelope,
+                threadId: 'pr:42',
+                messageId: 'IC_674',
+                text: 'Only author follows',
+                metadata: 'Trigger: comment.',
+              },
+              42,
+              { dispatchedComments: ['IC_674'] },
+              true,
+              new Set(['author-A']),
+            );
+            expect(settled).toBe(true);
+            stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+          } finally {
+            stderr.mockRestore();
+          }
+          expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+          expect(existsSync(inboundTaskPath())).toBe(false);
+          expect(
+            stderrLines.some((line) => line.includes('authorExclude')),
+          ).toBe(true);
+          expect(
+            stderrLines.some((line) => line.includes('boundSessionActions')),
+          ).toBe(false);
+          const events = readChannelEvents();
+          expect(
+            events.filter((e) => e['reason'] === 'comment_watch_no_target'),
+          ).toHaveLength(1);
+          expect(
+            events.filter((e) => e['reason'] === 'no_role_matched'),
+          ).toHaveLength(0);
+        },
+      );
+
+      it('removes an already-audited backpressure task before retargeting so no bound sibling tasks are claimed', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+            },
+          },
+          { boundSessions },
+        );
+        const makePr = (role: 'fix' | 'review') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({ sessionId: 'fixer-1', prs: [makePr('fix')] }),
+            makeBinding({ sessionId: 'reviewer-1', prs: [makePr('review')] }),
+          ],
+          partial: false,
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-already-audited',
+            issueNumber: 42,
+            state: 'running',
+            backpressure: true,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_673',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_673',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_673'] },
+          }),
+        ]);
+        const auditPath = inboundTaskPath().replace(
+          'github-inbound-tasks.json',
+          'github-audit.jsonl',
+        );
+        writeFileSync(
+          auditPath,
+          `${JSON.stringify({
+            ts: '2026-07-02T10:01:00.000Z',
+            repository: 'owner/repo',
+            threadId: 'pr:42',
+            sourceMessageId: 'IC_673',
+            outcome: 'posted',
+          })}\n`,
+          'utf-8',
+        );
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        expect(existsSync(inboundTaskPath())).toBe(false);
+      });
+
+      it('transitions a backpressure task with a matching pending delivery to reply_pending before retargeting so no bound delivery or sibling task runs', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+            },
+          },
+          { boundSessions },
+        );
+        const makePr = (role: 'fix' | 'review') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({ sessionId: 'fixer-1', prs: [makePr('fix')] }),
+            makeBinding({ sessionId: 'reviewer-1', prs: [makePr('review')] }),
+          ],
+          partial: false,
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-has-pending-delivery',
+            issueNumber: 42,
+            state: 'running',
+            backpressure: true,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_674',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_674',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_674'] },
+          }),
+        ]);
+        const pendingPath = inboundTaskPath().replace(
+          'github-inbound-tasks.json',
+          'github-pending-deliveries.json',
+        );
+        writeFileSync(
+          pendingPath,
+          `${JSON.stringify([
+            {
+              id: 'pending-delivery-674',
+              createdAt: '2026-07-02T10:01:00.000Z',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              fullText: 'Already generated public reply',
+              sessionId: 'public-sess-1',
+              sourceMessageId: 'IC_674',
+            },
+          ])}\n`,
+          'utf-8',
+        );
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        const persisted = readInboundTasks();
+        expect(persisted).toHaveLength(1);
+        expect(persisted[0]!['id']).toBe('bp-has-pending-delivery');
+        expect(persisted[0]!['state']).toBe('reply_pending');
+        expect(persisted[0]!['delivery']).toBeUndefined();
+        expect(persisted[0]!['envelope']).toBeUndefined();
       });
 
       it.each([

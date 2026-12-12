@@ -845,7 +845,10 @@ for (const theme of THEMES) {
       await page.route('**/workspace/models', (route) =>
         route.fulfill({ json: { models: [] } }),
       );
-      await page.route('**/daemon/status?*', (route) =>
+      // Only the full-detail request needs this fixture. A bare `?*` glob also
+      // captures the App-level lightweight `?metrics=0` health poll (Playwright
+      // treats `?` literally) and would answer it without a `runtime` block.
+      await page.route('**/daemon/status?detail=*', (route) =>
         route.fulfill({
           json: {
             v: 1,

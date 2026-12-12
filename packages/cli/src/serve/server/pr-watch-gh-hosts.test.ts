@@ -15,7 +15,11 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ghConfigDir, readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
+import {
+  ghConfigDir,
+  isAllowedPrSelectorHost,
+  readGhConfiguredHosts,
+} from './pr-watch-gh-hosts.js';
 
 let root: string;
 let logs: string[];
@@ -147,12 +151,16 @@ describe('readGhConfiguredHosts', () => {
     expect(read(env)).toEqual(['ghe.example.com']);
   });
 
-  it('keeps non-default ports when keepPort is requested while normalizing default :443', () => {
+  it('keeps non-default ports and enterprise www. when keepPort is requested while normalizing default :443 and www.github.com', () => {
     const env = configWith(
       [
         'ghe.example.com:8443:',
         '  user: someone',
         'ghe.default.example:443:',
+        '  user: someone',
+        'www.ghe.example.com:',
+        '  user: someone',
+        'www.github.com:443:',
         '  user: someone',
         '',
       ].join('\n'),
@@ -161,7 +169,12 @@ describe('readGhConfiguredHosts', () => {
       [
         ...readGhConfiguredHosts(env, (m) => logs.push(m), { keepPort: true }),
       ].sort(),
-    ).toEqual(['ghe.default.example', 'ghe.example.com:8443']);
+    ).toEqual([
+      'ghe.default.example',
+      'ghe.example.com:8443',
+      'github.com',
+      'www.ghe.example.com',
+    ]);
   });
 
   it('skips keys that are not hostnames', () => {
@@ -288,4 +301,223 @@ describe('readGhConfiguredHosts', () => {
       expect(logs.some((l) => l.includes('cannot read gh hosts'))).toBe(true);
     },
   );
+});
+
+describe('isAllowedPrSelectorHost', () => {
+  /** A cwd that is not a git repository, so only the explicit sources apply. */
+  function notARepo(): string {
+    const dir = path.join(root, 'not-a-repo');
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  function repoWithRemote(remote: string): string {
+    const dir = path.join(root, 'checkout');
+    mkdirSync(dir, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: dir });
+    return dir;
+  }
+
+  it('allows github.com and www.github.com with no configuration, but refuses custom ports', async () => {
+    expect(await isAllowedPrSelectorHost('github.com', notARepo(), {})).toBe(
+      true,
+    );
+    expect(
+      await isAllowedPrSelectorHost('WWW.GitHub.com:443', notARepo(), {}),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost('www.github.com:8443', notARepo(), {}),
+    ).toBe(false);
+    expect(
+      await isAllowedPrSelectorHost('evil@github.com', notARepo(), {}),
+    ).toBe(false);
+  });
+
+  it('keeps www. distinct from apex on enterprise hosts across every trust source', async () => {
+    // An apex trust entry must never authorise a www. enterprise endpoint:
+    // gh api --hostname does not fold www., so GH_ENTERPRISE_TOKEN would travel
+    // to an endpoint no trust source named. Symmetric in the reverse direction.
+    const apexGhHost = {
+      GH_HOST: 'ghe.corp.example',
+      GH_ENTERPRISE_TOKEN: 'sekret',
+    };
+    expect(
+      await isAllowedPrSelectorHost(
+        'www.ghe.corp.example',
+        notARepo(),
+        apexGhHost,
+      ),
+    ).toBe(false);
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example', notARepo(), apexGhHost),
+    ).toBe(true);
+
+    const wwwGhHost = {
+      GH_HOST: 'www.ghe.corp.example',
+      GH_ENTERPRISE_TOKEN: 'sekret',
+    };
+    expect(
+      await isAllowedPrSelectorHost(
+        'www.ghe.corp.example',
+        notARepo(),
+        wwwGhHost,
+      ),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example', notARepo(), wwwGhHost),
+    ).toBe(false);
+
+    const apexHostsYml = configWith('ghe.corp.example:\n    oauth_token: x\n');
+    expect(
+      await isAllowedPrSelectorHost(
+        'www.ghe.corp.example',
+        notARepo(),
+        apexHostsYml,
+      ),
+    ).toBe(false);
+
+    const wwwHostsYml = configWith(
+      'www.ghe.corp.example:\n    oauth_token: x\n',
+    );
+    expect(
+      await isAllowedPrSelectorHost(
+        'www.ghe.corp.example',
+        notARepo(),
+        wwwHostsYml,
+      ),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost(
+        'ghe.corp.example',
+        notARepo(),
+        wwwHostsYml,
+      ),
+    ).toBe(false);
+
+    const apexRemoteCwd = repoWithRemote('git@ghe.corp.example:o/r.git');
+    expect(
+      await isAllowedPrSelectorHost('www.ghe.corp.example', apexRemoteCwd, {}),
+    ).toBe(false);
+  });
+
+  it('refuses a host no source names, fail-closed', async () => {
+    // gh would send an env-supplied GH_ENTERPRISE_TOKEN to this host.
+    expect(
+      await isAllowedPrSelectorHost('gitea.internal', notARepo(), {
+        GH_ENTERPRISE_TOKEN: 'sekret',
+      }),
+    ).toBe(false);
+  });
+
+  it('refuses GH_HOST values carrying userinfo credentials, fail-closed', async () => {
+    // Empty GH_CONFIG_DIR isolates the test from any real ~/.config/gh/hosts.yml.
+    const emptyConfigDir = path.join(root, 'empty-gh-userinfo');
+    mkdirSync(emptyConfigDir, { recursive: true });
+    for (const ghHost of [
+      'https://user:tok@ghe.corp.example',
+      'https://deploy@ghe.corp.example',
+      'https://:tok@ghe.corp.example',
+      'deploy:tok@ghe.corp.example',
+    ]) {
+      expect(
+        await isAllowedPrSelectorHost(
+          'ghe.corp.example',
+          notARepo(),
+          {
+            GH_CONFIG_DIR: emptyConfigDir,
+            GH_HOST: ghHost,
+            GH_ENTERPRISE_TOKEN: 'x',
+          },
+          { allowWorkspaceRemote: false },
+        ),
+      ).toBe(false);
+    }
+    // Control: the same host without userinfo is still trusted.
+    expect(
+      await isAllowedPrSelectorHost(
+        'ghe.corp.example',
+        notARepo(),
+        {
+          GH_CONFIG_DIR: emptyConfigDir,
+          GH_HOST: 'https://ghe.corp.example',
+          GH_ENTERPRISE_TOKEN: 'x',
+        },
+        { allowWorkspaceRemote: false },
+      ),
+    ).toBe(true);
+  });
+
+  it('allows the GH_HOST override, port included', async () => {
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example:8443', notARepo(), {
+        GH_HOST: 'ghe.corp.example:8443',
+      }),
+    ).toBe(true);
+    // A different port is a different endpoint, not the same host.
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example:9443', notARepo(), {
+        GH_HOST: 'ghe.corp.example:8443',
+      }),
+    ).toBe(false);
+  });
+
+  it('allows a host gh configuration lists, and refuses one it does not', async () => {
+    const env = configWith('ghe.corp.example:\n    oauth_token: x\n');
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example', notARepo(), env),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost('other.example', notARepo(), env),
+    ).toBe(false);
+  });
+
+  it('allows the workspace remote host even when gh lists nothing', async () => {
+    const cwd = repoWithRemote('git@ghe.corp.example:o/r.git');
+    expect(await isAllowedPrSelectorHost('ghe.corp.example', cwd, {})).toBe(
+      true,
+    );
+    expect(await isAllowedPrSelectorHost('gitea.internal', cwd, {})).toBe(
+      false,
+    );
+  });
+
+  it('drops the workspace remote as a trust source when asked', async () => {
+    // The refresh sweep acts on stored text with no request in flight: a
+    // checkout whose remote names a non-GitHub host must not have gh present
+    // its enterprise credential there every tick.
+    const cwd = repoWithRemote('git@gitlab.example.com:o/r.git');
+    expect(
+      await isAllowedPrSelectorHost('gitlab.example.com', cwd, {
+        GH_ENTERPRISE_TOKEN: 'sekret',
+      }),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost(
+        'gitlab.example.com',
+        cwd,
+        { GH_ENTERPRISE_TOKEN: 'sekret' },
+        { allowWorkspaceRemote: false },
+      ),
+    ).toBe(false);
+    // The explicit sources still apply with the remote dropped.
+    expect(
+      await isAllowedPrSelectorHost(
+        'github.com',
+        cwd,
+        {},
+        {
+          allowWorkspaceRemote: false,
+        },
+      ),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost(
+        'ghe.corp.example',
+        cwd,
+        { GH_HOST: 'ghe.corp.example' },
+        { allowWorkspaceRemote: false },
+      ),
+    ).toBe(true);
+  });
 });

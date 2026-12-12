@@ -28,12 +28,25 @@ import {
 import { loadPublishedRendererAssets } from './published-renderer-assets.js';
 
 const RENDERER_VERSION = EXPORT_TRANSCRIPT_RENDERER_VERSION;
-const RENDERER_URL = `https://unpkg.com/@qwen-code/qwen-code@${RENDERER_VERSION.split('+')[0]}/export-transcript-document.js`;
-const RENDERER_CSS_URL = `https://unpkg.com/@qwen-code/qwen-code@${RENDERER_VERSION.split('+')[0]}/export-transcript-document.css`;
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const rendererManifest = JSON.parse(
+  readFileSync(
+    resolve(
+      repoRoot,
+      'packages/web-templates/src/export-html/dist/export-transcript-renderer-manifest.json',
+    ),
+    'utf8',
+  ),
+) as { assets: Array<{ file: string; url: string }> };
+const RENDERER_URL = rendererManifest.assets.find(
+  (asset) => asset.file === 'export-transcript-document.js',
+)!.url;
+const RENDERER_CSS_URL = rendererManifest.assets.find(
+  (asset) => asset.file === 'export-transcript-document.css',
+)!.url;
 const EXPORTED_AT = '2026-08-16T01:00:00.000Z';
 const CANARY = 'CHAT_TRANSCRIPT_TEST_SECRET_DO_NOT_EXPORT';
 const MAX_HEAP_DELTA_BYTES = 512 * 1024 * 1024;
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtureRoot = resolve(
   repoRoot,
   'integration-tests/fixtures/chat-transcript-contract/v1',

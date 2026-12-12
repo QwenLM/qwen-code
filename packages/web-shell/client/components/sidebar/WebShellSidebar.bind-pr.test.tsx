@@ -93,6 +93,7 @@ function renderSidebar(
     collapsed?: boolean;
     onOpenPrWatches?: () => void;
     autofixCtx?: AutofixPrContextValue;
+    archivedSessionsTarget?: HTMLElement | null;
   } = {},
 ): void {
   const sidebar = (
@@ -110,6 +111,7 @@ function renderSidebar(
       onLoadSession={loadSession}
       onError={() => {}}
       sessionActions={props.sessionActions}
+      archivedSessionsTarget={props.archivedSessionsTarget}
       onLoadStandaloneSession={props.standalone ? async () => {} : undefined}
       onStandaloneNotice={props.standalone ? () => {} : undefined}
     />
@@ -1905,5 +1907,302 @@ describe('WebShellSidebar bind PR', () => {
     expect(menuItem(menu, 'PR #301 watch (Needs you (2))')).not.toBeUndefined();
     expect(menuItem(menu, 'PR #302 watch (Fixing)')).not.toBeUndefined();
     expect(menuItem(menu, 'PR #303 watch (Retrying)')).not.toBeUndefined();
+  });
+
+  it('dispatches hover SessionDetailsTooltip Autofix in the hovered session in place, and withholds it on archived and removed-worktree rows', async () => {
+    vi.useFakeTimers();
+    try {
+      const startInSession = vi.fn().mockResolvedValue(undefined);
+      const startInNewSession = vi.fn().mockResolvedValue(undefined);
+      const lists = new Map([['', { available: true, watches: [] }]]);
+      const ctx: AutofixPrContextValue = {
+        watchIndex: indexAutofixPrWatches(
+          lists,
+          new Map([['', '/tmp/project']]),
+        ),
+        lists,
+        error: null,
+        loaded: true,
+        reload: vi.fn().mockResolvedValue(undefined),
+        canStartInWorkspace: () => true,
+        startInNewSession,
+        startInSession,
+        openWatch: vi.fn().mockResolvedValue(undefined),
+      };
+      const pr = {
+        number: 309,
+        url: 'https://github.com/o/r/pull/309',
+        state: 'open',
+      };
+      active.sessions = [
+        makeSession('s-hover', { displayName: 'Hover target', prs: [pr] }),
+      ];
+      active.data = active.sessions;
+      renderSidebar({ autofixCtx: ctx });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const hoverAnchor = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-slot="popover-anchor"]'),
+      ).find((el) => el.textContent?.includes('Hover target'))!;
+      expect(hoverAnchor).toBeDefined();
+      act(() => {
+        hoverAnchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+        vi.advanceTimersByTime(300);
+      });
+      const btn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="autofix-pr-action"]',
+      );
+      expect(btn?.textContent).toBe('Autofix');
+      expect(btn?.title).toBe('Start /autofix-pr for PR #309 in this session');
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(startInSession).toHaveBeenCalledWith({
+        prompt:
+          '/autofix-pr https://github.com/o/r/pull/309 --in-place --watch',
+        sessionId: 's-hover',
+        workspaceCwd: '/tmp/project',
+      });
+      expect(startInNewSession).not.toHaveBeenCalled();
+
+      // Archived row rendered via renderSessionRow(..., { isArchived: true })
+      // hides Autofix in its hover tooltip even if the raw summary omitted
+      // `isArchived: true`.
+      const archivedHost = document.createElement('div');
+      document.body.appendChild(archivedHost);
+      try {
+        connection.capabilities = {
+          ...metadataCapabilities,
+          features: [...metadataCapabilities.features, 'session_archive'],
+        };
+        workspace.capabilities = connection.capabilities;
+        active.sessions = [];
+        active.data = [];
+        archived.sessions = [
+          makeSession('s-archived-hover', {
+            displayName: 'Archived hover',
+            prs: [pr],
+          }),
+        ];
+        archived.data = archived.sessions;
+        renderSidebar({
+          autofixCtx: ctx,
+          archivedSessionsTarget: archivedHost,
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        const archivedAnchor = Array.from(
+          archivedHost.querySelectorAll<HTMLElement>(
+            '[data-slot="popover-anchor"]',
+          ),
+        ).find((el) => el.textContent?.includes('Archived hover'))!;
+        expect(archivedAnchor).toBeDefined();
+        act(() => {
+          archivedAnchor.dispatchEvent(
+            new Event('pointerover', { bubbles: true }),
+          );
+          vi.advanceTimersByTime(300);
+        });
+        expect(
+          document.querySelector('[role="dialog"]')?.textContent,
+        ).toContain('Pull Request #309');
+        expect(
+          document.querySelector('[data-testid="autofix-pr-action"]'),
+        ).toBeNull();
+      } finally {
+        archivedHost.remove();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers no autofix menu item on a session whose worktree was removed', async () => {
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    const lists = new Map([['', { available: true, watches: [] }]]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(lists, new Map([['', '/tmp/project']])),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession,
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+    active.sessions = [
+      makeSession('s-reclaimed-wt', {
+        prs: [
+          {
+            number: 310,
+            url: 'https://github.com/o/r/pull/310',
+            state: 'open',
+          },
+        ],
+        worktree: {
+          slug: 'reclaimed',
+          path: '/tmp/project/.qwen/worktrees/reclaimed',
+          branch: '',
+          worktreeRemoved: { archiveKey: 'snap.tar.gz' },
+        },
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({ autofixCtx: ctx });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    expect(menuItem(menu, 'Autofix PR #310 in this session')).toBeUndefined();
+    expect(startInSession).not.toHaveBeenCalled();
+  });
+
+  it('hover tooltip resolves owner identity from the hovered session cwd, not the active workspace, across two root-less workspaces', async () => {
+    vi.useFakeTimers();
+    try {
+      const pr = {
+        number: 311,
+        url: 'https://github.com/o/r/pull/311',
+        state: 'open',
+      };
+      const activeWatch = {
+        pr: 311,
+        repo: 'o/r',
+        host: 'github.com',
+        url: pr.url,
+        headRefName: 'feat/311',
+        headSha: 'a'.repeat(40),
+        pushes: 1,
+        maxPushes: 10,
+        session: 'shared-id',
+        preparedAt: null,
+        lastCheck: null,
+        checkedRecently: true,
+        lastRound: null,
+        stopped: null,
+        inPlace: false,
+        watch: {
+          every: 2,
+          reply: true,
+          instructions: '',
+          task: 'feedc0ffee12',
+        },
+        ended: null,
+        needsHuman: [],
+        worktreeExists: true,
+        fix: null,
+      };
+      // Active workspace is clone-a (/tmp/project); the hovered archived rows
+      // sit in clone-b (/clone-b) and clone-a. Root-less lists force the cwd
+      // fallback, so the asserted behavior depends on the hovered session's own
+      // cwd reaching the resolver — not the active connection cwd.
+      connection.capabilities = {
+        ...metadataCapabilities,
+        workspaceCwd: '/tmp/project',
+        features: [...metadataCapabilities.features, 'session_archive'],
+        workspaces: [
+          { id: 'clone-b', cwd: '/clone-b', primary: false, trusted: true },
+          { id: 'clone-a', cwd: '/tmp/project', primary: true, trusted: true },
+        ],
+      };
+      workspace.capabilities = connection.capabilities;
+      const lists = new Map([
+        ['', { available: true, watches: [activeWatch] }],
+        ['clone-b', { available: true, watches: [{ ...activeWatch }] }],
+      ]);
+      const ctx: AutofixPrContextValue = {
+        watchIndex: indexAutofixPrWatches(
+          lists,
+          new Map([
+            ['', '/tmp/project'],
+            ['clone-b', '/clone-b'],
+          ]),
+        ),
+        lists,
+        error: null,
+        loaded: true,
+        reload: vi.fn().mockResolvedValue(undefined),
+        getWatchListForWorkspace: (cwd) =>
+          cwd === '/clone-b'
+            ? lists.get('clone-b')
+            : cwd === '/tmp/project'
+              ? lists.get('')
+              : undefined,
+        canStartInWorkspace: () => true,
+        startInNewSession: vi.fn().mockResolvedValue(undefined),
+        startInSession: vi.fn().mockResolvedValue(undefined),
+        openWatch: vi.fn().mockResolvedValue(undefined),
+      };
+      // The index elects clone-a's active watch (cwd /tmp/project, no root).
+      expect([...ctx.watchIndex.values()][0]?.workspaceCwd).toBe(
+        '/tmp/project',
+      );
+
+      const archivedHost = document.createElement('div');
+      document.body.appendChild(archivedHost);
+      const hoverArchived = async (
+        displayName: string,
+        workspaceCwd: string,
+      ) => {
+        active.sessions = [];
+        active.data = [];
+        archived.sessions = [
+          makeSession('shared-id', {
+            displayName,
+            workspaceCwd,
+            prs: [pr],
+          }),
+        ];
+        archived.data = archived.sessions;
+        renderSidebar({
+          autofixCtx: ctx,
+          archivedSessionsTarget: archivedHost,
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        const anchor = Array.from(
+          archivedHost.querySelectorAll<HTMLElement>(
+            '[data-slot="popover-anchor"]',
+          ),
+        ).find((el) => el.textContent?.includes(displayName))!;
+        expect(anchor).toBeDefined();
+        act(() => {
+          anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+          vi.advanceTimersByTime(300);
+        });
+        return document.querySelector<HTMLButtonElement>(
+          '[data-testid="autofix-pr-action"]',
+        );
+      };
+
+      try {
+        // Hovered archived session in clone-b (cwd != active /tmp/project): the
+        // elected owner lives in clone-a, so the read-only Watching jump stays.
+        // Forwarding the active cwd or dropping the session cwd would hide it.
+        const cloneBBtn = await hoverArchived(
+          'CloneB archived same id',
+          '/clone-b',
+        );
+        expect(cloneBBtn?.getAttribute('data-autofix-pr-state')).toBe(
+          'watching',
+        );
+
+        // Hovered archived session in clone-a IS the elected owner: no action.
+        const cloneABtn = await hoverArchived(
+          'CloneA archived owner',
+          '/tmp/project',
+        );
+        expect(cloneABtn).toBeNull();
+      } finally {
+        archivedHost.remove();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -6,6 +6,16 @@
 
 import { DaemonHttpError } from './DaemonHttpError.js';
 
+export function addAttachmentProxyLimitHint(error: DaemonHttpError): void {
+  if (
+    error.status === 413 &&
+    (typeof error.body !== 'object' || error.body === null)
+  ) {
+    error.message +=
+      '; a reverse proxy request-body limit may be rejecting this attachment';
+  }
+}
+
 /** A negotiated chunk upload failed; callers must not replay it as inline content. */
 export class DaemonAttachmentUploadError extends Error {
   readonly status: number | undefined;
@@ -24,4 +34,22 @@ export class DaemonAttachmentUploadError extends Error {
     this.status = this.httpStatus === 404 ? undefined : this.httpStatus;
     this.body = cause instanceof DaemonHttpError ? cause.body : undefined;
   }
+}
+
+export function waitForAttachmentRequest<T>(
+  request: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return request;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    request
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort));
+    if (signal.aborted) {
+      signal.removeEventListener('abort', onAbort);
+      onAbort();
+    }
+  });
 }
