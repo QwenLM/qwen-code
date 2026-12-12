@@ -14,6 +14,14 @@ from zipfile import ZipFile
 
 
 def read_run(directory, run):
+    metadata = json.loads((directory / f"{run}.json").read_text())
+    if (
+        str(metadata["id"]) != run
+        or metadata["event"] != "pull_request"
+        or metadata["conclusion"] != "success"
+    ):
+        raise ValueError(f"Expected a successful pull_request run matching {run}")
+
     times = {}
     for shard in (1, 2):
         with ZipFile(directory / f"{run}-{shard}.zip") as reports:

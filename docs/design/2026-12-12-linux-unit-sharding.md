@@ -34,13 +34,17 @@ update both lists and the workflow tests together.
 ## Refreshing the weights
 
 Use complete pairs from at least three distinct successful full Linux PR runs
-on ECS. Exclude coverage-bearing pushes. The initial sample used 48967206410,
-48972596238 and 48973548381. Download while the seven-day artifacts exist.
+on ECS. Check both jobs' runners before downloading. The offline script reads
+each run's metadata alongside the ZIPs and rejects mismatched IDs, non-PR
+events and unsuccessful runs. The initial sample used 48967206410, 48972596238
+and 48973548381. Download while the seven-day artifacts exist.
 
 ```bash
 dir=$(mktemp -d)
 runs=(48967206410 48972596238 48973548381)
 for run in "${runs[@]}"; do
+  gh api "repos/QwenLM/qwen-code/actions/runs/$run" \
+    --jq '{id, event, conclusion}' > "$dir/$run.json"
   for shard in 1 2; do
     id=$(gh api "repos/QwenLM/qwen-code/actions/runs/$run/artifacts" \
       --jq ".artifacts[] | select(.name == \"test-results-22.x-ubuntu-latest-shard-$shard\") | .id")

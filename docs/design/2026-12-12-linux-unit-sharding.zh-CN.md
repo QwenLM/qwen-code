@@ -27,13 +27,16 @@ JUnit 不包含收集开销，因此采用配对方式将文件数差控制在�
 
 ## 刷新权重
 
-至少选择三次不同的、完整成功的 ECS Linux PR 运行，每次取齐两个分片。排除采集覆盖率的
-push 运行。首次取样使用 48967206410、48972596238、48973548381。请在七天保留期内下载。
+至少选择三次不同的、完整成功的 ECS Linux PR 运行，每次取齐两个分片。下载前确认两个任务
+都在 ECS 上运行。离线脚本会读取与 ZIP 一起保存的运行元数据，拒绝 ID 不匹配、非 PR 事件
+或未成功的运行。首次取样使用 48967206410、48972596238、48973548381。请在七天保留期内下载。
 
 ```bash
 dir=$(mktemp -d)
 runs=(48967206410 48972596238 48973548381)
 for run in "${runs[@]}"; do
+  gh api "repos/QwenLM/qwen-code/actions/runs/$run" \
+    --jq '{id, event, conclusion}' > "$dir/$run.json"
   for shard in 1 2; do
     id=$(gh api "repos/QwenLM/qwen-code/actions/runs/$run/artifacts" \
       --jq ".artifacts[] | select(.name == \"test-results-22.x-ubuntu-latest-shard-$shard\") | .id")
