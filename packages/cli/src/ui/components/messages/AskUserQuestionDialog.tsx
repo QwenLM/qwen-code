@@ -122,6 +122,15 @@ interface AskUserQuestionDialogProps {
   ) => Promise<void>;
 }
 
+/**
+ * A double-click aimed at one option row can straddle the 150ms auto-advance:
+ * the second press lands on the next question's first row, at the same screen
+ * cell, and would record an answer the user never saw. Clicks within this
+ * window after an advance are dropped. Same-question clicks happen before the
+ * advance, so they are unaffected.
+ */
+export const AUTO_ADVANCE_CLICK_GUARD_MS = 400;
+
 export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   confirmationDetails,
   isFocused = true,
@@ -140,6 +149,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   >({});
   const customInputValuesRef = useRef<Record<number, string>>({});
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAutoAdvanceAtRef = useRef<number | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [multiSelectedOptions, setMultiSelectedOptions] = useState<
     Record<number, string[]>
@@ -282,6 +292,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
       if (advanceTimerRef.current !== null) return;
       advanceTimerRef.current = setTimeout(() => {
         advanceTimerRef.current = null;
+        lastAutoAdvanceAtRef.current = Date.now();
         setCurrentQuestionIndex((prev) => Math.min(prev + 1, totalTabs - 1));
         setSelectedIndex(0);
       }, 150);
@@ -385,6 +396,17 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     }
     const option = currentQuestion.options[index];
     if (option) {
+      // The second half of a double-click that answered the previous question
+      // arrives here (same cell, now the next question's first row). Drop it
+      // rather than record an answer the user never saw; multi-select toggles
+      // and the submit row are deliberately not gated.
+      const advancedAt = lastAutoAdvanceAtRef.current;
+      if (
+        advancedAt !== null &&
+        Date.now() - advancedAt < AUTO_ADVANCE_CLICK_GUARD_MS
+      ) {
+        return;
+      }
       selectAndAdvance(option.label);
     }
   };

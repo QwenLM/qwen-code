@@ -464,6 +464,12 @@ describe('AskUserQuestionDialog mouse interactions', () => {
       'Ready to submit your answers?',
     );
 
+    // Let the post-advance double-click guard expire before answering the
+    // second question; this test is about the merge, not that guard.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+
     const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
     await sendMouse(betaPos.col, betaPos.row, 'click');
     await act(async () => {
@@ -595,6 +601,170 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     const optAPos = findTextPosition(lastRenderedFrame(result), 'Option A');
     await sendMouse(optAPos.col, optAPos.row, 'click');
     expect(onConfirm).not.toHaveBeenCalled();
+
+    result.unmount();
+  });
+
+  it('does not record the next question when a double-click straddles the auto-advance', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'First',
+          question: 'Pick the first',
+          multiSelect: false,
+          options: [{ label: 'Alpha', description: '' }],
+        },
+        {
+          header: 'Second',
+          question: 'Pick the second',
+          multiSelect: false,
+          options: [{ label: 'Beta', description: '' }],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Answer the first question, then let the 150ms auto-advance fire.
+    const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(lastRenderedFrame(result)).toContain('Pick the second');
+
+    // The second half of the double-click lands on the same cell, which is now
+    // the second question's first option. It must not answer that question.
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    const afterStrayClick = lastRenderedFrame(result);
+    expect(afterStrayClick).toContain('Pick the second');
+    expect(afterStrayClick).not.toContain('Ready to submit your answers?');
+    expect(afterStrayClick).not.toContain('Second: Beta');
+
+    // Past the guard window the same click is an ordinary answer again.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
+    await sendMouse(betaPos.col, betaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    const submitFrame = lastRenderedFrame(result);
+    expect(submitFrame).toContain('Ready to submit your answers?');
+    expect(submitFrame).toContain('First: Alpha');
+    expect(submitFrame).toContain('Second: Beta');
+
+    result.unmount();
+  });
+
+  it('still lets a rapid re-selection inside one question win, with the guard in place', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'First',
+          question: 'Pick the first',
+          multiSelect: false,
+          options: [
+            { label: 'Alpha', description: '' },
+            { label: 'Gamma', description: '' },
+          ],
+        },
+        {
+          header: 'Second',
+          question: 'Pick the second',
+          multiSelect: false,
+          options: [{ label: 'Beta', description: '' }],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Two clicks inside the pending 150ms window: the second one changes the
+    // selection of the same question and must still win.
+    const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
+    const gammaPos = findTextPosition(lastRenderedFrame(result), 'Gamma');
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    await sendMouse(gammaPos.col, gammaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(lastRenderedFrame(result)).toContain('Pick the second');
+    expect(lastRenderedFrame(result)).not.toContain(
+      'Ready to submit your answers?',
+    );
+
+    // Past the auto-advance guard window the second question answers normally.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+    const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
+    await sendMouse(betaPos.col, betaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    const submitFrame = lastRenderedFrame(result);
+    expect(submitFrame).toContain('Ready to submit your answers?');
+    expect(submitFrame).toContain('First: Gamma');
+    expect(submitFrame).toContain('Second: Beta');
 
     result.unmount();
   });
