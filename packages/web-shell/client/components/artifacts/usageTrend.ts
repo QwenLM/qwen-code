@@ -94,7 +94,11 @@ export function usageTrend(
   const span =
     ranges[range] || Math.max(binCount, end - Math.min(...times) + 1);
   const start = end - span;
-  const bin = (at: number) => Math.ceil(((at - start) * binCount) / span) - 1;
+  const bin = (at: number) =>
+    Math.max(
+      0,
+      Math.min(binCount - 1, Math.ceil(((at - start) * binCount) / span) - 1),
+    );
   const selected = series.filter((s) => !hidden.has(s.key));
   const visible = selected.length ? selected : series;
   const limited = visible.some(

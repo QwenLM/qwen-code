@@ -135,6 +135,20 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% cache hit`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Total ${v?.total ?? 0} · Input ${v?.input ?? 0} (cache ${v?.cached ?? 0}) · Output ${v?.output ?? 0}`,
+  'tokenUsage.history.title': 'Live history · 1 min',
+  'tokenUsage.history.cache': 'Cache hit',
+  'tokenUsage.history.context': 'Last input',
+  'tokenUsage.history.avg': 'Avg ms',
+  'tokenUsage.history.requests': 'Calls',
+  'tokenUsage.history.errors': 'Errors',
+  'tokenUsage.history.tools': 'Tools',
+  'tokenUsage.history.turns': 'User turns',
+  'tokenUsage.history.slow': 'Slowest (ms)',
+  'tokenUsage.history.truncated': 'Older data omitted',
+  'tokenUsage.history.retry': 'Retry',
+  'tokenUsage.history.compression': 'Compression',
+  'tokenUsage.history.modelChange': 'Model switch',
+  'tokenUsage.history.jump': 'Go to turn',
 };
 
 export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
@@ -255,6 +269,20 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `缓存命中 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `总计 ${v?.total ?? 0} · 输入 ${v?.input ?? 0}（缓存 ${v?.cached ?? 0}） · 输出 ${v?.output ?? 0}`,
+  'tokenUsage.history.title': '实时历史 · 分钟',
+  'tokenUsage.history.cache': '缓存命中',
+  'tokenUsage.history.context': '末次输入',
+  'tokenUsage.history.avg': '平均毫秒',
+  'tokenUsage.history.requests': '请求',
+  'tokenUsage.history.errors': '失败',
+  'tokenUsage.history.tools': '工具',
+  'tokenUsage.history.turns': '用户轮次',
+  'tokenUsage.history.slow': '最慢（毫秒）',
+  'tokenUsage.history.truncated': '较早数据已截断',
+  'tokenUsage.history.retry': '重试',
+  'tokenUsage.history.compression': '压缩',
+  'tokenUsage.history.modelChange': '模型切换',
+  'tokenUsage.history.jump': '跳转到轮次',
 };
 
 export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
@@ -382,6 +410,20 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% попаданий в кэш`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Всего ${v?.total ?? 0} · Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0}) · Вывод ${v?.output ?? 0}`,
+  'tokenUsage.history.title': 'История в реальном времени · 1 мин',
+  'tokenUsage.history.cache': 'Попадания в кэш',
+  'tokenUsage.history.context': 'Последний ввод',
+  'tokenUsage.history.avg': 'Сред. мс',
+  'tokenUsage.history.requests': 'Запросы',
+  'tokenUsage.history.errors': 'Ошибки',
+  'tokenUsage.history.tools': 'Инструменты',
+  'tokenUsage.history.turns': 'Ходы',
+  'tokenUsage.history.slow': 'Самый долгий (мс)',
+  'tokenUsage.history.truncated': 'Ранние данные опущены',
+  'tokenUsage.history.retry': 'Повтор',
+  'tokenUsage.history.compression': 'Сжатие',
+  'tokenUsage.history.modelChange': 'Смена модели',
+  'tokenUsage.history.jump': 'Перейти к ходу',
 };
 
 export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
@@ -507,4 +549,18 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `إصابة التخزين المؤقت ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `الإجمالي ${v?.total ?? 0} · الإدخال ${v?.input ?? 0} (الذاكرة المؤقتة ${v?.cached ?? 0}) · الإخراج ${v?.output ?? 0}`,
+  'tokenUsage.history.title': 'السجل المباشر · دقيقة',
+  'tokenUsage.history.cache': 'إصابة التخزين المؤقت',
+  'tokenUsage.history.context': 'آخر إدخال',
+  'tokenUsage.history.avg': 'متوسط مللي ثانية',
+  'tokenUsage.history.requests': 'الطلبات',
+  'tokenUsage.history.errors': 'الأخطاء',
+  'tokenUsage.history.tools': 'الأدوات',
+  'tokenUsage.history.turns': 'جولات المستخدم',
+  'tokenUsage.history.slow': 'الأبطأ (مللي ثانية)',
+  'tokenUsage.history.truncated': 'تم حذف البيانات الأقدم',
+  'tokenUsage.history.retry': 'إعادة محاولة',
+  'tokenUsage.history.compression': 'ضغط السياق',
+  'tokenUsage.history.modelChange': 'تبديل النموذج',
+  'tokenUsage.history.jump': 'الانتقال إلى الجولة',
 };

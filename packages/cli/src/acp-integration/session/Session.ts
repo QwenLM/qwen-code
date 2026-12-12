@@ -5,6 +5,7 @@
  */
 
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
+import { subagentIdentityContext } from '@qwen-code/qwen-code-core/utils/subagentNameContext.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -3498,7 +3499,11 @@ export class Session implements SessionContext {
     ]);
 
     try {
-      const response = await this.#requestPermissionQueued(params, signal);
+      const response = await this.#requestPermissionQueued(
+        params,
+        signal,
+        approval.subagentId,
+      );
       const outcome = resolvePermissionOutcome(
         response,
         offeredPermissionOptions,
@@ -15720,9 +15725,11 @@ export class Session implements SessionContext {
   #requestPermissionQueued(
     params: RequestPermissionRequest,
     signal: AbortSignal,
+    agentId?: string,
   ): Promise<RequestPermissionResponse> {
     params = this.#withPermissionTurn(params);
     const history = this.usageHistory;
+    const waitAgentId = agentId ?? subagentIdentityContext.getStore()?.id;
     const waitStart = Date.now();
     const prior = this.permissionRequestTail;
     const transportRequest = prior.then(() =>
@@ -15744,7 +15751,7 @@ export class Session implements SessionContext {
         signal.addEventListener('abort', abortListener, { once: true });
       }),
     ]).finally(() => {
-      history.span('wait', waitStart, Date.now());
+      history.span('wait', waitStart, Date.now(), undefined, waitAgentId);
       if (abortListener) signal.removeEventListener('abort', abortListener);
     });
     this.permissionRequestTail = tail;

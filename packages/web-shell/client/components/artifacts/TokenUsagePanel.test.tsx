@@ -2078,6 +2078,34 @@ describe('TokenUsagePanel', () => {
     );
     await move(-500, -500);
     expect(trend.querySelector('[role="tooltip"]')).toBeNull();
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 0, 0),
+    );
+    await move(0, 0);
+    expect(trend.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
+  it('resets trend cursor and hidden filter when switching sessions', async () => {
+    vi.useFakeTimers();
+    const statsA = timedStats();
+    const statsB = { ...timedStats(), sessionId: 'sess-2' };
+    const panel = renderPanel(
+      vi.fn().mockResolvedValueOnce(statsA).mockResolvedValue(statsB),
+    );
+    await act(async () => {});
+    const trend = () =>
+      panel.querySelector('[data-testid="token-usage-trend"]')!;
+    const filter = trend().querySelector<HTMLButtonElement>('ul button')!;
+    await act(async () => filter.click());
+    expect(filter.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(
+      trend()
+        .querySelector<HTMLButtonElement>('ul button')!
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
   });
 
   it('shows per-model speed spread and failure kinds on cards', async () => {

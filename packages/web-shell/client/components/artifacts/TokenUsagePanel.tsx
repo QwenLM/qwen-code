@@ -348,9 +348,13 @@ function TokenUsageBody({
       </dl>
 
       <div key="boards" className={styles.boards}>
-        <TrendSection entries={entries} legacySpeed={totals.legacySpeed} />
+        <TrendSection
+          sessionId={status.sessionId}
+          entries={entries}
+          legacySpeed={totals.legacySpeed}
+        />
         <TokenSection status={status} entries={entries} totals={totals} />
-        <UsageHistory status={status} />
+        <UsageHistory key={`history:${status.sessionId}`} status={status} />
         <TimeSection time={time} />
         {timeline}
         <PerformanceSection entries={entries} totals={totals} />
@@ -1051,9 +1055,11 @@ function ToolSection({ status }: { status: DaemonSessionStatsStatus }) {
 }
 
 function TrendSection({
+  sessionId,
   entries,
   legacySpeed,
 }: {
+  sessionId: string;
   entries: ModelEntry[];
   legacySpeed: boolean;
 }) {
@@ -1107,7 +1113,7 @@ function TrendSection({
         ),
       })}
     >
-      <TokenUsageTrend series={trendSeries} />
+      <TokenUsageTrend key={sessionId} series={trendSeries} />
       {trendSeries.map(
         (series) =>
           series.samples.length > 0 && (

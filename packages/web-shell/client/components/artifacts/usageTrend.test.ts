@@ -126,4 +126,13 @@ describe('usage trends', () => {
     );
     expect(single.models[0]!.failures[0]!.index).toBe(29);
   });
+  it('clamps near-boundary fractional timestamps into valid bins', () => {
+    const view = usageTrend(
+      [{ ...model, samples: [sample(1e-320), sample(300000)] }],
+      new Set(),
+      '5m',
+    );
+    expect(view.models[0]!.bins[0]!.samples).toHaveLength(1);
+    expect(view.models[0]!.bins[29]!.samples).toHaveLength(1);
+  });
 });

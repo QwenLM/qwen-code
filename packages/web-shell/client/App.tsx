@@ -27092,7 +27092,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
           <UsageNavigation.Provider value={(status, promptId) => {
-            if (status.sessionId !== connection.sessionId || status.workspaceCwd !== connection.workspaceCwd) return undefined;
+            if (status.sessionId !== connection.sessionId || (connection.workspaceCwd !== undefined && status.workspaceCwd !== connection.workspaceCwd)) return undefined;
             const matches = blocks.filter((block) => block.kind === 'user' && block.promptId === promptId);
             if (matches.length !== 1) return undefined;
             const id = messages.find((message) => message.role === 'user' && message.sourceBlockIds?.includes(matches[0].id))?.id;

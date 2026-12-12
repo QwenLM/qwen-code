@@ -33,6 +33,12 @@ function display(value?: number) {
   return value === undefined ? '—' : value.toFixed(value < 1 ? 3 : 1);
 }
 
+function formatChange(change: number | undefined): string {
+  if (change === undefined) return '—';
+  const fixed = Math.abs(change) < 0.05 ? '0.0' : change.toFixed(1);
+  return `${fixed !== '0.0' && change > 0 ? '+' : ''}${fixed}%`;
+}
+
 const x = (index: number) => (index + 0.5) * 10;
 function line(values: Array<number | undefined>, max: number, color?: string) {
   const y = (value: number) => 65 - (60 * value) / max;
@@ -89,7 +95,7 @@ export function TokenUsageTrend({ series }: { series: TrendSeries[] }) {
     const { left, width } = event.currentTarget.getBoundingClientRect();
     const offset = event.clientX - left;
     setActive(
-      offset < 0 || offset > width
+      width <= 0 || offset < 0 || offset > width
         ? null
         : clamp(Math.floor((offset / width) * binCount)),
     );
@@ -191,11 +197,7 @@ export function TokenUsageTrend({ series }: { series: TrendSeries[] }) {
             {range !== 'All' && (
               <div>
                 {t('tokenUsage.previous')}{' '}
-                <bdi dir="ltr">
-                  {change === undefined
-                    ? '—'
-                    : `${change > 0 ? '+' : ''}${change.toFixed(1)}%`}
-                </bdi>
+                <bdi dir="ltr">{formatChange(change)}</bdi>
               </div>
             )}
           </div>

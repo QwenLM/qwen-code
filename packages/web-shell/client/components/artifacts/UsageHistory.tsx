@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useState } from 'react';
 import type { DaemonSessionStatsStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import styles from './TokenUsagePanel.module.css';
@@ -11,62 +11,49 @@ export const UsageNavigation = createContext<
   ((status: Status, promptId: string) => (() => void) | undefined) | undefined
 >(undefined);
 
-const labels = {
-  en: {
-    history: 'Live history · 1 min',
-    cache: 'Cache hit',
-    context: 'Last input',
-    avg: 'Avg ms',
-    requests: 'Calls',
-    errors: 'Errors',
-    tools: 'Tools',
-    turns: 'User turns',
-    slow: 'Slowest (ms)',
-    cut: 'Older data omitted',
-    retry: 'Retry',
-    compression: 'Compression',
-    modelChange: 'Model switch',
-    jump: 'Go to turn',
-  },
-  zh: {
-    history: '实时历史 · 分钟',
-    cache: '缓存命中',
-    context: '末次输入',
-    avg: '平均毫秒',
-    requests: '请求',
-    errors: '失败',
-    tools: '工具',
-    turns: '用户轮次',
-    slow: '最慢（毫秒）',
-    cut: '较早数据已截断',
-    retry: '重试',
-    compression: '压缩',
-    modelChange: '模型切换',
-    jump: '跳转到轮次',
-  },
-};
+const EVENT_KEYS = {
+  retry: 'tokenUsage.history.retry',
+  compression: 'tokenUsage.history.compression',
+  modelChange: 'tokenUsage.history.modelChange',
+} as const;
 
 export function UsageHistory({ status }: { status: Status }) {
-  const { language } = useI18n();
+  const { language, t } = useI18n();
+  const [open, setOpen] = useState(true);
   const navigate = useContext(UsageNavigation);
-  const text = language.startsWith('zh') ? labels.zh : labels.en;
   const history = status.usageHistory;
   if (!history || (!history.minutes.length && !history.turns.length))
     return null;
-  const time = new Intl.DateTimeFormat(language, {
+  const minuteClock = new Intl.DateTimeFormat(language, {
     month: 'numeric',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
   });
+  const turnClock = new Intl.DateTimeFormat(language, {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
   const peak = Math.max(1, ...history.minutes.map((m) => m.contextTokens ?? 0));
   return (
-    <details className={styles.section} open>
+    <details
+      className={styles.section}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary className={styles.sectionHeader}>
-        <span className={styles.sectionTitle}>{text.history}</span>
+        <span className={styles.sectionTitle}>
+          {t('tokenUsage.history.title')}
+        </span>
         {history.truncated && (
-          <span className={styles.sectionSummary}>{text.cut}</span>
+          <span className={styles.sectionSummary}>
+            {t('tokenUsage.history.truncated')}
+          </span>
         )}
       </summary>
       <div className="max-h-64 overflow-auto py-2 text-xs tabular-nums">
@@ -75,13 +62,13 @@ export function UsageHistory({ status }: { status: Status }) {
             <tr>
               {[
                 '',
-                text.requests,
-                text.errors,
-                text.avg,
-                text.cache,
-                text.context,
-              ].map((s) => (
-                <th key={s} className="px-1 font-medium text-muted-foreground">
+                t('tokenUsage.history.requests'),
+                t('tokenUsage.history.errors'),
+                t('tokenUsage.history.avg'),
+                t('tokenUsage.history.cache'),
+                t('tokenUsage.history.context'),
+              ].map((s, i) => (
+                <th key={i} className="px-1 font-medium text-muted-foreground">
                   {s}
                 </th>
               ))}
@@ -100,7 +87,7 @@ export function UsageHistory({ status }: { status: Status }) {
               return (
                 <tbody key={m.startMs}>
                   <tr>
-                    <td>{time.format(m.startMs)}</td>
+                    <td>{minuteClock.format(m.startMs)}</td>
                     <td>{m.requests}</td>
                     <td>{m.errors}</td>
                     <td>
@@ -114,7 +101,9 @@ export function UsageHistory({ status }: { status: Status }) {
                           {rate.toFixed(1)}%
                           <div
                             className="h-1 rounded bg-primary"
-                            style={{ width: `${rate}%` }}
+                            style={{
+                              width: `${Math.min(100, Math.max(0, rate))}%`,
+                            }}
                           />
                         </>
                       )}
@@ -138,7 +127,9 @@ export function UsageHistory({ status }: { status: Status }) {
                   {!!events.length && (
                     <tr>
                       <td colSpan={6} className="text-start text-primary">
-                        {events.map((k) => `${text[k]} ×${m[k]}`).join(' · ')}
+                        {events
+                          .map((k) => `${t(EVENT_KEYS[k])} ×${m[k]}`)
+                          .join(' · ')}
                       </td>
                     </tr>
                   )}
@@ -153,14 +144,14 @@ export function UsageHistory({ status }: { status: Status }) {
             <thead>
               <tr>
                 {[
-                  text.turns,
-                  text.requests,
-                  text.errors,
-                  text.tools,
-                  text.slow,
-                ].map((s) => (
+                  t('tokenUsage.history.turns'),
+                  t('tokenUsage.history.requests'),
+                  t('tokenUsage.history.errors'),
+                  t('tokenUsage.history.tools'),
+                  t('tokenUsage.history.slow'),
+                ].map((s, i) => (
                   <th
-                    key={s}
+                    key={i}
                     className="px-1 font-medium text-muted-foreground"
                   >
                     {s}
@@ -178,13 +169,7 @@ export function UsageHistory({ status }: { status: Status }) {
                     : undefined;
                   return (
                     <tr key={turn.turnId} className="text-center">
-                      <td>
-                        {time.format(turn.startMs)}:
-                        {String(new Date(turn.startMs).getSeconds()).padStart(
-                          2,
-                          '0',
-                        )}
-                      </td>
+                      <td>{turnClock.format(turn.startMs)}</td>
                       <td>{turn.requests}</td>
                       <td>{turn.errors}</td>
                       <td>{turn.tools}</td>
@@ -195,7 +180,7 @@ export function UsageHistory({ status }: { status: Status }) {
                           <button
                             type="button"
                             className="cursor-pointer text-primary underline"
-                            title={text.jump}
+                            title={t('tokenUsage.history.jump')}
                             onClick={jump}
                           >
                             {turn.slowestMs} ↗

@@ -2,6 +2,7 @@
 import { expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { I18nProvider } from '../../i18n';
 import { UsageHistory, UsageNavigation } from './UsageHistory';
 
 (
@@ -54,9 +55,11 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
     expect(container.childElementCount).toBe(0);
     act(() =>
       root.render(
-        <UsageNavigation.Provider value={resolve}>
-          <UsageHistory status={status} />
-        </UsageNavigation.Provider>,
+        <I18nProvider language="en">
+          <UsageNavigation.Provider value={resolve}>
+            <UsageHistory status={status} />
+          </UsageNavigation.Provider>
+        </I18nProvider>,
       ),
     );
     expect(container.textContent).toContain('Older data omitted');
@@ -71,6 +74,23 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
     expect(resolve).toHaveBeenCalledWith(status, 'p');
     container.querySelector('button')!.click();
     expect(jump).toHaveBeenCalledOnce();
+    const details = container.querySelector('details')!;
+    act(() => {
+      details.open = false;
+      details.dispatchEvent(new Event('toggle'));
+    });
+    act(() =>
+      root.render(
+        <I18nProvider language="zh-TW">
+          <UsageNavigation.Provider value={resolve}>
+            <UsageHistory status={status} />
+          </UsageNavigation.Provider>
+        </I18nProvider>,
+      ),
+    );
+    expect(details.open).toBe(false);
+    expect(container.textContent).toContain('較早資料已截斷');
+    expect(container.textContent).toContain('重試 ×2');
   } finally {
     act(() => root.unmount());
   }
