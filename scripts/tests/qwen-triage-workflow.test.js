@@ -1132,7 +1132,7 @@ describe('qwen-triage tmux workflow', () => {
     ).toBeLessThan(workflow.indexOf("- name: 'Checkout PR merge ref'"));
   });
 
-  it('treats the moved ANSI escaper as a tmux TUI surface', () => {
+  it('treats the moved ANSI escaper and voice modules as tmux TUI surfaces', () => {
     const resolveStep = stepIn('tmux-testing', 'Resolve PR and check state');
     const pattern = resolveStep.match(/grep -qE '([^']+)'/)?.[1];
     expect(pattern).toBeTruthy();
@@ -1153,6 +1153,14 @@ describe('qwen-triage tmux workflow', () => {
     expect(
       matches(['packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts']),
     ).toBe(true);
+    // So do the moved voice modules.
+    for (const file of [
+      'packages/serve/src/support/ui/voice/voice-stream-session.ts',
+      'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.ts',
+      'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
+    ]) {
+      expect(matches([file])).toBe(true);
+    }
     // The old CLI path still matches.
     expect(matches(['packages/cli/src/ui/utils/textUtils.ts'])).toBe(true);
     // A CI-only change does not.
