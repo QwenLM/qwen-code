@@ -1558,6 +1558,10 @@ export async function tryRunRustTranscriptIndexPass(params: {
   verifiedBase?: VerifiedIncrementalPrefix;
   chunkOnly?: boolean;
   compactTurnProjection?: boolean;
+  collapseTurnProjection?: boolean;
+  expectedSessionId?: string;
+  initialStateJson?: string;
+  onCollapsedProjection?: (rawJson: string) => void | Promise<void>;
   verifySnapshotStable: () => Promise<boolean>;
   signal?: AbortSignal;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
@@ -1570,7 +1574,13 @@ export async function tryRunRustTranscriptIndexPass(params: {
     expectedDeltaBytes < getRustTranscriptIndexMinBytes() ||
     isRustTranscriptIndexDisabled() ||
     !hasPruneTranscriptHelper() ||
-    (params.compactTurnProjection && !params.onRecord)
+    (params.compactTurnProjection &&
+      !params.collapseTurnProjection &&
+      !params.onRecord) ||
+    (params.collapseTurnProjection &&
+      (!params.compactTurnProjection ||
+        !params.expectedSessionId ||
+        !params.onCollapsedProjection))
   ) {
     return undefined;
   }
@@ -1603,6 +1613,10 @@ export async function tryRunRustTranscriptIndexPass(params: {
       emitHash: true,
       chunkOnly: params.chunkOnly,
       compactTurnProjection: params.compactTurnProjection,
+      collapseTurnProjection: params.collapseTurnProjection,
+      expectedSessionId: params.expectedSessionId,
+      initialStateJson: params.initialStateJson,
+      onCollapsedProjection: params.onCollapsedProjection,
       chunkSize,
       ...(linearBase
         ? {
@@ -1667,7 +1681,11 @@ export async function tryRunRustTranscriptIndexPass(params: {
       await params.afterUnit(batchBytes, params.signal);
     },
   );
-  if (!rustMeta || rustMeta.bytesRead !== expectedDeltaBytes) {
+  if (
+    !rustMeta ||
+    rustMeta.collapsedFallback ||
+    rustMeta.bytesRead !== expectedDeltaBytes
+  ) {
     debugLogger.debug(
       `rust transcript index fallback file=${params.filePath} expectedDelta=${expectedDeltaBytes} actualBytes=${rustMeta?.bytesRead ?? -1}`,
     );
