@@ -339,11 +339,8 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
 
 ## Measured A/B Results
 
-Re-measured on Linux x86_64 against the current merge-base of `origin/main`
-(`37598c3380f`, after merging `#19969` / `#19970` (settings layer moved into
-its own package), `#19978`, `#19995`, `#20052`, `#20056` (the broker gate
-fixture that had been the inherited red), `#20061`, `#20065` and the rest of
-the current main line) using compiled bundles
+Re-measured on Linux x86_64 against the current merge-base `c1fe73cca83a`,
+with executable head `fa8d175fc3eb`, using compiled bundles
 (`npm run build && npm run bundle`) in an isolated temporary `HOME` with
 default `qwen serve` CLI startup, comparing 1 vs 23 persisted git workspaces
 (each with `.qwen/settings.json`, `.gitignore`, `worktree.maxRetained: 15`,
@@ -402,16 +399,17 @@ scopes. Every deterministic counter below was **identical in all 5 rounds**.
 | Startup `session reaper started` log lines | 1 → 0                      | 23 → 0                       | **-100%**                                          |
 | Worktree retention scope sweeps (first 5s) | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%**                                          |
 | `git` subprocess spawns (first 5s)         | 2 → 1                      | 24 → 1                       | **-95.8%** (-23)                                   |
-| Post-ready 5s process-tree CPU             | 80 ms → 80 ms              | 80 ms → 220 ms               | +140 ms (no saving claimed)                        |
-| `processToListenMs` (5-round median)       | 463 ms → 446 ms            | 413 ms → 480 ms              | +67 ms (within host variance)                      |
-| `runQwenServeToListenMs` (5-round median)  | 76 ms → 80 ms              | 84 ms → 125 ms               | +41 ms (within host variance)                      |
-| `listenToReadyMs` (5-round median)         | 1388 ms → 1426 ms          | 1416 ms → 1506 ms            | +90 ms (within host variance)                      |
-| Total start → ready (5-round median)       | 1842 ms → 1925 ms          | 1836 ms → 1965 ms            | +129 ms (within host variance)                     |
-| Process-tree CPU at ready (5-round median) | 4830 ms → 5010 ms          | 5260 ms → 5050 ms            | -210 ms (within host variance)                     |
+| Post-ready 5s process-tree CPU             | 100 ms → 90 ms             | 100 ms → 100 ms              | -10 ms / 0 ms (no saving claimed)                  |
+| `processToListenMs` (5-round median)       | 470 ms → 467 ms            | 486 ms → 447 ms              | -39 ms (within host variance)                      |
+| `runQwenServeToListenMs` (5-round median)  | 76 ms → 97 ms              | 96 ms → 103 ms               | +7 ms (within host variance)                       |
+| `listenToReadyMs` (5-round median)         | 1413 ms → 1524 ms          | 1686 ms → 1417 ms            | -269 ms (within host variance)                     |
+| Total start → ready (5-round median)       | 2019 ms → 1998 ms          | 2210 ms → 1871 ms            | -339 ms (within host variance)                     |
+| Process-tree CPU at ready (5-round median) | 5130 ms → 5100 ms          | 5760 ms → 5050 ms            | -710 ms (within host variance)                     |
 
 **Measurement caveats.** On a shared host with warm OS page cache and small
 local JSON files, cold Node/V8 startup wall-clock variance dominates the timing
-rows (base `processToListenMs` alone ranged 362–1429 ms across rounds), so the
+rows (base `processToListenMs` ranged 383–669 ms across the four cells here,
+and 362–1429 ms across earlier merge-bases), so the
 timing rows are **not a speed claim** and this branch is not claimed to boot
 faster. The load-bearing result is the deterministic counters: reads of **all three
 global settings files** stop scaling with the workspace count (`257 → 34`, and 34 at N=23 is the
@@ -421,8 +419,8 @@ retention sweeps `1 → 0` and `git` spawns `24 → 1` **in the measured 5s
 window**. The 30s figure is the configured backoff
 (`DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS`), witnessed separately by the
 bundle probe below, not by these 5s counters. From scheduler registration
-log to first candidate log, the two startup repositories took 30.042 s and
-33.134 s, versus 77 ms for the dynamic addition. These are observations of
+log to first candidate log, the two startup repositories took 30.063 s and
+33.169 s, versus 65 ms for the dynamic addition. These are observations of
 this fixture, not guaranteed completion times.
 
 **What is NOT O(1).** The home `.env` fallback is re-read live on every reused
@@ -436,7 +434,7 @@ done — see the reuse-scope note above.
 post-boot 5s CPU reduction (`320 ms → 80 ms`). That number is **not reproduced**
 by the measurement above and has been withdrawn. With the tree-wide counter and
 a 3s stabilization window after readiness, post-ready CPU on the current run is
-at parity at N=1 (`80 ms → 80 ms`) and _higher_ at N=23 (`80 ms → 220 ms`);
+10 ms lower at N=1 (`100 ms → 90 ms`) and at parity at N=23 (`100 ms → 100 ms`);
 runs at the previous merge-base showed parity at both sizes, and on a more
 loaded host one case was _higher_ at N=1 (`80 ms → 360 ms`). The sign of these
 rows has now flipped in both directions across merge-bases while every
@@ -523,6 +521,16 @@ on a loaded host an _unbarriered_ request also outlasted that window, so the
 assertion passed vacuously. The arm now counts barrier entries through a wrapped
 tracker and waits for the route to actually reach the barrier; dropping the
 assignment leaves the count at zero and times out the wait.
+
+### Latest Main-Merge Verification
+
+At executable head `fa8d175fc3eb` (merge-base `c1fe73cca83a`):
+
+- Full build, bundle, typecheck and pre-commit checks passed.
+- Separate CLI regression runs passed 2294/2294 tests across 13 files, 37/37 across 3 files, and 905/905 across 15 settings/filesystem compatibility files. Some compatibility files intentionally overlap the targeted run; these are separate run totals, not a deduplicated test count. The shared reaper passed 8/8 tests.
+- The five collaboration-pass mutants were all killed, with byte-exact source restoration and a clean git diff afterward.
+- The four counter-grid cells each completed five runs with every expected workspace registered, live FS/git counters, and identical deterministic counters across repetitions. Zero-mock bundled-daemon probes passed 14/14 checks.
+- A real 23-workspace `packages/cli/dist` capabilities probe reduced global settings stat calls and home realpath calls from 46 to 2 while retaining 46 workspace stat calls. A global settings edit was visible on the immediately following request through 23 enabled workspaces and a changed ETag.
 
 ## Acceptance Criteria
 
