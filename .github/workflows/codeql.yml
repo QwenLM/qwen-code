@@ -30,26 +30,38 @@ jobs:
         include:
           - language: 'javascript'
             timeout: 180
+          - language: 'javascript'
+            name: 'harness'
+            category: 'harness'
+            timeout: 120
           - language: 'java'
-            timeout: 15
+            timeout: 30
             sourceroot: 'packages/sdk-java'
           - language: 'java'
             name: 'managed-agent-server'
             category: 'managed-agent-server'
-            timeout: 15
+            timeout: 30
             sourceroot: 'packages/managed-agent-server'
     # One job per source tree, each with its own measured cap: a shared job let
     # the JavaScript leg's overrun kill the Java analysis with it. The caps stay
     # finite so a runner that drops its heartbeat mid-analysis can't hold a slot
     # for the default 6h.
     #
-    # Re-measure the JavaScript cap as the tree grows — it is a moving target.
-    # 44m12s on the 2026-10-02 dispatch (run 37019120152) set 90m, but the eight
-    # nightlies before #17796 ran 57-86m and the 2026-11-19 one reached the cap
-    # with every query already interpreted, dying inside "Exporting results to
-    # SARIF" (#17796). 180m covers that trend. Extraction is ~10m of the total
-    # and pulls in no build output, so narrowing scope is not the lever here.
-    # The buildless Java legs took 4m40s.
+    # Re-measure the caps as the trees grow — they are moving targets. On
+    # 2026-11-25 (run 45538479759), `CodeQL (javascript)` extracted 9,527 files
+    # (1.12 GiB relations) and finished 89/89 queries in 109.4m. After importing
+    # `packages/harness` (#18314) and `packages/qwen` (#18351), 2026-11-26 (run
+    # 45747471864) jumped +46% to 13,930 files and 2026-12-11 (run 48704528644)
+    # reached 14,749 files (1.48 GiB relations), cancelling at 180m with 77/89
+    # queries done across 16 consecutive nights (#18408). Splitting
+    # `packages/harness` and its sole consumer `packages/qwen` (~4,558 extracted
+    # files) into their own `javascript` leg via `config` (`paths`/`paths-ignore`,
+    # not `source-root`, so SARIF URIs stay repo-root-relative) brings the
+    # primary leg back to ~10k files. Keeping `config` off the matrix entry
+    # preserves `computeAutomationID`'s default category on the primary leg
+    # (Security tab continuity). Both buildless Java legs grew from 4m40s to
+    # 6.5-11.7m and hit the 15m cap when `depgraph-maven-plugin` retried slow
+    # Maven Central responses (2026-11-27, 2026-12-03), so their cap is 30m.
     timeout-minutes: '${{ matrix.timeout }}'
     steps:
       - name: 'Checkout'
@@ -69,6 +81,16 @@ jobs:
           # API model for the Java 21 Maven modules.
           build-mode: 'none'
           source-root: "${{ matrix.sourceroot || '' }}"
+          # Derived here rather than in `strategy.matrix.include`: `analyze`
+          # hashes every matrix key into the default category when `category` is
+          # unset, so adding a matrix key would fork the primary JS category in
+          # the Security tab.
+          config: "${{ matrix.language == 'javascript' && (matrix.name == 'harness' && 'paths: [packages/harness, packages/qwen]' || 'paths-ignore: [packages/harness, packages/qwen]') || '' }}"
+          # Parallel `javascript` legs on `main` share the TRAP cache key
+          # (`codeql-trap-1-<cli>-<language>-<sha>`, without `category`), so
+          # concurrent uploads collide on `saveCache`; scheduled/manual runs on
+          # the default branch never download TRAP caches anyway.
+          trap-caching: false
 
       - name: 'Perform CodeQL Analysis'
         uses: 'github/codeql-action/analyze@df559355d593797519d70b90fc8edd5db049e7a2' # ratchet:github/codeql-action/analyze@v3

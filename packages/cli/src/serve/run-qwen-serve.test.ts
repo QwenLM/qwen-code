@@ -6840,9 +6840,12 @@ exec ${JSON.stringify(realGit)} "$@"
           createBridge.mock.results[bridgeIndex]!.value,
           'shutdown',
         );
+        // Snapshotting, both ownership checks, and detached-ref anchoring
+        // involve real Git work that can cross a three-second deadline under load;
+        // keep the wait below the package's 15-second non-ECS test ceiling.
         await vi.waitFor(
           () => expect(fs.existsSync(removalEntered)).toBe(true),
-          { timeout: 3_000 },
+          { timeout: 10_000 },
         );
 
         deletion = fetch(
@@ -19695,33 +19698,37 @@ describe('runQwenServe channel worker supervisor', () => {
             headers: { Authorization: 'Bearer secret' },
           })
         ).json()) as {
-          issues: Array<{ code: string }>;
+          issues: Array<{ code: string; message: string }>;
           runtime: {
             nativeScanner: {
               available: boolean;
               disabled: boolean;
               sessionScanShipped: boolean;
               expectedPackage: string;
+              unavailableReason?: string;
             };
           };
         };
       try {
+        const expectedPackage = `@qwen-code/native-${process.platform}-${process.arch}`;
         const degraded = await poll();
         expect(
           degraded.issues.some(
             (issue) => issue.code === 'daemon_runtime_starting',
           ),
         ).toBe(true);
-        expect(
-          degraded.issues.filter(
-            (issue) => issue.code === 'native_scanner_unavailable',
-          ),
-        ).toHaveLength(1);
+        const scannerIssues = degraded.issues.filter(
+          (issue) => issue.code === 'native_scanner_unavailable',
+        );
+        expect(scannerIssues).toHaveLength(1);
+        expect(scannerIssues[0]!.message).toContain('QWEN_SESSION_SCAN_BIN');
+        expect(scannerIssues[0]!.message).not.toContain(expectedPackage);
         expect(degraded.runtime.nativeScanner).toEqual({
           available: false,
           disabled: false,
           sessionScanShipped: true,
-          expectedPackage: `@qwen-code/native-${process.platform}-${process.arch}`,
+          expectedPackage,
+          unavailableReason: 'env_override',
         });
         expect(JSON.stringify(degraded)).not.toContain(helper);
 
@@ -19737,6 +19744,9 @@ describe('runQwenServe channel worker supervisor', () => {
           disabled: true,
           sessionScanShipped: true,
         });
+        expect(disabled.runtime.nativeScanner).not.toHaveProperty(
+          'unavailableReason',
+        );
       } finally {
         await handle.close();
         vi.unstubAllEnvs();
