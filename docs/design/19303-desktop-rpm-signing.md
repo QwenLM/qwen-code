@@ -11,7 +11,9 @@ an OpenPGP signature inside the package.
 ## Release flow
 
 Official RPM builds with `dry_run=false` use the `production-release`
-environment. Pass `TAURI_SIGNING_RPM_KEY` and
+environment without recording a deployment. Compile the application without
+signing credentials so Cargo build scripts cannot inherit them.
+Pass `TAURI_SIGNING_RPM_KEY` and
 `TAURI_SIGNING_RPM_KEY_PASSPHRASE` to Tauri during packaging. Tauri signs
 the RPM before generating its updater signature. Changing the package after
 that point would invalidate the updater signature.

@@ -348,7 +348,9 @@ jobs:
     # before the build. publish joins on both, so nothing is released
     # unchecked.
     runs-on: '${{ matrix.os }}'
-    environment: "${{ matrix.rpm == 'true' && needs.prepare.outputs.rpm_public_key != '' && 'production-release' || '' }}"
+    environment:
+      name: "${{ matrix.rpm == 'true' && needs.prepare.outputs.rpm_public_key != '' && 'production-release' || '' }}"
+      deployment: false
     container: ${{ matrix.container || null }} # yamllint disable-line rule:quoted-strings
     timeout-minutes: 120
     strategy:
@@ -775,6 +777,15 @@ jobs:
         working-directory: 'packages/desktop'
         run: 'npm run smoke:runtime'
 
+      # Keep the signing keys out of Cargo and dependency build scripts.
+      - name: 'Compile the RPM application without signing credentials'
+        if: "matrix.rpm == 'true' && (github.event_name == 'release' || inputs.dry_run == false)"
+        working-directory: 'packages/desktop'
+        shell: 'bash'
+        run: |
+          ./node_modules/.bin/tauri build --ci --no-bundle --no-sign \
+            --target '${{ matrix.rust_target }}' --config '${{ matrix.tauri_config }}'
+
       - name: 'Build desktop installers'
         id: 'installers'
         working-directory: 'packages/desktop'
@@ -823,6 +834,8 @@ jobs:
           fi
           if [ "$RUNNER_OS" = 'Linux' ] && [ '${{ matrix.rpm }}' = 'false' ]; then
             bash scripts/run-appimage-build.sh npm run tauri -- build "${args[@]}"
+          elif [ '${{ matrix.rpm }}' = 'true' ] && [ "$DRY_RUN" != 'true' ]; then
+            ./node_modules/.bin/tauri bundle --ci "${args[@]}"
           else
             npm run tauri -- build "${args[@]}"
           fi

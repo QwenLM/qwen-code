@@ -8,7 +8,7 @@ Fedora 和 RHEL 用户需要在安装前验证下载的 RPM。Tauri 更新器通
 
 ## 发布流程
 
-官方仓库的 RPM 构建在 `dry_run=false` 时使用 `production-release` 环境。打包时将 `TAURI_SIGNING_RPM_KEY` 和 `TAURI_SIGNING_RPM_KEY_PASSPHRASE` 传给 Tauri。Tauri 先签署 RPM，再生成更新器签名。此后修改 RPM 会使更新器签名失效。
+官方仓库的 RPM 构建在 `dry_run=false` 时使用 `production-release` 环境，不创建部署记录。编译应用时不传签名凭据，避免 Cargo 构建脚本继承密钥。打包时将 `TAURI_SIGNING_RPM_KEY` 和 `TAURI_SIGNING_RPM_KEY_PASSPHRASE` 传给 Tauri。Tauri 先签署 RPM，再生成更新器签名。此后修改 RPM 会使更新器签名失效。
 
 普通演练和其他平台均不接收这两个密钥参数。常规发布时，若两项均缺失，工作流会发出警告并沿用原有的未签名构建。配置不全或签名失败时终止构建。随已签名的安装包发布公钥，并将公钥纳入发布校验和。干净环境安装检查以仓库中的公钥为信任依据。用户仍需核对公钥指纹，并将公钥导入自己的 RPM 密钥环。
 

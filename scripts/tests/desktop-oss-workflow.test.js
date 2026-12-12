@@ -796,9 +796,10 @@ describe('Desktop release event', () => {
     expect(key.run).toContain('packages/desktop/RPM-GPG-KEY-Qwen-Code');
     const scope =
       "matrix.rpm == 'true' && needs.prepare.outputs.rpm_public_key != ''";
-    expect(build.environment).toBe(
-      `\${{ ${scope} && 'production-release' || '' }}`,
-    );
+    expect(build.environment).toEqual({
+      name: `\${{ ${scope} && 'production-release' || '' }}`,
+      deployment: false,
+    });
     const installers = build.steps.find((step) => step.id === 'installers');
     for (const secret of [
       'TAURI_SIGNING_RPM_KEY',
@@ -810,6 +811,22 @@ describe('Desktop release event', () => {
     }
     expect(installers.run).toContain(
       'unset TAURI_SIGNING_RPM_KEY TAURI_SIGNING_RPM_KEY_PASSPHRASE',
+    );
+  });
+
+  it('compiles the RPM application before exposing signing credentials to the bundler', () => {
+    const { steps } = releaseYaml.jobs.build;
+    const compile = steps.find((step) => step.run?.includes('--no-bundle'));
+    const bundle = steps.find((step) => step.id === 'installers');
+    expect(compile.if).toBe(
+      "matrix.rpm == 'true' && (github.event_name == 'release' || inputs.dry_run == false)",
+    );
+    expect(steps.indexOf(compile)).toBeLessThan(steps.indexOf(bundle));
+    expect(compile.run).toContain('tauri build --ci --no-bundle --no-sign');
+    expect(JSON.stringify(compile)).not.toContain('secrets.');
+    expect(bundle.run).toContain(
+      `elif [ '\${{ matrix.rpm }}' = 'true' ] && [ "$DRY_RUN" != 'true' ]; then\n` +
+        '  ./node_modules/.bin/tauri bundle --ci "${args[@]}"',
     );
   });
 
