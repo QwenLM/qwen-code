@@ -256,6 +256,8 @@ import {
 } from '../utils/api-history-metadata.js';
 
 export { InvalidStreamError };
+// Published from this module before the validity helpers moved out of it.
+export { isValidNonThoughtTextPart } from './response-validity.js';
 
 const debugLogger = createDebugLogger('QWEN_CODE_CHAT');
 // Gemini can emit this filler after tool results; filtering and validation
