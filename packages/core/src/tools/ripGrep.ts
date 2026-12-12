@@ -143,7 +143,7 @@ export interface RipGrepToolParams {
   pattern: string;
 
   /**
-   * The directory to search in (optional, defaults to current directory relative to root)
+   * File or directory to search. If omitted, searches all of this agent's workspace roots.
    */
   path?: string;
 
@@ -744,7 +744,7 @@ export class RipGrepTool extends BaseDeclarativeTool<
           path: {
             type: 'string',
             description:
-              'File or directory to search in (rg PATH). Defaults to current working directory.',
+              "File or directory to search. Omit to search all of this agent's workspace roots.",
           },
           limit: {
             type: 'integer',

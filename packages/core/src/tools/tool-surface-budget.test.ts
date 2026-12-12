@@ -261,6 +261,41 @@ describe('built-in tool surface budget (#12054)', () => {
  * every ceiling above.
  */
 describe('trimmed descriptions keep their load-bearing clauses (#12054)', () => {
+  it('tells glob callers to omit path instead of passing a placeholder string', () => {
+    expect(
+      new GlobTool(minimalConfig()).schema.parametersJsonSchema,
+    ).toMatchObject({
+      properties: {
+        path: {
+          description: expect.stringContaining(
+            'instead of passing "undefined" or "null"',
+          ),
+        },
+      },
+    });
+  });
+
+  it.each([
+    ['glob', GlobTool],
+    ['grep_search (fallback)', GrepTool],
+    ['grep_search (ripgrep)', RipGrepTool],
+  ] as const)(
+    '%s describes the default search scope on the path parameter',
+    (_name, Tool) => {
+      expect(
+        new Tool(minimalConfig()).schema.parametersJsonSchema,
+      ).toMatchObject({
+        properties: {
+          path: {
+            description: expect.stringContaining(
+              "this agent's workspace roots",
+            ),
+          },
+        },
+      });
+    },
+  );
+
   it.each([
     [
       'edit',
