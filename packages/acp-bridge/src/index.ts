@@ -33,3 +33,4 @@ export * from './workflow-history.js';
 export * from './generation-stream.js';
 
 export { summarizeReplay } from './replay-summary.js';
+export { SESSION_TITLE_SUGGESTION_TIMEOUT_MS } from './session-title-suggestion.js';

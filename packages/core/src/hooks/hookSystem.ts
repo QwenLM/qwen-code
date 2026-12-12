@@ -137,6 +137,7 @@ export class HookSystem {
       this.hookRegistry.getDisabledHookEntries?.() ?? new Set(),
       this.hookRegistry.getProjectDisabledHookEntries?.() ?? new Set(),
     );
+    this.hookRunner.resetMissingCommandWarnings?.();
     this.fileWatchingAllowed = !options?.skipFileWatching;
     this.fileWatchingSessionId = this.config.getSessionId();
     await this.refreshFileWatching();
@@ -155,6 +156,7 @@ export class HookSystem {
     // async failure notices do not survive it.
     this.hookRunner.getCircuitBreaker().reset();
     this.hookRunner.getAsyncRegistry?.().clearFailureSignatures();
+    this.hookRunner.resetMissingCommandWarnings?.();
     await this.refreshFileWatching();
     debugLogger.debug('Hook system reloaded successfully');
   }
@@ -162,6 +164,7 @@ export class HookSystem {
   /** Reset session-scoped deduped async-hook failure notices on reset/new. */
   clearAsyncFailureNotices(): void {
     this.hookRunner.getAsyncRegistry().clearFailureSignatures();
+    this.hookRunner.resetMissingCommandWarnings?.();
   }
 
   resetHttpOnceHooks(): void {
@@ -248,7 +251,7 @@ export class HookSystem {
         this.config.getSessionId(),
       )) {
         if (
-          !('enabled' in entry.config && entry.config.enabled === false) &&
+          !this.sessionHooksManager.isSessionHookDisabledBySettings(entry) &&
           matchesHookIdentifier(
             entry.config,
             entry.eventName,
@@ -272,6 +275,7 @@ export class HookSystem {
           }
         }
       }
+      this.hookRunner.resetMissingCommandWarnings?.();
     }
     this.refreshFileWatchingInBackground();
   }
