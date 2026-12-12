@@ -1,5 +1,8 @@
 import { ListFilterIcon } from 'lucide-react';
-import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
 import {
@@ -15,9 +18,25 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 
-export type SessionSort = 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+export type SessionSort =
+  | 'updatedAt'
+  | 'lastUserPromptAt'
+  | 'recencyAt'
+  | 'createdAt';
 export type SessionGroupBy = 'workspace' | 'activityDate';
 export type WorkspaceFilter = 'all' | 'standalone' | `workspace:${string}`;
+
+export function sessionSortStamp(
+  session: DaemonSessionSummary,
+  sortBy?: SessionSort,
+) {
+  if (!session.isArchived && sortBy === 'createdAt') return session.createdAt;
+  return (
+    (!session.isArchived && sortBy === 'recencyAt'
+      ? session.recencyAt
+      : session.updatedAt) || session.createdAt
+  );
+}
 
 export function readSessionSort(
   host: string,
@@ -27,6 +46,7 @@ export function readSessionSort(
     const stored = localStorage.getItem(`web-shell:session-sort:${host}`);
     return stored === 'lastUserPromptAt' ||
       stored === 'updatedAt' ||
+      stored === 'createdAt' ||
       stored === 'recencyAt'
       ? stored
       : fallback;
@@ -43,6 +63,11 @@ export function resolveSessionSort(
   const recency = features.includes('session_recency_sort');
   const preferred = preference ?? readSessionSort(host, 'recencyAt');
   if (preferred === 'recencyAt' && !recency) return 'updatedAt';
+  if (
+    preferred === 'createdAt' &&
+    !features.includes('session_created_at_sort')
+  )
+    return recency ? 'recencyAt' : 'updatedAt';
   if (
     preferred === 'lastUserPromptAt' &&
     !features.includes('session_last_user_prompt_sort')
@@ -115,6 +140,7 @@ export function SessionSortMenu({
   workspaces,
   sortEnabled = true,
   recencyEnabled = false,
+  createdAtEnabled = false,
   questionEnabled = true,
   triggerClassName = 'rounded-lg p-2 hover:bg-accent',
 }: {
@@ -128,6 +154,7 @@ export function SessionSortMenu({
   workspaces: readonly DaemonWorkspaceCapability[];
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
+  createdAtEnabled?: boolean;
   questionEnabled?: boolean;
   triggerClassName?: string;
 }) {
@@ -137,7 +164,9 @@ export function SessionSortMenu({
       ? 'sidebar.sortQuestion'
       : value === 'recencyAt'
         ? 'sidebar.recentSessions'
-        : 'sidebar.sortActivity',
+        : value === 'createdAt'
+          ? 'sidebar.sortCreated'
+          : 'sidebar.sortActivity',
   );
   const groupLabel = t(
     groupValue === 'activityDate'
@@ -219,6 +248,7 @@ export function SessionSortMenu({
                   if (
                     next === 'updatedAt' ||
                     next === 'lastUserPromptAt' ||
+                    next === 'createdAt' ||
                     next === 'recencyAt'
                   )
                     onChange(next);
@@ -232,6 +262,11 @@ export function SessionSortMenu({
                 <DropdownMenuRadioItem value="updatedAt">
                   {t('sidebar.sortActivity')}
                 </DropdownMenuRadioItem>
+                {createdAtEnabled && (
+                  <DropdownMenuRadioItem value="createdAt">
+                    {t('sidebar.sortCreated')}
+                  </DropdownMenuRadioItem>
+                )}
                 {questionEnabled && (
                   <DropdownMenuRadioItem value="lastUserPromptAt">
                     {t('sidebar.sortQuestion')}

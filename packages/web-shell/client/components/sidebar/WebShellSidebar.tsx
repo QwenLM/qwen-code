@@ -4,6 +4,7 @@ import {
   readSessionGroupBy,
   readSessionSort,
   resolveSessionSort,
+  sessionSortStamp,
   readWorkspaceFilter,
   writeSessionGroupBy,
   writeSessionSort,
@@ -1739,14 +1740,14 @@ export function WebShellSidebar({
     sessionContent === undefined &&
       connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE),
   );
-  const questionSortSupported =
-    connection.capabilities?.features?.includes(
-      'session_last_user_prompt_sort',
-    ) === true;
-  const recencySortSupported =
-    connection.capabilities?.features?.includes('session_recency_sort') ===
-    true;
-  const sessionSortSupported = questionSortSupported || recencySortSupported;
+  const sortFeatures = connection.capabilities?.features ?? [];
+  const questionSortSupported = sortFeatures.includes(
+    'session_last_user_prompt_sort',
+  );
+  const recencySortSupported = sortFeatures.includes('session_recency_sort');
+  const createdAtEnabled = sortFeatures.includes('session_created_at_sort');
+  const sessionSortSupported =
+    questionSortSupported || recencySortSupported || createdAtEnabled;
   const sortHost = focusedHostOrigin.replace(/\/+$/, '');
   const [sortPreference, setSortPreference] = useState(() => ({
     host: sortHost,
@@ -1757,6 +1758,12 @@ export function WebShellSidebar({
     connection.capabilities?.features,
     sortPreference.host === sortHost ? sortPreference.value : undefined,
   );
+  const requestSort =
+    sessionSort === 'updatedAt' && !questionSortSupported
+      ? undefined
+      : sessionSort;
+  const recencySort = recencySortSupported ? 'recencyAt' : undefined;
+  const catalogSort = sessionSort === 'createdAt' ? sessionSort : recencySort;
   const changeSessionSort = (value: SessionSort) => {
     writeSessionSort(sortHost, value);
     setSortPreference({ host: sortHost, value });
@@ -2137,7 +2144,7 @@ export function WebShellSidebar({
     enabled: includePrimaryWorkspaceSessions,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
-    ...(sessionSortSupported ? { sortBy: sessionSort } : {}),
+    ...(requestSort ? { sortBy: requestSort } : {}),
     ...(selectedSessionSource ? { sourceType: selectedSessionSource } : {}),
     ...(organizationEnabled
       ? { view: 'organized' as const, group: 'all' }
@@ -2858,7 +2865,7 @@ export function WebShellSidebar({
     enabled: activityEnabled,
     open: activityOpen || activityDateMode,
     liveStateEnabled: workspaceSessionLiveStateEnabled,
-    recencySortSupported,
+    sortBy: activityDateMode && !activityOpen ? catalogSort : recencySort,
     currentKey: activityCurrentKey,
     onArchivedCurrent: (entry) =>
       onSessionArchived?.(entry.session.sessionId, entry.session.workspaceCwd),
@@ -6914,10 +6921,7 @@ export function WebShellSidebar({
           (livePresence.callId !== undefined &&
             session.sourceId === `realtime_voice:${livePresence.callId}`));
       const label = getSessionLabel(session, t('sidebar.untitledSession'));
-      const stamp =
-        (sessionSort === 'recencyAt' && !session.isArchived
-          ? session.recencyAt
-          : session.updatedAt) || session.createdAt;
+      const stamp = sessionSortStamp(session, sessionSort);
       // Rows stay text-only; the precise date lives in the hover popover.
       const time = stamp ? formatDateTime(stamp) : '';
       const busy = standalone?.busy || busySessionIds.has(sessionIdentity);
@@ -9544,10 +9548,7 @@ export function WebShellSidebar({
     const { standalone, recent, workspaceLabel } = actionSheetTarget;
     const sessionIdentity = actionSheetTarget.identity;
     const label = getSessionLabel(session, t('sidebar.untitledSession'));
-    const stamp =
-      (sessionSort === 'recencyAt' && !session.isArchived
-        ? session.recencyAt
-        : session.updatedAt) || session.createdAt;
+    const stamp = sessionSortStamp(session, sessionSort);
     const time = stamp ? formatDateTime(stamp) : '';
     const busy = Boolean(
       standalone?.busy || busySessionIds.has(sessionIdentity),
@@ -9849,7 +9850,7 @@ export function WebShellSidebar({
     <>
       {searchOpen && searchEnabled && (
         <SessionSearchDialog
-          recencySortSupported={recencySortSupported}
+          sortBy={catalogSort}
           client={workspace.client}
           workspaces={projectWorkspaces}
           initialSessions={sessions}
@@ -10791,6 +10792,7 @@ export function WebShellSidebar({
                         workspaces={sidebarWorkspaces}
                         sortEnabled={sessionSortSupported}
                         recencyEnabled={recencySortSupported}
+                        createdAtEnabled={createdAtEnabled}
                         questionEnabled={questionSortSupported}
                         triggerClassName={sessionActionButtonClassName}
                       />
@@ -10957,7 +10959,7 @@ export function WebShellSidebar({
                 (!liveNavigationEnabled || liveView) &&
                 liveWorkspaces.map((ws) => (
                   <WorkspaceSection
-                    sortBy={sessionSortSupported ? sessionSort : undefined}
+                    sortBy={requestSort}
                     key={ws.id}
                     workspace={ws}
                     hideHeader={liveView}
@@ -11105,6 +11107,7 @@ export function WebShellSidebar({
                           workspaces={sidebarWorkspaces}
                           sortEnabled={sessionSortSupported}
                           recencyEnabled={recencySortSupported}
+                          createdAtEnabled={createdAtEnabled}
                           questionEnabled={questionSortSupported}
                           triggerClassName={styles.projectsHeaderAction}
                         />
@@ -11274,9 +11277,7 @@ export function WebShellSidebar({
                           }}
                         >
                           <WorkspaceSection
-                            sortBy={
-                              sessionSortSupported ? sessionSort : undefined
-                            }
+                            sortBy={requestSort}
                             activeSessionId={activeSessionIdFor(ws.cwd)}
                             isSessionUnread={isSessionUnread}
                             workspace={ws}
@@ -11887,7 +11888,7 @@ export function WebShellSidebar({
                 handleLoadStandaloneSession &&
                 onStandaloneNotice && (
                   <StandaloneRecents
-                    sortBy={sessionSortSupported ? sessionSort : undefined}
+                    sortBy={requestSort}
                     archiveState="active"
                     currentSessionId={connection.sessionId}
                     currentSessionReady={
@@ -11924,7 +11925,7 @@ export function WebShellSidebar({
                 !hideProjectHeader &&
                 workspaceQualifiedRestCoreEnabled && (
                   <RecentSessions
-                    sortBy={sessionSortSupported ? sessionSort : undefined}
+                    sortBy={requestSort}
                     client={workspace.client}
                     onVisibleRowsChange={setVisibleRecentRows}
                     onNewSession={() => handleNewSession(undefined, true)}

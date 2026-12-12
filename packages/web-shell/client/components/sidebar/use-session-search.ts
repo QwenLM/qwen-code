@@ -31,7 +31,7 @@ export interface SessionSearchOptions {
   source?: string;
   organizationEnabled: boolean;
   qualified: boolean;
-  recencySortSupported?: boolean;
+  sortBy?: 'createdAt' | 'recencyAt';
   /**
    * Order-insensitive catalog membership (reload token + sorted session ids).
    * A change drops settled content hits for sessions deleted, archived, or
@@ -56,7 +56,7 @@ export function useSessionSearch({
   source,
   organizationEnabled,
   qualified,
-  recencySortSupported = false,
+  sortBy,
   catalogKey,
   query,
 }: SessionSearchOptions) {
@@ -81,7 +81,7 @@ export function useSessionSearch({
     source,
     organizationEnabled,
     qualified,
-    recencySortSupported,
+    sortBy,
     catalogKey,
     normalizedQuery,
     attempt,
@@ -132,7 +132,7 @@ export function useSessionSearch({
         do {
           const options = {
             pageSize: 50,
-            ...(recencySortSupported ? { sortBy: 'recencyAt' as const } : {}),
+            ...(sortBy ? { sortBy } : {}),
             ...(organizationEnabled
               ? {
                   archiveState: 'active' as const,
@@ -166,9 +166,7 @@ export function useSessionSearch({
             do {
               const page = await client.listStandaloneSessionsPage({
                 pageSize: 50,
-                ...(recencySortSupported
-                  ? { sortBy: 'recencyAt' as const }
-                  : {}),
+                ...(sortBy ? { sortBy } : {}),
                 ...(organizationEnabled
                   ? { archiveState: 'active' as const }
                   : {}),
@@ -242,7 +240,7 @@ export function useSessionSearch({
     source,
     organizationEnabled,
     qualified,
-    recencySortSupported,
+    sortBy,
     catalogKey,
     normalizedQuery,
   ]);
@@ -289,12 +287,14 @@ export function useSessionSearch({
     )
     .sort((a, b) => {
       const time = (session: DaemonSessionSummary) =>
-        Date.parse(
-          (recencySortSupported ? session.recencyAt : session.updatedAt) ??
-            session.createdAt ??
-            '',
-        ) || 0;
-      return time(b.session) - time(a.session);
+        Date.parse(session[sortBy ?? 'updatedAt'] ?? session.createdAt ?? '') ||
+        0;
+      const difference = time(b.session) - time(a.session);
+      if (difference || sortBy !== 'createdAt') return difference;
+      return (
+        a.session.sessionId.localeCompare(b.session.sessionId) ||
+        (a.workspaceCwd ?? '').localeCompare(b.workspaceCwd ?? '')
+      );
     });
   return {
     entries,

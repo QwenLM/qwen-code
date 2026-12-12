@@ -380,6 +380,26 @@ describe('ActivityDateSessions', () => {
   });
 });
 
+it('groups by creation date even after a new turn and breaks ties by session id', () => {
+  const entries = [
+    entry('old', '/one', on(0), { createdAt: on(-40), recencyAt: on(0) }),
+    entry('b', '/one', on(0), { createdAt: on(0) }),
+    entry('a', '/two', on(0), { createdAt: on(0) }),
+    entry('invalid', '/one', on(0), { createdAt: 'invalid' }),
+  ];
+  expect(
+    groupActivityDateSessions(entries, 'createdAt', NOW.getTime()).map(
+      (group) => [
+        group.id,
+        group.entries.map((item) => item.session.sessionId),
+      ],
+    ),
+  ).toEqual([
+    ['today', ['a', 'b']],
+    ['older', ['old', 'invalid']],
+  ]);
+});
+
 it('groups and orders recency rows by turn start while preserving explicit update sorting', () => {
   const old = entry('old', '/one', on(0), {
     recencyAt: on(-40),
