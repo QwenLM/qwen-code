@@ -3020,7 +3020,7 @@ jobs:
           if [ "$RC" -ne 0 ]; then df -hT 2>/dev/null || df -h 2>/dev/null || true; df -i 2>/dev/null || true; grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null || true; fi
           exit "$RC"
 
-  # Windows counterpart of test_macos (see that job's note). ECS is the default
+  # Windows counterpart of test_macos (see that job's note). Upstream ECS is the default
   # with a windows-2022 kill-switch fallback; the check name stays unchanged so
   # it matches the required-status-check context. The `!= 'pull_request'` arm
   # of `runs-on` is inert while the pull-request trigger is off, and stays for
@@ -3042,7 +3042,7 @@ jobs:
           github.event_name == 'workflow_dispatch'
         )
       }}
-    runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'
+    runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.repository == ''QwenLM/qwen-code'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'
     timeout-minutes: 60
     permissions:
       contents: 'read'

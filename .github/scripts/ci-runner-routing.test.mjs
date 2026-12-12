@@ -18,7 +18,7 @@
 // executes the workflow YAML from the PR's own merge commit, so any trust
 // clause a PR can read it can also rewrite. The matrix evaluates the real
 // expression text and asserts the only enforceable shape: every pull request
-// stays hosted, and only the merge queue, schedule and dispatch reach the
+// stays hosted, and only upstream queue, schedule and dispatch runs reach the
 // persistent pool.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -3510,20 +3510,23 @@ describe('ci.yml test_windows runner routing', () => {
     }
   });
 
-  it('keeps the pool for every non-pull-request trigger', () => {
-    // The denial form exists so the queue, the nightly and dispatch runs stay
-    // on the pool without a pull_request context to read; an && / || flip in
-    // the gate must not exile them to hosted runners.
+  it('uses the Windows pool only in the upstream repository', () => {
     for (const eventName of ['merge_group', 'schedule', 'workflow_dispatch']) {
+      const inputs = {
+        ecsDisabled: false,
+        eventName,
+        sameRepo: false,
+        assoc: '',
+      };
       assert.deepEqual(
-        evalRunsOn(windowsRunsOn, {
-          ecsDisabled: false,
-          eventName,
-          sameRepo: false,
-          assoc: '',
-        }),
+        evalRunsOn(windowsRunsOn, inputs),
         WIN_ECS,
-        `${eventName} must keep the pool`,
+        `${eventName} must keep the upstream pool`,
+      );
+      assert.deepEqual(
+        evalRunsOn(windowsRunsOn, { ...inputs, repoName: 'alice/qwen-code' }),
+        WIN_HOSTED,
+        `${eventName} in a fork must stay hosted`,
       );
     }
   });

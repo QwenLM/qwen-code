@@ -13,6 +13,8 @@
 `pick_runner` 通过 runner 提供的 `GITHUB_REPOSITORY` 判断工作流在哪个仓库运行。
 在 `QwenLM/qwen-code` 以外的仓库中，所有事件都禁用两个 ECS 池，三个输出均为
 `ubuntu-latest`，即使 fork 所有者手动指定自托管 runner 也一样。
+Windows 任务单独检查 `github.repository`，在 fork 中手动触发、定时运行或由合并队列
+触发时均使用 `windows-2022`。
 从 fork 向上游提交的 PR 在 `QwenLM/qwen-code` 中运行，遵循下方规则。
 
 在 `QwenLM/qwen-code` 内，`pick_runner` 从 `AUTHOR_ASSOCIATION` 推导出 `trusted_author`

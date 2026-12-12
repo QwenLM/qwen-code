@@ -14,6 +14,8 @@ remains the reference for the pool's shared-HOME property.
 Outside `QwenLM/qwen-code`, `pick_runner` uses the runner's `GITHUB_REPOSITORY`
 to disable both ECS pools for every event. All three outputs stay on
 `ubuntu-latest`, even when a fork owner requests a self-hosted dispatch.
+The Windows job checks `github.repository` separately and uses `windows-2022`
+in forks for manual, scheduled and merge queue runs.
 A fork PR targeting the upstream repository runs in `QwenLM/qwen-code` and
 follows the rules below.
 
