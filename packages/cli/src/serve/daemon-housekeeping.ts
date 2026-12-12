@@ -24,6 +24,7 @@ import {
   RECURRING_INTERVAL_MS,
   STARTUP_DELAY_CATCHUP_MS,
   STARTUP_DELAY_MS,
+  canonicalizePath,
   getDebugLogsMarkerPath,
   getEmptyProjectsCutoffDate,
   getEmptyProjectsMarkerPath,
@@ -385,8 +386,9 @@ export async function runDaemonHousekeepingPass(
         try {
           knownOpenAILogDir = realpathSync.native(nominalOpenAILogDir);
         } catch {
-          // Keep per-candidate nominal path when realpath fails, matching
-          // shared.ts canonicalizePath's parent-walk fallback semantics.
+          // Use the same parent-walk canonicalization as the sibling resolver
+          // so skip keys match structurally even when an ancestor is a symlink.
+          knownOpenAILogDir = canonicalizePath(nominalOpenAILogDir);
         }
         skippedOpenAILogDirs.add(knownOpenAILogDir);
         openAILogTargets.delete(knownOpenAILogDir);

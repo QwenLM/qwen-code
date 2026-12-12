@@ -46,7 +46,7 @@ const PSEUDO_DEBUG_SESSION_STEMS: ReadonlySet<string> = new Set([
   'workspace-mcp-discovery',
 ]);
 
-function canonicalizePath(pathname: string): string {
+export function canonicalizePath(pathname: string): string {
   try {
     return realpathSync.native(pathname);
   } catch {
