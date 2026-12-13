@@ -621,6 +621,7 @@ describe('issue #20115: targeted 400-media retry preserves valid images and surf
     expect(extractInlineImageUrls(receivedBodies[0]!)).toHaveLength(3);
     expect(extractInlineImageUrls(receivedBodies[1]!)).toHaveLength(2);
     expect(extractInlineImageUrls(receivedBodies[2]!)).toHaveLength(0);
+    expect(JSON.stringify(receivedBodies[2]!)).toContain('14745600 pixels');
     expect(JSON.stringify(receivedBodies[2]!)).toContain(
       '用户没有正确设置模型参数',
     );

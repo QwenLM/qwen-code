@@ -134,6 +134,9 @@ describe('formatMediaRejectionReason', () => {
     );
     expect(bareBearer).not.toContain('SECRETPAYLOAD');
     expect(bareBearer).toContain('Bearer <redacted>');
+    expect(
+      formatMediaRejectionReason(new Error('400 Bearer abcdefghijklmnop')),
+    ).toBe('Bearer <redacted>');
 
     // Surfacing the real reason is the point of this path, so prose that only
     // names the scheme must survive.
@@ -151,6 +154,12 @@ describe('formatMediaRejectionReason', () => {
     );
     expect(customHeader).not.toContain('tok_TESTMARKER123456');
     expect(customHeader).toContain('X-Proxy-Auth: <redacted>');
+    expect(
+      formatMediaRejectionReason(
+        new Error('400 X-Proxy-Auth: abc123; X-Token: long  secret'),
+        ['abc123', 'long  secret'],
+      ),
+    ).toBe('X-Proxy-Auth: <redacted>; X-Token: <redacted>');
 
     const escapedBody = formatMediaRejectionReason(
       new Error('400 bad image {\\"x-api-key\\":\\"gw_TESTMARKER123456\\"}'),
@@ -308,8 +317,10 @@ describe('selectRejectedMediaParts', () => {
     const wide = await makeImagePart(3000, 100, 'png', 'wide.png');
     const contents: Content[] = [{ role: 'user', parts: [small, wide] }];
 
-    // A width limit can be separated from the MIME in the provider message.
+    // The size limit can be separated from the MIME in the provider message.
     for (const msg of [
+      '400 invalid image/png; total pixels must not exceed 40000 pixels',
+      '400 Invalid image/png (3000x100 exceeds 2048x2048)',
       '400 image/png dimensions 3000x100 exceed maximum width 2048 pixels',
       '400 Invalid image/png dimensions 3000x100 exceed maximum width 2048 pixels',
       '400 Invalid image/png, exceeds maximum width 2048 pixels',
@@ -333,6 +344,13 @@ describe('selectRejectedMediaParts', () => {
       expect(selected?.has(wide)).toBe(true);
       expect(selected?.has(small)).toBe(false);
     }
+
+    const longError = Object.assign(new Error('400 bad request'), {
+      error: { message: `invalid wide.png; ${'1x1,'.repeat(1500)}` },
+    });
+    expect(
+      selectRejectedMediaParts(contents, { image: true }, longError),
+    ).toBeUndefined();
 
     for (const msg of [
       '400 Unsupported image/png, exceeds maximum width 2048 pixels',
@@ -599,6 +617,13 @@ describe('selectRejectedMediaParts', () => {
       ),
     );
     expect(combined).toEqual(new Set([tall]));
+    expect(
+      selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error('400 maximum width 2048 pixels and height 1024 pixels'),
+      ),
+    ).toEqual(new Set([tall]));
 
     const semicolonSeparated = selectRejectedMediaParts(
       contents,

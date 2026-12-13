@@ -25,6 +25,7 @@ import {
 } from '../../utils/runtimeFetchOptions.js';
 
 const MAX_REJECTION_REASON_LENGTH = 400;
+const MAX_SELECTOR_MESSAGE_LENGTH = 4096;
 const MIN_SECRET_REDACTION_LENGTH = 8;
 // A small unqualified cap can describe either an edge or the total area.
 const MAX_SINGLE_EDGE_PIXEL_LIMIT = 65_536;
@@ -159,19 +160,23 @@ function redactConfiguredSecrets(
   const unique = new Set<string>();
   for (const raw of secrets) {
     const trimmed = raw.trim();
-    if (trimmed.length >= MIN_SECRET_REDACTION_LENGTH) {
-      unique.add(trimmed);
-      const jsonEscaped = JSON.stringify(trimmed).slice(1, -1);
-      if (jsonEscaped !== trimmed) {
-        unique.add(jsonEscaped);
-      }
-    }
+    if (!trimmed) continue;
+    unique.add(trimmed.replace(/\s+/g, ' '));
+    unique.add(JSON.stringify(trimmed).slice(1, -1).replace(/\s+/g, ' '));
   }
   if (unique.size === 0) return message;
   const sorted = Array.from(unique).sort((a, b) => b.length - a.length);
   let result = message;
   for (const secret of sorted) {
-    if (result.includes(secret)) {
+    if (!result.includes(secret)) continue;
+    if (secret.length < MIN_SECRET_REDACTION_LENGTH) {
+      // Short header values can also be common substrings of a diagnostic.
+      const value = new RegExp(
+        `([:=]\\s*(?:\\\\?["'])?)${escapeRegExp(secret)}(?![\\w-])`,
+        'g',
+      );
+      result = result.replace(value, '$1<redacted>');
+    } else {
       result = result.split(secret).join('<redacted>');
     }
   }
@@ -194,13 +199,7 @@ function redactEchoedCredentials(message: string): string {
         /\b(authorization|proxy-authorization|x-api-key|api[-_]?key)((?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?:[a-z][\w.+-]*\s+)?[^\\"',;)\s]+/gi,
         '$1$2<redacted>',
       )
-      // A bare `Bearer` still carries a secret with no `sk-` prefix to key on;
-      // requiring a digit or a dot keeps ordinary prose ("Bearer authentication")
-      // readable.
-      .replace(
-        /\b(bearer)\s+(?=[\w.~+/=-]*[0-9.])[\w.~+/=-]{16,}/gi,
-        '$1 <redacted>',
-      )
+      .replace(/\b(bearer)\s+[\w.~+/=-]{16,}/gi, '$1 <redacted>')
       .replace(/\bsk-[a-z0-9_-]{16,}\b/gi, '<redacted>')
   );
 }
@@ -413,9 +412,14 @@ export function selectRejectedMediaParts(
   }
 
   const providerMessage = getRateLimitErrorDetails(error).providerMessage;
-  const rawErrorText = providerMessage
-    ? `${getErrorMessage(error)} ${providerMessage}`
-    : getErrorMessage(error);
+  const message = getErrorMessage(error);
+  const rawErrorText =
+    providerMessage && !message.includes(providerMessage)
+      ? `${message} ${providerMessage}`
+      : message;
+  // Clause scans revisit the message for each match. Don't infer a subset
+  // from a truncated diagnostic that may omit a second rejection.
+  if (rawErrorText.length > MAX_SELECTOR_MESSAGE_LENGTH) return undefined;
   // Strip HTTP(S) URLs so path segments like `/thumbs/1024x768/shot.png` in
   // unrelated upstream fetch errors never condemn matching user images.
   const errorText = rawErrorText.replace(/https?:\/\/[^\s"'<>()]+/gi, ' ');
@@ -476,14 +480,28 @@ export function selectRejectedMediaParts(
         limit,
         axis: byWidth === byHeight ? 'both' : byWidth ? 'width' : 'height',
       });
+      // A single maximum can govern both axes ("max width … and height …").
+      if (byWidth !== byHeight) {
+        const next = errorText
+          .slice(end)
+          .match(
+            /^\s*(?:and|,)\s*(width|height)\s+(\d[\d,_]*)\s*(?:pixels?|px)\b/i,
+          );
+        if (next) {
+          const axis = next[1]!.toLowerCase() === 'width' ? 'width' : 'height';
+          const cap = parsePositiveInt(next[2]!);
+          if (cap > 0 && (axis === 'width') !== byWidth) {
+            edgePixelLimits.push({ limit: cap, axis });
+          }
+        }
+      }
     } else {
       areaPixelLimits.push(limit);
     }
   }
 
-  const axisLimits = edgePixelLimits.filter(({ axis }) => axis !== 'both');
   const rejectedMimes = new Set<string>();
-  const invalidAxisMimes = new Set<string>();
+  const invalidMimes = new Set<string>();
   const rejectedTopTypes = new Set<string>();
   const allowedMimesByType = new Map<string, Set<string>>();
   for (const clause of errorText.split(/[.;()\n]+/)) {
@@ -535,14 +553,14 @@ export function selectRejectedMediaParts(
           allowed.add(normalized);
         }
       } else if (!isPerFileError && (negativeAfter || lastNegIdx >= 0)) {
-        // The provider can put the width/height limit in a separate sentence.
-        // Only defer "invalid", never an explicit refusal of the format.
+        // "Invalid" can refer to one file. Resolve it after all size and
+        // filename matches, even when the limit is in a separate clause.
         const invalidMime = negativeAfter
           ? negativeAfter.toLowerCase() === 'invalid' &&
             (lastNegIdx < 0 || /^invalid\b/i.test(before.slice(lastNegIdx)))
           : /\binvalid\s*$/i.test(before);
-        if (invalidMime && axisLimits.length > 0) {
-          invalidAxisMimes.add(normalized);
+        if (invalidMime) {
+          invalidMimes.add(normalized);
         } else {
           rejectedMimes.add(normalized);
         }
@@ -583,7 +601,7 @@ export function selectRejectedMediaParts(
         const isOnlyAllowListed =
           allowedMimesByType.get(topType)?.has(normalized) &&
           !rejectedMimes.has(normalized) &&
-          !invalidAxisMimes.has(normalized);
+          !invalidMimes.has(normalized);
         if (!isOnlyAllowListed) {
           clauseMimes.add(normalized);
         }
@@ -666,7 +684,7 @@ export function selectRejectedMediaParts(
       mentionsFilename(errorText, candidate.displayName)
     ) {
       matched.add(candidate.part);
-      if (!invalidAxisMimes.has(candidate.mimeType)) continue;
+      continue;
     }
     if (needsImageDims && candidate.inlineImageData) {
       const dims = parseBase64ImageDimensions(candidate.inlineImageData);
@@ -696,16 +714,6 @@ export function selectRejectedMediaParts(
           (limit) => dims.width * dims.height > limit,
         );
         if (
-          invalidAxisMimes.has(candidate.mimeType) &&
-          axisLimits.some(
-            ({ limit, axis }) =>
-              (axis === 'width' && dims.width > limit) ||
-              (axis === 'height' && dims.height > limit),
-          )
-        ) {
-          invalidAxisMimes.delete(candidate.mimeType);
-        }
-        if (
           fallbackAreaLimit < Infinity &&
           (dims.width > fallbackAreaLimit || dims.height > fallbackAreaLimit)
         ) {
@@ -727,18 +735,21 @@ export function selectRejectedMediaParts(
     }
   }
 
-  if (invalidAxisMimes.size) {
-    for (const { mimeType, part } of candidates) {
-      if (invalidAxisMimes.has(mimeType)) matched.add(part);
-    }
-  }
-
   // Only treat an unqualified small pixel cap as an area limit when no image
   // violated it as an edge limit; when that holds, union any area offenders
   // with explicit matches so they do not stay on the wire.
   if (!fallbackMatchedAsEdge && areaFallback.size > 0) {
     for (const part of areaFallback) {
       matched.add(part);
+    }
+  }
+
+  if (invalidMimes.size) {
+    for (const { mimeType, part } of candidates) {
+      if (matched.has(part)) invalidMimes.delete(mimeType);
+    }
+    for (const { mimeType, part } of candidates) {
+      if (invalidMimes.has(mimeType)) matched.add(part);
     }
   }
 

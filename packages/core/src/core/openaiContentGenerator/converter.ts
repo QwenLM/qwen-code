@@ -1268,18 +1268,14 @@ function maybeRejectMediaPart(
   requestContext: RequestContext,
 ): OpenAIContentPart | null {
   const rejection = requestContext.mediaRejection;
-  if (
-    !rejection ||
-    (rejection.degradedParts && !rejection.degradedParts.has(part))
-  ) {
-    return null;
-  }
-  return rejectedMediaPlaceholder(
-    modality,
-    displayName,
-    rejection.reason,
-    requestContext,
-  );
+  if (!rejection) return null;
+  const reason =
+    rejection.degradedParts && !rejection.degradedParts.has(part)
+      ? rejection.fallbackReason
+      : rejection.reason;
+  return reason
+    ? rejectedMediaPlaceholder(modality, displayName, reason, requestContext)
+    : null;
 }
 
 function maybeDegradeMediaPart(

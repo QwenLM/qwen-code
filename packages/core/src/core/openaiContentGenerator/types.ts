@@ -57,6 +57,8 @@ export interface RequestContext {
   mediaRejection?: {
     reason: string;
     degradedParts?: ReadonlySet<Part>;
+    /** Reason for the remaining parts if the targeted retry also failed. */
+    fallbackReason?: string;
   };
   // Optional `detail` stamped on each image_url part (see ContentGeneratorConfig).
   imageDetail?: 'low' | 'high' | 'auto';

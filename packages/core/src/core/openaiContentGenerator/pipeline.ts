@@ -2554,7 +2554,11 @@ export class ContentGenerationPipeline {
               try {
                 return await executeAttempt({
                   ...context,
-                  mediaRejection: { reason: fallbackReason },
+                  mediaRejection: {
+                    reason: rejectionReason,
+                    degradedParts: targetedParts,
+                    fallbackReason,
+                  },
                 });
               } catch (fallbackError) {
                 return await this.handleError(fallbackError, context, request);
