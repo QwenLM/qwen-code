@@ -49,6 +49,7 @@ function session(cwd = root, customSkillDirs: string[] = [], disabled = false) {
     );
   return {
     config,
+    manager,
     list,
     listOutsideSession: () => manager.listSkills({ level: 'project' }),
     scans: () => scan.mock.calls.filter(([d]) => d === dir).length,
@@ -124,7 +125,21 @@ it('rechecks a previously absent provider directory before reusing an empty resu
   expect(scan).toHaveBeenCalledTimes(2);
 });
 
-it('does not stamp a concurrent edit as the content already read', async () => {
+it('reuses the warm snapshot when another session starts its watchers', async () => {
+  const warm = session();
+  await warm.list();
+  expect(warm.scans()).toBe(1);
+  const next = session();
+  try {
+    await sessionIdContext.run(next.config.getSessionId(), () =>
+      next.manager.startWatching(),
+    );
+    expect(next.scans()).toBe(0);
+  } finally {
+    next.manager.stopWatching();
+  }
+});
+it('invalidates a snapshot whose file changed during the scan', async () => {
   const file = path.join(dir, 'one', 'SKILL.md');
   const scan = vi.fn(async (observe: (p: string) => Promise<void>) => {
     await observe(file);

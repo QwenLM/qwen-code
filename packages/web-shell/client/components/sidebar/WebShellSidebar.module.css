@@ -490,6 +490,82 @@
   border-bottom: 1px solid var(--sidebar-border);
 }
 
+.navigationTrigger {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  margin: -8px -4px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.navigationTrigger:is(:hover, :focus-visible) {
+  background: var(--accent);
+}
+
+.sectionHeader .navigationTrigger {
+  margin-inline-end: 4px;
+}
+
+.moreMenu.navigationSheet {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.navigationSheet.moreMenu button {
+  min-height: 44px;
+  height: auto;
+}
+
+.navigationGroup {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+
+.navigationGroup + .navigationGroup,
+.navigationSystem:has(button, .version) {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.navigationSheet .navigationGroup .footerButton {
+  flex: 1 0 max-content;
+  width: auto;
+  min-width: min(100%, max(156px, 50% - 4px));
+  max-width: 100%;
+}
+
+.navigationSheet .navigationGroup .footerButtonLabel {
+  flex-basis: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.navigationSheet button[aria-current='page'] {
+  font-weight: 600;
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.navigationSystem [data-web-shell-sidebar-collapse]::after {
+  content: attr(aria-label);
+}
+
+.navigationSheet .navIcon svg,
+.navigationSheet .collapseButton > svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.65;
+}
+
 .topRow .newChatButton {
   flex: 1 1 auto;
   width: auto;
@@ -2102,6 +2178,118 @@ button.livePendingSession:hover {
   align-items: center;
   row-gap: 2px;
   padding-block: 2px 6px;
+}
+
+.sessionRow.detailedRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-rows: 26px 20px;
+  gap: 0 2px;
+  padding-block: 1px;
+}
+
+.detailedRow:not(.currentSession):has(
+    + .detailedRow:not(.currentSession)
+  )::before {
+  content: '';
+  position: absolute;
+  grid-column: 1 / -1;
+  inset-inline: 0 8px;
+  bottom: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--sidebar-foreground) 10%, transparent);
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .detailedRow:not(.currentSession):is(
+      :hover,
+      :has(+ .detailedRow:hover)
+    )::before {
+    content: none;
+  }
+}
+
+.detailedRow .sessionMetaSlot {
+  grid-column: 3;
+  height: 26px;
+}
+
+.detailedRow .sessionStatusSlot {
+  top: 14px;
+}
+
+.detailedRow .sessionSecondaryMeta {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: hidden;
+  gap: 3px;
+  height: 100%;
+}
+
+.detailedRow .sessionWorktreeBadge {
+  order: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+}
+
+.detailedRow time {
+  order: 2;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.detailedRow :is(.sessionAttention, .sessionContinuation) {
+  order: -1;
+  background: none;
+  padding-inline: 0;
+}
+
+.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge] {
+  padding-inline: 2px;
+  background: none;
+}
+
+.sidebar[data-action-sheet] .sessionRow.detailedRow {
+  padding-block: 0;
+  grid-template-rows: 20px 36px;
+}
+
+.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot {
+  top: 10px;
+}
+
+.sidebar[data-action-sheet] .detailedRow .sessionMetaSlot {
+  grid-row: 1 / 3;
+}
+
+.sidebar[data-action-sheet] .detailedRow .sessionSecondaryMeta {
+  grid-column: 1 / 3;
+}
+
+.sidebar[data-action-sheet] .detailedRow:has(.sessionTreeToggle) {
+  grid-template-rows: 28px 28px;
+}
+
+.sidebar[data-action-sheet]
+  .detailedRow:has(.sessionTreeToggle)
+  .sessionStatusSlot {
+  top: 14px;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:has(.sessionTreeToggle):has([data-web-shell-pr-badge]) {
+  grid-template-rows: 28px 36px;
 }
 
 .sessionRow.sessionRowTwoLine .sessionText {
