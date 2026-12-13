@@ -434,18 +434,18 @@ describe('ci.yml classify_pr runner routing', () => {
 
   it('keeps all three downstream runners hosted inside a fork', () => {
     const repoName = 'alice/qwen-code';
-    const all = (runner) => ({
-      ubuntuRunner: runner,
-      lintRunner: runner,
-      prTestRunner: runner,
-    });
-    for (const inputs of [
-      { eventName: 'pull_request', sameRepo: true, assoc: 'OWNER' },
-      { eventName: 'push' },
-      { eventName: 'merge_group' },
-      { eventName: 'workflow_dispatch', dispatch: 'self-hosted' },
+    const arm64 = '["self-hosted", "linux", "arm64"]';
+    const dispatch = 'workflow_dispatch';
+    const all = (r) => ({ ubuntuRunner: r, lintRunner: r, prTestRunner: r });
+    for (const [expected, inputs] of [
+      [ECS, { eventName: 'pull_request', sameRepo: true, assoc: 'OWNER' }],
+      [ECS, { eventName: 'push' }],
+      [ECS, { eventName: 'merge_group' }],
+      [ECS, { eventName: dispatch, dispatch: 'self-hosted' }],
+      [arm64, { eventName: 'push', fleet: 'arm64' }],
+      [arm64, { eventName: dispatch, dispatch: 'self-hosted-arm64' }],
     ]) {
-      assert.deepEqual(runPickRunnerOutputs(inputs), all(ECS));
+      assert.deepEqual(runPickRunnerOutputs(inputs), all(expected));
       assert.deepEqual(
         runPickRunnerOutputs({ ...inputs, repoName }),
         all(HOSTED),
