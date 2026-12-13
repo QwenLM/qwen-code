@@ -183,3 +183,48 @@ m['summarize']('pull_request', ['2026-12-09'], set(), lambda path: get(path, ski
     expect(push).toContain('No file observations.');
   },
 );
+
+it.skipIf(process.platform === 'win32')(
+  'reports preinstalled lint tool notices alongside or without archive cache installs',
+  () => {
+    const output = execFileSync(
+      'python3',
+      [
+        '-I',
+        '-c',
+        `
+import runpy
+m = runpy.run_path('${script}')
+def make_get(annotations):
+    def get(path):
+        if 'workflows/' in path:
+            runs = [dict(id=1, conclusion='success', pull_requests=[{'base': {'ref': 'main'}}],
+                         created_at='2026-12-09T00:00:00Z')]
+            return dict(total_count=1, workflow_runs=runs)
+        if '/annotations?' in path:
+            return [dict(annotation_level='notice', title='CI linter archive', message=msg) for msg in annotations]
+        job = dict(name=m['LINT'], run_attempt=1, conclusion='success',
+                   started_at='2026-12-09T00:13:00Z', completed_at='2026-12-09T00:15:00Z',
+                   check_run_url='checks/1', steps=[])
+        return dict(total_count=1, jobs=[job])
+    return get
+
+print('=== PREINSTALLED_ONLY ===')
+m['summarize']('pull_request', ['2026-12-09'], set(), make_get(['preinstalled', 'preinstalled']))
+print('=== MIXED ===')
+m['summarize']('pull_request', ['2026-12-09'], set(), make_get(['hit', 'miss', 'preinstalled']))
+`,
+      ],
+      { cwd: root, encoding: 'utf8' },
+    );
+    const [, preOnly, mixed] = output.split(
+      /=== (?:PREINSTALLED_ONLY|MIXED) ===/,
+    );
+    expect(preOnly).toContain(
+      '- Verified lint tool archive cache: 2 preinstalled (0 archive installs)',
+    );
+    expect(mixed).toContain(
+      '- Verified lint tool archive cache: 1/2 (50%), 1 preinstalled',
+    );
+  },
+);

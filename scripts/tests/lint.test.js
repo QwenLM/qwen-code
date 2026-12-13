@@ -961,3 +961,73 @@ describe('prettier lane', () => {
     );
   });
 });
+
+describe('setupLinters CI linter archive notice', () => {
+  it.skipIf(process.platform === 'win32')(
+    'emits preinstalled notices for archive-backed linters already on PATH in lint_and_static',
+    () => {
+      const repoRoot = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../..',
+      );
+      const lintUrl = pathToFileURL(
+        path.join(repoRoot, 'scripts', 'lint.js'),
+      ).href;
+      const root = mkdtempSync(path.join(tmpdir(), 'linter-preinstalled-'));
+      try {
+        const binDir = path.join(root, 'bin');
+        mkdirSync(binDir, { recursive: true });
+        for (const tool of ['actionlint', 'shellcheck', 'yamllint']) {
+          const toolPath = path.join(binDir, tool);
+          writeFileSync(toolPath, '#!/bin/sh\nexit 0\n');
+          chmodSync(toolPath, 0o755);
+        }
+        const baseEnv = {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          RUNNER_TEMP: root,
+          GITHUB_RUN_ID: '12345',
+          GITHUB_RUN_ATTEMPT: '1',
+        };
+        const runSetup = (githubJob) => {
+          const env = { ...baseEnv };
+          if (githubJob === undefined) {
+            delete env.GITHUB_JOB;
+          } else {
+            env.GITHUB_JOB = githubJob;
+          }
+          return spawnSync(
+            process.execPath,
+            [
+              '--input-type=module',
+              '-e',
+              `const { setupLinters } = await import(${JSON.stringify(lintUrl)}); setupLinters();`,
+            ],
+            { cwd: repoRoot, env, encoding: 'utf8', timeout: 30_000 },
+          );
+        };
+
+        const ciResult = runSetup('lint_and_static');
+        expect(ciResult.status).toBe(0);
+        expect(ciResult.stdout).toContain(
+          'All required linters are available.',
+        );
+        const notices = ciResult.stdout
+          .split('\n')
+          .filter(
+            (line) => line === '::notice title=CI linter archive::preinstalled',
+          );
+        expect(notices).toHaveLength(2);
+
+        const localResult = runSetup(undefined);
+        expect(localResult.status).toBe(0);
+        expect(localResult.stdout).not.toContain(
+          '::notice title=CI linter archive::',
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    15_000,
+  );
+});

@@ -159,6 +159,7 @@ def targets_main(run, get):
 def summarize(event, days, rules, get):
     durations = defaultdict(list)
     peaks, build_hits, lint_hits = {}, [], []
+    lint_preinstalled = 0
     workspace_hits = {"Core": [], "CLI": [], "Web Shell": []}
     gate, scoped, gate_days = [], [], set()
     recovered = rpc = incomplete = skipped = 0
@@ -224,8 +225,11 @@ def summarize(event, days, rules, get):
                 name = job["name"]
                 for title, message in measurements(job, get):
                     if name == LINT:
-                        if title == "CI linter archive" and message in ("hit", "miss"):
-                            lint_hits.append(message == "hit")
+                        if title == "CI linter archive":
+                            if message in ("hit", "miss"):
+                                lint_hits.append(message == "hit")
+                            elif message == "preinstalled":
+                                lint_preinstalled += 1
                     elif title == "CI slow tests":
                         observed_shards += 1
                         record_peaks(peaks, message)
@@ -285,7 +289,14 @@ def summarize(event, days, rules, get):
     if event == "pull_request":
         for workspace, samples in workspace_hits.items():
             print(f"- {workspace} dist cache: {rate(samples)}")
-    print("- Verified lint tool archive cache: " + rate(lint_hits))
+    lint_summary = rate(lint_hits)
+    if lint_preinstalled:
+        lint_summary = (
+            f"{lint_summary}, {lint_preinstalled} preinstalled"
+            if lint_hits
+            else f"{lint_preinstalled} preinstalled (0 archive installs)"
+        )
+    print("- Verified lint tool archive cache: " + lint_summary)
     print(
         f"- Suspected flaky rerun cost: {recovered / 60:.2f} runner-min on repeat attempts of jobs that recovered."
     )
