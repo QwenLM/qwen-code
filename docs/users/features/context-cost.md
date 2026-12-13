@@ -77,7 +77,11 @@ The base prompt is already the smallest of the resident categories, and roughly 
 
 In the default `direct` mode, a fresh built-in `general-purpose` worker receives a list of deferred MCP tool names. It looks up a schema with `tool_search` and invokes the tool with `tool_call`. This can add a round trip the first time it needs a tool. Tools marked visible or always loaded keep their schemas. If either bridge tool is unavailable, the worker receives full MCP schemas up front.
 
-Custom subagents that omit `tools` or use `tools: ["*"]` still inherit full MCP schemas. `tools.eager` exempts MCP tools. To narrow access for one worker while keeping the servers available in the parent, set one of these options in its [frontmatter](sub-agents.md#tool-configuration).
+A fresh worker builds its own tool registry. An MCP schema preloaded in the parent through `tools.toolSearch.threshold` can still be deferred in the worker. Use `tools.visible` to keep a specific tool declared in both. If a long task loses the initial list of names after context compaction, the worker can search by keyword with `tool_search`.
+
+Custom subagents that omit `tools` or use `tools: ["*"]` receive full schemas for inherited MCP tools and ordinary deferred built-ins, regardless of the preload threshold. The `tools.eager` allowlist can withhold eligible built-in schemas. It exempts MCP tools.
+
+To narrow access for one worker while keeping the servers available in the parent, set one of these options in its [frontmatter](sub-agents.md#tool-configuration).
 
 - For a worker that needs only file reads and search, use `tools: [read_file, grep_search]`.
 - To keep the other inherited tools but exclude one MCP server, use `disallowedTools: ["mcp__example"]`. Replace `example` with the server name.
