@@ -3435,3 +3435,29 @@ it.each([false, true])(
     else expect(container.querySelector('[role="grid"]')).not.toBeNull();
   },
 );
+
+it('refreshRevision re-reads the window when idle and defers while loading', async () => {
+  const loadPage = vi.fn(async () => page([userText('same-record', 'rec-1')]));
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  const view = (revision: number | undefined) => (
+    <I18nProvider language="en">
+      <TrajectoryLiveContext.Provider value={null}>
+        <TrajectoryPanel loadPage={loadPage} refreshRevision={revision} />
+      </TrajectoryLiveContext.Provider>
+    </I18nProvider>
+  );
+  await act(async () => {
+    root.render(view(undefined));
+  });
+  await act(async () => {});
+  const baseline = loadPage.mock.calls.length;
+  expect(baseline).toBeGreaterThan(0);
+  await act(async () => {
+    root.render(view(1));
+  });
+  await act(async () => {});
+  expect(loadPage.mock.calls.length).toBeGreaterThan(baseline);
+});

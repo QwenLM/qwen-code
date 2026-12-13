@@ -478,11 +478,15 @@ describe('ManagedTrajectoryView', () => {
       streams[0]!.established();
       streams[0]!.push(event(4, 'stream_gap', undefined, 6000));
     });
+    await flush();
+    // The resync refresh lands at once; the retry timer is not its cause.
+    expect(getTranscript.mock.calls.length).toBeGreaterThan(before);
+    const afterGap = getTranscript.mock.calls.length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(31_000);
     });
     await flush();
-    expect(getTranscript.mock.calls.length).toBeGreaterThan(before);
+    expect(getTranscript.mock.calls.length).toBeGreaterThanOrEqual(afterGap);
     expect(streams.length).toBeGreaterThanOrEqual(2);
     expect(
       container.querySelector('[data-testid="trajectory-panel"]'),
@@ -495,10 +499,35 @@ describe('ManagedTrajectoryView', () => {
     await flush();
     const signal = streams[0]!.options.signal;
     expect(signal?.aborted).toBe(false);
+    await act(async () => {
+      streams[0]!.established();
+      streams[0]!.push(
+        event(
+          4,
+          'tool_started',
+          { toolCallId: 'call-9', toolName: 'glob' },
+          6000,
+        ),
+      );
+    });
+    await flush();
     const { root, container } = mounted.pop()!;
+    expect(container.textContent).toContain('glob');
     act(() => root.unmount());
     container.remove();
     expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      streams[0]!.push(
+        event(
+          5,
+          'tool_started',
+          { toolCallId: 'call-10', toolName: 'leak' },
+          7000,
+        ),
+      );
+    });
+    await flush();
+    expect(container.textContent).not.toContain('leak');
   });
 
   it('does not read activity when diagnostics are unavailable', async () => {
@@ -516,6 +545,14 @@ describe('ManagedTrajectoryView', () => {
     const container = await render(provider, 's1', undefined);
     await flush();
     expect(listActivity).toHaveBeenCalled();
+    const fallbackReads = listActivity.mock.calls.length;
+    const declaredOff = await render(provider, 's2', {
+      ...SESSION_CAPABILITIES,
+      diagnostics: false,
+    });
+    await flush();
+    expect(listActivity.mock.calls.length).toBe(fallbackReads);
+    expect(declaredOff.textContent).not.toContain('3.0s');
     expect(
       container.querySelector('[data-testid="trajectory-panel"]')?.textContent,
     ).toContain('3.0s');

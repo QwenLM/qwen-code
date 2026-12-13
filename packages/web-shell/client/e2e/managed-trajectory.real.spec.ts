@@ -6,6 +6,21 @@ import { expect, test } from '@playwright/test';
 // skips it. Start the server before running this spec.
 test.skip(!!process.env.CI, 'local real-server rig, not available in CI');
 
+// Without a running rig the three cases cannot pass; skip instead of failing
+// a developer run that did not start the server (R1-11).
+test.beforeAll(async () => {
+  try {
+    const res = await fetch('http://127.0.0.1:5194/__control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'stats' }),
+    });
+    if (!res.ok) test.skip(true, 'rig server not reachable on 5194');
+  } catch {
+    test.skip(true, 'rig server not reachable on 5194');
+  }
+});
+
 const API = 'http://127.0.0.1:5194';
 // The dev-server CSP whitelists cross-origin connect-src through the daemon
 // query parameter; the rig server rides that designed mechanism.

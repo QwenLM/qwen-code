@@ -7,9 +7,13 @@ const state = {
   expired: false,
   retracted: false,
   connections: 0,
-  pushes: [],
+  sseQueues: [],
   timers: [],
 };
+
+function broadcastPush(frame) {
+  for (const q of state.sseQueues) q.push(frame);
+}
 
 function item(itemId, role, text, sequence, offset) {
   const createdAt = BASE + offset;
@@ -183,7 +187,7 @@ const server = http.createServer((req, res) => {
       if (cmd.action === 'unexpire') state.expired = false;
       if (cmd.action === 'retract') state.retracted = true;
       if (cmd.action === 'settle2') state.settled2 = true;
-      if (cmd.action === 'push') state.pushes.push(cmd.frame);
+      if (cmd.action === 'push') broadcastPush(cmd.frame);
       if (cmd.action === 'stats') json(200, { connections: state.connections });
       else json(200, { ok: true });
     });
@@ -198,15 +202,19 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { ...SSE_HEADERS, ...cors });
     res.write(': open\n\n');
     const keep = setInterval(() => res.write(': hb\n\n'), 1000);
+    // Per-connection queue: a pushed frame reaches every open stream.
+    const queue = [];
+    state.sseQueues.push(queue);
     const drain = setInterval(() => {
-      while (state.pushes.length) {
-        const f = state.pushes.shift();
+      while (queue.length) {
+        const f = queue.shift();
         sseFrame(res, f.sequence, f);
       }
     }, 100);
     req.on('close', () => {
       clearInterval(keep);
       clearInterval(drain);
+      state.sseQueues = state.sseQueues.filter((q) => q !== queue);
     });
     return;
   }
@@ -298,7 +306,7 @@ function startTimeline() {
   // Scripted live timeline: running tool at +1.5s, settlement at +4s.
   state.timers.push(
     setTimeout(() => {
-      state.pushes.push({
+      broadcastPush({
         schemaVersion: 1,
         projectionVersion: 1,
         sequence: 7,
@@ -321,7 +329,7 @@ function startTimeline() {
   state.timers.push(
     setTimeout(() => {
       state.settled2 = true;
-      state.pushes.push({
+      broadcastPush({
         schemaVersion: 1,
         projectionVersion: 1,
         sequence: 8,
@@ -339,7 +347,7 @@ function startTimeline() {
         },
         terminal: false,
       });
-      state.pushes.push({
+      broadcastPush({
         schemaVersion: 1,
         projectionVersion: 1,
         sequence: 9,
@@ -356,7 +364,7 @@ function startTimeline() {
   // Foreign-session frame at +6s: must never render.
   state.timers.push(
     setTimeout(() => {
-      state.pushes.push({
+      broadcastPush({
         schemaVersion: 1,
         projectionVersion: 1,
         sequence: 10,

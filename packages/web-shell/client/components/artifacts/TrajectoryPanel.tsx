@@ -131,6 +131,8 @@ export interface TrajectoryPanelProps {
    * entry passes nothing and keeps its existing behavior.
    */
   refreshRevision?: number;
+  /** False when the backend never records per-request rows (Managed). */
+  requestRecordsAvailable?: boolean;
 }
 
 function usageSummary(usage: DaemonTurnUsage): string {
@@ -338,6 +340,7 @@ export function TrajectoryPanel({
   loadPage,
   historyGapRevision = 0,
   refreshRevision,
+  requestRecordsAvailable,
 }: TrajectoryPanelProps) {
   const { t, language, isRtl } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -1640,6 +1643,7 @@ export function TrajectoryPanel({
     <div ref={panelRef} className={styles.panel} data-testid="trajectory-panel">
       <TrajectorySummaryBar
         summary={summary}
+        requestStatsAvailable={requestRecordsAvailable}
         pill={pill}
         onPill={() => {
           if (pill === 'paused' || pill === 'history') returnToLatest();

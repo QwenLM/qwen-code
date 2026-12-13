@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -87,6 +87,10 @@ export function ManagedTrajectoryView({
     [client, sessionId, provider.storageKey],
   );
   const [refreshRevision, setRefreshRevision] = useState(0);
+  // A capability summary arriving after mount must not tear down the live
+  // feed (R1-6); timing reads consult the latest declaration instead.
+  const toolTimingRef = useRef(capabilities.toolTiming);
+  toolTimingRef.current = capabilities.toolTiming;
 
   useEffect(() => {
     if (!capabilities.history || !capabilities.live) return;
@@ -114,7 +118,7 @@ export function ManagedTrajectoryView({
           provider,
           sessionId,
           { clientId, signal: controller.signal },
-          { toolTiming: capabilities.toolTiming },
+          { toolTiming: toolTimingRef.current },
         );
         if (disposed) return;
         owner = {};
@@ -130,6 +134,7 @@ export function ManagedTrajectoryView({
         const feed = createManagedTrajectoryLiveFeed(provider, sessionId, {
           request: { clientId, signal: controller.signal },
           lastEventId: bootstrap.lastEventId,
+          toolTiming: () => toolTimingRef.current,
           onTurnSettled: () => {
             // An in-flight settlement can land after unmount/session switch.
             if (!disposed) setRefreshRevision((revision) => revision + 1);
@@ -161,6 +166,7 @@ export function ManagedTrajectoryView({
           scheduleRetry();
         } else {
           store.invalidate(owner, 'stream_closed');
+          failures = 0;
           scheduleRetry();
         }
       } catch {
@@ -184,7 +190,6 @@ export function ManagedTrajectoryView({
     store,
     capabilities.history,
     capabilities.live,
-    capabilities.toolTiming,
   ]);
 
   if (!capabilities.history) return null;
@@ -195,6 +200,7 @@ export function ManagedTrajectoryView({
         <TrajectoryPanel
           loadPage={loadPage}
           refreshRevision={capabilities.live ? refreshRevision : undefined}
+          requestRecordsAvailable={false}
         />
       </TrajectoryLiveContext.Provider>
     </div>

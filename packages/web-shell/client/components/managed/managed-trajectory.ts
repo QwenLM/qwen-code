@@ -76,8 +76,6 @@ export interface ManagedTrajectoryOptions {
    * failed transcript page.
    */
   toolTiming?: boolean;
-  /** Max activity pages walked per transcript page. Defaults to 4. */
-  activityPageBudget?: number;
 }
 
 export interface ManagedTrajectoryBootstrap {
@@ -335,7 +333,7 @@ async function readToolTimings(
         seen.add(callId);
         if (timings.has(callId)) continue;
         const measurements = item.measurements;
-        if (measurements?.availability !== 'available') continue;
+        if (measurements == null) continue;
         const durationMs = measuredDurationMs(measurements.executionDurationMs);
         if (durationMs === undefined) continue;
         const toolStatus = toolStatusOf(item.execution);
@@ -401,7 +399,7 @@ async function readManagedTrajectoryPage(
       sessionId,
       request,
       callIds,
-      Math.max(1, options.activityPageBudget ?? DEFAULT_ACTIVITY_PAGE_BUDGET),
+      DEFAULT_ACTIVITY_PAGE_BUDGET,
     );
     // Insert after each tool's last frame so the timing lands where the
     // measurement's call settled; buildTrajectory pairs it by callId.
@@ -587,7 +585,11 @@ export interface ManagedTrajectoryLiveFeedOptions {
    * bounded activity read. S3 refreshes the trajectory window here.
    */
   onTurnSettled?(): void;
-  onAlive?(): void;
+  /**
+   * Declared timing capability of the selected session; when false the
+   * settlement path skips its activity read (R1-17).
+   */
+  toolTiming?: boolean | (() => boolean);
 }
 
 const SETTLED_TYPES = new Set(['completed', 'failed', 'cancelled']);
@@ -665,6 +667,11 @@ export function createManagedTrajectoryLiveFeed(
         }
         const listActivity = provider.diagnostics?.listActivity;
         if (calls.length === 0 || !listActivity) return;
+        const timing =
+          typeof options.toolTiming === 'function'
+            ? options.toolTiming()
+            : options.toolTiming;
+        if (timing === false) return;
         let answer: Schemas['ManagedDiagnosticActivityPage'];
         try {
           answer = await listActivity(sessionId, {
@@ -684,7 +691,7 @@ export function createManagedTrajectoryLiveFeed(
             (candidate) => candidate.functionCallId === callId,
           );
           const measurements = item?.measurements;
-          if (!item || measurements?.availability !== 'available') continue;
+          if (!item || measurements == null) continue;
           const durationMs = measuredDurationMs(
             measurements.executionDurationMs,
           );
@@ -718,7 +725,6 @@ export function createManagedTrajectoryLiveFeed(
             lastEventId: options.lastEventId,
             onEstablished: () =>
               push({ v: 1, type: 'replay_complete', data: {} }),
-            ...(options.onAlive ? { onAlive: options.onAlive } : {}),
           })) {
             if (event.type === 'stream_gap') {
               push({
@@ -772,47 +778,5 @@ export function createManagedTrajectoryLiveFeed(
         },
       };
     },
-  };
-}
-
-export type ManagedTrajectoryToolCoverage = Pick<
-  Schemas['ManagedActivityToolsPage'],
-  | 'availability'
-  | 'coverageReasons'
-  | 'coverageStartSequence'
-  | 'coveredThroughSequence'
-  | 'startedAt'
->;
-
-/**
- * Coverage envelope of the tool activity projection from a bounded read, so
- * the panel can name what the timing column does not cover. `undefined` when
- * the provider has no activity list, the read fails, or the answer is not a
- * tools page — the same degradation the sibling reads apply.
- */
-export async function readManagedTrajectoryToolCoverage(
-  provider: ManagedAgentProvider,
-  sessionId: string,
-  request: ManagedAgentRequestOptions,
-): Promise<ManagedTrajectoryToolCoverage | undefined> {
-  const listActivity = provider.diagnostics?.listActivity;
-  if (!listActivity) return undefined;
-  let page: Schemas['ManagedDiagnosticActivityPage'];
-  try {
-    page = await listActivity(sessionId, {
-      ...request,
-      kind: 'tools',
-      limit: 1,
-    });
-  } catch {
-    return undefined;
-  }
-  if (page.kind !== 'tools') return undefined;
-  return {
-    availability: page.availability,
-    coverageReasons: page.coverageReasons,
-    coverageStartSequence: page.coverageStartSequence,
-    coveredThroughSequence: page.coveredThroughSequence,
-    startedAt: page.startedAt,
   };
 }

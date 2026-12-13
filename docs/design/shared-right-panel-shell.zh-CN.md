@@ -148,7 +148,7 @@ export interface ManagedRightPanelHost {
 ```
 
 门控通过在贡献列表里条件性加入条目表达，如
-`...(provider.trajectory ? [trajectoryContribution] : [])` 或
+`...(provider.getTranscript ? [trajectoryContribution] : [])` 或
 `...(capabilities?.diagnostics && provider.diagnostics ? [usageContribution] : [])`；
 门控输入必须加入列表 `useMemo` 的依赖。规则：
 
