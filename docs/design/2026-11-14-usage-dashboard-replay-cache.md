@@ -2,7 +2,8 @@
 
 [English](2026-11-14-usage-dashboard-replay-cache.md) | [简体中文](2026-11-14-usage-dashboard-replay-cache.zh-CN.md)
 
-Status: implemented (PR #17239).
+Status: implemented (PR #17239); the "never writes `~/.qwen`" decision below is
+superseded by [persistent usage replay](rust-usage-persisted-incremental-cache.md).
 
 ## Problem
 
@@ -19,7 +20,9 @@ and the cost was paid again on every refresh once the route's 60 s cache expired
 
 - Make repeat / refresh / period-toggle loads sub-second on a long-lived daemon.
 - Reduce the one-time cold load after a daemon restart.
-- Keep the dashboard read-only: opening it must never write to `~/.qwen`.
+- Keep the dashboard free of authoritative writes: opening it must never append to
+  `usage_record.jsonl`. (Superseded in part: it may write disposable summaries under
+  `<runtime>/cache/usage-summary/`.)
 - Preserve the exact aggregated numbers (totals, per-model share, heatmap, daily
   charts) and the existing dedup order.
 
@@ -59,9 +62,12 @@ and the cost was paid again on every refresh once the route's 60 s cache expired
 
 ## Design decisions and rationale
 
-- **In-process cache, not on disk.** Keeps the "opening the dashboard never writes
-  `~/.qwen`" invariant. The daemon is long-lived, so the cache is warm for the
-  process lifetime; it is cold only after a restart.
+- **In-process cache, not on disk.** Superseded by
+  [persistent usage replay](rust-usage-persisted-incremental-cache.md): the
+  dashboard still never appends to `usage_record.jsonl`, but it may now write
+  disposable per-transcript summaries under `<runtime>/cache/usage-summary/`.
+  The daemon is long-lived, so the cache is warm for the process lifetime; it is
+  cold only after a restart.
 - **Cache only the read-only live merge.** `useCache = !persist`; the one-time
   persisting migration and the pre-deletion salvage always rebuild from disk.
 - **Rethrow read errors.** A failed scan (EMFILE/EACCES/EIO/EBUSY) is rethrown, not
@@ -75,7 +81,8 @@ and the cost was paid again on every refresh once the route's 60 s cache expired
 
 ## Constraints
 
-- Read-only: no write to `~/.qwen` on the dashboard path.
+- No authoritative write on the dashboard path: `usage_record.jsonl` is never
+  appended. Disposable summaries under `<runtime>/cache/usage-summary/` are allowed.
 - Never `JSON.parse` a trailing line larger than 64 KiB (pinned by a test asserting
   the largest `JSON.parse` input stays < 10 000 chars).
 - Preserve dedup order (first occurrence wins in directory order) and persisted-wins
@@ -103,7 +110,8 @@ and the cost was paid again on every refresh once the route's 60 s cache expired
 - Repeat / refresh / period-toggle loads are sub-second on a warm daemon.
 - Aggregated numbers are byte-identical to the previous full-parse replay on a
   frozen history.
-- No write to `~/.qwen` on the dashboard path; a transient read error recovers on the
+- No append to `usage_record.jsonl` on the dashboard path (disposable summaries under
+  `<runtime>/cache/usage-summary/` are allowed); a transient read error recovers on the
   next load.
 
 ## Open questions
