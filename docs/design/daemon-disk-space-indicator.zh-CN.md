@@ -340,7 +340,8 @@
 ### 本 head 的 CI 归因
 
 - **`web-shell E2E Smoke` 是继承红，不是回归。** 四条失败全在同一个关于转录/输入框对齐与时间线居中的 spec，断言以 strict-mode violation 失败：导航 rail 的 `action` 属性是两个带 title 按钮（「Conversation outline」与「Search this conversation」）的 fragment，故 `:scope > button[title]` 匹配到两个。三条证据：该 spec、导航组件、传入该 fragment 的 viewport、应用外壳及其样式表在本 PR 的 base 与 head 之间**全部逐字节相同**；本机双臂跑该 spec，在 head 与「把本 PR 触碰的每个文件还原成 base 提交」两种情形下都复现同一 strict-mode violation，且 base 臂失败的正是 CI 失败的那四条；本 PR 的 diff 不在该渲染路径上。首次本机尝试被丢弃而非计入：两臂都因缺共享库而未能启动浏览器，那是环境失败、不是复现。
-- **Java 车道的 `Hosted failover E2E` 失败属基础设施。** 它报 Spring 服务从未就绪，而其自身日志显示服务已启动并绑定端口；同时伴随 Maven 校验和验证失败。本 PR 不改任何 Java 或 managed-agent 文件。
+- **Java 车道的失败属基础设施，且由上游跟踪。** 不同运行上出现两种签名：`Hosted failover E2E` 报 Spring 服务从未就绪而其自身日志显示已启动并绑定端口（伴随 Maven 校验和验证失败）；以及 `HostedProcessCrashIT.harnessIngestResumesPublicSseAfterAdmittingJavaDiesAndAckIsLostOnMySql` 期望 `["RESTART_", "OK"]` 却只收到 `["RESTART_"]`。后者由 issue #20213 跟踪，而该 issue 是从一次 **main** CI 运行开出的；失败测试文件的 blob 在本 PR 的 base 与 head 之间逐字节相同。本 PR 不改任何 Java 或 managed-agent 文件，整个模块 diff 为空。
+- **watcher 可能计为红的三行其实是 cancelled，不是失败。** `PR lifecycle review / publish-review`、`PR lifecycle review / review-pr` 与 `pr-self-report-label / label` 被同一并发组中更新的运行取代。只有按 conclusion 过滤 `check-runs` 才能把它们与真失败区分开。
 
 ## 第 11 轮：导出不再丢弃它已持有的读数时间（2026-12-13）
 
