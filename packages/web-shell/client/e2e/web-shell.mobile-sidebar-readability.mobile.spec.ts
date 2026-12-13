@@ -475,7 +475,10 @@ test('a 430px drawer stays wide because the column clears the 280px threshold @s
   browserName,
 }, testInfo) => {
   // The drawer clamps to clamp(min(276px, 100%), 85%, 420px): 85% of 430 is
-  // 365.5, leaving 341.5px for sessions after padding.
+  // 365.5, and the collapsed navigation leaves all of it to the session column
+  // (341.5px after padding), so it must NOT be flagged narrow.
+  // A model that capped the drawer at 340px reported 260px and hid the branch
+  // glyph on these larger phones.
   const baseURL = String(testInfo.project.use.baseURL);
   const baseDevice =
     browserName === 'webkit' ? devices['iPhone 13'] : devices['Pixel 7'];

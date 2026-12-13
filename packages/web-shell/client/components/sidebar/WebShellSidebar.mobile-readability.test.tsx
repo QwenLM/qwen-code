@@ -230,6 +230,9 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       ),
     ).not.toBeNull();
     act(() => trigger()!.click());
+    expect(menu()!.querySelector('nav')?.getAttribute('aria-label')).toBe(
+      'Main navigation',
+    );
     const custom = (id: string) =>
       menu()!.querySelector<HTMLButtonElement>(
         `[data-web-shell-sidebar-custom-item="${id}"]`,

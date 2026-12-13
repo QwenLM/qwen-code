@@ -208,7 +208,10 @@ export function SidebarNavigationSheet({
               <XIcon size={18} />
             </button>
           </div>
-          <nav className={`${styles.moreMenu} ${styles.navigationSheet}`}>
+          <nav
+            className={`${styles.moreMenu} ${styles.navigationSheet}`}
+            aria-label={t('sidebar.navigation')}
+          >
             {(overloadInRail || diskInRail) && healthStrips}
             <NavigationItems entries={items} />
             {hasBaseMoreContent && moreContent}
