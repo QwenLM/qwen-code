@@ -21,6 +21,7 @@ import {
   userTextEvent,
   type WebShellDaemonScenario,
 } from '../utils/mockDaemon';
+import { expandModel, openModelActions } from '../utils/modelSettings';
 import {
   captureScreenshot,
   completeReplay,
@@ -3022,15 +3023,10 @@ for (const theme of THEMES) {
       await expect(
         models.getByRole('button', { name: '+ Add Model', exact: true }),
       ).toHaveCount(0);
-      await expect(
-        models.getByRole('button', { name: /^Delete / }),
-      ).toHaveCount(0);
-      await expect(
-        models.getByRole('button', {
-          name: 'Set current Managed Test Model',
-          exact: true,
-        }),
-      ).toBeVisible();
+      const actions = await openModelActions(page, 'Managed Test Model');
+      await expect(actions).toHaveText(['Set current']);
+      await page.keyboard.press('Escape');
+      await expandModel(page, 'Managed Test Model');
       await expect(
         models.getByRole('button', {
           name: 'Provider window limit Managed Test Model',
