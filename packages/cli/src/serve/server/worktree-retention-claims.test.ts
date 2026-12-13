@@ -1520,4 +1520,50 @@ describe('removed workspace retention claims', () => {
     },
     60_000,
   );
+
+  it('refuses a padded commondir that resolves back to the gitdir (R9-15)', async () => {
+    const base = makeRetentionRepo(root, 'commondir-padded');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'commondir-padded',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // The structure is complete and the padded target normalizes back to this
+    // same gitdir, so neither the structure check nor a git walk-up refuses it:
+    // only the no-leading/trailing-whitespace clause does. On a real linked
+    // worktree gitdir the structure check would fall back first and hide this.
+    const dotGit = path.join(retained.worktreePath, '.git');
+    const original = fs.readFileSync(dotGit, 'utf8');
+    fs.rmSync(dotGit);
+    fs.mkdirSync(path.join(dotGit, 'objects'), { recursive: true });
+    fs.mkdirSync(path.join(dotGit, 'refs'), { recursive: true });
+    fs.writeFileSync(path.join(dotGit, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(dotGit, 'commondir'), ' ../..\n');
+    try {
+      let gitAnswer: string | undefined;
+      try {
+        gitAnswer = execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ).trim();
+      } catch {
+        gitAnswer = undefined;
+      }
+      expect(
+        gitAnswer === undefined ||
+          fs.realpathSync(gitAnswer) !== fs.realpathSync(dotGit),
+      ).toBe(true);
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(
+        fs.existsSync(path.join(dotGit, REMOVED_WORKSPACE_CLAIM_DIR)),
+      ).toBe(false);
+    } finally {
+      fs.rmSync(dotGit, { recursive: true, force: true });
+      fs.writeFileSync(dotGit, original);
+    }
+  }, 60_000);
 });
