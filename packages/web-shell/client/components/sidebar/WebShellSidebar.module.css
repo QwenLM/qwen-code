@@ -1212,6 +1212,14 @@ button.livePendingSession:hover {
   cursor: pointer;
 }
 
+.sessionRow:where([data-session-reorder]) {
+  background: var(--session-reorder-bg, var(--sidebar-background));
+}
+
+.sessionRow:where([data-session-reorder='promoted']) {
+  z-index: 1;
+}
+
 .sessionRow[data-pressing='true'] {
   background: var(--sidebar-accent);
   transform: scale(0.99);
@@ -1361,6 +1369,7 @@ button.livePendingSession:hover {
 }
 
 .collapsedSessionPopover {
+  --session-reorder-bg: var(--popover);
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
   width: min(
@@ -2192,7 +2201,7 @@ button.livePendingSession:hover {
   line-height: 18px;
 }
 
-.detailedRow:not(.currentSession):has(
+.detailedRow:not(.currentSession, [data-session-reorder='promoted']):has(
     + .detailedRow:not(.currentSession)
   )::before {
   content: '';

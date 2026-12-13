@@ -6955,7 +6955,6 @@ export function WebShellSidebar({
             session.sourceId === `realtime_voice:${livePresence.callId}`));
       const label = getSessionLabel(session, t('sidebar.untitledSession'));
       const stamp = sessionSortStamp(session, sessionSort);
-      // The hover popover follows the sort key, not the relative activity label.
       const time = stamp ? formatDateTime(stamp) : '';
       const busy = standalone?.busy ?? busySessionIds.has(sessionIdentity);
       const exporting =
@@ -7380,11 +7379,7 @@ export function WebShellSidebar({
       const details =
         detailed && !searchSnippet && !isEditing
           ? {
-              activity: formatRelativeTime(
-                session.updatedAt || session.createdAt || '',
-                t,
-                activityNow,
-              ),
+              activity: formatRelativeTime(stamp || '', t, activityNow),
               branch: session.branch?.name,
             }
           : undefined;
