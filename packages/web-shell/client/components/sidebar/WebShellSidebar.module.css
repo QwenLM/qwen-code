@@ -1598,6 +1598,16 @@ button.livePendingSession:hover {
   gap: 4px;
 }
 
+.sessionDetailsPrRow {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.sessionDetailsPrRow a {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
 .sessionDetailsPrAttention {
   padding-inline-start: 24px;
 }

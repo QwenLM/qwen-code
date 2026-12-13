@@ -579,4 +579,115 @@ describe('SessionActionSheet', () => {
       ),
     ).toBe(true);
   });
+
+  it('navigates into the Pull requests subpage, returns via Back, and hands off Bind PR after close', async () => {
+    vi.useFakeTimers();
+    try {
+      const onWatch = vi.fn();
+      const onBind = vi.fn();
+      const onOpenChange = vi.fn();
+      renderSheet({
+        onOpenChange,
+        actions: [
+          {
+            id: 'group',
+            label: 'Group',
+            trailingLabel: 'Work',
+            trailingColor: 'green',
+            opensGroupSubpage: true,
+            onSelect: vi.fn(),
+          },
+          {
+            id: 'pullRequests',
+            label: 'Pull requests',
+            trailingLabel: '#20284 +1',
+            subpageId: 'pullRequests',
+            subActions: [
+              {
+                key: 'p1',
+                id: 'autofixStart',
+                label: 'Watch and fix PR #20284 in this session',
+                onSelect: onWatch,
+              },
+              {
+                key: 'p2',
+                id: 'autofixOpen',
+                label: 'PR #20281 watch (Watching)',
+                onSelect: vi.fn(),
+              },
+              {
+                id: 'bindPr',
+                label: 'Bind PR',
+                opensDialog: true,
+                onSelect: onBind,
+              },
+            ],
+            onSelect: vi.fn(),
+          },
+          {
+            id: 'archive',
+            label: 'Archive',
+            disabled: true,
+            disabledTitle: 'The current session cannot be archived',
+            onSelect: vi.fn(),
+          },
+        ],
+      });
+
+      const dot = portalRoot.querySelector(
+        '[data-web-shell-action-trailing-color="green"]',
+      );
+      expect(dot?.className).toContain('size-2');
+      const archiveBtn = screen.getByRole('button', {
+        name: 'Archive',
+        exact: true,
+      });
+      expect(archiveBtn.className).toContain('items-start');
+
+      const prBtn = screen.getByRole('button', {
+        name: /Pull requests.*#20284 \+1/,
+      });
+      act(() => {
+        fireEvent.click(prBtn);
+      });
+      const subMenu = portalRoot.querySelector('[role="menu"]');
+      expect(subMenu?.getAttribute('aria-label')).toBe('Pull requests');
+      expect(
+        Array.from(
+          subMenu!.querySelectorAll('[role="menuitem"]'),
+          (n) => n.textContent,
+        ),
+      ).toEqual([
+        'Watch and fix PR #20284 in this session',
+        'PR #20281 watch (Watching)',
+        'Bind PR',
+      ]);
+      expect(subMenu!.querySelectorAll('[role="separator"]')).toHaveLength(1);
+
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: 'back' }));
+      });
+      expect(portalRoot.querySelector('[role="menu"]')).toBeNull();
+
+      act(() => {
+        fireEvent.click(
+          screen.getByRole('button', { name: /Pull requests.*#20284 \+1/ }),
+        );
+      });
+      act(() => {
+        fireEvent.click(
+          screen.getByRole('menuitem', { name: 'Bind PR', exact: true }),
+        );
+      });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(onBind).not.toHaveBeenCalled();
+      act(() => {
+        vi.runAllTimers();
+      });
+      expect(onBind).toHaveBeenCalledOnce();
+      expect(onWatch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

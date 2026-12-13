@@ -2129,6 +2129,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionLinkCopied': 'تم نسخ رابط الجلسة',
   'sidebar.sessionLinkCopyFailed': 'فشل نسخ رابط الجلسة',
   'sidebar.actionBusy': 'العملية قيد التنفيذ',
+  'sidebar.pullRequests': 'طلبات السحب',
+  'sidebar.sessionDetails': 'تفاصيل الجلسة',
   'sidebar.workspaceUntrusted': 'غير موثوقة',
   'sidebar.manageWorkspaces': 'إدارة مساحات العمل…',
   'sidebar.collapseAllWorkspaces': 'طي جميع مساحات العمل',

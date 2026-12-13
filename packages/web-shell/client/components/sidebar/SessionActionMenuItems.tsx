@@ -10,6 +10,7 @@ import {
   FolderInputIcon,
   FolderSymlinkIcon,
   GitPullRequestIcon,
+  InfoIcon,
   LinkIcon,
   PencilIcon,
   PinIcon,
@@ -21,7 +22,11 @@ import { useI18n } from '../../i18n';
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuPortal,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
 } from '../ui/dropdown-menu';
 import type {
   SessionActionSheetItem,
@@ -64,19 +69,32 @@ const icons = {
   pin: PinIcon,
   group: FolderInputIcon,
   move: FolderSymlinkIcon,
+  pullRequests: GitPullRequestIcon,
   bindPr: GitPullRequestIcon,
   autofixOpen: EyeIcon,
   autofixResume: RotateCwIcon,
   autofixStart: WrenchIcon,
+  details: InfoIcon,
   export: DownloadIcon,
   archive: ArchiveIcon,
   unarchive: ArchiveRestoreIcon,
   delete: Trash2Icon,
 };
 
-export function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
+export function ActionIcon({
+  id,
+  className,
+}: {
+  id: SessionActionSheetItemId;
+  className?: string;
+}) {
   const Icon = icons[id];
-  return <Icon className="size-4 shrink-0" aria-hidden="true" />;
+  return (
+    <Icon
+      className={className ? `size-4 shrink-0 ${className}` : 'size-4 shrink-0'}
+      aria-hidden="true"
+    />
+  );
 }
 
 const ACTION_GROUP_ORDER: Record<
@@ -89,11 +107,13 @@ const ACTION_GROUP_ORDER: Record<
   pin: [1, 1],
   group: [1, 2],
   move: [1, 3],
+  pullRequests: [2, 0],
   bindPr: [2, 0],
   autofixOpen: [2, 1],
   autofixResume: [2, 1],
   autofixStart: [2, 1],
-  export: [3, 0],
+  details: [3, 0],
+  export: [3, 1],
   archive: [4, 0],
   unarchive: [4, 1],
   delete: [4, 2],
@@ -118,18 +138,23 @@ export function sessionActionGroups(
 export function SessionActionContent({
   item,
   reason,
+  hideSubChevron = false,
 }: {
   item: SessionActionSheetItem;
   reason?: string;
+  hideSubChevron?: boolean;
 }) {
+  const showChevron =
+    !hideSubChevron &&
+    (item.id === 'group' || (item.subActions?.length ?? 0) > 0);
   return (
     <>
-      <ActionIcon id={item.id} />
+      <ActionIcon id={item.id} className={reason ? 'mt-0.5' : undefined} />
       <span className="min-w-0 flex-1">
         <span className="block truncate">{item.label}</span>
         {reason && (
           <span
-            className="block whitespace-normal text-xs leading-snug text-muted-foreground"
+            className="mt-0.5 block whitespace-normal text-[11px] leading-snug text-popover-foreground/75"
             data-web-shell-action-disabled-reason
             aria-hidden="true"
           >
@@ -138,10 +163,12 @@ export function SessionActionContent({
         )}
       </span>
       {(item.trailingLabel || item.trailingColor) && (
-        <span className="flex max-w-32 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <span
+          className={`${reason ? 'mt-0.5 ' : ''}flex max-w-40 shrink-0 items-center gap-1.5 text-xs text-muted-foreground`}
+        >
           {item.trailingColor && (
             <span
-              className={`${styles.groupMenuDot} ${getGroupDotClass(item.trailingColor) ?? ''}`}
+              className={`size-2 shrink-0 rounded-full ${getGroupDotClass(item.trailingColor) ?? ''}`}
               style={getGroupDotStyle(item.trailingColor)}
               data-web-shell-action-trailing-color={item.trailingColor}
               aria-hidden="true"
@@ -152,9 +179,9 @@ export function SessionActionContent({
           )}
         </span>
       )}
-      {item.id === 'group' && (
+      {showChevron && (
         <ChevronRightIcon
-          className="size-4 shrink-0 text-muted-foreground"
+          className={`${reason ? 'mt-0.5 ' : ''}size-4 shrink-0 text-muted-foreground`}
           aria-hidden="true"
         />
       )}
@@ -165,35 +192,74 @@ export function SessionActionContent({
 export function SessionActionMenuItems({
   actions,
   onGroup,
+  subContentStyle,
 }: {
   actions: readonly SessionActionSheetItem[];
   onGroup: (anchor: HTMLElement) => void;
+  subContentStyle?: CSSProperties;
 }) {
   const { t } = useI18n();
+  const renderMenuItem = (item: SessionActionSheetItem) => {
+    const reason = item.disabled
+      ? (item.disabledTitle ?? t('sidebar.actionBusy'))
+      : undefined;
+    return (
+      <DropdownMenuItem
+        key={item.key ?? item.id}
+        variant={item.destructive ? 'destructive' : 'default'}
+        className={reason ? 'items-start' : undefined}
+        disabled={item.disabled}
+        title={reason}
+        textValue={item.label}
+        onSelect={(event) => {
+          if (item.id === 'group') onGroup(event.currentTarget as HTMLElement);
+          else item.onSelect();
+        }}
+      >
+        <SessionActionContent item={item} reason={reason} />
+      </DropdownMenuItem>
+    );
+  };
   return sessionActionGroups(actions).map((group, index) => (
     <Fragment key={group[0].key ?? group[0].id}>
       {index > 0 && <DropdownMenuSeparator />}
       <DropdownMenuGroup>
         {group.map((item) => {
-          const reason = item.disabled
-            ? (item.disabledTitle ?? t('sidebar.actionBusy'))
-            : undefined;
-          return (
-            <DropdownMenuItem
-              key={item.key ?? item.id}
-              variant={item.destructive ? 'destructive' : 'default'}
-              disabled={item.disabled}
-              title={reason}
-              textValue={item.label}
-              onSelect={(event) => {
-                if (item.id === 'group')
-                  onGroup(event.currentTarget as HTMLElement);
-                else item.onSelect();
-              }}
-            >
-              <SessionActionContent item={item} reason={reason} />
-            </DropdownMenuItem>
-          );
+          if (item.subActions && item.subActions.length > 0 && !item.disabled) {
+            const primarySubActions = item.subActions.filter(
+              (sub) => sub.id !== 'bindPr',
+            );
+            const bindSubActions = item.subActions.filter(
+              (sub) => sub.id === 'bindPr',
+            );
+            return (
+              <DropdownMenuSub key={item.key ?? item.id}>
+                <DropdownMenuSubTrigger textValue={item.label}>
+                  <SessionActionContent item={item} hideSubChevron />
+                </DropdownMenuSubTrigger>
+                <DropdownMenuPortal>
+                  <DropdownMenuSubContent
+                    className="min-w-56 max-w-80"
+                    style={subContentStyle}
+                  >
+                    {primarySubActions.length > 0 && (
+                      <DropdownMenuGroup>
+                        {primarySubActions.map(renderMenuItem)}
+                      </DropdownMenuGroup>
+                    )}
+                    {primarySubActions.length > 0 &&
+                      bindSubActions.length > 0 && <DropdownMenuSeparator />}
+                    {bindSubActions.length > 0 && (
+                      <DropdownMenuGroup>
+                        {bindSubActions.map(renderMenuItem)}
+                      </DropdownMenuGroup>
+                    )}
+                  </DropdownMenuSubContent>
+                </DropdownMenuPortal>
+              </DropdownMenuSub>
+            );
+          }
+          return renderMenuItem(item);
         })}
       </DropdownMenuGroup>
     </Fragment>
