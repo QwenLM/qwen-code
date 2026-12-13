@@ -2,6 +2,8 @@
 
 [English](2026-12-12-managed-usage-and-time-panel.md) | [简体中文](2026-12-12-managed-usage-and-time-panel.zh-CN.md)
 
+Status: implemented — merged via #20183; the four P3 review gaps are closed by #20317.
+
 ## Scope
 
 Extend persisted session diagnostics with optional usage and tool timing rollups for authorized descendants. Reuse [execution measurements](2026-11-07-managed-execution-diagnostics.md) without adding routes, starting a runtime or migrating SQL tables. Only the generated API types change in Web Shell. The shared right panel, usage tab and client wiring are separate work; existing clients still read self statistics.

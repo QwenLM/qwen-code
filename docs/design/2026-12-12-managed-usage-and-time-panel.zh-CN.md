@@ -2,6 +2,8 @@
 
 [English](2026-12-12-managed-usage-and-time-panel.md) | [简体中文](2026-12-12-managed-usage-and-time-panel.zh-CN.md)
 
+状态：已实现——经 #20183 合入；4 条 P3 评审缺口由 #20317 关闭。
+
 ## 范围
 
 扩展已持久化的会话诊断数据，按需汇总有权读取的后代会话用量和工具耗时。复用[执行耗时测量](2026-11-07-managed-execution-diagnostics.zh-CN.md)，不新增路由、不启动运行时、不迁移 SQL 表。Web Shell 仅更新自动生成的 API 类型。共享右栏、用量页签和客户端接线由其他改动负责，现有客户端仍只读取自身统计。
