@@ -431,7 +431,10 @@ export function ManagedArtifactContent({
     );
   }, [page, offset, artifact.byte_length]);
   const copyPage = async () => {
-    const version = copyVersion.current;
+    // Per-invocation token: a newer copy on the same page must invalidate an
+    // older in-flight attempt, so its late rejection cannot paint over the
+    // newer success (page/artifact changes also bump the token).
+    const version = ++copyVersion.current;
     setCopyStatus(undefined);
     try {
       await writeClipboardText(text);

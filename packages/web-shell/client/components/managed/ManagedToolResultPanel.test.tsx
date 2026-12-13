@@ -1138,6 +1138,51 @@ describe('ManagedToolResultPanel', () => {
     }
   });
 
+  it('keeps the newer success when an older same-page copy rejects late', async () => {
+    let rejectFirst!: (reason: Error) => void;
+    const writeText = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn(() => false);
+    Object.defineProperty(document, 'execCommand', {
+      value: execCommand,
+      configurable: true,
+    });
+    try {
+      await render();
+      await click('Copy');
+      await click('Copy');
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copied',
+        ),
+      ).toBe(true);
+      await act(async () => {
+        rejectFirst(new Error('denied'));
+        await flush();
+      });
+      expect(document.body.textContent).not.toContain('Could not copy content');
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copied',
+        ),
+      ).toBe(true);
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
   it('hides Download and explains the streaming requirement when an artifact exceeds maxDownloadBytes', async () => {
     const oversized = { ...artifact, byte_length: 16 * 1024 * 1024 + 1 };
     reader = {

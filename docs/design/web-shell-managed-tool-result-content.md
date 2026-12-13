@@ -146,8 +146,10 @@ shown only when content access is granted gains a copy button:
   ("Copy stdout") as its accessible name and title, distinct from the
   preview code block's "Copy" in the same dialog, so assistive technology
   can tell the two copy targets apart.
-- A version counter bumped on artifact/page change discards late clipboard
-  settlements — success and rejection alike — mirroring the inspector's
+- A version counter bumped on each copy invocation and on artifact/page
+  change discards late clipboard settlements — success and rejection alike —
+  so a newer same-page copy invalidates an older in-flight attempt (its late
+  rejection cannot paint over the newer success), mirroring the inspector's
   `copyVersion` guard. Unmount needs no bump: React ignores state updates on
   unmounted components, so a late settlement cannot paint anywhere.
 - Disabled while loading, while no page is loaded (a failed byte read leaves
