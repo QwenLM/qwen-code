@@ -7,7 +7,7 @@
 const DEFAULT_MAX_CHUNK_CHARS = 240;
 
 const FENCED_CODE_BLOCK_RE =
-  /(^|\n)[ \t]*(```|~~~)[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g;
+  /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g;
 
 function cleanMarkdownLines(raw: string): string {
   const lines = raw.split('\n');
@@ -84,7 +84,7 @@ export function extractSpeechText(markdown: string): string {
   if (prose) return prose;
 
   const unwrappedCode = normalized
-    .replace(/^[ \t]*(?:```|~~~)[^\n]*$/gm, '')
+    .replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*$/gm, '')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -128,8 +128,15 @@ function splitLongSegment(segment: string, maxChars: number): string[] {
         if (word.length <= maxChars) {
           current = word;
         } else {
-          for (let i = 0; i < word.length; i += maxChars) {
-            results.push(word.slice(i, i + maxChars));
+          for (let i = 0; i < word.length; ) {
+            let end = Math.min(i + maxChars, word.length);
+            // Never cut a surrogate pair in half; a lone surrogate reaches the
+            // speech engine as malformed text.
+            if (end < word.length && /[\uDC00-\uDFFF]/.test(word[end]!)) {
+              end -= 1;
+            }
+            results.push(word.slice(i, end));
+            i = end;
           }
         }
       }

@@ -67,6 +67,23 @@ describe('extractSpeechText', () => {
     const markdown = '```bash\necho hello world\n```';
     expect(extractSpeechText(markdown)).toBe('echo hello world');
   });
+
+  it('omits fenced code blocks delimited by four or more backticks', () => {
+    const nested = [
+      'Before.',
+      '',
+      '````md',
+      '```',
+      'const x = 1;',
+      '```',
+      '````',
+      '',
+      'After.',
+    ].join('\n');
+
+    expect(extractSpeechText(nested)).toBe('Before.\n\nAfter.');
+    expect(extractSpeechText('````bash\necho hi\n````')).toBe('echo hi');
+  });
 });
 
 describe('splitSpeechChunks', () => {
@@ -92,6 +109,19 @@ describe('splitSpeechChunks', () => {
       expect(chunk.length).toBeLessThanOrEqual(40);
     }
     expect(chunks.join(' ')).toContain('theta');
+  });
+
+  it('keeps surrogate pairs intact when hard-slicing an oversized token', () => {
+    const text = `${'a'.repeat(239)}${'😀'.repeat(80)}${'y'.repeat(50)}`;
+    const chunks = splitSpeechChunks(text, 240);
+    const loneSurrogate =
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(loneSurrogate.test(chunk)).toBe(false);
+    }
+    expect(chunks.join('')).toBe(text);
   });
 });
 
