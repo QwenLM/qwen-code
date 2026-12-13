@@ -90,9 +90,22 @@ export function chatTarget(
       message.role === role &&
       intersects(message.sourceRecordIds, row.block.sourceRecordIds ?? []),
   );
-  return matches.length === 1
-    ? { id: matches[0]!.id, callId: undefined }
-    : undefined;
+  if (matches.length === 1) return { id: matches[0]!.id, callId: undefined };
+  // Compact mode folds a thought into the adjacent tool group, so the
+  // standalone `thinking` row no longer exists. Resolve to the group that
+  // carries the thought's persisted records; its synthetic id is a real
+  // display item, so the transcript can scroll to it.
+  if (row.kind === 'message' && row.thought && matches.length === 0) {
+    const folded = messages.filter(
+      (message) =>
+        message.role === 'tool_group' &&
+        message.thoughts?.some((thought) =>
+          intersects(thought.sourceRecordIds, row.block.sourceRecordIds ?? []),
+        ),
+    );
+    if (folded.length === 1) return { id: folded[0]!.id, callId: undefined };
+  }
+  return undefined;
 }
 
 export function parallelGroup(

@@ -218,6 +218,7 @@ export interface DaemonToolGroupMessage extends DaemonMessageMeta {
     isStreaming?: boolean;
     beforeToolCallId?: string;
     parentToolCallId?: string;
+    sourceRecordIds?: string[];
   }>;
 }
 
