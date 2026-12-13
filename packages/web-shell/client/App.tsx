@@ -222,6 +222,7 @@ import {
   type ComposerChipTask,
 } from './utils/composerTasks';
 import { useOpenRemoteSession } from './hooks/use-open-remote-session';
+import { usePrWatchesNavigation } from './hooks/use-pr-watches-navigation';
 import {
   getScheduledTaskActivityKey,
   getTaskActivityKey,
@@ -12060,17 +12061,24 @@ export function App({
     closeMobileDrawer,
     setDaemonStatusTabRequest,
   });
-  const openScheduledTasks = useCallback(() => {
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    // Route through showChat so leaving the cockpit strips its ?view=cockpit
-    // deep link — the URL-sync removal branch only fires when the feature is
-    // disabled, and a stale deep link would reopen the cockpit on reload or
-    // Forward navigation instead of the view actually on screen.
-    if (!navigationRef.current) showChat();
-    setMainView('scheduledTasks');
-    navigationRef.current?.openPage('scheduled-tasks');
-  }, [showChat]);
+  const openFullPage = useCallback(
+    (view: MainView, page: WebShellPage) => {
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      // Route through showChat so leaving the cockpit strips its ?view=cockpit
+      // deep link — the URL-sync removal branch only fires when the feature is
+      // disabled, and a stale deep link would reopen the cockpit on reload or
+      // Forward navigation instead of the view actually on screen.
+      if (!navigationRef.current) showChat();
+      setMainView(view);
+      navigationRef.current?.openPage(page);
+    },
+    [showChat],
+  );
+  const openScheduledTasks = useCallback(
+    () => openFullPage('scheduledTasks', 'scheduled-tasks'),
+    [openFullPage],
+  );
   const openWorkflows = useCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
     splitClassificationGenerationRef.current += 1;
@@ -12086,27 +12094,13 @@ export function App({
       showChat();
     }
   }, [mainView, projectFeaturesAvailable, showChat, workflowsEnabled]);
-  const openGoals = useCallback(() => {
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    // See openScheduledTasks: leaving the cockpit must strip its deep link.
-    if (!navigationRef.current) showChat();
-    setMainView('goals');
-    navigationRef.current?.openPage('goals');
-  }, [showChat]);
-  const [prLinkTarget, setPrLinkTarget] = useState<string>();
-  const openPrWatches = useCallback(
-    (url?: string) => {
-      closeMobileDrawer();
-      setPrLinkTarget(url);
-      splitClassificationGenerationRef.current += 1;
-      setActivePanel(null);
-      // See openScheduledTasks: leaving the cockpit must strip its deep link.
-      if (!navigationRef.current) showChat();
-      setMainView('prWatches');
-      navigationRef.current?.openPage('pr-watches');
-    },
-    [closeMobileDrawer, showChat],
+  const openGoals = useCallback(
+    () => openFullPage('goals', 'goals'),
+    [openFullPage],
+  );
+  const { target: prLinkTarget, open: openPrWatches } = usePrWatchesNavigation(
+    closeMobileDrawer,
+    openFullPage,
   );
   // A daemon that stops listing watches (another daemon behind the same
   // origin) leaves no page to show.

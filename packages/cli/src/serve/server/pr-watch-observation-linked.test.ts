@@ -281,6 +281,51 @@ describe('linked PR watch observation', () => {
     );
   });
 
+  it('clears a stale positive count through the batched comment path too', async () => {
+    // Since #20219 production observes comments in batches; pinning only the
+    // single-PR seam would leave the batched arm of this fix unexercised.
+    const observedKeys: string[] = [];
+    for (const time of [T0, T1]) {
+      await observeWorkspacePrBindings(
+        [binding(42)],
+        {
+          ...deps,
+          linked,
+          viewCommentActivity: undefined,
+          viewCommentActivitiesBatch: async (urls) =>
+            new Map(
+              urls.map((url) => [
+                url,
+                {
+                  kind: 'ok' as const,
+                  unresolvedReviewThreads: time === T0 ? 2 : 0,
+                  unresolvedReviewThreadsTruncated: true as const,
+                },
+              ]),
+            ),
+          now: () => Date.parse(time),
+        },
+        { onCommentsObserved: (key) => observedKeys.push(key) },
+      );
+      const state = await stored(42);
+      if (time === T0) {
+        expect(state.unresolvedReviewThreads).toBe(2);
+      } else {
+        expect(state.unresolvedReviewThreads).toBeUndefined();
+        expect(state.commentsObservedAt).toBe(T1);
+      }
+    }
+    expect(observedKeys).toHaveLength(2);
+    // A truncated window still must not buy a coverage lease.
+    expect(apply).toHaveBeenLastCalledWith(
+      expect.anything(),
+      Date.parse(T1),
+      false,
+      false,
+      Date.parse(T1),
+    );
+  });
+
   it('does not grant coverage for a resolved window with older threads', async () => {
     const observedKeys: string[] = [];
     for (const time of [T0, T1]) {

@@ -425,6 +425,43 @@ describe('web-shell i18n catalog', () => {
     },
   );
 
+  it.each(WEB_SHELL_LANGUAGES)(
+    'keeps every PR-link card translation in %s',
+    async (language) => {
+      // The PR-link card renders inside the already-localized watch page in
+      // every shipped locale, so a catalog missing these keys would show
+      // English copy mid-surface. Read the production lazy catalog's own keys:
+      // the harness loads catalogs eagerly and the translator falls back to EN
+      // per key, so a raw-key comparison alone would pass on a deleted entry.
+      const keys = [
+        'prLinks.bound',
+        'prLinks.verify',
+        'prLinks.unknown',
+        'prLinks.partial',
+        'prLinks.threads',
+        'prLinks.conflicts',
+        'prLinks.history',
+      ] as const;
+      if (language !== 'en') {
+        const { lazyCatalogs } =
+          await vi.importActual<typeof import('./i18n-catalogs.js')>(
+            './i18n-catalogs.js',
+          );
+        const catalog = await lazyCatalogs.get(language)?.();
+        expect(
+          keys.filter((key) => !catalog || !Object.hasOwn(catalog, key)),
+        ).toEqual([]);
+      }
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      for (const key of keys) {
+        const value = t(key);
+        expect(value).not.toBe(key);
+        if (language !== 'en') expect(value).not.toBe(en(key));
+      }
+    },
+  );
+
   it('keeps the outbound Channel translations in both locales', () => {
     const en = getTranslator('en');
     const zh = getTranslator('zh-CN');
