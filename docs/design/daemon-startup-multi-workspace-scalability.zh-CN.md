@@ -249,11 +249,10 @@ serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同�
 
 ### 最新同步合流验证
 
-合入上游 idle eviction、容量准入和 housekeeping 之后，本段使用实际执行
-head `a2d9d5974c4d` 与其真正的共同祖先 `99c39a4a6d0` 对拍，不再使用先前
-误标的合流前 `8b7c0261e223`。干净 before 臂保持原样，两臂都重新 build 并
-bundle。1 个与 23 个工作区各 5 轮交替采样，要求每次注册完整，确定性计数
-在同格内一致。
+合入上游 idle eviction、容量准入、housekeeping 和最新启动模块图瘦身后，
+本段使用实际执行 head `f8aa4f0a9a1e` 与真正的 merge-base `68d0b1e9109a`
+对拍。干净 before 臂保持原样，两臂都重新 build 并 bundle。1 个与 23 个
+工作区各 5 轮交替采样，要求每次注册完整，确定性计数在同格内一致。
 
 实测计数除了早期启动范围外，也覆盖新生命周期互操作：
 
@@ -277,13 +276,20 @@ ETag 同时改变，两臂的 `wsStatCount` 均保持 46。真实打包 base/hea
 ACP/CLI 生命周期仍保留容量准入和进行中工作保护。真实 bridge 里有两条本地
 prompt 等待子进程响应时，跨过 2 秒 TTL tick 仍保留 2 个 pending prompt 和原
 session；放行后正常排空。陈旧 journal 不会在启动时重新恢复：孤立 worktree
-及其 owner journal 在后台清除。`a2d9d5974c4d` 的真实进程 **14/14** 场景
+及其 owner journal 在后台清除。`f8aa4f0a9a1e` 的真实进程 **14/14** 场景
 覆盖 23 个工作区懒激活、动态注册的 retention 隔离，以及崩溃恢复中断路径。
-从注册到首次候选扫描的实际时间按注册日志计（启动仓库 30.057 秒 /
-30.062 秒），后动态注册的仓库在 60.8 毫秒后扫描，不会把启动仓库的截止时间
+从注册到首次候选扫描的实际时间按注册日志计（启动仓库 30.039 秒 /
+30.040 秒），后动态注册的仓库在 54.1 毫秒后扫描，不会把启动仓库的截止时间
 提前。所有工作区都不配置开启项时，显式注入的进程级协作开关仍启用全部
 23 个受信任工作区。base/head 的 capability 对拍也分别对相同的两个精确
 revision 执行过。
+
+共享 reaper 的参与者是否活跃取决于实际是否还有 entry，而不是该 bridge 是否
+正在停止。实际回收谓词仍检查 `isStopped()`，因此不会删除已停止 bridge 的
+工作。真实的 runtime-stop 预算耗尽用例保留一个 `incomplete` session，并证明
+runtime stop 完成后参与者会恢复激活，遗留 session 随后由 TTL 清除，共享定时器
+再停止。恢复加载失败也会保留最深层原始错误原因。上述生命周期修复不破坏上游
+模块图瘦身，也不把同步恢复重新放回 Daemon 启动路径。
 
 本地根脚本元测试使用 CI 模式，不使用 watch 模式。唯一的 Node 26
 `MODULE_TYPELESS_PACKAGE_JSON` preflight stderr 不匹配，是环境相关诊断 fixture，

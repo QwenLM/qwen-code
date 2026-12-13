@@ -595,9 +595,9 @@ At executable head `e42f3a8e39bf2fd631abbf2d662dc8ca9b3d2f2c` (the same exact `c
 ### Latest Synchronized-Merge Verification
 
 For the synchronized tree containing upstream idle eviction, capacity admission,
-and housekeeping, exact executable head `a2d9d5974c4d` is compared with its
-actual common ancestor `99c39a4a6d0`, not the earlier pre-merge `8b7c0261e223`.
-The clean before arm stays untouched, and both arms are rebuilt and bundled.
+housekeeping, and the latest module-graph slimming, exact executable head
+`f8aa4f0a9a1e` is compared with its actual merge-base `68d0b1e9109a`. The
+clean before arm stays untouched, and both arms are rebuilt and bundled.
 Five alternating samples per workspace count are required to have
 complete registrations and identical deterministic counters.
 
@@ -627,15 +627,25 @@ the pending-work guards. A genuine bridge with two local prompts waiting on a
 child response holds 2 pending prompts and the session through 2,000 ms of TTL
 ticks; it then releases and drains normally. No stale journal is restored on
 startup: an orphan checkout and its owner journal are cleared in the background.
-Real process scenarios at `a2d9d5974c4d` passed all **14/14** assertions,
+Real process scenarios at `f8aa4f0a9a1e` passed all **14/14** assertions,
 covering 23-workspace lazy activation, dynamic-register retention isolation,
 and this crash recovery interrupt path. Time-to-first-candidate measurements
-for the boot fixtures are taken after the actual registration log (30.057 s /
-30.062 s); an explicitly later registered repository swept after 60.8 ms
+for the boot fixtures are taken after the actual registration log (30.039 s /
+30.040 s); an explicitly later registered repository swept after 54.1 ms
 instead of moving those boot deadlines forward. With every workspace opt-in
 absent, the explicitly injected process-wide collaboration override enabled
 all 23 trusted workspaces. The base/head capability comparisons were also
 executed independently against the same two exact revisions.
+
+Shared participant membership follows actual entry presence, independently of
+whether that bridge is stopping. `isStopped()` remains in the actual reaping
+predicate, so recovery never deletes work from a bridge that is still stopped.
+A real budget-limited runtime-stop witness leaves one session in `incomplete`,
+proves the participant becomes live again after runtime stop finishes, and
+verifies TTL removal of that leftover session followed by timer shutdown.
+Recovery import errors also retain the deepest original cause for diagnosis.
+These lifecycle changes preserve the module-slimming branch and do not
+reintroduce synchronous recovery into daemon startup.
 
 Local root metadata gates are run in normal CI mode, not watch mode. The one
 Node 26 `MODULE_TYPELESS_PACKAGE_JSON` preflight stderr mismatch is an
