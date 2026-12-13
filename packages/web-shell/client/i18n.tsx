@@ -2430,11 +2430,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
   'autofixPrWatches.resumeFailed': 'Could not resume the watch',
   'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
-  'autofixPr.action.start': 'Autofix',
-  'autofixPr.action.startHint': (v) =>
-    `Start /autofix-pr for PR #${v?.number ?? ''} in a new session`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `Start /autofix-pr for PR #${v?.number ?? ''} in this session`,
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
@@ -2471,8 +2466,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.start': (v) =>
-    `Autofix PR #${v?.number ?? ''} in this session`,
   'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
