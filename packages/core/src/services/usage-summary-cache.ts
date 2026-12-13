@@ -676,7 +676,14 @@ export async function loadPersistedUsageHistoryCached(
   try {
     handle = await openNoFollow(key, { nonBlocking: true });
     const before = await handle.stat({ bigint: true });
-    if (!before.isFile()) return [];
+    if (!before.isFile()) {
+      // Opening a directory or FIFO read-only succeeds, so this gate is reached
+      // without an error. Base logged the EISDIR here; keep that artifact.
+      debugLogger.debug(
+        `loadPersistedUsageHistoryCached: '${key}' is not a regular file; treating the history as empty`,
+      );
+      return [];
+    }
     const signature = stamp(before);
     const cached = history.get(key);
     if (cached && cached.stamp === signature) return cached.records;

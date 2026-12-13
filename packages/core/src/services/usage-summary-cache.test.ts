@@ -1244,3 +1244,40 @@ it('leaves a corrupt snapshot alone when its stamps moved under the read', async
   // Only the injected append changed it; the reader left the file alone.
   expect(fs.statSync(cache).size).toBe(sizeBefore + 1);
 });
+it.skipIf(process.platform === 'win32')(
+  'logs the no-follow refusal when the ledger is a symlink',
+  async () => {
+    const target = path.join(root, 'real-usage_record.jsonl');
+    fs.writeFileSync(
+      target,
+      JSON.stringify({
+        version: 1,
+        sessionId: 'old-sess',
+        project: '/p',
+        timestamp: 1,
+        startTime: 1,
+      }) + '\n',
+    );
+    const ledger = path.join(root, 'usage_record.jsonl');
+    fs.symlinkSync(target, ledger);
+    expect((await loadPersistedUsageHistory(root)).length).toBe(1);
+    // The generic EACCES catch is a different line; this pins the refusal one.
+    expect(
+      usageDebugLines.some(
+        (line) =>
+          line.includes('refused a no-follow open') && line.includes(ledger),
+      ),
+    ).toBe(true);
+  },
+);
+
+it('logs a non-regular file at the ledger path instead of staying silent', async () => {
+  const ledger = path.join(root, 'usage_record.jsonl');
+  fs.mkdirSync(ledger);
+  expect(await loadPersistedUsageHistory(root)).toEqual([]);
+  expect(
+    usageDebugLines.some(
+      (line) => line.includes('is not a regular file') && line.includes(ledger),
+    ),
+  ).toBe(true);
+});
