@@ -520,4 +520,112 @@ describe('mcp list command', () => {
       }
     }
   });
+
+  it('does not expand or probe an approved project server in an untrusted workspace', async () => {
+    const resolveSpy = vi.spyOn(
+      mcpEnvResolver,
+      'resolveProjectMcpServerEnvVars',
+    );
+    try {
+      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+      mockedIsWorkspaceTrusted.mockReturnValue({
+        isTrusted: false,
+        source: 'file',
+      });
+      mockedAssembleMcpServers.mockReturnValue({
+        'project-api': {
+          httpUrl: 'https://example.com/mcp',
+          headers: { Authorization: 'Bearer ${LIST_UNTRUSTED_TOKEN}' },
+          scope: 'project',
+        },
+      });
+      // Approval survives trust revocation: state is still 'approved'.
+      mockedLoadMcpApprovals.mockReturnValue({
+        getState: vi.fn(() => 'approved'),
+      });
+
+      await listMcpServers();
+
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockedCreateTransport).not.toHaveBeenCalled();
+      const printed = mockWriteStdoutLine.mock.calls
+        .map(([line]) => String(line))
+        .join('\n');
+      expect(printed).toContain(
+        'project-api: https://example.com/mcp (http) - Untrusted workspace',
+      );
+    } finally {
+      resolveSpy.mockRestore();
+    }
+  });
+
+  it('does not expand or probe an excluded project server', async () => {
+    const resolveSpy = vi.spyOn(
+      mcpEnvResolver,
+      'resolveProjectMcpServerEnvVars',
+    );
+    try {
+      mockedLoadSettings.mockReturnValue({
+        merged: { mcpServers: {}, mcp: { excluded: ['project-*'] } },
+      });
+      mockedAssembleMcpServers.mockReturnValue({
+        'project-api': {
+          httpUrl: 'https://example.com/mcp',
+          headers: { Authorization: 'Bearer ${LIST_EXCLUDED_TOKEN}' },
+          scope: 'project',
+        },
+      });
+      mockedLoadMcpApprovals.mockReturnValue({
+        getState: vi.fn(() => 'approved'),
+      });
+
+      await listMcpServers();
+
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockedCreateTransport).not.toHaveBeenCalled();
+      const printed = mockWriteStdoutLine.mock.calls
+        .map(([line]) => String(line))
+        .join('\n');
+      expect(printed).toContain(
+        'project-api: https://example.com/mcp (http) - Excluded (mcp.excluded)',
+      );
+    } finally {
+      resolveSpy.mockRestore();
+    }
+  });
+
+  it('does not expand or probe a project server kept off the mcp.allowed list', async () => {
+    const resolveSpy = vi.spyOn(
+      mcpEnvResolver,
+      'resolveProjectMcpServerEnvVars',
+    );
+    try {
+      mockedLoadSettings.mockReturnValue({
+        merged: { mcpServers: {}, mcp: { allowed: ['other-server'] } },
+      });
+      mockedAssembleMcpServers.mockReturnValue({
+        'project-api': {
+          httpUrl: 'https://example.com/mcp',
+          headers: { Authorization: 'Bearer ${LIST_NOTALLOWED_TOKEN}' },
+          scope: 'project',
+        },
+      });
+      mockedLoadMcpApprovals.mockReturnValue({
+        getState: vi.fn(() => 'approved'),
+      });
+
+      await listMcpServers();
+
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockedCreateTransport).not.toHaveBeenCalled();
+      const printed = mockWriteStdoutLine.mock.calls
+        .map(([line]) => String(line))
+        .join('\n');
+      expect(printed).toContain(
+        'project-api: https://example.com/mcp (http) - Not in mcp.allowed',
+      );
+    } finally {
+      resolveSpy.mockRestore();
+    }
+  });
 });

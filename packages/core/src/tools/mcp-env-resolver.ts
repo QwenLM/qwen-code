@@ -50,6 +50,14 @@ export function expandMcpEnvString(
     const hasDefault = sepIdx !== -1;
     const varName = hasDefault ? varContent.slice(0, sepIdx) : varContent;
 
+    // The pattern stops at the first '}', so a default that opens another
+    // placeholder (`${A:-${B}}`) would be truncated and leak the outer brace
+    // into the value. Such nested defaults are unsupported: preserve the whole
+    // `${...}` verbatim instead of corrupting it (single-pass, no recursion).
+    if (varContent.includes('${')) {
+      return match;
+    }
+
     if (!VALID_ENV_VAR_NAME.test(varName) || isBlockedMcpEnvVar(varName)) {
       return match;
     }
@@ -93,11 +101,22 @@ function expandStringRecord(
  * Expands environment variable placeholders in allowlisted execution/connection
  * fields of an approved project-scoped (`.mcp.json`) MCP server config.
  *
- * Non-project configs are returned unchanged (`settings.json` scopes are
- * already resolved at load time, avoiding double expansion).
+ * Non-project configs are returned unchanged. This is NOT because every other
+ * scope is fully resolved at load: `utils/envVarResolver.ts` only recognises
+ * `$VAR` / `${VAR}`, so a workspace-scoped server keeps a literal
+ * `${VAR:-default}` after load. That is a pre-existing limitation outside this
+ * PR's project `.mcp.json` scope; `envVarResolver.ts` is deliberately left
+ * unchanged because it also rewrites shell hook commands at load time.
  *
- * Callers MUST enforce the #4615 approval gate BEFORE invoking this function so
- * unapproved `.mcp.json` entries never read host `process.env`.
+ * The allowlist covers command/args/env/cwd/url/httpUrl/tcp/headers. OAuth
+ * credential/endpoint fields (`oauth.clientId`, `clientSecret`, `tokenUrl`, ...)
+ * and `targetAudience`/`targetServiceAccount` are execution config too, but
+ * their expansion is deliberately deferred to the separate oauth-* workstream;
+ * they are NOT expanded here and are not "metadata".
+ *
+ * Callers MUST enforce the #4615 approval gate (and workspace trust / admission
+ * lists) BEFORE invoking this function so unapproved or refused `.mcp.json`
+ * entries never read host `process.env`.
  */
 export function resolveProjectMcpServerEnvVars(
   config: MCPServerConfig,

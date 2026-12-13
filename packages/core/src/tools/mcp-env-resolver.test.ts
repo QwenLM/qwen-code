@@ -134,15 +134,32 @@ describe('expandMcpEnvString', () => {
         QWEN_SERVER_TOKEN: 'leaked-internal-secret',
       }),
     ).toBe('${QWEN_SERVER_TOKEN}');
+  });
+
+  it('preserves a default that opens another placeholder verbatim (no truncated brace leak)', () => {
+    // Outer SET: must NOT corrupt to 'https://a}/mcp'; the nested default is
+    // unsupported, so the whole placeholder stays literal.
+    expect(
+      expandMcpEnvString('${MCP_BASE:-http://localhost:${PORT}}/mcp', {
+        MCP_BASE: 'https://a',
+      }),
+    ).toBe('${MCP_BASE:-http://localhost:${PORT}}/mcp');
+    expect(expandMcpEnvString('${A:-${B}}', { A: 'set-A', B: 'set-B' })).toBe(
+      '${A:-${B}}',
+    );
+    expect(expandMcpEnvString('pre ${A:-${B}} post', { A: 'x' })).toBe(
+      'pre ${A:-${B}} post',
+    );
+    // Outer UNSET: full literal preserved (not a half-expanded inner brace).
     expect(expandMcpEnvString('${MISSING:-${API_TOKEN}}', baseEnv)).toBe(
-      '${API_TOKEN}',
+      '${MISSING:-${API_TOKEN}}',
     );
     expect(
       expandMcpEnvString('${MISSING:-${QWEN_SERVER_TOKEN}}', {
         ...baseEnv,
         QWEN_SERVER_TOKEN: 'leaked-internal-secret',
       }),
-    ).toBe('${QWEN_SERVER_TOKEN}');
+    ).toBe('${MISSING:-${QWEN_SERVER_TOKEN}}');
   });
 
   it('blocks internal secret env vars and session IDs (case-insensitive), even with :-default, without reading env', () => {

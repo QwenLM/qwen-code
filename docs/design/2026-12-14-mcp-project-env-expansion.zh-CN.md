@@ -29,19 +29,22 @@
      - 变量名必须匹配 `/^[A-Za-z_][A-Za-z0-9_]*$/`；非法占位符（如 `${:-default}`、`${a + b}`）原样保留。
      - **POSIX `:-` 语义**：`${VAR:-default}` 在 `VAR` 未定义（`undefined`）**或为空字符串（`""`）**时回退到 `default`，仅在非空字符串时取 `env[VAR]`；`${VAR}` 在变量已定义（含 `""`）时替换为 `env[VAR]`，未定义时保留 `${VAR}`。（与仅在 `undefined` 回退的 `packages/harness/core/src/mcp/mcpEnvExpansion.ts` 不同，遵循 POSIX `:-` 可避免 `API_URL=""` 这类已导出但为空的变量破坏 URL 或请求头。）
      - **严格内部密钥屏蔽**（在读取 `env` 与应用 `:-default` 之前判定）：命中 `isInternalSecretEnvVar(varName)` 或 `SESSION_ID` / `QWEN_CODE_SESSION_ID`（大小写不敏感）的占位符一律原样保留，即使带有 `:-default` 也绝不替换或泄露。
+     - 默认值自身又开启另一个占位符（如 `${A:-${B}}`）属不支持形态，整体原样保留；匹配器绝不在第一个内层 `}` 处截断而把外层括号泄漏进结果。
      - 仅读取 `env` 的自有字符串属性（`Object.prototype.hasOwnProperty.call`），杜绝原型链属性（如 `${toString}`、`${constructor}`）泄露。
    - `resolveProjectMcpServerEnvVars(config, env?)`：
-     - 对 `scope !== 'project'` 的配置原样返回（`settings.json` 各作用域已在加载期处理，避免二次展开）。
+     - 对 `scope !== 'project'` 的配置原样返回。这**并非**因为其余作用域都已在加载期完全解析：`envVarResolver.ts` 仅识别 `$VAR` / `${VAR}`，因此 workspace 作用域服务在加载后仍保留字面量 `${VAR:-default}`。这是本 PR 项目级 `.mcp.json` 范围之外的既有限制（见「不在本期范围」）。
      - **仅白名单展开执行/连接字段**：`command`、`args`、`env`（仅展开 value，key 不动）、`cwd`、`url`、`httpUrl`、`tcp`（WebSocket 地址）、`headers`（仅展开 value，key 不动）。`tcp` 与其余连接 URL 字段保持一致而纳入白名单，尽管 `createTransport` 尚未实现 WebSocket 传输；待 WS 传输落地时展开已自动生效。
-     - 绝不展开展示/元数据/策略字段（`description`、`extensionName`、`scope`、`includeTools`、`excludeTools`、`oauth`、`trust` 等），且绝不原地修改输入对象或其嵌套数组/映射。
+     - 绝不展开展示/元数据/策略字段（`description`、`extensionName`、`scope`、`includeTools`、`excludeTools`、`trust` 等），且绝不原地修改输入对象或其嵌套数组/映射。OAuth 凭据/端点字段（`oauth.clientId`、`clientSecret`、`tokenUrl` 等）与 `targetAudience`/`targetServiceAccount` 同样属执行配置，但其展开**刻意延后**到独立的 oauth-\* 工作流；此处不展开，也不将其归类为元数据。
 2. **审批后展开接入点（位于连接池指纹计算与传输建连之前）**：
    - `McpClientManager.getEffectiveMcpServers()`（`packages/core/src/tools/mcp-client-manager.ts`）：在目录非未信任前提下，对已审批且未禁用的 `scope === 'project'` 条目应用 `resolveProjectMcpServerEnvVars()`，顺序位于 `populateMcpServerCommand()`、`connectionIdOf()`/`fingerprint()` 与 `createTransport()` 之前。全部门控均读取 `this.cliConfig`（与提供 `getMcpServers()` 的是同一对象），不存在不可达的双配置分支。因此不同环境变量值（如 `MY_TOKEN=a` 与 `MY_TOKEN=b`）自动生成不同池化键，不会错误共享连接；且先于 `populateMcpServerCommand()` 执行可避免误展开工作目录路径 `targetDir` 中可能出现的字面量 `${...}`。展开后的配置流向所有下游消费方（传输、池化键、OAuth set/clear），使 `oauthRecoveryKey`（由 `httpUrl`/`url` 派生）保持一致；绝不在这些消费方之间混用原始与展开后的配置。
    - `connectAndDiscover()`（`packages/core/src/tools/mcp-client.ts`）：在入口先执行 `cliConfig.isMcpServerPendingApproval?.(mcpServerName)` 门控（未审批直接返回），再对目录非未信任的 `scope === 'project'` 条目展开环境变量，随后传给 `connectToMcpServer()`。
-   - `qwen mcp list`（`packages/cli/src/commands/mcp/list.ts`）：先基于原始未展开模板生成终端展示文本与审批状态检查，仅在 `state === 'approved'` 之后展开 `scope === 'project'` 配置用于连接探测。
+   - `qwen mcp list`（`packages/cli/src/commands/mcp/list.ts`）：先基于原始未展开模板生成终端展示文本与审批状态检查，仅在 `state === 'approved'` **且**运行时准入门控通过后，才展开 `scope === 'project'` 配置用于连接探测。由于审批只按项目根目录 + 配置哈希记录、与信任无关，「先批准、后撤销信任」（或同路径重新克隆的未信任目录）会保留审批；因此探测还会跳过未信任目录中的受门控服务、命中 `mcp.excluded` 的服务、以及不在 `mcp.allowed` 列表中的服务（镜像 `mcp reconnect`），绝不为运行时本身拒绝的服务读取 `process.env` 或建连。
 
 ### 不在本期范围
 
 - 修改 `packages/core/src/utils/envVarResolver.ts`（该模块在 `settings.json` 加载期作用于包括 hooks 在内的全部配置，贸然扩展语法可能改变 shell hook 命令中的 `${VAR:-default}`）。
+- **workspace 作用域的 `${VAR:-default}`**：`envVarResolver.ts` 加载期仅解析 `$VAR` / `${VAR}`，因此 workspace `.qwen/settings.json` 服务仍保留字面量 `${VAR:-default}` 并会在 `new URL()` 处失败。这是另一受门控作用域的既有限制（本 PR 未使其回归）；将审批后展开扩展到 `scope === 'workspace'` 属后续工作，不在本项目级 `.mcp.json` PR 内。
+- **OAuth / 身份字段展开**：`oauth.clientId`/`clientSecret`/`tokenUrl`/`authorizationUrl`/`redirectUri`/`registrationUrl` 与 `targetAudience`/`targetServiceAccount` 属执行配置，但其展开刻意延后到独立的 oauth-\* 工作流（归属其他 PR），此处不展开。
 - 传输层 `stderr`、`roots`、`getServerInstructions()` 与 `oauth-*` 流程（归属其他并行 PR）。
 
 ### 第三个解析器的刻意决策
@@ -59,4 +62,4 @@
 1. 单元测试钉住 `${VAR}` 与 `${VAR:-default}`（已定义、空串、未定义、含 `:`/`:-`/空的默认值、含 `$&`/`$$` 替换元字符的变量值、单遍非递归、裸 `$VAR`/`%VAR%`、非法变量名、原型链键名）、内部密钥与会话 ID 屏蔽（含 `:-default`）、字段白名单（`description` 原样保留）、不原地修改以及非 `project` 作用域直通。
 2. 真实本地 HTTP 与 stdio MCP 传输测试验证展开后的 `headers`、`httpUrl`/`url`、`command`、`args`、`cwd` 与 `env` 真实送达服务端进程/端点。
 3. 审批稳定性测试验证同一 `.mcp.json` 在环境变量值切换前后 `getMcpApprovalState()` 始终保持 `'approved'`，修改 `.mcp.json` 原文后立即回到 `'pending'`。
-4. 安全负例测试验证未审批 `.mcp.json` 绝不读取 `process.env`，`qwen mcp list` 打印占位符而非展开后的明文秘密，且同一 `.mcp.json` 在不同环境变量值下 `connectionIdOf()` 产出不同池化键。
+4. 安全负例测试验证未审批 `.mcp.json` 绝不读取 `process.env`，`qwen mcp list` 打印占位符而非展开后的明文秘密、并对未信任/被排除/不在允许列表的项目服务不展开不连接，嵌套占位符默认值整体原样保留，且同一 `.mcp.json` 在不同环境变量值下 `connectionIdOf()` 产出不同池化键。
