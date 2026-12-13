@@ -241,6 +241,47 @@ describe('useSessionTree search-forced expansion', () => {
     expect([...readSessionTreeExpanded('ws-1')]).toEqual(['parent']);
   });
 
+  it('keeps the active parent dismissed when another stored parent is collapsed', () => {
+    const otherParent = makeSession('other-parent');
+    const otherChild = makeSession('other-child', {
+      parentSessionId: 'other-parent',
+    });
+    writeSessionTreeExpanded('ws-1', new Set(['other-parent']));
+    render([parent, otherParent, childA, otherChild], false, 'child-a');
+    expect(container.querySelector('[data-row="child-a"]')).not.toBeNull();
+
+    act(() => toggle('parent').click());
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    act(() => toggle('other-parent').click());
+
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    expect(toggle('parent').getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-row="other-child"]')).toBeNull();
+
+    act(() => toggle('other-parent').click());
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    expect(toggle('parent').getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-row="other-child"]')).not.toBeNull();
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual(['other-parent']);
+  });
+
+  it('keeps two stored parents collapsed after their search dismissals expire', () => {
+    const otherParent = makeSession('other-parent');
+    const otherChild = makeSession('other-child', {
+      parentSessionId: 'other-parent',
+    });
+    writeSessionTreeExpanded('ws-1', new Set(['parent', 'other-parent']));
+    render([parent, otherParent, childA, otherChild], true, 'child-a');
+
+    act(() => toggle('parent').click());
+    act(() => toggle('other-parent').click());
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+
+    render([parent, otherParent, childA, otherChild], false, 'child-a');
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    expect(container.querySelector('[data-row="other-child"]')).toBeNull();
+  });
+
   it('lets the active child re-expand once the search ends instead of inheriting a session-scoped dismissal', () => {
     // The collapsed parent is the active session's own parent. A click under
     // search must record only the search dismissal, so the automatic parent

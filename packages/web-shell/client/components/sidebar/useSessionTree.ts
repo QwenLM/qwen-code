@@ -47,9 +47,11 @@ export function useSessionTree(
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
     readSessionTreeExpanded(storageId),
   );
+  // A single dismissal slot would revive another parent as soon as the
+  // user collapses a second stored parent, so these intents must compose.
   const [dismissedAutoExpand, setDismissedAutoExpand] = useState<{
     sessionId: string;
-    parentId: string;
+    parentIds: ReadonlySet<string>;
   } | null>(null);
   // Parents the user collapsed while search forced them open, stamped with the
   // hit set they were dismissed under. The dismissal only subtracts from the
@@ -88,7 +90,7 @@ export function useSessionTree(
     activeChildParentId &&
     !(
       dismissedAutoExpand?.sessionId === activeSessionId &&
-      dismissedAutoExpand.parentId === activeChildParentId
+      dismissedAutoExpand.parentIds.has(activeChildParentId)
     )
       ? activeChildParentId
       : undefined;
@@ -137,7 +139,13 @@ export function useSessionTree(
           // A stored collapse keeps its intent even when the active child
           // leaves the hit set. An unstored search-forced parent still
           // recovers its automatic expansion after search ends.
-          setDismissedAutoExpand({ sessionId: activeSessionId, parentId });
+          setDismissedAutoExpand((current) => {
+            const parentIds = new Set(
+              current?.sessionId === activeSessionId ? current.parentIds : [],
+            );
+            parentIds.add(parentId);
+            return { sessionId: activeSessionId, parentIds };
+          });
         }
         if (isSearchForced) {
           const nextDismissed = new Set<string>(searchDismissedParentIds);
@@ -154,11 +162,15 @@ export function useSessionTree(
         setExpandedParentIds(next);
         return;
       }
-      if (
-        dismissedAutoExpand?.parentId === parentId &&
-        dismissedAutoExpand.sessionId === activeSessionId
-      ) {
-        setDismissedAutoExpand(null);
+      if (dismissedAutoExpand?.parentIds.has(parentId)) {
+        setDismissedAutoExpand((current) => {
+          if (!current?.parentIds.has(parentId)) return current;
+          const parentIds = new Set(current.parentIds);
+          parentIds.delete(parentId);
+          return parentIds.size > 0
+            ? { sessionId: current.sessionId, parentIds }
+            : null;
+        });
       }
       if (isSearchDismissed) {
         const nextDismissed = new Set<string>(searchDismissedParentIds);

@@ -102,6 +102,12 @@ child and its parent are present in the unfiltered tree, automatic expansion
 can then return; other unstored parents return to their normal collapsed
 state.
 
+With an active session, session-scoped dismissals retain a set of parent IDs
+rather than one slot. Collapsing a stored parent adds its ID without
+discarding another stored parent's dismissal, both inside and outside search;
+explicitly re-expanding a parent removes only that ID. Changing the active
+session clears the set.
+
 The main sidebar's session search currently lives in its own dialog and no
 production host passes `searchQuery` to `WorkspaceSection`, so this search-state
 contract is carried today by `useSessionTree` and its unit tests.
