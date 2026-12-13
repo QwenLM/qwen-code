@@ -403,16 +403,31 @@ describe('compactionInputSlimming', () => {
           1600,
         ),
       ).toBe(1600 * 4);
+      // The two above are also rejected by the plausibility cap, since text
+      // reads as an absurd screen. This one reads as 8480×8480 under a
+      // three-byte signature — well inside the cap — so only the six-byte
+      // check keeps it off the resolution path.
+      const smallScreen = Buffer.from(
+        'GIFabc ! ! export notes: still not an image',
+      ).toString('base64');
+      expect(
+        estimatePartChars(
+          { inlineData: { mimeType: 'image/png', data: smallScreen } },
+          1600,
+        ),
+      ).toBe(1600 * 4);
     });
 
     it('bills JPEG-signature text files flat, not a phantom frame (#17321 R2-1)', () => {
       // The signature is two bytes on purpose: the JPEG walk that follows
       // needs a well-formed frame header, so text that merely starts with
       // the SOI marker — with or without a third 0xFF — never yields
-      // dimensions.
+      // dimensions. The second sample reads as an 8225×8225 frame if any
+      // segment were taken for the header, so the plausibility cap is not
+      // what rejects it.
       for (const text of [
         '\xff\xd8JPEG export notes: this is not an image',
-        '\xff\xd8\xffJPEG export notes: no frame header here',
+        '\xff\xd8\xffJPEG ! ! export notes: no frame header here',
       ]) {
         const bytes = new Uint8Array(Buffer.from(text, 'latin1'));
         expect(parseImageDimensions(bytes)).toBeUndefined();
