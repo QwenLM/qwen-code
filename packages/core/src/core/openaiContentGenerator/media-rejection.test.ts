@@ -373,6 +373,9 @@ describe('selectRejectedMediaParts', () => {
     for (const [msg, expected] of [
       ['400 unsupported image/gif, max 40000 pixels', gif],
       ['400 unsupported image/gif, max width 40000', gif],
+      ['400 unsupported image/gif, maximum dimensions 2048x2048', gif],
+      ['400 unsupported image/gif, max 2048x2048', gif],
+      ['400 unsupported image/gif, minimum dimensions 64x64', gif],
       ['400 image/gif is not supported, use image/jpeg, max 40000 pixels', gif],
       ['400 invalid image/png, exceeds 40000 pixels', png],
       ['400 invalid image/png, exceeds maximum width 2048 pixels', png],
@@ -465,6 +468,20 @@ describe('selectRejectedMediaParts', () => {
         contents,
         { image: true },
         new Error('400 image exceeds maximum 8000 pixels'),
+      ),
+    ).toEqual(new Set([wide]));
+    expect(
+      selectRejectedMediaParts(
+        contents,
+        { image: true },
+        new Error('400 wide.gif exceeds maximum 8000 pixels'),
+      ),
+    ).toEqual(new Set([wide]));
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [screenshot, wide] }],
+        { image: true },
+        new Error('400 wide.gif exceeds maximum 8000 pixels'),
       ),
     ).toEqual(new Set([wide]));
   });

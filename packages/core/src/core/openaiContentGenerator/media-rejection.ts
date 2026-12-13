@@ -518,7 +518,14 @@ export function selectRejectedMediaParts(
       const negativeAfter = after.match(
         /^\s*(?:is\s+)?(not\s+supported|unsupported|not\s+allowed|invalid)\b/i,
       )?.[1];
-      const isPerFileError = PER_FILE_ERROR_CUE.test(after);
+      // A WxH governed by a limit word states the provider's policy, not one
+      // file's own measurement, so it must not cancel the format refusal.
+      const isPerFileError = PER_FILE_ERROR_CUE.test(
+        after.replace(
+          /(?:\b(?:limit|max(?:imum)?|min(?:imum)?|exceed\w*|up to|at most|at least)\b|<=?|>=?)[^.\n;,]{0,48}?\b\d{1,6}\s*[x×]\s*\d{1,6}\b/gi,
+          ' ',
+        ),
+      );
       let lastNegIdx = -1;
       for (const neg of before.matchAll(
         /\b(?:unsupported|invalid|not\s+supported|not\s+allowed|disallowed|rejected)\b/gi,
@@ -667,28 +674,42 @@ export function selectRejectedMediaParts(
     const topType = candidate.mimeType.split('/')[0]!;
     if (rejectedMimes.has(candidate.mimeType)) {
       matched.add(candidate.part);
-      continue;
+    } else {
+      const allowedForType = allowedMimesByType.get(topType);
+      if (
+        !rejectedTopTypes.has(topType) &&
+        allowedForType &&
+        allowedForType.size > 0 &&
+        !allowedForType.has(candidate.mimeType)
+      ) {
+        matched.add(candidate.part);
+      } else if (
+        candidate.displayName &&
+        mentionsFilename(errorText, candidate.displayName)
+      ) {
+        matched.add(candidate.part);
+      }
     }
-    const allowedForType = allowedMimesByType.get(topType);
+    const alreadyMatched = matched.has(candidate.part);
     if (
-      !rejectedTopTypes.has(topType) &&
-      allowedForType &&
-      allowedForType.size > 0 &&
-      !allowedForType.has(candidate.mimeType)
+      needsImageDims &&
+      candidate.inlineImageData &&
+      (!alreadyMatched || fallbackAreaLimit < Infinity)
     ) {
-      matched.add(candidate.part);
-      continue;
-    }
-    if (
-      candidate.displayName &&
-      mentionsFilename(errorText, candidate.displayName)
-    ) {
-      matched.add(candidate.part);
-      continue;
-    }
-    if (needsImageDims && candidate.inlineImageData) {
       const dims = parseBase64ImageDimensions(candidate.inlineImageData);
       if (dims) {
+        // Record edge violations even for candidates already matched by name
+        // or MIME; otherwise an ambiguous small cap is re-read as an area cap
+        // and condemns valid siblings too.
+        if (
+          fallbackAreaLimit < Infinity &&
+          (dims.width > fallbackAreaLimit || dims.height > fallbackAreaLimit)
+        ) {
+          fallbackMatchedAsEdge = true;
+        }
+        if (alreadyMatched) {
+          continue;
+        }
         const matchesReported = unattributedDims.some(
           (reported) =>
             (!reported.mimeTypes ||
@@ -713,12 +734,6 @@ export function selectRejectedMediaParts(
         const exceedsAreaLimit = areaPixelLimits.some(
           (limit) => dims.width * dims.height > limit,
         );
-        if (
-          fallbackAreaLimit < Infinity &&
-          (dims.width > fallbackAreaLimit || dims.height > fallbackAreaLimit)
-        ) {
-          fallbackMatchedAsEdge = true;
-        }
         if (dims.width * dims.height > fallbackAreaLimit) {
           areaFallback.add(candidate.part);
         }
