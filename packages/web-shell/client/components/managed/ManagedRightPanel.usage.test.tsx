@@ -121,10 +121,15 @@ describe('ManagedRightPanel usage contribution', () => {
     // registered contribution and the user opens it explicitly.
     const actions = emptyActions();
     expect(actions).toBeTruthy();
-    expect(buttons(actions!).length).toBe(1);
-    expect(buttons(actions!)[0]!.textContent).toContain('Usage & Time');
+    // S5 registers context beside usage on diagnostics-only sessions.
+    expect(buttons(actions!).length).toBe(2);
+    expect(actions!.textContent).not.toContain('Outputs');
+    const usageButton = buttons(actions!).find((node) =>
+      node.textContent?.includes('Usage & Time'),
+    );
+    expect(usageButton).toBeTruthy();
     await act(async () => {
-      buttons(actions!)[0]!.click();
+      usageButton!.click();
       await flush();
     });
     const tabs = [...document.body.querySelectorAll('[role="tab"]')];
@@ -213,8 +218,12 @@ describe('ManagedRightPanel usage contribution', () => {
     // Open usage from the empty state (S4 contract: no auto-open fallback).
     const actions = emptyActions();
     expect(actions).toBeTruthy();
+    const usageButton = buttons(actions!).find((node) =>
+      node.textContent?.includes('Usage & Time'),
+    );
+    expect(usageButton).toBeTruthy();
     await act(async () => {
-      buttons(actions!)[0]!.click();
+      usageButton!.click();
       await flush();
     });
     expect(document.body.querySelectorAll('[role="tab"]').length).toBe(1);

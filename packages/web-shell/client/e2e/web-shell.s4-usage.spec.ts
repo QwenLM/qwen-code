@@ -134,10 +134,12 @@ test('the shared right panel offers usage without tool results and opens it @smo
   await page.goto(`${FIXTURE}?view=panel`);
   const actions = page.locator('[data-testid="right-panel-empty-actions"]');
   await expect(actions).toBeVisible();
-  await expect(actions.getByRole('button')).toHaveCount(1);
+  // S5 registers context beside usage on diagnostics-only sessions.
+  await expect(actions.getByRole('button')).toHaveCount(2);
   await expect(actions).toContainText('Usage & Time');
+  await expect(actions).toContainText('Context Usage');
   await expect(actions).not.toContainText('Outputs');
-  await actions.getByRole('button').click();
+  await actions.getByRole('button', { name: 'Usage & Time' }).click();
   await expect(page.locator('[role="tab"]')).toHaveCount(1);
   await expect(page.locator('[role="tab"]')).toContainText('Usage & Time');
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();

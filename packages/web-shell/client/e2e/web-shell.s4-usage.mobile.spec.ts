@@ -17,7 +17,7 @@ test('the right panel drawer offers and opens usage on a phone @smoke', async ({
   await page.goto(`${FIXTURE}?view=panel`);
   const actions = page.locator('[data-testid="right-panel-empty-actions"]');
   await expect(actions).toBeVisible();
-  await actions.getByRole('button').click();
+  await actions.getByRole('button', { name: 'Usage & Time' }).click();
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
   expect(await wrapperOverflow(page)).toBeLessThanOrEqual(0);
 });

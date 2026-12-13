@@ -277,3 +277,44 @@ undefined`). The S4 compliance line passes `provider.toolResults`
 - S1 confirmation of the reader-pass deviation (see Entry wiring). Merge
   order S1→S4→S5 is user-adjustable; retarget to `main` once the predecessors
   merge and re-run the entry E2E on the merged tree.
+
+## 2026-12-13 convergence onto S4 `6437199ca0d5`
+
+S4 advanced past the compliance line: it merged S1 `bdbefac67ab0` and landed
+its R1 fixes (`34a4ff7fb4b4`, `6437199ca0d5`), deriving `rightPanelAvailable`,
+`reader`, and `capabilities` from `panelCapabilities`
+(`summary?.capabilities ?? lastCapabilitiesRef`, owner-matched at render
+time). This slice rebases onto that head and converges on the container's
+newer contract:
+
+- **Empty-state UX adopted; auto-fallback removed.** S4's R1 round pins the
+  empty state with explicit empty-actions instead of the earlier
+  first-registered-contribution fallback. An `initialKind` whose
+  contribution is unregistered now opens nothing; the empty actions offer
+  the registered contributions (diagnostics-only sessions offer
+  `Usage & Time` + `Context Usage`). `initialKind` remains for explicit
+  requests, so the composer ring still opens the context tab directly.
+- **Open-request identity unified.** The slice's separate `openRequest`
+  counter is dropped in favor of S4's `outputRequestSeq`/`openRequestId`;
+  `openRightPanel` keeps the opener-focus capture and stamps the monotonic
+  `requestId`, preserving ring re-open identity and docked-close focus
+  restore.
+- **Reader deviation closed.** S4's compliance line carries the canonical
+  reader gating; this slice's diff against the S4 head contains zero
+  `reader=` lines (the earlier disclosed deviation is superseded).
+- **Joint expectations updated.** S4's usage page/spec pins now include the
+  context contribution (two empty actions on diagnostics-only, three add-menu
+  entries with both capabilities); the R1-13 witness (no empty-action list
+  beside an open tab) moved with the relocated page test; the daemon
+  popover/compression pins follow the R1-11 past-tense wording.
+
+Validation at this convergence (Node v22.23.4, serve-session env sanitized):
+unit batch 16 files **630/630**; joint E2E **26/26** (chromium +
+mobile-chromium; mobile-WebKit left to CI) with zero page errors, including
+the real-loopback-backend leg; real-build probe **37/37**; convergence
+mutations M1–M4 (requestId guard, initialKind open, trigger capture, docked
+restoreFocus) all KILLED with byte-exact restore and green base arms;
+web-shell package typecheck 0; ESLint/Prettier clean; root typecheck **0**
+after a full `npm run build` (the first pass in this worktree showed
+stale-sibling-dist errors in `packages/cli`; rebuilding all packages cleared
+them — no inherited red remains at this base).

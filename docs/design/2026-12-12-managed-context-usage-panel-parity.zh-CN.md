@@ -225,3 +225,36 @@ undefined`）。S4 合规线无条件传 `provider.toolResults`，而 Java provi
 
 - S1 对 reader 传参偏差的确认（见入口接线）。合入顺序 S1→S4→S5 用户可调；
   前置合入后 retarget 到 `main` 并在合并树复跑入口 E2E。
+
+## 2026-12-13 收敛到 S4 `6437199ca0d5`
+
+S4 已前进过合规线：合入 S1 `bdbefac67ab0` 并落地其 R1 修复
+（`34a4ff7fb4b4`、`6437199ca0d5`），`rightPanelAvailable`、`reader`、
+`capabilities` 改由 `panelCapabilities`（`summary?.capabilities ??
+lastCapabilitiesRef`，渲染期按归属匹配）派生。本切片 rebase 到该 head
+并收敛到容器较新的契约：
+
+- **采纳 empty-state UX，移除自动回退。** S4 的 R1 轮以空态 + 显式
+  empty-actions 钉死交互，取代早先「回退首注册 contribution」的形状。
+  `initialKind` 对应 contribution 未注册时不再自动打开任何标签；空态
+  actions 提供已注册 contribution（diagnostics-only 会话提供
+  `Usage & Time` + `Context Usage`）。`initialKind` 仍服务显式请求，
+  composer 环依旧直开 context 标签。
+- **open-request 身份统一。** 撤掉本切片单独的 `openRequest` 计数，改用
+  S4 的 `outputRequestSeq`/`openRequestId`；`openRightPanel` 保留 opener
+  焦点捕获并打上单调 `requestId`，环重开身份与停靠关闭焦点恢复不变。
+- **reader 偏差闭环。** S4 合规线承载规范 reader 门控；本切片对 S4 head
+  的 diff 零 `reader=` 行（早先披露的偏差已被取代）。
+- **联合期望更新。** S4 的 usage 页面/spec 钉现在包含 context
+  contribution（diagnostics-only 两个空态 action、双能力时 add-menu 三项）；
+  R1-13 见证（打开标签旁不得渲染空态 action 列表）随迁移后的页面用例落位；
+  daemon popover/压缩 e2e 钉跟随 R1-11 过去时文案。
+
+本轮收敛验证（Node v22.23.4、净化 serve 会话 env）：单测批 16 文件
+**630/630**；联合 E2E **26/26**（chromium + mobile-chromium；
+mobile-WebKit 留 CI）零页面错误，含真实回环后端腿；真实构建探针
+**37/37**；收敛变异 M1–M4（requestId 守卫、initialKind 打开、trigger
+捕获、停靠 restoreFocus）全 KILLED，字节级还原、基线臂绿；web-shell
+包级 typecheck 0；ESLint/Prettier 净；全量 `npm run build` 后 root
+typecheck **0**（本 worktree 首遍红为兄弟包 dist 过期所致的
+`packages/cli` 错误；重建全部包后清零——该 base 无继承红）。

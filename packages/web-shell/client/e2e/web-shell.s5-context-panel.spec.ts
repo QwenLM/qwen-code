@@ -219,8 +219,13 @@ test('header right-panel toggle stays available on diagnostics-only home views @
   await toggle.click();
   const aside = page.locator('aside[aria-label="Right panel"]');
   await expect(aside).toBeVisible();
-  // Toggle carries no kind: the initial-kind fallback opens the first
-  // registered contribution (usage on a diagnostics-only session).
+  // S4 contract: the toggle carries no kind and there is no auto-open
+  // fallback; the empty state offers the registered contributions.
+  const actions = page.locator('[data-testid="right-panel-empty-actions"]');
+  await expect(actions).toBeVisible();
+  await expect(actions).toContainText('Usage & Time');
+  await expect(actions).toContainText('Context Usage');
+  await actions.getByRole('button', { name: 'Usage & Time' }).click();
   await expect(page.getByRole('tab', { name: 'Usage & Time' })).toBeVisible();
   await expect(aside).not.toContainText('Outputs');
   expect(errors).toEqual([]);
