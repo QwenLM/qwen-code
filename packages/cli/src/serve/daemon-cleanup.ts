@@ -16,6 +16,7 @@ import {
   DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
   DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
   DEFAULT_STALE_AGENT_WORKTREE_DAYS,
+  MAX_SERVE_CLEANUP_INTERVAL_HOURS,
 } from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
 import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import { loadSettings } from '../config/settings.js';
@@ -33,9 +34,6 @@ const debugLogger = createDebugLogger('DAEMON_CLEANUP');
 
 const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
-// Node clamps setTimeout delays above 2^31-1 ms to 1 ms, which would turn a
-// large configured interval into a busy loop.
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const DEFAULT_TOOL_RESULT_MAX_AGE_MS = 24 * MS_PER_HOUR;
 const DEFAULT_STARTUP_DELAY_MS = 60 * 1000;
 const DEFAULT_PRESSURE_COOLDOWN_MS = 30 * 60 * 1000;
@@ -173,30 +171,28 @@ export function resolveDaemonCleanupSettings(
     const enabled = cleanup?.enabled !== false;
     const intervalHours =
       typeof cleanup?.intervalHours === 'number' &&
-      Number.isFinite(cleanup.intervalHours) &&
-      cleanup.intervalHours >= 1
+      Number.isInteger(cleanup.intervalHours) &&
+      cleanup.intervalHours >= 1 &&
+      cleanup.intervalHours <= MAX_SERVE_CLEANUP_INTERVAL_HOURS
         ? cleanup.intervalHours
         : DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS;
     const keepUpdateVersions =
       typeof cleanup?.keepUpdateVersions === 'number' &&
-      Number.isFinite(cleanup.keepUpdateVersions) &&
+      Number.isInteger(cleanup.keepUpdateVersions) &&
       cleanup.keepUpdateVersions >= 1
-        ? Math.floor(cleanup.keepUpdateVersions)
+        ? cleanup.keepUpdateVersions
         : DEFAULT_MANAGED_NPM_KEEP_VERSIONS;
     const staleAgentWorktreeDays =
       typeof cleanup?.staleAgentWorktreeDays === 'number' &&
-      Number.isFinite(cleanup.staleAgentWorktreeDays) &&
+      Number.isInteger(cleanup.staleAgentWorktreeDays) &&
       cleanup.staleAgentWorktreeDays >= 1
         ? cleanup.staleAgentWorktreeDays
         : DEFAULT_STALE_AGENT_WORKTREE_DAYS;
     return {
       enabled,
-      intervalMs: Math.min(
-        Math.round(intervalHours * MS_PER_HOUR),
-        MAX_TIMER_DELAY_MS,
-      ),
+      intervalMs: intervalHours * MS_PER_HOUR,
       keepUpdateVersions,
-      staleAgentWorktreeMs: Math.round(staleAgentWorktreeDays * MS_PER_DAY),
+      staleAgentWorktreeMs: staleAgentWorktreeDays * MS_PER_DAY,
     };
   } catch (error) {
     // Fail-closed: if user/system settings cannot be loaded or parsed, disable

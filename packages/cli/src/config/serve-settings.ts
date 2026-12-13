@@ -8,6 +8,7 @@ import {
   DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
   DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
   DEFAULT_STALE_AGENT_WORKTREE_DAYS,
+  MAX_SERVE_CLEANUP_INTERVAL_HOURS,
 } from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
 
 export const SERVE_SESSION_PR_WATCH_SETTINGS = {
@@ -61,7 +62,7 @@ export const SERVE_CLEANUP_SETTINGS = {
   requiresRestart: false,
   default: {},
   description:
-    'Automatic background housekeeping for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies.',
+    'Automatic background cleanup for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies. Re-read on every pass, so changes take effect without restarting the daemon.',
   showInDialog: false,
   properties: {
     enabled: {
@@ -71,19 +72,19 @@ export const SERVE_CLEANUP_SETTINGS = {
       requiresRestart: false,
       default: true,
       description:
-        'Run periodic safe housekeeping in qwen serve (empty project dirs, expired file-history/debug/subagent/tool-result artifacts, old managed npm update versions, and stale clean agent worktrees).',
+        'Run periodic safe cleanup in qwen serve (expired tool-result payloads, unreferenced managed npm update versions, and stale clean agent worktrees). Session-scoped sweeps such as file-history, debug logs, subagents, and empty project directories belong to the daemon housekeeping engine and are not controlled by this key.',
       showInDialog: false,
     },
     intervalHours: {
-      type: 'number',
+      type: 'integer',
       label: 'Cleanup Interval (Hours)',
       category: 'Advanced',
       requiresRestart: false,
       default: DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
       minimum: 1,
-      maximum: 596,
+      maximum: MAX_SERVE_CLEANUP_INTERVAL_HOURS,
       description:
-        'Hours between scheduled daemon housekeeping passes (1-596; the derived timer delay is capped at the Node 32-bit maximum).',
+        'Hours between scheduled daemon cleanup passes, measured from the previous pass completion. An integer from 1 through 596 — the largest whole hour below the Node 32-bit timer maximum; invalid values fall back to the default.',
       showInDialog: false,
     },
     keepUpdateVersions: {
@@ -94,18 +95,18 @@ export const SERVE_CLEANUP_SETTINGS = {
       default: DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
       minimum: 1,
       description:
-        'Number of newest managed npm update versions to retain per launcher in addition to the active and pinned versions.',
+        'Number of newest managed npm update versions to retain per launcher, in addition to the active version, the pinned running version, versions held by a live cross-process lease, and versions modified within the last 24 hours.',
       showInDialog: false,
     },
     staleAgentWorktreeDays: {
-      type: 'number',
+      type: 'integer',
       label: 'Stale Agent Worktree Retention (Days)',
       category: 'Advanced',
       requiresRestart: false,
       default: DEFAULT_STALE_AGENT_WORKTREE_DAYS,
       minimum: 1,
       description:
-        'Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon.',
+        'Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon. Dirty or unmerged worktrees and registered workspace roots are always preserved.',
       showInDialog: false,
     },
   },

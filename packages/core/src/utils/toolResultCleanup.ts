@@ -17,7 +17,11 @@ export interface CleanupResult {
   bytesFreed: number;
   dirsRemoved: number;
   errors: number;
-  /** False when the root temp directory itself could not be scanned (non-ENOENT). */
+  /**
+   * False when the root temp directory or any project subtree could not be
+   * enumerated (non-ENOENT). Deletion failures inside a readable subtree only
+   * raise `errors`, so a caller must check both to certify a full sweep.
+   */
   completed?: boolean;
 }
 

@@ -54,7 +54,7 @@
 `createDaemonCleanupController` 在 `registerDaemonControlRoutes` 内运行（`hosted-harness` 模式跳过）：
 
 - 通过 `loadSettings(primaryWorkspace, { skipLoadEnvironment: true, skipWorkspaceSettings: true })` 读取 `serve.cleanup`，使不受信任的工作区设置无法改动 Daemon 级策略。设置无法加载或解析时，`resolveDaemonCleanupSettings` fail-closed 返回 `enabled: false`。
-- `intervalHours` 校验到 `[1, 596]`，派生的 `intervalMs` 钳到 Node 32 位定时器上限（`2_147_483_647`），避免大间隔溢出成 1 ms 忙循环。
+- `intervalHours` 必须是 `[1, 596]` 内的整数；`keepUpdateVersions` 与 `staleAgentWorktreeDays` 必须是 `>= 1` 的整数。小数、越界或非数值一律回落到内置默认值。596 是派生 `intervalMs` 仍低于 Node 32 位定时器上限（`2_147_483_647`）的最大整小时，因此配置的间隔绝不会溢出成 1 ms 忙循环。
 - 定时 pass **从每次完成时刻**用 `setTimeout` 重新计时，使下一次落在上一次完成后的整间隔；若用等于节流新鲜期的固定周期，完成后的那一 tick 永远会被跳过。re-arm 用例同时钉住该间隔的下限与上限以及设置读取次数，使忙重试循环无法冒充已落地形态。
 - `tool-results` 按运行时根划分：逐个清扫每个不同的工作区运行时根（`advanced.runtimeOutputDir` / `QWEN_RUNTIME_DIR`）与 Daemon 自身根，固定 24 小时阈值。扫描链路上任何非 `ENOENT` 失败——根目录、项目目录，或 `tool-results`/legacy-output 子目录——都计入 `errors` 并标记 `enumeration_incomplete`。可读子树内删除失败同样判为未完成，因为 `completed` 只描述根扫描。
 - `agent-worktrees` 仅在**受信任**工作区执行，经运行时作用域读取器解析各自 `worktree.root`，并传入 `protectedWorkspaceCwds`（所有已注册工作区根，含非 `active` 条目，经 `realpath` 规范化），使位于工作树内的活跃工作区绝不被回收，而其过期兄弟仍可回收。采用 `serve.cleanup.staleAgentWorktreeDays`（默认 **7 天**，独立于交互式 30 天阈值），保留既有 fail-closed 的脏工作区/未合并提交守卫。被运行时作用域读取器判为不可用的 `worktree.root` 会拒绝该工作区的清扫并计入 `errors`，因此本次 pass 不被认证。清扫器在**完全无法枚举**时（非法 root 值、包含性不安全、worktrees 目录不可读）返回 `completed: false`——这些结果原本与常见的「从未用过工作树」逐字节同形；控制器把该标志（以及任何抛出的失败）转成 `errors` 与 `skipped: enumeration_incomplete`，使静默的枚举失败绝不会认证本次 pass 或写入 marker。
