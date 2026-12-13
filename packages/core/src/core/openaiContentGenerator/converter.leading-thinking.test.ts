@@ -376,6 +376,87 @@ describe('OpenAIContentConverter', () => {
           { text: 'answer' },
         ]);
       });
+
+      it('resolves a held bare prefix against content that follows reasoning', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<T' }));
+        emitReasoning(stream, 'plan');
+
+        expect(partsOf(send(stream, { content: '> is a generic' }))).toEqual([
+          { text: '<T> is a generic' },
+        ]);
+      });
+
+      it('releases a held bare prefix before a tagged-thinking takeover', () => {
+        const stream = withQwen3TaggedThinkingStreamParser();
+
+        expectHeld(send(stream, { content: '<T' }));
+        emitReasoning(stream, 'plan');
+
+        expect(
+          partsOf(
+            send(
+              stream,
+              { content: '<thinking>more</thinking>Answer' },
+              'stop',
+            ),
+          ),
+        ).toEqual([{ text: '<T' }, thoughtPart('more'), { text: 'Answer' }]);
+      });
+
+      it('delivers a balanced-then-unclosed hold at a reasoning settle', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(
+          send(stream, { content: '<thinking>a</thinking><thinking>b' }),
+        );
+
+        expect(
+          partsOf(
+            send(stream, { reasoning_content: 'r', content: 'Answer' }, 'stop'),
+          ),
+        ).toEqual([
+          thoughtPart('r'),
+          { text: '<thinking>a</thinking><thinking>b' },
+          { text: 'Answer' },
+        ]);
+      });
+
+      it('delivers a balanced-then-unclosed hold before a takeover', () => {
+        const stream = withQwen3TaggedThinkingStreamParser();
+
+        expectHeld(
+          send(stream, { content: '<thinking>a</thinking><thinking>b' }),
+        );
+        emitReasoning(stream, 'r');
+
+        expect(
+          partsOf(
+            send(
+              stream,
+              { content: '<thinking>more</thinking>Answer' },
+              'stop',
+            ),
+          ),
+        ).toEqual([
+          { text: '<thinking>a</thinking><thinking>b' },
+          thoughtPart('more'),
+          { text: 'Answer' },
+        ]);
+      });
+
+      it('still rejects a thinking tag after a released balanced hold', () => {
+        const stream = contentOnlyStream();
+
+        expectHeld(send(stream, { content: '<thinking>secret</thinking>' }));
+        emitReasoning(stream, 'r');
+
+        expectThrowType(
+          () => send(stream, { content: '<thinking>leak' }, 'stop'),
+          'PROTOCOL_TAG_LEAK',
+        );
+      });
     });
   });
 });

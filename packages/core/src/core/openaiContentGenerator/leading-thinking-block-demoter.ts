@@ -116,6 +116,34 @@ export class LeadingThinkingBlockDemoter {
     return this.unclosed;
   }
 
+  /** True while the buffer holds only an undecided leading prefix. */
+  hasLeadingPrefix(): boolean {
+    return (
+      !this.decided && this.phase === 'leading' && this.thoughts.length === 0
+    );
+  }
+
+  /**
+   * Releases an unresolved leading prefix verbatim at a tagged-thinking
+   * takeover. No arriving text can resolve it there, and the earlier bytes are
+   * ordinary prose rather than reason to fail the turn. Returns `undefined`
+   * when the buffer holds anything else, so the caller settles it as reasoning.
+   */
+  releaseLeadingPrefix(): string | undefined {
+    if (!this.hasLeadingPrefix()) return undefined;
+    const released = this.rawSegments.join('');
+    this.rawSegments = [];
+    this.rawLength = 0;
+    this.pending = '';
+    this.whitespaceRun = [];
+    this.leadingWhitespace = [];
+    this.decided = true;
+    debugLogger.debug(
+      `leading thinking block: released prefix ${released.length} chars at a reasoning takeover`,
+    );
+    return released;
+  }
+
   /**
    * Drops buffered text at a truncated or aborted stream end. The text is not
    * delivered, but the debug log records how much was discarded.

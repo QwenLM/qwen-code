@@ -1362,13 +1362,12 @@ function convertOpenAITextToParts(
       const demoter = requestContext.leadingThinkingBlockDemoter;
       if (demoter) {
         requestContext.leadingThinkingBlockDemoter = undefined;
-        // Settle the held buffer as reasoning: `release()` would hand back the
-        // raw `<thinking>…</thinking>` bytes, which the later content-only
-        // guard rejects as a leak and which drops the answer this chunk
-        // carries. A buffer that never balanced still surfaces as a leak.
-        const settled = demoter.flush(true);
-        if (settled.unclosed) throwProtocolTagLeak(requestContext);
-        return [...settled.parts, ...(text ? [{ text }] : [])];
+        return settleLeadingHoldAsReasoning(
+          requestContext,
+          demoter,
+          text,
+          'resolve',
+        );
       }
     }
     return text ? [{ text }] : [];
@@ -1491,6 +1490,53 @@ function throwProtocolTagLeak(requestContext: RequestContext): never {
     'Model response leaked thinking tags.',
     'PROTOCOL_TAG_LEAK',
   );
+}
+
+function markSettledPartsVisible(
+  requestContext: RequestContext,
+  parts: Part[],
+): void {
+  if (
+    parts.some((part) => part.thought !== true && /\S/.test(part.text ?? ''))
+  ) {
+    requestContext.hasVisibleContent = true;
+  }
+}
+
+/**
+ * Settles a content-only lead hold when the turn stops being content-only.
+ * `resolve` feeds the arriving text so a bare prefix can turn into prose or a
+ * real tag; `takeover` releases a bare prefix as prose because the tagged
+ * parser owns the incoming candidate.
+ */
+function settleLeadingHoldAsReasoning(
+  requestContext: RequestContext,
+  demoter: LeadingThinkingBlockDemoter,
+  text: string,
+  mode: 'resolve' | 'takeover',
+): Part[] {
+  if (demoter.hasLeadingPrefix()) {
+    if (mode === 'takeover') {
+      const released = demoter.releaseLeadingPrefix() ?? '';
+      if (/\S/.test(released)) requestContext.hasVisibleContent = true;
+      return released ? [{ text: released }] : [];
+    }
+    // A bare prefix may only become prose with the bytes this chunk carries,
+    // so parse them before asking the demoter for a verdict.
+    const parsed = demoter.parse(text, true, true);
+    const settled = demoter.flush(true);
+    if (settled.unclosed) throwProtocolTagLeak(requestContext);
+    const parts = [...parsed, ...settled.parts];
+    markSettledPartsVisible(requestContext, parts);
+    return parts;
+  }
+
+  const settled = demoter.flush(true);
+  if (settled.unclosed) throwProtocolTagLeak(requestContext);
+  // Only the bytes the demoter itself released are already judged; the
+  // arriving text still goes through the content-only guard.
+  markSettledPartsVisible(requestContext, settled.parts);
+  return [...settled.parts, ...(text ? [{ text }] : [])];
 }
 
 /**
@@ -1733,18 +1779,24 @@ export function convertOpenAIChunkToLlm(
           requestContext.trailingThinkingTagFilter?.drainWhitespace() ?? '';
         // A content-only hold from before the reasoning channel appeared is
         // settled as reasoning ahead of the takeover; the tagged parser owns
-        // only what follows it. Handing the raw block over as visible text
-        // would trip the content-only leak guard and drop the answer.
+        // only what follows it. The helper releases a bare prefix as prose
+        // instead of failing the turn.
         const demoter = requestContext.leadingThinkingBlockDemoter;
         requestContext.leadingThinkingBlockDemoter = undefined;
-        const settled = demoter?.flush(true);
-        if (settled?.unclosed) throwProtocolTagLeak(requestContext);
+        const leadingParts = demoter
+          ? settleLeadingHoldAsReasoning(
+              requestContext,
+              demoter,
+              '',
+              'takeover',
+            )
+          : [];
         contentParts = requestContext.taggedThinkingParser.parse(
           drainedWhitespace + taggedThinkingCandidate,
           Boolean(choice.finish_reason),
         );
-        if (settled?.parts.length) {
-          contentParts.unshift(...settled.parts);
+        if (leadingParts.length) {
+          contentParts.unshift(...leadingParts);
         }
       } else if (normalizedContent || choice.finish_reason) {
         // Skip empty-string push mid-stream; still call on finish_reason to
