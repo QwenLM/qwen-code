@@ -28446,6 +28446,11 @@ export function App({
                         (isChatEmptyState && composerNamesWorkspace)
                       }
                       onNewSession={headerNewSessionAction}
+                      compactActions={
+                        sidebarLayoutWidth === undefined
+                          ? isNarrowMobileViewport
+                          : sidebarLayoutWidth <= 459
+                      }
                       environmentOpen={environmentPanelVisible}
                       environmentAvailable={
                         !isChatEmptyState &&
