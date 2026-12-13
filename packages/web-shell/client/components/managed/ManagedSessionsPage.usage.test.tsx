@@ -66,16 +66,17 @@ const DIAGNOSTICS_ONLY = { diagnostics: true, artifacts: false };
 
 function makeProvider(
   getSession: ManagedAgentProvider['getSession'],
+  sessionId = 's0',
 ): ManagedAgentProvider {
   return {
     storageKey: 'test-managed-usage',
     listSessions: vi.fn().mockResolvedValue({
-      sessions: [makeSummary('s0', DIAGNOSTICS_ONLY)],
+      sessions: [makeSummary(sessionId, DIAGNOSTICS_ONLY)],
       nextCursor: undefined,
       hasMore: false,
     }),
     getSession,
-    getTranscript: vi.fn().mockResolvedValue(makeTranscript()),
+    getTranscript: vi.fn().mockResolvedValue(makeTranscript(sessionId)),
     subscribeEvents: vi.fn().mockImplementation(async function* () {}),
     createSession: vi.fn(),
     submitPrompt: vi.fn(),
@@ -95,7 +96,7 @@ function makeProvider(
     diagnostics: {
       getStatistics: vi
         .fn()
-        .mockResolvedValue({ ...diagnosticStats, sessionId: 's0' }),
+        .mockResolvedValue({ ...diagnosticStats, sessionId }),
       getContextUsage: vi.fn(),
       getResources: vi.fn(),
       listAgentTrace: vi.fn(),
@@ -138,16 +139,17 @@ describe('ManagedSessionsPage usage & time wiring', () => {
 
   async function render(
     provider: ManagedAgentProvider,
-    extraProps: { hostSessionOnly?: boolean } = {},
+    extraProps: { hostSessionOnly?: boolean; sessionId?: string } = {},
   ) {
+    const { sessionId = 's0', ...rest } = extraProps;
     await act(async () => {
       root.render(
         <I18nProvider language="en">
           <ManagedSessionsPage
-            sessionId="s0"
+            sessionId={sessionId}
             onSelectSession={vi.fn()}
             managedAgentProvider={provider}
-            {...extraProps}
+            {...rest}
           />
         </I18nProvider>,
       );
@@ -292,5 +294,27 @@ describe('ManagedSessionsPage usage & time wiring', () => {
       await flush();
     });
     expect(tabs()[0]).toContain('Usage & Time');
+  });
+
+  it('never offers the previous session capabilities while the next summary loads', async () => {
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeSummary('s0', { artifacts: true, diagnostics: true }),
+      )
+      .mockImplementation(
+        () =>
+          new Promise<ManagedAgentSessionSummary>(() => {
+            // Session B's summary stays in flight for the whole window.
+          }),
+      );
+    const provider = makeProvider(getSession);
+    await render(provider, { hostSessionOnly: true });
+    expect(buttonByText('Toggle right panel')).toBeTruthy();
+
+    // Switch to a session whose summary has not arrived: the header toggle
+    // must not flash availability from the previous session's capabilities.
+    await render(provider, { sessionId: 's1', hostSessionOnly: true });
+    expect(buttonByText('Toggle right panel')).toBeUndefined();
   });
 });

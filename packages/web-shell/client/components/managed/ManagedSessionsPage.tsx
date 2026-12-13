@@ -743,18 +743,30 @@ function ManagedSessionsContent({
   // Revision bumps briefly drop the summary while the panel stays mounted;
   // keep the last known capabilities so the open tab and its gates survive
   // the reload window instead of falling back to provider-wide readers.
-  const lastCapabilitiesRef = useRef<
-    ManagedAgentSessionSummary['capabilities'] | undefined
-  >(undefined);
-  useEffect(() => {
-    lastCapabilitiesRef.current = undefined;
-  }, [provider, sessionId]);
+  // The owner keys ride in the ref and are matched at render time: an
+  // effect-only clear would leave the previous session's capabilities
+  // readable in the synchronous first frame of a session switch.
+  const lastCapabilitiesRef = useRef<{
+    provider: ManagedAgentProvider;
+    sessionId: string;
+    capabilities: ManagedAgentSessionSummary['capabilities'];
+  } | null>(null);
   useEffect(() => {
     if (summary && summary.sessionId === sessionId)
-      lastCapabilitiesRef.current = summary.capabilities;
-  }, [summary, sessionId]);
+      lastCapabilitiesRef.current = {
+        provider,
+        sessionId,
+        capabilities: summary.capabilities,
+      };
+  }, [summary, sessionId, provider]);
+  const knownCapabilities = lastCapabilitiesRef.current;
   const panelCapabilities =
-    summary?.capabilities ?? lastCapabilitiesRef.current;
+    summary?.capabilities ??
+    (knownCapabilities &&
+    knownCapabilities.provider === provider &&
+    knownCapabilities.sessionId === sessionId
+      ? knownCapabilities.capabilities
+      : undefined);
   // The right panel hosts capability-gated contributions (tool results,
   // usage & time); either capability keeps it reachable. A transient failed
   // summary read must not unmount the panel: the usage tab surfaces its own
