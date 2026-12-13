@@ -469,6 +469,15 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **664 通过 / 0 失败 / 0 跳过**（claims 32 → 36）；真实隔离 `qwen serve` rig 在重建 dist 上 **4/4 链 exit 0**，跑前已确认 `isProvableGitDir` 存在；棘轮 **4278 生产文件 / 35 pin**；diff-scoped `check-test-file-size` **red = []**；两个改动文件 Prettier 与 ESLint 均净；`hosted-process-ci.test.js` **103/103**。
 - **残余不变：** `core.worktree` 配置覆盖分歧（§5.11）与 R5-12 仅由真实链覆盖的双 SIGTERM 重试仍成立；`sessionService.ts` 零余量状态（§5.13）不变。
 
+### 5.16 R12 — commondir 空白子句获得自己的判别夹具（`d470deb91026` 历史快照）
+
+第 15 轮验证（`bff2f310`）实测出的是覆盖缺口而非行为缺陷：`commondir !== commondir.trim()` 子句承重但未被钉住。其两项测量在此复现：只去掉该子句时 36 条 claims 用例全绿，而一个 git 拒绝的形状翻转为「接受并发布 claim」；且 `R9-10`/`R9-13` 在还原对照谓词上同样通过——因为在**真实 linked worktree** 的 gitdir 上，每工作树目录没有 `objects/`/`refs/`，结构校验先回退给 git，拒绝来自另一个理由。
+
+- **夹具：** `R9-15` 构造判别形状——`.git` **目录**带合法 `HEAD`、`objects/`、`refs/`，以及**带空白**的 `commondir`（`" ../..\n"`），其归一化目标解析回同一个 gitdir。结构校验与 git 向上查找都不会拒绝它，只有空白子句会。断言 git 拒绝或指向别的 gitdir、采集拒绝、不发布 claim 目录。claims 套件 **37/37**。
+- **子句隔离，三行全杀：** `G1` 只去 trim 比较 → **仅 R9-15**；`G2` 只去非空检查 → **仅 R9-11**；`G3` 去掉整个内容检查 → R9-11 与 R9-15。逐行字节还原并校验 SHA-256。§5.15 只点名 `isFile` 冗余的披露据此扩展：内容检查的两个子句现各自独立被见证。
+- **门禁：** 精确 26 文件矩阵 **665 通过 / 0 失败 / 0 跳过**（claims 36 → 37）；`check:serve-boundary` **PASS**（58 导入 / 58 allowlist）；棘轮 **4278 文件 / 35 pin**；diff-scoped `check-test-file-size` **red = []**；Prettier 净。 生产代码自 `7217f3320436` 未变，故 §5.15 的 rig 与变异证据仍描述已交付谓词；本轮只新增测试。
+- **本轮同时闭合：** `bff2f310` 上自引的 `check:serve-boundary` 红——R9-14 从 `cli/src/test-utils` 导入 `arePermissionBitsEnforced`，被 #19476 边界门禁禁止于 serve 侧。现改从兄弟 residue 套件已在用的 `@qwen-code/serve/support/test-utils/permission-bits.js` 导入，未扩 allowlist。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不
