@@ -608,6 +608,8 @@ export async function deleteDaemonSessions(params: {
   requireIdle?: boolean;
   assertCanMutate?: () => void;
   runtimeWorkspaceCwd?: string;
+  isClaimWorkspaceActive?: (workspaceCwd: string) => boolean;
+  workspaceRegistry?: WorkspaceRegistry;
   onError?: (entry: {
     phase: DaemonDeleteErrorPhase;
     sessionId: string;
@@ -623,6 +625,8 @@ export async function deleteDaemonSessions(params: {
     requireIdle = false,
     assertCanMutate,
     runtimeWorkspaceCwd,
+    isClaimWorkspaceActive = () => false,
+    workspaceRegistry,
     onError,
   } = params;
   const uniqueSessionIds = [
@@ -686,6 +690,11 @@ export async function deleteDaemonSessions(params: {
       const ownership = await verifyWorktreeCleanupOwnership(
         cleanupPlan,
         isSessionLive,
+        undefined,
+        [],
+        isClaimWorkspaceActive,
+        false,
+        workspaceRegistry,
       );
       if (!ownership.ok) {
         logWorktreeCleanupPreserve(sessionId, ownership.reason);
@@ -698,7 +707,23 @@ export async function deleteDaemonSessions(params: {
         if (ownership.ok) {
           try {
             assertCanMutate?.();
-            await executeWorktreeCleanup(cleanupPlan);
+            await executeWorktreeCleanup(cleanupPlan, {
+              beforePhysicalRemoval: async () => {
+                const finalOwnership = await verifyWorktreeCleanupOwnership(
+                  cleanupPlan,
+                  isSessionLive,
+                  undefined,
+                  [],
+                  isClaimWorkspaceActive,
+                  true,
+                  workspaceRegistry,
+                );
+                if (!finalOwnership.ok) {
+                  logWorktreeCleanupPreserve(sessionId, finalOwnership.reason);
+                }
+                return finalOwnership.ok;
+              },
+            });
           } catch (error) {
             // The capture and its anchor may already be committed: a cleanup
             // failure must never delete the only restorable copy of work.
