@@ -2475,4 +2475,20 @@ describe('settings validation and scope-policy catalog parity', () => {
       }
     }
   });
+
+  it('localizes managed.result.downloadTooLarge across every supported language', () => {
+    const key = 'managed.result.downloadTooLarge';
+    const en = getTranslator('en')(key, { limit: '16 MiB' });
+    expect(en).not.toBe(key);
+    expect(en).toContain('16 MiB');
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const translated = getTranslator(language)(key, { limit: '16 MiB' });
+      expect(translated).not.toBe(key);
+      expect(translated).not.toBe(en);
+      expect(translated).toContain('16 MiB');
+      if (language === 'zh-TW') {
+        expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+      }
+    }
+  });
 });

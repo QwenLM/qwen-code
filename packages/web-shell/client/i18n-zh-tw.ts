@@ -322,6 +322,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.unavailable': '儲存的位元組當前不可用。',
   'managed.result.downloadUnsupported':
     '此瀏覽器需要宿主接入，才能儲存流式下載。',
+  'managed.result.downloadTooLarge': (v) =>
+    `超過 ${v?.limit ?? ''} 的輸出需要支援流式下載的瀏覽器或宿主環境。`,
   'managed.result.previous': '上一頁',
   'managed.result.next': '下一頁',
   'managed.result.expired': '此輸出版本已過期。',
