@@ -144,13 +144,9 @@ final class AgentSessionPolicies {
             String tenantId, String agentId) {
         AgentPin pin = resolveAgentPin(tenantId, agentId, null, true);
         return new WebShellSessionOptions(
-                pin.approvalMode(), availableApprovalModes(pin),
+                pin.approvalMode(), availableApprovalModes(pin, false),
                 !pin.hooks() && !pin.mcp() && (WorkspaceToolProfiles.FILES.equals(pin.toolProfile())
                         || WorkspaceToolProfiles.isPublicShell(pin.toolProfile())), false);
-    }
-
-    static List<String> availableApprovalModes(AgentPin pin) {
-        return availableApprovalModes(pin, false);
     }
 
     static List<String> availableApprovalModes(AgentPin pin, boolean approvalSelectionSupported) {
