@@ -27,6 +27,14 @@ import {
   selectWorkspaceDaemon,
 } from './daemon-workspace.js';
 
+const RECORD_STARTED_AT = '2026-12-13T00:00:00.000Z';
+// The default record names this live test process, so the alive filter needs a
+// start time that matches its fixed `startedAt`. Tests that exercise identity
+// override this seam deliberately.
+const LIVE_PROCESS_DEPS = {
+  processStartedAt: () => Date.parse(RECORD_STARTED_AT),
+};
+
 function makeRecord(
   overrides: Partial<DaemonDiscoveryRecord> = {},
 ): DaemonDiscoveryRecord {
@@ -39,7 +47,7 @@ function makeRecord(
     workspaces: ['/tmp/primary'],
     startupWorkspaces: ['/tmp/primary'],
     primaryWorkspace: '/tmp/primary',
-    startedAt: '2026-12-13T00:00:00.000Z',
+    startedAt: RECORD_STARTED_AT,
     auth: 'none',
     ...overrides,
   };
@@ -126,7 +134,10 @@ describe('qwen daemon workspace command', () => {
       const second = makeEntry({ port: 4171, pid: 101 });
 
       expect(() =>
-        selectWorkspaceDaemon([first, second], { isAlive: () => true }),
+        selectWorkspaceDaemon([first, second], {
+          isAlive: () => true,
+          processStartedAt: () => Date.parse(RECORD_STARTED_AT),
+        }),
       ).toThrow(/More than one running daemon.*4170, 4171/);
     });
 
@@ -315,7 +326,7 @@ describe('qwen daemon workspace command', () => {
 
       await handleDaemonWorkspaceList(
         { port: 4170 },
-        { discoveryDir: tmpDir, fetchImpl, env: {} },
+        { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
       );
 
       // Pin the request itself, like the sibling add/remove tests: a wrong path
@@ -352,7 +363,7 @@ describe('qwen daemon workspace command', () => {
 
       await handleDaemonWorkspaceList(
         { port: 4170, json: true },
-        { discoveryDir: tmpDir, fetchImpl, env: {} },
+        { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
       );
 
       expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -395,7 +406,13 @@ describe('qwen daemon workspace command', () => {
           persist: false,
           token: 'secret-tok',
         },
-        { discoveryDir: tmpDir, cwd: tmpDir, fetchImpl, env: {} },
+        {
+          discoveryDir: tmpDir,
+          ...LIVE_PROCESS_DEPS,
+          cwd: tmpDir,
+          fetchImpl,
+          env: {},
+        },
       );
 
       expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -433,7 +450,13 @@ describe('qwen daemon workspace command', () => {
 
       await handleDaemonWorkspaceAdd(
         { port: 4170, path: './repo' },
-        { discoveryDir: tmpDir, cwd: tmpDir, fetchImpl, env: {} },
+        {
+          discoveryDir: tmpDir,
+          ...LIVE_PROCESS_DEPS,
+          cwd: tmpDir,
+          fetchImpl,
+          env: {},
+        },
       );
 
       const out = stdoutLines.join('');
@@ -459,7 +482,7 @@ describe('qwen daemon workspace command', () => {
 
       await handleDaemonWorkspaceRemove(
         { port: 4170, workspace: 'ws-startup', force: false },
-        { discoveryDir: tmpDir, fetchImpl, env: {} },
+        { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
       );
 
       const [url, init] = fetchImpl.mock.calls[0]!;
@@ -493,7 +516,7 @@ describe('qwen daemon workspace command', () => {
       await expect(
         handleDaemonWorkspaceRemove(
           { port: 4170, workspace: 'ws-busy' },
-          { discoveryDir: tmpDir, fetchImpl, env: {} },
+          { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
         ),
       ).rejects.toMatchObject({
         name: DaemonWorkspaceCommandError.name,
@@ -520,7 +543,7 @@ describe('qwen daemon workspace command', () => {
       await expect(
         handleDaemonWorkspaceRemove(
           { port: 4170, workspace: 'ws-mgmt' },
-          { discoveryDir: tmpDir, fetchImpl, env: {} },
+          { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
         ),
       ).rejects.toThrow(/workspaceRuntime=1/);
     });
@@ -534,7 +557,7 @@ describe('qwen daemon workspace command', () => {
       await expect(
         handleDaemonWorkspaceList(
           { port: 4170 },
-          { discoveryDir: tmpDir, fetchImpl, env: {} },
+          { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
         ),
       ).rejects.toThrow(
         /returned a non-JSON response \(HTTP 200\); is it still a qwen daemon\?/,
@@ -543,7 +566,7 @@ describe('qwen daemon workspace command', () => {
 
     it('names the unverified listener identity instead of blaming an env token the operator already set', async () => {
       writeDaemonDiscovery(
-        makeRecord({ port: 4170, auth: 'bearer', pid: 999999 }),
+        makeRecord({ port: 4170, auth: 'bearer', pid: process.pid }),
         tmpDir,
       );
       const fetchImpl = vi.fn<typeof fetch>();
@@ -553,6 +576,7 @@ describe('qwen daemon workspace command', () => {
           { port: 4170 },
           {
             discoveryDir: tmpDir,
+            ...LIVE_PROCESS_DEPS,
             fetchImpl,
             env: { QWEN_SERVER_TOKEN: 'env-secret' },
             identityVerified: () => false,
@@ -565,7 +589,7 @@ describe('qwen daemon workspace command', () => {
 
     it('keeps the generic 401 guidance when no ambient token exists to withhold', async () => {
       writeDaemonDiscovery(
-        makeRecord({ port: 4170, auth: 'bearer', pid: 999999 }),
+        makeRecord({ port: 4170, auth: 'bearer', pid: process.pid }),
         tmpDir,
       );
       const fetchImpl = vi
@@ -577,6 +601,7 @@ describe('qwen daemon workspace command', () => {
           { port: 4170 },
           {
             discoveryDir: tmpDir,
+            ...LIVE_PROCESS_DEPS,
             fetchImpl,
             env: {},
             readToken: () => undefined,
@@ -585,6 +610,113 @@ describe('qwen daemon workspace command', () => {
         ),
       ).rejects.toThrow(/Authentication required/);
       expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+
+    it('withholds the ambient token through the DEFAULT identity verifier (no injected override)', async () => {
+      // The process is alive and addressable, but its start time cannot be
+      // established: selection keeps the record (matchesRecord tolerates an
+      // unknown start) while the identity verifier refuses it. Nothing here
+      // stubs identityVerified, so this pins the production default wiring.
+      writeDaemonDiscovery(
+        makeRecord({ port: 4170, auth: 'bearer', pid: process.pid }),
+        tmpDir,
+      );
+      const fetchImpl = vi.fn<typeof fetch>();
+
+      await expect(
+        handleDaemonWorkspaceList(
+          { port: 4170 },
+          {
+            discoveryDir: tmpDir,
+            fetchImpl,
+            env: { QWEN_SERVER_TOKEN: 'env-secret' },
+            pidNamespace: () => undefined,
+            processStartedAt: () => undefined,
+          },
+        ),
+      ).rejects.toThrow(/listener identity unverified/);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('refuses a stale record on --port even with an explicit --token, and never sends a token to an auth=none record', async () => {
+      writeDaemonDiscovery(
+        makeRecord({ port: 4170, auth: 'bearer', pid: 999999 }),
+        tmpDir,
+      );
+      const fetchImpl = vi.fn<typeof fetch>();
+
+      await expect(
+        handleDaemonWorkspaceRemove(
+          { port: 4170, workspace: 'ws-x', token: 'operator-token' },
+          {
+            discoveryDir: tmpDir,
+            ...LIVE_PROCESS_DEPS,
+            fetchImpl,
+            env: {},
+            isAlive: () => false,
+            pidNamespace: () => 'pid:[1]',
+          },
+        ),
+      ).rejects.toThrow(/No running daemon is registered on port 4170/);
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      // auth=none: an explicit token is not forwarded either (attach parity).
+      expect(
+        resolveDaemonWorkspaceToken(makeRecord({ auth: 'none' }), {
+          token: 'operator-token',
+          env: {},
+        }),
+      ).toBeUndefined();
+    });
+
+    it('scrubs ANSI/OSC sequences from daemon-supplied list text', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({
+          workspaces: [
+            {
+              id: 'ws-1',
+              cwd: '/tmp/\u001b[31mred\u001b[0m',
+              displayName: 'evil\u001b]0;pwned\u0007name',
+              primary: false,
+              trusted: true,
+              removable: true,
+            },
+          ],
+        }),
+      );
+
+      await handleDaemonWorkspaceList(
+        { port: 4170 },
+        { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
+      );
+
+      const out = stdoutLines.join('');
+      expect(out).not.toContain('\u001b');
+      expect(out).not.toContain('\u0007');
+      expect(out).toContain('ws-1');
+    });
+
+    it('forwards --force in the DELETE body and prints the forced suffix', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({
+          removed: true,
+          workspaceId: 'ws-forced',
+          workspaceCwd: '/tmp/forced',
+          forced: true,
+          persistedRegistrationRemoved: false,
+        }),
+      );
+
+      await handleDaemonWorkspaceRemove(
+        { port: 4170, workspace: 'ws-forced', force: true },
+        { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
+      );
+
+      const [, init] = fetchImpl.mock.calls[0]!;
+      expect(JSON.parse(String(init?.body))).toEqual({ force: true });
+      expect(stdoutLines.join('')).toContain('(forced)');
     });
 
     it('reports authentication guidance on HTTP 401', async () => {
@@ -598,6 +730,7 @@ describe('qwen daemon workspace command', () => {
           { port: 4170 },
           {
             discoveryDir: tmpDir,
+            ...LIVE_PROCESS_DEPS,
             fetchImpl,
             env: {},
             readToken: () => undefined,

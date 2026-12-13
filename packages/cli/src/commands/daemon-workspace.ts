@@ -19,7 +19,10 @@ import {
 import {
   listenerIdentityVerified,
   pidResolvableHere,
+  processStartMatchesRecord,
+  processStartTime,
 } from '../serve/daemon-identity.js';
+import { sanitizeTerminalText } from '../ui/utils/textUtils.js';
 import {
   ignoreBrokenPipe,
   writeStderrLine,
@@ -101,6 +104,7 @@ export interface DaemonWorkspaceRuntimeDeps {
   fetchImpl?: typeof fetch;
   isAlive?: (pid: number) => boolean;
   pidNamespace?: () => string | undefined;
+  processStartedAt?: (pid: number) => number | undefined;
   readToken?: (port: number, pid: number, dir?: string) => string | undefined;
   identityVerified?: (record: DaemonDiscoveryRecord) => boolean;
 }
@@ -126,12 +130,22 @@ export class DaemonWorkspaceCommandError extends Error {
   }
 }
 
+/**
+ * Daemon-supplied text reaches an operator terminal, so it gets the same
+ * ANSI/VT/C0/bidi scrub `attach` applies: a wrong or hostile listener can put
+ * escape sequences in an error body, a display name, or a path.
+ */
+function sanitizeDaemonText(value: string): string {
+  return sanitizeTerminalText(value).replace(/[\t\n]/g, '');
+}
+
 export function selectWorkspaceDaemon(
   entries: readonly DaemonDiscoveryEntry[],
   options: {
     port?: number;
     isAlive?: (pid: number) => boolean;
     pidNamespace?: string;
+    processStartedAt?: (pid: number) => number | undefined;
   } = {},
 ): DaemonDiscoveryEntry {
   const { port } = options;
@@ -143,11 +157,26 @@ export function selectWorkspaceDaemon(
       '--port must be an integer from 1 to 65535.',
     );
   }
+  const aliveCheck = options.isAlive ?? isProcessAlive;
+  const localNs = options.pidNamespace;
+  const startedAt = options.processStartedAt ?? processStartTime;
+  // Filter before honoring --port, like `selectAttachRecord`: an explicit
+  // --token is sent unconditionally, so a stale record whose port has been
+  // rebound must never reach the request leg at all.
+  const live = entries.filter(({ record }) => {
+    // A pid from a namespace we cannot address proves neither life nor death,
+    // so keep the record instead of reading its number as a local pid.
+    if (!pidResolvableHere(record, localNs)) return true;
+    return (
+      aliveCheck(record.pid) &&
+      processStartMatchesRecord(record.startedAt, startedAt(record.pid))
+    );
+  });
   if (port !== undefined) {
-    const matched = entries.filter(({ record }) => record.port === port);
+    const matched = live.filter(({ record }) => record.port === port);
     if (matched.length === 0) {
       throw new DaemonWorkspaceCommandError(
-        `No daemon is registered on port ${port} in this runtime directory.`,
+        `No running daemon is registered on port ${port} in this runtime directory.`,
       );
     }
     if (matched.length > 1) {
@@ -162,14 +191,6 @@ export function selectWorkspaceDaemon(
       'No daemon is registered in this runtime directory. Start one with `qwen daemon start` or `qwen serve`.',
     );
   }
-  const aliveCheck = options.isAlive ?? isProcessAlive;
-  const localNs = options.pidNamespace;
-  const live = entries.filter(({ record }) => {
-    // A pid from a namespace we cannot address proves neither life nor death,
-    // so keep the record instead of reading its number as a local pid.
-    if (!pidResolvableHere(record, localNs)) return true;
-    return aliveCheck(record.pid);
-  });
   if (live.length === 0) {
     throw new DaemonWorkspaceCommandError(
       'No running daemon is registered in this runtime directory. Start one with `qwen daemon start` or `qwen serve`.',
@@ -198,9 +219,9 @@ export function resolveDaemonWorkspaceToken(
   // matching `resolveAttachToken`. Ambient credentials are not: a stale record
   // can name a port an unrelated process has since bound, so they are only sent
   // to a bearer daemon whose listener identity we can actually verify.
+  if (record.auth !== 'bearer') return undefined;
   const explicit = options.token?.trim();
   if (explicit) return explicit;
-  if (record.auth !== 'bearer') return undefined;
   const verified = options.identityVerified ?? listenerIdentityVerified;
   if (!verified(record)) return undefined;
   const envToken = (options.env ?? process.env)['QWEN_SERVER_TOKEN']?.trim();
@@ -337,9 +358,9 @@ async function requestDaemonJson<T>(
     });
   } catch (error) {
     throw new DaemonWorkspaceCommandError(
-      `Failed to contact daemon at ${record.url}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `Failed to contact daemon at ${sanitizeDaemonText(record.url)}: ${sanitizeDaemonText(
+        error instanceof Error ? error.message : String(error),
+      )}`,
     );
   }
 
@@ -361,7 +382,7 @@ async function requestDaemonJson<T>(
     const errBody = (parsed ?? {}) as DaemonErrorPayload;
     const baseMessage =
       typeof errBody.error === 'string' && errBody.error.trim().length > 0
-        ? errBody.error
+        ? sanitizeDaemonText(errBody.error)
         : `Daemon returned HTTP ${response.status}`;
     if (errBody.code === 'workspace_busy' && errBody.activity) {
       const detail = formatBusyActivity(errBody.activity);
@@ -384,7 +405,7 @@ async function requestDaemonJson<T>(
 
   if (parsed === null || typeof parsed !== 'object') {
     throw new DaemonWorkspaceCommandError(
-      `Daemon at ${record.url} returned a non-JSON response (HTTP ${response.status}); is it still a qwen daemon?`,
+      `Daemon at ${sanitizeDaemonText(record.url)} returned a non-JSON response (HTTP ${response.status}); is it still a qwen daemon?`,
       { status: response.status },
     );
   }
@@ -406,9 +427,11 @@ export function formatWorkspaceListLines(
     if (!ws.trusted) flags.push('untrusted');
     if (ws.removable === true) flags.push('removable');
     else if (ws.removable === false && !ws.primary) flags.push('pinned');
-    const namePart = ws.displayName ? ` "${ws.displayName}"` : '';
+    const namePart = ws.displayName
+      ? ` "${sanitizeDaemonText(ws.displayName)}"`
+      : '';
     const flagPart = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
-    return `${ws.id}  ${ws.cwd}${namePart}${flagPart}`;
+    return `${sanitizeDaemonText(ws.id)}  ${sanitizeDaemonText(ws.cwd)}${namePart}${flagPart}`;
   });
 }
 
@@ -422,6 +445,7 @@ function resolveTarget(
     port: args.port,
     isAlive: deps.isAlive,
     pidNamespace: (deps.pidNamespace ?? currentPidNamespace)(),
+    processStartedAt: deps.processStartedAt,
   });
   const tokenOptions = {
     token: args.token,
@@ -537,7 +561,7 @@ export async function handleDaemonWorkspaceAdd(
   if (!persist) notes.push('ephemeral');
   const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
   writeStdoutLine(
-    `Added workspace ${result.id} (${result.cwd})${suffix} on port ${record.port}.`,
+    `Added workspace ${sanitizeDaemonText(result.id)} (${sanitizeDaemonText(result.cwd)})${suffix} on port ${record.port}.`,
   );
 }
 
@@ -565,7 +589,7 @@ export async function handleDaemonWorkspaceRemove(
   }
   const suffix = result.forced ? ' (forced)' : '';
   writeStdoutLine(
-    `Removed workspace ${result.workspaceId} (${result.workspaceCwd})${suffix} from port ${record.port}.`,
+    `Removed workspace ${sanitizeDaemonText(result.workspaceId)} (${sanitizeDaemonText(result.workspaceCwd)})${suffix} from port ${record.port}.`,
   );
   if (result.startup) {
     writeStderrLine(
