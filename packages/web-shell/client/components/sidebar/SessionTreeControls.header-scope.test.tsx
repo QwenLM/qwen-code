@@ -467,6 +467,21 @@ describe('header and details surfaces share one parent-navigation policy', () =>
     expect(
       resolveParentNavigationWorkspaceFacts({
         workspaces: [],
+        workspace: {
+          capabilities: { workspaces: [], workspaceCwd: '/ws' },
+        },
+        connection: {
+          capabilities: undefined,
+          workspaceCwd: '/conn',
+        },
+      }),
+    ).toEqual({
+      workspaceCatalogAdvertised: true,
+      primaryWorkspaceCwd: '/ws',
+    });
+    expect(
+      resolveParentNavigationWorkspaceFacts({
+        workspaces: [],
         workspace: { workspaceCwd: '/child-only' },
         connection: {},
       }),

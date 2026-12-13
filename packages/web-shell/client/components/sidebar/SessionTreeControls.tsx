@@ -465,7 +465,12 @@ export function useSidebarSessionTree(options: {
   return { tree, primaryActiveSessionId, activeSessionIdFor };
 }
 
-/** Chat-header parent breadcrumb, resolved from already-cached catalog pages. */
+/**
+ * Chat-header parent breadcrumb, resolved from already-cached catalog pages.
+ * The precomputed-facts signature is preserved for legacy callers without the
+ * full workspace context; supplying that context derives the same primitive
+ * facts through the shared helper instead.
+ */
 export function useHeaderParentSession(
   options: {
     enabled: boolean;

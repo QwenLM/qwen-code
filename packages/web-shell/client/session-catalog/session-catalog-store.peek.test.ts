@@ -264,6 +264,19 @@ describe('SessionCatalogStore.peekSessionSummary sessionId index', () => {
     }
   });
 
+  it('releases the index on dispose', async () => {
+    const store = new SessionCatalogStore(
+      clientServing(new Map([['/ws-a', [named('parent-a', '/ws-a')]]])),
+    );
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(store.peekSessionSummary('parent-a', '/ws-a')).toBeDefined();
+    expect(Reflect.get(store, 'peekIndex')).not.toBeNull();
+
+    store.dispose();
+
+    expect(Reflect.get(store, 'peekIndex')).toBeNull();
+  });
+
   it('rebuilds the index when a workspace is cached after the first peek', async () => {
     const client = clientServing(
       new Map([
