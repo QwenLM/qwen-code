@@ -277,3 +277,7 @@ advertise 工作区目录中」的父会话，因为它的守卫只在目录里�
   主工作区保留父会话导航。
 - 无目录 daemon 的子会话摘要 cwd 为空时，未缓存父会话在顶栏与详情面都归一化到相同的
   primary 导航目标。
+- 可选的当前 summary 未到达、但目录中带有有效 lineage 的 child 存在时，解析未缓存父会话仍
+  保留 connection cwd。SDK 子会话摘要仍要求 `workspaceCwd` 必需；这不是伪造缺失该字段的记录。
+- 真实侧栏的 `Session details` 对话框也能把空 cwd 的子会话导航到当前 primary，无需伪造父会话
+  摘要。

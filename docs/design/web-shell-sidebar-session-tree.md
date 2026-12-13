@@ -396,3 +396,10 @@ without offering navigation.
 - For an uncached parent of a catalog-less child whose summary cwd is empty,
   both surfaces resolve the same primary navigation target after
   normalization.
+- While the optional current-summary argument is unavailable but a valid
+  cached child carries lineage, its connection cwd is preserved for uncached
+  parent navigation. SDK child summaries still carry a required `workspaceCwd`;
+  this does not mean omitting that field from their records.
+- The real sidebar `Session details` dialog similarly resolves an empty child
+  cwd to the current primary target without inserting a fabricated parent
+  summary.
