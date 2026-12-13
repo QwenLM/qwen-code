@@ -59,6 +59,8 @@ for (const navigation of [true, false]) {
     page,
     baseURL,
   }, testInfo) => {
+    // These scenarios perform many CDP-measured viewport/geometry checks.
+    test.setTimeout(120_000);
     await page.setViewportSize({ width: 1600, height: 900 });
     const scenario = createWebShellDaemonScenario({
       events: Array.from({ length: 6 }, (_, index) => [
