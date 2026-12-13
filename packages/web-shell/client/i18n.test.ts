@@ -2489,3 +2489,30 @@ describe('environment sub-session catalog parity', () => {
     }
   });
 });
+
+describe('streaming token unit compact parity', () => {
+  it.each([
+    ['en', '20 tok'],
+    ['zh-CN', '20 tok'],
+    ['zh-TW', '20 tok'],
+    ['ru', '20 ток'],
+    ['ar', '20 رمز'],
+  ] as Array<[WebShellLanguage, string]>)(
+    'pins stream.tokens to the compact unit in %s so pluralization or long-unit drift cannot silently regress',
+    (language, expected) => {
+      const text = getTranslator(language)('stream.tokens', { count: 20 });
+      expect(text).toBe(expected);
+      expect(text).not.toContain('tokens');
+      expect(text).not.toContain('токен');
+    },
+  );
+
+  it.each([1, 2, 5, 21, 100])(
+    'keeps the Russian streaming token unit invariant across count %i without plural suffixes',
+    (count) => {
+      const text = getTranslator('ru')('stream.tokens', { count });
+      expect(text).toBe(`${count} ток`);
+      expect(text).not.toContain('токен');
+    },
+  );
+});

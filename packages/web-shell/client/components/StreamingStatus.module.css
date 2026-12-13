@@ -16,11 +16,6 @@
 }
 
 .label {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--streaming-label-color);
 }
 
@@ -29,11 +24,15 @@
    than forcing chips onto a second line, while `flex-grow: 1` + `max-width:
    max-content` lets the label expand to its natural width (and no wider) when
    space is available. Scoped to StreamingStatus so ManagedSessionProgress keeps
-   its natural intrinsic width in any host layout. */
+   its natural intrinsic width and wrapping in any host layout. */
 .status[data-web-shell-streaming-status] .label {
   flex: 1 1 80px;
   width: 80px;
   max-width: max-content;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .meta {
@@ -113,7 +112,8 @@
    is narrow (phones, side panels, narrow split panes). Scoped to
    `[data-web-shell-streaming-status]` so `ManagedSessionProgress` keeps its
    phase label, and resets `.label + .streamingMeta` so ultra-narrow views can
-   wrap metadata instead of overflowing. */
+   wrap metadata instead of overflowing. Container queries are within the
+   repository's browser floor (Chrome/Edge 118+, Safari 17.4+, Firefox 146+). */
 @supports (container-type: inline-size) {
   @container (max-width: 480px) {
     .status[data-web-shell-streaming-status] {
@@ -137,29 +137,5 @@
     .status[data-web-shell-streaming-status] .streamingMeta {
       font-size: 12px;
     }
-  }
-}
-
-@media (max-width: 520px) {
-  .status[data-web-shell-streaming-status] {
-    gap: 4px;
-  }
-
-  .status[data-web-shell-streaming-status] .label {
-    display: none;
-  }
-
-  .status[data-web-shell-streaming-status] .label + .streamingMeta {
-    flex: 0 1 auto;
-    white-space: normal;
-  }
-
-  .status[data-web-shell-streaming-status] .label + .streamingMeta::before,
-  .status[data-web-shell-streaming-status] .label + .streamingMeta::after {
-    content: none;
-  }
-
-  .status[data-web-shell-streaming-status] .streamingMeta {
-    font-size: 12px;
   }
 }

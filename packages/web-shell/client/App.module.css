@@ -1211,16 +1211,19 @@
 }
 
 @supports (container-type: inline-size) {
-  /* Query the enclosing .chatViewWrap / .chatPane container to tighten the
-     row's own gap when the composer row itself narrows (<= 480px). */
+  /* Tighten the row's column gap when the enclosing pane container narrows
+     (<= 520px). Because this rule styles `.composerStatusRow` itself, it
+     resolves against the ancestor pane container, not the row's own container. */
   @container (max-width: 520px) {
     .composerStatusRow {
       column-gap: 8px;
     }
   }
 
-  /* Once the background label hides inside a narrow row, return the status
-     line to its intrinsic width so chips wrap cleanly when space runs out. */
+  /* Once the background label hides inside a row <= 480px, return the status
+     line to its intrinsic width so chips wrap cleanly when space runs out.
+     This rule styles a child, so it resolves against `.composerStatusRow`'s
+     own inline-size container. */
   @container (max-width: 480px) {
     .composerStatusRow
       > [data-web-shell-streaming-status][data-has-background-label] {

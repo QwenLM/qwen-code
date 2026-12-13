@@ -30514,10 +30514,7 @@ export function App({
                             suppressFailedPromptRetryStreaming ? null : (
                               <StreamingStatus
                                 showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
-                                startedAt={
-                                  failedPromptRetry?.startedAt ??
-                                  activeTurnStartedAt
-                                }
+                                startedAt={failedPromptRetry?.startedAt ?? activeTurnStartedAt}
                                 hasActivePrompt={sessionHasActivePrompt}
                                 onCancel={() => {
                                   handleCancel();

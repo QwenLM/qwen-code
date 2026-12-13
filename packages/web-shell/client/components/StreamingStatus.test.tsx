@@ -262,7 +262,10 @@ describe('StreamingStatus response speed', () => {
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(container.textContent).toContain(`${chars / 4} tok`);
+      const metaText =
+        container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+      expect(metaText).toMatch(new RegExp(`\\b${chars / 4} tok\\b`));
+      expect(metaText).not.toContain('tokens');
       expect(container.textContent).toContain(rate);
     },
   );
@@ -274,7 +277,10 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(container.textContent).toContain('20 tok');
+    const metaText =
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+    expect(metaText).toMatch(/\b20 tok\b/);
+    expect(metaText).not.toContain('tokens');
     expect(container.textContent).not.toContain('t/s');
   });
 
@@ -286,7 +292,10 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(container.textContent).toContain('20 tok');
+    const metaText =
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+    expect(metaText).toMatch(/\b20 tok\b/);
+    expect(metaText).not.toContain('tokens');
     expect(container.textContent).not.toContain('t/s');
   });
 });
@@ -362,10 +371,11 @@ describe('StreamingStatus token estimate', () => {
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(container.textContent).toContain('↓ 20 tok');
-      expect(container.textContent).not.toContain('~');
       const tokenSpan = container.querySelector('span[title]');
       expect(tokenSpan?.textContent).toContain('20 tok');
+      expect(tokenSpan?.textContent).not.toContain('tokens');
+      expect(container.textContent).toContain('↓ 20 tok');
+      expect(container.textContent).not.toContain('~');
       expect(tokenSpan?.getAttribute('title')).toBe(
         'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
       );
@@ -617,10 +627,61 @@ describe('StreamingStatus and composer status row CSS contracts', () => {
         narrowHiddenSelectors.push(...rule.selectors);
       }
     });
-    expect(narrowHiddenSelectors.length).toBeGreaterThanOrEqual(2);
+    expect(narrowHiddenSelectors.length).toBeGreaterThanOrEqual(1);
     for (const selector of narrowHiddenSelectors) {
       expect(selector).toContain('[data-web-shell-streaming-status]');
     }
+  });
+
+  it('does not carry an unguarded viewport media fallback that drifts from the container threshold', () => {
+    const unguardedMediaSelectors: string[] = [];
+    streamingCss.walkRules((rule) => {
+      if (!rule.selectors.some((s) => s.includes('.label'))) return;
+      let parent = rule.parent;
+      let insideMedia = false;
+      let insideContainer = false;
+      let insideSupportsNotContainer = false;
+      while (parent && parent.type === 'atrule') {
+        const at = parent as AtRule;
+        if (at.name === 'media') insideMedia = true;
+        if (at.name === 'container') insideContainer = true;
+        if (
+          at.name === 'supports' &&
+          /not\s*\(\s*container-type/.test(at.params)
+        ) {
+          insideSupportsNotContainer = true;
+        }
+        parent = parent.parent;
+      }
+      if (insideMedia && !insideContainer && !insideSupportsNotContainer) {
+        unguardedMediaSelectors.push(...rule.selectors);
+      }
+    });
+    expect(unguardedMediaSelectors).toEqual([]);
+  });
+
+  it('scopes single-line ellipsis and width cap to StreamingStatus so ManagedSessionProgress keeps natural wrapping', () => {
+    const targetsLabel = (selector: string) =>
+      /(^|[\s>+~])\.label(:[a-z-]+)*$/.test(selector);
+    const unscopedEllipsisSelectors: string[] = [];
+    streamingCss.walkRules((rule) => {
+      const decls = declsOf(rule);
+      if (
+        decls.get('text-overflow') === 'ellipsis' ||
+        decls.get('white-space') === 'nowrap' ||
+        decls.has('width')
+      ) {
+        for (const selector of rule.selectors) {
+          if (
+            targetsLabel(selector) &&
+            !selector.includes('[data-web-shell-streaming-status]')
+          ) {
+            unscopedEllipsisSelectors.push(selector);
+          }
+        }
+      }
+    });
+    expect(unscopedEllipsisSelectors).toEqual([]);
   });
 
   it('establishes inline-size query containers on composerStatusRow and ChatPane footer', () => {

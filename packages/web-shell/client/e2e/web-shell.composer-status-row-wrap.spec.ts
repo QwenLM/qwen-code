@@ -316,7 +316,8 @@ test('keeps long peer background turn and shell chips on one line across desktop
     expect(g.label!.height).toBeLessThanOrEqual(26);
     expect(g.labelTruncated).toBe(true);
     expect(g.meta!.height).toBeLessThanOrEqual(24);
-    expect(g.metaText).toContain('tok');
+    expect(g.metaText).toMatch(/\b\d+ tok\b/);
+    expect(g.metaText).not.toContain('tokens');
     expect(g.trigger!.width).toBeGreaterThanOrEqual(21);
   }
 
