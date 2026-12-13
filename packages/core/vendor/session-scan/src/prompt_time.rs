@@ -1479,6 +1479,33 @@ pub(crate) fn cmd_scan_prompt_time(
     io::stdin()
         .read_to_end(&mut stdin_bytes)
         .map_err(PromptTimeScanError::Io)?;
+    let stop = AtomicBool::new(false);
+    cmd_scan_prompt_time_with_io(
+        target,
+        threads,
+        max_line_bytes,
+        max_index_bytes,
+        &stdin_bytes,
+        io::stdout(),
+        &stop,
+    )
+}
+
+pub(crate) fn cmd_scan_prompt_time_with_io<W: Write + Send>(
+    target: &str,
+    threads: usize,
+    max_line_bytes: usize,
+    max_index_bytes: usize,
+    stdin_bytes: &[u8],
+    sink: W,
+    stop: &AtomicBool,
+) -> Result<(), PromptTimeScanError> {
+    if target != "-" {
+        return Err(PromptTimeScanError::Usage(
+            "scan-prompt-time requires '-' as target and reads NDJSON requests from stdin"
+                .to_string(),
+        ));
+    }
 
     let mut requests: Vec<PromptTimeScanRequest> = Vec::new();
     for raw_line in stdin_bytes.split(|&b| b == b'\n') {
@@ -1490,7 +1517,10 @@ pub(crate) fn cmd_scan_prompt_time(
         requests.push(req);
     }
 
-    let mut writer = BufWriter::with_capacity(64 * 1024, io::stdout());
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut writer = BufWriter::with_capacity(64 * 1024, sink);
     if let Err(e) = writer
         .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
         .and_then(|()| writer.flush())
@@ -1514,8 +1544,6 @@ pub(crate) fn cmd_scan_prompt_time(
         return Ok(());
     }
 
-    let stop = AtomicBool::new(false);
-
     if requests.len() == 1 {
         let req = &requests[0];
         let outcome = scan_one_prompt_time_file(
@@ -1523,9 +1551,12 @@ pub(crate) fn cmd_scan_prompt_time(
             max_line_bytes,
             max_index_bytes,
             threads,
-            &stop,
+            stop,
             None,
         );
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if let Err(e) = write_prompt_time_result_line(&mut writer, &req.key, &outcome)
             .and_then(|()| writer.write_all(b"{\"type\":\"done\"}\n"))
             .and_then(|()| writer.flush())
@@ -1558,7 +1589,7 @@ pub(crate) fn cmd_scan_prompt_time(
         for _ in 0..worker_count {
             let reqs_ref = &requests;
             let next_ref = &next_idx;
-            let stop_ref = &stop;
+            let stop_ref = stop;
             let budget_ref = &batch_budget;
             let deferred_ref = &deferred;
             let out_ref = &out_mutex;
@@ -1625,7 +1656,10 @@ pub(crate) fn cmd_scan_prompt_time(
         }
         let req = &requests[idx];
         let outcome =
-            scan_one_prompt_time_file(req, max_line_bytes, max_index_bytes, 1, &stop, None);
+            scan_one_prompt_time_file(req, max_line_bytes, max_index_bytes, 1, stop, None);
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if let Err(e) = write_prompt_time_result_line(&mut writer, &req.key, &outcome)
             .and_then(|()| writer.flush())
         {
