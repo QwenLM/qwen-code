@@ -4546,6 +4546,14 @@ mod tests {
             text.push_str(&pad);
         }
         fs::write(&path, text).unwrap();
+        // Drop-based cleanup so a panicking assertion does not leave 16 MiB behind.
+        struct TempFixture(std::path::PathBuf);
+        impl Drop for TempFixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+        let _fixture = TempFixture(path.clone());
         let file = File::open(&path).unwrap();
         let len = file.metadata().unwrap().len();
         assert!(len >= USAGE_SINGLE_FILE_MT_MIN_BYTES);
@@ -4597,7 +4605,6 @@ mod tests {
             refused.is_none(),
             "a partially refused partition pool must request a sequential rescan"
         );
-        let _ = fs::remove_file(&path);
     }
 
     #[test]
