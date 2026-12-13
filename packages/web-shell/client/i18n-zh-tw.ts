@@ -322,6 +322,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.unavailable': '儲存的位元組當前不可用。',
   'managed.result.downloadUnsupported':
     '此瀏覽器需要宿主接入，才能儲存流式下載。',
+  'managed.result.downloadTooLarge': (v) =>
+    `超過 ${v?.limit ?? ''} 的輸出需要支援流式下載的瀏覽器或宿主環境。`,
   'managed.result.previous': '上一頁',
   'managed.result.next': '下一頁',
   'managed.result.expired': '此輸出版本已過期。',
@@ -5758,6 +5760,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.openSettings': '開啟設定',
   'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
+  'welcome.placeholder': '描述任務，或用 @ 引用檔案',
   'welcome.prompt': '你想構建什麼？',
   'welcome.taskSuggestions': '任務建議',
   'welcome.titlePrefix': '歡迎使用',
