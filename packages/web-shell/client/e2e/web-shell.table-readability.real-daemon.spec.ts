@@ -1,5 +1,21 @@
 import { expect, test, type Page } from './utils/test';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startRealDaemon } from './utils/real-daemon-server.mjs';
+
+// Local real-daemon rig: spawns a real `qwen serve` child process, which CI
+// visual lanes do not provide; skip there like the other real-server legs.
+test.skip(!!process.env.CI, 'local real-daemon rig, not available in CI');
+test.skip(
+  !existsSync(
+    resolve(
+      fileURLToPath(import.meta.url),
+      '../../../../../packages/cli/dist/index.js',
+    ),
+  ),
+  'cli dist not built; run npm run build first',
+);
 
 const TEXT_55 = 'Fifty-five character summary that wraps in narrow cells';
 const TEXT_65 =
