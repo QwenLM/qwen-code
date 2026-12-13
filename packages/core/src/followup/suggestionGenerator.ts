@@ -378,8 +378,7 @@ export async function generatePromptSuggestion(
     const useCache = cacheSafe?.model === model;
     const cacheSharingState = useCache
       ? 'true'
-      : cacheSafe ||
-          (cacheSafeSessionId !== undefined && cacheSafeSessionId === sessionId)
+      : cacheSafeSessionId !== undefined && cacheSafeSessionId === sessionId
         ? 'model_mismatch'
         : cacheSafeSessionId
           ? 'session_mismatch'
