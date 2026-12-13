@@ -509,6 +509,28 @@ describe('AcpHttpTransport', () => {
       transport.dispose();
     });
 
+    it('releases the body of an HTTP error from a connection reply stream', async () => {
+      const cancel = vi.fn();
+      const error = new Response(new ReadableStream({ cancel }), {
+        status: 503,
+      });
+      const { fetch } = initAwareFetch({
+        connectionIdHeader: 'conn-1',
+        subsequentReply: (req) =>
+          req.method === 'POST' ? new Response(null, { status: 202 }) : error,
+      });
+      const transport = new AcpHttpTransport('http://d', undefined, fetch);
+
+      try {
+        await expect(
+          transport.fetch('http://d/session', { method: 'POST', body: '{}' }),
+        ).rejects.toThrow('Connection SSE stream failed: HTTP 503');
+        expect(cancel).toHaveBeenCalledOnce();
+      } finally {
+        transport.dispose();
+      }
+    });
+
     it.each(['application/json', 'application/json, text/event-stream'])(
       'rejects connection replies with content type %s after a 202 request',
       async (contentType) => {

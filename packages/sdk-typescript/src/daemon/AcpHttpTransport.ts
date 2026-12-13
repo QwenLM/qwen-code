@@ -1268,6 +1268,7 @@ export class AcpHttpTransport implements DaemonTransport {
 
 function getReplyReader(res: Response, source: string) {
   if (!res.ok || !res.body) {
+    void res.body?.cancel().catch(() => {});
     throw new Error(`${source}: HTTP ${res.status} ${res.statusText}`);
   }
   // A proxy can return a 2xx HTML or JSON error page that will never send SSE frames.

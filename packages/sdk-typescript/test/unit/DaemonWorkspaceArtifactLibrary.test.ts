@@ -179,23 +179,26 @@ describe('WorkspaceDaemonClient artifactLibrary', () => {
     ]);
   });
 
-  it('rejects a non-SSE 200 response on artifactLibraryStream with SseFramingError', async () => {
-    const fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ v: 1, sessions: [], errors: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    );
-    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+  it.each(['application/json', 'text/plain; note="text/event-stream"'])(
+    'rejects a non-SSE 200 response with content type %j',
+    async (contentType) => {
+      const fetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ v: 1, sessions: [], errors: [] }), {
+          status: 200,
+          headers: { 'Content-Type': contentType },
+        }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
 
-    await expect(async () => {
-      for await (const _ of client
-        .workspaceById('ws-1')
-        .artifactLibraryStream()) {
-        // unreachable
-      }
-    }).rejects.toThrow(SseFramingError);
-  });
+      await expect(async () => {
+        for await (const _ of client
+          .workspaceById('ws-1')
+          .artifactLibraryStream()) {
+          // unreachable
+        }
+      }).rejects.toThrow(SseFramingError);
+    },
+  );
 
   it('maps pre-stream 503 sse_connection_limit_exceeded and 409 artifact_library_unavailable to DaemonHttpError', async () => {
     const fetch = vi
