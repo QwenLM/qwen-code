@@ -465,7 +465,7 @@ export function resolveGhBinary(
  * install path names the host's HOME, so it must never leave the process. The
  * bare name carries no layout and needs no field.
  */
-function fallbackBinaryField(
+export function fallbackBinaryField(
   env: Readonly<Record<string, string | undefined>>,
   gitRoot: string,
 ): { binary?: string } {
@@ -1192,7 +1192,7 @@ async function runGhRaw(
  * and ghErrorMessage reports gh's diagnostic from it instead of Node's
  * "Command failed: <argv>" message.
  */
-async function runGh(
+export async function runGh(
   args: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
@@ -1609,7 +1609,7 @@ export function pullRequestViewUrl(url: string): string | undefined {
 }
 
 /** Why `cwd` cannot host a `gh pr view`, or undefined when it can. */
-function viewWorkingDirectoryProblem(
+export function viewWorkingDirectoryProblem(
   cwd: string,
 ): { reason: 'cwd_missing' | 'cwd_unusable'; message: string } | undefined {
   let isDirectory: boolean;

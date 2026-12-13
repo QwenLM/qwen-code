@@ -60,11 +60,17 @@ export type {
 export type {
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
+  DaemonSessionPrBlockingReview,
+  DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
+  DaemonSessionPrDismissReviewOptions,
+  DaemonSessionPrDismissReviewResult,
   DaemonSessionPrInfo,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
   DaemonSessionPrRole,
+  DaemonSessionPrUpdateBranchOptions,
+  DaemonSessionPrUpdateBranchResult,
 } from './session-pr-types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';

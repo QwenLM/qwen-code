@@ -197,6 +197,7 @@ import {
   parseSessionPrBody,
 } from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
+import { registerSessionPrActionsRoutes } from './session-pr-actions-route.js';
 import {
   HiddenRestartRecoverySessionError,
   isOversizedReplayRejection,
@@ -11251,6 +11252,12 @@ export function registerSessionRoutes(
   );
 
   registerSessionPrRefreshRoute(app, {
+    mutate,
+    requireTrustedRuntimeForWorkspaceRoute,
+    sendBridgeError,
+  });
+
+  registerSessionPrActionsRoutes(app, {
     mutate,
     requireTrustedRuntimeForWorkspaceRoute,
     sendBridgeError,

@@ -8,8 +8,14 @@ import type { DaemonClient } from './DaemonClient.js';
 import type {
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
+  DaemonSessionPrBlockingReview,
+  DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
+  DaemonSessionPrDismissReviewOptions,
+  DaemonSessionPrDismissReviewResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrUpdateBranchOptions,
+  DaemonSessionPrUpdateBranchResult,
   SessionMetadataResult,
 } from './types.js';
 
@@ -69,6 +75,153 @@ export async function refreshWorkspaceSessionPr(
     throw new Error('Daemon returned an invalid refreshed pull request');
   }
   return pr;
+}
+
+const HEAD_SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
+const REVIEW_ID_PATTERN = /^[1-9]\d{0,24}$/;
+
+function isDaemonSessionPrBlockingReview(
+  value: unknown,
+): value is DaemonSessionPrBlockingReview {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v['id'] === 'string' &&
+    REVIEW_ID_PATTERN.test(v['id']) &&
+    typeof v['author'] === 'string' &&
+    v['author'].length > 0 &&
+    v['author'].length <= 100 &&
+    !hasControlCharacter(v['author']) &&
+    isTimestamp(v['submittedAt']) &&
+    (v['commitSha'] === undefined ||
+      (typeof v['commitSha'] === 'string' &&
+        HEAD_SHA_PATTERN.test(v['commitSha']))) &&
+    (v['bodyExcerpt'] === undefined ||
+      (typeof v['bodyExcerpt'] === 'string' &&
+        v['bodyExcerpt'].length <= 512 &&
+        !hasControlCharacter(v['bodyExcerpt'])))
+  );
+}
+
+/** Update a bound pull request's head branch via server-side merge. */
+export async function updateWorkspaceSessionPrBranch(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+  options?: DaemonSessionPrUpdateBranchOptions,
+): Promise<DaemonSessionPrUpdateBranchResult> {
+  const payload =
+    options?.expectedHeadSha !== undefined
+      ? { expectedHeadSha: options.expectedHeadSha }
+      : {};
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/update-branch`,
+    'POST /workspaces/:workspace/session/:id/prs/:number/update-branch',
+    { method: 'POST', body: payload, mode: 'rest' },
+  );
+  if (typeof body !== 'object' || body === null) {
+    throw new Error('Daemon returned an invalid PR branch update response');
+  }
+  const v = body as Record<string, unknown>;
+  const pr = v['pr'];
+  if (
+    v['updated'] !== true ||
+    typeof v['message'] !== 'string' ||
+    (pr !== undefined && (!isDaemonSessionPrInfo(pr) || pr.number !== prNumber))
+  ) {
+    throw new Error('Daemon returned an invalid PR branch update response');
+  }
+  return {
+    updated: true,
+    message: v['message'],
+    ...(pr !== undefined ? { pr } : {}),
+  };
+}
+
+/** List live active `CHANGES_REQUESTED` reviews on a bound pull request. */
+export async function listWorkspaceSessionPrBlockingReviews(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+): Promise<DaemonSessionPrBlockingReviewsResult> {
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/blocking-reviews`,
+    'GET /workspaces/:workspace/session/:id/prs/:number/blocking-reviews',
+    { method: 'GET', mode: 'rest' },
+  );
+  if (typeof body !== 'object' || body === null) {
+    throw new Error('Daemon returned an invalid PR blocking reviews response');
+  }
+  const v = body as Record<string, unknown>;
+  const state = v['state'];
+  const reviews = v['reviews'];
+  if (
+    (state !== 'open' && state !== 'merged' && state !== 'closed') ||
+    !Array.isArray(reviews) ||
+    !reviews.every(isDaemonSessionPrBlockingReview) ||
+    (v['headSha'] !== undefined &&
+      (typeof v['headSha'] !== 'string' ||
+        !HEAD_SHA_PATTERN.test(v['headSha']))) ||
+    (v['viewerLogin'] !== undefined &&
+      (typeof v['viewerLogin'] !== 'string' ||
+        v['viewerLogin'].length === 0 ||
+        v['viewerLogin'].length > 100 ||
+        hasControlCharacter(v['viewerLogin']))) ||
+    (v['truncated'] !== undefined && typeof v['truncated'] !== 'boolean')
+  ) {
+    throw new Error('Daemon returned an invalid PR blocking reviews response');
+  }
+  return {
+    state,
+    reviews,
+    ...(typeof v['headSha'] === 'string' ? { headSha: v['headSha'] } : {}),
+    ...(typeof v['viewerLogin'] === 'string'
+      ? { viewerLogin: v['viewerLogin'] }
+      : {}),
+    ...(v['truncated'] === true ? { truncated: true } : {}),
+  };
+}
+
+/** Dismiss one active review on a bound pull request with a required reason. */
+export async function dismissWorkspaceSessionPrReview(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+  reviewId: string,
+  options: DaemonSessionPrDismissReviewOptions,
+): Promise<DaemonSessionPrDismissReviewResult> {
+  const trimmedReviewId = reviewId.trim();
+  if (!REVIEW_ID_PATTERN.test(trimmedReviewId)) {
+    throw new Error('reviewId must be a positive numeric GitHub review id');
+  }
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/reviews/${encodeURIComponent(trimmedReviewId)}/dismiss`,
+    'POST /workspaces/:workspace/session/:id/prs/:number/reviews/:reviewId/dismiss',
+    { method: 'POST', body: { message: options.message }, mode: 'rest' },
+  );
+  if (typeof body !== 'object' || body === null) {
+    throw new Error('Daemon returned an invalid PR review dismissal response');
+  }
+  const v = body as Record<string, unknown>;
+  const pr = v['pr'];
+  if (
+    v['dismissed'] !== true ||
+    v['reviewId'] !== trimmedReviewId ||
+    (pr !== undefined && (!isDaemonSessionPrInfo(pr) || pr.number !== prNumber))
+  ) {
+    throw new Error('Daemon returned an invalid PR review dismissal response');
+  }
+  return {
+    dismissed: true,
+    reviewId: trimmedReviewId,
+    ...(pr !== undefined ? { pr } : {}),
+  };
 }
 
 // Mirrors the bridge's hasControlCharacter (ESLint forbids control-char

@@ -27,9 +27,12 @@ import type {
   DaemonSessionTitleSuggestionResult,
 } from './titleSuggestionTypes.js';
 import {
+  dismissWorkspaceSessionPrReview as dismissPrReview,
   isDaemonSessionPrInfo,
+  listWorkspaceSessionPrBlockingReviews as listPrBlockingReviews,
   refreshWorkspaceSessionPr as refreshPr,
   updateWorkspaceSessionMetadata,
+  updateWorkspaceSessionPrBranch as updatePrBranch,
 } from './session-pr.js';
 import {
   buildSessionArtifactsPath,
@@ -147,6 +150,8 @@ import type {
   DaemonSessionGroupCatalog,
   DaemonSessionGroupInput,
   DaemonSessionGroupUpdate,
+  DaemonSessionPrDismissReviewOptions,
+  DaemonSessionPrUpdateBranchOptions,
   DaemonSessionLspStatus,
   DaemonSessionResourcesStatus,
   DaemonSessionSavedWorkflowStatus,
@@ -10236,6 +10241,45 @@ export class WorkspaceDaemonClient {
 
   refreshSessionPr(...args: [sessionId: string, prNumber: number]) {
     return refreshPr(this.client, this.workspaceSelector, ...args);
+  }
+
+  updateSessionPrBranch(
+    sessionId: string,
+    prNumber: number,
+    options?: DaemonSessionPrUpdateBranchOptions,
+  ) {
+    return updatePrBranch(
+      this.client,
+      this.workspaceSelector,
+      sessionId,
+      prNumber,
+      options,
+    );
+  }
+
+  listSessionPrBlockingReviews(sessionId: string, prNumber: number) {
+    return listPrBlockingReviews(
+      this.client,
+      this.workspaceSelector,
+      sessionId,
+      prNumber,
+    );
+  }
+
+  dismissSessionPrReview(
+    sessionId: string,
+    prNumber: number,
+    reviewId: string,
+    options: DaemonSessionPrDismissReviewOptions,
+  ) {
+    return dismissPrReview(
+      this.client,
+      this.workspaceSelector,
+      sessionId,
+      prNumber,
+      reviewId,
+      options,
+    );
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {

@@ -1,0 +1,719 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { SessionPrState } from '../services/session-pr-service.js';
+import {
+  fallbackBinaryField,
+  ghEnv,
+  ghErrorMessage,
+  isGitHubRateLimitMessage,
+  pullRequestViewUrl,
+  runGh,
+  sanitizeBoundedText,
+  viewWorkingDirectoryProblem,
+} from './github-prs.js';
+
+const GH_ACTION_TIMEOUT_MS = 30_000;
+const GH_BLOCKING_REVIEWS_TIMEOUT_MS = 15_000;
+const GITHUB_API_HEADERS = [
+  '-H',
+  'Accept: application/vnd.github+json',
+  '-H',
+  'X-GitHub-Api-Version: 2022-11-28',
+] as const;
+
+const TARGET_PATH_RE = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/;
+const HEAD_SHA_RE = /^[0-9a-f]{7,64}$/i;
+const REVIEW_ID_RE = /^[1-9]\d{0,24}$/;
+const REVIEW_BODY_EXCERPT_MAX = 280;
+const UPDATE_BRANCH_MESSAGE_MAX = 300;
+export const GITHUB_PR_DISMISS_MESSAGE_MAX = 1000;
+
+export interface GitHubPullRequestTarget {
+  canonicalUrl: string;
+  host: string;
+  hostname: string;
+  hasPort: boolean;
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+export type GitHubPrActionFailureReason =
+  | 'invalid_url'
+  | 'invalid_input'
+  | 'cli_unavailable'
+  | 'merge_conflict'
+  | 'head_mismatch'
+  | 'forbidden'
+  | 'not_found'
+  | 'unprocessable'
+  | 'rate_limited'
+  | 'timed_out'
+  | 'failed';
+
+export interface UpdateGitHubPullRequestBranchOptions {
+  expectedHeadSha?: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  signal?: AbortSignal;
+}
+
+export type UpdateGitHubPullRequestBranchResult =
+  | { kind: 'ok'; message: string; url?: string }
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      binary?: string;
+    };
+
+export interface GitHubPullRequestBlockingReview {
+  id: string;
+  author: string;
+  submittedAt: string;
+  commitSha?: string;
+  bodyExcerpt?: string;
+}
+
+export interface GitHubPullRequestBlockingReviews {
+  state: SessionPrState;
+  headSha?: string;
+  viewerLogin?: string;
+  reviews: GitHubPullRequestBlockingReview[];
+  truncated?: boolean;
+}
+
+export type FetchGitHubPullRequestBlockingReviewsResult =
+  | ({ kind: 'ok' } & GitHubPullRequestBlockingReviews)
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      binary?: string;
+    };
+
+export interface DismissGitHubPullRequestReviewOptions {
+  reviewId: string;
+  message: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  signal?: AbortSignal;
+}
+
+export type DismissGitHubPullRequestReviewResult =
+  | { kind: 'ok'; reviewId: string }
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      binary?: string;
+    };
+
+export function isValidGitHubHeadSha(value: string): boolean {
+  return HEAD_SHA_RE.test(value);
+}
+
+export function isValidGitHubReviewId(value: string): boolean {
+  return REVIEW_ID_RE.test(value);
+}
+
+function hasDisallowedMessageControlChar(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (
+      (code <= 31 && code !== 9 && code !== 10 && code !== 13) ||
+      code === 127
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function normalizeDismissReviewMessage(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > GITHUB_PR_DISMISS_MESSAGE_MAX ||
+    hasDisallowedMessageControlChar(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+export function parseGitHubPullRequestTarget(
+  url: string,
+): GitHubPullRequestTarget | undefined {
+  const canonicalUrl = pullRequestViewUrl(url);
+  if (!canonicalUrl) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(canonicalUrl);
+  } catch {
+    return undefined;
+  }
+  const match = TARGET_PATH_RE.exec(parsed.pathname);
+  if (!match) return undefined;
+  const owner = match[1]!;
+  const repo = match[2]!;
+  const number = Number(match[3]);
+  if (
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..' ||
+    !Number.isSafeInteger(number) ||
+    number < 1
+  ) {
+    return undefined;
+  }
+  return {
+    canonicalUrl,
+    host: parsed.host,
+    hostname: parsed.hostname,
+    hasPort: parsed.port.length > 0,
+    owner,
+    repo,
+    number,
+  };
+}
+
+function ghHostDispatch(
+  target: GitHubPullRequestTarget,
+  env?: Readonly<Record<string, string | undefined>>,
+): {
+  hostArgs: readonly string[];
+  childEnv: Readonly<Record<string, string | undefined>> | undefined;
+} {
+  // `gh api --hostname` rejects `host:port`, whereas `GH_HOST` accepts it and
+  // survives `ghEnv()`. Match `fetchGitHubPullRequestCommentActivity`.
+  const hostArgs = target.hasPort ? [] : ['--hostname', target.hostname];
+  const childEnv = target.hasPort
+    ? { ...(env ?? process.env), GH_HOST: target.host }
+    : env;
+  return { hostArgs, childEnv };
+}
+
+function classifyGhFailure(
+  error: unknown,
+  commandLabel: string,
+  timeoutMs: number,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  cwd: string,
+): {
+  kind: 'error';
+  reason: GitHubPrActionFailureReason;
+  message: string;
+  binary?: string;
+} {
+  const binaryField = fallbackBinaryField(ghEnv(env), cwd);
+  const failure = error as {
+    code?: unknown;
+    killed?: unknown;
+  } | null;
+  if (failure?.code === 'ENOENT') {
+    return {
+      kind: 'error',
+      reason: 'cli_unavailable',
+      message: 'GitHub CLI (`gh`) is not available on this host.',
+      ...binaryField,
+    };
+  }
+  const message = ghErrorMessage(error, commandLabel, timeoutMs);
+  if (failure?.killed === true) {
+    return {
+      kind: 'error',
+      reason: 'timed_out',
+      message,
+      ...binaryField,
+    };
+  }
+  if (isGitHubRateLimitMessage(message)) {
+    return {
+      kind: 'error',
+      reason: 'rate_limited',
+      message,
+      ...binaryField,
+    };
+  }
+  if (
+    /merge conflict|could not be merged|has conflicts|cannot be merged/i.test(
+      message,
+    )
+  ) {
+    return {
+      kind: 'error',
+      reason: 'merge_conflict',
+      message,
+      ...binaryField,
+    };
+  }
+  if (
+    /expected head sha|expected_head_sha|head sha.*does not match|did not match/i.test(
+      message,
+    )
+  ) {
+    return {
+      kind: 'error',
+      reason: 'head_mismatch',
+      message,
+      ...binaryField,
+    };
+  }
+  if (
+    /\bHTTP 403\b|resource not accessible|must have (?:push|write|admin) access|forbidden|not allowed to dismiss/i.test(
+      message,
+    )
+  ) {
+    return {
+      kind: 'error',
+      reason: 'forbidden',
+      message,
+      ...binaryField,
+    };
+  }
+  if (/\bHTTP 404\b|not found/i.test(message)) {
+    return {
+      kind: 'error',
+      reason: 'not_found',
+      message,
+      ...binaryField,
+    };
+  }
+  if (
+    /\bHTTP 422\b|unprocessable|not open|already (?:been )?dismissed|cannot dismiss/i.test(
+      message,
+    )
+  ) {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message,
+      ...binaryField,
+    };
+  }
+  return {
+    kind: 'error',
+    reason: 'failed',
+    message,
+    ...binaryField,
+  };
+}
+
+/**
+ * Ask GitHub to update a pull request's head branch with the latest base
+ * branch via server-side merge (`PUT .../pulls/{number}/update-branch`).
+ */
+export async function updateGitHubPullRequestBranch(
+  url: string,
+  cwd: string,
+  options?: UpdateGitHubPullRequestBranchOptions,
+): Promise<UpdateGitHubPullRequestBranchResult> {
+  const target = parseGitHubPullRequestTarget(url);
+  if (!target) {
+    return {
+      kind: 'error',
+      reason: 'invalid_url',
+      message: 'Invalid GitHub pull request URL',
+    };
+  }
+  const expectedHeadSha = options?.expectedHeadSha?.trim();
+  if (expectedHeadSha !== undefined && expectedHeadSha !== '') {
+    if (!isValidGitHubHeadSha(expectedHeadSha)) {
+      return {
+        kind: 'error',
+        reason: 'invalid_input',
+        message: 'Invalid expected_head_sha value',
+      };
+    }
+  }
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem !== undefined) {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: cwdProblem.message,
+    };
+  }
+  const { hostArgs, childEnv } = ghHostDispatch(target, options?.env);
+  const args = [
+    'api',
+    '--method',
+    'PUT',
+    ...hostArgs,
+    ...GITHUB_API_HEADERS,
+    `repos/${target.owner}/${target.repo}/pulls/${target.number}/update-branch`,
+  ];
+  if (expectedHeadSha) {
+    args.push('-f', `expected_head_sha=${expectedHeadSha}`);
+  }
+  try {
+    const stdout = await runGh(
+      args,
+      cwd,
+      childEnv,
+      GH_ACTION_TIMEOUT_MS,
+      options?.signal,
+    );
+    let message = 'Updating pull request branch.';
+    let resultUrl: string | undefined;
+    if (stdout.trim()) {
+      try {
+        const parsed = JSON.parse(stdout) as Record<string, unknown>;
+        if (typeof parsed['message'] === 'string') {
+          const clean = sanitizeBoundedText(
+            parsed['message'],
+            UPDATE_BRANCH_MESSAGE_MAX,
+          );
+          if (clean) message = clean;
+        }
+        if (typeof parsed['url'] === 'string') {
+          const cleanUrl = sanitizeBoundedText(parsed['url'], 512);
+          if (cleanUrl) resultUrl = cleanUrl;
+        }
+      } catch {
+        // Non-JSON or empty response on 202 still indicates accepted update.
+      }
+    }
+    return { kind: 'ok', message, ...(resultUrl ? { url: resultUrl } : {}) };
+  } catch (error) {
+    return classifyGhFailure(
+      error,
+      'gh api update-branch',
+      GH_ACTION_TIMEOUT_MS,
+      childEnv,
+      cwd,
+    );
+  }
+}
+
+const GH_BLOCKING_REVIEWS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      state
+      headRefOid
+      latestOpinionatedReviews(last: 50) {
+        pageInfo { hasPreviousPage }
+        nodes {
+          fullDatabaseId
+          state
+          submittedAt
+          body
+          author { login }
+          commit { oid }
+        }
+      }
+    }
+  }
+}`;
+
+function parsePrState(raw: unknown): SessionPrState | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const upper = raw.toUpperCase();
+  if (upper === 'OPEN') return 'open';
+  if (upper === 'MERGED') return 'merged';
+  if (upper === 'CLOSED') return 'closed';
+  return undefined;
+}
+
+function normalizeReviewDatabaseId(raw: unknown): string | undefined {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return isValidGitHubReviewId(trimmed) ? trimmed : undefined;
+  }
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) {
+    const asString = String(raw);
+    return isValidGitHubReviewId(asString) ? asString : undefined;
+  }
+  return undefined;
+}
+
+function parseBlockingReviewsResponse(
+  stdout: string,
+):
+  | { kind: 'ok'; data: GitHubPullRequestBlockingReviews }
+  | { kind: 'error'; reason: GitHubPrActionFailureReason; message: string } {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(stdout);
+  } catch {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'Unexpected response from GitHub GraphQL API.',
+    };
+  }
+  if (typeof payload !== 'object' || payload === null) {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'Unexpected response from GitHub GraphQL API.',
+    };
+  }
+  const root = payload as {
+    data?: {
+      viewer?: { login?: unknown } | null;
+      repository?: {
+        pullRequest?: {
+          state?: unknown;
+          headRefOid?: unknown;
+          latestOpinionatedReviews?: {
+            pageInfo?: { hasPreviousPage?: unknown } | null;
+            nodes?: unknown;
+          } | null;
+        } | null;
+      } | null;
+    } | null;
+    errors?: Array<{ message?: unknown }>;
+  };
+
+  const pr = root.data?.repository?.pullRequest;
+  if (!pr) {
+    const firstError =
+      Array.isArray(root.errors) && typeof root.errors[0]?.message === 'string'
+        ? sanitizeBoundedText(root.errors[0].message, 300)
+        : undefined;
+    if (firstError && isGitHubRateLimitMessage(firstError)) {
+      return { kind: 'error', reason: 'rate_limited', message: firstError };
+    }
+    if (firstError && /could not resolve|not found/i.test(firstError)) {
+      return { kind: 'error', reason: 'not_found', message: firstError };
+    }
+    return {
+      kind: 'error',
+      reason: firstError ? 'failed' : 'not_found',
+      message: firstError || 'Pull request was not found on GitHub.',
+    };
+  }
+
+  const state = parsePrState(pr.state);
+  if (!state) {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'GitHub returned an unrecognized pull request state.',
+    };
+  }
+
+  const headSha =
+    typeof pr.headRefOid === 'string' && isValidGitHubHeadSha(pr.headRefOid)
+      ? pr.headRefOid
+      : undefined;
+  const rawViewer =
+    typeof root.data?.viewer?.login === 'string'
+      ? sanitizeBoundedText(root.data.viewer.login, 100)
+      : '';
+  const viewerLogin = rawViewer || undefined;
+
+  const rawNodes = Array.isArray(pr.latestOpinionatedReviews?.nodes)
+    ? pr.latestOpinionatedReviews.nodes
+    : [];
+  const reviews: GitHubPullRequestBlockingReview[] = [];
+  for (const item of rawNodes) {
+    if (typeof item !== 'object' || item === null) continue;
+    const node = item as {
+      fullDatabaseId?: unknown;
+      state?: unknown;
+      submittedAt?: unknown;
+      body?: unknown;
+      author?: { login?: unknown } | null;
+      commit?: { oid?: unknown } | null;
+    };
+    if (node.state !== 'CHANGES_REQUESTED') continue;
+    const id = normalizeReviewDatabaseId(node.fullDatabaseId);
+    if (!id) continue;
+    const submittedAt =
+      typeof node.submittedAt === 'string' &&
+      Number.isFinite(Date.parse(node.submittedAt))
+        ? node.submittedAt
+        : undefined;
+    if (!submittedAt) continue;
+    const rawAuthor =
+      typeof node.author?.login === 'string'
+        ? sanitizeBoundedText(node.author.login, 100)
+        : '';
+    const author = rawAuthor || 'ghost';
+    const commitSha =
+      typeof node.commit?.oid === 'string' &&
+      isValidGitHubHeadSha(node.commit.oid)
+        ? node.commit.oid
+        : undefined;
+    const rawBody =
+      typeof node.body === 'string'
+        ? sanitizeBoundedText(node.body, REVIEW_BODY_EXCERPT_MAX)
+        : '';
+    reviews.push({
+      id,
+      author,
+      submittedAt,
+      ...(commitSha ? { commitSha } : {}),
+      ...(rawBody ? { bodyExcerpt: rawBody } : {}),
+    });
+  }
+
+  reviews.sort((a, b) => {
+    const timeDiff = Date.parse(b.submittedAt) - Date.parse(a.submittedAt);
+    if (timeDiff !== 0) return timeDiff;
+    return a.id.localeCompare(b.id);
+  });
+
+  const truncated =
+    pr.latestOpinionatedReviews?.pageInfo?.hasPreviousPage === true;
+
+  return {
+    kind: 'ok',
+    data: {
+      state,
+      ...(headSha ? { headSha } : {}),
+      ...(viewerLogin ? { viewerLogin } : {}),
+      reviews,
+      ...(truncated ? { truncated: true } : {}),
+    },
+  };
+}
+
+/**
+ * Fetch the live list of active `CHANGES_REQUESTED` reviews on a pull request
+ * via `latestOpinionatedReviews`.
+ */
+export async function fetchGitHubPullRequestBlockingReviews(
+  url: string,
+  cwd: string,
+  options?: {
+    env?: Readonly<Record<string, string | undefined>>;
+    signal?: AbortSignal;
+  },
+): Promise<FetchGitHubPullRequestBlockingReviewsResult> {
+  const target = parseGitHubPullRequestTarget(url);
+  if (!target) {
+    return {
+      kind: 'error',
+      reason: 'invalid_url',
+      message: 'Invalid GitHub pull request URL',
+    };
+  }
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem !== undefined) {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: cwdProblem.message,
+    };
+  }
+  const { hostArgs, childEnv } = ghHostDispatch(target, options?.env);
+  try {
+    const stdout = await runGh(
+      [
+        'api',
+        'graphql',
+        ...hostArgs,
+        '-f',
+        `query=${GH_BLOCKING_REVIEWS_QUERY}`,
+        '-f',
+        `owner=${target.owner}`,
+        '-f',
+        `repo=${target.repo}`,
+        '-F',
+        `number=${target.number}`,
+      ],
+      cwd,
+      childEnv,
+      GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+      options?.signal,
+    );
+    const parsed = parseBlockingReviewsResponse(stdout);
+    if (parsed.kind === 'error') {
+      return {
+        ...parsed,
+        ...fallbackBinaryField(ghEnv(childEnv), cwd),
+      };
+    }
+    return { kind: 'ok', ...parsed.data };
+  } catch (error) {
+    return classifyGhFailure(
+      error,
+      'gh api graphql',
+      GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+      childEnv,
+      cwd,
+    );
+  }
+}
+
+/**
+ * Dismiss a specific review on a pull request via GitHub's REST endpoint so
+ * GitHub enforces that `reviewId` belongs to the exact `{owner}/{repo}` and PR
+ * number bound to the session.
+ */
+export async function dismissGitHubPullRequestReview(
+  url: string,
+  cwd: string,
+  options: DismissGitHubPullRequestReviewOptions,
+): Promise<DismissGitHubPullRequestReviewResult> {
+  const target = parseGitHubPullRequestTarget(url);
+  if (!target) {
+    return {
+      kind: 'error',
+      reason: 'invalid_url',
+      message: 'Invalid GitHub pull request URL',
+    };
+  }
+  const reviewId = options.reviewId.trim();
+  if (!isValidGitHubReviewId(reviewId)) {
+    return {
+      kind: 'error',
+      reason: 'invalid_input',
+      message: 'Invalid pull request review id',
+    };
+  }
+  const message = normalizeDismissReviewMessage(options.message);
+  if (!message) {
+    return {
+      kind: 'error',
+      reason: 'invalid_input',
+      message: `Dismissal message must be 1..${GITHUB_PR_DISMISS_MESSAGE_MAX} characters without control characters.`,
+    };
+  }
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem !== undefined) {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: cwdProblem.message,
+    };
+  }
+  const { hostArgs, childEnv } = ghHostDispatch(target, options.env);
+  try {
+    await runGh(
+      [
+        'api',
+        '--method',
+        'PUT',
+        ...hostArgs,
+        ...GITHUB_API_HEADERS,
+        `repos/${target.owner}/${target.repo}/pulls/${target.number}/reviews/${reviewId}/dismissals`,
+        '-f',
+        `message=${message}`,
+        '-f',
+        'event=DISMISS',
+      ],
+      cwd,
+      childEnv,
+      GH_ACTION_TIMEOUT_MS,
+      options.signal,
+    );
+    return { kind: 'ok', reviewId };
+  } catch (error) {
+    return classifyGhFailure(
+      error,
+      'gh api dismiss-review',
+      GH_ACTION_TIMEOUT_MS,
+      childEnv,
+      cwd,
+    );
+  }
+}
