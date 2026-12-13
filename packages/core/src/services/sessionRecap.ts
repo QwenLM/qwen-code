@@ -6,6 +6,7 @@
 
 import type { Content, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
+import { isAsyncHookContextPartText } from '../hooks/async-hook-context.js';
 import { withoutAutoMemorySnapshots } from '../memory/request-context.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -159,7 +160,8 @@ export function filterToDialog(history: Content[]): Content[] {
         typeof part?.text !== 'string' ||
         part.text.trim() === '' ||
         part.thought ||
-        part.thoughtSignature
+        part.thoughtSignature ||
+        (msg.role === 'user' && isAsyncHookContextPartText(part.text))
       ) {
         continue;
       }

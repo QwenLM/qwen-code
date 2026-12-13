@@ -454,7 +454,7 @@ describe('runAcpToolBatch', () => {
         isMachineTitleTool: (name: string, args?: Record<string, unknown>) =>
           machineTitleEmitter.isMachineTitleTool(name, args),
       },
-      messageEmitter: { emitAgentMessage: record('message') },
+      messageEmitter: { emitNotice: record('message') },
       sendUpdate: record('update'),
       requestPermission: async (...args: unknown[]) => {
         log.push(['permission', args[0]]);
@@ -519,6 +519,24 @@ describe('runAcpToolBatch', () => {
       duplicates: { handled: new Map(), responded: new Set() },
     });
   }
+
+  it('sends a vision bridge notice as one discrete message', async () => {
+    const result = executed(read);
+    const completed = {
+      ...result,
+      status: 'success' as const,
+      response: { ...result.response, visionBridgeNotice: 'converted image' },
+    };
+    batch.execute = async (_requests, _signal, hooks) => {
+      hooks.beforeLaunch(read, []);
+      batch.options.onToolCallsUpdate([completed]);
+      return [completed];
+    };
+    await runOnKernel([read], new AbortController().signal);
+    expect(log.filter(([name]) => name === 'message')).toEqual([
+      ['message', 'converted image'],
+    ]);
+  });
 
   it('returns at the kernel cancellation deadline while an approved tool is still running', async () => {
     vi.useFakeTimers();
