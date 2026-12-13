@@ -246,8 +246,12 @@ describe('session-scanner helper resolution', () => {
     // Behavioural tests cannot separate the two forms while the window equals
     // the cap, so pin the declaration shape: a numeric initializer only.
     // Trailing same-line text is allowed so an inline rationale stays green.
-    expect(source).toMatch(
-      /^const MAX_ANNOTATED_PROMPT_BYTES: usize = [0-9][0-9_ *]*;[^\n]*$/m,
+    // Block comments are stripped first: a commented-out numeric declaration
+    // still starts its line with `const`, so it would otherwise satisfy the
+    // anchor while the live declaration aliases the read window.
+    const withoutBlockComments = source.replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(withoutBlockComments).toMatch(
+      /^const MAX_ANNOTATED_PROMPT_BYTES: usize =[ \t]*[0-9][0-9_ *]*;[^\n]*$/m,
     );
   });
 
