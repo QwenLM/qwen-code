@@ -369,20 +369,117 @@ describe('session-scan split audit CLI', () => {
           key: 'struct S',
           file: 'a.rs',
           stack: '#[cfg(unix)]',
-          position: '["a.rs","",null]',
+          position: '["a.rs","",0]',
         },
         {
           kind: 'attribute-stack',
           key: 'struct S',
           file: 'b.rs',
           stack: '#[cfg(windows)]',
-          position: '["b.rs","",null]',
+          position: '["b.rs","",0]',
         },
       ]);
     } finally {
       fs.rmSync(baseline, { recursive: true, force: true });
       fs.rmSync(crate, { recursive: true, force: true });
       fs.rmSync(emptyRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes same-named declarations within one module and enclosing scope', () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-same-module-'),
+    );
+    const baseline = path.join(root, 'baseline');
+    const crate = path.join(root, 'crate');
+    const emptyRoot = path.join(root, 'empty');
+    const cases = [
+      ['const', 'const N: u32 = 7;'],
+      ['static', 'static N: u32 = 7;'],
+      ['trait', 'trait T { fn f(&self); }'],
+      ['module', 'mod inner {}'],
+      ['impl', 'impl Row { fn a(&self) {} }'],
+      ['struct', 'struct Row { a: u32 }'],
+      ['enum', 'enum E { A }'],
+      ['union', 'union U { a: u32 }'],
+      ['fn', 'fn file_stamp() -> u32 { 1 }'],
+    ];
+    const run = () => {
+      const output = [];
+      const code = runCli(
+        ['--monolith-dir', baseline, '--crate-dir', crate, '--json'],
+        {
+          root: emptyRoot,
+          stdout: (line) => output.push(line),
+          stderr: () => {},
+        },
+      );
+      return { code, report: JSON.parse(output.join('\n')) };
+    };
+    try {
+      fs.mkdirSync(baseline, { recursive: true });
+      fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+      fs.mkdirSync(emptyRoot, { recursive: true });
+      for (const [label, item] of cases) {
+        const make = (left, right) =>
+          [
+            'mod a {',
+            `  #[cfg(unix)]`,
+            `  ${left}`,
+            '}',
+            'mod b {',
+            '  #[cfg(windows)]',
+            `  ${right}`,
+            '}',
+          ].join('\n');
+        fs.writeFileSync(path.join(baseline, 'lib.rs'), make(item, item));
+        fs.writeFileSync(path.join(crate, 'src', 'lib.rs'), make(item, item));
+        expect(run().report.findings, label).toEqual([]);
+        fs.writeFileSync(
+          path.join(crate, 'src', 'lib.rs'),
+          make(item, item)
+            .replace('#[cfg(unix)]', '#[cfg(windows)]')
+            .replace('mod b {\n  #[cfg(windows)]', 'mod b {\n  #[cfg(unix)]'),
+        );
+        const swapped = run();
+        expect(swapped.code, label).toBe(1);
+        expect(
+          swapped.report.findings.filter(
+            (finding) => finding.kind === 'attribute-stack',
+          ).length,
+          label,
+        ).toBeGreaterThanOrEqual(2);
+      }
+      const pair = (
+        first,
+        second,
+        firstGate = 'unix',
+        secondGate = 'windows',
+      ) =>
+        [
+          'mod a {',
+          `  #[cfg(${firstGate})] ${first}`,
+          `  #[cfg(${secondGate})] ${second}`,
+          '}',
+        ].join('\n');
+      fs.writeFileSync(
+        path.join(baseline, 'lib.rs'),
+        pair('struct S { a: u32 }', 'struct S { a: u64 }'),
+      );
+      fs.writeFileSync(
+        path.join(crate, 'src', 'lib.rs'),
+        pair('struct S { a: u32 }', 'struct S { a: u64 }', 'windows', 'unix'),
+      );
+      const sameScope = run();
+      expect(sameScope.code).toBe(1);
+      expect(
+        sameScope.report.findings.filter(
+          (finding) =>
+            finding.kind === 'attribute-stack' && finding.key === 'struct S',
+        ),
+      ).toHaveLength(2);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

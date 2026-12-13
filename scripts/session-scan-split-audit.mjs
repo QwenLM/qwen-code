@@ -169,15 +169,14 @@ function maskComments(lines, documentation = []) {
       depth === 0 &&
       !inStr &&
       rawHashes < 0 &&
-      line.trimStart().startsWith('///') &&
-      !line.trimStart().startsWith('////')
+      line.trimStart().startsWith('///')
     )
       return line;
     const out = line.split('');
     for (let i = 0; i < line.length; i++) {
       const ch = line[i];
       if (depth > 0) {
-        if (documentBlock)
+        if (documentBlock && i === 0)
           documentation.push({
             line: lineIndex,
             text: lines[lineIndex],
@@ -643,10 +642,7 @@ function items(lines) {
       indent,
       ...extra,
     };
-    if (
-      entry.scope === undefined &&
-      /^(?:struct|enum|union|fn|use|field|variant) /.test(key)
-    )
+    if (entry.scope === undefined && /^(?:fn|use|field|variant) /.test(key))
       entry.scope = enclosingScope(line);
     arr.push(entry);
     if (entry.end !== undefined && typeof entry.scope === 'string')
@@ -1523,21 +1519,23 @@ export function validateAllow(allow) {
 
 function sourceNamespaces(files) {
   const namespaces = new Map();
+  const ordinals = new Map();
   for (const [file, lines] of files) {
     for (const [key, entries] of items(lines)) {
       if (/^use /.test(key)) continue;
       const list = namespaces.get(key) ?? [];
       for (const entry of entries) {
+        // Repeat declarations need a stable sibling index, not a shared
+        // nullable item ordinal, even within one file and enclosing scope.
+        const owner = JSON.stringify([file, entry.scope ?? '', key]);
+        const ordinal = ordinals.get(owner) ?? 0;
+        ordinals.set(owner, ordinal + 1);
         const attributes = entry.attrs.slice().sort().join('|');
         list.push({
           file,
           line: entry.sourceLine ?? entry.line,
-          position: JSON.stringify([
-            file,
-            entry.scope ?? '',
-            entry.ordinal ?? null,
-          ]),
-          binding: JSON.stringify([entry.scope ?? '', entry.ordinal ?? null]),
+          position: JSON.stringify([file, entry.scope ?? '', ordinal]),
+          binding: JSON.stringify([entry.scope ?? '', ordinal]),
           attributes,
         });
       }
@@ -1743,7 +1741,6 @@ export function audit({
     let bindingUp = entries;
     let bindingMine = mine;
     if (key.startsWith('fn ')) {
-      bindingUp = entries.filter((entry) => !entry.hasBody);
       bindingMine = mine.filter(
         (entry) =>
           !ourItemIndexes

@@ -448,6 +448,65 @@ fn two() {}`;
     ).toThrow('unsupported inline documentation');
   });
 
+  it('binds swapped cfg gates on bodyless foreign functions', () => {
+    const baseline = [
+      'trait A {',
+      '  #[cfg(unix)]',
+      '  fn get(&self) -> u8;',
+      '}',
+      'trait B {',
+      '  #[cfg(windows)]',
+      '  fn get(&self) -> u8;',
+      '}',
+    ].join('\n');
+    const changed = baseline
+      .replace('#[cfg(unix)]', '#[cfg(TEMP)]')
+      .replace('#[cfg(windows)]', '#[cfg(unix)]')
+      .replace('#[cfg(TEMP)]', '#[cfg(windows)]');
+    expect(findings(baseline, changed, 'json.rs')).toEqual([
+      'attribute-stack: fn get @ json.rs:3 binds the attributes to a different enclosing scope or ordinal',
+      'attribute-stack: fn get @ json.rs:7 binds the attributes to a different enclosing scope or ordinal',
+    ]);
+  });
+
+  it('keeps four-slash comments out of the documentation stack', () => {
+    const baseline = '//// Alpha\nfn one() {}\n//// Beta\nfn two() {}';
+    const changed = '//// Beta\nfn one() {}\n//// Alpha\nfn two() {}';
+    expect(findings(baseline, changed)).toEqual([]);
+  });
+
+  it('matches block inner documentation per line, not per character', () => {
+    const block = [
+      'mod x {',
+      '/*! Alpha */',
+      '/*! Beta */',
+      'fn f() {}',
+      '}',
+    ].join('\n');
+    const line = ['mod x {', '//! Alpha', '//! Beta', 'fn f() {}', '}'].join(
+      '\n',
+    );
+    const swapDocs = (text) =>
+      text
+        .replace('Alpha', 'TEMP')
+        .replace('Beta', 'Alpha')
+        .replace('TEMP', 'Beta');
+    const blockFindings = findings(block, swapDocs(block)).map((finding) =>
+      finding.startsWith('order:') ? 'order' : finding,
+    );
+    const lineFindings = findings(line, swapDocs(line)).map((finding) =>
+      finding.startsWith('order:') ? 'order' : finding,
+    );
+    expect(blockFindings).toEqual(lineFindings);
+  });
+
+  it('fails closed for a declaration opener with a nested const-expression body', () => {
+    const source = ['struct S { field: [u8; {', '  1', '}] }'].join('\n');
+    expect(() => findings(source, source)).toThrow(
+      'declaration struct S opens its body on a line that nests further content',
+    );
+  });
+
   it('accepts equivalent recursive use-tree grouping', () => {
     const baseline = [
       'use std::{',
