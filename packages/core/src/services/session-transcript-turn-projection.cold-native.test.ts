@@ -529,18 +529,13 @@ describe('session-transcript-turn-projection cold native construction', () => {
         if (isCompact) {
           queueMicrotask(() => {
             child.stdout.write(
-              `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(payload), endsWithNewline: true, projection: 'compact-turn-v1' })}\n`,
+              `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(payload), endsWithNewline: true, projection: 'compact-turn-v2' })}\n`,
             );
-            // Emit the failing batch and intentionally leave stdout open to prove
-            // fail-closed aborts the child instead of waiting for EOF.
-            let offset = 0;
-            const entries = lines.map((line) => {
-              const length = Buffer.byteLength(line);
-              const entry = [offset, length, JSON.parse(line)];
-              offset += length + 1;
-              return entry;
-            });
-            child.stdout.write(`0\t0\t${JSON.stringify(entries)}\n`);
+            // Emit the fail-closed frame and intentionally leave stdout open to
+            // prove fail-closed aborts the child instead of waiting for EOF.
+            child.stdout.write(
+              `#proj\t${JSON.stringify({ version: 1, status: 'fallback' })}\n`,
+            );
           });
         } else {
           queueMicrotask(() => {

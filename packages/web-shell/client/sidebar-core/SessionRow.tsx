@@ -1,0 +1,73 @@
+import { forwardRef, type HTMLAttributes, type ReactNode } from 'react';
+import { measureSessionTitleScroll } from '../components/sidebar/sessionTitleScroll';
+import styles from '../components/sidebar/WebShellSidebar.module.css';
+
+interface SessionRowProps extends HTMLAttributes<HTMLDivElement> {
+  active: boolean;
+  running: boolean;
+  status: ReactNode;
+  scrollTitle?: boolean;
+}
+
+export const SessionRow = forwardRef<HTMLDivElement, SessionRowProps>(
+  function SessionRow(
+    {
+      active,
+      running,
+      status,
+      scrollTitle = true,
+      className,
+      children,
+      onMouseEnter,
+      onFocus,
+      ...props
+    },
+    ref,
+  ) {
+    return (
+      <div
+        {...props}
+        ref={ref}
+        role="button"
+        tabIndex={0}
+        aria-current={active ? 'page' : undefined}
+        className={[
+          styles.sessionRow,
+          active && styles.currentSession,
+          running && styles.runningSession,
+          className,
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        onMouseEnter={(event) => {
+          if (scrollTitle) measureSessionTitleScroll(event.currentTarget);
+          onMouseEnter?.(event);
+        }}
+        onFocus={(event) => {
+          if (scrollTitle) measureSessionTitleScroll(event.currentTarget);
+          onFocus?.(event);
+        }}
+      >
+        <span className={styles.sessionStatusSlot}>{status}</span>
+        {children}
+      </div>
+    );
+  },
+);
+
+export function SessionTitle({
+  label,
+  snippet,
+}: {
+  label: string;
+  snippet?: string;
+}) {
+  return (
+    <span className={styles.sessionText} data-web-shell-session-title>
+      <span className={styles.sessionTextInner}>{label}</span>
+      {snippet && (
+        <span className={styles.sessionSearchSnippet}>{snippet}</span>
+      )}
+    </span>
+  );
+}
