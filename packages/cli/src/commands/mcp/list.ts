@@ -11,11 +11,17 @@ import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 import {
   MCPServerStatus,
+  appendStderrContext,
   createMcpClient,
   createTransport,
   ExtensionManager,
+  getErrorMessage,
+  getMCPServerLastError,
+  getStderrTail,
   isGatedMcpScope,
+  recordMCPServerLastError,
   runWithTimeout,
+  sanitizeStderrText,
 } from '@qwen-code/qwen-code-core';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
@@ -31,6 +37,41 @@ const RESET_COLOR = '\u001b[0m';
 // budget for that handshake, or silent legacy servers time out as
 // Disconnected after R13-1 started sharing the session factory.
 const MCP_CONNECT_TIMEOUT_MS = 10_000;
+const MCP_LIST_ERROR_SUMMARY_MAX_CHARS = 300;
+
+function formatListErrorSummary(rawError: string): string {
+  const normalized = sanitizeStderrText(rawError)
+    .replace(/\nstderr:\n/g, ' — stderr: ')
+    .replace(/\nstderr: /g, ' — stderr: ');
+  const singleLine = normalized
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join(' | ');
+  if (singleLine.length <= MCP_LIST_ERROR_SUMMARY_MAX_CHARS) {
+    return singleLine;
+  }
+  const ellipsis = ' … ';
+  let headEnd = Math.floor(
+    (MCP_LIST_ERROR_SUMMARY_MAX_CHARS - ellipsis.length) / 2,
+  );
+  if (
+    singleLine.charCodeAt(headEnd - 1) >= 0xd800 &&
+    singleLine.charCodeAt(headEnd - 1) <= 0xdbff
+  ) {
+    headEnd--;
+  }
+  const tailBudget =
+    MCP_LIST_ERROR_SUMMARY_MAX_CHARS - headEnd - ellipsis.length;
+  let tailStart = singleLine.length - tailBudget;
+  if (
+    singleLine.charCodeAt(tailStart) >= 0xdc00 &&
+    singleLine.charCodeAt(tailStart) <= 0xdfff
+  ) {
+    tailStart++;
+  }
+  return `${singleLine.slice(0, headEnd)}${ellipsis}${singleLine.slice(tailStart)}`;
+}
 
 interface McpConnectionResult {
   status: MCPServerStatus;
@@ -94,7 +135,8 @@ async function testMCPConnection(
   try {
     // Use the same transport creation logic as core
     transport = await createTransport(serverName, config, false);
-  } catch (_error) {
+  } catch (error) {
+    recordMCPServerLastError(serverName, getErrorMessage(error));
     await client.close();
     return { status: MCPServerStatus.DISCONNECTED, timedOut: false };
   }
@@ -114,11 +156,22 @@ async function testMCPConnection(
     await client.close();
     return { status: MCPServerStatus.CONNECTED, timedOut: false };
   } catch (error) {
-    await transport.close();
+    const timedOut =
+      error instanceof Error && error.message.startsWith('Timed out after ');
+    const tailBeforeClose = getStderrTail(transport);
+    try {
+      await transport.close();
+    } catch {
+      // Ignore teardown failures so the original connect error is preserved.
+    }
+    const stderrTail = getStderrTail(transport) || tailBeforeClose;
+    recordMCPServerLastError(
+      serverName,
+      appendStderrContext(getErrorMessage(error), stderrTail),
+    );
     return {
       status: MCPServerStatus.DISCONNECTED,
-      timedOut:
-        error instanceof Error && error.message.startsWith('Timed out after '),
+      timedOut,
     };
   }
 }
@@ -215,6 +268,19 @@ export async function listMcpServers(): Promise<void> {
     }
 
     writeStdoutLine(`${statusIndicator} ${serverInfo} - ${statusText}`);
+    if (status === MCPServerStatus.DISCONNECTED) {
+      const lastError = getMCPServerLastError(serverName);
+      if (lastError) {
+        const summary = formatListErrorSummary(lastError);
+        const redundantTimeout =
+          timedOut &&
+          !lastError.includes('\nstderr:') &&
+          summary.startsWith(`Timed out after ${MCP_CONNECT_TIMEOUT_MS}ms`);
+        if (summary && !redundantTimeout) {
+          writeStdoutLine(`  Error: ${summary}`);
+        }
+      }
+    }
   }
 }
 

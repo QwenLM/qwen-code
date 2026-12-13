@@ -78,6 +78,12 @@ import {
   runWithTimeout,
 } from './mcp-discovery-timeout.js';
 import { retryWithBackoff } from './mcp-retry.js';
+import {
+  appendStderrContext,
+  attachStderrDrain,
+  enrichErrorWithStderr,
+  getStderrTail,
+} from './mcp-stderr-buffer.js';
 import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import type {
@@ -607,20 +613,28 @@ export class McpClient {
         if (this.isDisconnecting || isBenignMcpMethodNotFound(error)) {
           return;
         }
+        const enriched = enrichErrorWithStderr(
+          error,
+          this.transport,
+          getErrorMessage(error),
+        );
         // capture the upstream error
         // BEFORE the synchronous `updateStatus(DISCONNECTED)` cascades
         // to PoolEntry's statusChangeListener. The listener's
         // silent-drop block reads `lastTransportError` inline; setting
         // it ahead of `updateStatus` guarantees the field is populated
         // by the time the listener fires.
-        this.lastTransportError = error;
+        this.lastTransportError = enriched.error;
+        if (this.publishesMcpStatus) {
+          recordMCPServerLastError(this.serverName, enriched.message);
+        }
         // Use getErrorMessage (not `error.toString()`) so the underlying
         // syscall behind opaque wrappers like undici's `TypeError: fetch
         // failed` (e.g. `ECONNREFUSED`, a proxy `502`) is surfaced instead of
         // a bare "fetch failed". Critical for diagnosing local-server /
         // proxy connectivity issues.
         debugLogger.error(
-          `MCP ERROR (${this.serverName}): ${getErrorMessage(error)}`,
+          `MCP ERROR (${this.serverName}): ${enriched.message}`,
         );
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
@@ -667,18 +681,33 @@ export class McpClient {
           mcpServerOAuthProbeCandidates.add(key);
         }
       }
-      this.updateStatus(MCPServerStatus.DISCONNECTED);
       // Preserve the cause: the manager's discovery catch swallows this
       // error (best-effort discovery), leaving the status registry's enum as
-      // the only other witness. Recording it lets status consumers (e.g.
-      // `qwen mcp reconnect`) tell the user WHY the connection failed
-      // instead of a bare "status: disconnected" (issue #9944).
+      // the only other witness. Recording it before `updateStatus` lets
+      // status listeners and consumers (`qwen mcp reconnect`, `/mcp`) read the
+      // cause immediately instead of a bare "status: disconnected" (#9944).
       // Same guard as `updateStatus()`: a late rejection from a doomed
       // in-flight connect (server disabled/removed mid-connect) must not
       // resurrect a cause entry that `removeMCPServerStatus` already dropped.
-      if (!this.isDisconnecting && this.publishesMcpStatus) {
-        recordMCPServerLastError(this.serverName, getErrorMessage(error));
+      const enriched = enrichErrorWithStderr(
+        error,
+        this.transport,
+        getErrorMessage(error),
+      );
+      if (!this.isDisconnecting) {
+        const priorTransportError = this.getLastTransportError();
+        this.lastTransportError = priorTransportError
+          ? enrichErrorWithStderr(
+              priorTransportError,
+              this.transport,
+              priorTransportError.message,
+            ).error
+          : enriched.error;
+        if (this.publishesMcpStatus) {
+          recordMCPServerLastError(this.serverName, enriched.message);
+        }
       }
+      this.updateStatus(MCPServerStatus.DISCONNECTED);
       throw error;
     }
   }
@@ -829,6 +858,17 @@ export class McpClient {
 
       return { tools, prompts, resources };
     } catch (error) {
+      // Same carrier as `connect()`'s catch: the manager swallows this error
+      // for best-effort discovery; keep the cause retrievable for status
+      // consumers (issue #9944). Gated like the status write so a server
+      // removed mid-discovery doesn't get an orphan cause entry resurrected.
+      if (!this.isDisconnecting && this.publishesMcpStatus) {
+        recordMCPServerLastError(
+          this.serverName,
+          enrichErrorWithStderr(error, this.transport, getErrorMessage(error))
+            .message,
+        );
+      }
       // Skipped for `preserveStatusOnFailure` callers: "discovery found
       // nothing" is not "the transport is down" — a transient list blip is
       // indistinguishable from a server that advertises nothing, and the
@@ -836,13 +876,6 @@ export class McpClient {
       // this flip just marked DISCONNECTED.
       if (!opts?.preserveStatusOnFailure) {
         this.updateStatus(MCPServerStatus.DISCONNECTED);
-      }
-      // Same carrier as `connect()`'s catch: the manager swallows this error
-      // for best-effort discovery; keep the cause retrievable for status
-      // consumers (issue #9944). Gated like the status write so a server
-      // removed mid-discovery doesn't get an orphan cause entry resurrected.
-      if (!this.isDisconnecting && this.publishesMcpStatus) {
-        recordMCPServerLastError(this.serverName, getErrorMessage(error));
       }
       throw error;
     }
@@ -1561,7 +1594,13 @@ export async function connectAndDiscover(
       if (isBenignMcpMethodNotFound(error)) {
         return;
       }
-      debugLogger.error(`MCP ERROR (${mcpServerName}):`, error.toString());
+      const message = enrichErrorWithStderr(
+        error,
+        mcpClient?.transport,
+        getErrorMessage(error),
+      ).message;
+      recordMCPServerLastError(mcpServerName, message);
+      debugLogger.error(`MCP ERROR (${mcpServerName}):`, message);
       updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
     };
 
@@ -1608,10 +1647,10 @@ export async function connectAndDiscover(
     if (mcpClient) {
       mcpClient.close();
     }
+    const message = getErrorMessage(error);
+    recordMCPServerLastError(mcpServerName, message);
     debugLogger.error(
-      `Error connecting to MCP server '${mcpServerName}': ${getErrorMessage(
-        error,
-      )}`,
+      `Error connecting to MCP server '${mcpServerName}': ${message}`,
     );
     updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
   }
@@ -2304,6 +2343,7 @@ export async function connectToMcpServer(
     }
   }
 
+  let activeTransport: Transport | undefined;
   try {
     const transport = await createTransport(
       mcpServerName,
@@ -2311,6 +2351,7 @@ export async function connectToMcpServer(
       debugMode,
       sendSdkMcpMessage,
     );
+    activeTransport = transport;
     try {
       await mcpClient.connect(transport, {
         timeout: mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
@@ -2624,7 +2665,9 @@ export async function connectToMcpServer(
         conciseError += ` (check sandbox availability)`;
       }
 
-      throw new Error(conciseError);
+      throw new Error(
+        appendStderrContext(conciseError, getStderrTail(activeTransport)),
+      );
     }
   }
 }
@@ -2934,12 +2977,7 @@ export async function createTransport(
       stderr: 'pipe',
     });
     invocationContextTransports.add(transport);
-    if (debugMode) {
-      transport.stderr!.on('data', (data) => {
-        const stderrStr = data.toString().trim();
-        debugLogger.debug(`MCP STDERR (${mcpServerName}):`, stderrStr);
-      });
-    }
+    attachStderrDrain(transport, mcpServerName, debugMode, debugLogger);
     return transport;
   }
 

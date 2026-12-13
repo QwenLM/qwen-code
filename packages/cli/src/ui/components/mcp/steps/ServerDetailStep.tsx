@@ -10,7 +10,11 @@ import { theme } from '../../../semantic-colors.js';
 import { useKeypress } from '../../../hooks/useKeypress.js';
 import { RadioButtonSelect } from '../../shared/RadioButtonSelect.js';
 import { t } from '../../../../i18n/index.js';
-import { MCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  getMCPServerLastError,
+  MCPServerStatus,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { sanitizeStderrText } from '@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js';
 import type { ServerDetailStepProps } from '../types.js';
 import {
   getStatusColor,
@@ -20,6 +24,44 @@ import {
 
 // 标签列宽度
 const LABEL_WIDTH = 15;
+const MAX_DETAIL_ERROR_LINES = 6;
+const MAX_DETAIL_ERROR_CHARS = 512;
+
+function formatDetailErrorSummary(rawError: string): string {
+  const sanitized = sanitizeStderrText(rawError);
+  const lines = sanitized
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0);
+  if (lines.length === 0) {
+    return '';
+  }
+  const boundedLines =
+    lines.length > MAX_DETAIL_ERROR_LINES
+      ? [...lines.slice(0, 1), ...lines.slice(-(MAX_DETAIL_ERROR_LINES - 1))]
+      : lines;
+  const joined = boundedLines.join('\n');
+  if (joined.length <= MAX_DETAIL_ERROR_CHARS) {
+    return joined;
+  }
+  const ellipsis = ' … ';
+  let headEnd = Math.floor((MAX_DETAIL_ERROR_CHARS - ellipsis.length) / 2);
+  if (
+    joined.charCodeAt(headEnd - 1) >= 0xd800 &&
+    joined.charCodeAt(headEnd - 1) <= 0xdbff
+  ) {
+    headEnd--;
+  }
+  const tailBudget = MAX_DETAIL_ERROR_CHARS - headEnd - ellipsis.length;
+  let tailStart = joined.length - tailBudget;
+  if (
+    joined.charCodeAt(tailStart) >= 0xdc00 &&
+    joined.charCodeAt(tailStart) <= 0xdfff
+  ) {
+    tailStart++;
+  }
+  return `${joined.slice(0, headEnd)}${ellipsis}${joined.slice(tailStart)}`;
+}
 
 type ServerAction =
   | 'view-tools'
@@ -59,6 +101,18 @@ export const ServerDetailStep: React.FC<ServerDetailStepProps> = ({
       ? 'yellow'
       : getStatusColor(server.status)
     : 'gray';
+  const showLastError =
+    !!server &&
+    !server.isDisabled &&
+    !awaitingApproval &&
+    !needsAuth &&
+    server.status === MCPServerStatus.DISCONNECTED;
+  const rawErrorMessage = showLastError
+    ? (server.errorMessage ?? getMCPServerLastError(server.name))
+    : undefined;
+  const errorSummary = rawErrorMessage
+    ? formatDetailErrorSummary(rawErrorMessage)
+    : undefined;
 
   // 根据服务器状态动态生成可用操作
   const actions = useMemo(() => {
@@ -285,14 +339,14 @@ export const ServerDetailStep: React.FC<ServerDetailStepProps> = ({
           </Box>
         )}
 
-        {server.errorMessage && (
+        {errorSummary && (
           <Box>
-            <Box width={LABEL_WIDTH}>
+            <Box width={LABEL_WIDTH} flexShrink={0}>
               <Text color={theme.status.error}>{t('Error:')}</Text>
             </Box>
-            <Box>
+            <Box flexShrink={1}>
               <Text color={theme.status.error} wrap="wrap">
-                {server.errorMessage}
+                {errorSummary}
               </Text>
             </Box>
           </Box>

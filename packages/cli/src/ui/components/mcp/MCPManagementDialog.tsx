@@ -34,6 +34,7 @@ import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-
 import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import type { DiscoveredMCPPrompt } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import {
+  getMCPServerLastError,
   getMCPServerStatus,
   removeMCPServerStatus,
   addMCPStatusChangeListener,
@@ -167,6 +168,10 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
         invalidToolCount,
         promptCount: serverPrompts.length,
         resourceCount: serverResources.length,
+        errorMessage:
+          status === MCPServerStatus.DISCONNECTED
+            ? getMCPServerLastError(name)
+            : undefined,
         isDisabled,
         hasOAuthTokens,
         requiresAuth,
@@ -183,6 +188,10 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
     return {
       ...s,
       status,
+      errorMessage:
+        status === MCPServerStatus.DISCONNECTED
+          ? getMCPServerLastError(s.name)
+          : undefined,
       requiresAuth:
         status === MCPServerStatus.CONNECTED
           ? false
@@ -222,6 +231,10 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
             ? {
                 ...s,
                 status,
+                errorMessage:
+                  status === MCPServerStatus.DISCONNECTED
+                    ? getMCPServerLastError(serverName)
+                    : undefined,
                 // Keep needs-auth in step with the live status: a connect
                 // proves auth works; a failure may have just set the 401
                 // marker (it is written before the DISCONNECTED event).
