@@ -172,8 +172,10 @@ public final class WorkspaceToolProfiles {
      * ({@code session-approval/query} and ACP config options). When approval
      * changes are unsupported, only the Session's current mode is reported.
      * Otherwise consults {@link #selectableApprovalModes(String, boolean)} and
-     * retains an already-selected {@code auto} mode so readback stays
-     * self-consistent if the Harness temporarily drops {@code auto} support.
+     * keeps an already-selected {@code auto} mode listed after the Harness
+     * drops {@code auto} support: the WebShell approval contract requires the
+     * effective mode to be one of the available modes, while a change back to
+     * it is still refused with the mutation-eligible list.
      */
     public static List<String> sessionApprovalModes(String profile, boolean supported,
             boolean autoSupported, String currentMode) {
