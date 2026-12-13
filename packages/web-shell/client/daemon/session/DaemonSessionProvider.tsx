@@ -106,8 +106,8 @@ import {
 } from './session-config-sync.js';
 import {
   eventPromptId,
+  findLiveJournalRepairPlan,
   findLiveJournalRepairSuffix,
-  findLiveJournalRepairTarget,
   type LiveJournalRepairSuffix,
   type LiveJournalRepairTarget,
 } from './live-journal-repair.js';
@@ -3368,15 +3368,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               repairingEpisode && repairSuffix && markerStillVisible
                 ? repairSuffix.events
                 : replayEvents;
-            const replayTarget = findLiveJournalRepairTarget(
-              activeSession.sessionId,
-              liveJournal,
-              activeSession.lastEventId,
-              activeSession.replayDegraded,
-            );
-            const markerIndex = replayTarget
-              ? sourceEvents.indexOf(replayTarget.marker)
-              : -1;
+            const { target: replayTarget, checkpointIndex } =
+              findLiveJournalRepairPlan(
+                activeSession.sessionId,
+                sourceEvents,
+                liveJournal,
+                activeSession.lastEventId,
+                activeSession.replayDegraded,
+              );
             const notificationReplayEvents: DaemonEvent[] = [];
             const eventGroups: Array<{
               transcript: DaemonUiEvent[];
@@ -3543,13 +3542,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     },
               );
               let nextCheckpoint: DaemonTranscriptState | undefined;
-              if (markerIndex < 0 && repairingEpisode === undefined) {
+              if (checkpointIndex < 0 && repairingEpisode === undefined) {
                 // Ordinary replay needs no intermediate checkpoint. Dispatch
                 // once so rebuilding a long transcript stays O(B), not O(E×B).
                 replayStore.dispatch(allUiEvents);
               } else {
                 for (const [index, group] of eventGroups.entries()) {
-                  if (index === markerIndex) {
+                  if (index === checkpointIndex) {
                     nextCheckpoint = replayStore.getSnapshot();
                   }
                   replayStore.dispatch(group.transcript);

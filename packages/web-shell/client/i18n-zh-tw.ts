@@ -4348,6 +4348,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.turnPartial': (v) => `第 ${v?.index ?? 0} 輪（接上文）`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} 次請求 · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
   'trajectory.request': '模型請求',
   'trajectory.requestFailed': '請求失敗',
   'trajectory.toolFailed': '工具失敗',
