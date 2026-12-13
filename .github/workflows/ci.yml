@@ -159,6 +159,7 @@ jobs:
       lint_runner: '${{ steps.pick_runner.outputs.lint_runner }}'
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
       web_shell_smoke: '${{ steps.ci_profile.outputs.web_shell_smoke }}'
+      isolated_workspace: '${{ steps.ci_profile.outputs.isolated_workspace }}'
     steps:
       - name: 'Detect release version-sync PR'
         id: 'release_sync'
@@ -384,7 +385,13 @@ jobs:
           repository: '${{ github.repository }}'
           ref: '${{ github.event.pull_request.base.sha }}'
           path: 'trusted-ci-classifier'
-          sparse-checkout: '.github/scripts/ci'
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |-
+            /.github/scripts/ci/
+            /scripts/workspaces.js
+            /package.json
+            /packages/**/package.json
+            /integrations/**/package.json
           fetch-depth: 1
           persist-credentials: false
 
@@ -392,6 +399,8 @@ jobs:
         id: 'ci_profile'
         env:
           GH_TOKEN: '${{ github.token }}'
+          SCOPE_BASE: '${{ github.event.pull_request.base.sha }}'
+          SCOPE_HEAD: '${{ github.event.pull_request.head.sha }}'
           PR_NUMBER: "${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}"
         run: |-
           profile=full
@@ -431,6 +440,20 @@ jobs:
               web_shell_smoke=true
             fi
           fi
+          # Pin both sides: a later push can change the live PR file list.
+          workspace=''
+          classifier=trusted-ci-classifier/.github/scripts/ci/isolated-workspace.mjs
+          if [[ "$profile" == full && "$GITHUB_EVENT_NAME" == pull_request && -f "$classifier" ]]; then
+            if ! workspace="$(gh api "repos/$GITHUB_REPOSITORY/compare/$SCOPE_BASE...$SCOPE_HEAD" --jq 'if .base_commit.sha == .merge_base_commit.sha then .files else [] end' | node "$classifier")"; then
+              echo "::warning::Could not prove workspace isolation. Keeping full CI."
+              workspace=''
+            fi
+            if [[ -n "$workspace" ]]; then
+              web_shell_smoke=false
+              echo "Standalone workspace: $workspace"
+            fi
+          fi
+          echo "isolated_workspace=$workspace" >> "$GITHUB_OUTPUT"
           echo "web_shell_smoke=${web_shell_smoke}" >> "${GITHUB_OUTPUT}"
           echo "Selected trusted web_shell_smoke: ${web_shell_smoke}"
 
@@ -444,6 +467,8 @@ jobs:
   # workspaces whose inputs changed (scripts/ci-build-cache.mjs).
   test_build:
     name: 'Build unit-test tree (Linux, Node 22.x)'
+    env:
+      QWEN_CI_WORKSPACE: '${{ needs.classify_pr.outputs.isolated_workspace }}'
     needs: 'classify_pr'
     if: "${{ !cancelled() && github.event_name != 'schedule' }}"
     runs-on: '${{ fromJSON(needs.classify_pr.outputs.pr_test_runner || ''["ubuntu-latest"]'') }}'
@@ -730,40 +755,31 @@ jobs:
           echo "npm cache: ${cache_dir}"
           du -sh "${cache_dir}" 2>/dev/null || true
 
-      # base_key is the key the base commit's own push run saved under. A
-      # bare prefix restore returns the NEWEST entry, which can be many main
-      # commits away from this branch; once any allowlisted global build input
-      # differs, every workspace rebuilds ("29 of 29 workspaces changed").
-      # The base commit is fetched treeless-of-blobs: the key reads blob ids
-      # from its trees, never file contents. A failed fetch only drops back
-      # to the prefix restore.
       - name: 'Hash the build inputs'
         id: 'build_key'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         env:
           BASE_SHA: '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}'
         run: |-
-          echo "key=$(node scripts/ci-build-cache.mjs key)" >> "${GITHUB_OUTPUT}"
-          base_key=''
-          if [ -n "${BASE_SHA}" ] &&
-             git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "${BASE_SHA}"; then
-            base_key="$(node scripts/ci-build-cache.mjs key --at "${BASE_SHA}")" || base_key=''
+          if [ -f .github/scripts/ci/build-cache-key.sh ]; then
+            bash .github/scripts/ci/build-cache-key.sh
+          else
+            # PR checkouts can predate the new cache protocol.
+            key="$(node scripts/ci-build-cache.mjs key)"
+            echo "key=qwen-build-v2-$RUNNER_OS-$key" >> "$GITHUB_OUTPUT"
           fi
-          echo "base_key=${base_key}" >> "${GITHUB_OUTPUT}"
-          echo "Base ${BASE_SHA:-none} build key: ${base_key:-none}"
 
-      # A push to main always builds from scratch, so every cache a pull
-      # request starts from is a clean build of main; a pull request whose
-      # restore found nothing saves its own clean build for its next run.
-      # The path stays relative: actions/cache versions an entry by its path,
-      # and runner.temp differs between pool hosts, so one host could never
-      # restore what another saved.
-      #
-      # The key carries no runner.arch. The x64-labelled pool includes ARM64
-      # hosts, and every built path is JavaScript except the bundle's opentui
-      # native library, which `build` recopies for the host after restoring
-      # and every consumer recopies after unpacking. Split
-      # by arch, each half of the pool restored the other half's misses.
+      - name: 'Restore large workspace outputs'
+        if: "${{ steps.build_key.outputs.parts != '' }}"
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: './.github/actions/cache-workspace-outputs'
+        with:
+          keys: '${{ steps.build_key.outputs.parts }}'
+
+      # Pushes seed clean full trees. Keep the path relative for reuse
+      # across hosts. The mixed-arch fleet shares JS outputs and recopies
+      # the native OpenTUI library on each host that consumes a CLI bundle.
       - name: 'Restore the build cache'
         id: 'build_cache'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && github.event_name != 'push' }}"
@@ -772,10 +788,8 @@ jobs:
         uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: '.qwen-build-cache'
-          key: 'qwen-build-v2-${{ runner.os }}-${{ steps.build_key.outputs.key }}'
-          restore-keys: |-
-            qwen-build-v2-${{ runner.os }}-${{ steps.build_key.outputs.base_key || 'no-base-key' }}
-            qwen-build-v2-${{ runner.os }}-
+          key: '${{ steps.build_key.outputs.key }}'
+          restore-keys: '${{ steps.build_key.outputs.fallback }}'
 
       # DEV=true makes the bundle write dist/esbuild.json, the metafile the
       # serve fast-path closure check below reads; nothing else in the build
@@ -785,15 +799,13 @@ jobs:
         timeout-minutes: 25
         env:
           DEV: 'true'
+          QWEN_CI_TREE_RESTORED: "${{ steps.build_cache.outcome == 'success' && steps.build_cache.outputs.cache-matched-key != '' }}"
         run: 'node scripts/ci-build-cache.mjs build .qwen-build-cache'
 
-      # These checks read the built tree. They used to run in Lint & Static,
-      # which built and bundled the CLI a second time for them (~9 minutes);
-      # here they read the tree every other lane tests, in seconds. They stay
-      # required: `Test (ubuntu-latest, Node 22.x)` passes only when this job
-      # does. Linux-only on purpose — macOS/Windows run `test:ci` alone.
+      # Full Linux runs check the same bundle the shards use, avoiding a
+      # second CLI build in lint. The required Test verdict includes this job.
       - name: 'Check serve fast-path bundle closure'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && env.QWEN_CI_WORKSPACE == '' }}"
         timeout-minutes: 5
         run: 'node scripts/check-serve-fast-path-bundle.js'
 
@@ -804,17 +816,17 @@ jobs:
       # exercises that entry, so without this a change to it — or to the
       # dist layout — leaves every suite green and breaks `qwen` at startup.
       - name: 'Check core subpath exports resolve'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && env.QWEN_CI_WORKSPACE == '' }}"
         timeout-minutes: 5
         run: 'npm run check:core-subpath-exports'
 
       # The generator imports core's dist, so it lives with the build too.
       - name: 'Generate settings schema'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && env.QWEN_CI_WORKSPACE == '' }}"
         run: 'npm run generate:settings-schema'
 
       - name: 'Check settings schema is up-to-date'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && env.QWEN_CI_WORKSPACE == '' }}"
         run: |-
           if [[ -n $(git status --porcelain packages/vscode-ide-companion/schemas/settings.schema.json) ]]; then
             echo "Error: settings.schema.json is out of date."
@@ -840,10 +852,10 @@ jobs:
         uses: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: '.qwen-build-cache'
-          key: 'qwen-build-v2-${{ runner.os }}-${{ steps.build_key.outputs.key }}'
+          key: '${{ steps.build_key.outputs.key }}'
 
-      # Only a pack in this job contains the current build. A restored cache
-      # can predate workspace rebuilds and the host-specific bundle refresh.
+      # Split caches omit the large outputs and bundle. Only copy an
+      # archive if this job just packed the entire selected tree.
       - name: 'Archive the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         timeout-minutes: 8
@@ -851,7 +863,7 @@ jobs:
           PACK_OUTCOME: '${{ steps.pack_build_cache.outcome }}'
         run: |-
           artifact="${RUNNER_TEMP}/unit-test-tree.tgz"
-          if [ "$PACK_OUTCOME" = success ]; then
+          if [ "$PACK_OUTCOME" = success ] && [ -z "${QWEN_CI_DIST_HITS+x}" ]; then
             cp .qwen-build-cache/tree.tgz "$artifact"
           else
             node scripts/ci-build-cache.mjs paths |
@@ -1481,6 +1493,7 @@ jobs:
           # files than shards, hence --passWithNoTests beside it. The
           # standalone regression is no Vitest run; the first shard runs it.
           UNIT_TEST_SHARD: '${{ matrix.shard }}/2'
+          QWEN_CI_WORKSPACE: '${{ needs.classify_pr.outputs.isolated_workspace }}'
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: "${{ matrix.shard != 1 && '1' || '' }}"
         run: |-
           node -e "const fs = require('node:fs'); for (const key of ['HOME', 'USERPROFILE']) { const dir = process.env[key]; if (dir) fs.mkdirSync(dir, { recursive: true }); }"
@@ -1555,18 +1568,20 @@ jobs:
           if-no-files-found: 'ignore'
           retention-days: 14
 
-      # Release guard for the Chrome extension: build, package, and scan real
-      # artifacts for forbidden adapter signatures instead of leaving
-      # `scan:artifacts` manual-only. Linux leg only — packaging shells out to
-      # the POSIX `zip`; skip (not fail) where it is missing.
+      # Reuse the production extension from this build. The Linux zip
+      # scan still runs on shard one whenever the tool is available.
       - name: 'Package and scan Chrome extension artifacts'
-        if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 }}"
+        if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && (needs.classify_pr.outputs.isolated_workspace == '' || needs.classify_pr.outputs.isolated_workspace == 'packages/chrome-extension') }}"
         run: |-
           if ! command -v zip >/dev/null 2>&1; then
             echo "::warning::zip is not installed; skipping the Chrome extension artifact scan"
             exit 0
           fi
-          npm -w packages/chrome-extension run package
+          if [[ -f packages/chrome-extension/dist/extension/manifest.json && -f packages/chrome-extension/dist/esbuild.json ]]; then
+            node packages/chrome-extension/scripts/package-extension.js
+          else
+            npm -w packages/chrome-extension run package
+          fi
           npm -w packages/chrome-extension run scan:artifacts
 
       - name: 'Publish Test Report (for non-forks)'
@@ -3412,6 +3427,7 @@ jobs:
       - name: 'Use trusted CI profile'
         id: 'ci_profile'
         env:
+          ISOLATED_WORKSPACE: '${{ needs.classify_pr.outputs.isolated_workspace }}'
           TRUSTED_CI_PROFILE: '${{ needs.classify_pr.outputs.ci_profile }}'
         run: |-
           if [ -z "${TRUSTED_CI_PROFILE}" ]; then
@@ -3422,6 +3438,11 @@ jobs:
             docs_only|github_ci_only|java_only|full) ;;
             *) profile=full ;;
           esac
+          # The trusted base proved that no CLI or no-AK suite consumes this leaf.
+          if [ -n "$ISOLATED_WORKSPACE" ]; then
+            echo "No CLI integration surface for $ISOLATED_WORKSPACE"
+            profile=isolated
+          fi
           echo "ci_profile=${profile}" >> "${GITHUB_OUTPUT}"
           echo "Selected CI profile: ${profile}"
 
