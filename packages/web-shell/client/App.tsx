@@ -627,7 +627,7 @@ import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
-import { useSubSessionTasks } from './hooks/useSubSessionTasks';
+import { useEnvironmentSubSessions } from './hooks/useSubSessionTasks';
 import {
   extractErrorDetail,
   formatError,
@@ -2144,6 +2144,7 @@ const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
     'environment',
     'sources',
     'subagents',
+    'subSessions',
     'backgroundTasks',
     'scheduledTasks',
     'artifacts',
@@ -9479,11 +9480,15 @@ export function App({
       catalog.items.length === 0 ? { ...catalog, loaded: false } : catalog,
     );
   }, []);
-  const openRemoteSession = useOpenRemoteSession(openSessionPanel, {
-    openRef: artifactPanelOpenRef,
-    activeTabIdRef: activeArtifactPanelTabIdRef,
-    close: closeArtifactPanel,
-  });
+  const openRemoteSession = useOpenRemoteSession(
+    openSessionPanel,
+    {
+      openRef: artifactPanelOpenRef,
+      activeTabIdRef: activeArtifactPanelTabIdRef,
+      close: closeArtifactPanel,
+    },
+    t,
+  );
   useLayoutEffect(() => {
     // Fullscreen hides the chat pane (display:none); measuring it there
     // reports 0 and would clamp the panel down to its minimum width.
@@ -9987,14 +9992,18 @@ export function App({
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
-  const subSessionTasks = useSubSessionTasks(
-    connection.sessionId,
-    connection.status === 'connected' &&
-      connection.capabilities?.features.includes(
-        SESSION_SUB_SESSION_SEND_FEATURE,
-      ) === true,
-    subSessionTasksRefresh,
-  );
+  const subSessions = useEnvironmentSubSessions({
+    connection,
+    refreshKey: subSessionTasksRefresh,
+    lockedWorkspaceCwd,
+    workspaceCwd: activeWorkspaceCwd ?? connection.workspaceCwd,
+    logicalSessionKey,
+    artifactPanelOpenRef,
+    environmentOpenRef: environmentArtifactsOpenRef,
+    preserveEnvironmentPanelRef: preserveEnvironmentPanelOnArtifactOpenRef,
+    openLocal: openSessionPanel,
+    openRemote: openRemoteSession,
+  });
   const [sessionAgentInventory, setSessionAgentInventory] = useState<{
     sessionKey: string;
     tasks: DaemonSessionAgentTaskStatus[];
@@ -10246,6 +10255,8 @@ export function App({
   const environmentRunning =
     (environmentPanelItems.includes('subagents') &&
       environmentAgentTasks.some((task) => isTaskInProgress(task.status))) ||
+    (environmentPanelItems.includes('subSessions') &&
+      subSessions.tasks.some((task) => isTaskInProgress(task.status))) ||
     (environmentPanelItems.includes('backgroundTasks') &&
       backgroundTasks.some((task) => isTaskInProgress(task.status)));
   const monitorDetailsSessionIdRef = useRef(connection.sessionId);
@@ -26189,21 +26200,11 @@ export function App({
     settledRunIds: settledAgentRunIds,
   });
   const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
-    const visible = lockedWorkspaceCwd
-      ? subSessionTasks.filter(
-          (task) => task.workspaceCwd === lockedWorkspaceCwd,
-        )
-      : subSessionTasks;
     const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);
-    return visible.length || remoteRuns.length
-      ? [...sessionTasks, ...visible, ...remoteRuns]
+    return subSessions.tasks.length || remoteRuns.length
+      ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
-  }, [
-    lockedWorkspaceCwd,
-    sessionTasks,
-    subSessionTasks,
-    sessionAgentRuns.runs,
-  ]);
+  }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
   useEffect(() => {
     if (
       runFocusRequest &&
@@ -31063,6 +31064,7 @@ export function App({
                 }
                 tasks={sessionTasks}
                 agentTasks={environmentAgentTasks}
+                {...subSessions.props}
                 scheduledTasks={sessionScheduledTasks.tasks}
                 scheduledTaskBusyIds={sessionScheduledTasks.busyIds}
                 manualRunActive={sessionScheduledTasks.manualRunActive}

@@ -3905,6 +3905,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'environment.history': 'سجل الإيداعات',
   'environment.agents': 'الوكلاء الفرعيون',
   'environment.unnamedAgent': (v) => `وكيل (${v?.['index'] ?? 0})`,
+  'environment.subSessions': 'الجلسات الفرعية',
   'workflow.open': 'فتح سير عمل الوكيل',
   'workflow.mainAgent': 'الوكيل الرئيسي',
   'workflow.empty': 'لا يوجد وكلاء فرعيون في سير العمل هذا',
