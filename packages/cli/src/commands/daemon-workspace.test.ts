@@ -198,6 +198,26 @@ describe('qwen daemon workspace command', () => {
         fs.realpathSync.native(realDir),
       );
     });
+
+    it('resolves a bare existing directory name as a path, and keeps a bare non-directory as an id', () => {
+      const bareDir = path.join(tmpDir, 'alpha-repo');
+      fs.mkdirSync(bareDir);
+      // Positive arm: `remove alpha-repo` from the parent resolves the directory.
+      expect(resolveWorkspaceRemoveSelector('alpha-repo', tmpDir)).toBe(
+        fs.realpathSync.native(bareDir),
+      );
+      // Negative control: an unknown bare token stays a workspace id, so id
+      // removal is not silently reinterpreted as a relative path.
+      expect(resolveWorkspaceRemoveSelector('f233df9fb0a74896', tmpDir)).toBe(
+        'f233df9fb0a74896',
+      );
+      // A bare name that names a file (not a directory) also stays an id.
+      const bareFile = path.join(tmpDir, 'not-a-dir');
+      fs.writeFileSync(bareFile, 'x');
+      expect(resolveWorkspaceRemoveSelector('not-a-dir', tmpDir)).toBe(
+        'not-a-dir',
+      );
+    });
   });
 
   describe('list / add / remove handlers', () => {

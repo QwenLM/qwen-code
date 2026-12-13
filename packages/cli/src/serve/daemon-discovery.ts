@@ -11,6 +11,7 @@ import {
   isFullyQualifiedPath,
   resolveConfigPathLite,
 } from '../config/storage-paths-lite.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
 
 export const DAEMON_DISCOVERY_VERSION = 1;
 
@@ -344,6 +345,22 @@ export function updateDaemonDiscoveryWorkspaces(
     }
     throw error;
   }
+}
+
+/**
+ * Workspace paths to record for a live daemon. Reads registry membership via
+ * `listEntries()` (registered, including draining) rather than `list()` (active
+ * only): a sync triggered while another workspace drains must not drop that
+ * workspace, because its removal can still roll back before the commit point.
+ */
+export function discoveryWorkspaceCwds(
+  registry: Pick<WorkspaceRegistry, 'listEntries'>,
+  exclude?: string,
+): string[] {
+  return registry
+    .listEntries()
+    .map((entry) => entry.workspaceCwd)
+    .filter((cwd) => cwd !== exclude);
 }
 
 export interface DaemonDiscoveryTracker {

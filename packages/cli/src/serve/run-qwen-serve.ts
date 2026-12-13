@@ -368,6 +368,7 @@ import {
   createDaemonDiscoveryTracker,
   currentPidNamespace,
   daemonDiscoveryUrl,
+  discoveryWorkspaceCwds,
 } from './daemon-discovery.js';
 
 // Reverse MCP channel; enabled only by explicit option or env opt-in.
@@ -8444,7 +8445,7 @@ async function runQwenServeImpl(
         startScheduledTaskKeepaliveForWorkspace?.(runtimeAdded);
         if (runtimeAdded.provenance === 'live-conversation') return;
         discoveryTracker.syncWorkspaces(
-          workspaceRegistry.list().map((entry) => entry.workspaceCwd),
+          discoveryWorkspaceCwds(workspaceRegistry),
         );
         channelWebhookEnvByWorkspace.set(
           runtimeAdded.workspaceCwd,
@@ -8644,10 +8645,10 @@ async function runQwenServeImpl(
         workspaceVoiceCoordinator.completeWorkspaceDrain(runtimeToDrain);
         if (runtimeToDrain.provenance !== 'live-conversation') {
           discoveryTracker.syncWorkspaces(
-            workspaceRegistry
-              .list()
-              .map((entry) => entry.workspaceCwd)
-              .filter((cwd) => cwd !== runtimeToDrain.workspaceCwd),
+            discoveryWorkspaceCwds(
+              workspaceRegistry,
+              runtimeToDrain.workspaceCwd,
+            ),
             runtimeToDrain.workspaceCwd,
           );
         }

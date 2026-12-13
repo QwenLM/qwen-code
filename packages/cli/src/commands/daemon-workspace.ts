@@ -219,6 +219,14 @@ export function resolveWorkspacePathInput(
   return path.resolve(cwd, trimmed);
 }
 
+function isDirectory(target: string): boolean {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export function resolveWorkspaceRemoveSelector(
   rawSelector: string,
   cwd: string = process.cwd(),
@@ -243,7 +251,13 @@ export function resolveWorkspaceRemoveSelector(
     trimmed.includes('/') ||
     trimmed.includes('\\');
   if (!looksLikePath) {
-    return trimmed;
+    // A bare name that names an existing local directory is a path, not an id:
+    // `qwen daemon workspace remove my-repo` must work from its parent just like
+    // `./my-repo`. Workspace ids are hashes, so they never name a directory.
+    const candidate = path.resolve(cwd, trimmed);
+    if (!isDirectory(candidate)) {
+      return trimmed;
+    }
   }
   const resolved = path.resolve(cwd, trimmed);
   try {
