@@ -12,6 +12,7 @@ import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { Button } from '../ui/button';
 import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
+import { WorkspaceDownloadButton } from './WorkspaceFileDownloadBar';
 import PdfWorker from './pdf-preview.worker?worker&inline';
 
 const CHUNK_BYTES = 256 * 1024;
@@ -33,6 +34,7 @@ export default function WorkspacePdfRangePreview({
   const [page, setPage] = useState(1);
   const [readyPage, setReadyPage] = useState(0);
   const [error, setError] = useState<string>();
+  const [downloadError, setDownloadError] = useState<string>();
 
   useEffect(() => {
     let disposed = false;
@@ -207,10 +209,23 @@ export default function WorkspacePdfRangePreview({
             </Button>
           </div>
         )}
-        <Button variant="ghost" size="sm" onClick={onOpenFull}>
-          {t('pdf.openFull')}
-        </Button>
+        <div className="ms-auto flex items-center gap-1">
+          <Button variant="ghost" size="sm" onClick={onOpenFull}>
+            {t('pdf.openFull')}
+          </Button>
+          <WorkspaceDownloadButton
+            workspacePath={workspacePath}
+            workspaceActions={workspaceActions}
+            mimeType="application/pdf"
+            onError={setDownloadError}
+          />
+        </div>
       </div>
+      {downloadError && (
+        <p role="alert" className="shrink-0 px-3 py-2 text-sm text-destructive">
+          {downloadError}
+        </p>
+      )}
       {error ? (
         <div role="alert" className="p-4 text-sm text-destructive">
           {error}
