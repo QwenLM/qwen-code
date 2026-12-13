@@ -35,6 +35,10 @@ import { createServeApp } from '../server.js';
 import type { ServeOptions } from '../types.js';
 import { registerWorkspaceVoiceRoutes } from './workspace-voice.js';
 import {
+  WorkspaceVoiceStatusCache,
+  type VoiceStatusCacheReadInput,
+} from '../voice/voice-status-cache.js';
+import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrites,
 } from '../workspace-service/types.js';
@@ -70,6 +74,21 @@ interface Harness {
 async function writeJson(file: string, value: unknown): Promise<void> {
   await fsp.mkdir(path.dirname(file), { recursive: true });
   await fsp.writeFile(file, JSON.stringify(value, null, 2), 'utf8');
+}
+
+/** Counts cache misses so repeated-read tests can prove status reuse. */
+class CountingVoiceStatusCache extends WorkspaceVoiceStatusCache {
+  computes = 0;
+
+  override read(input: VoiceStatusCacheReadInput) {
+    return super.read({
+      ...input,
+      compute: () => {
+        this.computes += 1;
+        return input.compute();
+      },
+    });
+  }
 }
 
 async function makeHarness(
@@ -1799,8 +1818,8 @@ describe('workspace voice routes', () => {
     expect(diskWriteCount).toBe(0);
     expect(broadcastSettingsChanged).not.toHaveBeenCalled();
 
-    // Queue an earlier writer that changes mode to 'hold' before our lock runs;
-    // the fresh-lock comparison must detect the divergence and write 'tap'.
+    // Queue an earlier writer that flips mode to 'hold' while our POST waits on
+    // the same lock; the fresh in-lock comparison must see the divergence.
     let releaseEarlier!: () => void;
     const earlierBlocker = new Promise<void>((resolve) => {
       releaseEarlier = resolve;
@@ -1811,14 +1830,18 @@ describe('workspace voice routes', () => {
         general: { voice: { enabled: false, mode: 'hold' } },
       });
     });
-    const racingPost = request(app)
+    const divergingPost = request(app)
       .post('/workspace/voice')
-      .send({ enabled: false, mode: 'tap' });
+      .send({ enabled: false, mode: 'tap' })
+      .then((res) => res);
+    // Release the earlier writer only once the POST is queued behind its lock,
+    // otherwise the two writes are merely sequential.
+    await vi.waitFor(() => expect(persistSettings).toHaveBeenCalledTimes(3));
     releaseEarlier();
     await earlierWrite;
-    const racedRes = await racingPost;
-    expect(racedRes.status).toBe(200);
-    expect(racedRes.body.mode).toBe('tap');
+    const divergedRes = await divergingPost;
+    expect(divergedRes.status).toBe(200);
+    expect(divergedRes.body.mode).toBe('tap');
     expect(diskWriteCount).toBe(1);
     expect(broadcastSettingsChanged).toHaveBeenCalledTimes(1);
     expect(broadcastSettingsChanged).toHaveBeenCalledWith(
@@ -1827,6 +1850,31 @@ describe('workspace voice routes', () => {
       'user',
       'client-1',
     );
+
+    // Mirror case: the earlier writer converges the scope onto the value the
+    // queued POST requests, so the in-lock comparison must skip the write.
+    let releaseConverged!: () => void;
+    const convergedBlocker = new Promise<void>((resolve) => {
+      releaseConverged = resolve;
+    });
+    const convergedWrite = withLock(async () => {
+      await convergedBlocker;
+      await writeJson(userSettingsPath, {
+        general: { voice: { enabled: false, mode: 'hold' } },
+      });
+    });
+    const convergingPost = request(app)
+      .post('/workspace/voice')
+      .send({ enabled: false, mode: 'hold' })
+      .then((res) => res);
+    await vi.waitFor(() => expect(persistSettings).toHaveBeenCalledTimes(4));
+    releaseConverged();
+    await convergedWrite;
+    const convergedRes = await convergingPost;
+    expect(convergedRes.status).toBe(200);
+    expect(convergedRes.body.mode).toBe('hold');
+    expect(diskWriteCount).toBe(1);
+    expect(broadcastSettingsChanged).toHaveBeenCalledTimes(1);
   });
 
   it('GET /workspace/voice supports includeModels=false and caches unchanged reads until invalidated or generation closes', async () => {
@@ -1918,6 +1966,49 @@ describe('workspace voice routes', () => {
     );
     expect(afterClose.status).toBe(503);
     expect(afterClose.body.code).toBe('workspace_runtime_unavailable');
+  });
+
+  it('GET /workspace/voice reuses the cached full status across repeated signed-in reads', async () => {
+    await writeVoiceModelSettings(h);
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getIdentity').mockReturnValue(
+      'user-1',
+    );
+    const catalog = { revision: 0 };
+    const statusCache = new CountingVoiceStatusCache();
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    registerWorkspaceVoiceRoutes(app, {
+      boundWorkspace: h.workspace,
+      mutate: () => (_req: Request, _res: Response, next: NextFunction) =>
+        next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSetting: h.persistSetting,
+      broadcastSettingsChanged: vi.fn(),
+      parseAndValidateClientId: vi.fn(() => undefined),
+      isWorkspaceTrusted: () => true,
+      modelCatalog: catalog,
+      statusCache,
+    });
+
+    const first = await request(app).get('/workspace/voice');
+    const second = await request(app).get('/workspace/voice');
+    // The first load can rewrite settings once (the $version migration), which
+    // legitimately changes the pre-load fingerprint, so measure reuse from here.
+    const computesAfterWarmUp = statusCache.computes;
+    const third = await request(app).get('/workspace/voice');
+    const fourth = await request(app).get('/workspace/voice');
+
+    expect(first.status).toBe(200);
+    expect(first.body.availableVoiceModels).toEqual([
+      expect.objectContaining({ id: 'qwen3-asr-flash' }),
+    ]);
+    expect(second.body).toEqual(first.body);
+    expect(third.body).toEqual(first.body);
+    expect(fourth.body).toEqual(first.body);
+    expect(statusCache.computes).toBe(computesAfterWarmUp);
+    // The catalog revision is part of the cache key, so a signed-in identity has
+    // to be recorded once instead of churning the key on every read.
+    expect(catalog.revision).toBe(1);
   });
 
   it('invalidates cached voice status when a concurrent refreshModels=true request fails with 4xx', async () => {

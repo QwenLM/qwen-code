@@ -510,7 +510,10 @@ function syncVoiceModelCatalogIdentity(
   const identity = new QwenSubscriptionSession().getIdentity();
   if (catalog && catalog.identity !== identity) {
     catalog.revision++;
-    catalog.identity = undefined;
+    // Record the identity the stale scenes were dropped for. Leaving it
+    // undefined makes every signed-in read bump the revision, which is part of
+    // the status cache key, so unchanged full reads could never be reused.
+    catalog.identity = identity;
     catalog.scenes = undefined;
   }
   return identity;
