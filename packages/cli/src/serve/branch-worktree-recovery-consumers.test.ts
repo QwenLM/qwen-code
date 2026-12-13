@@ -8,6 +8,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +80,7 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
       sessionRuntimeBaseDir: runtimeBaseDir,
       primary: true,
       trusted: true,
+      routeFileSystemFactory: {},
       generationGuard,
       waitForBranchWorktreeRecovery,
       env: {
@@ -155,6 +158,77 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
     expect(openRes.status).toBe(404);
     expect(openRes.body?.code).not.toBe('workspace_runtime_unavailable');
     expect(openRes.body?.code).not.toBe('workspace_generation_closed');
+  });
+
+  it('does not hold an ordinary POST /session behind worktree recovery', async () => {
+    const gate = createDeferred<void>();
+    const waitSpy = vi.fn(() => gate.promise);
+    const { app, runtime } = makeRouteFixture(waitSpy);
+    const spawnOrAttach = vi.fn(async () => {
+      throw new SessionNotFoundError(randomUUID());
+    });
+    runtime.bridge.spawnOrAttach = spawnOrAttach;
+
+    const res = await request(app).post('/session').send({});
+    expect(res.status).toBe(404);
+    expect(spawnOrAttach).toHaveBeenCalledTimes(1);
+    expect(waitSpy).not.toHaveBeenCalled();
+  });
+
+  it('holds POST /session worktree creation behind recovery before preheat or colliding with stale output', async () => {
+    const gate = createDeferred<void>();
+    const waitSpy = vi.fn(() => gate.promise);
+    const { app, runtime, generationGuard } = makeRouteFixture(waitSpy);
+    const git = (...args: string[]) =>
+      execFileSync('git', args, {
+        cwd: runtime.workspaceCwd,
+        stdio: 'pipe',
+      });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@e.com');
+    git('config', 'user.name', 't');
+    fs.writeFileSync(path.join(runtime.workspaceCwd, 'README.md'), 'base\n');
+    git('add', '.');
+    git('commit', '-qm', 'init', '--no-verify');
+    const stale = await new GitWorktreeService(
+      runtime.workspaceCwd,
+    ).createUserWorktree('recovery-create', 'main', { detached: true });
+    if (!stale.success || !stale.worktree) throw new Error(stale.error);
+    const stalePath = stale.worktree.path;
+    const create = vi.spyOn(GitWorktreeService.prototype, 'createUserWorktree');
+    runtime.bridge.isWorkspaceControlLive = vi.fn(() => false);
+    const preheat = vi.fn(async () => {});
+    runtime.bridge.preheat = preheat;
+
+    let outcome: { status: number; code?: string; text: string } | undefined;
+    const reqPromise = request(app)
+      .post('/session')
+      .send({ worktree: { slug: 'recovery-create' } })
+      .then((res) => {
+        outcome = {
+          status: res.status,
+          code: res.body?.code,
+          text: res.text,
+        };
+        return res;
+      });
+    await vi.waitFor(() => {
+      expect(waitSpy.mock.calls.length > 0 || outcome !== undefined).toBe(true);
+    });
+    expect(outcome).toBeUndefined();
+    expect(waitSpy).toHaveBeenCalledTimes(1);
+    expect(preheat).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(fs.existsSync(stalePath)).toBe(true);
+
+    generationGuard.close();
+    gate.resolve();
+    const res = await reqPromise;
+    expect(res.status).toBe(503);
+    expect(res.body?.code).toBe('workspace_runtime_unavailable');
+    expect(preheat).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(fs.existsSync(stalePath)).toBe(true);
   });
 
   it('holds POST /session/:id/worktree-reset behind waitForBranchWorktreeRecovery and aborts if generation closes while waiting', async () => {

@@ -3403,6 +3403,8 @@ export function registerSessionRoutes(
           });
           return;
         }
+        await runtime.waitForBranchWorktreeRecovery?.();
+        assertRuntimeGenerationOpen?.();
         const wtReq = rawWorktree as Record<string, unknown>;
         try {
           worktreeRootParsed = readRuntimeWorktreeRootForRoute(runtime);
