@@ -2075,10 +2075,15 @@ describe('release workflow', () => {
         expect(result.status, result.stderr).toBe(0);
         const calls = readFileSync(ghLog, 'utf8');
         expect(calls).toContain('label create');
+        const inflightEnd = Number(readFileSync(ghInFlight, 'utf8').trim());
+        const maxInFlight = Number(readFileSync(ghMax, 'utf8').trim());
+        const diagnostics = `max=${maxInFlight} inflightEnd=${inflightEnd} stderr=${JSON.stringify(result.stderr)}`;
+        expect(result.stderr, diagnostics).not.toContain('Failed to fetch PRs');
+        expect(inflightEnd, diagnostics).toBe(0);
         // 20 commits each spawn a pulls lookup; the malformed octal must
         // clamp back to 8 rather than erroring the arithmetic and skipping
         // every wait, which would let all 20 run in flight at once.
-        expect(Number(readFileSync(ghMax, 'utf8'))).toBeLessThanOrEqual(8);
+        expect(maxInFlight, diagnostics).toBeLessThanOrEqual(8);
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
