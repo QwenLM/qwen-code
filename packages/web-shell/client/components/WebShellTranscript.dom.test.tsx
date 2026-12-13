@@ -93,10 +93,12 @@ describe('WebShellTranscript DOM integration', () => {
     const { container } = render(<WebShellTranscript {...props} />);
 
     expect(container.textContent).toContain('Share report.html');
-    expect(
-      container.querySelector<HTMLButtonElement>('button:disabled')
-        ?.textContent,
-    ).toBe('Preview');
+    // Read-only workspace artifacts with no blocked reason expose no open
+    // affordance at all (TurnOutputs returns null for defaultOpenAction);
+    // custom host actions still render, and the render-info contract below
+    // pins canOpen:false. A disabled "Preview" button is not part of the
+    // current contract.
+    expect(container.querySelector('button:disabled')).toBeNull();
     expect(
       container.querySelector('a[href="https://example.com/docs"]')
         ?.textContent,
