@@ -9,6 +9,7 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import {
   createSidebarMocks,
   DAEMON_APPROVAL_MODES,
+  flushSidebar,
   installSidebarDomShims,
   sidebarSessionPage,
   useResolvedWebShellSessions,
@@ -43,20 +44,21 @@ const live: DaemonWorkspaceCapability = {
 };
 const scope: SidebarConnectionCapabilities = {
   qwenCodeVersion: 'test',
-  workspaces: [primary, live],
-  workspaceCwd: primary.cwd,
+  workspaces: [live, primary],
+  workspaceCwd: '/tmp/workspace-capabilities',
   features: [],
 };
 const connectionScope: SidebarConnectionCapabilities = {
   ...scope,
   workspaces: [
+    live,
     {
       ...primary,
       id: '/tmp/connection-primary',
       cwd: '/tmp/connection-primary',
     },
-    live,
   ],
+  workspaceCwd: '/tmp/connection-capabilities',
 };
 const emptyLiveStateCoverage: WorkspaceLiveStateCoverage = {
   version: 0,
@@ -119,11 +121,11 @@ const { SessionOverviewPanel } = await import('../SessionOverviewPanel');
 let root: Root;
 let container: HTMLDivElement;
 
-function mount(element: React.ReactNode): void {
+async function mount(element: React.ReactNode): Promise<void> {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => {
+  await act(async () => {
     root.render(
       <I18nProvider language="en">
         <WebShellPortalRootContext.Provider value={null}>
@@ -131,12 +133,15 @@ function mount(element: React.ReactNode): void {
         </WebShellPortalRootContext.Provider>
       </I18nProvider>,
     );
+    await flushSidebar();
   });
 }
 
 function expectLiveDelegation(
   connection: SidebarConnectionCapabilities | undefined,
   workspaces: SidebarConnectionCapabilities['workspaces'],
+  connectionWorkspaceCwd: string,
+  primaryWorkspaceCwd: string,
 ): void {
   const helper = vi.mocked(resolveParentNavigationWorkspaceFacts);
   const options = helper.mock.calls.find(([input]) =>
@@ -146,21 +151,21 @@ function expectLiveDelegation(
   expect(options?.workspaces).toBe(workspaces);
   expect(options?.connectionCapabilities).toBe(connection);
   expect(options?.workspaceCapabilities).toBe(scope);
-  expect(options?.connectionWorkspaceCwd).toBe(primary.cwd);
+  expect(options?.connectionWorkspaceCwd).toBe(connectionWorkspaceCwd);
   expect(
     helper.mock.results[
       helper.mock.calls.findIndex(([input]) => input === options)
     ]?.value,
   ).toMatchObject({
     workspaceCatalogAdvertised: true,
-    primaryWorkspaceCwd: workspaces?.find((entry) => entry.primary)?.cwd,
+    primaryWorkspaceCwd,
   });
 }
 
 beforeEach(() => {
   installSidebarDomShims();
   vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
-  mocks.connection.workspaceCwd = primary.cwd;
+  mocks.connection.workspaceCwd = '/tmp/connection-current';
   mocks.connection.sessionId = 'session-current';
 });
 
@@ -174,7 +179,7 @@ describe('parent-navigation caller delegation', () => {
   it('passes the complete workspace facts from the real sidebar to the helper', async () => {
     mocks.connection.capabilities = connectionScope;
     vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
-    mount(
+    await mount(
       <WebShellSidebar
         collapsed={false}
         onCollapsedChange={() => {}}
@@ -195,8 +200,63 @@ describe('parent-navigation caller delegation', () => {
       />,
     );
     await vi.waitFor(() =>
-      expectLiveDelegation(connectionScope, scope.workspaces),
+      expectLiveDelegation(
+        connectionScope,
+        scope.workspaces,
+        '/tmp/connection-current',
+        '/tmp/project',
+      ),
     );
+  });
+
+  it('passes a caller-provided workspace catalog without filtering its entries', async () => {
+    mocks.connection.capabilities = connectionScope;
+    const provided: DaemonWorkspaceCapability[] = [
+      {
+        id: '/tmp/provided-primary',
+        cwd: '/tmp/provided-primary',
+        primary: true,
+        trusted: true,
+      },
+      live,
+      {
+        id: '/tmp/provided-parent',
+        cwd: '/tmp/provided-parent',
+        primary: false,
+        trusted: false,
+      },
+    ];
+    vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
+    await mount(
+      <WebShellSidebar
+        collapsed={false}
+        onCollapsedChange={() => {}}
+        onOpenSettings={() => {}}
+        onOpenDaemonStatus={() => {}}
+        onOpenScheduledTasks={() => {}}
+        onOpenGoals={() => {}}
+        onOpenPlugins={() => {}}
+        onOpenChannels={() => {}}
+        onOpenWorkflows={() => {}}
+        theme="dark"
+        onThemeChange={() => {}}
+        onOpenSessions={() => {}}
+        onOpenSplitView={() => {}}
+        onNewSession={() => false}
+        onLoadSession={mocks.loadSession}
+        onError={() => {}}
+        workspaces={provided}
+      />,
+    );
+    await vi.waitFor(() =>
+      expectLiveDelegation(
+        connectionScope,
+        provided,
+        '/tmp/connection-current',
+        '/tmp/provided-primary',
+      ),
+    );
+    await act(async () => flushSidebar());
   });
 
   it('passes the complete workspace facts from the real overview to the helper', async () => {
@@ -207,9 +267,14 @@ describe('parent-navigation caller delegation', () => {
       displayName: 'Loaded overview session',
     });
     vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
-    mount(<SessionOverviewPanel onOpenSession={() => {}} />);
+    await mount(<SessionOverviewPanel onOpenSession={() => {}} />);
     await vi.waitFor(() =>
-      expectLiveDelegation(connectionScope, connectionScope.workspaces),
+      expectLiveDelegation(
+        connectionScope,
+        connectionScope.workspaces,
+        '/tmp/connection-capabilities',
+        '/tmp/connection-primary',
+      ),
     );
     await vi.waitFor(() =>
       expect(container.textContent).toContain('Loaded overview session'),

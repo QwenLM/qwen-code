@@ -315,9 +315,18 @@ export function resolveHeaderParentSession(
     : undefined;
   const parentSessionId =
     matchingSummary?.parentSessionId ?? cachedCurrent?.parentSessionId;
+  // Match the details' normalization before an uncached parent inherits cwd.
+  const currentWorkspaceCwd = resolveSessionPrWorkspaceScope({
+    sessionWorkspaceCwd: matchingSummary?.workspaceCwd ?? options.workspaceCwd,
+    workspaces: options.workspaces,
+    workspaceCatalogAdvertised: options.workspaceCatalogAdvertised,
+    primaryWorkspaceCwd: options.primaryWorkspaceCwd,
+    lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+    allowImplicitPrimaryFallback: true,
+  }).cwd;
   const parentInfo = resolveParentSessionInfo({
     parentSessionId,
-    workspaceCwd: matchingSummary?.workspaceCwd ?? options.workspaceCwd,
+    workspaceCwd: currentWorkspaceCwd,
     client: options.client,
     t: options.t,
   });
@@ -336,7 +345,7 @@ export function resolveHeaderParentSession(
     }).kind,
     targetCwd: parentInfo.workspaceCwd,
     lockedWorkspaceCwd: options.lockedWorkspaceCwd,
-    currentWorkspaceCwd: matchingSummary?.workspaceCwd ?? options.workspaceCwd,
+    currentWorkspaceCwd,
   });
   if (!openable) {
     return {

@@ -98,10 +98,18 @@ function AgreementHarness({
   scenario,
   client,
   readOnlyChild = false,
+  onOpenSession,
+  onOpenHeader,
 }: {
   scenario: Scenario;
   client: DaemonClient;
   readOnlyChild?: boolean;
+  onOpenSession?: (
+    sessionId: string,
+    workspaceCwd: string | undefined,
+    artifactCount?: number,
+  ) => void;
+  onOpenHeader?: typeof onOpenSession;
 }) {
   const parentOptions = {
     client,
@@ -115,7 +123,7 @@ function AgreementHarness({
         allowImplicitPrimaryFallback: true,
       }),
     lockedWorkspaceCwd: scenario.lockedWorkspaceCwd,
-    onOpenSession: () => {},
+    onOpenSession: onOpenSession ?? (() => {}),
   };
   const getParent = useParentSessionDetails({
     ...parentOptions,
@@ -129,9 +137,11 @@ function AgreementHarness({
     workspaceCwd: scenario.childCwd,
     parentSessionId: scenario.parentSessionId,
   });
-  const details = getParent(child, scenario.childCwd, readOnlyChild);
-  const knownDetails = getKnownParent(child, scenario.childCwd, readOnlyChild);
-  const readOnlyKnownDetails = getKnownParent(child, scenario.childCwd, true);
+  const normalizedChildCwd =
+    parentOptions.resolveWorkspaceScope(child).cwd || scenario.childCwd;
+  const details = getParent(child, normalizedChildCwd, readOnlyChild);
+  const knownDetails = getKnownParent(child, normalizedChildCwd, readOnlyChild);
+  const readOnlyKnownDetails = getKnownParent(child, normalizedChildCwd, true);
   const header = resolveHeaderParentSession({
     enabled: true,
     sessionId: child.sessionId,
@@ -144,7 +154,7 @@ function AgreementHarness({
     primaryWorkspaceCwd: scenario.primaryWorkspaceCwd,
     lockedWorkspaceCwd: scenario.lockedWorkspaceCwd,
     t,
-    onOpen: () => {},
+    onOpen: onOpenHeader ?? (() => {}),
   });
   return (
     <span
@@ -153,7 +163,12 @@ function AgreementHarness({
       data-readonly-details={readOnlyKnownDetails?.onOpen ? 'open' : 'closed'}
       data-header={header?.onOpen ? 'open' : 'closed'}
       data-label={header?.label}
-    />
+      data-details-label={details?.label}
+      data-known-details-label={knownDetails?.label}
+    >
+      <button type="button" data-details-open onClick={details?.onOpen} />
+      <button type="button" data-header-open onClick={header?.onOpen} />
+    </span>
   );
 }
 
@@ -357,6 +372,57 @@ describe('header and details surfaces share one parent-navigation policy', () =>
     ).toBe('closed');
   });
 
+  it('normalizes an empty child cwd consistently before resolving an uncached parent', () => {
+    const onOpenSession = vi.fn();
+    const onOpenHeader = vi.fn();
+    const scenario: Scenario = {
+      name: 'empty cwd with uncached parent',
+      childCwd: '',
+      parentSessionId: 'parent-not-cached',
+      workspaces: [],
+      workspaceCatalogAdvertised: false,
+      primaryWorkspaceCwd: '/primary',
+      lockedWorkspaceCwd: undefined,
+      openable: true,
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <AgreementHarness
+            scenario={scenario}
+            client={client}
+            onOpenSession={onOpenSession}
+            onOpenHeader={onOpenHeader}
+          />
+        </I18nProvider>,
+      );
+    });
+    const surface = container.firstElementChild!;
+    expect(surface.getAttribute('data-details-label')).toBe('Parent session');
+    expect(surface.getAttribute('data-known-details-label')).toBe(
+      'Parent session',
+    );
+    expect(surface.getAttribute('data-label')).toBe('Parent session');
+    expect(surface.getAttribute('data-details')).toBe('open');
+    act(() => {
+      surface.querySelector<HTMLButtonElement>('[data-details-open]')!.click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'parent-not-cached',
+      '/primary',
+      undefined,
+    );
+    expect(surface.getAttribute('data-header')).toBe('open');
+    act(() => {
+      surface.querySelector<HTMLButtonElement>('[data-header-open]')!.click();
+    });
+    expect(onOpenHeader).toHaveBeenCalledWith(
+      'parent-not-cached',
+      '/primary',
+      undefined,
+    );
+  });
+
   it('uses the current child cwd for catalog-less parent navigation', () => {
     const child = makeSession('child', {
       workspaceCwd: '/child-other',
@@ -505,5 +571,11 @@ describe('header and details surfaces share one parent-navigation policy', () =>
     expect(container.firstElementChild?.getAttribute('data-label')).toBe(
       'Untrusted Parent',
     );
+    expect(
+      container.firstElementChild?.getAttribute('data-details-label'),
+    ).toBe('Untrusted Parent');
+    expect(
+      container.firstElementChild?.getAttribute('data-known-details-label'),
+    ).toBe('Untrusted Parent');
   });
 });

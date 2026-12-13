@@ -208,7 +208,9 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
 - **工作区事实统一由单一辅助函数推导。** `resolveParentNavigationWorkspaceFacts` 在
   `SessionTreeControls.tsx` 内按同一份完整工作区清单（含 `kind: 'live'`）、连接/workspace
   capability 与当前 cwd 计算 `workspaceCatalogAdvertised` 和 `primaryWorkspaceCwd`，供聊天
-  顶栏、侧栏与总览面板共同调用。三个 caller 的真实挂载测试都保留原辅助函数、只记录其调用；
+  顶栏、侧栏与总览面板共同调用。各 caller 仍负责自己的来源：顶栏与侧栏的父导航界面使用当前
+  workspace 的完整清单，总览则为其自身 scope 与动作保留 connection-first 清单；共用推导不意味着
+  所有入口都改读 connection capability 目录。三个 caller 的真实挂载测试都保留原辅助函数、只记录其调用；
   任一处回退为私有推导必须使对应测试变红。`tsconfig.type-tests.json` 显式纳入 Sidebar/总览委托、
   搜索收起及目录事实回退测试。`AppSessionPrHeader.test.tsx` 有意不纳入：它导入的共享
   `app-fixture.tsx` 带有与本变更无关的历史 transcript、模型、分栏及对话框 mock 类型错误。
@@ -227,9 +229,11 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
   命中集变化后重新强制展开、搜索结束后失效；此前已被持久展开的父行只失去该既有条目。即使
   其子会话正在打开但未进入搜索命中集，搜索结束后也仍保持收起。纯搜索收起不会延续为会话级
   dismiss；若当前打开的子会话及其未持久展开的父行都在未过滤树中，父行可以恢复自动展开。
-- 预览内的父行展开时，全选批次包含其已展开的子会话，且不包含 `Show more` 之后的根会话。
+- 预览内的父行展开时，全选批次包含其已展开的子会话，且不包含 `Show more` 之后的根会话，
+  覆盖主侧栏独立的 `sessionsOverride` 选择路径。
 - 重复的父会话缓存查找对分页内的会话行读取数为 0，只按缓存分页条目数遍历校验索引；
-  快照被替换后返回最新行；保留清理淘汰条目时先释放旧索引，之后的查找不再返回该条目的会话；
+  快照被替换后返回最新行，未变更工作区的缓存行仍保持正确查找；保留清理淘汰条目时先释放旧索引，
+  之后的查找不再返回该条目的会话；
   某工作区首次缓存后也能正确解析父会话。
 - 查看子会话时，`ChatContextHeader` 展示可点击的父会话面包屑（会话详情与移动端操作抽屉
   同步展示父子信息），点击即可返回父会话。
@@ -251,7 +255,9 @@ advertise 工作区目录中」的父会话，因为它的守卫只在目录里�
 - 其余情况 scope 必须是 `primary`、`locked` 或 `restricted`；`untrusted` 始终拒绝。
 
 在 `unknown` 下，如果已匹配到当前子会话摘要，则顶栏用该子会话自身 cwd 判定当前工作区，
-优先于连接 cwd。details 的 `readOnly` 是独立的禁用动作条件，不是父会话工作区自身的可信判定。
+优先于连接 cwd。未缓存父会话继承该 cwd 之前，顶栏先通过与详情面相同的 scope resolver 归一化；
+空 cwd 因而沿用详情面的当前 primary scope，而不是留下不可导航的空目标。details 的 `readOnly`
+是独立的禁用动作条件，不是父会话工作区自身的可信判定。
 
 顶栏不再内联重实现这条规则：它与详情面共用同一个 `resolveSessionPrWorkspaceScope` 与
 `canOpenParentWorkspace`，并使用同一份完整工作区清单（含 `kind: 'live'` 条目）以及相同的
@@ -269,3 +275,5 @@ advertise 工作区目录中」的父会话，因为它的守卫只在目录里�
   （即使子会话位于另一个 cwd），在顶栏与详情面上同样可导航。
 - 未 advertise 工作区中的父会话被拒绝，除非它就是当前连接的工作区；未 advertise 目录的
   主工作区保留父会话导航。
+- 无目录 daemon 的子会话摘要 cwd 为空时，未缓存父会话在顶栏与详情面都归一化到相同的
+  primary 导航目标。

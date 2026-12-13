@@ -444,4 +444,81 @@ describe('WebShellSidebar session tree enhancements', () => {
     await flushSidebar();
     expect(container.textContent).not.toContain('Derived session');
   });
+
+  it('includes expanded children in primary select-all while keeping hidden roots out', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    const stamp = (day: number) =>
+      new Date(Date.UTC(2026, 0, day)).toISOString();
+    active.sessions = [
+      makeSession('root-0', { displayName: 'Root 0', updatedAt: stamp(20) }),
+      makeSession('child-a', {
+        displayName: 'Child A',
+        parentSessionId: 'root-0',
+        updatedAt: stamp(19),
+      }),
+      makeSession('child-b', {
+        displayName: 'Child B',
+        parentSessionId: 'root-0',
+        updatedAt: stamp(18),
+      }),
+      ...Array.from({ length: 5 }, (_, index) =>
+        makeSession(`root-${index + 1}`, {
+          displayName: `Root ${index + 1}`,
+          updatedAt: stamp(17 - index),
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    const clickAction = (label: string) => {
+      act(() =>
+        click(
+          container.querySelector<HTMLButtonElement>(
+            `button[aria-label="${label}"]`,
+          )!,
+        ),
+      );
+    };
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Root 0')!));
+    await flushSidebar();
+    expect(rowOf('Child A')).toBeDefined();
+    expect(rowOf('Child B')).toBeDefined();
+    expect(container.textContent).toContain('Show 1 more');
+
+    clickAction('Select sessions');
+    clickAction('Select all visible sessions in project');
+    expect(container.textContent).toContain('7 sessions selected');
+    expect(
+      container
+        .querySelector('[aria-label="Select Child A"]')
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(
+      container
+        .querySelector('[aria-label="Select Child B"]')
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(container.querySelector('[aria-label="Select Root 5"]')).toBeNull();
+
+    clickAction('Deselect all visible sessions in project');
+    clickAction('Exit selection');
+    await flushSidebar();
+    act(() => click(toggleOf('Root 0')!));
+    await flushSidebar();
+    expect(rowOf('Child A')).toBeUndefined();
+    clickAction('Select sessions');
+    clickAction('Select all visible sessions in project');
+    expect(container.textContent).toContain('5 sessions selected');
+    expect(container.querySelector('[aria-label="Select Root 5"]')).toBeNull();
+  });
 });

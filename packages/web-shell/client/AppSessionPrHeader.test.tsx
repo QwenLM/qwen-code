@@ -281,6 +281,7 @@ describe('App conversation header PR entry', () => {
     });
     await flush();
     const excludedInfo = renderChatHeader.mock.lastCall?.[0];
+    expect(excludedInfo).toBeDefined();
     expect(excludedInfo?.sessionPrs).toBeUndefined();
     expect(excludedInfo?.onRefreshSessionPrs).toBeUndefined();
     customExcluded.unmount();

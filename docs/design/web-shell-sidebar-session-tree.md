@@ -292,7 +292,12 @@ an exact count if the daemon ever exposes a child total per summary.
   It computes `catalog advertised` and `primaryWorkspaceCwd` from the full
   workspace list (including `kind: 'live'` entries), workspace/connection
   capabilities, and the connected cwd; the chat header, sidebar, and overview
-  panel all call it. Each caller has a real-mount test that wraps, rather than
+  panel all call it. Its callers still own source acquisition: the header
+  and sidebar parent-navigation surfaces use the current workspace's complete
+  list, while the overview keeps its connection-first list for its own scope
+  and actions. Sharing this derivation does not replace those explicit inputs
+  with a global connection catalog. Each caller has a real-mount test
+  that wraps, rather than
   stubs, this helper; replacing a caller with a private derivation must turn
   that caller's test red. The `tsconfig.type-tests.json` project explicitly
   includes the Sidebar/overview delegation, search-dismissal, and header-scope
@@ -325,10 +330,12 @@ an exact count if the daemon ever exposes a child total per summary.
   session-level dismissal; if the open child and its unstored parent are
   present in the unfiltered tree, their automatic expansion can return.
 - With an in-preview parent expanded, select-all includes its expanded children
-  and excludes the roots kept behind `Show more`.
+  and excludes the roots kept behind `Show more`, including the primary
+  sidebar's separate `sessionsOverride` selection path.
 - Repeated cached parent lookups read zero session rows from cached pages and
   only walk the number of cached page entries to validate the index; a replaced
-  snapshot yields the latest row, an evicted entry releases the old index
+  snapshot yields the latest row while unchanged cached workspaces retain
+  their correct lookups, an evicted entry releases the old index
   before subsequent lookups stop yielding its sessions, and a workspace first
   cached later resolves its rows correctly.
 - Viewing a child session shows a clickable parent breadcrumb in
@@ -358,9 +365,12 @@ Both surfaces now share one predicate:
   stays refused.
 
 For `unknown` scopes, the current child summary's cwd takes precedence over
-the connection cwd when it is available. The details `readOnly` restriction
-is an independent action guard, separate from the parent workspace's trust
-classification.
+the connection cwd when it is available. Before an uncached parent inherits
+that cwd, the header normalizes it through the same scope resolver as the
+details surfaces, so an empty summary cwd follows their current primary scope
+instead of remaining an empty navigation target. The details `readOnly`
+restriction is an independent action guard, separate from the parent
+workspace's trust classification.
 
 The header no longer re-implements the rule inline: it shares
 `resolveSessionPrWorkspaceScope` and `canOpenParentWorkspace` with the details
@@ -383,3 +393,6 @@ without offering navigation.
 - A parent in a trusted `kind: 'live'` workspace, and a parent in the primary
   workspace of a catalog-less daemon even when the child runs in another cwd,
   are navigable on both the header and the details surfaces.
+- For an uncached parent of a catalog-less child whose summary cwd is empty,
+  both surfaces resolve the same primary navigation target after
+  normalization.

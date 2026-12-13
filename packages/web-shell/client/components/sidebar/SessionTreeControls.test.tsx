@@ -902,6 +902,54 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
     expect(first).not.toHaveBeenCalled();
   });
 
+  it('invalidates raw-context navigation when workspace catalog trust changes', async () => {
+    const onOpen = vi.fn();
+    const connection = { sessionId: 'child-a', workspaceCwd: '/ws-a' };
+    const workspace = { capabilities: { workspaces: [] } };
+    function CatalogHarness({
+      workspaces,
+    }: {
+      workspaces: readonly DaemonWorkspaceCapability[];
+    }) {
+      latest = useHeaderParentSession({
+        enabled: true,
+        connection,
+        currentSessionSummary: childA,
+        client: undefined,
+        workspace,
+        workspaces,
+        lockedWorkspaceCwd: undefined,
+        onOpen,
+      });
+      return <span>{latest?.label}</span>;
+    }
+
+    mount(<CatalogHarness workspaces={[ws('/ws-a', false)]} />);
+    expect(latest?.onOpen).toBeUndefined();
+    const first = latest;
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <CatalogHarness workspaces={[ws('/ws-a', true)]} />
+        </I18nProvider>,
+      );
+    });
+    expect(latest).not.toBe(first);
+    act(() => latest!.onOpen?.());
+    await Promise.resolve();
+    expect(onOpen).toHaveBeenCalledWith('parent-a', '/ws-a', undefined);
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <CatalogHarness workspaces={[ws('/ws-a', false)]} />
+        </I18nProvider>,
+      );
+    });
+    expect(latest?.onOpen).toBeUndefined();
+  });
+
   it('routes rejected parent navigation through onError instead of leaking an unhandled rejection', async () => {
     const boom = new Error('parent session removed');
     const onError = vi.fn();

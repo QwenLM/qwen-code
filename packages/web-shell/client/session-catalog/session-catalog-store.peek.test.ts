@@ -186,7 +186,9 @@ describe('SessionCatalogStore.peekSessionSummary sessionId index', () => {
     );
     const rebuiltStart = sessionIdReads;
     store.peekSessionSummary('parent-a', '/ws-b');
-    store.peekSessionSummary('b-7', '/ws-c');
+    const other = store.peekSessionSummary('b-7', '/ws-c');
+    expect(other?.displayName).toBe('b-7');
+    expect(other?.workspaceCwd).toBe('/ws-b');
     expect(sessionIdReads).toBe(rebuiltStart);
   });
 
