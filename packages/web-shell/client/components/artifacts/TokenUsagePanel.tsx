@@ -8,7 +8,6 @@ import {
 import {
   CircleAlertIcon,
   CircleCheckIcon,
-  ChevronRightIcon,
   RefreshCwIcon,
   TriangleAlertIcon,
 } from 'lucide-react';
@@ -25,12 +24,11 @@ import {
   localizeToolDisplayName,
 } from '../messages/toolFormatting';
 import styles from './TokenUsagePanel.module.css';
-import {
-  SpeedSpread,
-  TokenUsageTrend,
-  sampleSpeed,
-  type TrendSeries,
-} from './TokenUsageTrend';
+import { UsageHistory } from './UsageHistory';
+import { UsageSection as Section } from './UsageSection';
+import { UsageTimeline } from './UsageTimeline';
+import { SpeedSpread, TokenUsageTrend } from './TokenUsageTrend';
+import { sampleSpeed, type TrendSeries } from './usageTrend';
 import {
   formatCompact,
   inputTokens,
@@ -196,8 +194,6 @@ export function TokenUsagePanel({
     };
   }, [refresh, sessionActions]);
 
-  const hasModels = status !== null && flattenModels(status.models).length > 0;
-
   return (
     <div className={styles.panel} data-testid="token-usage-panel">
       {error ? (
@@ -215,11 +211,9 @@ export function TokenUsagePanel({
         <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
       ) : status === null ? (
         <div className={styles.empty}>{t('common.loading')}</div>
-      ) : !hasModels ? (
-        <div className={styles.empty}>{t('tokenUsage.noData')}</div>
       ) : (
         <TokenUsageBody
-          status={status!}
+          status={status}
           lastUpdated={lastUpdated}
           onRefresh={() => refresh(true)}
         />
@@ -266,6 +260,24 @@ function TokenUsageBody({
   const entries = flattenModels(status.models);
   const totals = summarizeSessionUsage(status);
   const time = useTimeBreakdown(status, entries);
+  const timeline = (
+    <UsageTimeline
+      key={status.sessionId}
+      status={status}
+      fallback={
+        entries.length ? null : (
+          <div className={styles.empty}>{t('tokenUsage.noData')}</div>
+        )
+      }
+    />
+  );
+  if (!entries.length) {
+    return (
+      <div key="boards" className={styles.boards}>
+        {timeline}
+      </div>
+    );
+  }
   const { generation } = totals;
   const speed = outputSpeed(generation, totals.legacySpeed);
   const figures: Array<{ label: string; value: string; wide?: true }> = [
@@ -335,12 +347,18 @@ function TokenUsageBody({
         ))}
       </dl>
 
-      <div className={styles.boards}>
+      <div key="boards" className={styles.boards}>
+        <TrendSection
+          sessionId={status.sessionId}
+          entries={entries}
+          legacySpeed={totals.legacySpeed}
+        />
         <TokenSection status={status} entries={entries} totals={totals} />
+        <UsageHistory key={`history:${status.sessionId}`} status={status} />
         <TimeSection time={time} />
+        {timeline}
         <PerformanceSection entries={entries} totals={totals} />
         <ToolSection status={status} />
-        <TrendSection entries={entries} legacySpeed={totals.legacySpeed} />
       </div>
     </>
   );
@@ -452,72 +470,6 @@ function SuccessRateValue({
       <Icon size={12} aria-hidden="true" />
       {detail ?? formatRate(rate)}
     </span>
-  );
-}
-
-const BOARD_STATE_KEY = 'qwen-code-web-shell-usage-boards';
-
-/** Open until the user says otherwise. */
-const DEFAULT_OPEN_BOARDS = ['tokens'];
-
-function readOpenBoards(): string[] {
-  try {
-    const stored: unknown = JSON.parse(
-      window.localStorage.getItem(BOARD_STATE_KEY) ?? 'null',
-    );
-    return Array.isArray(stored) ? stored.map(String) : DEFAULT_OPEN_BOARDS;
-  } catch {
-    return DEFAULT_OPEN_BOARDS;
-  }
-}
-
-/** A collapsible board; its summary stays readable while closed. */
-function Section({
-  id,
-  title,
-  summary,
-  lazy,
-  children,
-}: {
-  id: string;
-  title: string;
-  summary: ReactNode;
-  /** Render the body only while open, for content that measures itself. */
-  lazy?: boolean;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(() => readOpenBoards().includes(id));
-  return (
-    <details
-      className={styles.section}
-      data-testid={`token-usage-${id}`}
-      open={open}
-      onToggle={(event) => {
-        if (event.target !== event.currentTarget) return;
-        const next = event.currentTarget.open;
-        setOpen(next);
-        try {
-          const others = readOpenBoards().filter((board) => board !== id);
-          window.localStorage.setItem(
-            BOARD_STATE_KEY,
-            JSON.stringify(next ? [...others, id] : others),
-          );
-        } catch {
-          // The board still opens; it just is not remembered.
-        }
-      }}
-    >
-      <summary className={styles.sectionHeader}>
-        <h3 className={styles.sectionTitle}>{title}</h3>
-        <span className={styles.sectionSummary}>{summary}</span>
-        <ChevronRightIcon
-          className={styles.collapseIcon}
-          size={14}
-          aria-hidden="true"
-        />
-      </summary>
-      <div className={styles.sectionBody}>{(open || !lazy) && children}</div>
-    </details>
   );
 }
 
@@ -1037,9 +989,11 @@ function ToolSection({ status }: { status: DaemonSessionStatsStatus }) {
 }
 
 function TrendSection({
+  sessionId,
   entries,
   legacySpeed,
 }: {
+  sessionId: string;
   entries: ModelEntry[];
   legacySpeed: boolean;
 }) {
@@ -1050,16 +1004,29 @@ function TrendSection({
       label: entry.label,
       color: entry.color,
       samples: entry.metrics.timingSamples ?? [],
-      legacySpeed,
+      legacySpeed: entry.metrics.generation
+        ? entry.metrics.generation.totalOutputSpeedDurationMs === undefined
+        : legacySpeed,
+      timed: entry.metrics.generation?.timedRequests,
+      errors: Math.max(
+        entry.metrics.api.totalErrors,
+        Object.values(entry.metrics.failures?.byKind ?? {}).reduce(
+          (sum, count) => sum + count,
+          0,
+        ),
+      ),
       failures: entry.metrics.failures?.recent ?? [],
     }))
-    .filter((s) => s.samples.length > 0 || s.failures.length > 0);
-  if (trendSeries.length === 0) return null;
+    .filter(
+      (s) => s.samples.length || s.failures.length || s.timed || s.errors,
+    );
+  if (!trendSeries.some((s) => s.samples.length || s.failures.length))
+    return null;
   // One scale for every model's spread so their positions compare directly.
   const speedScaleMax = Math.max(
     0,
     ...trendSeries.flatMap((s) =>
-      s.samples.map((sample) => sampleSpeed(sample, legacySpeed) ?? 0),
+      s.samples.map((sample) => sampleSpeed(sample, s.legacySpeed) ?? 0),
     ),
   );
   return (
@@ -1080,7 +1047,7 @@ function TrendSection({
         ),
       })}
     >
-      <TokenUsageTrend series={trendSeries} />
+      <TokenUsageTrend key={sessionId} series={trendSeries} />
       {trendSeries.map(
         (series) =>
           series.samples.length > 0 && (
@@ -1091,11 +1058,14 @@ function TrendSection({
             >
               <span className={styles.rowSwatch} aria-hidden="true" />
               <span className={styles.rowLabel} title={series.key}>
-                {series.label}
+                {series.legacySpeed
+                  ? t('tokenUsage.generationSpeed')
+                  : t('tokenUsage.effective')}{' '}
+                · {series.label}
               </span>
               <SpeedSpread
                 samples={series.samples}
-                legacy={legacySpeed}
+                legacy={series.legacySpeed}
                 scaleMax={speedScaleMax}
               />
             </div>

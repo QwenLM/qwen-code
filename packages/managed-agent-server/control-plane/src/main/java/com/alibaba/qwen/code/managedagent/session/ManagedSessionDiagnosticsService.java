@@ -1,11 +1,13 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,10 +21,18 @@ import java.util.Set;
 public class ManagedSessionDiagnosticsService {
     private final ManagedAgentService sessions;
     private final ManagedExtensionRecordStore records;
+    private final SessionAdmissionStore lineage;
 
     public ManagedSessionDiagnosticsService(ManagedAgentService sessions, ManagedExtensionRecordStore records) {
+        this(sessions, records, null);
+    }
+
+    @Autowired
+    public ManagedSessionDiagnosticsService(ManagedAgentService sessions, ManagedExtensionRecordStore records,
+            SessionAdmissionStore lineage) {
         this.sessions = sessions;
         this.records = records;
+        this.lineage = lineage;
     }
 
     public JsonNode context(String tenantId, String actorId, String sessionId) {
@@ -50,6 +60,10 @@ public class ManagedSessionDiagnosticsService {
     }
 
     public JsonNode statistics(String tenantId, String actorId, String sessionId) {
+        return statistics(tenantId, actorId, sessionId, false);
+    }
+
+    public JsonNode statistics(String tenantId, String actorId, String sessionId, boolean includeChildren) {
         SessionRecord session = sessions.requireReadableSession(tenantId, actorId, sessionId);
         var read = records.findModelDiagnostics(tenantId, sessionId);
         JsonNode statistics = read.statistics();
@@ -62,6 +76,10 @@ public class ManagedSessionDiagnosticsService {
         result.set("statistics", statistics == null ? JsonNodeFactory.instance.nullNode() : select(statistics,
                 "version", "snapshotRevision", "observedAt", "coverage", "totals", "sources", "models",
                 "overflow", "recent", "modelBreakdownOmitted", "samplesTruncated"));
+        if (includeChildren) {
+            result.set("rollup", ManagedSessionUsageRollup.modelRollup(
+                    sessions, records, lineage, tenantId, actorId, session, read));
+        }
         return result;
     }
 
