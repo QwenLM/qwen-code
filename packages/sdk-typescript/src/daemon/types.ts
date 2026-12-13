@@ -33,6 +33,7 @@ import type {
 export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
+import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 import type { DaemonHookEntry } from './hook-status-types.js';
 export type {
@@ -2378,6 +2379,21 @@ export interface DaemonRestartRecoveryContinueResult {
     | 'degraded_history';
   interruption?: 'none' | 'interrupted_prompt' | 'interrupted_turn';
   code?: string;
+  /**
+   * Discriminator for `restore_in_progress`: `restore_in_progress` for an
+   * ordinary in-flight restore, `awaiting_abandoned_cleanup` when an abandoned
+   * registration's cleanup has not settled. Matches the single-session REST and
+   * ACP mappers.
+   */
+  reason?: 'restore_in_progress' | 'awaiting_abandoned_cleanup';
+  /**
+   * Set only on `restore_in_progress` results. `daemon_draining` and
+   * `session_archiving` are retryable in nature but carry no flag, matching the
+   * single-session mappers, so do not gate a retry loop on this field alone.
+   */
+  retryable?: boolean;
+  /** Retry hint for `restore_in_progress`; the REST 409 carries it as a header. */
+  retryAfterSeconds?: number;
   promptId?: string;
   lastEventId?: number;
   eventEpoch?: string;
@@ -3032,25 +3048,7 @@ export interface DaemonWorkspaceProviderCurrent {
   visionModelId?: string;
 }
 
-export interface DaemonWorkspaceProviderModel {
-  configurationKey?: string;
-  modelId: string;
-  baseModelId: string;
-  name: string;
-  description?: string | null;
-  contextLimit?: number;
-  modalities?: {
-    image?: boolean;
-    pdf?: boolean;
-    audio?: boolean;
-    video?: boolean;
-  };
-  baseUrl?: string;
-  envKey?: string;
-  isCurrent: boolean;
-  isRuntime: boolean;
-  configOptions?: unknown[];
-}
+export type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 
 export interface DaemonWorkspaceProviderStatus extends DaemonStatusCell {
   kind: 'model_provider';
@@ -4824,6 +4822,8 @@ export interface DaemonModelPreference {
 export interface DaemonModelPreferenceRow {
   key: string;
   modelId: string;
+  providerModelId?: string;
+  registryRouteKey?: string;
   authType: string;
   name: string;
   provider?: string;

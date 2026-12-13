@@ -175,17 +175,34 @@ async function verifyViewportReadability(
     await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
     const aside = page.locator('aside[aria-label="Workspace sidebar"]');
     await expect(aside).toBeVisible();
-    await expect(aside).toHaveAttribute('data-narrow', '');
+    if (viewport.width === 320) {
+      await expect(aside).toHaveAttribute('data-narrow', '');
+    } else {
+      await expect(aside).not.toHaveAttribute('data-narrow');
+    }
     await expect(aside).not.toHaveAttribute('data-ultra-narrow');
+    await expect(aside.locator('[data-web-shell-navigation-rail]')).toHaveCount(
+      0,
+    );
+    const home = aside.locator('[data-web-shell-home-column]');
+    expect((await home.boundingBox())?.width).toBeCloseTo(
+      viewport.width === 320 ? 276 : 331.5,
+      1,
+    );
 
     const firstRow = aside.locator('[class*="sessionRow"]').first();
     await expect(firstRow).toBeVisible();
 
-    // While the drawer is open no rail-hint anchor is mounted at all, so a
-    // count of 0 here cannot fail on its own — it is a smoke check, not the
-    // contract witness. The contract is pinned by the shouldShowRailNavigationHint
-    // unit case and the component rail-hint cases, which have positive controls.
-    await aside.locator('[data-web-shell-home-trigger]').focus();
+    const navigation = aside.locator('[data-web-shell-navigation-trigger]');
+    await navigation.tap();
+    const menu = page.locator('[data-web-shell-sidebar-more]');
+    const homeButton = menu.getByRole('button', { name: /^Home(?::|$)/ });
+    await expect(homeButton).toBeVisible();
+    await homeButton.focus();
+    await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(navigation).toBeFocused();
     await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
 
     // Synthetic mouse pointerover on a row inside the mobile drawer must not pop a desktop tooltip.
@@ -414,11 +431,8 @@ async function verifyViewportReadability(
       await expect(prBadge).toBeFocused();
     }
 
-    // Close the drawer via Escape while the rail Home trigger holds focus.
-    // Unlike the drawer-open smoke check (where no anchor is mounted), closing
-    // the drawer tests the stale-portal defect: a hint left open against a
-    // detached/hidden button would stay mounted after the drawer disappears.
-    await aside.locator('[data-web-shell-home-trigger]').focus();
+    // No hint should survive the drawer closing with navigation focused.
+    await navigation.focus();
     await page.keyboard.press('Escape');
     await expect(aside).toBeHidden();
     await page.waitForTimeout(600);
@@ -461,7 +475,8 @@ test('a 430px drawer stays wide because the column clears the 280px threshold @s
   browserName,
 }, testInfo) => {
   // The drawer clamps to clamp(min(276px, 100%), 85%, 420px): 85% of 430 is
-  // 365.5, so the session column is 285.5px and must NOT be flagged narrow.
+  // 365.5, and the collapsed navigation leaves all of it to the session column
+  // (341.5px after padding), so it must NOT be flagged narrow.
   // A model that capped the drawer at 340px reported 260px and hid the branch
   // glyph on these larger phones.
   const baseURL = String(testInfo.project.use.baseURL);
@@ -498,7 +513,7 @@ test('a 430px drawer stays wide because the column clears the 280px threshold @s
       };
     });
     expect(measured.drawerWidth).toBeCloseTo(365.5, 1);
-    expect(measured.homeWidth).toBeCloseTo(309.5, 1);
+    expect(measured.homeWidth).toBeCloseTo(365.5, 1);
     await expect(aside).not.toHaveAttribute('data-narrow');
     await expect(aside).not.toHaveAttribute('data-ultra-narrow');
   } finally {
