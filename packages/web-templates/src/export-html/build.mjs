@@ -158,7 +158,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_089;
+// Merging main 24ca329d1ad3 measures 2,197,686 JS bytes on main alone
+// (116 below the prior 2,197,802 ceiling) and 2,197,844 JS bytes (+158 from
+// Markdown.tsx streaming PlainMarkdownTable wiring; component CSS 1,956,412)
+// identically on local Node 26.12.1, container Node 22.23.5, and CI Node
+// 22.24.0 (run 49085853395), with identical third-party inputs and
+// FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_844;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
