@@ -152,9 +152,12 @@ describe('session status cache invalidation boundaries', () => {
         return {};
       },
     });
+    // The hanging read never answers, so any finite deadline trips it; keep
+    // the value generous enough that session setup cannot flake on a slow
+    // runner.
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
-      initializeTimeoutMs: 80,
+      initializeTimeoutMs: 1_000,
     });
     try {
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
