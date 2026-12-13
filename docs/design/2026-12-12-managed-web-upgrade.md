@@ -6,7 +6,7 @@
 
 Proposed for a single Linux systemd deployment. The daemon updater targets the wrong process. A Managed Web Shell control instead checks the highest operator-approved staged release and confirms downtime for all tenants. No remote downloads, Kubernetes, automatic downgrade or tenant privileges.
 
-Only a trusted host setting `enableDeploymentUpgrade={true}` on `ManagedAgentWebShell` or `WebShell`, or literal `true` in the same-origin `/managed/boot` response, opts in. Otherwise neither layout mounts the control or probes upgrade status. Disabling it stops polling, not an accepted job. This is not authorization.
+Only a trusted host setting `enableDeploymentUpgrade={true}` on `ManagedAgentWebShell` or `WebShell`, or literal `true` in the same-origin `/managed/boot` response, opts in. Both layouts also require an interactive view with `hostSessionOnly` off. Otherwise neither mounts the control or probes upgrade status. Disabling it stops polling, not an accepted job. This is not authorization.
 
 ## Boundary and recovery
 

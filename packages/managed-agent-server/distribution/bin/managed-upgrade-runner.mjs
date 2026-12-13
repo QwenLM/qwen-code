@@ -1,3 +1,4 @@
+/* global console, process, setTimeout, clearTimeout */
 import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -45,8 +46,9 @@ async function manifestVersion(root) {
   return version;
 }
 
-export async function inspect() {
+export async function inspect({ installedOnly = false } = {}) {
   const current = await manifestVersion(installed);
+  if (installedOnly) return { current, available: null };
   let available = null;
   let entries;
   try {
@@ -74,12 +76,70 @@ export async function inspect() {
   return { current, available };
 }
 
+// Never echo arbitrary hook or CLI output, even to the service journal.
+function reason(stderr) {
+  if (stderr.includes(' sets QWEN_HOSTED_HARNESS_BROKER_ARGS,')) {
+    return 'obsolete QWEN_HOSTED_HARNESS_BROKER_ARGS';
+  }
+  if (stderr.includes(' set the Broker token, which this release refuses')) {
+    return 'conflicting Broker token settings';
+  }
+  return stderr.includes('refused:') ? 'refused' : 'failed';
+}
+
+const commandTimeoutMs = 30 * 60 * 1000;
+
 function run(file, args) {
+  const hook = file.startsWith(`${hooks}/`);
+  const label = hook
+    ? `hook ${file.slice(hooks.length + 1)}`
+    : `CLI ${args[0]}`;
   return new Promise((resolve, reject) => {
-    childProcess.execFile(file, args, { shell: false }, (error, stdout) => {
-      // Do not pass command output or credentials back to the HTTP layer.
-      if (error) reject(new Error('Upgrade command failed'));
+    // A wrapper may leave descendants holding the pipes open. Give each
+    // command its own POSIX process group and bound the wait independently.
+    const child = childProcess.spawn(file, args, {
+      shell: false,
+      detached: true,
+      stdio: [
+        'ignore',
+        !hook && args[0] === 'check' ? 'pipe' : 'ignore',
+        'pipe',
+      ],
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch (error) {
+          if (error.code !== 'ESRCH')
+            console.error('Upgrade group kill failed');
+        }
+      }
+      child.stdout?.destroy();
+      child.stderr.destroy();
+      fail('timed out');
+    }, commandTimeoutMs);
+    function fail(detail) {
+      clearTimeout(timer);
+      child.removeListener('close', closed);
+      console.error(`Managed upgrade ${label}: ${detail}`);
+      reject(new Error('Upgrade command failed'));
+    }
+    function closed(code, signal) {
+      clearTimeout(timer);
+      if (code !== 0) fail(`${reason(stderr)} (${signal ?? `exit ${code}`})`);
+      else if (stdout.length > 1024 * 1024) fail('check report too large');
       else resolve(stdout);
+    }
+    child.once('error', () => fail('could not execute'));
+    child.once('close', closed);
+    child.stdout?.setEncoding('utf8').on('data', (chunk) => {
+      if (stdout.length <= 1024 * 1024) stdout += chunk;
+    });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => {
+      stderr = (stderr + chunk).slice(-4096);
     });
   });
 }
@@ -120,7 +180,7 @@ export async function upgrade(version, onPhase) {
 
   if (
     !/^PASS +unit-files +/m.test(report) ||
-    !/^PASS +harness-env +/m.test(report)
+    !/^(?:PASS|WARN) +harness-env +/m.test(report)
   ) {
     throw new Error('Manual upgrade required');
   }

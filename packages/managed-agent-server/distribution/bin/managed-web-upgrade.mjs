@@ -1,6 +1,6 @@
 /* global Buffer, console, process */
 import { createServer } from 'node:http';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export function createUpgradeServer({ inspect, upgrade, origin, file }) {
@@ -26,7 +26,7 @@ export function createUpgradeServer({ inspect, upgrade, origin, file }) {
   async function run(version) {
     try {
       await upgrade(version, async (phase) => save({ ...state, phase }));
-      const { current } = await inspect();
+      const { current } = await inspect({ installedOnly: true });
       if (current !== version) throw new Error('Installed version mismatch');
       save({ current, phase: 'succeeded', target: version });
     } catch {
@@ -45,9 +45,24 @@ export function createUpgradeServer({ inspect, upgrade, origin, file }) {
     const { headers, method, url } = req;
     if (headers['x-managed-admin'] !== '1') return reply(403);
     try {
+      const snapshot = state;
       if (method === 'GET' && url === '/managed-upgrade/v1/status') {
-        const versions = locked() ? { available: null } : await inspect();
-        return reply(200, { ...state, ...versions });
+        let versions;
+        if (!locked()) {
+          try {
+            versions = await inspect();
+          } catch (error) {
+            if (snapshot.phase !== 'succeeded') throw error;
+            const { current } = await inspect({ installedOnly: true });
+            if (current !== snapshot.target) throw error;
+            versions = { current, discoveryFailed: true };
+          }
+        }
+        return reply(200, {
+          ...state,
+          available: null,
+          ...(snapshot === state && versions),
+        });
       }
       if (method !== 'POST' || url !== '/managed-upgrade/v1/apply')
         return reply(404);
@@ -71,7 +86,9 @@ export function createUpgradeServer({ inspect, upgrade, origin, file }) {
         return reply(400);
       }
       const { current, available } = await inspect();
-      if (!available || version !== available || locked()) return reply(409);
+      // A competing upgrade may already have finished while inspection awaited I/O.
+      if (!available || version !== available || state !== snapshot)
+        return reply(409);
       save({ phase: 'preflight', current, target: version });
       reply(202);
       void run(version).catch(() => process.exit(1));
@@ -83,7 +100,7 @@ export function createUpgradeServer({ inspect, upgrade, origin, file }) {
 
 if (
   process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
+  import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
 ) {
   const { inspect, upgrade } = await import('./managed-upgrade-runner.mjs');
   if (

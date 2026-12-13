@@ -401,37 +401,6 @@ describe('ManagedSessionsPage', () => {
     });
   }
 
-  it.each([undefined, null])(
-    'only probes upgrades after host opt-in (navigation: %s)',
-    async (navigation) => {
-      const fetch = vi.fn(async () =>
-        Response.json({
-          current: '1',
-          available: null,
-          target: '2',
-          phase: 'backup',
-        }),
-      );
-      vi.stubGlobal('fetch', fetch);
-      const show = (enableDeploymentUpgrade?: boolean, interactive = true) =>
-        render(undefined, 'en', provider, navigation, interactive, {
-          enableDeploymentUpgrade,
-        });
-      await show();
-      await show(false);
-      await show(true, false);
-      expect(fetch).not.toHaveBeenCalled();
-      await show(true);
-      expect(fetch).toHaveBeenCalledExactlyOnceWith(
-        '/managed-upgrade/v1/status',
-        expect.anything(),
-      );
-      expect(container.textContent).toContain('Managed upgrade');
-      await show(false);
-      expect(container.textContent).not.toContain('Managed upgrade');
-    },
-  );
-
   it.each([undefined, 's1'] as const)(
     'opens the static Managed capability inventory from session %s without new requests',
     async (sessionId) => {

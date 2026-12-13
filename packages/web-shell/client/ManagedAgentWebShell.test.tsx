@@ -131,6 +131,23 @@ describe('ManagedAgentWebShell', () => {
     ).toBe(true);
   });
 
+  it.each([undefined, false, true])(
+    'forwards the deployment upgrade setting (%s) to the managed page',
+    async (enableDeploymentUpgrade) => {
+      await act(async () => {
+        root.render(
+          <ManagedAgentWebShell
+            baseUrl=""
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+          />,
+        );
+      });
+      expect(captured.renders.at(-1)).toMatchObject({
+        enableDeploymentUpgrade,
+      });
+    },
+  );
+
   it('accepts an empty base URL as the supported same-origin value', async () => {
     // `new URL('', origin)` resolves to the page origin, which is what the
     // client and its storage key already assume, so `''` is a present prop.

@@ -126,6 +126,7 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       navigationTarget?: HTMLElement | null;
       archivedNavigationTarget?: HTMLElement | null;
       interactive?: boolean;
+      enableDeploymentUpgrade?: boolean;
       creationSkills?: { workspaceCwd: string };
       workspaceCreationOpen?: boolean;
       onWorkspaceCreationOpenChange?: (open: boolean) => void;
@@ -139,6 +140,7 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
           data-session={props.sessionId ?? 'new'}
           data-navigation-target={String(props.navigationTarget)}
           data-interactive={props.interactive}
+          data-enable-upgrade={String(props.enableDeploymentUpgrade)}
           data-skills-workspace={props.creationSkills?.workspaceCwd}
           data-workspace={props.workspaceId}
           data-search={props.navigationSearch}

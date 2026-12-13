@@ -143,6 +143,63 @@ it('checks before confirmation and polls only for the accepted target, ignoring 
   ).toHaveLength(1);
 });
 
+it('follows a subsequent deployment without polling forever for the previous target', async () => {
+  request
+    .mockResolvedValueOnce(
+      Response.json({ ...idle, phase: 'install', target: '2' }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ ...succeeded, phase: 'start', target: '3' }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ ...succeeded, current: '3', target: '3' }),
+    );
+  await open();
+  await tick();
+  expect(portal.textContent).toContain('start · 3');
+  await tick();
+  expect(portal.textContent).toContain('Refresh the page');
+  await tick();
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('returns to manual checks if the accepted result was replaced while offline', async () => {
+  request
+    .mockResolvedValueOnce(
+      Response.json({ ...idle, phase: 'start', target: '2' }),
+    )
+    .mockImplementation(async () =>
+      Response.json({ ...succeeded, current: '3', target: '3' }),
+    );
+  await open();
+  for (let i = 0; i < 4; i++) await tick();
+  expect(portal.textContent).toContain('not confirmed');
+  expect(button('Check for updates')?.disabled).toBe(false);
+  await tick();
+  expect(request).toHaveBeenCalledTimes(5);
+});
+
+it('distinguishes a completed job from unavailable release discovery', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({ ...succeeded, discoveryFailed: true }),
+  );
+  await open();
+  expect(portal.textContent).toContain('Unable to check for updates');
+  expect(button(apply)).toBeUndefined();
+});
+
+it('bounds polling during a sustained status outage', async () => {
+  request
+    .mockResolvedValueOnce(
+      Response.json({ ...idle, phase: 'install', target: '2' }),
+    )
+    .mockImplementation(async () => new Response(null, { status: 503 }));
+  await open();
+  for (let i = 0; i < 6; i++) await tick();
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(container.childElementCount).toBe(0);
+});
+
 it('resumes polling after reload and requires manual recovery after failure', async () => {
   request
     .mockResolvedValueOnce(

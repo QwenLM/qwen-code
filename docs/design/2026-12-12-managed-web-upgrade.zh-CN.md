@@ -6,7 +6,7 @@
 
 提案适用于单机 Linux systemd 部署。Daemon 更新器指向不同的进程。Managed Web Shell 控件检查运维已批准并预置的最高版本，确认所有租户的停机影响。不涉及远程下载、Kubernetes、自动降级或租户授权。
 
-只有可信宿主在 `ManagedAgentWebShell` 或 `WebShell` 设置 `enableDeploymentUpgrade={true}`，或同源 `/managed/boot` 响应中该字段为布尔值 `true`，才启用升级。否则两种布局均不挂载控件、不查询升级状态。关闭时停止轮询，不取消已受理的任务。开关不替代鉴权。
+只有可信宿主在 `ManagedAgentWebShell` 或 `WebShell` 设置 `enableDeploymentUpgrade={true}`，或同源 `/managed/boot` 响应中该字段为布尔值 `true`，才启用升级。两种布局还要求视图可交互且未开启 `hostSessionOnly`。否则均不挂载控件、不查询升级状态。关闭时停止轮询，不取消已受理的任务。开关不替代鉴权。
 
 ## 边界与恢复
 

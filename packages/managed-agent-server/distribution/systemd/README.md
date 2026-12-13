@@ -9,7 +9,9 @@ path and user before enabling them.
 
 ## Optional: upgrade the host from Managed Web Shell
 
-Pass `enableDeploymentUpgrade={true}` to `ManagedAgentWebShell` or `WebShell` only on the administrator site. For standalone deployments a trusted gateway can add `"enableDeploymentUpgrade": true` to the same-origin `/managed/boot` response. Omission or `false` hides the control and makes no upgrade requests. This does not replace proxy authentication.
+Pass `enableDeploymentUpgrade={true}` to `ManagedAgentWebShell` or `WebShell` only on the administrator site. For standalone deployments a trusted gateway can add `"enableDeploymentUpgrade": true` to the same-origin `/managed/boot` response. Omission or `false` hides the control and makes no upgrade requests. Only interactive views outside `hostSessionOnly` can show the control. This does not replace proxy authentication.
+
+Keep hooks in the foreground. Each hook and CLI command has a 30-minute limit. A timeout kills its process group, not detached services; inspect systemd jobs before recovery. The journal reports command labels and exit details, not raw output. For a `harness-env` warning, preflight must confirm the `harness` hook can migrate the affected settings after backup; `start` rejects unmigrated settings. Changed unit templates still require manual intervention.
 
 Trusted single-host administration sites only. Downtime affects all tenants. This grants the proxy authority to trigger root operations, never ordinary sessions, workspace processes or client-supplied identity headers. Isolate untrusted same-origin content. Disabled by default.
 

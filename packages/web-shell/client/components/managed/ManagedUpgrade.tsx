@@ -68,11 +68,20 @@ const messages = {
   },
 };
 
+const discoveryError = {
+  en: 'Unable to check for updates.',
+  'zh-CN': '无法检查更新。',
+  'zh-TW': '無法檢查更新。',
+  ru: 'Не удалось проверить обновления.',
+  ar: 'تعذّر التحقق من التحديثات.',
+};
+
 interface Status {
   current: string;
   available: string | null;
   phase: string;
   target: string | null;
+  discoveryFailed?: boolean;
 }
 
 const running = [
@@ -135,6 +144,7 @@ export function ManagedUpgrade() {
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let unmatched = 0;
     async function check() {
       const next = await readStatus(controller.signal).catch(() => null);
       if (controller.signal.aborted) return;
@@ -150,7 +160,8 @@ export function ManagedUpgrade() {
         return;
       }
       if (next && running.includes(next.phase)) {
-        expected.current ??= next.target;
+        unmatched = 0;
+        expected.current = next.target;
         setResult('pending');
       } else if (!expected.current) {
         setResult(undefined);
@@ -163,6 +174,11 @@ export function ManagedUpgrade() {
         // The first reads after acceptance can still describe the last job.
         expected.current = null;
         setResult('success');
+        return;
+      } else if (++unmatched >= 4) {
+        // Only the latest job is persisted. A missed result may never reappear.
+        expected.current = null;
+        setResult('unknown');
         return;
       }
       timer = setTimeout(check, 2000);
@@ -211,7 +227,9 @@ export function ManagedUpgrade() {
           : text.waiting
         : result
           ? text[result]
-          : null;
+          : status.discoveryFailed
+            ? discoveryError[language]
+            : null;
   return (
     <Dialog>
       <DialogTrigger asChild>
