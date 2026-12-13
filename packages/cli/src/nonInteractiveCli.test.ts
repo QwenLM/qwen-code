@@ -1171,6 +1171,58 @@ describe('runNonInteractive', () => {
     },
   );
 
+  it.each([
+    [
+      'non-continuation Retry',
+      { type: LlmEventType.Retry } as ServerLlmStreamEvent,
+    ],
+    [
+      'ModelFallback',
+      {
+        type: LlmEventType.ModelFallback,
+        fromModel: 'model-a',
+        toModel: 'model-b',
+      } as ServerLlmStreamEvent,
+    ],
+  ] as const)(
+    'keeps the foreground terminal_reason when a drained round discards its text on %s',
+    async (_label, discardEvent) => {
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+      setupMetricsMock();
+      queueMonitorNotification('mon_discard');
+      mockLlmClient.sendMessageStream
+        .mockReturnValueOnce(
+          createStreamFromEvents([
+            {
+              type: LlmEventType.Content,
+              value: 'truncated foreground answer',
+            },
+            finishedEvent(FinishReason.MAX_TOKENS),
+          ]),
+        )
+        .mockReturnValueOnce(
+          createStreamFromEvents([
+            { type: LlmEventType.Content, value: 'discarded draft' },
+            discardEvent,
+            finishedEvent(FinishReason.STOP),
+          ]),
+        );
+
+      await expect(
+        runNonInteractive(mockConfig, mockSettings, 'test', 'drain-discard'),
+      ).resolves.toBe(0);
+
+      const output = String(processStdoutSpy.mock.calls.at(-1)?.[0]);
+      const result = JSON.parse(output).at(-1);
+      expect(result).toMatchObject({
+        subtype: 'success',
+        is_error: false,
+        terminal_reason: 'max_tokens',
+        result: 'truncated foreground answer',
+      });
+    },
+  );
+
   it.each([OutputFormat.JSON, OutputFormat.STREAM_JSON])(
     'preserves continuation text while discarding a pending recovery tool in %s',
     async (format) => {
@@ -4738,10 +4790,12 @@ describe('runNonInteractive', () => {
     const parsed = JSON.parse(lastOutput as string) as Array<{
       type?: string;
       is_error?: boolean;
+      terminal_reason?: string;
       error?: { message?: string };
     }>;
     const resultMessage = parsed.find((msg) => msg.type === 'result');
     expect(resultMessage?.is_error).toBe(true);
+    expect(resultMessage?.terminal_reason).toBe('loop_detected');
     expect(resultMessage?.error?.message).toContain(
       'Loop detection halted the run',
     );
@@ -9843,6 +9897,10 @@ describe('runNonInteractive', () => {
     [FinishReason.BLOCKLIST, 'model_refusal'],
     [FinishReason.PROHIBITED_CONTENT, 'model_refusal'],
     [FinishReason.SPII, 'model_refusal'],
+    [FinishReason.IMAGE_SAFETY, 'model_refusal'],
+    [FinishReason.IMAGE_RECITATION, 'model_refusal'],
+    [FinishReason.IMAGE_PROHIBITED_CONTENT, 'model_refusal'],
+    [FinishReason.IMAGE_OTHER, 'model_refusal'],
     [FinishReason.MAX_TOKENS, 'max_tokens'],
   ] as const)(
     'reports a %s finish in JSON results',
@@ -9895,6 +9953,78 @@ describe('runNonInteractive', () => {
       });
     },
   );
+
+  it.each([
+    [
+      'UnauthorizedError',
+      () => new UnauthorizedError('Token expired'),
+      'api_error',
+    ],
+    [
+      'HTTP 503 error',
+      () =>
+        Object.assign(new Error('503 Service Unavailable'), { status: 503 }),
+      'api_error',
+    ],
+    [
+      'context length error',
+      () => new Error('maximum context length exceeded'),
+      'prompt_too_long',
+    ],
+    ['generic Error', () => new Error('unexpected failure'), 'execution_error'],
+  ] as const)(
+    'classifies thrown %s in JSON results',
+    async (_label, createError, expected) => {
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+      setupMetricsMock();
+      mockLlmClient.sendMessageStream.mockImplementation(() => {
+        throw createError();
+      });
+
+      await expect(
+        runNonInteractive(mockConfig, mockSettings, 'Test input', 'thrown-err'),
+      ).rejects.toThrow();
+
+      const output = String(processStdoutSpy.mock.calls.at(-1)?.[0]);
+      const result = JSON.parse(output).at(-1);
+      expect(result).toMatchObject({
+        type: 'result',
+        is_error: true,
+        terminal_reason: expected,
+      });
+    },
+  );
+
+  it('reports budget_exceeded rather than cancelled when a run budget aborts JSON output', async () => {
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+    vi.mocked(mockConfig.getMaxWallTimeSeconds).mockReturnValue(0.01);
+    setupMetricsMock();
+    mockLlmClient.sendMessageStream.mockImplementation((...args: unknown[]) => {
+      const signal = args[1] as AbortSignal;
+      return (async function* () {
+        yield { type: LlmEventType.Content, value: 'Partial' };
+        await new Promise((_, reject) =>
+          signal.addEventListener(
+            'abort',
+            () => reject(new Error('stream aborted after budget expiry')),
+            { once: true },
+          ),
+        );
+      })();
+    });
+
+    await expect(
+      runNonInteractive(mockConfig, mockSettings, 'Test input', 'budget-json'),
+    ).rejects.toThrow('process.exit(55) called');
+
+    const output = String(processStdoutSpy.mock.calls.at(-1)?.[0]);
+    const result = JSON.parse(output).at(-1);
+    expect(result).toMatchObject({
+      type: 'result',
+      is_error: true,
+      terminal_reason: 'budget_exceeded',
+    });
+  });
 
   it('does not double-wrap or double-format an API error in non-interactive mode', async () => {
     // Regression test for the bug where a 4xx error event flowed through
@@ -10530,6 +10660,7 @@ describe('runNonInteractive', () => {
     expect(envelopes.at(-1)).toMatchObject({
       type: 'result',
       is_error: true,
+      terminal_reason: 'cancelled',
       error: { message: 'Operation cancelled.' },
     });
     expect(endInteractionSpanSpy).toHaveBeenCalledWith('cancelled', {
@@ -13221,6 +13352,7 @@ describe('runNonInteractive', () => {
             (m as { type?: string }).type === 'result',
         );
       expect(result?.is_error).toBe(true);
+      expect(result?.terminal_reason).toBe('structured_output_missing');
       expect(result?.error?.message).toMatch(/structured_output/);
       expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
         promptId: 'prompt-id-plaintext',

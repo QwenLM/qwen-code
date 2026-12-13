@@ -8,9 +8,9 @@ For #20160 (C32 in #17284), the headless CLI adds an optional string `terminal_r
 
 ## Classification
 
-Use the terminal decision of the round that delivered the result text, including `hook_stopped`, `tool_ended_turn`, `session_token_limit` and `user_prompt_blocked`. For a completed round, SAFETY, RECITATION, BLOCKLIST, PROHIBITED_CONTENT and SPII report `model_refusal` even when the provider returned partial text. MAX_TOKENS reports `max_tokens`. Other finishes report `completed`. Discard intermediate attempts on retry or fallback. A structured submission completes the task. Loop detection and duplicate provider calls both report `loop_detected`.
+Use the terminal decision of the round that delivered the result text, including `hook_stopped`, `tool_ended_turn`, `session_token_limit` and `user_prompt_blocked`. For a completed round, SAFETY, RECITATION, BLOCKLIST, PROHIBITED_CONTENT, SPII, IMAGE_SAFETY, IMAGE_RECITATION, IMAGE_PROHIBITED_CONTENT and IMAGE_OTHER report `model_refusal` even when the provider returned partial text. MAX_TOKENS reports `max_tokens`. Other finishes report `completed`. Discard intermediate attempts on retry or fallback. A structured submission completes the task. Loop detection and duplicate provider calls both report `loop_detected`.
 
-Classify terminal provider errors before formatting. Context overflow reports `prompt_too_long`, other API error events report `api_error`, and a failure with no provider reason reports `execution_error`. Budget exhaustion reports `budget_exceeded` and cancellation reports `cancelled`; both take priority. A missing structured submission reports `structured_output_missing`. These reasons explain the outcome without changing recovery or retry policy.
+Classify terminal provider errors (whether delivered as stream error events or thrown directly) before formatting. Context overflow reports `prompt_too_long`, other provider API errors report `api_error`, and a failure with no provider reason reports `execution_error`. Budget exhaustion reports `budget_exceeded` and cancellation reports `cancelled`; both take priority. A missing structured submission reports `structured_output_missing`. These reasons explain the outcome without changing recovery or retry policy.
 
 ## Verification
 

@@ -7,7 +7,10 @@
 import { t } from './i18n/index.js';
 import { isWrappedSystemReminderPart } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { getLastApiPromptCancellation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
-import { UnauthorizedError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getErrorStatus,
+  UnauthorizedError,
+} from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import {
   runAgentLoop,
@@ -168,12 +171,33 @@ function completedTurnReason(reason: FinishReason | undefined): string {
     case FinishReason.BLOCKLIST:
     case FinishReason.PROHIBITED_CONTENT:
     case FinishReason.SPII:
+    case FinishReason.IMAGE_SAFETY:
+    case FinishReason.IMAGE_RECITATION:
+    case FinishReason.IMAGE_PROHIBITED_CONTENT:
+    case FinishReason.IMAGE_OTHER:
       return 'model_refusal';
     case FinishReason.MAX_TOKENS:
       return 'max_tokens';
     default:
       return 'completed';
   }
+}
+
+function classifyThrownErrorReason(
+  error: unknown,
+): 'prompt_too_long' | 'api_error' | 'execution_error' {
+  const cause = getStructuredErrorCause(error) ?? error;
+  if (isContextLengthExceededError(cause)) {
+    return 'prompt_too_long';
+  }
+  if (
+    getErrorStatus(cause) !== undefined ||
+    (cause instanceof Error &&
+      /^API.*Error$/.test(cause.constructor?.name ?? ''))
+  ) {
+    return 'api_error';
+  }
+  return 'execution_error';
 }
 
 /**
@@ -196,6 +220,12 @@ function createFinishReasonTracker() {
         event.type === LlmEventType.ModelFallback
       ) {
         finishReason = undefined;
+        if (
+          event.type === LlmEventType.ModelFallback ||
+          event.isContinuation !== true
+        ) {
+          authoredText = false;
+        }
       } else if (event.type === LlmEventType.Content && event.value !== '') {
         authoredText = true;
       }
@@ -3401,7 +3431,7 @@ export async function runNonInteractive(
               ? 'budget_exceeded'
               : abortController.signal.aborted
                 ? 'cancelled'
-                : (modelErrorReason ?? 'execution_error'),
+                : (modelErrorReason ?? classifyThrownErrorReason(error)),
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
