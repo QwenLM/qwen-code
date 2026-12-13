@@ -1034,34 +1034,21 @@ export function formatCompletedToolSummary(
     }
   }
 
-  if (compact) {
-    const count = (key: string, n: number) => n && `${t(key)} × ${n}`;
-    return [
-      count('queue.edit', edited),
-      count('shell.result.command', commands),
-      count('turn.read', read),
-      count('common.search', searched),
-      count('common.agent', agentCalls),
-      count('sidebar.sessionSource.tasks', todos),
-      count('turnCalls.other', other),
-    ]
-      .filter(Boolean)
-      .join(' · ');
-  }
-
-  const parts = [
-    edited ? t('toolGroup.summary.editedFiles', { count: edited }) : '',
-    commands ? t('toolGroup.summary.ranCommands', { count: commands }) : '',
-    read ? t('toolGroup.summary.readFiles', { count: read }) : '',
-    searched ? t('toolGroup.summary.searched', { count: searched }) : '',
-    todos ? t('toolGroup.summary.updatedTodos', { count: todos }) : '',
-    askedQuestions
-      ? t('toolGroup.summary.askedQuestions', { count: askedQuestions })
-      : '',
-    other ? t('toolGroup.summary.otherTools', { count: other }) : '',
-  ].filter(Boolean);
-
-  return parts.join(' ');
+  const part = (key: string, count: number) =>
+    count &&
+    t(`toolGroup.summary.${key}`, compact ? { count, compact: 1 } : { count });
+  return [
+    part('editedFiles', edited),
+    part('ranCommands', commands),
+    part('readFiles', read),
+    part('searched', searched),
+    part('ranAgents', agentCalls),
+    part('updatedTodos', todos),
+    part('askedQuestions', askedQuestions),
+    part('otherTools', other),
+  ]
+    .filter(Boolean)
+    .join(compact ? ' · ' : ' ');
 }
 
 function getAskUserQuestionCount(tool: ACPToolCall): number {

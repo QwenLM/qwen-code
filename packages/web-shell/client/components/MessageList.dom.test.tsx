@@ -1315,7 +1315,7 @@ describe('MessageList — turn collapse (DOM)', () => {
       );
       const summary = c.querySelector<HTMLElement>('[data-turn-execution]')!;
       expect(summary.parentElement!.title).toContain('2 tool calls');
-      expect(summary.textContent).toBe('Read × 2');
+      expect(summary.textContent).toBe('2 file reads');
       expect(c.textContent).not.toContain('3 tool calls');
       const assertAnswerVisible = () => {
         expect(c.querySelectorAll('[data-tool-ids="call-ask"]')).toHaveLength(
@@ -4704,9 +4704,8 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const summaries = c.querySelectorAll('[data-turn-execution]');
     expect(summaries).toHaveLength(1);
-    expect(summaries[0].textContent).toContain('Tool failed × 1');
     expect(summaries[0].textContent).toBe(
-      'Tool failed × 1 · Edit × 2 · Read × 1',
+      '1 failed call · 2 file edits · 1 file read',
     );
   });
 
@@ -4728,7 +4727,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const text = c.textContent ?? '';
     const execution = c.querySelector('[data-turn-execution]')!;
-    expect(execution.textContent).toBe('Read × 1');
+    expect(execution.textContent).toBe('1 file read');
     expect(execution.parentElement!.textContent).not.toContain('1 tool call');
     expect(execution.parentElement!.title).toContain('1 tool call');
     expect(text).toContain('Processed');
@@ -4737,7 +4736,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(text).not.toContain('1 tool call');
     expect(text).toContain('1 thought');
     expect(text).not.toContain('1 step');
-    expect(text.indexOf('Read × 1')).toBeLessThan(text.indexOf('↓5.1k'));
+    expect(text.indexOf('1 file read')).toBeLessThan(text.indexOf('↓5.1k'));
   });
 
   it('includes final subagent usage in the processing row', () => {

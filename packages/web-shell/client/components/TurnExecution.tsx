@@ -21,7 +21,7 @@ export const TurnExecution = memo(function TurnExecution({
     <span data-turn-execution>
       {failed > 0 && (
         <span className="font-medium text-destructive">
-          {t('trajectory.toolFailed')} × {failed}
+          {t('turn.failedCalls', { count: failed })}
         </span>
       )}
       {failed > 0 && actions ? ' · ' : ''}

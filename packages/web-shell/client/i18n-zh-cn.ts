@@ -1080,7 +1080,7 @@ export const ZH: Messages = {
   'timeline.noActivity': '无活动',
   'timeline.sessionTimeline': '会话时间线',
   'timeline.outline': '会话目录',
-  'turn.read': '读取',
+  'turn.failedCalls': (v) => `失败 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 轮`,
   'timeline.currentTurn': '当前轮次',
   'timeline.kind.thought': '思考',
@@ -4703,10 +4703,14 @@ export const ZH: Messages = {
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `调用了 ${v?.count ?? 0} 个工具`,
   'toolGroup.summary.ranAgents': (v) => `已运行 ${v?.count ?? 0} 个智能体`,
-  'toolGroup.summary.editedFiles': (v) => `已编辑文件 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.ranCommands': (v) => `已运行 ${v?.count ?? 0} 条命令`,
-  'toolGroup.summary.readFiles': (v) => `已读取文件 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.searched': (v) => `已搜索 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.editedFiles': (v) =>
+    `${v?.compact ? '' : '已'}编辑文件 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.ranCommands': (v) =>
+    v?.compact ? `执行命令 ${v.count} 次` : `已运行 ${v?.count ?? 0} 条命令`,
+  'toolGroup.summary.readFiles': (v) =>
+    `${v?.compact ? '' : '已'}读取文件 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.searched': (v) =>
+    `${v?.compact ? '' : '已'}搜索 ${v?.count ?? 0} 次`,
   'toolGroup.summary.updatedTodos': (v) =>
     Number(v?.count ?? 0) > 1
       ? `已更新任务清单 ${v?.count ?? 0} 次`

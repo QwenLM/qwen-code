@@ -206,7 +206,7 @@ test('completed questions stay visible outside Processed after reload', async ({
     const execution = list
       .getByRole('button', { name: 'Expand steps', exact: true })
       .locator('[data-turn-execution]');
-    await expect(execution).toHaveText('Search × 2');
+    await expect(execution).toHaveText('2 searches');
     await expect(execution.locator('..')).toHaveAttribute(
       'title',
       /2 tool calls/,
