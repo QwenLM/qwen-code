@@ -594,6 +594,10 @@ export const RU_PART2: Record<
     `Скрыть подробности строки ${v?.index ?? ''}`,
   'markdownTable.detailsHeader': 'Подробности строки',
   'markdownTable.cellDialogTitle': 'Значение текущего поля',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column
+      ? `Значение текущего поля · ${v.column}`
+      : 'Значение текущего поля',
   'markdownTable.copyCell': 'Копировать',
   'markdownTable.close': 'Закрыть',
   'markdownTable.actions': 'Действия',

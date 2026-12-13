@@ -1,0 +1,77 @@
+# Web Shell Table Readability, Cell Dialog, and Numeric Formatting
+
+> 中文版：[web-shell-table-readability-and-numeric-alignment.zh-CN.md](./web-shell-table-readability-and-numeric-alignment.zh-CN.md)
+
+- **Status:** Implemented
+- **Scope:** `packages/web-shell/client/components/messages/` (Slice B of the Web Shell Markdown table usability improvements)
+
+## 1. Problem Statement
+
+`EnhancedMarkdownTable` powers Markdown tables across interactive Web Shell sessions and exported HTML transcripts. Three readability and numeric-usability gaps degrade real-world engineering tables (benchmark summaries, PR tables, latency/memory reports, error matrices):
+
+1. **60-character truncation cliff:** Data cells previously gated collapsing and overflow tooltips on a hardcoded `value.length > 60 || lineCount > 3` predicate, and then applied `-webkit-line-clamp: 1`. A 55-character cell wrapped across 3–4 full lines in a narrow column with no overflow tooltip, while a 61-character cell abruptly collapsed to a single line.
+2. **Cramped bold cell-details dialog & rotated-only touch double-tap:** Double-clicking a cell opened a dialog whose value box rendered with `font-semibold` inside a fixed `max-h-[200px]` scroll container, making long explanations, stack traces, and code snippets tiring to read even on large displays. On touch devices, synthesized double-tap opening was gated on `isLandscapeRotated`, leaving ordinary portrait inline and portrait fullscreen tables unresponsive on iOS/WebKit (which does not reliably synthesize `dblclick` from two touch taps).
+3. **Engineering/metric tables lacked tabular digits, auto right-alignment, and unit-aware parsing:** Data cells did not enable `font-variant-numeric: tabular-nums`; mostly-numeric columns stayed left-aligned unless authors explicitly wrote `---:` in GFM; and `parseNumber` only understood plain numbers, currencies, and `%`. Latency (`900 ms`, `1.2 s`), byte sizes (`120 KB`, `1.5 MB`, `512 KiB`, `1.5 MiB`), multipliers (`1.5x`, `2.3×`), and signed deltas (`+12`, `+3.5%`, `+120 ms`) sorted lexicographically and produced no selection statistics.
+
+## 2. Goals & Non-Goals
+
+### Goals
+
+- Replace the 60-character cliff with uniform, density-aware multi-line clamping and visual overflow tooltips for any overflowing cell.
+- Improve cell-details dialog legibility (regular weight, responsive height safe in both normal viewports and rotated landscape fullscreen stages, column-name title context) and enable synthesized touch double-tap across all touch views with strict cancel points and duplicate-event suppression.
+- Extract a dedicated pure logic module (`table-value-format.ts`) for dimension-aware numeric parsing, sorting, filtering, numeric-column detection, and dimension-safe selection statistics; enable `tabular-nums` on cells and automatic logical end-alignment (`text-align: end`) on numeric columns when Markdown specifies no explicit alignment.
+- Keep `EnhancedMarkdownTable.tsx` strictly smaller in line count and stay within the `web-templates` exported-transcript JS size budget.
+
+### Non-Goals (Owned by Parallel Slices A / C)
+
+- No changes to `ManagedAgentWebShell.tsx`, first-column freeze toolbar controls, header-click sort ergonomics, table-wide search/clear-filters toolbar controls, horizontal scroll fade shadows, or `packages/web-shell/client/components/artifacts/*`.
+
+## 3. Design Decisions
+
+### 3.1 Uniform Soft Multi-Line Clamping & Overflow Detection
+
+- Define a CSS custom property `--table-cell-max-lines` per density class in `EnhancedMarkdownTable.module.css`:
+  - `.densityCompact`: `2`
+  - `.densityStandard`: `3`
+  - `.densityComfortable`: `3`
+- `.cellContentCollapsed .cellText` and `.detailValueCollapsed .detailValueText` clamp with `-webkit-line-clamp: var(--table-cell-max-lines, 3)` and `line-clamp: var(--table-cell-max-lines, 3)`.
+- When `!longTextExpanded`, all non-empty data cells and detail values mount with collapsed clamping and `data-overflow-tooltip="cell"` / `"detail-value"`. Because `TableOverflowTooltip` gates popup creation on real DOM overflow (`isElementOverflowing`), non-overflowing short cells incur zero tooltip DOM or visual side effects while any cell that overflows in a narrow column—even at <= 60 characters—shows the full-content tooltip on sustained hover.
+- Toolbar `Expand text` / `Collapse text` visibility combines:
+  1. A static text heuristic (`value.length > 60 || lineCount > DENSITY_MAX_LINES[density]`) so layout-free environments (such as jsdom) keep full backward compatibility.
+  2. Live DOM overflow measurement (`hasMeasuredOverflow`) piggybacked onto the existing header `ResizeObserver` callback (zero extra `ResizeObserver` instances and zero tear-down during resize-drag frames) plus a `useLayoutEffect` on layout/data dependencies.
+  3. Keeping the `Collapse text` action mounted while `longTextExpanded` is active on a non-empty table.
+
+### 3.2 Cell Details Dialog & All-Touch Double-Tap
+
+- **Dialog layout & typography:**
+  - `DialogContent` uses `flex flex-col sm:max-w-2xl` without overriding `dialog.tsx`'s keyboard-inset-aware `max-h` or `overflow-y-auto` fallback.
+  - The value container switches from `font-semibold max-h-[200px]` to `font-normal` with `.cellDialogValue` (`min-height: 100px; max-height: min(60dvh, 480px)`), and `.landscapePortalRoot .cellDialogValue` (`min-height: 48px; max-height: min(55dvw, 260px)`) so rotated mobile fullscreen stages keep header and footer visible without overflowing the rotated height axis.
+  - The dialog title uses a dedicated `markdownTable.readability.cellDialogTitle` key across all five locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`, stored in interactive catalogs for non-core transcript locales) to display the column context (e.g., `Current field value · Latency`), preserving the base title prefix for accessibility and existing contracts.
+- **All-touch double-tap:**
+  - `endTouchSelection` enables the 350 ms same-cell (`row.key` + `columnIndex`) double-tap detector whenever a touch tap completes on a valid row—not only when `isLandscapeRotated` is true.
+  - `lastTapRef` is cleared at every interruption boundary: `tableShell` root `onTouchStart` (toolbar/header taps in both inline and fullscreen modes), scroll (`onScroll`), drag past `TOUCH_SCROLL_SLOP_PX` (8 px), multi-touch, 300 ms long-press range drag, `touchcancel`, sort/filter/detail toggles, fullscreen/orientation changes, and table structure changes. `onMouseDown` deliberately does **not** clear `lastTapRef` because touch browsers dispatch a compatibility `mousedown` immediately after the first tap's `touchend`.
+  - Opening via touch double-tap calls `event.preventDefault()` and sets a 500 ms `suppressSyntheticDoubleClickUntilRef` window checked by `onDoubleClick`, preventing touch browsers that do fire compatibility `dblclick` from reopening or resetting dialog state while leaving desktop double-click untouched.
+
+### 3.3 Dimension-Aware Numeric Module, Tabular Numerals, and Auto End-Alignment
+
+- Extract `packages/web-shell/client/components/messages/table-value-format.ts` containing `parseNumericValue`, `parseNumber`, `areDimensionsComparable`, `compareCellText`, `matchesNumberFilter`, `isMostlyNumericColumn`, `getSelectionRowBounds`, `getSelectedColumnIndexes`, `getSelectionStatistics`, and `formatSelectionStatistic`.
+- **Supported dimensions & normalization:**
+  - `number`: signed plain numbers (`+`, `-`, Unicode `−`), leading-dot decimals (`.5`), valid thousand-separated numbers (`1,234.56`).
+  - `percent`: signed percentages normalized as fractions (`75%` → `0.75`, `+3.5%` → `0.035`).
+  - `currency`: single leading currency symbol (`$`, `€`, `£`, `¥`, `₹`) with optional single sign before or after the symbol (`-$10`, `$-10`, `+$25`).
+  - `duration`: case-sensitive `ns`, `µs`, `μs`, `us`, `ms`, `s`, `min` normalized to milliseconds.
+  - `bytes-base` (`B`), `bytes-dec` (`KB`, `kB`, `MB`, `GB`, `TB`, base 1000), and `bytes-bin` (`KiB`, `MiB`, `GiB`, `TiB`, base 1024), normalized to bytes.
+  - `multiplier`: `x`, `X`, `×` preserving `×` when uniform.
+- **Strict false-positive guards:** All matchers are full-string anchored and case-sensitive. Non-numeric or ambiguous tokens (`v2.0`, `#123`, `2026-12-14`, `10a`, `foo12ms`, bare `s`/`B`, `10b`, `10kb`, `10Mb`, `10S`, `10m`, `10h`, `1.2.3`, `1,2`, `12 34`, `$$10`, `-$-10`, `1e5`) return `null`.
+- **Dimension safety in comparison, filtering, and selection statistics:**
+  - `compareCellText` and `matchesNumberFilter` compare normalized values only when dimensions belong to the same comparison family (`scalar`, `duration`, `bytes`, `multiplier`).
+  - `getSelectionStatistics` computes `canAggregate`: same-family selections aggregate and format adaptively (e.g., `900 ms + 1.2 s` → `2.1 s`, `120 KB + 1.5 MB` → `1.62 MB`, `512 KiB + 1.5 MiB` → `2 MiB`, with `B` folding cleanly into either pure decimal or pure binary byte selections). Incompatible mixed-dimension selections (e.g., `duration + bytes`, `bytes-dec + bytes-bin`, `duration + number`) keep `selectedCount`, `nonEmptyCount`, and `numericCount` visible while setting `canAggregate = false` so `Sum`/`Average`/`Min`/`Max` are safely omitted.
+- **Typography & alignment:**
+  - `.cell` sets `font-variant-numeric: tabular-nums`.
+  - Columns where `isMostlyNumericColumn` is `true` add `.numericHeaderCell` and `.numericCell` (`text-align: end`, plus `flex: 1 1 auto; text-align: end` on `.numericHeaderCell .headerText`) only when Markdown did not specify an explicit `header.textAlign` / `cell.textAlign`. Row details remain start-aligned.
+
+## 4. Verification & Acceptance Criteria
+
+- **Unit tests:** `table-value-format.test.ts` (parsing, false-positive guard matrix, unit-aware sorting/filtering, same-dimension and mixed-dimension statistics) and `EnhancedMarkdownTable.readability-numeric.test.tsx` (CSS contracts, 55-char vs 65-char parity, DOM overflow button activation, dialog typography/column title across all 5 locales, inline/fullscreen touch double-tap + cancel points + duplicate-dblclick guard, auto right-alignment vs explicit GFM alignment), plus all existing `EnhancedMarkdownTable*.test.*`, `dialog-keyboard-centering.test.ts`, and `i18n.test.ts`.
+- **Real-browser Playwright E2E:** `packages/web-shell/client/e2e/web-shell.table-readability.spec.ts` covering desktop and mobile portrait viewports against an isolated worktree dev server port.
+- **Gates:** `npm run build`, `npm run typecheck`, targeted ESLint/Prettier, `node scripts/ts-file-size-ratchet.mjs`, `node .github/scripts/check-test-file-size.mjs`, and `web-templates` document runtime JS budget.

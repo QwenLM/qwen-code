@@ -4989,4 +4989,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `قيمة الحقل الحالية · ${v.column}` : 'قيمة الحقل الحالية',
 };

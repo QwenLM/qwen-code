@@ -1510,6 +1510,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'markdownTable.closeRowDetailsAria': (v) => `收起第 ${v?.index ?? ''} 行詳情`,
   'markdownTable.detailsHeader': '單行詳情',
   'markdownTable.cellDialogTitle': '當前欄位值',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `當前欄位值 · ${v.column}` : '當前欄位值',
   'markdownTable.copyCell': '複製',
   'markdownTable.close': '關閉',
   'markdownTable.actions': '操作',
