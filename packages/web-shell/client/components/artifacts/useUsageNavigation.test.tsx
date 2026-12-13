@@ -25,7 +25,9 @@ function mountUsageNavigation(
     (block) => ({ ...block, kind: 'user' }) as unknown as DaemonTranscriptBlock,
   );
   const messages = (
-    options.messages ?? [{ id: 'm1', sourceBlockIds: ['b1'] }]
+    options.messages ?? [
+      { id: 'm1', sourceBlockIds: ['b1'], content: 'Hello world' },
+    ]
   ).map((message) => ({ ...message, role: 'user' }) as unknown as Message);
   const connection = options.connection ?? STATUS;
   const messageListRef = {
@@ -52,6 +54,8 @@ function mountUsageNavigation(
   return {
     navigate: (status: typeof STATUS, promptId: string) =>
       resolver!(status, promptId),
+    getPromptPreview: (status: typeof STATUS, promptId: string) =>
+      resolver!.getPromptPreview?.(status, promptId),
     scrollToMessage,
     closeArtifactPanel,
     getBlocks,
@@ -107,6 +111,16 @@ describe('useUsageNavigation', () => {
       view.navigate({ sessionId: 's1', workspaceCwd: '/elsewhere' }, 'p1'),
     ).toBeUndefined();
     expect(view.navigate(STATUS, 'p1')).toBeTypeOf('function');
+    expect(
+      view.getPromptPreview({ sessionId: 'other', workspaceCwd: '/w' }, 'p1'),
+    ).toBeUndefined();
+    expect(
+      view.getPromptPreview(
+        { sessionId: 's1', workspaceCwd: '/elsewhere' },
+        'p1',
+      ),
+    ).toBeUndefined();
+    expect(view.getPromptPreview(STATUS, 'p1')).toBe('Hello world');
     view.unmount();
   });
 
