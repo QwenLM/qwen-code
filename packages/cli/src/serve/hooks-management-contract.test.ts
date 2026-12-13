@@ -145,6 +145,19 @@ describe('checkHookHealth (read-only static)', () => {
     ).toEqual({ status: 'ok' });
   });
 
+  it('treats empty POSIX PATH components as the workspace for bare exec names', () => {
+    if (process.platform === 'win32') return;
+    fs.writeFileSync(path.join(dir, 'local-tool'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    const config = { type: 'command', command: 'local-tool', args: [] };
+    expect(checkHookHealth(config, dir, ':/usr/bin')).toEqual({ status: 'ok' });
+    expect(checkHookHealth(config, dir, '/usr/bin')).toMatchObject({
+      status: 'broken',
+      code: 'missing_executable',
+    });
+  });
+
   it.each(['exe', 'com'])(
     'resolves bare Windows exec names via .%s on PATH only',
     (suffix) => {
@@ -499,7 +512,7 @@ describe('checkHookHealth (read-only static)', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
-    'does not search workspaceCwd on empty PATH and resolves bare shell scripts on PATH',
+    'honors POSIX empty PATH components and resolves bare shell scripts on PATH',
     () => {
       const wsTool = path.join(dir, 'local-tool');
       fs.writeFileSync(wsTool, '#!/bin/sh\n', { mode: 0o755 });
@@ -509,7 +522,7 @@ describe('checkHookHealth (read-only static)', () => {
           dir,
           '',
         ),
-      ).toMatchObject({ status: 'broken', code: 'missing_executable' });
+      ).toEqual({ status: 'ok' });
 
       const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-path-bin-'));
       try {

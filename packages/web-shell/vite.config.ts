@@ -343,6 +343,8 @@ export default defineConfig(({ command }) => ({
       '/remote-access': daemonProxy,
       '/standalone/sessions': daemonProxy,
       '/session': daemonProxy,
+      // Multiplexed SSE used by session-scoped management views.
+      '/events': daemonProxy,
       '/permission': daemonProxy,
       '^/workspaces/[^/]+/agent(?:/|$)': daemonProxy,
       '/agent-hosts': daemonProxy,

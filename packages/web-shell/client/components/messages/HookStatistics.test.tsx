@@ -39,6 +39,7 @@ vi.mock('../../daemon-react-sdk', () => {
     deleteWorkspaceHook: manageMocks.deleteWorkspaceHook,
   };
   return {
+    useConnection: () => ({ status: 'idle' }),
     useWorkspace: () => ({ client }),
     useWorkspaceEventSignals: () => undefined,
   };

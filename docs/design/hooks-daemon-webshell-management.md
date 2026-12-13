@@ -698,3 +698,33 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
 - PR 3: CLI TUI parity using the same contract.
 - Per-hook execution error aggregation, if wanted, needs a daemon-side store
   fed by hook-lifecycle telemetry (out of scope here).
+
+## Revision (cross-runtime dialog and trust follow-up)
+
+- **Session ownership remains intact.** A selected-runtime multiplex
+  subscription still resolves a session within that runtime; the active
+  session must not be borrowed to subscribe to a different workspace's event
+  stream. The dialog uses the provider's existing event signals only when the
+  displayed workspace matches that session. Other workspaces use serialized
+  read-only management queries every five seconds through the selected
+  workspace route. Each poll is scheduled only after the previous read
+  settles. Converting to a primary-session subscription is never a fallback.
+  This is explicitly a polling compatibility behavior, not a claim of live
+  workspace-wide SSE.
+- **Unsupported or unavailable observation degrades conservatively.** An
+  untrusted secondary cannot be promoted to a primary subscription, and an
+  untyped legacy transport is not used as evidence of scoped observation.
+  Read-only polling keeps the selected workspace authoritative; write,
+  generation, approval and runtime-lifecycle rules are unchanged. Within the
+  current workspace, existing signals still trigger immediate refresh.
+- **Approval metadata is a readable, limited projection.** An untrusted
+  secondary may report `initialized: false` and no loaded hook entries while
+  still reporting a pending approval and its hash-scoped literal list. The
+  sidebar uses that actual pending list to make the Hooks review entry
+  reachable; it does not invent initialized hooks or expose resolved
+  executable forms. Trust and project-hook execution remain unchanged.
+- **Revoking trust also narrows retained presentation.** Only the Hooks
+  facet remains readable for an untrusted secondary. Earlier MCP, skill,
+  extension, channel and context summaries are not replayed from the retained
+  overview after trust is lost, including through header actions. Other
+  management surfaces retain their trusted-only gates.

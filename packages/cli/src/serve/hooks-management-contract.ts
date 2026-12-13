@@ -55,7 +55,8 @@ function pathDirs(searchPath: string): string[] {
     }
     return dirs;
   }
-  return searchPath.split(path.delimiter).filter(Boolean);
+  // POSIX treats empty PATH components as the current working directory.
+  return searchPath.split(path.delimiter).map((dir) => dir || '.');
 }
 
 function executableExists(

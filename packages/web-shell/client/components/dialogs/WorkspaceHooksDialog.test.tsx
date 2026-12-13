@@ -25,7 +25,9 @@ const workspaceByCwd = vi.fn(() => ({
   updateWorkspaceHooksState: updateWorkspaceHooksStateQualified,
   deleteWorkspaceHook: deleteWorkspaceHookQualified,
 }));
+const subscribeEvents = vi.fn(async function* () {});
 const client = {
+  subscribeEvents,
   workspaceByCwd,
   updateWorkspaceHooksState,
   deleteWorkspaceHook,
@@ -37,12 +39,21 @@ let capabilities:
     }
   | undefined;
 
+let settingsVersion: number | undefined;
+
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: () => ({
+    status: 'connected',
+    sessionId: 'session-a',
+    workspaceCwd: '/work/a',
+  }),
   useWorkspace: () => ({
     client,
     capabilities,
+    workspaceCwd: '/work/a',
   }),
-  useWorkspaceEventSignals: () => undefined,
+  useWorkspaceEventSignals: () =>
+    settingsVersion === undefined ? undefined : { settingsVersion },
 }));
 
 const { WorkspaceHooksDialog } = await import('./WorkspaceHooksDialog');
@@ -56,6 +67,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  settingsVersion = undefined;
 });
 
 afterEach(async () => {
@@ -1058,6 +1070,48 @@ describe('WorkspaceHooksDialog management', () => {
       disable: ['v1:PreToolUse:Bash:user'],
       environmentWorkspace: '/work/w',
     });
+  });
+});
+
+describe('selected workspace refresh', () => {
+  it('polls only the selected workspace without borrowing an active session stream, and stops on unmount', async () => {
+    vi.useFakeTimers();
+    await renderDialog(statusWith([userHook]));
+    expect(workspaceHooks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(workspaceHooks).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(workspaceHooks).toHaveBeenCalledTimes(3);
+    expect(workspaceByCwd).toHaveBeenCalledWith('/work/w');
+    expect(subscribeEvents).not.toHaveBeenCalled();
+
+    await act(async () => root.unmount());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(workspaceHooks).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it('uses the existing event signals for the provider-selected workspace', async () => {
+    vi.useFakeTimers();
+    settingsVersion = 1;
+    await renderDialog(statusWith([userHook]), { workspaceCwd: '/work/a' });
+    expect(workspaceHooks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(workspaceHooks).toHaveBeenCalledTimes(1);
+
+    settingsVersion = 2;
+    await renderDialog(statusWith([userHook]), { workspaceCwd: '/work/a' });
+    expect(workspaceHooks).toHaveBeenCalledTimes(2);
+    expect(subscribeEvents).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 });
 

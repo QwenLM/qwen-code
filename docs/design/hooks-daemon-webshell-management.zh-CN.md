@@ -556,3 +556,26 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 - PR 3：CLI TUI 按同一契约对齐。
 - 如需按 hook 聚合执行错误，需要由 hook-lifecycle 遥测喂入的 daemon 侧存储
   （不在本 PR 范围）。
+
+## 修订（跨 runtime 弹窗与信任跟进）
+
+- **保持 session 归属不变。** selected-runtime multiplex 订阅仍然要求在该
+  runtime 内查找对应 session；不能借用活动会话 ID 订阅另一个 workspace 的
+  事件流。只有弹窗展示的 workspace 与当前 session 一致时，才使用 provider
+  现成的事件信号。其它 workspace 经由各自的 management read route 顺序
+  执行每五秒一次的只读查询，上一轮结束后再排下一轮，绝不将 primary
+  session 的订阅当作降级。这明确是轮询兼容行为，不宣称 workspace 级实时
+  SSE。
+- **不可观察或不受支持的通道采用保守降级。** 不把 untrusted secondary
+  提升为 primary 订阅，也不把未知旧 transport 当作 scoped observation
+  的证据。只读轮询以所选 workspace 为权威；写入、generation、审批与
+  runtime 生命周期约束不变。当前 workspace 内，既有信号仍触发立即刷新。
+- **审批元数据是有限的可读投影。** untrusted secondary 可能在尚未加载
+  hook 条目时报告 `initialized: false`，但仍报告待审批及其 hash 绑定的
+  literal 清单。Sidebar 根据这份真实清单提供 Hooks 审批入口，不虚构已经
+  初始化的 hook，也不暴露展开后的执行形式。workspace trust 与项目 hook
+  的实际执行授权不变。
+- **撤销信任也会收窄保留的展示。** untrusted secondary 仅允许读取 Hooks
+  facet。信任撤销后，保留的 MCP、skill、extension、channel、context 摘要
+  不再显示，包括 header actions 所使用的值；其他管理界面仍保持原有
+  trusted-only 门。

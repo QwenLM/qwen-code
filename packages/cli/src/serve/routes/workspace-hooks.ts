@@ -205,6 +205,7 @@ function expandUserScopeKeysAcrossRuntimes(
     | undefined;
   if (!resolvedHooks || !rawHooks) return [...keys];
   const positions = indexHookPositions(resolvedHooks);
+  const runtimeLayers = new Map<WorkspaceRuntime, Record<string, unknown>>();
   const out: string[] = [];
   const seen = new Set<string>();
   const add = (key: string) => {
@@ -215,7 +216,43 @@ function expandUserScopeKeysAcrossRuntimes(
   };
   for (const key of keys) {
     add(key);
-    const pos = positions.get(key);
+    if (positions.get(key) === null) continue;
+    let pos = positions.get(key);
+    if (!pos) {
+      // Locate a secondary-only identity, but only expand one globally unique
+      // raw origin: the same key can identify unrelated hooks by environment.
+      const origins = new Map<string, true>();
+      let origin: ReturnType<ReturnType<typeof indexHookPositions>['get']>;
+      let ambiguous = false;
+      for (const runtime of runtimes) {
+        if (runtime.routeFileSystemFactory?.sshWorkspace) continue;
+        let layer = runtimeLayers.get(runtime);
+        if (!layer) {
+          const env = resolveRuntimeEnv(runtime.env);
+          layer = (
+            resolveEnvVarsInObjectWithHooks(
+              { hooks: rawHooks },
+              env !== undefined ? toEnvRecord(env) : undefined,
+              { processEnvFallback: env === undefined },
+            ) as { hooks: Record<string, unknown> }
+          ).hooks;
+          runtimeLayers.set(runtime, layer);
+        }
+        const candidate = indexHookPositions(layer).get(key);
+        if (candidate === null) {
+          ambiguous = true;
+          break;
+        }
+        if (!candidate) continue;
+        origin = candidate;
+        origins.set(
+          `${candidate.eventName}:${candidate.definitionIndex}:${candidate.hookIndex}`,
+          true,
+        );
+      }
+      if (ambiguous || !origin || origins.size !== 1) continue;
+      pos = origin;
+    }
     if (!pos) continue;
     const rawDefs = rawHooks[pos.eventName];
     if (!Array.isArray(rawDefs)) continue;

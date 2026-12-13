@@ -33,9 +33,8 @@ export const WORKSPACE_OVERVIEW_ITEMS = [
 
 export type WorkspaceOverviewItem = (typeof WORKSPACE_OVERVIEW_ITEMS)[number];
 
-/** Hooks are opt-in: most workspaces have none and the chip would only add noise. */
 export const DEFAULT_WORKSPACE_OVERVIEW_ITEMS: readonly WorkspaceOverviewItem[] =
-  ['mcp', 'skills', 'extensions', 'channels', 'context'];
+  ['mcp', 'skills', 'extensions', 'channels', 'context', 'hooks'];
 
 /** Management pages exposed inside the workspace `⋮` menu. */
 export type WorkspaceMenuManagementTarget =
@@ -208,13 +207,20 @@ export interface WorkspaceHooksSummary {
 export function summarizeHooks(
   status: DaemonWorkspaceHooksStatus,
 ): WorkspaceHooksSummary {
+  const pendingApproval =
+    status.pendingApproval === true
+      ? (status.pendingApprovalHooks?.length ?? 0)
+      : 0;
   return {
-    initialized: status.initialized,
-    count: status.hooks.length,
+    initialized: status.initialized || pendingApproval > 0,
+    count: Math.max(status.hooks.length, pendingApproval),
     disabled: status.disabled,
-    untrusted: status.hooks.filter(
-      (hook) => !hook.enabled && hook.disabledReason === 'untrusted',
-    ).length,
+    untrusted: Math.max(
+      pendingApproval,
+      status.hooks.filter(
+        (hook) => !hook.enabled && hook.disabledReason === 'untrusted',
+      ).length,
+    ),
     broken:
       status.brokenCount ??
       status.hooks.filter((hook) => hook.health?.status === 'broken').length,

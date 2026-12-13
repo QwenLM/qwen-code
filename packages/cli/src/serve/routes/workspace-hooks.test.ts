@@ -893,8 +893,20 @@ describe('user-scope fan-out across runtimes', () => {
             hooks: [{ type: 'http', url: 'https://${HOOK_HOST}/notify' }],
           },
         ],
+        UserPromptSubmit: [
+          { hooks: [{ type: 'prompt', prompt: '${HOOK_DOCUMENT}' }] },
+        ],
       },
     });
+    const primaryPromptKey = computeHookKey('UserPromptSubmit', undefined, {
+      type: 'prompt',
+      prompt: 'primary-prompt.txt',
+    });
+    const secondaryPromptKey = computeHookKey('UserPromptSubmit', undefined, {
+      type: 'prompt',
+      prompt: 'secondary-prompt.txt',
+    });
+    expect(primaryPromptKey).not.toBe(secondaryPromptKey);
     const primaryKey = computeHookKey('PreToolUse', 'Bash', {
       type: 'http',
       url: 'https://primary.example/notify',
@@ -906,12 +918,17 @@ describe('user-scope fan-out across runtimes', () => {
     expect(primaryKey).not.toBe(secondaryKey);
 
     vi.stubEnv('HOOK_HOST', 'primary.example');
+    vi.stubEnv('HOOK_DOCUMENT', 'primary-prompt.txt');
     try {
       const { app } = makeApp({
         secondaryEnv: {
           mode: 'parent-process',
           overlayKeys: [],
-          effectiveEnv: { ...process.env, HOOK_HOST: 'secondary.example' },
+          effectiveEnv: {
+            ...process.env,
+            HOOK_HOST: 'secondary.example',
+            HOOK_DOCUMENT: 'secondary-prompt.txt',
+          },
         },
       });
       // Unknown environmentWorkspace is refused with 400 (never silently falls back).
@@ -922,6 +939,34 @@ describe('user-scope fan-out across runtimes', () => {
       });
       expect(badEnv.status).toBe(400);
       expect(badEnv.body.code).toBe('workspace_mismatch');
+
+      for (const hookKey of [secondaryPromptKey]) {
+        const disabled = await request(app)
+          .patch('/workspace/hooks/state')
+          .send({ scope: 'user', disable: [hookKey] });
+        expect(disabled.status).toBe(200);
+        expect(
+          (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+        ).toEqual([secondaryPromptKey, primaryPromptKey]);
+        const enabled = await request(app)
+          .patch('/workspace/hooks/state')
+          .send({ scope: 'user', enable: [hookKey] });
+        expect(enabled.status).toBe(200);
+        expect(
+          (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+        ).toBeUndefined();
+      }
+      expect(readUserSettings()).toHaveProperty('hooks.UserPromptSubmit');
+      const primaryOnlyPrompt = await request(app)
+        .delete('/workspace/hooks')
+        .send({ scope: 'user', hookKey: secondaryPromptKey });
+      expect(primaryOnlyPrompt.status).toBe(404);
+      const deletedPrompt = await request(app).delete('/workspace/hooks').send({
+        scope: 'user',
+        hookKey: secondaryPromptKey,
+        environmentWorkspace: secondary,
+      });
+      expect(deletedPrompt.status).toBe(200);
 
       // PATCH disable with secondary's key records both equivalent keys so primary sees it disabled too.
       const patchRes = await request(app)
@@ -1021,6 +1066,180 @@ describe('user-scope fan-out across runtimes', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it('does not expand a key resolved by unrelated raw hooks in different runtimes', async () => {
+    writeUserSettings({
+      hooks: {
+        UserPromptSubmit: [
+          { hooks: [{ type: 'prompt', prompt: '${HOOK_LEFT}' }] },
+          { hooks: [{ type: 'prompt', prompt: '${HOOK_RIGHT}' }] },
+        ],
+      },
+    });
+    const wantedKey = computeHookKey('UserPromptSubmit', undefined, {
+      type: 'prompt',
+      prompt: 'secondary-doc.txt',
+    });
+    const ambiguousOriginKey = computeHookKey('UserPromptSubmit', undefined, {
+      type: 'prompt',
+      prompt: 'primary-left.txt',
+    });
+    expect(wantedKey).not.toBe(ambiguousOriginKey);
+    const thirdWorkspace = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'hooks-third-ws-'),
+    );
+    vi.stubEnv('HOOK_LEFT', 'primary-left.txt');
+    vi.stubEnv('HOOK_RIGHT', 'primary-right.txt');
+    try {
+      const { app } = makeApp({
+        secondaryEnv: {
+          mode: 'runtime-overlay',
+          overlayKeys: ['HOOK_LEFT', 'HOOK_RIGHT'],
+          effectiveEnv: {
+            QWEN_HOME: home,
+            HOOK_LEFT: 'secondary-doc.txt',
+            HOOK_RIGHT: 'secondary-left.txt',
+          },
+        },
+        extraRuntimes: [
+          makeRuntime(
+            'third-runtime',
+            thirdWorkspace,
+            true,
+            false,
+            makeBridge(),
+            undefined,
+            {
+              mode: 'runtime-overlay',
+              overlayKeys: ['HOOK_LEFT', 'HOOK_RIGHT'],
+              effectiveEnv: {
+                QWEN_HOME: home,
+                HOOK_LEFT: 'third-left.txt',
+                HOOK_RIGHT: 'secondary-doc.txt',
+              },
+            },
+          ),
+        ],
+      });
+      const disabled = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({ scope: 'user', disable: [wantedKey] });
+      expect(disabled.status).toBe(200);
+      expect(
+        (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+      ).toEqual([wantedKey]);
+      const enabled = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({ scope: 'user', enable: [wantedKey] });
+      expect(enabled.status).toBe(200);
+      expect(
+        (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+      ).toBeUndefined();
+
+      const deleted = await request(app).delete('/workspace/hooks').send({
+        scope: 'user',
+        hookKey: wantedKey,
+        environmentWorkspace: thirdWorkspace,
+      });
+      expect(deleted.status).toBe(200);
+      expect(readUserSettings()['hooks']).toEqual({
+        UserPromptSubmit: [
+          { hooks: [{ type: 'prompt', prompt: '${HOOK_LEFT}' }] },
+        ],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(thirdWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  for (const scenario of [
+    {
+      name: 'the primary layer is ambiguous',
+      primaryLeft: 'echo secondary-doc.txt',
+      primaryRight: 'echo secondary-doc.txt',
+      secondaryLeft: 'echo alternate-secondary.txt',
+      secondaryRight: 'echo alternate-secondary.txt',
+      thirdLeft: 'echo secondary-doc.txt',
+      thirdRight: 'echo secondary-doc.txt',
+    },
+    {
+      name: 'a secondary runtime layer is ambiguous',
+      primaryLeft: 'echo primary-left.txt',
+      primaryRight: 'echo primary-right.txt',
+      secondaryLeft: 'echo secondary-doc.txt',
+      secondaryRight: 'echo secondary-doc.txt',
+      thirdLeft: 'echo alternate-third.txt',
+      thirdRight: 'echo secondary-doc.txt',
+    },
+  ]) {
+    it(`does not expand another runtime when ${scenario.name}`, async () => {
+      writeUserSettings({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [
+                { type: 'command', command: 'echo ${HOOK_LEFT}' },
+                { type: 'command', command: 'echo ${HOOK_RIGHT}' },
+              ],
+            },
+          ],
+        },
+      });
+      const wantedKey = computeHookKey('PreToolUse', 'Bash', {
+        type: 'command',
+        command: 'echo secondary-doc.txt',
+      });
+      const thirdWorkspace = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'hooks-third-ws-'),
+      );
+      vi.stubEnv('HOOK_LEFT', scenario.primaryLeft);
+      vi.stubEnv('HOOK_RIGHT', scenario.primaryRight);
+      try {
+        const { app } = makeApp({
+          secondaryEnv: {
+            mode: 'runtime-overlay',
+            overlayKeys: ['HOOK_LEFT', 'HOOK_RIGHT'],
+            effectiveEnv: {
+              QWEN_HOME: home,
+              HOOK_LEFT: scenario.secondaryLeft,
+              HOOK_RIGHT: scenario.secondaryRight,
+            },
+          },
+          extraRuntimes: [
+            makeRuntime(
+              'third-runtime',
+              thirdWorkspace,
+              true,
+              false,
+              makeBridge(),
+              undefined,
+              {
+                mode: 'runtime-overlay',
+                overlayKeys: ['HOOK_LEFT', 'HOOK_RIGHT'],
+                effectiveEnv: {
+                  QWEN_HOME: home,
+                  HOOK_LEFT: scenario.thirdLeft,
+                  HOOK_RIGHT: scenario.thirdRight,
+                },
+              },
+            ),
+          ],
+        });
+        const response = await request(app)
+          .patch('/workspace/hooks/state')
+          .send({ scope: 'user', disable: [wantedKey] });
+        expect(response.status).toBe(200);
+        expect(
+          (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+        ).toEqual([wantedKey]);
+      } finally {
+        vi.unstubAllEnvs();
+        fs.rmSync(thirdWorkspace, { recursive: true, force: true });
+      }
+    });
+  }
 
   it.each(['primary', 'secondary'])(
     'reports incomplete reload after %s failure but still tries and notifies both',

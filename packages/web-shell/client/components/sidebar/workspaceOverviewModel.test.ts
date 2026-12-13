@@ -214,6 +214,29 @@ describe('summarizeHooks', () => {
       ),
     ).toBe(true);
   });
+  it('exposes the reported pending approval even before child initialization', () => {
+    const snapshot: WorkspaceOverviewSnapshot = {
+      hooks: summarizeHooks({
+        v: 1,
+        workspaceCwd: '/w',
+        initialized: false,
+        disabled: false,
+        hooks: [],
+        events: {},
+        pendingApproval: true,
+        pendingApprovalHooks: ['PreToolUse echo local-check'],
+      }),
+      fetchedAt: 1,
+    };
+    expect(snapshot.hooks).toMatchObject({
+      initialized: true,
+      count: 1,
+      disabled: false,
+      untrusted: 1,
+      broken: 0,
+    });
+    expect(isOverviewFacetKnown(snapshot, 'hooks')).toBe(true);
+  });
 });
 
 describe('isRuntimeDiscoveredFacet', () => {

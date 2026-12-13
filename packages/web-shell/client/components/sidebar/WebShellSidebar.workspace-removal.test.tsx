@@ -4684,6 +4684,63 @@ describe('WebShellSidebar workspace removal', () => {
     expect(menuItemLabels()).toContain('Reload runtime');
   });
 
+  it('opens only the Hooks overview for an untrusted workspace', async () => {
+    const onOpenWorkspaceManagement = vi.fn();
+    workspace.capabilities = {
+      qwenCodeVersion: '0.29.9',
+      features: [],
+      workspaces: [
+        { id: 'danger', cwd: '/tmp/danger', primary: false, trusted: false },
+      ],
+    };
+    const previous = workspace.client.workspaceByCwd.getMockImplementation();
+    const workspaceHooks = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/tmp/danger',
+      initialized: true,
+      disabled: false,
+      writable: false,
+      hooks: [],
+      events: {},
+    });
+    workspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...(previous?.(cwd) ?? {}),
+      workspaceHooks,
+    }));
+    renderSidebar({ onOpenWorkspaceManagement });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const header = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+    ).find((button) => button.textContent?.includes('danger'));
+    expect(header).toBeDefined();
+    vi.useFakeTimers();
+    await act(async () => {
+      header!.dispatchEvent(new Event('pointerover', { bubbles: true }));
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    vi.useRealTimers();
+    let hooks: HTMLButtonElement | null;
+    await vi.waitFor(() => {
+      hooks = document.querySelector<HTMLButtonElement>(
+        'button[data-web-shell-workspace-overview="hooks"]',
+      );
+      expect(hooks).not.toBeNull();
+    });
+    expect(
+      document.querySelector('button[data-web-shell-workspace-overview="mcp"]'),
+    ).toBeNull();
+    act(() => click(hooks!));
+    expect(onOpenWorkspaceManagement).toHaveBeenCalledWith(
+      'hooks',
+      '/tmp/danger',
+    );
+  });
+
   it('opens capability-gated management pages for trusted primary and secondary workspaces and offers Trust for untrusted workspaces', async () => {
     const onOpenWorkspaceManagement = vi.fn();
     const grantWorkspaceTrust = vi.fn().mockResolvedValue({ ok: true });

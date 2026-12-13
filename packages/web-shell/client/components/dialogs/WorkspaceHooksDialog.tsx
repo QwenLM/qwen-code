@@ -11,6 +11,7 @@ import type {
   DaemonWorkspaceHooksStatus,
 } from '@qwen-code/sdk/daemon';
 import {
+  useConnection,
   useWorkspace,
   useWorkspaceEventSignals,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -147,7 +148,14 @@ export function WorkspaceHooksDialog({
 }: WorkspaceHooksDialogProps) {
   const { t } = useI18n();
   const workspace = useWorkspace();
+  const connection = useConnection();
   const signals = useWorkspaceEventSignals();
+  const workspaceEntry = workspace.capabilities?.workspaces?.find(
+    (entry) => entry.cwd === workspaceCwd,
+  );
+  const useRuntimeEvents =
+    Boolean(signals) &&
+    workspaceCwd === (connection.workspaceCwd ?? workspace.workspaceCwd);
   const [status, setStatus] = useState<DaemonWorkspaceHooksStatus>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -205,8 +213,27 @@ export function WorkspaceHooksDialog({
   }, [workspaceCwd]);
 
   useEffect(() => {
-    void load();
-  }, [load, signals?.settingsVersion]);
+    if (useRuntimeEvents) {
+      void load();
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      await load();
+      if (!cancelled) timer = setTimeout(() => void refresh(), 5000);
+    };
+    void refresh();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [load, useRuntimeEvents, signals?.settingsVersion]);
+
+  // A selected-runtime subscription remains session-bound. Do not borrow the
+  // active session id to subscribe on another workspace's transcript stream;
+  // the read-only poll above is the compatible management-view fallback for
+  // views whose workspace differs from the provider's active session.
 
   const decide = useCallback(
     async (decision: 'approve' | 'reject') => {
@@ -240,9 +267,6 @@ export function WorkspaceHooksDialog({
   // User-scope writes go through the primary surface (the qualified surface
   // refuses global settings by design); workspace-scope writes stay on the
   // dialog workspace's qualified surface.
-  const workspaceEntry = workspace.capabilities?.workspaces?.find(
-    (entry) => entry.cwd === workspaceCwd,
-  );
   const environmentWorkspace =
     workspaceEntry?.primary === false ? workspaceCwd : undefined;
 
