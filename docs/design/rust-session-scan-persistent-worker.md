@@ -403,6 +403,13 @@ the queued-cancel and force-shutdown tests), core worker suites **23** (10
 lifecycle + 13 adversarial, three consecutive green runs), and the real-daemon
 integration suite **2/2**.
 
+After the later `#20214` and `#20210` merges the counts are `cargo test` **141**,
+core worker + affected scanner suites **201** across 8 files, the CLI lifecycle
+suite **3/3**, the real-daemon integration suite **2/2**, and the three repository
+guard suites **136**. All seven helper ops remain byte-identical to a freshly-run
+one-shot, and the TS line-count ratchet and the diff-scoped test-file-size gate
+both pass (6 tracked test files, 0 red / 0 yellow).
+
 ### Real-Daemon Integration Verification
 
 `integration-tests/cli/qwen-serve-session-scan-worker.test.ts` drives actual
@@ -447,7 +454,7 @@ concurrent inner-thread oversubscription.
 ### Vendored Binary Synchronization Note
 
 All four vendored targets embed the exact production source digest
-(`9c11e5124560`). `x64-linux` and `riscv64-linux` are rebuilt locally;
+(`e5b7ef53b735`). `x64-linux` and `riscv64-linux` are rebuilt locally;
 `arm64-linux` and `arm64-darwin` cannot be cross-linked on this x64 Linux host
 and were taken from the `Verify Session Scan helper` lane artifacts, with each
 artifact's embedded digest verified against `--print-source-sha256` before
@@ -459,3 +466,21 @@ The merge keeps both sides: `main.rs` declares `mod turn_projection;` and
 `mod worker;`, the module-count guard expects 19 tracked files (17 modules plus
 `Cargo.toml` and `Cargo.lock`), and `cargo test` runs 124 tests across both
 features. All four binaries were rebuilt from the merged source.
+
+It then moved to `2ae0ee92679b` when `#20214` (catalog sidecar masks and directory
+fingerprints) added `src/dir_fingerprint.rs` and extracted the catalog scan/write
+body into `scan_catalog_to_writer(out: &mut W)`. The textual auto-merge spliced
+this slice's `sink: W` signature onto upstream's body and left the writer ignoring
+its own `out` parameter, which produced 14 compile errors; the resolution keeps
+upstream's writer verbatim and reduces `cmd_scan_catalog_to(sink)` to a thin
+`BufWriter` wrapper that delegates with `&mut out` and flushes. The guard moved to
+20 tracked files (18 modules) and `cargo test` to 132.
+
+It is now `e5b7ef53b735` after `#20210` (Rust cold restore and transcript page
+selection) added `src/transcript_select.rs`. `main.rs` keeps both the `worker`
+argv branch and the `select-restore` / `select-transcript-page` dispatch, the
+usage string lists all of them, the guard expects **21** tracked files (19
+modules plus `Cargo.toml` and `Cargo.lock`), and `cargo test` runs **141** tests.
+The CI parity battery keeps both appended blocks — upstream's select-restore /
+select-transcript-page 1T-vs-4T and committed-vs-rebuilt parity, and this slice's
+worker session with `pong`/`shutdown_ack` asserted on both arms.

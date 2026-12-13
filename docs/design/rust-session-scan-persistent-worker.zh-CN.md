@@ -194,6 +194,8 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 本次增量后各套件计数：`cargo test` **126**（合并时 124，加排队 cancel 与 force 关闭两条），core worker 两套 **23**（10 生命周期 + 13 对抗，三连跑各全绿），真实 daemon 集成 **2/2**。
 
+再经 `#20214` 与 `#20210` 两次合并后计数为：`cargo test` **141**，core worker 与受影响扫描器 8 文件 **201**，CLI 生命周期套件 **3/3**，真实 daemon 集成 **2/2**，三组仓内守卫套件 **136**。七个 helper op 对拍新跑 one-shot 仍全逐字节一致，TS 行数棘轮与 diff 级测试体积门禁均通过（6 个受跟踪测试文件，0 红 0 黄）。
+
 ### 真实 Daemon 集成验证
 
 `integration-tests/cli/qwen-serve-session-scan-worker.test.ts` 以隔离存储驱动真实 `qwen serve` 进程走 HTTP，并对真实进程树断言：8 路多工作区并发突发期间复用同一 worker、关闭 worker 的对照 daemon 返回逐字段一致的行且零 worker 进程、存活 worker 被 `SIGKILL` 后由 one-shot 承接冷工作区 listing、退避窗口过后以新 pid 懒重启，以及 daemon 优雅退出与被 `SIGKILL` 两条路径均零孤儿 worker。
@@ -215,6 +217,10 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 ### Vendored 二进制同步说明
 
-四个 vendored target 均内嵌当前源码生产前缀摘要（`9c11e5124560`）。`x64-linux` 与 `riscv64-linux` 本机重编；`arm64-linux` 与 `arm64-darwin` 在本 x64 Linux 宿主无法交叉链接，取自 `Verify Session Scan helper` 车道产物，落盘前逐枚以 `--print-source-sha256` 校验内嵌摘要相符。
+四个 vendored target 均内嵌当前源码生产前缀摘要（`e5b7ef53b735`）。`x64-linux` 与 `riscv64-linux` 本机重编；`arm64-linux` 与 `arm64-darwin` 在本 x64 Linux 宿主无法交叉链接，取自 `Verify Session Scan helper` 车道产物，落盘前逐枚以 `--print-source-sha256` 校验内嵌摘要相符。
 
 摘要由 `1f1e9c305eb9` 变为 `9c11e5124560`，是因为 `#20209`（原生 turn 投影折叠）合入 `main` 并新增 `src/turn_projection.rs`。合并保留双方：`main.rs` 同时声明 `mod turn_projection;` 与 `mod worker;`，模块计数守卫期望 19 个受跟踪文件（17 个模块加 `Cargo.toml`、`Cargo.lock`），`cargo test` 在两套特性上共跑 124 条用例。四个二进制均按合并后的源码重编。
+
+随后变为 `2ae0ee92679b`，是因为 `#20214`（catalog sidecar 位图与目录指纹）新增 `src/dir_fingerprint.rs`，并把 catalog 的扫描+写出主体抽成 `scan_catalog_to_writer(out: &mut W)`。文本自动合并把本切片的 `sink: W` 签名拼到上游函数体上、并让 writer 忽略自己的 `out` 参数，产生 14 个编译错误；解法是上游 writer 逐字保留，本切片 `cmd_scan_catalog_to(sink)` 收敛为「建 BufWriter → 以 `&mut out` 委托 → flush」的薄包装。守卫改为 20 个受跟踪文件（18 个模块），`cargo test` 为 132 条。
+
+现为 `e5b7ef53b735`，因 `#20210`（Rust 冷恢复与 transcript 分页选址）新增 `src/transcript_select.rs`。`main.rs` 同时保留 `worker` argv 分支与 `select-restore` / `select-transcript-page` 分派，usage 串列出全部子命令，守卫期望 **21** 个受跟踪文件（19 个模块加 `Cargo.toml`、`Cargo.lock`），`cargo test` 共 **141** 条。CI parity 电池保留两侧追加块——上游的 select-restore / select-transcript-page 的 1T 对 4T 与 committed 对 rebuilt parity，以及本切片的 worker 会话（对两臂均断言 `pong`/`shutdown_ack`）。
