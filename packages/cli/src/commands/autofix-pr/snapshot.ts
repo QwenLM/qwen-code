@@ -1552,7 +1552,8 @@ function isActionable(event: SnapshotEvent): boolean {
  */
 export function isOwnReply(node: CommentNode, viewer: string): boolean {
   return (
-    node.author?.login === viewer && node.body.trimEnd().endsWith(REPLY_MARKER)
+    node.author?.login?.toLowerCase() === viewer.toLowerCase() &&
+    node.body.trimEnd().endsWith(REPLY_MARKER)
   );
 }
 

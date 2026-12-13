@@ -931,6 +931,10 @@ function hooksGitEnv(): NodeJS.ProcessEnv {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
+  // `git config` honours the deprecated GIT_CONFIG file while `git push`
+  // resolves hooks without it, so leaving it in would let the probe read a
+  // different config than the push uses — the same divergence GIT_DIR had.
+  delete env['GIT_CONFIG'];
   env['GIT_TERMINAL_PROMPT'] = '0';
   return env;
 }

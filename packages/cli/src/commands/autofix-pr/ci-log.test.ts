@@ -133,6 +133,23 @@ describe('parseJobIdsOption', () => {
     expect(parseJobIdsOption(['', '7'])).toEqual([7]);
   });
 
+  it('rejects ids beyond Number.MAX_SAFE_INTEGER, as the tool does', () => {
+    // `Number.isInteger` alone accepts these and rounds them to another id.
+    for (const bad of ['9007199254740993', '999999999999999999999']) {
+      expect(() => parseJobIdsOption(bad)).toThrow(/positive integer/);
+    }
+    expect(() => parseJobIdsOption([Number.MAX_SAFE_INTEGER + 1])).toThrow(
+      /positive integer/,
+    );
+  });
+
+  it('keeps the CLI cap equal to the tool cap', async () => {
+    const { MAX_JOB_IDS } = await import(
+      '@qwen-code/qwen-code-core/tools/autofix-pr.js'
+    );
+    expect(MAX_DIRECT_JOB_IDS).toBe(MAX_JOB_IDS);
+  });
+
   it('rejects malformed, zero, negative, or oversized job id lists', () => {
     for (const bad of ['0', '-5', '12abc', '10,,20', '1.5', '10/../20']) {
       expect(() => parseJobIdsOption(bad)).toThrow(/positive integer/);

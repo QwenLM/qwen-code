@@ -124,7 +124,8 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
   attended: [],
 };
 
-const MAX_JOB_IDS = 100;
+/** Shared with `ci-log --job-ids`; a test pins the two to the same value. */
+export const MAX_JOB_IDS = 100;
 
 const REQUIRED: Partial<Record<AutofixPrCommand, readonly OptionName[]>> = {
   prepare: ['repo'],

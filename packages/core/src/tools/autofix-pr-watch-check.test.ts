@@ -350,11 +350,13 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
     const dotGit = path.join(sibling, '.git');
     fs.rmSync(dotGit);
     fs.cpSync(path.join(fx.dir, '.git'), dotGit, { recursive: true });
-    // Same clone identity, so the anchor still resolves; only the checkout's
-    // own git directory is now one the anchor never vouched for.
-    expect((await inspectConfirmedWatch(cfg, inPlace, signal())).ok).toBe(
-      false,
-    );
+    // The copied `.git` makes this checkout its own clone root, so the anchor
+    // keyed by the real clone no longer resolves. Asserting the reason keeps
+    // the case pinned to that step instead of passing via either layer.
+    expect(await inspectConfirmedWatch(cfg, inPlace, signal())).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/no confirmed trust anchor/),
+    });
   });
 
   it.each(['symlink', 'foreign-gitdir'] as const)(
@@ -391,9 +393,15 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
       } else {
         fs.writeFileSync(dotGit, `gitdir: ${path.join(other, '.git')}\n`);
       }
+      // Clone scoping is what fires: the watch state of this clone is no
+      // longer found once git reports the other clone. Pin that reason so
+      // weakening clone scoping alone cannot pass via the git-trust arm.
       expect(
-        (await inspectConfirmedWatch(makeConfig(), inPlace, signal())).ok,
-      ).toBe(false);
+        await inspectConfirmedWatch(makeConfig(), inPlace, signal()),
+      ).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/has no watch in this clone/),
+      });
     },
   );
 });
@@ -514,6 +522,25 @@ describe('hooksMayRunPrCode cache and fail-closed invalidation', () => {
     vi.stubEnv('GIT_WORK_TREE', decoy);
     resetHooksConfigCacheForTests();
     // `push`/`sync` drop these redirects, so the gate must drop them too.
+    expect(await hooksMayRunPrCode(fx.worktree, signal())).toBe(true);
+  });
+
+  it('ignores the deprecated GIT_CONFIG file the gated push does not use', async () => {
+    if (process.platform === 'win32') return;
+    // `git config` honours GIT_CONFIG; `git push` resolves hooks without it.
+    const elsewhere = path.join(fx.tmpRoot, 'other.cfg');
+    fs.writeFileSync(
+      elsewhere,
+      `[core]\n\thooksPath = ${path.join(fx.tmpRoot, 'no-hooks')}\n`,
+    );
+    const inTree = path.join(fx.worktree, '.githooks');
+    fs.mkdirSync(inTree, { recursive: true });
+    fs.writeFileSync(path.join(inTree, 'pre-push'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    git(fx.worktree, 'config', 'core.hooksPath', '.githooks');
+    vi.stubEnv('GIT_CONFIG', elsewhere);
+    resetHooksConfigCacheForTests();
     expect(await hooksMayRunPrCode(fx.worktree, signal())).toBe(true);
   });
 

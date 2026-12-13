@@ -49,7 +49,7 @@
 
 #### `hooksMayRunPrCode(worktree, signal)`
 
-- **与它所放行的命令使用同一套环境。** `push`/`sync` 跑在 `networkGitEnv()` 下，因此本探测也构造 `sanitizedGitEnv()` 再加回 `USER_TRANSPORT_ENV`（`GIT_SSH_COMMAND`、`GIT_SSH`、`GIT_ASKPASS`、`GIT_PROXY_COMMAND`、`GIT_CONFIG_GLOBAL`、`XDG_CONFIG_HOME`）与 `GIT_TERMINAL_PROMPT=0`。若原样透传 `process.env`，导出的 `GIT_DIR` 会让它去**另一个仓库**解析 `core.hooksPath`，从而对「PR 自己写了 `pre-push`」的 worktree 回答「无 PR 钩子」。
+- **与它所放行的命令使用同一套环境。** `push`/`sync` 跑在 `networkGitEnv()` 下，因此本探测也构造 `sanitizedGitEnv()` 再加回 `USER_TRANSPORT_ENV`（`GIT_SSH_COMMAND`、`GIT_SSH`、`GIT_ASKPASS`、`GIT_PROXY_COMMAND`、`GIT_CONFIG_GLOBAL`、`XDG_CONFIG_HOME`）与 `GIT_TERMINAL_PROMPT=0`，随后删除已废弃的 `GIT_CONFIG`——`git config` 会遵从该文件，而 `git push` 解析钩子时不看它。若原样透传 `process.env`，导出的 `GIT_DIR` 会让它去**另一个仓库**解析 `core.hooksPath`，从而对「PR 自己写了 `pre-push`」的 worktree 回答「无 PR 钩子」。
 - 缓存未命中时，并行执行 `git -C <worktree> rev-parse --git-dir --git-common-dir` 与 `git -C <worktree> config --show-origin --null --get core.hooksPath`（冷路径耗时直接减半）。
 - **签名先于它所担保的探测采集。** 先对 `.git` 与由文件系统推导（`localGitDirs`）的配置候选取 `lstat`；探测返回后，只有当 git 自己给出的 `gitDir`/`commonDir`/来源文件全部被这份前置快照覆盖、且每个签名都未变化时才写入缓存。若改为事后采集，就会把「写入后的签名」与「写入前的答案」配成一对，并在整个 TTL 内维持该答案。
 - 按规范化 worktree 路径缓存 `(hooksDir, configured)`（最多 64 条、10 s TTL），且**仅在同时满足以下条件时才写入缓存**：
@@ -65,7 +65,7 @@
 - 在 `runInPlacePrepare` 与 `runPrepare`（fresh 与 resume 路径）中，用单次 `gh api graphql` 调用（`fetchPrepareContext` 用于完整 prepare，`fetchResumeContext` 用于 resume 最小字段集）替代原本串行的 `gh pr view` + `gh repo view` + `currentUser()`。
 - 若设置了 `REVIEW_IDENTITY_ENV`，GraphQL 查询省略 `viewer { login }` 字段（避免 GitHub Actions 下只读 `GITHUB_TOKEN` 查询 `viewer` 报 403 / integration 错误），直接使用配置身份。
 - 响应若包含非空 `errors` 或缺失 `repository` / `pullRequest` / `viewer`，一律 fail-closed 抛错且不落盘任何分支、worktree、状态文件或锚点。真实 `gh api graphql` 会把该信封打到 stdout **并以 1 退出**，因此也从抛出错误的 stdout 中解析诊断；非零退出但不带信封时保留原始错误。
-- `eligibilityError()`（head 仓库 owner）与 `authorCanPush()`（PR 作者）**两处**都做大小写不敏感比较，作者与当前用户一致时免去 REST collaborator 权限查询。只折叠后者会在 GitHub 返回大小写不同的登录名时，把用户自己的 fork 误判为「不允许维护者编辑」而拒绝。
+- `eligibilityError()`（head 仓库 owner）、`authorCanPush()`（PR 作者）与 `isOwnReply()`（本 watch 自己的回复）**三处**都做大小写不敏感比较，避免混合大小写的 viewer 把自己的回复读成他人的，作者与当前用户一致时免去 REST collaborator 权限查询。只折叠后者会在 GitHub 返回大小写不同的登录名时，把用户自己的 fork 误判为「不允许维护者编辑」而拒绝。
 
 ### 3. `ci-log.ts` 按 `job_ids` 直拉与有限并发异步下载
 

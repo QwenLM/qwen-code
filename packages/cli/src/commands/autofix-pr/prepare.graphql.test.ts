@@ -308,25 +308,24 @@ describe('batched GraphQL prepare queries (real git)', () => {
       'baseRefName',
       'isCrossRepository',
       'maintainerCanModify',
-      'headRepository',
-      'headRepositoryOwner',
       'author',
     ]) {
       expect(full).toContain(field);
     }
+    // `headRepository` is a prefix of `headRepositoryOwner`, so a substring
+    // loop cannot see the first one being dropped. Match the selections.
+    expect(full).toMatch(/headRepository\s*\{/);
+    expect(full).toMatch(/headRepositoryOwner\s*\{/);
 
     // A resume of the same watch asks only for what it re-checks.
     mocks.gh.mockClear();
     runPrepare({ pr: 7, repo: 'o/r' });
     const narrow = lastQuery();
-    for (const field of [
-      'headRefOid',
-      'headRepository',
-      'headRepositoryOwner',
-      'author',
-    ]) {
+    for (const field of ['headRefOid', 'author']) {
       expect(narrow).toContain(field);
     }
+    expect(narrow).toMatch(/headRepository\s*\{/);
+    expect(narrow).toMatch(/headRepositoryOwner\s*\{/);
     expect(narrow).not.toContain('viewerPermission');
     expect(narrow).not.toContain('defaultBranchRef');
   });
