@@ -6232,7 +6232,7 @@ export function useComposerCore(
       verticalLineStartRef.current = lineStarts[targetIndex];
       verticalLayoutKeyRef.current = preFocusLayout.fingerprint;
       programmaticSelectionRef.current = [target, target];
-      const wasFocused = el.ownerDocument?.activeElement === el;
+      const wasFocused = getShadowAwareActiveElement(el) === el;
       el.focus();
       el.setSelectionRange(target, target);
       // Reveal after focus: focus-linked styles can change the layout when

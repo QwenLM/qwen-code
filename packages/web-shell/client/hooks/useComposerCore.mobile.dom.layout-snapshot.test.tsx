@@ -21,9 +21,10 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let latest: UseComposerCoreReturn | null = null;
 let harness: ComposerHarnessMount | null = null;
 
-async function mount() {
+async function mount(options?: { shadowRoot?: boolean }) {
   harness = await mountComposerHarness({
     coarse: true,
+    shadowRoot: options?.shadowRoot,
     onSubmit: vi.fn(),
     onComposer: (composer) => {
       latest = composer;
@@ -172,6 +173,38 @@ describe('touch caret layout snapshot reuse', () => {
       el.removeEventListener('focus', onFocus);
       styleSpy.mockRestore();
       rectSpy.mockRestore();
+    }
+  });
+
+  it('reuses one layout read per already-focused press in a ShadowRoot mount', async () => {
+    await mount({ shadowRoot: true });
+    const el = textarea();
+    typeText('abcdefgh\nijklmnop\nqrstuvwx');
+    el.style.width = '300px';
+    el.style.paddingTop = '0px';
+    el.style.fontSize = '16px';
+    el.style.lineHeight = '20px';
+    Object.defineProperty(el, 'clientWidth', {
+      configurable: true,
+      value: 300,
+    });
+    el.focus();
+    el.setSelectionRange(2, 2);
+    // document.activeElement retargets to the host, so only the element's own
+    // root can report that this textarea already holds focus.
+    expect(document.activeElement).not.toBe(el);
+    expect(harness!.shadow?.activeElement).toBe(el);
+
+    const styleSpy = vi.spyOn(window, 'getComputedStyle');
+    const styleCallsFor = () =>
+      styleSpy.mock.calls.filter(([node]) => node === el).length;
+    try {
+      styleSpy.mockClear();
+      act(() => latest!.pressEditingKey('down'));
+      expect(el.selectionStart).toBe(11);
+      expect(styleCallsFor()).toBe(1);
+    } finally {
+      styleSpy.mockRestore();
     }
   });
 });
