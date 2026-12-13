@@ -7170,13 +7170,12 @@ jobs:
           # marker, the flaky marker when the gate demoted the run, the head
           # marker when the pinned head is known and, on a body that carries
           # findings, the substantive marker, and last the closed-enum verdict
-          # marker (status/reason sets pinned in
+          # marker (enum and four deliberate collapses — unavailable, skipped,
+          # cancelled, build_failed — pinned in
           # scripts/tests/verify-publish-harness.js), ended by a blank line.
           # Every lookup reads markers only from a header, so it is started
           # once, here, and each branch below appends to it. Running receipts
-          # carry no verdict line. Two reason collapses are deliberate contract
-          # decisions: unavailable = agent-run failure or artifact-download
-          # failure; skipped = skipped or docs-only n/a.
+          # carry no verdict line.
           emit_verdict() { printf '<!-- qwen-triage:verify-verdict=%s -->\n\n' "$1"; }
           printf '%s\n%s\n' '<!-- qwen-triage:verify -->' "$RUN_MARKER" > "$BODY_FILE"
           # Every branch a flaky verdict can reach demotes on it (the gate step

@@ -14930,13 +14930,27 @@ describe('qwen-triage verify round-3 hardening', () => {
   // input from the expected header lets a wrong expectation delete the
   // report and pass instead of going red.
   it('never derives a fixture input from its own expectation', () => {
-    const src = readFileSync('scripts/tests/verify-publish-harness.js', 'utf8');
-    // Whole module, not a slice: a derivation could equally live in the
-    // publish()/fixture() helpers, which sit outside the table. The
-    // joined literal appears nowhere in this source, so it cannot self-match.
-    expect(src).not.toContain(['wants', 'Substantive'].join(''));
-    expect(src).not.toMatch(/NO_REPORT:\s*header\b/);
-    const matrix = src.slice(src.indexOf('export const TERMINAL_BRANCH_CASES'));
+    const guardedFiles = [
+      'scripts/tests/verify-publish-harness.js',
+      'scripts/tests/qwen-triage-workflow.test.js',
+      'scripts/tests/qwen-triage-verify-verdict-workflow.test.js',
+    ];
+    // Scan the harness plus both suites that iterate TERMINAL_BRANCH_CASES: a
+    // derivation could live in the helpers OR in a suite's forEach / hand-built
+    // arms. The joined literal appears nowhere in these files, and the regex
+    // avoids matching itself.
+    let harnessSrc = '';
+    for (const file of guardedFiles) {
+      const src = readFileSync(file, 'utf8');
+      if (file === 'scripts/tests/verify-publish-harness.js') {
+        harnessSrc = src;
+      }
+      expect(src, file).not.toContain(['wants', 'Substantive'].join(''));
+      expect(src, file).not.toMatch(/NO_REPORT:\s*header\b/);
+    }
+    const matrix = harnessSrc.slice(
+      harnessSrc.indexOf('export const TERMINAL_BRANCH_CASES'),
+    );
     // The report-present flaky download row is the one the derived helper hid.
     expect(matrix).toContain("'result artifact unavailable',");
     expect(matrix).toMatch(

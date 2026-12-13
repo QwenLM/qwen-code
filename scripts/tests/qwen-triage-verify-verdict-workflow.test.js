@@ -92,23 +92,67 @@ describe('qwen-triage verify-verdict machine marker', () => {
     }
   });
 
-  it('pins every emitter literal in both workflows to the closed enum and the table', () => {
+  it('pins every emitter literal and every terminal publish block to the closed enum and table', () => {
     const cancelRaw = readFileSync(
       '.github/workflows/qwen-verify-cancel-on-close.yml',
       'utf8',
     );
+    const code = publishRun
+      .split('\n')
+      .filter((line) => !/^\s*#/.test(line))
+      .join('\n');
+
+    // Every terminal `} >> "$BODY_FILE"` block must emit a verdict so a new
+    // branch cannot copy the block shape and omit the marker. The exact block
+    // count and per-block emit counts force any added branch to be declared
+    // here alongside its row in TERMINAL_BRANCH_CASES.
+    const blocks = code.split('} >> "$BODY_FILE"').slice(0, -1);
+    expect(blocks).toHaveLength(6);
+    const expectedEmitCounts = [2, 2, 1, 2, 2, 1];
+    blocks.forEach((block, idx) => {
+      // Match a standalone `{` line (not `${VAR}` parameter expansions).
+      const openMatches = [...block.matchAll(/^[ \t]*\{[ \t]*$/gm)];
+      expect(
+        openMatches.length,
+        `block ${idx} standalone opening brace`,
+      ).toBeGreaterThan(0);
+      const braceIdx = openMatches[openMatches.length - 1].index;
+      const bodyBlock = block.slice(braceIdx);
+      const emits = [...bodyBlock.matchAll(/\bemit_verdict\s+([^\s;#]+)/g)];
+      expect(emits.length, `block ${idx} emit_verdict count`).toBe(
+        expectedEmitCounts[idx],
+      );
+      if (idx < 5) {
+        for (const [, arg] of emits) {
+          expect(arg, `block ${idx} literal arg`).toMatch(/^[a-z_]+:[a-z_]+$/);
+        }
+      } else {
+        expect(emits[0][1]).toBe('"$VTAG"');
+        expect(block).toMatch(/\bVTAG=''/);
+        // Every QUAL= assignment in the final branch must pair with a closed
+        // VTAG=<status>:<reason> assignment so a new case arm cannot leave VTAG empty.
+        const qualCount = [...block.matchAll(/\bQUAL='/g)].length;
+        const vtagCount = [...block.matchAll(/\bVTAG=[a-z_]+:[a-z_]+/g)].length;
+        expect(qualCount).toBe(11);
+        expect(vtagCount).toBe(qualCount);
+      }
+    });
+
     const literals = new Set();
-    for (const m of publishRun.matchAll(/emit_verdict ([a-z_]+:[a-z_]+)/g)) {
+    for (const m of code.matchAll(/\bemit_verdict ([a-z_]+:[a-z_]+)/g)) {
       literals.add(m[1]);
     }
-    for (const m of publishRun.matchAll(/VTAG=([a-z_]+:[a-z_]+)/g)) {
+    for (const m of code.matchAll(/\bVTAG=([a-z_]+:[a-z_]+)/g)) {
       literals.add(m[1]);
     }
-    for (const m of cancelRaw.matchAll(
-      /verify-verdict=([a-z_]+:[a-z_]+) -->/g,
-    )) {
-      literals.add(m[1]);
+    const cancelLiterals = [
+      ...cancelRaw.matchAll(/verify-verdict=([a-z_]+:[a-z_]+) -->/g),
+    ].map((m) => m[1]);
+    expect(cancelLiterals).toEqual(['incomplete:cancelled']);
+    for (const lit of cancelLiterals) {
+      literals.add(lit);
     }
+
     expect(literals.size).toBeGreaterThanOrEqual(12);
     const tableVerdicts = new Set(
       TERMINAL_BRANCH_CASES.map(([, , , verdict]) => verdict),

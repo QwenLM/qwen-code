@@ -58,12 +58,23 @@ export const publishScript = () =>
     .match(/run: \|-\n([\s\S]*)$/)?.[1]
     .replace(/^ {10}/gm, '');
 
-// The closed enum is a three-party wire contract (this producer plus the two
-// consumer PRs), pinned once here. Two collapses are deliberate contract
-// decisions, not oversights: `unavailable` covers both an agent-run failure
-// and an artifact-download failure, and `skipped` covers both `VERDICT=skipped`
-// and the docs-only `VERDICT=n/a`. Splitting either pair once a consumer exists
-// is a wire-format break, so the collapse is recorded here rather than hidden.
+// The closed enum is a three-party wire contract shared by both producers
+// (`publish-verify` in `.github/workflows/qwen-triage.yml` and the close-time
+// finalizer in `.github/workflows/qwen-verify-cancel-on-close.yml`) plus the
+// two consumer PRs, pinned once here. Four reason collapses are deliberate
+// contract decisions, not oversights:
+//   1. `incomplete:unavailable` covers both an agent-run failure and an
+//      artifact-download failure;
+//   2. `incomplete:skipped` covers both `VERDICT=skipped` and docs-only
+//      `VERDICT=n/a`;
+//   3. `incomplete:cancelled` covers both a cancelled verification job and the
+//      close-time finalizer replacing a lingering running receipt after
+//      confirming the run is `completed` (including rounds that finished
+//      without publishing);
+//   4. `failed:build_failed` covers build failures, non-`infra-error`
+//      `pnpm install` failures, and any unrecognized `PREPARE_FAILURE_PHASE`.
+// Splitting any collapsed pair once consumers exist is a wire-format break, so
+// all four are recorded here rather than hidden.
 export const ALLOWED_STATUSES = new Set([
   'passed',
   'passed_with_findings',
@@ -92,9 +103,9 @@ export const ALL_GREEN = '{"pass":10,"fail":0,"total":10}';
 export const PR_RED =
   '{"pass":9,"fail":1,"total":10,"failures":[{"id":"head-regression","attribution":"pr"}]}';
 
-const HEADER_COMMENT_RE =
+export const HEADER_COMMENT_RE =
   /^<!-- qwen-triage:verify(?:-[a-z0-9-]+(?:=[^<>]+)?)? -->$/;
-const VERDICT_LINE_RE =
+export const VERDICT_LINE_RE =
   /^<!-- qwen-triage:verify-verdict=([a-z_]+):([a-z_]+) -->$/;
 
 // The verdict line is the LAST line of the contiguous comment header, right
