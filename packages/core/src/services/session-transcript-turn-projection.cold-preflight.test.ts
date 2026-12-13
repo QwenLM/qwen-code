@@ -407,10 +407,26 @@ describe('session-transcript-turn-projection cold preflight and guard witnesses'
           spawnMark = memoryCalls;
           queueMicrotask(() => {
             child.stdout.write(
-              `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(line) + 1, endsWithNewline: true, projection: 'compact-turn-v1' })}\n`,
+              `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(line) + 1, endsWithNewline: true, projection: 'compact-turn-v2' })}\n`,
             );
             child.stdout.write(
-              `0\t0\t${JSON.stringify([[0, Buffer.byteLength(line), JSON.parse(line)]])}\n`,
+              `#proj\t${JSON.stringify({
+                version: 1,
+                status: 'ok',
+                startTimeCandidates: ['2026-12-06T00:00:00.000Z'],
+                baseLeaf: 'u1',
+                anchorLeaf: null,
+                anchorDepth: 0,
+                baseReplayLength: 1,
+                replayLength: 1,
+                physicalRecordCount: 1,
+                deltaPhysicalCount: 1,
+                events: [
+                  ['u', 0, Buffer.byteLength(line), 0, 0, JSON.parse(line)],
+                ],
+                hooks: [],
+                bloom: null,
+              })}\n`,
             );
           });
           const timer = setTimeout(() => {
@@ -564,10 +580,7 @@ describe('session-transcript-turn-projection cold preflight and guard witnesses'
           spawnedResolve();
           queueMicrotask(() => {
             child.stdout.write(
-              `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(payload), endsWithNewline: true, projection: 'compact-turn-v1' })}\n`,
-            );
-            child.stdout.write(
-              `0\t0\t${JSON.stringify([[0, Buffer.byteLength(line), JSON.parse(line)]])}\n`,
+              `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(payload), endsWithNewline: true, projection: 'compact-turn-v2' })}\n`,
             );
             batchResolve();
           });
