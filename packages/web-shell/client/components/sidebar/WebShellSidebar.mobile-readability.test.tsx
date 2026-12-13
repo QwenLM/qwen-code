@@ -195,6 +195,74 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar mobile readability and narrow layout', () => {
+  it('moves enabled controls into the phone header and settings row only once', async () => {
+    const onThemeChange = vi.fn();
+    const onOpenSessions = vi.fn();
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      footer: { items: ['version', 'settings', 'theme', 'sessionsOverview'] },
+      canOpenSessionsOverview: true,
+      canOpenSettings: true,
+      onThemeChange,
+      onOpenSessions,
+    });
+    await flushSidebar();
+    const open = () =>
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-navigation-trigger]',
+          )!
+          .click(),
+      );
+    open();
+    const sheet = portalRoot.querySelector('[data-web-shell-sidebar-more]')!;
+    expect(
+      sheet.querySelector('button[aria-label="Settings"]')?.textContent,
+    ).toContain('v1.2.3');
+    expect(sheet.textContent?.match(/v1\.2\.3/g)).toHaveLength(1);
+    const theme = sheet.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Switch to dark theme"]',
+    );
+    expect(theme).toHaveLength(1);
+    expect(theme[0]!.closest('nav')).toBeNull();
+    act(() => theme[0]!.click());
+    expect(onThemeChange).toHaveBeenCalledExactlyOnceWith('dark');
+    open();
+    const overview = portalRoot.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Session Overview"]',
+    );
+    expect(overview).toHaveLength(1);
+    act(() => overview[0]!.click());
+    expect(onOpenSessions).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the standalone version when the host hides Settings and theme', async () => {
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      footer: { items: ['version'] },
+    });
+    await flushSidebar();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-navigation-trigger]',
+        )!
+        .click(),
+    );
+    const sheet = portalRoot.querySelector('[data-web-shell-sidebar-more]')!;
+    expect(sheet.textContent).toContain('v1.2.3');
+    expect(
+      sheet.querySelector(
+        '[aria-label="Settings"], [aria-label="Switch to dark theme"]',
+      ),
+    ).toBeNull();
+  });
+
   it('switches navigation at the host boundary without losing status or custom actions', async () => {
     active.sessions[0]!.isWaitingForPermission = true;
     const onClick = vi.fn();
