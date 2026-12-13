@@ -27,5 +27,19 @@
     "file": "platform.rs",
     "stack": "",
     "reason": "The baseline declares this constant in two capability modules; this branch keeps one pub(crate) declaration in the foundation, so the baseline multiplicity drops by one."
+  },
+  {
+    "kind": "item",
+    "key": "impl Drop",
+    "file": "platform.rs",
+    "stack": "",
+    "reason": "BatchWorkerGuard moves from artifacts.rs to the shared native-primitive module in platform.rs; its Drop impl moves with it unchanged."
+  },
+  {
+    "kind": "item",
+    "key": "fn drop",
+    "file": "platform.rs",
+    "stack": "",
+    "reason": "The BatchWorkerGuard cleanup runs in platform.rs alongside its moved owner; the function body and its attributes are unchanged."
   }
 ]

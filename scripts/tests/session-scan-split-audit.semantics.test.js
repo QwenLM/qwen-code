@@ -319,10 +319,20 @@ describe('session-scan split audit semantic ownership', () => {
     expect(reordered.every((finding) => finding.includes('doc <crate>'))).toBe(
       true,
     );
+    // A closed block doc comment on the same line as its item now binds to that
+    // item: the comparators flag a swapped owner instead of refusing the form.
     const innerMultiLine = '/** Outer contract */ fn one() {}';
-    expect(() => findings(innerMultiLine, innerMultiLine)).toThrow(
-      'unsupported code after documentation comment',
-    );
+    expect(findings(innerMultiLine, innerMultiLine)).toEqual([]);
+    const innerSplit = '/** A */ fn one() {}\n/** B */ fn two() {}';
+    const innerSwapped = '/** B */ fn one() {}\n/** A */ fn two() {}';
+    expect(
+      findings(innerSplit, innerSwapped).filter((f) =>
+        f.startsWith('attribute-stack:'),
+      ),
+    ).toEqual([
+      'attribute-stack: fn one @ s.rs:1 differs',
+      'attribute-stack: fn two @ s.rs:2 differs',
+    ]);
   });
 
   it('preserves Unicode function identifiers and fails named wrapped headers', () => {

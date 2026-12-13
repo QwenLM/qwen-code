@@ -147,6 +147,17 @@ const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
 function maskComments(lines, documentation = []) {
   let depth = 0;
   let documentBlock = null;
+  const assertSupportedDocumentationPrefix = (out, i, lineIndex) => {
+    const prefix = out.slice(0, i).join('');
+    if (!prefix.trim()) return;
+    const state = scanCodeLine(
+      [...lines.slice(0, lineIndex), prefix].join('\n'),
+    );
+    if (state.braces <= 0 && state.parens <= 0 && state.squareBrackets <= 0)
+      throw new Error(
+        `unsupported inline documentation at line ${lineIndex + 1}`,
+      );
+  };
   // String state spans lines: resetting it per line let a multi-line string's
   // content line `}` read as the body's closing brace, truncating fnBodies and
   // hiding every later statement-level attribute swap from all comparators.
@@ -179,13 +190,7 @@ function maskComments(lines, documentation = []) {
           i++;
         } else if (ch === '*' && line[i + 1] === '/') {
           depth--;
-          if (depth === 0) {
-            if (documentBlock && line.slice(i + 2).trim())
-              throw new Error(
-                `unsupported code after documentation comment at line ${lineIndex + 1}`,
-              );
-            documentBlock = null;
-          }
+          if (depth === 0) documentBlock = null;
           out[i] = ' ';
           out[i + 1] = ' ';
           i++;
@@ -235,10 +240,7 @@ function maskComments(lines, documentation = []) {
         const innerDoc = line[i + 2] === '!';
         const outerDoc = line[i + 2] === '*' && line[i + 3] !== '*';
         if (innerDoc || outerDoc) {
-          if (out.slice(0, i).join('').trim())
-            throw new Error(
-              `unsupported inline documentation comment at line ${lineIndex + 1}`,
-            );
+          assertSupportedDocumentationPrefix(out, i, lineIndex);
           documentBlock = { kind: innerDoc ? 'inner' : 'outer' };
           documentation.push({
             line: lineIndex,
@@ -256,10 +258,7 @@ function maskComments(lines, documentation = []) {
         const innerDoc = line[i + 2] === '!';
         const lineDoc = line[i + 2] === '/' && line[i + 3] !== '/';
         if (innerDoc || lineDoc) {
-          if (out.slice(0, i).join('').trim())
-            throw new Error(
-              `unsupported inline documentation at line ${lineIndex + 1}`,
-            );
+          assertSupportedDocumentationPrefix(out, i, lineIndex);
           documentation.push({
             line: lineIndex,
             text: line.slice(i),
@@ -563,6 +562,12 @@ function expandInlineEnums(lines) {
             }
           }
         }
+        if (end === null && i + 1 < code.length) {
+          i++;
+          codePart += `\n${code[i]}`;
+          rawPart += `\n${lines[i]}`;
+          continue;
+        }
         if (end === null)
           throw new Error(
             `unsupported inline enum discriminant at line ${i + 1}`,
@@ -638,7 +643,10 @@ function items(lines) {
       indent,
       ...extra,
     };
-    if (entry.scope === undefined && /^(?:fn|use|field|variant) /.test(key))
+    if (
+      entry.scope === undefined &&
+      /^(?:struct|enum|union|fn|use|field|variant) /.test(key)
+    )
       entry.scope = enclosingScope(line);
     arr.push(entry);
     if (entry.end !== undefined && typeof entry.scope === 'string')
@@ -851,7 +859,21 @@ function items(lines) {
     if (pending) {
       const s = scanCodeLine(curCode, pending.depth);
       const pIdx = parenOpener(s.top, pending.sawWhere);
-      if (s.top.brace !== null) {
+      if (
+        pending.inEnum &&
+        pending.depth.braces > 0 &&
+        s.braces === -pending.depth.braces
+      ) {
+        const close = curCode.indexOf('}');
+        pending = null;
+        stack = [];
+        const rest = curCode.slice(close + 1).replace(/^\s*,\s*/, '');
+        if (!rest) continue;
+        curCode = rest;
+        cur = rest;
+        curDecl = maskGenerics(rest);
+        l = norm(rest);
+      } else if (s.top.brace !== null) {
         openBody(pending.kind, pending.name, 'brace', curCode, s.top.brace);
         pending = null;
         stack = [];
@@ -1499,7 +1521,79 @@ export function validateAllow(allow) {
   return allow;
 }
 
-export function audit({ monolithLines, moduleMap, allow = [], stats }) {
+function sourceNamespaces(files) {
+  const namespaces = new Map();
+  for (const [file, lines] of files) {
+    for (const [key, entries] of items(lines)) {
+      if (/^use /.test(key)) continue;
+      const list = namespaces.get(key) ?? [];
+      for (const entry of entries) {
+        const attributes = entry.attrs.slice().sort().join('|');
+        list.push({
+          file,
+          line: entry.sourceLine ?? entry.line,
+          position: JSON.stringify([
+            file,
+            entry.scope ?? '',
+            entry.ordinal ?? null,
+          ]),
+          binding: JSON.stringify([entry.scope ?? '', entry.ordinal ?? null]),
+          attributes,
+        });
+      }
+      namespaces.set(key, list);
+    }
+  }
+  return namespaces;
+}
+
+function unmatchedSourceOwners(expected, actual) {
+  const mismatches = [];
+  for (const [key, baseline] of expected) {
+    const mine = (actual.get(key) ?? []).map((entry) => ({
+      ...entry,
+      matched: false,
+    }));
+    for (const base of baseline) {
+      const match = mine.find(
+        (candidate) =>
+          !candidate.matched &&
+          candidate.position === base.position &&
+          candidate.attributes === base.attributes,
+      );
+      if (match) {
+        match.matched = true;
+        continue;
+      }
+      const candidate =
+        mine.find(
+          (entry) => !entry.matched && entry.position === base.position,
+        ) ??
+        mine.find(
+          (entry) => !entry.matched && entry.binding === base.binding,
+        ) ??
+        mine.find((entry) => !entry.matched) ??
+        mine[0];
+      mismatches.push({
+        key,
+        file: candidate?.file ?? base.file,
+        line: candidate?.line ?? base.line,
+        position: candidate?.position ?? base.position,
+        actualStack: candidate?.attributes ?? '',
+        stack: base.attributes,
+      });
+    }
+  }
+  return mismatches;
+}
+
+export function audit({
+  monolithLines,
+  moduleMap,
+  monolithModuleMap,
+  allow = [],
+  stats,
+}) {
   validateAllow(allow);
   // Deliberate post-migration corrections are exempted by an explicit, reasoned
   // entry; everything else still has to match the monolith byte for byte.
@@ -1814,6 +1908,22 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
     }
   }
 
+  if (monolithModuleMap) {
+    const expected = sourceNamespaces(monolithModuleMap);
+    const actual = sourceNamespaces(moduleMap);
+    for (const mismatch of unmatchedSourceOwners(expected, actual)) {
+      if (allowed('item', mismatch.key, mismatch.actualStack, mismatch.file))
+        continue;
+      add(
+        'attribute-stack',
+        mismatch.key,
+        mismatch.file,
+        `attribute-stack: ${mismatch.key} @ ${mismatch.file}:${mismatch.line} binds the attributes to a different source module`,
+        { stack: mismatch.stack, position: mismatch.position },
+      );
+    }
+  }
+
   const upNames = stdNames(monolithLines);
   const ourNames = new Set();
   for (const lines of moduleMap.values())
@@ -1921,6 +2031,14 @@ export function runCli(
         );
     }
   }
+  const monolithModuleMap = baselineFiles
+    ? new Map(
+        baselineFiles.map((f) => [
+          f,
+          fs.readFileSync(path.join(args.monolithDir, f), 'utf8').split('\n'),
+        ]),
+      )
+    : undefined;
   const monolith = baselineFiles
     ? baselineFiles.flatMap((f) =>
         fs.readFileSync(path.join(args.monolithDir, f), 'utf8').split('\n'),
@@ -1938,7 +2056,13 @@ export function runCli(
   // run would silently waive an upstream edit on an exempted item.
   const allow = args.monolithDir ? loadReverseAllow(root) : loadAllow(root);
   const stats = {};
-  const findings = audit({ monolithLines: monolith, moduleMap, allow, stats });
+  const findings = audit({
+    monolithLines: monolith,
+    moduleMap,
+    monolithModuleMap,
+    allow,
+    stats,
+  });
   if (args.json) {
     // Line-free records so two trees compare exactly despite line shifts.
     stdout(

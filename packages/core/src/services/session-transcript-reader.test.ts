@@ -7376,8 +7376,22 @@ describe('SessionTranscriptReader', () => {
       }
     });
 
-    await reader.readTurnIndexPage(otherSessionId);
+    const otherPromise = reader.readTurnIndexPage(otherSessionId);
+    await vi.waitFor(
+      () => {
+        expect(diskPromise).toBeDefined();
+        const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
+        if (!sawDiskQueuedBehindActiveBuild && stats.queued === 1) {
+          sawDiskQueuedBehindActiveBuild = stats.active === 1;
+          if (sawDiskQueuedBehindActiveBuild)
+            bodyDecodesWhileQueued = bodyDecodes;
+        }
+        expect(sawDiskQueuedBehindActiveBuild).toBe(true);
+      },
+      { interval: 1, timeout: 2000 },
+    );
     expect(diskPromise).toBeDefined();
+    await otherPromise;
     await diskPromise;
     expect(sawDiskQueuedBehindActiveBuild).toBe(true);
     expect(bodyDecodesWhileQueued).toBe(0);

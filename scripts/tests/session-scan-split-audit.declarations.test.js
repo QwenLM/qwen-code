@@ -969,6 +969,82 @@ describe('session-scan split audit declarations', () => {
     ).toEqual(['variant E::Unit']);
   });
 
+  it('retains payload fields after a wrapped discriminant', () => {
+    // #[repr(u8)] is required when explicit discriminants coexist with payloads.
+    const baseline = [
+      '#[repr(u8)]',
+      'enum E {',
+      '  Unit = {',
+      '    1',
+      '  },',
+      '  Data {',
+      '    /// First.',
+      '    a: u32,',
+      '  },',
+      '  More {',
+      '    /// Second.',
+      '    b: u32,',
+      '  },',
+      '}',
+    ];
+    const changed = baseline.map((line) =>
+      line
+        .replace('/// First.', '/// TEMP.')
+        .replace('/// Second.', '/// First.')
+        .replace('/// TEMP.', '/// Second.'),
+    );
+    expect(attrKeys(baseline, baseline)).toEqual([]);
+    expect(attrKeys(baseline, changed)).toEqual([
+      'field E::Data::a',
+      'field E::More::b',
+    ]);
+  });
+
+  it('retains fieldless variants after a wrapped discriminant', () => {
+    const baseline = [
+      'enum E {',
+      '  Unit = {',
+      '    1',
+      '  },',
+      '  /// First.',
+      '  Data,',
+      '  /// Second.',
+      '  More,',
+      '}',
+    ];
+    const changed = baseline.map((line) =>
+      line
+        .replace('/// First.', '/// TEMP.')
+        .replace('/// Second.', '/// First.')
+        .replace('/// TEMP.', '/// Second.'),
+    );
+    expect(attrKeys(baseline, baseline)).toEqual([]);
+    expect(attrKeys(baseline, changed)).toEqual([
+      'variant E::Data',
+      'variant E::More',
+    ]);
+  });
+
+  it('attaches embedded field documentation after a wrapped inline discriminant', () => {
+    const baseline = [
+      '#[repr(u8)]',
+      'enum E { Unit = {',
+      '  1',
+      '}, Data { /** First. */ a: u32 }, More { /** Second. */ b: u32 } }',
+    ];
+    const changed = baseline.map((line) =>
+      line
+        .replace('/** First. */', '/** TEMP. */')
+        .replace('/** Second. */', '/** First. */')
+        .replace('/** TEMP. */', '/** Second. */'),
+    );
+    expect(attrKeys(baseline, baseline)).toEqual([]);
+    expect(attrKeys(baseline, changed)).toEqual([
+      'field E::Data::a',
+      'field E::More::b',
+    ]);
+  });
+
   it('tracks generic impl blocks, const fn, and single-line fn bodies', () => {
     const mono = [
       '/// Releases held budget on drop.',

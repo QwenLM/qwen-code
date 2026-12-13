@@ -311,6 +311,81 @@ describe('session-scan split audit CLI', () => {
     }
   });
 
+  it('binds declaration attributes to their source module, not to a crate-wide namesake', () => {
+    const baseline = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-module-base-'),
+    );
+    const crate = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-module-crate-'),
+    );
+    const emptyRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-module-root-'),
+    );
+    fs.mkdirSync(path.join(crate, 'src'));
+    const a = [
+      'use std::thread;',
+      '#[cfg(unix)]',
+      'struct S { value: u8 }',
+      '',
+    ].join('\n');
+    const b = '#[cfg(windows)]\nstruct S { value: u8 }\n';
+    const aSwapped = ['#[cfg(windows)]', 'struct S { value: u8 }', ''].join(
+      '\n',
+    );
+    const bSwapped = [
+      'use std::thread;',
+      '#[cfg(unix)]',
+      'struct S { value: u8 }',
+      '',
+    ].join('\n');
+    const run = () => {
+      const output = [];
+      const code = runCli(
+        ['--monolith-dir', baseline, '--crate-dir', crate, '--json'],
+        {
+          root: emptyRoot,
+          stdout: (line) => output.push(line),
+          stderr: () => {},
+        },
+      );
+      return { code, report: JSON.parse(output.join('\n')) };
+    };
+    try {
+      fs.writeFileSync(path.join(baseline, 'a.rs'), a);
+      fs.writeFileSync(path.join(baseline, 'b.rs'), b);
+      fs.writeFileSync(path.join(crate, 'src', 'a.rs'), a);
+      fs.writeFileSync(path.join(crate, 'src', 'b.rs'), b);
+      const clean = run();
+      expect(clean.code).toBe(0);
+      expect(clean.report.findings).toEqual([]);
+
+      fs.writeFileSync(path.join(crate, 'src', 'a.rs'), aSwapped);
+      fs.writeFileSync(path.join(crate, 'src', 'b.rs'), bSwapped);
+      const moved = run();
+      expect(moved.code).toBe(1);
+      expect(moved.report.findings).toEqual([
+        {
+          kind: 'attribute-stack',
+          key: 'struct S',
+          file: 'a.rs',
+          stack: '#[cfg(unix)]',
+          position: '["a.rs","",null]',
+        },
+        {
+          kind: 'attribute-stack',
+          key: 'struct S',
+          file: 'b.rs',
+          stack: '#[cfg(windows)]',
+          position: '["b.rs","",null]',
+        },
+      ]);
+    } finally {
+      fs.rmSync(baseline, { recursive: true, force: true });
+      fs.rmSync(crate, { recursive: true, force: true });
+      fs.rmSync(emptyRoot, { recursive: true, force: true });
+    }
+  });
+
   it('fails closed when --monolith-dir or --crate-dir/src has no .rs files', () => {
     const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
     const opts = { cwd: repoRoot, encoding: 'utf8' };
