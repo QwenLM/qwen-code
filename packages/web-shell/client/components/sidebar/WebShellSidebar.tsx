@@ -179,7 +179,7 @@ import {
   type WorkspaceOverviewItem,
 } from './workspaceOverviewModel';
 import { writeClipboardText } from '../../utils/clipboard';
-import { isDesktopShell } from '../../utils/externalOpen';
+import { isDesktopShell, isExternalOpenUrl } from '../../utils/externalOpen';
 import {
   useSessionPrRefreshFactory,
   resolveSessionPrWorkspaceScope,
@@ -6952,7 +6952,7 @@ export function WebShellSidebar({
         </span>
       ) : null;
       const hasPrBadge =
-        orderSessionPrsForDisplay(session.prs ?? []).length > 0;
+        session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
       const worktreeLabel =
         session.worktree?.branch || session.worktree?.slug || undefined;
       const prBadge = (

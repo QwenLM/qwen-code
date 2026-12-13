@@ -3,7 +3,9 @@
 [English](rust-usage-fallback-chunk-parallel.md) | [简体中文](rust-usage-fallback-chunk-parallel.zh-CN.md)
 
 - **Date:** 2026-12-11
-- **Status:** Implemented; verification results below were measured in this change
+- **Status:** [#20006](https://github.com/QwenLM/qwen-code/pull/20006) merged on 2026-12-12. The measurements below refer to that change.
+- **Follow-up (2026-12-12):** If the OS refuses an outer worker, the caller drains the same queue and stops launching outer workers for that phase. This applies to directory discovery, discovered files and explicit file lists. Already running workers retain their claims. Under complete or partial thread refusal, verify one result per input and a final `done` identical to the unrestricted run after ordering by index. Reduced parallelism may increase latency.
+- **Follow-up coverage (2026-12-12, [#20131](https://github.com/QwenLM/qwen-code/pull/20131)):** The committed refusal test now includes a `> 16 MiB` session so the per-file partition pool is refused as well, and a Rust unit test pins that a partition slot which never ran can only yield `fallback`, never a partial `ok`. See §8.10.
 - **Issue:** [#19402](https://github.com/QwenLM/qwen-code/issues/19402)
 - **Scope:** Rust performance slice S8 only (`usage.rs`, its CLI flag, and the usage-scanner parity surface)
 
@@ -252,3 +254,19 @@ A follow-up 39-case adversarial sweep (`head` vs `base` vs JS on both Node 26 an
 
 - **Untrimmed 64 KiB threshold on malformed tails**: JS checks `lastLine.length <= MAX_TRAILING_PARSE_CHARS` on the untrimmed readline segment. `parse_malformed_usage_line` now measures `utf16_len_lossy_exceeds(raw_line, 64 * 1024)` before trimming, fixing leading/trailing-whitespace lines whose untrimmed length exceeds 64 KiB while trimmed length stays `<= 64 KiB`.
 - **Valid non-object JSON arrays under RFC 8259 whitespace**: JS `parseLineTolerantWithIntegrity` tries `JSON.parse` first and drops valid non-object arrays (`[…]`) without running `_recoverObjectsFromLine`, while arrays surrounded by non-JSON JS whitespace (such as BOM `\uFEFF`, NBSP `\u00A0`, or `\x0c`) throw in `JSON.parse` and recover inner objects. `last_recoverable_json_object` now checks `trim_json_ws(line)` (spaces/tabs/CR/LF only) and returns `Ok(None)` for valid JSON arrays (and `Err(())` on `hit_depth_limit`), matching JS across both forms.
+
+### 8.10 Nested partition refusal coverage (#20131 review R1-1)
+
+The outer-pool refusal test originally used 425–1275 B sessions, which never reach `scan_usage_file_mt_unix`, so no committed test drove the nested refusal level. It now adds a fourth session padded past `USAGE_SINGLE_FILE_MT_MIN_BYTES` (16 MiB) and keeps the full normalized deep equality against an unrestricted `--threads 4` control for both `--files-stdin` and `--projects-dir`, plus per-session request/token counts and an index-permutation check. Frames are aligned to manifest order because discovery emits directory order.
+
+Measured mutation witnesses on the x64-linux helper (source and binary restored byte-exactly afterwards):
+
+| Mutation                                                                           | Committed `prlimit --nproc=1` test                                                   | What it proves                                                                                     |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| Lose the sequential rescan after the partition pool returns `None`                 | **KILLED** — new fixture red, previous tiny-only fixture green under the same mutant | the large fixture is what carries the nested path                                                  |
+| Drop `cancel_file` + `spawn_failed` in the nested `Err(_)` arm (review acceptance) | **SURVIVED**                                                                         | under total refusal every slot stays empty, so the `results.first()` guard already forces a rescan |
+| `merge_usage_partitions` skips a missing slot instead of returning `Fallback`      | **KILLED** by `missing_partition_slot_falls_back_rather_than_merging_partial_counts` | a partial `ok` can never be emitted                                                                |
+
+The review's acceptance mutation is observable only under _partial_ nested refusal, which `prlimit` cannot produce deterministically: `RLIMIT_NPROC` is per-UID, so it refuses every creation. Injecting `EAGAIN` at the Nth `pthread_create` with an `LD_PRELOAD` shim makes it observable — at `FAIL_AT=2/3/4` the mutant emits `status:"fallback"` where the fixed helper emits `status:"ok"` with all 3 requests, while `FAIL_AT=0/1/5/6` are identical. That injection stays local adversarial evidence rather than a committed test because it needs a C shim and a compiler; the deterministic committed pin for the same invariant is the missing-slot merge test.
+
+Rust release suite after this round: **102/102** with `-D warnings`, including both refusal tests and the upstream tests merged from `main`. The counts in §8.8–§8.9 belong to the earlier change.

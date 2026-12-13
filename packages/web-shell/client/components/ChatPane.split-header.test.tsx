@@ -516,6 +516,39 @@ describe('ChatPane split header and reconnect', () => {
     expect(onOpenInChat).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the newest duplicate for the PR chip in binding order', () => {
+    render({
+      sessionSummary: {
+        sessionId: 's-duplicate-pr',
+        prs: [
+          {
+            number: 601,
+            url: 'https://github.com/o/r/pull/601',
+            state: 'open',
+          },
+          {
+            number: 602,
+            url: 'https://github.com/o/r/pull/602',
+            state: 'open',
+          },
+          {
+            number: 601,
+            url: 'https://github.com/o/r/pull/601/',
+            state: 'merged',
+          },
+        ],
+      },
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-meta-pr"]')?.textContent,
+    ).toBe('#601');
+    expect(
+      container!.querySelector(
+        '[data-testid="pane-meta-pr"] svg.lucide-git-merge',
+      ),
+    ).not.toBeNull();
+  });
+
   it('omits the Open in chat button when onOpenInChat is not provided', () => {
     render();
     expect(
