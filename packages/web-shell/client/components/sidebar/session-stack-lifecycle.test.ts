@@ -632,4 +632,44 @@ describe('buildStackSyncFollowUpPrompt', () => {
       buildStackSyncFollowUpPrompt(lifecycle, target),
     );
   });
+
+  it('never treats trunk branches (main/master/origin/main) as stacked upstreams', () => {
+    const trunkSession: StackSession = {
+      sessionId: 'trunk',
+      workspaceCwd: '/repo',
+      worktree: {
+        slug: 'trunk',
+        path: '/wt/trunk',
+        branch: 'main',
+      },
+      prs: [
+        pr(1, {
+          headRefName: 'main',
+          activity: {
+            observedAt: '2026-12-13T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+      ],
+    };
+    const featureSession: StackSession = {
+      sessionId: 'feat',
+      workspaceCwd: '/repo',
+      worktree: {
+        slug: 'feat',
+        path: '/wt/feat',
+        branch: 'feat/independent',
+        baseBranch: 'main',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(2, { headRefName: 'feat/independent', baseRefName: 'main' })],
+    };
+
+    expect(
+      resolveStackUpstream([trunkSession, featureSession], featureSession),
+    ).toBeUndefined();
+    expect(
+      deriveStackLifecycle([trunkSession, featureSession], featureSession),
+    ).toBeUndefined();
+  });
 });

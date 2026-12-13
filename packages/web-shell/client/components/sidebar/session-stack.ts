@@ -28,7 +28,13 @@ const RELATION_PRIORITY: Record<SessionStackRelationSource, number> = {
  * session in the repository shares that base, so matching it would chain the
  * whole workspace into one false stack.
  */
-const TRUNK_BRANCH_NAMES = new Set(['main', 'master']);
+const TRUNK_BRANCH_NAMES = new Set([
+  'main',
+  'master',
+  'HEAD',
+  'origin/main',
+  'origin/master',
+]);
 
 export interface SessionStackInfo {
   /** Sessions this one builds on, strongest evidence first. */
@@ -102,6 +108,7 @@ function latestPrBaseRef(
   if (!prs) return undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
+    if (pr.source === 'review') continue;
     if (!isBranchName(pr.baseRefName)) continue;
     const repo = prRepoKey(pr.url);
     if (repo === undefined) continue;
@@ -110,10 +117,8 @@ function latestPrBaseRef(
   return undefined;
 }
 
-/** P1's dependency field, read without widening the shared summary type. */
 function explicitUpstreamIds(session: DaemonSessionSummary): string[] {
-  const value = (session as { dependsOnSessionIds?: unknown })
-    .dependsOnSessionIds;
+  const value = session.dependsOnSessionIds;
   if (!Array.isArray(value)) return [];
   return value.filter(
     (id): id is string => typeof id === 'string' && id !== '',
@@ -225,6 +230,7 @@ export function deriveSessionStacks(
       );
     }
     for (const pr of session.prs ?? []) {
+      if (pr.source === 'review') continue;
       if (!isBranchName(pr.headRefName)) continue;
       const repo = prRepoKey(pr.url);
       if (repo === undefined) continue;

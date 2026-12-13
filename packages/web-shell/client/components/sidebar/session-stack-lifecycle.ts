@@ -58,9 +58,20 @@ export interface StackDownstream {
 
 const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
 const PR_PATH_PATTERN = /^\/[^/]+\/[^/]+\/pull\/\d+$/;
+const TRUNK_BRANCH_NAMES = new Set([
+  'main',
+  'master',
+  'HEAD',
+  'origin/main',
+  'origin/master',
+]);
 // eslint-disable-next-line no-control-regex -- stripping C0/C1 control chars
 const CONTROL_OR_BACKTICK = /[\u0000-\u001f\u007f-\u009f`]/g;
 const MAX_PROMPT_TOKEN = 80;
+
+function isTrunkBranch(value: string | undefined): boolean {
+  return value !== undefined && TRUNK_BRANCH_NAMES.has(value);
+}
 
 function nonEmpty(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
@@ -135,7 +146,13 @@ function branchBaseMatches(
 ): boolean {
   const base = baseBranch(target);
   const head = ownBranch(upstream);
-  return base !== undefined && head !== undefined && base === head;
+  return (
+    base !== undefined &&
+    head !== undefined &&
+    !isTrunkBranch(base) &&
+    !isTrunkBranch(head) &&
+    base === head
+  );
 }
 
 /**
@@ -157,12 +174,15 @@ export function resolveStackUpstream(
       session.workspaceCwd === target.workspaceCwd,
   );
 
-  if (targetBase && targetRepo) {
+  if (targetBase && !isTrunkBranch(targetBase) && targetRepo) {
     const byRef = candidates.filter((session) => {
       const pr = stackPr(session);
       const head = pr?.headRefName?.trim();
       return (
-        !!head && head === targetBase && prRepository(pr!.url) === targetRepo
+        !!head &&
+        !isTrunkBranch(head) &&
+        head === targetBase &&
+        prRepository(pr!.url) === targetRepo
       );
     });
     if (byRef.length > 0) return lowestId(byRef);

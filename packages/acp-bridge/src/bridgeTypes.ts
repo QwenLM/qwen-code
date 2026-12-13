@@ -1540,6 +1540,10 @@ export interface SessionPrInfo {
   role?: 'review' | 'verify' | 'fix';
   /** Issues the PR closes, snapshotted by the daemon refresh; optional. */
   issues?: SessionPrIssueInfo[];
+  /** Head branch name of the PR, derived by daemon refresh; optional. */
+  headRefName?: string;
+  /** Target base branch name of the PR, derived by daemon refresh; optional. */
+  baseRefName?: string;
 }
 
 export interface SessionPrIssueInfo {

@@ -453,4 +453,37 @@ describe('sortSessionStackSiblings', () => {
 
     expect(sortSessionStackSiblings(siblings, stacks)).toBe(siblings);
   });
+
+  it('ignores review-provenance PR bindings when deriving a stack', () => {
+    const page = [
+      session('a', {
+        parentSessionId: 'p',
+        prs: [pr(101, { head: 'feat/a' })],
+      }),
+      session('reviewer', {
+        parentSessionId: 'p',
+        prs: [
+          {
+            ...pr(102, { head: 'feat/b', base: 'feat/a' }),
+            source: 'review',
+          },
+        ],
+      }),
+      session('reviewed-base', {
+        parentSessionId: 'p',
+        prs: [
+          {
+            ...pr(103, { head: 'feat/c' }),
+            source: 'review',
+          },
+        ],
+      }),
+      session('d', {
+        parentSessionId: 'p',
+        prs: [pr(104, { head: 'feat/d', base: 'feat/c' })],
+      }),
+    ];
+
+    expect(deriveSessionStacks(page).size).toBe(0);
+  });
 });

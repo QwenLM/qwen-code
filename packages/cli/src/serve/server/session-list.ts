@@ -1136,20 +1136,7 @@ function mergeLiveSessionSummary(
   return merged;
 }
 
-/**
- * The sidecar projection carries branch refs the bridge's wire declaration
- * does not name yet. Widening here keeps the merge type-honest without editing
- * that bridge-owned interface; the refs still reach the client, whose SDK
- * declaration carries them.
- */
-type SessionPrInfoWithRefs = SessionPrInfo & {
-  headRefName?: string;
-  baseRefName?: string;
-};
-
-function sidecarToPrInfos(
-  sidecar: readonly SessionPr[],
-): SessionPrInfoWithRefs[] {
+function sidecarToPrInfos(sidecar: readonly SessionPr[]): SessionPrInfo[] {
   return sidecar.map(toSessionPrInfo);
 }
 
@@ -1176,15 +1163,15 @@ function sidecarToPrInfos(
  * not be re-appended as the session's latest.
  */
 function mergeSummaryPrs(
-  persistedPrs: readonly SessionPrInfoWithRefs[] | undefined,
+  persistedPrs: readonly SessionPrInfo[] | undefined,
   livePrs: readonly SessionPrInfo[] | undefined,
-): SessionPrInfoWithRefs[] {
+): SessionPrInfo[] {
   const live = livePrs ?? [];
   const persisted = persistedPrs ?? [];
   const liveByNumber = new Map(live.map((l) => [l.number, l]));
   const persistedNumbers = new Set(persisted.map((p) => p.number));
   const consumedLive = new Set<number>();
-  const ordered: SessionPrInfoWithRefs[] = [];
+  const ordered: SessionPrInfo[] = [];
   for (const p of persisted) {
     const liveEntry = liveByNumber.get(p.number);
     if (!liveEntry) {
