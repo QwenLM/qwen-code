@@ -787,7 +787,7 @@ export const RU_PART2: Record<
   'daemon.limits.maxConnections': 'Макс. подключений слушателя',
   'daemon.limits.eventRing': 'Размер кольца событий',
   'daemon.limits.promptDeadline': 'Дедлайн промпта',
-  'daemon.limits.sessionIdle': 'Таймаут простоя сессии',
+  'daemon.limits.sessionIdle': 'Тайм-аут простоя сессии',
   'daemon.capabilities.title': 'Возможности',
   'daemon.capabilities.titleCount': (v) => `Возможности (${v?.count ?? 0})`,
   'daemon.full.sessions.title': 'Сессии',
