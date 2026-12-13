@@ -666,6 +666,24 @@ and a genuine global capture failure is retried rather than frozen into the
 cache. Regression coverage includes consecutive malformed workspaces, a
 repaired workspace, and a global capture failure followed by recovery.
 
+A scoped before/after comparison used the preceding PR head (`2ff0afa81690`)
+versus this repair. The daemon was warmed with 23 valid trusted workspaces;
+three workspace settings files were then replaced with directories, preserving
+valid stat fingerprints while real EISDIR failures reached the default loader.
+A module-load counter witnessed the actual global capture call; it did not
+replace the production loader or its file operations. All three measured
+phases in each arm had 23 trusted workspaces.
+
+| Measured request window                 | Global captures (before → after) | Global user-settings reads (before → after) |
+| --------------------------------------- | -------------------------------: | ------------------------------------------: |
+| Requests with three failing workspaces  |                            5 → 0 |                                      10 → 0 |
+| After repairing one of those workspaces |                            4 → 0 |                                       8 → 0 |
+| After a global user-settings edit       |                            5 → 1 |                                      10 → 2 |
+
+The failed workspaces retain their local fallback semantics; after one repair
+and the global edit, the expected enabled count is 21, not the healthy fixture's 23. This is a patch-specific compiled-daemon measurement, not the PR-versus-main
+startup A/B and not a wall-clock speedup claim.
+
 ## Acceptance Criteria
 
 - Global settings reads during 23-workspace boot drop from `O(3N)` to `O(1)`
