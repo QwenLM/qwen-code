@@ -249,6 +249,7 @@ export type WebShellEnvironmentPanelItem =
   | 'environment'
   | 'sources'
   | 'subagents'
+  | 'subSessions'
   | 'backgroundTasks'
   | 'scheduledTasks'
   /** Legacy attachment-only view in the Sources section. */
