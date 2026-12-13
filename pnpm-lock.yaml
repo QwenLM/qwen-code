@@ -51,7 +51,7 @@ overrides:
   ws@7: ^7.5.14
   ws@8: ^8.23.0
 
-pnpmfileChecksum: sha256-m2MFE0J9AEoENhFhNG+uLGNm4q7P/lR+KltKWqA+SJg=
+pnpmfileChecksum: sha256-xBtblfRkt8BKE43HUjexc02lokU5QEFkp/qcwctAsCA=
 
 importers:
 
@@ -92,7 +92,7 @@ importers:
         specifier: workspace:*
         version: link:packages/sdk-typescript
       '@qwen-code/sdk-protocol':
-        specifier: link:packages/sdk-protocol
+        specifier: workspace:*
         version: link:packages/sdk-protocol
       '@qwen-code/web-shell':
         specifier: workspace:*
@@ -2037,7 +2037,7 @@ importers:
         specifier: ^1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.6)
       '@qwen-code/sdk-protocol':
-        specifier: link:../sdk-protocol
+        specifier: workspace:*
         version: link:../sdk-protocol
       zod:
         specifier: ^4.6.6
@@ -2366,7 +2366,7 @@ importers:
         specifier: workspace:*
         version: link:../sdk-typescript
       '@qwen-code/sdk-protocol':
-        specifier: link:../sdk-protocol
+        specifier: workspace:*
         version: link:../sdk-protocol
       '@tailwindcss/vite':
         specifier: ^4.3.2

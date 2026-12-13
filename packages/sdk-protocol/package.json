@@ -1,6 +1,7 @@
 {
   "name": "@qwen-code/sdk-protocol",
   "version": "0.1.0",
+  "private": true,
   "description": "Neutral transcript and lifecycle protocol reducers shared by the daemon SDK and the web-shell managed host",
   "type": "module",
   "exports": {
@@ -18,7 +19,7 @@
   "scripts": {
     "build": "node scripts/build.js",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src",
+    "lint": "oxlint src && eslint src",
     "clean": "rm -rf dist"
   },
   "keywords": [
