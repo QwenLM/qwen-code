@@ -185,6 +185,11 @@ describe('TUI product evidence', () => {
       'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
       ['component'],
     ],
+    ['packages/settings/src/utils/jsonc-editor.ts', ['component', 'input']],
+    [
+      'packages/settings/src/utils/jsonc-editor.test.ts',
+      ['component', 'input'],
+    ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
       'packages/cli/src/ui/components/shared/text-buffer.ts',

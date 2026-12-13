@@ -402,6 +402,8 @@ export interface BridgeSpawnRequest {
   /** Optional source-specific identifier. Valid only with `sourceType`. */
   sourceId?: string;
   approvalMode?: ApprovalMode;
+  /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
+  planMode?: boolean;
   /** Worktree isolation metadata, set by the daemon route before spawn. */
   worktree?: {
     slug: string;
@@ -569,6 +571,11 @@ export interface BridgeSession {
    * instead of assuming the requested model is live.
    */
   modelApplied?: boolean;
+  /**
+   * Present and true on a fresh spawn (`attached: false`) when `planMode: true`
+   * was requested and applied together with `approvalMode`.
+   */
+  planModeApplied?: boolean;
   /** Present when the session was created with worktree isolation. */
   worktree?: {
     slug: string;
@@ -2850,6 +2857,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   /** Includes cold restores and explicit-id spawns before they become live. */
   hasSessionOrPendingRegistration(sessionId: string): boolean;
 
+  /**
+   * Enumerates the same members `hasSessionOrPendingRegistration` answers for,
+   * so housekeeping can exclude a cold restore's auxiliary directories before
+   * the session registers in `byId`. Ids are returned exactly as registered;
+   * the lookup helper additionally folds case, so a caller comparing against
+   * on-disk names must use these raw ids rather than a normalized form.
+   */
+  getLiveAndPendingSessionIds(): string[];
+
   /** Daemon-internal execution location; never populated from client input. */
   getSessionExecutionSnapshot(
     sessionId: string,
@@ -3176,10 +3192,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionStatsStatus(sessionId: string): Promise<ServeSessionStatsStatus>;
 
   /** Read workspace-level hook configuration status. */
-  getWorkspaceHooksStatus(): Promise<ServeWorkspaceHooksStatus>;
+  getWorkspaceHooksStatus(options?: {
+    includeHealth?: boolean;
+  }): Promise<ServeWorkspaceHooksStatus>;
 
   /** Read session-scoped hook status for a live session. */
-  getSessionHooksStatus(sessionId: string): Promise<ServeSessionHooksStatus>;
+  getSessionHooksStatus(
+    sessionId: string,
+    options?: { includeHealth?: boolean },
+  ): Promise<ServeSessionHooksStatus>;
 
   /** Read workspace-level installed extension status. */
   getWorkspaceExtensionsStatus(): Promise<ServeWorkspaceExtensionsStatus>;

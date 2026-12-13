@@ -519,10 +519,10 @@ class WorkspaceSessionRetentionMySqlIT {
                     "workspace_close_identity_unverified", System.currentTimeMillis() + Duration.ofDays(1).toMillis());
             return null;
         });
-        assertThat(store.findDeliverableOperations(Long.MAX_VALUE, 100)).isEmpty();
+        assertThat(store.findDeliverableOperations(100)).isEmpty();
         assertThat(transaction(() -> store.claimOperation(tenant, session, old.operationId(), "replacement", Duration.ofMinutes(1)))).isEmpty();
         jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE operation_id = ?", old.operationId());
-        assertThat(store.findDeliverableOperations(0, 100)).extracting(target -> target.operationId()).containsExactly(old.operationId());
+        assertThat(store.findDeliverableOperations(100)).extracting(target -> target.operationId()).containsExactly(old.operationId());
         var replacement = transaction(() -> store.claimOperation(tenant, session, old.operationId(), "replacement", Duration.ofMinutes(1))).orElseThrow();
         assertThat(replacement.claimGeneration()).isEqualTo(old.claimGeneration() + 1);
         assertThat(transaction(() -> store.completeOperation(tenant, session, old.operationId(), "delete-worker", old.claimGeneration(), false))).isFalse();

@@ -525,8 +525,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public List<OperationTarget> findDeliverableOperations(long now, int limit) {
-        return lifecycleOperations.findDeliverableOperations(now, limit);
+    public List<OperationTarget> findDeliverableOperations(int limit) {
+        return lifecycleOperations.findDeliverableOperations(limit);
     }
 
     @Override

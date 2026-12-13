@@ -461,7 +461,10 @@ public class EventTransportMultiNodeGate {
     @Timeout(240)
     public void aShortBrokerOutageNeverReachesTheCommitPath() throws Exception {
         Node a = node("a").start(true);
-        Node b = node("b").start(true);
+        Node b = node("b");
+        // Both dispatchers can load the same resident Harness session across Turns.
+        b.sessionStoreNode = a;
+        b.start(true);
         String session = createSession(a);
         turn(a, session, "MQ3_BEFORE_OUTAGE");
         Map<Node, Integer> journalBefore = baseline("journal-handoff", null, a, b);

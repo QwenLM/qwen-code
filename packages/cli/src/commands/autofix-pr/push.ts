@@ -12,7 +12,7 @@
 import type { CommandModule } from 'yargs';
 import { execFileSync } from 'node:child_process';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { ensureAuthenticated, gh, setGhHost } from '../review/lib/gh.js';
+import { ensureLocalAuth, gh, setGhHost } from '../review/lib/gh.js';
 import { git } from '../review/lib/git.js';
 import { pushTargetFor } from './prepare.js';
 import {
@@ -41,6 +41,7 @@ import {
   remoteRef,
   requireWorktree,
 } from './worktree.js';
+import { appendActivity } from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 /**
@@ -70,7 +71,7 @@ export function liveDestination(
   prNumber: number,
 ): LivePr {
   setGhHost(state.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
   const live = JSON.parse(
     gh(
       'pr',
@@ -377,6 +378,7 @@ function pushLocked(
   const { lastPush: _prevPush, ...baseState } = current;
   writeState(paths.statePath, {
     ...baseState,
+    activity: appendActivity(current.activity, 'pushed'),
     lastKnownHeadSha: head,
     pushedShas: [...state.pushedShas, head],
     pushCount: pushes + 1,

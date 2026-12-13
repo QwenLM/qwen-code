@@ -219,6 +219,14 @@ read without backfilling public events. Allowlisted input is limited to 4 KiB;
 text is limited to 8 KiB and 200 lines, with truncation reported. Closed cards do
 not fetch details. Reads stay inside the saved Session/Workspace and have a
 bounded history budget.
+The route also answers for every other recorded tool call, including Hosted MCP
+calls: their recorded argument object (up to 4 KiB), output and a separate error
+preview. `inputStatus` and `resultStatus` say when input is too large, a result
+was not recorded or its output was omitted for size; `mediaOmitted` marks media
+parts the route never returns. A call without a recorded result is answered
+without scanning older history. See
+[English](../../docs/design/2026-12-12-managed-tool-details-coverage.md) |
+[简体中文](../../docs/design/2026-12-12-managed-tool-details-coverage.zh-CN.md).
 Saved version-1 Shell display records also supply structured execution details to
 the shared daemon card. Their text fields share a separate 8 KiB/200-line budget,
 and directory/output-file paths share an 8 KiB budget. Unsupported or malformed
@@ -536,14 +544,31 @@ until no Harness holds its journal writer under an unexpired lease (the
 holding Harness seals it when closing), drains the Runtime binding (fenced by
 the persisted Session status the Broker checks on the warm admission resolve
 for an unbound Session, so the fence survives restarts; an in-process flag is
-kept only for a Session row that has vanished) and completes the operation; a
-failed
-attempt is retried with the dispatch backoff until it succeeds, so a `202`
-never means that tools stopped (a Harness whose capability digest no longer
-matches retries the same way, logged with the permanent reason — nothing
-may complete honestly before an operator realigns the versions, because a
-confirmation requires the Harness's own acknowledgement). When the Hosted
-Harness restarts, a live
+kept only for a Session row that has vanished) and completes the operation.
+A `202` confirms admission. Poll the operation to learn whether cleanup
+finished. The server backs off between attempts and can exhaust its retry
+budget. A Harness capability mismatch may require an operator to realign
+versions before the Harness can acknowledge the close.
+
+**Recovering a timed-out DELETE.** If an external Worker is still starting,
+the operation can reach `status: failed` with
+`failure_code: runtime_broker_provision_timeout` while the Session stays
+`DELETING`. Check the operation ID returned by DELETE before retrying.
+
+- While the operation is `pending`, `running` or `recovery_blocked`, keep
+  polling it. If the response was lost, repeat the request with the same
+  `Idempotency-Key` to retrieve its outcome.
+- Once the operation has failed, restore the original Worker's ability to
+  start and attest. Repeat DELETE for the same Session as the same caller
+  with a **new** key (for example, `delete-2`) and poll the new operation ID.
+  Reusing `delete-1` replays the failed operation.
+
+For a session-isolated external binding with an unfinished provision, the
+Broker resumes the original request and verifies the Worker's identity and
+stop receipt before releasing the binding. A timeout alone cannot prove
+that the Worker stopped.
+
+When the Hosted Harness restarts, a live
 control plane adopts the new process generation: the connector renegotiates
 once instead of failing every bound Session, pending Turns re-attach through
 the takeover load as their retries come due, and the Session's bound boot ID

@@ -2611,6 +2611,251 @@ try {
     2,
     '--max-index-bytes on scan-artifacts must exit 2',
   );
+
+  // scan-catalog 5-bit sidecarMask + dir-fingerprint parity
+  const w10Dir = path.join(tmp, 'w10-chats');
+  fs.mkdirSync(w10Dir);
+  const w10None = '44444444-4444-4444-8444-444444444400';
+  const w10All = '44444444-4444-4444-8444-444444444401';
+  const w10Snap = '44444444-4444-4444-8444-444444444402';
+  for (const sid of [w10None, w10All, w10Snap]) {
+    fs.writeFileSync(
+      path.join(w10Dir, `${sid}.jsonl`),
+      JSON.stringify({
+        type: 'user',
+        cwd: tmp,
+        sessionId: sid,
+        timestamp: '2026-12-12T00:00:00.000Z',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      }) + '\n',
+    );
+  }
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.pr.json`), '[]');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.worktree.json`), '{}');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.artifacts.json`), '{}');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.goal.json`), '{}');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.ledger.jsonl`), '{}\n');
+  fs.writeFileSync(
+    path.join(w10Dir, `${w10Snap}.1700000000000.12.worktree-snapshot.tar.gz`),
+    '',
+  );
+  fs.writeFileSync(path.join(w10Dir, `${w10None}.title.json`), '{}');
+
+  const w10CatCommitted = runHelper(committed, ['scan-catalog', w10Dir], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const w10CatRebuilt = runHelper(rebuilt, ['scan-catalog', w10Dir], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  assert.equal(
+    w10CatCommitted,
+    w10CatRebuilt,
+    'committed and rebuilt scan-catalog sidecarMask outputs differ',
+  );
+  const w10Entries = new Map(
+    JSON.parse(w10CatCommitted).entries.map((e) => [e.name, e]),
+  );
+  assert.equal(w10Entries.get(`${w10None}.jsonl`)?.sidecarMask, 0);
+  assert.equal(w10Entries.get(`${w10All}.jsonl`)?.sidecarMask, 31);
+  assert.equal(w10Entries.get(`${w10Snap}.jsonl`)?.sidecarMask, 2);
+
+  const fpCommitted = runHelper(
+    committed,
+    ['dir-fingerprint', w10Dir, '--threads', '2'],
+    { encoding: 'utf8', timeout: helperTimeout },
+  );
+  const fpRebuilt = runHelper(
+    rebuilt,
+    ['dir-fingerprint', w10Dir, '--threads', '2'],
+    { encoding: 'utf8', timeout: helperTimeout },
+  );
+  const fpParsed = JSON.parse(fpCommitted);
+  const fpRebuiltParsed = JSON.parse(fpRebuilt);
+  assert.equal(fpParsed.version, 1);
+  assert.equal(fpParsed.kind, 'fingerprinted');
+  assert.deepEqual(
+    [...fpParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+    [...fpRebuiltParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+    'committed and rebuilt dir-fingerprint entries differ',
+  );
+  const fpNames = fpParsed.entries.map((e) => e[0]).sort();
+  assert.deepEqual(
+    fpNames,
+    [
+      `${w10None}.jsonl`,
+      `${w10None}.title.json`,
+      `${w10All}.jsonl`,
+      `${w10Snap}.jsonl`,
+    ].sort(),
+  );
+
+  // select-restore & select-transcript-page parity across rebuilt/committed and 1T/4T
+  const selSize = Buffer.byteLength(ptMtContent);
+  const selRestoreArgs1 = [
+    'select-restore',
+    ptMtPath,
+    '--session-id',
+    ptMtId,
+    '--snapshot-size',
+    String(selSize),
+    '--replay-kind',
+    'recent',
+    '--replay-limit',
+    '25',
+    '--threads',
+    '1',
+  ];
+  const selRestoreArgs4 = [
+    'select-restore',
+    ptMtPath,
+    '--session-id',
+    ptMtId,
+    '--snapshot-size',
+    String(selSize),
+    '--replay-kind',
+    'recent',
+    '--replay-limit',
+    '25',
+    '--threads',
+    '4',
+  ];
+  const selRestoreRebuilt1 = runHelper(rebuilt, selRestoreArgs1, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const selRestoreRebuilt4 = runHelper(rebuilt, selRestoreArgs4, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const selRestoreCommitted4 = runHelper(committed, selRestoreArgs4, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.equal(
+    selRestoreRebuilt4,
+    selRestoreRebuilt1,
+    'select-restore --threads 4 must match --threads 1 byte-for-byte',
+  );
+  assert.equal(
+    selRestoreRebuilt4,
+    selRestoreCommitted4,
+    'committed and rebuilt select-restore outputs differ',
+  );
+  assert.equal(JSON.parse(selRestoreRebuilt4).status, 'ok');
+
+  const selPageArgs1 = [
+    'select-transcript-page',
+    ptMtPath,
+    '--session-id',
+    ptMtId,
+    '--snapshot-size',
+    String(selSize),
+    '--direction',
+    'backward',
+    '--limit',
+    '25',
+    '--threads',
+    '1',
+  ];
+  const selPageArgs4 = [
+    'select-transcript-page',
+    ptMtPath,
+    '--session-id',
+    ptMtId,
+    '--snapshot-size',
+    String(selSize),
+    '--direction',
+    'backward',
+    '--limit',
+    '25',
+    '--threads',
+    '4',
+  ];
+  const selPageRebuilt1 = runHelper(rebuilt, selPageArgs1, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const selPageRebuilt4 = runHelper(rebuilt, selPageArgs4, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const selPageCommitted4 = runHelper(committed, selPageArgs4, {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+
+  // Persistent worker subcommand parity: ready handshake, ping/pong,
+  // scan-catalog byte-for-byte parity with one-shot, and clean shutdown.
+  const workerInput =
+    [
+      JSON.stringify({ id: 0, op: 'ping' }),
+      JSON.stringify({ id: 1, op: 'scan-catalog', args: [chats] }),
+      JSON.stringify({ id: 0, op: 'shutdown' }),
+    ].join('\n') + '\n';
+  const parseWorkerSession = (raw) =>
+    raw
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  const wCommitted = parseWorkerSession(
+    runHelper(committed, ['worker', '--threads', '2'], {
+      input: workerInput,
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    }),
+  );
+  const wRebuilt = parseWorkerSession(
+    runHelper(rebuilt, ['worker', '--threads', '2'], {
+      input: workerInput,
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    }),
+  );
+  assert.equal(wCommitted[0]?.type, 'ready');
+  assert.equal(wCommitted[0]?.version, 1);
+  assert.equal(wCommitted[0]?.sourceSha256, expectedSha);
+  assert.equal(wRebuilt[0]?.type, 'ready');
+  assert.equal(wRebuilt[0]?.sourceSha256, expectedSha);
+  assert.ok(wCommitted.some((f) => f.type === 'pong' && f.id === 0));
+  assert.ok(wCommitted.some((f) => f.type === 'shutdown_ack' && f.id === 0));
+  assert.ok(wRebuilt.some((f) => f.type === 'pong' && f.id === 0));
+  assert.ok(wRebuilt.some((f) => f.type === 'shutdown_ack' && f.id === 0));
+  const wCommittedCat = wCommitted.find((f) => f.id === 1 && f.type === 'ok');
+  const wRebuiltCat = wRebuilt.find((f) => f.id === 1 && f.type === 'ok');
+  const latestOneShotCommitted = runHelper(committed, ['scan-catalog', chats], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const latestOneShotRebuilt = runHelper(rebuilt, ['scan-catalog', chats], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  assert.equal(
+    wCommittedCat?.stdout,
+    latestOneShotCommitted,
+    'committed worker scan-catalog output must match one-shot byte-for-byte',
+  );
+  assert.equal(
+    wRebuiltCat?.stdout,
+    latestOneShotRebuilt,
+    'rebuilt worker scan-catalog output must match one-shot byte-for-byte',
+  );
+  assert.equal(
+    selPageRebuilt4,
+    selPageRebuilt1,
+    'select-transcript-page --threads 4 must match --threads 1 byte-for-byte',
+  );
+  assert.equal(
+    selPageRebuilt4,
+    selPageCommitted4,
+    'committed and rebuilt select-transcript-page outputs differ',
+  );
+  assert.equal(JSON.parse(selPageRebuilt4).status, 'ok');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

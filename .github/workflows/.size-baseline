@@ -12,6 +12,7 @@
 # Growing a file is allowed — deliberately. Prefer moving prose into the
 # sibling .md and long steps into .github/scripts/ first; if the growth is
 # real, bump the number and say why in the PR.
+5222 approval-gate-reconcile.yml
 1422 approval-gate-signal.yml
 4150 approval-gate.yml
 2226 assign-issue-owner.yml
@@ -25,7 +26,7 @@
 4193 codeql.yml
 9389 comment-attachment-guard.yml
 2090 desktop-packaging-check.yml
-55060 desktop-release.yml
+65306 desktop-release.yml
 2038 docs-page-action.yml
 10005 dsw-swe-verified-release.yml
 49617 e2e.yml

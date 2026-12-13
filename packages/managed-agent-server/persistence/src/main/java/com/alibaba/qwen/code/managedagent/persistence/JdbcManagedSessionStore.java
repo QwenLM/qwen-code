@@ -148,6 +148,11 @@ public class JdbcManagedSessionStore
         lifecycleAuthorization.authorizeOrdinaryReadOnly(tenantId, sessionId, writerToken, request);
     }
 
+    public boolean ordinaryClaimFindsNothing(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        return lifecycleAuthorization.ordinaryClaimFindsNothing(tenantId, sessionId, writerToken, request);
+    }
+
     @Transactional
     public String authorizeOrdinaryStatus(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {

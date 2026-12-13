@@ -19,7 +19,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@qwen-code/qwen-code-core": "file:../core"
+    "@qwen-code/qwen-code-core": "file:../core",
+    "jsonc-parser": "^3.3.1"
   },
   "devDependencies": {
     "typescript": "^5.0.0",
