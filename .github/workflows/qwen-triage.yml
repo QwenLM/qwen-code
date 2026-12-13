@@ -7169,9 +7169,14 @@ jobs:
           # Every body opens with a header: the verify marker, this run's
           # marker, the flaky marker when the gate demoted the run, the head
           # marker when the pinned head is known and, on a body that carries
-          # findings, the substantive marker, ended by a blank line. Every
-          # lookup reads markers only from a header, so it is started once,
-          # here, and each branch below appends to it.
+          # findings, the substantive marker, and last the closed-enum verdict
+          # marker (enum and four deliberate collapses — unavailable, skipped,
+          # cancelled, build_failed — pinned in
+          # scripts/tests/verify-publish-harness.js), ended by a blank line.
+          # Every lookup reads markers only from a header, so it is started
+          # once, here, and each branch below appends to it. Running receipts
+          # carry no verdict line.
+          emit_verdict() { printf '<!-- qwen-triage:verify-verdict=%s -->\n\n' "$1"; }
           printf '%s\n%s\n' '<!-- qwen-triage:verify -->' "$RUN_MARKER" > "$BODY_FILE"
           # Every branch a flaky verdict can reach demotes on it (the gate step
           # runs only on a prepared round it was asked to verify), so the
@@ -7337,8 +7342,8 @@ jobs:
           # drop the demotion the download-failure branch already honors.
           if [ "${VERIFY_RESULT:-}" = "cancelled" ]; then
             {
-              printf '\n'
               if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
+                emit_verdict failed:flaky
                 if [ -n "$ROUND_REPORT" ]; then
                   printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); job cancelled** - [workflow run](%s)\n\n' "$RUN_URL"
                   printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
@@ -7356,6 +7361,7 @@ jobs:
                   printf '</details>\n\n'
                 fi
               else
+                emit_verdict incomplete:cancelled
                 printf '**Sandboxed verification: ⚠️ incomplete — cancelled** - [workflow run](%s)\n\n' "$RUN_URL"
                 if [ -n "$ROUND_REPORT" ]; then
                   printf 'The verification job was cancelled, but the round had already uploaded a report.\n\n'
@@ -7373,8 +7379,8 @@ jobs:
             } >> "$BODY_FILE"
           elif [ "${VERIFY_RESULT:-}" != "success" ] || [ -z "${VERDICT:-}" ]; then
             {
-              printf '\n'
               if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
+                emit_verdict failed:flaky
                 if [ -n "$ROUND_REPORT" ]; then
                   printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); the job then failed** - [workflow run](%s)\n\n' "$RUN_URL"
                 else
@@ -7393,6 +7399,7 @@ jobs:
                   printf '</details>\n\n'
                 fi
               else
+                emit_verdict incomplete:infra_error
                 printf '**Sandboxed verification: ⚠️ incomplete — infrastructure failure** - [workflow run](%s)\n\n' "$RUN_URL"
                 if [ -n "$ROUND_REPORT" ]; then
                   printf 'The verification job did not complete (checkout, runner, setup error, or a runner-side failure on the agent step), but the round uploaded a report. See the workflow run for why the job failed.\n\n'
@@ -7413,7 +7420,7 @@ jobs:
             # always "fails"; they must be answered before the
             # download-failure branch or their real reason is unreachable.
             {
-              printf '\n'
+              emit_verdict incomplete:skipped
               if [ "${VERDICT:-}" = "skipped" ]; then
                 printf '**Sandboxed verification: ⚠️ not run — skipped** - [workflow run](%s)\n\n' "$RUN_URL"
                 printf 'Skipped because %s.\n\n' "${SKIP_REASON:-the PR was not in a verifiable state}"
@@ -7441,8 +7448,8 @@ jobs:
             # the download did not, or a flaky PR gets a neutral
             # "results unavailable" notice instead of its ❌.
             {
-              printf '\n'
               if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
+                emit_verdict failed:flaky
                 printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); result artifact unavailable** - [workflow run](%s)\n\n' "$RUN_URL"
                 printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                 if [ -n "$ROUND_REPORT" ]; then
@@ -7458,6 +7465,7 @@ jobs:
                   printf '</details>\n\n'
                 fi
               else
+                emit_verdict incomplete:unavailable
                 printf '**Sandboxed verification: ⚠️ incomplete — results unavailable** - [workflow run](%s)\n\n' "$RUN_URL"
           # Partial extraction can leave a report on disk: docs/design/2026-11-30-verify-publish-report-recovery.md §6.
                 if [ -n "$ROUND_REPORT" ]; then
@@ -7512,7 +7520,7 @@ jobs:
               # Reachable: the prepare step reports infra-error when the
               # registry was unreachable from the runner at failure time.
               if [ "${VERDICT:-}" = 'infra-error' ]; then
-                printf '\n'
+                emit_verdict incomplete:infra_error
                 printf '**Sandboxed verification: ⚠️ incomplete — infrastructure failure** - [workflow run](%s)\n\n' "$RUN_URL"
                 printf '`%s` failed before any verification started, and `registry.npmjs.org` was unreachable from the runner at that moment — so this looks like an infrastructure incident rather than a problem with this PR. Re-running `@qwen-code /verify` may well succeed; the install log below is the place to confirm.\n\n' "$PREPARE_COMMAND"
                 printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 基础设施故障</summary>\n\n'
@@ -7523,7 +7531,7 @@ jobs:
                 if [ -z "$ROUND_REPORT" ]; then
                   printf '%s\n' '<!-- qwen-triage:verify-substantive -->'
                 fi
-                printf '\n'
+                emit_verdict failed:build_failed
                 printf '**Sandboxed verification: ❌ not passed — the PR could not be built** - [workflow run](%s)\n\n' "$RUN_URL"
                 printf 'The PR could not be built because `%s` failed%s before any verification started. This is treated as a PR failure verdict rather than an infrastructure failure.\n\n' "$PREPARE_COMMAND" "${PREPARE_ATTEMPTS:-}"
                 printf '<details>\n<summary>中文 — 判定：❌ 不通过 · PR 构建失败</summary>\n\n'
@@ -7669,29 +7677,30 @@ jobs:
             # the code (passed / not passed); a run that crashed, timed out,
             # or produced no usable verdict says nothing about the PR and
             # gets incomplete/inconclusive, never a pass or a fail.
+            VTAG=''
             if [ "$TRUST_AGENT_VERDICT" = true ]; then
               # Verdicts come from harness exits: `findings` with no failed
               # assertion is advisory, and the checker has already refused
               # failures none of which the ledger attributes to the PR.
               case "$AGENT_VERDICT" in
-                merge-ready) QUAL='✅ passed'; QUAL_ZH='✅ 通过'; HEADLINE='merge-ready (agent verdict)'; HEADLINE_ZH='可合入（agent 判定）' ;;
+                merge-ready) QUAL='✅ passed'; QUAL_ZH='✅ 通过'; HEADLINE='merge-ready (agent verdict)'; HEADLINE_ZH='可合入（agent 判定）'; VTAG=passed:merge_ready ;;
                 findings)
                   if [ "$A_FAIL" = '0' ]; then
-                    QUAL='✅ passed with findings'; QUAL_ZH='✅ 通过（有发现）'; HEADLINE='non-blocking findings, every scripted assertion passed (agent verdict)'; HEADLINE_ZH='非阻塞发现，脚本断言全部通过（agent 判定）'
+                    QUAL='✅ passed with findings'; QUAL_ZH='✅ 通过（有发现）'; HEADLINE='non-blocking findings, every scripted assertion passed (agent verdict)'; HEADLINE_ZH='非阻塞发现，脚本断言全部通过（agent 判定）'; VTAG=passed_with_findings:findings
                   else
-                    QUAL='❌ not passed'; QUAL_ZH='❌ 不通过'; HEADLINE='findings reported (agent verdict)'; HEADLINE_ZH='报告了发现（agent 判定）'
+                    QUAL='❌ not passed'; QUAL_ZH='❌ 不通过'; HEADLINE='findings reported (agent verdict)'; HEADLINE_ZH='报告了发现（agent 判定）'; VTAG=failed:findings
                   fi
                   ;;
-                blocked) QUAL='❌ not passed'; QUAL_ZH='❌ 不通过'; HEADLINE='blocked (agent verdict)'; HEADLINE_ZH='阻塞（agent 判定）' ;;
-                inconclusive) QUAL='⚠️ inconclusive'; QUAL_ZH='⚠️ 无法判定'; HEADLINE='the agent could not reach a conclusion'; HEADLINE_ZH='agent 未能得出结论' ;;
+                blocked) QUAL='❌ not passed'; QUAL_ZH='❌ 不通过'; HEADLINE='blocked (agent verdict)'; HEADLINE_ZH='阻塞（agent 判定）'; VTAG=failed:blocked ;;
+                inconclusive) QUAL='⚠️ inconclusive'; QUAL_ZH='⚠️ 无法判定'; HEADLINE='the agent could not reach a conclusion'; HEADLINE_ZH='agent 未能得出结论'; VTAG=inconclusive:inconclusive ;;
               esac
             else
               case "${VERDICT:-}" in
-                pass) QUAL='⚠️ inconclusive'; QUAL_ZH='⚠️ 无法判定'; HEADLINE='completed without a usable structured verdict'; HEADLINE_ZH='已完成但无可用的结构化判定' ;;
-                fail) QUAL='⚠️ incomplete'; QUAL_ZH='⚠️ 未完成'; HEADLINE='the agent run failed'; HEADLINE_ZH='agent 运行失败' ;;
-                timeout) QUAL='⚠️ incomplete'; QUAL_ZH='⚠️ 未完成'; HEADLINE='the run timed out with partial evidence'; HEADLINE_ZH='运行超时，证据不完整' ;;
-                infra-error) QUAL='⚠️ incomplete'; QUAL_ZH='⚠️ 未完成'; HEADLINE='infra-error (crash, OOM, or unwritable results)'; HEADLINE_ZH='基础设施故障（崩溃、OOM 或结果不可写）' ;;
-                *) QUAL='⚠️ inconclusive'; QUAL_ZH='⚠️ 无法判定'; HEADLINE='the run ended in an unrecognized state'; HEADLINE_ZH='运行以未识别的状态结束' ;;
+                pass) QUAL='⚠️ inconclusive'; QUAL_ZH='⚠️ 无法判定'; HEADLINE='completed without a usable structured verdict'; HEADLINE_ZH='已完成但无可用的结构化判定'; VTAG=inconclusive:inconclusive ;;
+                fail) QUAL='⚠️ incomplete'; QUAL_ZH='⚠️ 未完成'; HEADLINE='the agent run failed'; HEADLINE_ZH='agent 运行失败'; VTAG=incomplete:unavailable ;;
+                timeout) QUAL='⚠️ incomplete'; QUAL_ZH='⚠️ 未完成'; HEADLINE='the run timed out with partial evidence'; HEADLINE_ZH='运行超时，证据不完整'; VTAG=incomplete:timeout ;;
+                infra-error) QUAL='⚠️ incomplete'; QUAL_ZH='⚠️ 未完成'; HEADLINE='infra-error (crash, OOM, or unwritable results)'; HEADLINE_ZH='基础设施故障（崩溃、OOM 或结果不可写）'; VTAG=incomplete:infra_error ;;
+                *) QUAL='⚠️ inconclusive'; QUAL_ZH='⚠️ 无法判定'; HEADLINE='the run ended in an unrecognized state'; HEADLINE_ZH='运行以未识别的状态结束'; VTAG=inconclusive:inconclusive ;;
               esac
               if [ -n "${AGENT_VERDICT:-}" ]; then
                 if [ "${VERDICT:-}" = 'pass' ]; then
@@ -7727,6 +7736,7 @@ jobs:
                 QUAL_ZH='❌ 不通过'
                 HEADLINE='non-deterministic tests (flakiness gate)'
                 HEADLINE_ZH='测试结果不确定（抖动门）'
+                VTAG=failed:flaky
                 FLAKE_LINE="Flakiness gate: ❌ ${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                 FLAKE_LINE_ZH="抖动门：❌ ${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                 ;;
@@ -7819,7 +7829,7 @@ jobs:
             fi
             {
           # Stamped once in the header off the probe: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
-              printf '\n'
+              emit_verdict "$VTAG"
               # Trusted CI header above the unfolded report.md (English
               # default). When SHOW_OUTER_ZH=false, report.md's own collapsed
               # 中文摘要 serves as the single Chinese summary.

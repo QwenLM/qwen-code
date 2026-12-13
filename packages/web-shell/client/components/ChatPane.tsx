@@ -63,6 +63,7 @@ import {
   McpAppVisibilityContext,
 } from '../mcpAppHostContext';
 import { getSubagentDetailsUnavailableReason } from './messages/toolFormatting';
+import { createProviderArtifactDownloader } from './artifacts/artifactUtils';
 import {
   resolveWebShellBackendCapabilities,
   useWebShellCustomization,
@@ -436,6 +437,7 @@ export function ChatPane({
     onRefreshModels,
     allowedApprovalModes,
     backendCapabilities,
+    artifactsProvider,
   } = useWebShellCustomization();
   const backendCaps = useMemo(
     () => resolveWebShellBackendCapabilities(backendCapabilities),
@@ -548,6 +550,11 @@ export function ChatPane({
     connectionGoalComplete,
   ]);
   const { artifacts, hydrated, refresh } = useSessionArtifacts();
+  const handleProviderArtifactDownload = useMemo(
+    () =>
+      createProviderArtifactDownloader(artifactsProvider, connection.sessionId),
+    [artifactsProvider, connection.sessionId],
+  );
   const openSubagentDetails = useCallback(
     (tool: ACPToolCall, parentSessionId = connection.sessionId) => {
       if (
@@ -2780,6 +2787,7 @@ export function ChatPane({
                         ? scheduledTasksByTurn
                         : undefined,
                       onTurnOutputOpen: handleRightPanelOpen,
+                      onDownloadArtifact: handleProviderArtifactDownload,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,
                       onError: reportError,

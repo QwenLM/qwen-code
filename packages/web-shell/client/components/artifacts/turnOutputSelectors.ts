@@ -1,4 +1,4 @@
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
+import type { WebShellSessionArtifact } from './session-artifact-contract';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { parseUnifiedDiff } from '../../utils/unifiedDiff';
 import type {
@@ -28,18 +28,32 @@ interface RecordArtifactReference {
 
 export function getArtifactsByTurn(
   messages: readonly Message[],
-  artifacts: readonly DaemonSessionArtifact[],
+  artifacts: readonly WebShellSessionArtifact[],
   workspaceCwd?: string,
-): ReadonlyMap<string, readonly DaemonSessionArtifact[]> {
+): ReadonlyMap<string, readonly WebShellSessionArtifact[]> {
   const toolCallTurn = new Map<string, string>();
+  const turnKeyByPromptId = new Map<string, string>();
+  const knownTurnKeys = new Set<string>();
   const recordArtifactReferences: RecordArtifactReference[] = [];
   let currentTurnId: string | null = null;
   for (const message of messages) {
     if (message.role === 'user' || message.role === 'user_shell') {
       currentTurnId = message.id;
+      knownTurnKeys.add(currentTurnId);
+      const promptId = message.promptId?.trim();
+      if (promptId) {
+        turnKeyByPromptId.set(promptId, currentTurnId);
+      }
       continue;
     }
-    if (!currentTurnId) currentTurnId = message.id;
+    if (!currentTurnId) {
+      currentTurnId = message.id;
+      knownTurnKeys.add(currentTurnId);
+    }
+    const promptId = message.promptId?.trim();
+    if (promptId && !turnKeyByPromptId.has(promptId)) {
+      turnKeyByPromptId.set(promptId, currentTurnId);
+    }
     if (message.role === 'assistant') {
       for (const artifact of message.reportedArtifacts ?? []) {
         recordArtifactReferences.push({
@@ -61,22 +75,55 @@ export function getArtifactsByTurn(
     }
   }
 
-  const byTurn = new Map<string, DaemonSessionArtifact[]>();
-  for (const artifact of artifacts) {
-    const turnIds = getRecordArtifactTurnIds(
-      recordArtifactReferences,
-      artifact,
-      workspaceCwd,
+  const resolveAuthoritativeTurnKey = (
+    serverTurnId: string | undefined,
+  ): string | undefined => {
+    const trimmed = serverTurnId?.trim();
+    if (!trimmed) return undefined;
+    return (
+      turnKeyByPromptId.get(trimmed) ??
+      (knownTurnKeys.has(trimmed) ? trimmed : undefined)
     );
-    // A workspace file's toolCallId follows its latest agent write, so it
-    // joins that turn as well as the turns that recorded it.
-    if (
-      artifact.toolCallId &&
-      (turnIds.size === 0 || artifact.storage === 'workspace')
-    ) {
-      const turnId = toolCallTurn.get(artifact.toolCallId);
-      if (turnId) turnIds.add(turnId);
+  };
+
+  const byTurn = new Map<string, WebShellSessionArtifact[]>();
+  for (const artifact of artifacts) {
+    const turnIds = new Set<string>();
+    const hasAuthoritativeAttributions =
+      Array.isArray(artifact.turnAttributions) &&
+      artifact.turnAttributions.length > 0;
+    const hasAuthoritativeTurnId =
+      typeof artifact.turnId === 'string' && artifact.turnId.trim().length > 0;
+
+    if (hasAuthoritativeAttributions) {
+      for (const entry of artifact.turnAttributions!) {
+        if (entry.action === 'removed') continue;
+        const turnKey = resolveAuthoritativeTurnKey(entry.turnId);
+        if (turnKey) turnIds.add(turnKey);
+      }
+    } else if (hasAuthoritativeTurnId) {
+      const turnKey = resolveAuthoritativeTurnKey(artifact.turnId);
+      if (turnKey) turnIds.add(turnKey);
+    } else {
+      // Legacy fallback for daemon artifacts without server turn attribution.
+      for (const id of getRecordArtifactTurnIds(
+        recordArtifactReferences,
+        artifact,
+        workspaceCwd,
+      )) {
+        turnIds.add(id);
+      }
+      // A workspace file's toolCallId follows its latest agent write, so it
+      // joins that turn as well as the turns that recorded it.
+      if (
+        artifact.toolCallId &&
+        (turnIds.size === 0 || artifact.storage === 'workspace')
+      ) {
+        const turnId = toolCallTurn.get(artifact.toolCallId);
+        if (turnId) turnIds.add(turnId);
+      }
     }
+
     for (const turnId of turnIds) {
       const list = byTurn.get(turnId);
       if (list) {
@@ -137,7 +184,7 @@ function collectRecordArtifactReferences(
 
 function getRecordArtifactTurnIds(
   references: readonly RecordArtifactReference[],
-  artifact: DaemonSessionArtifact,
+  artifact: WebShellSessionArtifact,
   workspaceCwd?: string,
 ) {
   const turnIds = new Set<string>();
@@ -178,7 +225,7 @@ function getRecordArtifactTurnIds(
 
 export function getFileChangesByTurn(
   messages: readonly Message[],
-  artifactsByTurn: ReadonlyMap<string, readonly DaemonSessionArtifact[]>,
+  artifactsByTurn: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,
   workspaceCwd?: string,
 ): ReadonlyMap<string, readonly TurnOutputFileChange[]> {
   const byTurn = new Map<string, TurnOutputFileChange[]>();
