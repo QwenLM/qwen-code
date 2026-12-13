@@ -221,7 +221,7 @@ timeoutSeconds)` overload and an equivalent bounded variant for
 - In `packages/core/src/managed-runtime/http-managed-session-store.ts`, the client waits 250 ms between guard attempts while more than 250 ms remains in the shared contention budget (default request timeout 30 s). It counts `guardRetries` separately from the three ordinary transient attempts. Persistent contention can consume the entire deadline.
 - The covered lanes include a CSI-pinned Session's continuation check, whose
   placement and publication acquisitions are the first tenant-wide waits on
-  renew, commit and recovery state, and the Turn submit admission.
+  renew, commit and recovery state.
 
 ### D3. Restructure the known unbounded holders
 
@@ -483,9 +483,10 @@ skipped a fence:
   a held publication row froze renew, commit and recovery state for the
   full 50 s lock wait. Both now go through the bounded wrapper. Witness:
   `ManagedAgentCsiMutationMySqlIT#pinnedSessionBoundsItsTenantGuards`.
-- The Turn submit admission (`insertTurnCommand`) took the placement row
-  with no timeout; it is now bounded and named. Witness: the Turn submit
-  arm of `heldTenantGuardsDoNotWedgeUnrelatedSessions`.
+- Turn submission (`insertTurnCommand`) originally took placement without
+  a timeout. The October fix bounded that wait. The November change removed
+  it. `heldTenantGuardsDoNotWedgeUnrelatedSessions` now checks that submission
+  succeeds while both guards are held.
 - A duplicate ordinary `commit()` replayed against a v2-claimed Session,
   because the relocated claim fence ran only after the replay branch. The
   replay branch now runs it too. Witness:

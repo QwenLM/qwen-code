@@ -1040,8 +1040,10 @@ describe('Hosted Harness Runtime turn takeover', () => {
           'synthetic 503 after HTTP retries are spent',
         );
       });
-    const { second, loaded } = await resumePublicationTurn();
+    let session;
     try {
+      session = await resumePublicationTurn();
+      const { second, loaded } = session;
       await vi.waitFor(
         async () => {
           const status = await headers(
@@ -1061,6 +1063,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
     // The uncertain-write constraint is preserved: the same block keeps
     // refusing any further turn — the named failure only mirrors into
     // memory and never claims a persisted terminal state.
+    const { second, loaded } = session;
     const refusedPrompt = [{ type: 'text', text: 'hello' }];
     const refused = await headers(
       supertest(second).post(`/session/${SESSION_ID}/prompt`),

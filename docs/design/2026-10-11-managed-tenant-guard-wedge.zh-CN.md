@@ -194,8 +194,7 @@ timeoutSeconds)` 重载，并为 `ToolPublicationRetentionStore.lockTenant`
 - 先等 placement 再等 publication CAS 时，两条语句合计可能接近 10 秒（`JournalWriterLifecycle`）。存储层把超时映射为 `tenant_guard_contended`。只有保留该具名 503 的适配器才能触发以下重试。
 - 在 `packages/core/src/managed-runtime/http-managed-session-store.ts` 中，共享争用预算（默认请求超时 30 秒）剩余超过 250 毫秒时，客户端等待 250 毫秒再试。`guardRetries` 与普通瞬时故障的三次尝试分开计数。持续争用可能耗尽整个预算。
 - 覆盖车道包括 CSI 钉住 Session 的续接检查——在 renew、commit 与恢复状态
-  上，它的 placement 与 publication 获取就是首个租户级等待——以及回合提交
-  准入。
+  上，它的 placement 与 publication 获取就是首个租户级等待。
 
 ### D3. 已知无界持有者的重构
 
@@ -411,8 +410,8 @@ O4 门控的迟到 writer 在应被拒绝处径直获得授权
   publication 行，且不在具名映射之内，因此 publication 行被持有时，renew、
   commit 与恢复状态会冻结满 50 秒锁等待。两者现在都走有界封装。见证：
   `ManagedAgentCsiMutationMySqlIT#pinnedSessionBoundsItsTenantGuards`。
-- 回合提交准入（`insertTurnCommand`）无超时地取 placement 行；现在有界并
-  具名。见证：`heldTenantGuardsDoNotWedgeUnrelatedSessions` 的回合提交臂。
+- 回合提交准入（`insertTurnCommand`）最初无超时地获取 placement 行。十月的修复为等待加界，十一月的改动移除了这次等待。
+  `heldTenantGuardsDoNotWedgeUnrelatedSessions` 现在验证两个守卫均被持有时回合仍能提交成功。
 - 对 v2 已认领 Session 的普通重复 `commit()` 会被重放，因为迁移后的 claim
   栅栏只在重放分支之后运行。重放分支现在也运行它。见证：
   `WorkspaceProfileLifecycleTest#duplicateOrdinaryCommitIsFencedByAVersionTwoClaim`。
