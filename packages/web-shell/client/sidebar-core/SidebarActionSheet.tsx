@@ -169,6 +169,7 @@ export function SidebarActionSheet({
             <span
               className="block whitespace-normal text-xs leading-snug text-muted-foreground"
               data-web-shell-action-disabled-reason
+              aria-hidden="true"
             >
               {reason}
             </span>

@@ -134,6 +134,31 @@ describe('SessionActionSheet', () => {
     expect(onRefreshPr).not.toHaveBeenCalled();
   });
 
+  it('keeps the disabled reason out of the touch action button accessible name', () => {
+    renderSheet({
+      actions: [
+        {
+          id: 'split',
+          label: 'Add to Split View',
+          disabled: true,
+          disabledTitle: 'This session is already open in Split View',
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+    const button = screen.getByRole('button', {
+      name: 'Add to Split View',
+      exact: true,
+    });
+    const reason = button.querySelector(
+      '[data-web-shell-action-disabled-reason]',
+    );
+    expect(reason?.textContent).toBe(
+      'This session is already open in Split View',
+    );
+    expect(reason?.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('renders embedded session details and action items inside the portal root', () => {
     const onPin = vi.fn();
     const onDelete = vi.fn();

@@ -96,6 +96,33 @@ it('orders desktop groups without reordering Autofix actions and anchors the gro
   expect(onSelect).not.toHaveBeenCalled();
 });
 
+it('keeps the disabled reason out of the menuitem accessible name', () => {
+  renderMenu([
+    {
+      id: 'split',
+      label: 'Add to Split View',
+      disabled: true,
+      disabledTitle: 'This session is already open in Split View',
+      onSelect: vi.fn(),
+    },
+  ]);
+  // An exact-label query must still find the disabled item: the visible reason
+  // sublabel must not leak into the accessible name (regression for the
+  // split-persist smoke spec's getByRole name match).
+  const item = screen.getByRole('menuitem', {
+    name: 'Add to Split View',
+    exact: true,
+  });
+  const reason = item.querySelector('[data-web-shell-action-disabled-reason]');
+  expect(reason?.textContent).toBe(
+    'This session is already open in Split View',
+  );
+  expect(reason?.getAttribute('aria-hidden')).toBe('true');
+  expect(item.getAttribute('title')).toBe(
+    'This session is already open in Split View',
+  );
+});
+
 it('omits empty groups and selects the requested action', () => {
   const onSelect = vi.fn();
   renderMenu([{ id: 'unarchive', label: 'Restore', onSelect }]);
