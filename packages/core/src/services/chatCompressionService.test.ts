@@ -869,6 +869,22 @@ describe('ChatCompressionService', () => {
     expect(result.info.warning).toBeUndefined();
   });
 
+  it('reads a trailing empty pin on a main-model selector as the main route (#16573)', async () => {
+    // `main\0` is unpinned for the shared predicate, so the side-query rides
+    // the main route and the window guard stays out of it. The raw gate this
+    // PR replaced split the pin out as '' and took the selector for a cold
+    // one, so it warned and fell back to the main model.
+    vi.mocked(mockConfig.getCompactionModel).mockReturnValue('test-model\0');
+    vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([
+      { id: 'test-model', contextWindowSize: 1 },
+    ] as never[]);
+    arrangeForced();
+
+    const result = await run({ force: true, originalTokenCount: 100 });
+
+    expect(result.info.warning).toBeUndefined();
+  });
+
   it("measures the pinned endpoint's window for a same-id compaction pin (#12760)", async () => {
     const history: Content[] = [
       { role: 'user', parts: [{ text: 'msg1' }] },

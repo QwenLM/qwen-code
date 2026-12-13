@@ -85,13 +85,29 @@ function splitModelBaseUrl(model: string): { model: string; baseUrl?: string } {
  * changes three selector shapes versus the raw gate this replaces — a
  * trailing empty pin segment (`"model\0"`) counts as unpinned, an empty
  * model part drops the pin entirely, and only the first NUL splits the
- * pin — all three pinned in the `isMainRouteSelector` describe block of
- * `baseLlmClient.test.ts`.
+ * pin — all three pinned in `baseLlmClient.main-route-selector.test.ts`.
  */
 export function isMainRouteSelector(selector: string, config: Config): boolean {
   const { model, baseUrl: pin } = splitModelBaseUrl(selector);
+  return isMainRoute(
+    model,
+    pin,
+    resolveModelId(model, buildModelIdContext(config)),
+    config,
+  );
+}
+
+/**
+ * The route test on a selector the caller has already split and resolved, so
+ * `resolveForModel` does not resolve the same selector twice.
+ */
+export function isMainRoute(
+  model: string,
+  pin: string | undefined,
+  resolved: ResolvedModelId | undefined,
+  config: Config,
+): boolean {
   const main = config.getContentGeneratorConfig();
-  const resolved = resolveModelId(model, buildModelIdContext(config));
   return (
     (resolved?.modelId ?? model) === config.getModel() &&
     (!resolved?.authType || resolved.authType === main?.authType) &&
@@ -930,12 +946,13 @@ export class BaseLlmClient {
     const mainRetryErrorCodes = mainGeneratorConfig?.retryErrorCodes;
     // An unresolvable selector falls back to the main generator only when
     // its endpoint pin does not point elsewhere; otherwise the shared
-    // predicate decides whether the request rides the main route.
+    // predicate decides whether the request rides the main route, on the
+    // selector resolved above.
     if (
       (selector === undefined &&
         (requested.baseUrl === undefined ||
           requested.baseUrl === mainBaseUrl)) ||
-      isMainRouteSelector(model, this.config)
+      isMainRoute(requested.model, requested.baseUrl, selector, this.config)
     ) {
       // The default URL can be shared by an implicit row and an explicit one.
       const pinnedModel =
