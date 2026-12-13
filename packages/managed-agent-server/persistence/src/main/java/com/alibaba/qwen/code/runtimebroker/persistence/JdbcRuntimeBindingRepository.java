@@ -1073,6 +1073,17 @@ public final class JdbcRuntimeBindingRepository
     @Override
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement) {
+        return compareAndSet(expected, replacement, false);
+    }
+
+    @Override
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
+            RuntimeBindingRecord ready) {
+        return compareAndSet(expected, ready, true);
+    }
+
+    private RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
+            RuntimeBindingRecord replacement, boolean requireStorageAdmission) {
         requireReplacement(expected, replacement);
         return JdbcRepositorySupport.transaction(
                 dataSource,
@@ -1108,6 +1119,9 @@ public final class JdbcRuntimeBindingRepository
                         throw new IllegalStateException("Runtime binding slot is inconsistent");
                     }
                     current.requireSafeReplacement(replacement);
+                    if (requireStorageAdmission) {
+                        RuntimeAdmissionFences.requireStorageAdmission(connection, current.getRequest());
+                    }
                     var authority = replacement.getRequest().getScope().getLifecycleAuthority();
                     if (authority != null && replacement.getDrainReceipt() != null) {
                         RuntimeAdmissionFences.requireHarnessAdmission(

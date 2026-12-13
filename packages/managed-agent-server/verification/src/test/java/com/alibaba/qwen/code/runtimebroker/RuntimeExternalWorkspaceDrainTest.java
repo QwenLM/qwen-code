@@ -45,6 +45,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -53,6 +54,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** Broker sequencing witnesses; physical SQL ownership and native provider proof need separate integration tests. */
 class RuntimeExternalWorkspaceDrainTest {
@@ -222,6 +229,86 @@ class RuntimeExternalWorkspaceDrainTest {
             assertNotNull(blocked.getResourceHandle());
             assertNull(blocked.getOperationOwner());
         }
+    }
+
+    @Test
+    void explicitRetryReattestsTheOriginalWorkspaceBeforeItsFirstLease() throws Exception {
+        verifyFirstLeaseRetry(newDataSource());
+    }
+
+    static void verifyFirstLeaseRetry(DataSource source) throws Exception {
+        var client = mock(ExternalRuntimeClient.class);
+        var providerState = new AtomicReference<>("GONE");
+        when(client.provision(anyMap())).thenAnswer(call -> {
+            Map<String, Object> request = call.getArgument(0);
+            return CompletableFuture.completedFuture(Map.of("protocolVersion", 1, "handle", request.get("handle")));
+        });
+        when(client.observe(anyMap())).thenAnswer(call -> CompletableFuture.completedFuture(
+                "RUNNING".equals(providerState.get())
+                        ? Map.of("protocolVersion", 1, "state", "RUNNING", "endpoint", "http://127.0.0.1:9999")
+                        : Map.of("protocolVersion", 1, "state", providerState.get())));
+        try (var fixture = new Fixture(source, "workspace", client);
+                var competitor = fixture.newService(Duration.ofMinutes(1), "broker-competitor")) {
+            var service = fixture.service;
+            assertEquals("runtime_broker_recovery_blocked",
+                    retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
+            assertNull(fixture.binding());
+            assertEquals("runtime_broker_resource_conflict", retryFailure(service.warm("harness")));
+            var blocked = fixture.binding();
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, blocked.getState());
+            assertNull(blocked.getLease());
+            assertNotNull(blocked.getProvisionSeed());
+            assertNotNull(blocked.getResourceHandle());
+
+            assertEquals("runtime_broker_recovery_blocked",
+                    retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
+            providerState.set("UNKNOWN");
+            assertEquals("runtime_broker_reconciliation_required",
+                    retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, fixture.binding().getState());
+            assertNull(fixture.binding().getLease());
+
+            providerState.set("RUNNING");
+            fixture.mismatchedIncarnation = true;
+            assertEquals("runtime_broker_attestation_conflict",
+                    retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
+            assertNull(fixture.binding().getLease());
+            fixture.mismatchedIncarnation = false;
+
+            fixture.pendingAttestation = new CompletableFuture<>();
+            var retry = service.retryInitialWorkspaceRuntime("tenant", "harness");
+            fixture.attestationStarted.get(5, TimeUnit.SECONDS);
+            assertEquals("runtime_reconcile_in_progress",
+                    retryFailure(competitor.retryInitialWorkspaceRuntime("tenant", "harness")));
+            fixture.bindings.requestStorageFence("tenant", "workspace", "migration");
+            fixture.pendingAttestation.complete(null);
+            assertEquals("workspace_migrating", retryFailure(retry));
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, fixture.binding().getState());
+            assertNull(fixture.binding().getLease());
+            assertNull(fixture.binding().getOperationOwner());
+            fixture.jdbc.update("UPDATE ma_storage SET fence_operation_id = NULL WHERE tenant_id = 'tenant'"
+                    + " AND storage_id = 'workspace' AND fence_operation_id = 'migration'");
+
+            service.retryInitialWorkspaceRuntime("tenant", "harness").toCompletableFuture().join();
+            service.retryInitialWorkspaceRuntime("tenant", "harness").toCompletableFuture().join();
+            var ready = fixture.binding();
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            assertEquals(blocked.getBindingId(), ready.getBindingId());
+            assertEquals(blocked.getGeneration(), ready.getGeneration());
+            assertEquals(blocked.getProvisionSeed(), ready.getProvisionSeed());
+            assertEquals(blocked.getResourceHandle(), ready.getResourceHandle());
+            assertTrue(blocked.getProvisionSeed().matches(ready.getLease()));
+            assertEquals(1, ready.getAttestationGeneration());
+            assertEquals(List.of("attest", "attest", "attest"), fixture.events);
+            verify(client).provision(anyMap());
+            verify(client, times(6)).observe(anyMap());
+            verify(client, never()).reattach(anyMap());
+        }
+    }
+
+    private static String retryFailure(CompletionStage<?> operation) {
+        var error = assertThrows(CompletionException.class, () -> operation.toCompletableFuture().join());
+        return ((RuntimeBrokerException) error.getCause()).getCode();
     }
 
     @Test
@@ -545,6 +632,9 @@ class RuntimeExternalWorkspaceDrainTest {
         private RuntimeLifecycleAuthority cleanupAuthority;
         private CompletableFuture<Void> pendingAck;
         private boolean failAttestation;
+        private boolean mismatchedIncarnation;
+        private volatile CompletableFuture<Void> pendingAttestation;
+        private final CompletableFuture<Void> attestationStarted = new CompletableFuture<>();
         private final List<RuntimeProvisionSeed> provisionedSeeds = new ArrayList<>();
         private RuntimeBindingRecord stopped;
         private final JdbcRuntimeSessionRepository sessions;
@@ -556,6 +646,7 @@ class RuntimeExternalWorkspaceDrainTest {
         // The stopped-release ownership guard verifies the boot identity the real
         // provisioner derives from the registration, so the ensure step uses it.
         private final ExternalWorkspaceProvisioner bootIdentity;
+        private final RuntimeProvisioner brokerProvisioner;
         private final List<String> events = new ArrayList<>();
         private final List<RuntimeBindingRecord> forgottenBindings = new ArrayList<>();
         private boolean failAck;
@@ -623,8 +714,15 @@ class RuntimeExternalWorkspaceDrainTest {
                     return CompletableFuture.failedFuture(new RuntimeBrokerException(422,
                             "runtime_broker_attestation_conflict", "Original worker was not attested", false));
                 }
-                return CompletableFuture.completedFuture(new RuntimeAttestation(lease.getRuntimeInstanceId(), seed.getGatewayIncarnation(),
-                        lease.getLeaseId(), lease.getEpoch(), request.getScope(), seed.getProvisionRequestId(), request.getStorageId()));
+                var incarnation = mismatchedIncarnation ? "another-worker" : seed.getGatewayIncarnation();
+                var attestation = new RuntimeAttestation(lease.getRuntimeInstanceId(), incarnation,
+                        lease.getLeaseId(), lease.getEpoch(), request.getScope(), seed.getProvisionRequestId(), request.getStorageId());
+                var pending = pendingAttestation;
+                if (pending != null) {
+                    attestationStarted.complete(null);
+                    return pending.thenApply(ignored -> attestation);
+                }
+                return CompletableFuture.completedFuture(attestation);
             }
             public CompletionStage<Void> acquire(RuntimeLease lease, RuntimeSession session) { return CompletableFuture.completedFuture(null); }
             public CompletionStage<Boolean> release(RuntimeLease lease, RuntimeSession session) {
@@ -688,6 +786,10 @@ class RuntimeExternalWorkspaceDrainTest {
         }
 
         Fixture(DataSource source, String isolation) {
+            this(source, isolation, null);
+        }
+
+        Fixture(DataSource source, String isolation, ExternalRuntimeClient client) {
             ManagedSchema.initialize(source);
             this.source = fakeClockDataSource(source, clock);
             scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
@@ -701,7 +803,7 @@ class RuntimeExternalWorkspaceDrainTest {
             var manager = new DataSourceTransactionManager(this.source);
             ownership = new JdbcWorkspaceExecutionStore(jdbc, manager);
             var registrations = new ExternalStorageRegistrationStore(jdbc, manager);
-            bootIdentity = new ExternalWorkspaceProvisioner(new ExternalRuntimeClient() {
+            bootIdentity = new ExternalWorkspaceProvisioner(client == null ? new ExternalRuntimeClient() {
                 public CompletionStage<Map<String, Object>> provision(Map<String, Object> ignored) {
                     return CompletableFuture.failedFuture(new AssertionError("No allocation in drain fixture"));
                 }
@@ -711,7 +813,8 @@ class RuntimeExternalWorkspaceDrainTest {
                 public CompletionStage<Map<String, Object>> reattach(Map<String, Object> ignored) {
                     return CompletableFuture.failedFuture(new AssertionError("No reattach in drain fixture"));
                 }
-            }, registrations, "provider", Duration.ofSeconds(5));
+            } : client, registrations, "provider", Duration.ofSeconds(5));
+            brokerProvisioner = client == null ? provider : bootIdentity;
 
             // The control plane registers the EXTERNAL storage, materializes the
             // Workspace and pins the Session root before the broker may drain it;
@@ -739,9 +842,13 @@ class RuntimeExternalWorkspaceDrainTest {
             return newService(Duration.ofMinutes(1));
         }
         RuntimeBrokerService newService(Duration operationLease) {
+            return newService(operationLease, "broker");
+        }
+
+        RuntimeBrokerService newService(Duration operationLease, String owner) {
             return RuntimeBrokerTestAccess.service(
                     ignored -> CompletableFuture.completedFuture(scope),
-                    provider, transport, repository, sessions, executions, "broker",
+                    brokerProvisioner, transport, repository, sessions, executions, owner,
                     operationLease, Duration.ofMinutes(1), clock,
                     () -> UUID.randomUUID().toString());
         }

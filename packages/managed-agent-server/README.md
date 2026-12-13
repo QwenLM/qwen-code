@@ -1009,6 +1009,21 @@ Legacy registrations contain only the numeric device. Ordinary startup preserves
 
 ## Embedded Runtime Broker
 
+### Retry the first lease of a shared external Workspace Worker
+
+An authenticated Workspace operator can send
+`POST /v1/agents/sessions/{sessionId}/runtime/retry` without a request body.
+After a first startup observation blocked the binding, this action checks the
+original Worker using the retained seed and handle. Use it once the provider
+can verify that original Worker again. A `204` means the binding is already
+ready or now has its first lease. A `409` reports ineligible placement or
+unverified identity. A `503` means the check can be retried later, including
+when the HTTP wait ends before the Broker attempt finishes. This action does
+not submit a Turn, create a Worker, or reuse an earlier lease.
+
+See the [English design](../../docs/design/managed-external-workspace-first-lease-retry.md)
+and [Chinese design](../../docs/design/managed-external-workspace-first-lease-retry.zh-CN.md).
+
 ### Public foreground Shell admission
 
 Stored AgentDefinition Sessions keep their compiled profile and approval mode;

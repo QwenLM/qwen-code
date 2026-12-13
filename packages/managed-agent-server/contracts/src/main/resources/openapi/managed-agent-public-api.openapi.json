@@ -5651,6 +5651,56 @@
         }
       }
     },
+    "/v1/agents/sessions/{sessionId}/runtime/retry": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "post": {
+        "tags": ["Public Sessions"],
+        "operationId": "retryInitialWorkspaceRuntime",
+        "x-qwen-implementation-status": "implemented",
+        "description": "A Workspace operator can request re-attestation of the existing shared external Workspace Worker on an active Session before its first Runtime lease. The request has no body and creates no Turn or replacement Worker.",
+        "responses": {
+          "204": {
+            "description": "The existing Worker is ready, based on the binding snapshot or this attempt's attestation of the original Worker."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The Session or its original Worker was ineligible for retry, or the provider or Worker rejected its saved identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Worker is not ready, another retry is running, or the request timed out. The caller can retry later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/session-recovery/query": {
       "post": {
         "tags": ["WebShell"],

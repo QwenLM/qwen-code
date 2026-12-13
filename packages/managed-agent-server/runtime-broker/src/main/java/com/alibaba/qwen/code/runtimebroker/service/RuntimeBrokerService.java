@@ -367,6 +367,10 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         });
     }
 
+    public CompletionStage<Void> retryInitialWorkspaceRuntime(String tenantId, String harnessSessionId) {
+        return bindingProvisioning.recovery().retryForHarnessSession(sessionResolver, tenantId, harnessSessionId);
+    }
+
     public CompletionStage<RuntimeScope> capabilities(
             String harnessSessionId, RuntimeLifecycleAuthority authority) {
         return capabilitiesContext(harnessSessionId, authority).thenApply(HarnessSessionResolver.Capabilities::scope);
@@ -1797,19 +1801,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 .whenCompleteAsync((scope, error) -> {}, bindingProvisioning.tracing().tracer().inCurrentContext());
     }
 
-    private RuntimeProvisionRequest provisionRequest(
-            RuntimeScope scope, String harnessSessionId) {
-        try {
-            return provisioner.createRequest(scope,
-                    "session".equals(scope.getIsolationClass())
-                            ? harnessSessionId : null,
-                    harnessSessionId);
-        } catch (IllegalArgumentException exception) {
-            // A managed-context provisioner refuses a scope it cannot place,
-            // such as one without a storage ID, rather than fall back.
-            throw new RuntimeBrokerException(400, "runtime_placement_invalid",
-                    "Runtime placement is invalid", false, exception);
-        }
+    private RuntimeProvisionRequest provisionRequest(RuntimeScope scope, String harnessSessionId) {
+        return RuntimeBrokerSupport.provisionRequest(provisioner, scope, harnessSessionId);
     }
 
     private String nextExecutionId() {

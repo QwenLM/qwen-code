@@ -48,6 +48,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.concurrent.CompletionStage;
+
 @RestController
 @RequestMapping("/v1/agents/sessions")
 public class PublicAgentController {
@@ -158,6 +160,13 @@ public class PublicAgentController {
             @Valid @RequestBody RecoveryRecheckRequest request) {
         return ResponseEntity.accepted().body(recovery.recheck(tenant.tenantId(),
                 tenant.actorId(), sessionId, request.turnId()));
+    }
+
+    @PostMapping("/{sessionId}/runtime/retry")
+    public CompletionStage<ResponseEntity<Void>> retryInitialWorkspaceRuntime(TenantContext tenant,
+            @PathVariable String sessionId) {
+        return service.retryInitialWorkspaceRuntime(tenant.tenantId(), tenant.requireActorId(), sessionId)
+                .thenApply(ignored -> ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build());
     }
 
     @PatchMapping("/{sessionId}")
