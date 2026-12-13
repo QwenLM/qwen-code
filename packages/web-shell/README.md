@@ -93,9 +93,12 @@ Shell 执行。卡片区分执行、捕获与交付状态，面板按固定版�
 支持 `showSaveFilePicker` 的浏览器默认把下载流直接写入用户选择的文件。其他宿主
 可提供 `saveArtifact(artifact, { signal, openStream })` 回调，在用户操作中取得
 可写目标后调用 `openStream()`，再用带 `signal` 的 `pipeTo` 保存。导出的
-`ManagedArtifactSave` 定义这一接口。回调必须传播取消和失败，并保持背压；不要用
-`blob()`/`arrayBuffer()` 聚合完整下载，也不要把 token 放进 URL。没有流式保存能力
-时只提供有界读取，并明确显示下载不可用。
+`ManagedArtifactSave` 定义这一接口。自定义宿主回调必须传播取消和失败，并保持背压；
+不要用 `blob()`/`arrayBuffer()` 聚合无界下载，也不要把 token 放进 URL。在不支持
+`showSaveFilePicker` 且未提供自定义 `saveArtifact` 的浏览器中，Web Shell 仅对不超过
+16 MiB（`MAX_MANAGED_BROWSER_BLOB_DOWNLOAD_BYTES`）的产物提供受长度校验与取消控制的
+内存 Blob 回退下载；超过 16 MiB 的产物会保留分页阅读并提示需要流式保存能力。没有任意
+浏览器/宿主保存能力时则继续明确显示下载不可用。
 
 ## 最近会话排序
 
