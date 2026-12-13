@@ -42,7 +42,6 @@ const root = resolve(
 const TREE = 'tree.tgz';
 const HASHES = 'hashes.json';
 const splitOutputs = ['core', 'cli', 'web-shell'];
-const splitOutputsWithTests = new Set(['core', 'cli']);
 
 // Not built by the root build, as in scripts/build.js.
 const UNBUILT = new Set(['@qwen-code/mobile-mcp']);
@@ -110,10 +109,12 @@ export function hashWorkspaces(workspaces, files, includeTests = false) {
   // Longest directory first, so a nested workspace claims its own files.
   const byDir = [...workspaces].sort((a, b) => b.dir.length - a.dir.length);
   for (const { path, blob } of files) {
-    // The companion build typechecks and lints tests even in full CI.
+    // The companion checks tests. Tailwind scans Web Shell tests for CSS
+    // that web-templates embeds in the exported transcript.
     if (
       !includeTests &&
       isTestFile(path) &&
+      !path.startsWith('packages/web-shell/') &&
       !path.startsWith('packages/vscode-ide-companion/')
     )
       continue;
@@ -283,18 +284,16 @@ export async function main(argv) {
     const files = trackedFiles(argv[2]);
     const hashes = hashWorkspaces(workspaces, files, Boolean(scope));
     if (!scope && !argv[2] && process.env.QWEN_CI_KEYS_OUTPUT) {
-      // Core and CLI compile tests; Web Shell's build excludes them. Include
-      // test inputs only for workspaces whose build compiles them, without
-      // forcing a rebuild of every dependent.
+      // Core and CLI compile tests into dist without affecting dependents.
+      // Web Shell already includes its tests in the shared hash.
       const keys = Object.fromEntries(
         splitOutputs.map((dir) => {
           const name = workspaceName(workspaces, `packages/${dir}`);
+          if (dir === 'web-shell') return [dir, hashes[name]];
           const hash = createHash('sha256').update(hashes[name]);
-          if (splitOutputsWithTests.has(dir)) {
-            for (const { path, blob } of files) {
-              if (path.startsWith(`packages/${dir}/`) && isTestFile(path))
-                hash.update(`${path}\0${blob}\n`);
-            }
+          for (const { path, blob } of files) {
+            if (path.startsWith(`packages/${dir}/`) && isTestFile(path))
+              hash.update(`${path}\0${blob}\n`);
           }
           return [dir, hash.digest('hex')];
         }),

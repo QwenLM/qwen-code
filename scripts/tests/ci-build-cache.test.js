@@ -121,6 +121,27 @@ describe('ci-build-cache', () => {
     expect(changedBy('packages/cli/src/index.ts')).toEqual(['cli']);
   });
 
+  it('invalidates the exported transcript CSS when Tailwind scans a changed test', () => {
+    const graph = [
+      { name: 'web-shell', dir: 'packages/web-shell', deps: [] },
+      {
+        name: 'web-templates',
+        dir: 'packages/web-templates',
+        deps: ['web-shell'],
+      },
+    ];
+    const test = {
+      path: 'packages/web-shell/client/components/panels/EnvironmentPanel.css.test.ts',
+      blob: 'changed',
+    };
+    expect(
+      changedWorkspaces(
+        hashWorkspaces(graph, [test]),
+        hashWorkspaces(graph, []),
+      ),
+    ).toEqual(['web-shell', 'web-templates']);
+  });
+
   it('gives a nested workspace its own files', () => {
     expect(changedBy('packages/channels/base/nested/src/index.ts')).toEqual([
       'nested',
@@ -535,16 +556,14 @@ describe('ci-build-cache CLI', () => {
       expect(cliTestOnly.cli).not.toBe(testsOnly.cli);
       expect(cliTestOnly.core).toBe(testsOnly.core);
       expect(cliTestOnly['web-shell']).toBe(testsOnly['web-shell']);
-      // Web Shell's build excludes tests, so a test-only edit keeps its split
-      // output key intact while a production source edit invalidates it.
-      writeFileSync(
-        join(repo, 'packages/web-shell/src/app.test.tsx'),
-        '// changed web-shell test',
-      );
-      execFileSync('git', ['add', 'packages/web-shell/src/app.test.tsx'], {
-        cwd: repo,
-      });
-      expect(keys()).toEqual(cliTestOnly);
+      const webTest = 'packages/web-shell/client/App.custom-sidebar.test.tsx';
+      mkdirSync(dirname(join(repo, webTest)), { recursive: true });
+      writeFileSync(join(repo, webTest), '// -scale-x-100');
+      execFileSync('git', ['add', webTest], { cwd: repo });
+      const webTestOnly = keys();
+      expect(webTestOnly['web-shell']).not.toBe(cliTestOnly['web-shell']);
+      expect(webTestOnly.cli).toBe(cliTestOnly.cli);
+      expect(webTestOnly.core).toBe(cliTestOnly.core);
       writeFileSync(
         join(repo, 'packages/web-shell/src/index.ts'),
         '// changed web-shell source',
@@ -553,7 +572,7 @@ describe('ci-build-cache CLI', () => {
         cwd: repo,
       });
       const webSource = keys();
-      expect(webSource['web-shell']).not.toBe(cliTestOnly['web-shell']);
+      expect(webSource['web-shell']).not.toBe(webTestOnly['web-shell']);
       expect(webSource.core).toBe(cliTestOnly.core);
       expect(webSource.cli).toBe(cliTestOnly.cli);
       for (const dir of ['dist', 'packages/vscode-ide-companion/dist']) {
