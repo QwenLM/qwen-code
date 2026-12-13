@@ -74,6 +74,7 @@ import { normalizeDisabledToolList } from './normalizeDisabledTools.js';
 import type { LoadedSettings, Settings } from './settings.js';
 import { loadSettings, resolveToolMode, SettingScope } from './settings.js';
 import { getSettingsSchema } from './settingsSchema.js';
+import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import { resolveHookSettingsForConfig } from './hook-settings.js';
 import { createBundledMem0Server } from './mem0-settings.js';
 import { prepareBundledGeneratedUi } from './generated-ui-settings.js';
@@ -2329,6 +2330,14 @@ export async function loadCliConfig(
               (d): d is string => typeof d === 'string' && d.trim().length > 0,
             )
             .map((d) => d.trim()),
+    skillListingMode:
+      bareMode || safeMode
+        ? 'full'
+        : settings.skills?.listing === 'full'
+          ? 'full'
+          : settings.skills?.listing === 'names'
+            ? 'names'
+            : SKILL_SETTINGS_PROPERTIES.listing.default,
     disabledTools: disabledTools.length > 0 ? disabledTools : undefined,
     visibleTools: visibleTools.length > 0 ? visibleTools : undefined,
     eagerTools,

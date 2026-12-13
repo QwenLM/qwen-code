@@ -134,6 +134,31 @@ describe('SessionActionSheet', () => {
     expect(onRefreshPr).not.toHaveBeenCalled();
   });
 
+  it('keeps the disabled reason out of the touch action button accessible name', () => {
+    renderSheet({
+      actions: [
+        {
+          id: 'split',
+          label: 'Add to Split View',
+          disabled: true,
+          disabledTitle: 'This session is already open in Split View',
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+    const button = screen.getByRole('button', {
+      name: 'Add to Split View',
+      exact: true,
+    });
+    const reason = button.querySelector(
+      '[data-web-shell-action-disabled-reason]',
+    );
+    expect(reason?.textContent).toBe(
+      'This session is already open in Split View',
+    );
+    expect(reason?.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('renders embedded session details and action items inside the portal root', () => {
     const onPin = vi.fn();
     const onDelete = vi.fn();
@@ -435,6 +460,38 @@ describe('SessionActionSheet', () => {
       expect(document.activeElement).toBe(trigger);
     });
     trigger.remove();
+  });
+
+  it('skips empty groups and shows the current group and busy reason', () => {
+    renderSheet({
+      showDetails: false,
+      actions: [
+        { id: 'delete', label: 'Delete', destructive: true, onSelect: vi.fn() },
+        {
+          id: 'group',
+          label: 'Group',
+          trailingLabel: 'Work',
+          onSelect: vi.fn(),
+        },
+        {
+          id: 'copyLink',
+          label: 'Copy link',
+          disabled: true,
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+    expect(screen.getAllByRole('group').map((el) => el.textContent)).toEqual([
+      'Copy linkAction in progress',
+      'GroupWork',
+      'Delete',
+    ]);
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
+    expect(
+      screen
+        .getByRole('button', { name: 'Delete' })
+        .classList.contains('text-destructive'),
+    ).toBe(true);
   });
 
   it('renders disabled reasons visibly for disabled standard and destructive items', () => {
