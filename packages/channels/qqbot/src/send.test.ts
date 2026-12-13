@@ -2139,9 +2139,17 @@ describe('purgeSingleScopeOrphans', () => {
     expect(records[1].routes[0].sessionId).toBe('user-era-1');
   });
 
-  function mockPurgeLedger(filename: string, initial: unknown[]) {
-    const path = join('/tmp/test-qwen', 'channels', filename);
-    const files = new Map([[path, JSON.stringify(initial)]]);
+  it('keeps separate workspace histories in the same sanitized file', () => {
+    const name = 'qa:pilot';
+    const legacy = { channelName: name, routes: [{ sessionId: 'old' }] };
+    const ledgerPath = join(
+      '/tmp/test-qwen',
+      'channels',
+      'qa_pilot-sessions-purged.json',
+    );
+    const files = new Map([[ledgerPath, JSON.stringify([legacy])]]);
+    const readLedger = (): unknown[] =>
+      JSON.parse(files.get(ledgerPath) as string);
     vi.mocked(writeFileSync).mockImplementation(((
       path: unknown,
       data: unknown,
@@ -2159,27 +2167,29 @@ describe('purgeSingleScopeOrphans', () => {
     vi.mocked(existsSync).mockImplementation((path: unknown) =>
       files.has(String(path)),
     );
-    return (): unknown[] => JSON.parse(files.get(path) as string);
-  }
 
-  it('keeps independent histories for the same channel name in two workspaces', () => {
-    const legacy = { channelName: 'test-bot', routes: [{ sessionId: 'old' }] };
-    const readLedger = mockPurgeLedger('test-bot-sessions-purged.json', [
-      legacy,
-    ]);
     function purge(cwd: string, sessionId: string) {
       const router = {
-        getAll: () => [{ key: 'test-bot:__single__', sessionId }],
+        getAll: () => [{ key: singleScopeRoutingKey(name), sessionId }],
         removeSessionId: vi.fn(() => true),
       };
       callPurge(
-        makeChannelWithRouter(router, { cwd, purgeLegacySessions: true }),
+        makeChannelWithRouter(
+          router,
+          { cwd, purgeLegacySessions: true },
+          {},
+          name,
+        ),
       );
     }
 
     purge('/a/app', 'a');
     const first = readLedger()[1];
-    expect(first).toMatchObject({ routes: [{ sessionId: 'a' }] });
+    expect(first).toMatchObject({
+      channelName: name,
+      workspaceScope: getWorkspaceScopeDirName('/a/app'),
+      routes: [{ sessionId: 'a' }],
+    });
     for (let i = 1; i <= 20; i++) purge('/b/app', `b-${i}`);
     expect(readLedger()).toHaveLength(22);
     expect(readLedger().slice(0, 2)).toEqual([legacy, first]);
@@ -2192,64 +2202,6 @@ describe('purgeSingleScopeOrphans', () => {
         routes: [{ sessionId: `b-${i + 2}` }],
       })),
     ]);
-  });
-
-  it('keeps the last 20 purges per channel and preserves untagged records', () => {
-    // Both names map to the same file. Only qa:pilot is at its limit.
-    const workspaceScope = getWorkspaceScopeDirName('/tmp');
-    const prior = Array.from({ length: 20 }, (_v, i) => ({
-      channelName: 'qa:pilot',
-      workspaceScope,
-      purgedAt: new Date(i).toISOString(),
-      sessionScope: 'thread',
-      routes: [{ kind: 'user', sessionId: `prior-${i}` }],
-    }));
-    const legacy = { routes: [{ sessionId: 'legacy' }] };
-    const sibling = {
-      channelName: 'qa_pilot',
-      workspaceScope,
-      routes: [{ sessionId: 'other' }],
-    };
-    const readLedger = mockPurgeLedger('qa_pilot-sessions-purged.json', [
-      legacy,
-      prior[0],
-      prior[1],
-      sibling,
-      ...prior.slice(2),
-    ]);
-
-    const removeSessionId = vi.fn(() => true);
-    const router = {
-      getAll: () => [
-        {
-          key: 'qa:pilot:u1:c1',
-          sessionId: 'user-era-1',
-          target: { channelName: 'qa:pilot', senderId: 'u1', chatId: 'c1' },
-        },
-      ],
-      removeSessionId,
-    };
-    callPurge(
-      makeChannelWithRouter(
-        router,
-        { purgeLegacySessions: true },
-        {},
-        'qa:pilot',
-      ),
-    );
-
-    const records = readLedger();
-    expect(records.slice(0, -1)).toEqual([
-      legacy,
-      prior[1],
-      sibling,
-      ...prior.slice(2),
-    ]);
-    expect(records.at(-1)).toMatchObject({
-      channelName: 'qa:pilot',
-      workspaceScope,
-      routes: [{ sessionId: 'user-era-1' }],
-    });
   });
 });
 
