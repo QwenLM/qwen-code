@@ -2,7 +2,7 @@
 
 [English](skill-listing-on-demand.md) | [简体中文](skill-listing-on-demand.zh-CN.md)
 
-Status: implemented, unit-verified (1457 tests) · 2026-12-12 · branch `feat/skill-listing-on-demand` (base `origin/main` e5ec64a2). Headless E2E blocked by a pre-existing `origin/main` web-templates export-budget gate (unrelated); see `.qwen/e2e-tests/skill-listing-on-demand.md`.
+Status: implemented and verified (core 1471 + cli 779 unit tests, real SkillManager harness, and live `/context` before/after TUI screenshots) · 2026-12-13 · PR #20187, branch `feat/skill-listing-on-demand`.
 
 ## Problem statement
 
@@ -94,8 +94,8 @@ args}`; `validateToolParams` is **name-membership only** — no review gate.
 - Enum `'full' | 'names'`, **default `'names'`** (decision D2), `requiresRestart: true`.
 - Plumbing follows the existing `skills.*` template: `settingsSchema.ts` →
   `loadCliConfig` (`packages/cli/src/config/config.ts`) → `ConfigParameters`
-  - `Config.getSkillListingMode()` (`packages/core/src/config/config.ts`) →
-    regenerate `settings.schema.json` (`npm run generate:settings-schema`).
+  and `Config.getSkillListingMode()` (`packages/core/src/config/config.ts`) →
+  regenerate `settings.schema.json` (`npm run generate:settings-schema`).
 - `requiresRestart: true` because the prelude is built at session start; a
   mid-session flip would leave the resident snapshot out of step with the mode.
 
@@ -205,18 +205,24 @@ a new CI size pin.
 - `packages/cli/src/config/config.ts` — `loadCliConfig` mapping.
 - `packages/core/src/config/config.ts` — `ConfigParameters` + `getSkillListingMode`.
 - `packages/core/src/tools/skill-utils.ts` — renderer `namesOnly` +
-  `preserveOrder` modes; `searchSkillEntries` returning `{matched, dropped}`
-  (exact-spelling-first `select:`, whole comma-bearing names, unambiguous
-  case-insensitive fallback, quote-stripping, tokenized/normalized keywords,
-  truncation reporting).
+  `preserveOrder` modes; `searchSkillEntries` returning
+  `{matched, dropped, notFound}` (exact-spelling-first `select:`, whole
+  comma-bearing names, unambiguous case-insensitive fallback, quote-stripping,
+  tokenized/normalized keywords, over-cap vs not-found reporting).
 - `packages/core/src/core/environmentContext.ts` — `buildAvailableSkillsReminder`
   mode + guidance; two shape-specific bundled generated-UI entry patterns
-  (full / names) with live-membership shadow disambiguation.
+  (full / names) with lazily hoisted live-membership shadow disambiguation.
 - `packages/core/src/tools/skill.ts` — `query` param, validation, execute branch,
-  description sentence, sanitized query echo.
-- `settings.schema.json` — regenerated (byte-identical across the extraction).
+  description sentence, sanitized query echo and tag-escaped/bounded overflow
+  tails.
+- `packages/vscode-ide-companion/schemas/settings.schema.json` — regenerated
+  (byte-identical across the extraction).
+- `scripts/ts-file-size-ratchet.json` — lowered `settingsSchema.ts` pin to 5802.
 - Tests: `skill-utils.listing.test.ts` (new), `skill.test.ts`,
-  `environmentContext.test.ts`, core `config.test.ts`, cli `config.test.ts`.
+  `environmentContext.test.ts`, core `config.test.ts`, cli `config.test.ts`,
+  `settingsSchema.test.ts`, `contextCommand.test.ts`.
+- Docs: `docs/users/configuration/settings.md`, `docs/users/features/skills.md`,
+  and this design doc (EN + ZH).
 
 ## Constraints
 

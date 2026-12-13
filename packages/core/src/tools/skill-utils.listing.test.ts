@@ -62,14 +62,33 @@ describe('renderAvailableSkillsBlock names-only tier', () => {
 });
 
 describe('searchSkillEntries', () => {
-  it('select: returns exact entries (case-insensitive), in requested order', () => {
-    expect(searchSkillEntries(entries, 'select:pdf,review').matched).toEqual([
-      entries[2],
-      entries[0],
-    ]);
-    expect(searchSkillEntries(entries, 'select:PDF').matched).toEqual([
-      entries[2],
-    ]);
+  it('select: returns exact entries (case-insensitive), in requested order, with empty dropped', () => {
+    const exact = searchSkillEntries(entries, 'select:pdf,review');
+    expect(exact.matched).toEqual([entries[2], entries[0]]);
+    expect(exact.dropped).toEqual([]);
+
+    // Case-insensitive fallback must not report the resolved name as dropped or notFound.
+    const ci = searchSkillEntries(entries, 'select:PDF');
+    expect(ci.matched).toEqual([entries[2]]);
+    expect(ci.dropped).toEqual([]);
+    expect(ci.notFound).toEqual([]);
+
+    // Mixed-case duplicates of the same entry dedup without dropping the alias.
+    const dup = searchSkillEntries(entries, 'select:pdf,PDF');
+    expect(dup.matched).toEqual([entries[2]]);
+    expect(dup.dropped).toEqual([]);
+    expect(dup.notFound).toEqual([]);
+
+    // Lowercase habit against an uppercase catalog entry resolves cleanly.
+    const upper: AvailableSkillEntry = {
+      name: 'Deploy',
+      description: 'Deploy app',
+      level: 'project',
+    };
+    const lowerHit = searchSkillEntries([upper], 'select:deploy');
+    expect(lowerHit.matched).toEqual([upper]);
+    expect(lowerHit.dropped).toEqual([]);
+    expect(lowerHit.notFound).toEqual([]);
   });
 
   it('select:* returns the full catalog in stable sort order', () => {
@@ -81,15 +100,17 @@ describe('searchSkillEntries', () => {
       'mcp-prompt',
     ]);
     expect(all.dropped).toEqual([]);
+    expect(all.notFound).toEqual([]);
   });
 
-  it('select: dedups repeated names and reports unknown ones as dropped', () => {
-    const r = searchSkillEntries(entries, 'select:pdf,pdf,nope');
+  it('select: dedups repeated names and reports unknown ones in notFound (not dropped)', () => {
+    const r = searchSkillEntries(entries, 'select:pdf,pdf,nope,nope');
     expect(r.matched).toEqual([entries[2]]);
-    expect(r.dropped).toEqual(['nope']);
+    expect(r.dropped).toEqual([]);
+    expect(r.notFound).toEqual(['nope']);
   });
 
-  it('select: caps the list at 20 and reports the dropped names', () => {
+  it('select: caps the list at 20 and reports over-cap names without hiding case-variants', () => {
     const many: AvailableSkillEntry[] = Array.from({ length: 30 }, (_, i) => ({
       name: `s${i}`,
       description: 'd',
@@ -99,6 +120,35 @@ describe('searchSkillEntries', () => {
     const r = searchSkillEntries(many, query);
     expect(r.matched).toHaveLength(20);
     expect(r.dropped).toEqual(many.slice(20).map((e) => e.name));
+
+    // When both Deploy (#20, returned) and deploy (#21, past cap) exist,
+    // deploy must still be reported dropped (lowercased set diff would hide it).
+    const capCatalog: AvailableSkillEntry[] = [
+      ...Array.from({ length: 19 }, (_, i) => ({
+        name: `k${i}`,
+        description: 'd',
+        level: 'project' as const,
+      })),
+      { name: 'Deploy', description: 'upper', level: 'project' },
+      { name: 'deploy', description: 'lower' },
+    ];
+    const capRes = searchSkillEntries(
+      capCatalog,
+      `select:${capCatalog.map((e) => e.name).join(',')}`,
+    );
+    expect(capRes.matched).toHaveLength(20);
+    expect(capRes.matched[19].name).toBe('Deploy');
+    expect(capRes.dropped).toEqual(['deploy']);
+
+    // Two case-variants pointing to the same over-cap entry dedup to canonical.
+    const overDup = searchSkillEntries(
+      many,
+      `select:${many
+        .slice(0, 20)
+        .map((e) => e.name)
+        .join(',')},S20,s20`,
+    );
+    expect(overDup.dropped).toEqual(['s20']);
   });
 
   it('select: resolves exact spelling before case-insensitive fallback', () => {
@@ -121,7 +171,8 @@ describe('searchSkillEntries', () => {
     // No exact spelling and two case-variants: ambiguous, do not guess.
     const ambiguous = searchSkillEntries(fixture, 'select:DEPLOY');
     expect(ambiguous.matched).toEqual([]);
-    expect(ambiguous.dropped).toEqual(['DEPLOY']);
+    expect(ambiguous.dropped).toEqual([]);
+    expect(ambiguous.notFound).toEqual(['DEPLOY']);
   });
 
   it('select: honors a whole comma-bearing name before splitting', () => {
@@ -150,12 +201,12 @@ describe('searchSkillEntries', () => {
   });
 
   it('select: is case-insensitive and strips surrounding quotes per name', () => {
-    expect(searchSkillEntries(entries, 'Select:PDF').matched).toEqual([
-      entries[2],
-    ]);
-    expect(
-      searchSkillEntries(entries, 'select:"pdf",\'review\'').matched,
-    ).toEqual([entries[2], entries[0]]);
+    const ci = searchSkillEntries(entries, 'Select:PDF');
+    expect(ci.matched).toEqual([entries[2]]);
+    expect(ci.dropped).toEqual([]);
+    const quoted = searchSkillEntries(entries, 'select:"pdf",\'review\'');
+    expect(quoted.matched).toEqual([entries[2], entries[0]]);
+    expect(quoted.dropped).toEqual([]);
   });
 
   it('keywords match description and whenToUse', () => {
@@ -176,6 +227,11 @@ describe('searchSkillEntries', () => {
     const fixture = [pr, ...entries];
     expect(
       searchSkillEntries(fixture, 'pull request review').matched.map(
+        (e) => e.name,
+      ),
+    ).toEqual(['pr-review']);
+    expect(
+      searchSkillEntries(fixture, 'pull, request (review)').matched.map(
         (e) => e.name,
       ),
     ).toEqual(['pr-review']);

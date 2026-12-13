@@ -2,7 +2,7 @@
 
 [English](skill-listing-on-demand.md) | [简体中文](skill-listing-on-demand.zh-CN.md)
 
-状态：已实现、单元验证通过（1457 测试）· 2026-12-12 · 分支 `feat/skill-listing-on-demand`（基点 `origin/main` e5ec64a2）。Headless E2E 被 `origin/main` 自身的 web-templates 导出体积闸（无关）阻塞；见 `.qwen/e2e-tests/skill-listing-on-demand.md`。
+状态：已实现并验证（core 1471 + cli 779 单元测试、真实 SkillManager 夹具、真实 `/context` 改前/改后 TUI 截图）· 2026-12-13 · PR #20187，分支 `feat/skill-listing-on-demand`。
 
 ## 问题陈述
 
@@ -181,16 +181,22 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
 - `packages/cli/src/config/config.ts` —— `loadCliConfig` 映射。
 - `packages/core/src/config/config.ts` —— `ConfigParameters` + `getSkillListingMode`。
 - `packages/core/src/tools/skill-utils.ts` —— 渲染器 `namesOnly` + `preserveOrder`
-  模式；`searchSkillEntries` 返回 `{matched, dropped}`（exact-spelling 优先、整串含
-  逗号名、无歧义大小写回退、去引号、分词/规范化关键词、截断上报）。
+  模式；`searchSkillEntries` 返回 `{matched, dropped, notFound}`（exact-spelling
+  优先、整串含逗号名、无歧义大小写回退、去引号、分词/规范化关键词、超上限与未找到
+  分列上报）。
 - `packages/core/src/core/environmentContext.ts` —— `buildAvailableSkillsReminder`
   模式 + 指引；bundled generated-UI 两个按形状区分的 entry 正则（full / names）加
-  运行时成员资格 shadow 消歧。
+  惰性提升的运行时成员资格 shadow 消歧。
 - `packages/core/src/tools/skill.ts` —— `query` 参数、校验、execute 分支、描述句、
-  query 回显 sanitization。
-- `settings.schema.json` —— 重新生成（提取前后逐字节一致）。
+  query 回显 sanitization 以及 tag 转义/限长的溢出尾部。
+- `packages/vscode-ide-companion/schemas/settings.schema.json` —— 重新生成
+  （提取前后逐字节一致）。
+- `scripts/ts-file-size-ratchet.json` —— `settingsSchema.ts` 棘轮上限下调至 5802。
 - 测试：`skill-utils.listing.test.ts`（新增）、`skill.test.ts`、
-  `environmentContext.test.ts`、core `config.test.ts`、cli `config.test.ts`。
+  `environmentContext.test.ts`、core `config.test.ts`、cli `config.test.ts`、
+  `settingsSchema.test.ts`、`contextCommand.test.ts`。
+- 文档：`docs/users/configuration/settings.md`、`docs/users/features/skills.md`
+  及本设计文档（中英）。
 
 ## 约束
 

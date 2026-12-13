@@ -386,12 +386,14 @@ function stripMatchingQuotes(s: string): string {
 }
 
 /** Result of an on-demand query: matched entries in relevance/request order,
- * plus the requested names that were not returned (over-cap, unresolved, or
- * ambiguous) so the caller can tell the model to follow up (tool_search-style).
+ * valid matches omitted by the 20-result cap (`dropped`, which a follow-up
+ * query will return), and requested `select:` names that matched no single
+ * entry (`notFound`: missing or case-ambiguous).
  */
 export interface SkillQueryResult {
   matched: AvailableSkillEntry[];
   dropped: string[];
+  notFound: string[];
 }
 
 // Strip matching quotes and edge punctuation so "'pdf'" / "pdf." normalize to
@@ -423,51 +425,89 @@ export function searchSkillEntries(
       return {
         matched: [...entries].sort(compareSkillEntries),
         dropped: [],
+        notFound: [],
       };
+    }
+    const exactByName = new Map<string, AvailableSkillEntry>();
+    const lowerByName = new Map<string, AvailableSkillEntry[]>();
+    for (const entry of entries) {
+      if (exactByName.has(entry.name)) continue;
+      exactByName.set(entry.name, entry);
+      const lower = entry.name.toLowerCase();
+      const bucket = lowerByName.get(lower);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        lowerByName.set(lower, [entry]);
+      }
     }
     // A command name may itself contain commas; honor the whole selector as a
     // single name before splitting on ','.
     const whole = stripMatchingQuotes(selector);
-    const wholeEntry = entries.find((entry) => entry.name === whole);
-    if (wholeEntry) return { matched: [wholeEntry], dropped: [] };
+    const wholeEntry = exactByName.get(whole);
+    if (wholeEntry) return { matched: [wholeEntry], dropped: [], notFound: [] };
+
     const resolved: AvailableSkillEntry[] = [];
-    const requested: string[] = [];
+    const resolvedSet = new Set<AvailableSkillEntry>();
+    const segments: Array<{
+      name: string;
+      entry: AvailableSkillEntry | undefined;
+    }> = [];
     for (const raw of selector.split(',')) {
       const name = stripMatchingQuotes(raw.trim());
       if (!name) continue;
-      requested.push(name);
-      let entry = entries.find((candidate) => candidate.name === name);
+      let entry = exactByName.get(name);
       if (!entry) {
-        const variants = entries.filter(
-          (candidate) => candidate.name.toLowerCase() === name.toLowerCase(),
-        );
-        if (variants.length === 1) entry = variants[0];
+        const variants = lowerByName.get(name.toLowerCase());
+        if (variants?.length === 1) entry = variants[0];
       }
-      if (entry && !resolved.includes(entry)) resolved.push(entry);
+      segments.push({ name, entry });
+      if (entry && !resolvedSet.has(entry)) {
+        resolvedSet.add(entry);
+        resolved.push(entry);
+      }
     }
     const matched = resolved.slice(0, MAX_SKILL_QUERY_RESULTS);
-    const matchedNames = new Set(matched.map((entry) => entry.name));
-    return {
-      matched,
-      dropped: requested.filter((name) => !matchedNames.has(name)),
-    };
+    const matchedSet = new Set(matched);
+    const dropped: string[] = [];
+    const droppedSet = new Set<string>();
+    const notFound: string[] = [];
+    const notFoundSet = new Set<string>();
+    for (const { name, entry } of segments) {
+      if (entry && matchedSet.has(entry)) continue;
+      if (entry) {
+        if (!droppedSet.has(entry.name)) {
+          droppedSet.add(entry.name);
+          dropped.push(entry.name);
+        }
+      } else if (!notFoundSet.has(name)) {
+        notFoundSet.add(name);
+        notFound.push(name);
+      }
+    }
+    return { matched, dropped, notFound };
   }
-  if (trimmed.length === 0) return { matched: [], dropped: [] };
+  if (trimmed.length === 0) return { matched: [], dropped: [], notFound: [] };
   const raw = trimmed.toLowerCase();
-  const tokens = normalizeNeedle(trimmed).split(/\s+/).filter(Boolean);
+  const tokens = stripMatchingQuotes(trimmed)
+    .split(/\s+/)
+    .map(normalizeNeedle)
+    .filter(Boolean);
   const nameHay = (entry: AvailableSkillEntry) => entry.name.toLowerCase();
   const hay = (entry: AvailableSkillEntry) =>
     `${entry.name} ${entry.description} ${entry.whenToUse ?? ''}`.toLowerCase();
-  const rankWith = (predicate: (entry: AvailableSkillEntry) => boolean) =>
-    entries
-      .map((entry) => ({
-        entry,
-        rank: predicate(entry) ? (nameHay(entry).includes(raw) ? 0 : 1) : -1,
-      }))
-      .filter((ranked) => ranked.rank >= 0);
   // Raw contiguous needle first (names ending in '.' still resolve), then
   // whitespace-tokenized all-tokens match for multi-word / punctuated queries.
-  let ranked = rankWith((entry) => hay(entry).includes(raw));
+  let ranked = entries
+    .map((entry) => ({
+      entry,
+      rank: hay(entry).includes(raw)
+        ? nameHay(entry).includes(raw)
+          ? 0
+          : 1
+        : -1,
+    }))
+    .filter((r) => r.rank >= 0);
   if (ranked.length === 0 && tokens.length > 0) {
     ranked = entries
       .map((entry) => {
@@ -485,6 +525,7 @@ export function searchSkillEntries(
   return {
     matched: ranked.slice(0, MAX_SKILL_QUERY_RESULTS).map((r) => r.entry),
     dropped: ranked.slice(MAX_SKILL_QUERY_RESULTS).map((r) => r.entry.name),
+    notFound: [],
   };
 }
 

@@ -347,27 +347,47 @@ const BUNDLED_GENERATED_UI_SKILL_NAMES_ENTRY = new RegExp(
 // collect dedups by name (project > user > extension > bundled), so a
 // non-bundled skill named like the bundled generated-ui skill shadows it and is
 // the only entry the listing renders. In the names-only tier the skeleton has
-// no <location>, so live membership is the only way to tell them apart.
+// no <location>, so live membership is the only way to tell them apart. When
+// bundled generated-ui is absent/disabled, a same-named model-invocable command
+// can also occupy the bare skeleton slot.
 function bundledGeneratedUiShadowed(config: Config): boolean {
-  return (
-    config
-      .getSkillManager()
-      ?.getCachedSkills?.()
-      ?.some(
-        (entry) =>
-          entry.name === BUNDLED_GENERATED_UI_SKILL &&
-          entry.level !== 'bundled',
-      ) ?? false
+  const cached = config.getSkillManager()?.getCachedSkills?.();
+  if (
+    cached?.some(
+      (entry) =>
+        entry.name === BUNDLED_GENERATED_UI_SKILL && entry.level !== 'bundled',
+    )
+  ) {
+    return true;
+  }
+  const hasBundled = cached?.some(
+    (entry) =>
+      entry.name === BUNDLED_GENERATED_UI_SKILL && entry.level === 'bundled',
   );
+  if (!hasBundled) {
+    const commands = config.getModelInvocableCommandsProvider?.()?.();
+    if (commands?.some((cmd) => cmd.name === BUNDLED_GENERATED_UI_SKILL)) {
+      return true;
+    }
+  }
+  return false;
 }
 
-export function omitBundledGeneratedUiSkill(part: Part, config?: Config): Part {
+export function omitBundledGeneratedUiSkill(
+  part: Part,
+  config: Config,
+  isShadowed?: () => boolean,
+): Part {
   const text = part.text;
   if (!text || !isSkillListingReminder(text)) return part;
   let filtered = text.replace(BUNDLED_GENERATED_UI_SKILL_FULL_ENTRY, '');
   // Scrub the names-only skeleton only when it is the bundled entry; a
-  // shadowing user/project skill of the same name stays available.
-  if (!config || !bundledGeneratedUiShadowed(config)) {
+  // shadowing user/project skill of the same name stays available. Check the
+  // regex first so full-tier histories never scan cached skills.
+  if (
+    BUNDLED_GENERATED_UI_SKILL_NAMES_ENTRY.test(filtered) &&
+    !(isShadowed ? isShadowed() : bundledGeneratedUiShadowed(config))
+  ) {
     filtered = filtered.replace(BUNDLED_GENERATED_UI_SKILL_NAMES_ENTRY, '');
   }
   return filtered === text ? part : { ...part, text: filtered };
@@ -383,7 +403,7 @@ function isStandaloneReminder(content: Content): boolean {
 
 function hasCurrentBundledGeneratedUiAnnouncement(
   history: Content[],
-  config: Config,
+  isShadowed: () => boolean,
 ): boolean {
   for (let index = history.length - 1; index >= 0; index--) {
     const content = history[index];
@@ -405,10 +425,7 @@ function hasCurrentBundledGeneratedUiAnnouncement(
         if (BUNDLED_GENERATED_UI_SKILL_FULL_ENTRY.test(text)) return true;
         // A names-only skeleton counts as the bundled announcement only when
         // no same-named non-bundled skill shadows it.
-        if (
-          BUNDLED_GENERATED_UI_SKILL_NAMES_ENTRY.test(text) &&
-          !bundledGeneratedUiShadowed(config)
-        )
+        if (BUNDLED_GENERATED_UI_SKILL_NAMES_ENTRY.test(text) && !isShadowed())
           return true;
       }
     }
@@ -422,20 +439,26 @@ export function projectBundledGeneratedUiSkill(
 ): Content[] {
   if (!config.getBundledGeneratedUiSkillsDir?.()) return history;
 
+  // Hoist the shadow check lazily so a single projection pass scans cached
+  // skills at most once, and full-tier histories (no names skeleton) never scan.
+  let shadowed: boolean | undefined;
+  const isShadowed = () => (shadowed ??= bundledGeneratedUiShadowed(config));
+
   if (!config.getBundledGeneratedUiStatus().enabled) {
     return history.map((content) =>
       isStandaloneReminder(content)
         ? {
             ...content,
             parts: content.parts?.map((part) =>
-              omitBundledGeneratedUiSkill(part, config),
+              omitBundledGeneratedUiSkill(part, config, isShadowed),
             ),
           }
         : content,
     );
   }
 
-  if (hasCurrentBundledGeneratedUiAnnouncement(history, config)) return history;
+  if (hasCurrentBundledGeneratedUiAnnouncement(history, isShadowed))
+    return history;
   const manager = config.getSkillManager();
   const skill = manager
     ?.getCachedSkills()

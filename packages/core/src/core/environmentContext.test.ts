@@ -1886,6 +1886,87 @@ describe('projectBundledGeneratedUiSkill', () => {
     getBundledGeneratedUiStatus.mockReturnValue({ enabled: true });
     expect(projectBundledGeneratedUiSkill(history, config)).toBe(history);
   });
+
+  it('scans cached skills at most once per names-mode projection pass and never on full-tier histories', async () => {
+    const bundled: AvailableSkillEntry = {
+      name: 'generated-ui',
+      description: 'Render cards',
+      level: 'bundled',
+    };
+    const shadow: AvailableSkillEntry = {
+      name: 'generated-ui',
+      description: 'Project skill',
+      level: 'project',
+    };
+    const getCachedSkills = vi.fn().mockReturnValue([shadow]);
+    const getSkillManager = vi.fn().mockReturnValue({ getCachedSkills });
+    const getBundledGeneratedUiStatus = vi.fn().mockReturnValue({
+      enabled: false,
+    });
+    const makeCfg = (mode: 'full' | 'names') =>
+      ({
+        getSkillManager,
+        getBundledGeneratedUiStatus,
+        getBundledGeneratedUiSkillsDir: () => '/bundled',
+        getSkillListingMode: () => mode,
+      }) as unknown as Config;
+
+    // Full-tier history: disable scrub never calls getSkillManager.
+    vi.mocked(collectAvailableSkillEntries).mockResolvedValueOnce({
+      availableSkills: [],
+      pendingConditionalSkillNames: new Set(),
+      modelInvocableCommands: [],
+      entries: [bundled],
+    });
+    const fullStored = (await buildAvailableSkillsReminder(makeCfg('full')))!
+      .reminder;
+    getSkillManager.mockClear();
+    getCachedSkills.mockClear();
+    projectBundledGeneratedUiSkill(
+      [userText(fullStored), userText(fullStored)],
+      makeCfg('full'),
+    );
+    expect(getSkillManager).not.toHaveBeenCalled();
+
+    // Names-tier history with two reminders: scans cached skills once per pass.
+    vi.mocked(collectAvailableSkillEntries).mockResolvedValueOnce({
+      availableSkills: [],
+      pendingConditionalSkillNames: new Set(),
+      modelInvocableCommands: [],
+      entries: [shadow],
+    });
+    const namesStored = (await buildAvailableSkillsReminder(makeCfg('names')))!
+      .reminder;
+    getCachedSkills.mockClear();
+    projectBundledGeneratedUiSkill(
+      [userText(namesStored), userText(namesStored)],
+      makeCfg('names'),
+    );
+    expect(getCachedSkills).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a same-named model-invocable command when bundled generated-ui is absent (names mode)', async () => {
+    const cmd: AvailableSkillEntry = {
+      name: 'generated-ui',
+      description: 'MCP prompt command',
+    };
+    const config = {
+      getSkillManager: () => ({ getCachedSkills: () => [] }),
+      getModelInvocableCommandsProvider: () => () => [cmd],
+      getBundledGeneratedUiStatus: () => ({ enabled: false }),
+      getBundledGeneratedUiSkillsDir: () => '/bundled',
+      getSkillListingMode: () => 'names',
+    } as unknown as Config;
+    vi.mocked(collectAvailableSkillEntries).mockResolvedValueOnce({
+      availableSkills: [],
+      pendingConditionalSkillNames: new Set(),
+      modelInvocableCommands: [cmd],
+      entries: [cmd],
+    });
+    const stored = (await buildAvailableSkillsReminder(config))!.reminder;
+    const history = [userText(stored), userText('Resume work')];
+    expect(projectBundledGeneratedUiSkill(history, config)).toEqual(history);
+  });
 });
 
 describe('isSkillListingReminder (#12235)', () => {
