@@ -1,0 +1,90 @@
+# Decompose `packages/cli/src/serve/routes/session.ts` into Domain Route Modules
+
+[English](2026-12-13-split-serve-session-routes.md) | [简体中文](2026-12-13-split-serve-session-routes.zh-CN.md)
+
+## Status and scope
+
+- Status: In progress — **PR 1** (worktree ownership, worktree handoff, transcript/export routes, shared helper foundation, and route-table parity guard) implemented; **PR 2–5** planned as follow-up extractions.
+- Date: 2026-12-13
+- Baseline: `origin/main` `ab4b5d675d7d` (`packages/cli/src/serve/routes/session.ts` at 14,149 lines against ratchet ceiling 14,198; 49 lines of headroom).
+- Scope: `packages/cli/src/serve/routes/session.ts` and new internal domain route modules under `packages/cli/src/serve/routes/session/`.
+
+## Problem
+
+`packages/cli/src/serve/routes/session.ts` is pinned in `scripts/ts-file-size-ratchet.json` (ceiling 14,198 lines, threshold 5,000 lines). Although 16 small helper/sub-route files (`session-*.ts`) have been extracted over time, `registerSessionRoutes()` still spans ~13,460 lines in a single function registering 131 Express routes (including nested sub-registrars) alongside ~2,000 lines of closure helpers.
+
+Because every session-related daemon PR touches this file and ratchet ceilings only move downward, routine bugfixes and features repeatedly hit the file-size gate in `Lint & Static`, forcing emergency piecemeal extractions (such as `#20305` and the follow-up import fix `#20290`).
+
+At the same time, `packages/cli/src/serve/server.ts` is itself near its ratchet ceiling (`4,942 / 4,962`, 20 lines of headroom) and explicitly documents that new session route registrations must not be moved up into `createServeApp`.
+
+## Goals and non-goals
+
+Goals:
+
+- Break `registerSessionRoutes()` into cohesive, domain-scoped modules under `packages/cli/src/serve/routes/session/` so every resulting module stays well below 1,500 lines (comfortably under both the current 5,000-line ratchet threshold and future tightening targets).
+- Preserve `packages/cli/src/serve/routes/session.ts` as a thin compatibility facade keeping the exact `registerSessionRoutes(app, deps)` signature, return value (`{ resolveSubagentSessionRuntime }`), and testing exports (`workspaceTranscriptCursorExceedsLimitForTesting`, `serializeWorkspaceTranscriptResponseForTesting`), requiring zero edits to `packages/cli/src/serve/server.ts` or existing route-integration tests.
+- Keep behavior, HTTP status/error contracts, route ownership/trust enforcement, middleware (`mutate` / `mutate({ strict: true })`), and Express route registration order 100% identical.
+- Land the decomposition in small, zero-behavior-change PRs to minimize merge-queue conflicts and avoid losing concurrent upstream edits to `routes/session.ts`.
+
+Non-goals:
+
+- Changing any REST endpoint contract, status code, error code, ownership policy, or payload schema.
+- Refactoring `packages/cli/src/acp-integration/session/Session.ts` (tracked separately).
+- Moving route registrations into `packages/cli/src/serve/server.ts`.
+
+## Design
+
+### Closure state ownership audit
+
+An AST dependency audit of `registerSessionRoutes()` shows that only 7 stateful closure structures exist across the entire file, and 5 of them are strictly private to a single domain and can move completely inside their owning module:
+
+| Closure state                                                                                           | Consumers                                                             | Ownership                                                |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------- |
+| `transcriptCursorMasterKey`, `transcriptCursorCodecs`, `transcriptCursorCodecByRuntime`                 | Transcript / tool-calls / turn-index / turn-hooks routes              | Private to `session/transcript-routes.ts`                |
+| `workspaceArtifactCaches` / `artifactCache`                                                             | Artifact library routes                                               | Private to future `session/artifact-routes.ts`           |
+| `skillPreparations`                                                                                     | `POST /session/:id/prompt`                                            | Private to future `session/prompt-attachment-routes.ts`  |
+| `restartRecoveryCache` (including `addAppDrain`)                                                        | `POST /sessions/recovery`                                             | Private to future `session/discovery-recovery-routes.ts` |
+| `btwStreams`                                                                                            | BTW stream routes                                                     | Private to future `session/turn-control-routes.ts`       |
+| `requestedSessionIdAdmission`                                                                           | `POST /session`, `/session/:id/branch`, `/sessions/recovery/continue` | Shared dependency                                        |
+| `activeBranchSessions`, `inFlightBranchWorkspaces`, `clearBranchSessionEntry`, `rollbackBranchCreation` | `POST /session` (write/rollback) and `move`/`delete` (cleanup)        | Shared branch-session tracker                            |
+
+Only one cross-domain handler delegation exists: `POST /session/:id/worktree-restore` delegates its final load step to `restoreSessionHandler('load', fields, worktreeRestoreHandoff)(req, res)`. Passing `restoreSessionHandler` explicitly into the worktree ownership registrar avoids circular dependencies.
+
+### Target module layout
+
+All extracted internal modules live under `packages/cli/src/serve/routes/session/` (`kebab-case.ts`, ESM with `.js` import specifiers, direct core subpath imports; recursively scanned by `scripts/ts-file-size-ratchet.mjs`):
+
+1. **PR 1 (implemented in this change)**:
+   - `session/shared.ts`: pure helpers shared by two or more modules (`isValidGitBranchName`, `isSessionNotFoundError`, `sendConversationRuntimeError`) and shared multi-consumer callback types (`CaptureRuntimeGenerationAssertion`, `ResolveRuntimeForSessionRestore`, `RunOwnerRuntimeActivity`).
+   - `session/worktree-ownership-routes.ts`: `createWorktreeOwnershipTargetResolver` plus `POST /session/:id/worktree-reset`, `POST /session/:id/worktree-restore`, and `POST /session/:id/worktree-branch`.
+   - `session/worktree-handoff-routes.ts`: `POST /session/:id/worktree-handoff` and its `HANDOFF_RESTORE_NOTE_*` constants (imports `createWorktreeOwnershipTargetResolver` directly from `worktree-ownership-routes.ts`).
+   - `session/transcript-routes.ts`: private cursor-codec cache, `redactSdkSurfaceEvent`, `withRequestAbortSignal`, `readDaemonLocalTranscriptPage`, `handleSessionExport`, `workspaceTranscriptCursorExceedsLimit`, nested `registerAgentTranscriptRoute`, and the 10 transcript/export/tool-calls/turn-hooks/turn-index routes.
+   - `packages/cli/src/serve/routes/session-route-table.test.ts`: golden registration guard asserting all 131 routes in exact order, handler count, and `mutate` mode (`none` / `default` / `strict`).
+   - `scripts/ts-file-size-ratchet.json`: lower the `packages/cli/src/serve/routes/session.ts` ceiling to match the reduced line count.
+
+2. **PR 2 (planned)**: `session/topology-routes.ts` (`move`, `subagents`, `branch`, `side-task`, `fork`, `sub-sessions`, `cd`, `retirements`) and `session/discovery-recovery-routes.ts` (`sessions`, `sessions/search`, `live-state`, `sessions/recovery`, `recovery/continue`, `session-info` with private `restartRecoveryCache`).
+3. **PR 3 (planned)**: `session/prompt-attachment-routes.ts` (`attachment-uploads`, `attachments`, `prompt`, `generate`, `heartbeat`, `detach`, `cancel` with private `skillPreparations`), `session/artifact-routes.ts` (`artifact-library`, `/session/:id/artifacts/*` with private `workspaceArtifactCaches`), and `session/inspection-routes.ts` (`status`, `context`, `context-usage`, `stats`, `supported-commands`, `tasks`, `agents`, `agent-trace`, `saved-workflows`, `lsp`, `mcp-app`, `generated-ui`, `resources`, `hooks`, `sources`, `goal`, `continue`).
+4. **PR 4 (planned)**: `session/organization-batch-routes.ts` (`DELETE /session/:id`, batch `delete`/`archive`/`unarchive`, `metadata`, `organization`, `session-groups`) and `session/turn-control-routes.ts` (`model`, `feedback`, `config-option`, `recap`, `mod-row`, `btw` with private `btwStreams`, `mid-turn-messages`, `pending-prompts`, `turns/current`, `turns/:promptId`, `shell`, `message-groups`, `messages/delete`, `rewind`, `approval-mode`, `language`).
+5. **PR 5 (planned)**: extract shared runtime/ownership resolvers (`session/runtime-resolvers.ts`) and `session/lifecycle-routes.ts` (`POST /session`, `/load`, `/resume`), shrinking `routes/session.ts` to a ~150-line facade and removing its pin from `scripts/ts-file-size-ratchet.json`.
+
+### Route ownership and ordering invariants
+
+- Every extracted route continues to run through the exact ownership/trust resolvers defined by `registerSessionRoutes` (`resolveRuntimeForSessionRestore`, `runOwnerRuntimeActivity`, `resolveQualifiedSessionTarget`, `resolveQualifiedSessionRuntime`, `resolveTranscriptSessionRuntime`, `captureRuntimeGenerationAssertion`), never introducing bare `workspaceRegistry` lookups or primary-runtime fallbacks.
+- Each sub-registrar is invoked at the exact line position previously occupied by its inline routes inside `registerSessionRoutes`, preserving the 131-route registration order verbatim (including order-sensitive pairs such as `GET /session/:id/turns/current` before `GET /session/:id/turns/:promptId`).
+- Each sub-registrar takes a narrow dependency interface containing only the fields it actually reads (no speculative or dead options).
+
+## Constraints and risks
+
+- **Merge-conflict fidelity**: while `routes/session.ts` is being decomposed across PR 1–5, concurrent PRs may edit lines being moved. Keeping each PR strictly move-only (no logic edits mixed in) and splitting by cohesive domains minimizes overlap and makes conflict resolution mechanical.
+- **Explicit type annotations on extracted functions**: extracting typed closures across module boundaries can drop inferred return/parameter types (`TS7022` / implicit `any`). Every extracted function keeps explicit TypeScript signatures, verified via `npm run build && npm run typecheck`.
+- **Import cleanup without missing symbols**: removing moved blocks from `routes/session.ts` must never drop an import still referenced by remaining routes (as happened in `#20290`). Full workspace `build` and `typecheck` catch any missing symbol immediately.
+
+## Verification and acceptance criteria
+
+For PR 1 (and repeated for each follow-up PR):
+
+1. `packages/cli/src/serve/routes/session-route-table.test.ts` passes, verifying all 131 routes match the pre-split `(method, path, handlers, mutate)` order and that `registerSessionRoutes` and both `*ForTesting` exports remain intact.
+2. Existing route suites pass without modification: `session-worktree-reset.test.ts`, `session-worktree-restore.test.ts`, `session-worktree-branch.test.ts`, `session-worktree-handoff.test.ts`, `session-worktree-custom-root.test.ts`, `session-persisted-index-trust.test.ts`, `session-pr-refresh-route.test.ts`, `session-telemetry.test.ts`, `multi-workspace-sessions.test.ts`, `server/session-list-worktree-workspace.test.ts`, and `server/telemetry-catalog.test.ts`.
+3. `npm run build && npm run typecheck` passes cleanly across all workspace packages.
+4. `node scripts/ts-file-size-ratchet.mjs` and `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` pass, with `scripts/ts-file-size-ratchet.json` lowered for `packages/cli/src/serve/routes/session.ts` and every new module under 1,500 lines.
+5. ESLint and Prettier pass on all added and modified files.

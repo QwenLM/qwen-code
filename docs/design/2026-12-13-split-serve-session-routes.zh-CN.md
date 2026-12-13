@@ -1,0 +1,90 @@
+# 将 `packages/cli/src/serve/routes/session.ts` 按业务域拆分为子路由模块
+
+[English](2026-12-13-split-serve-session-routes.md) | [简体中文](2026-12-13-split-serve-session-routes.zh-CN.md)
+
+## 状态与范围
+
+- 状态：进行中 —— **PR 1**（worktree 所有权操作、worktree handoff、transcript/export 路由、共享辅助底座及路由表等价守卫）已实施；**PR 2–5** 作为后续纯搬运拆分计划推进。
+- 日期：2026-12-13
+- 基线：`origin/main` `ab4b5d675d7d`（`packages/cli/src/serve/routes/session.ts` 共 14,149 行，棘轮上限 14,198 行，仅剩 49 行余量）。
+- 范围：`packages/cli/src/serve/routes/session.ts` 及 `packages/cli/src/serve/routes/session/` 下新建的内部域路由模块。
+
+## 问题背景
+
+`packages/cli/src/serve/routes/session.ts` 在 `scripts/ts-file-size-ratchet.json` 中被钉住（上限 14,198 行，新文件门槛 5,000 行）。尽管此前已陆续抽出 16 个较小的 `session-*.ts` 辅助与子路由文件，核心函数 `registerSessionRoutes()` 仍长达约 13,460 行，在单个函数体内注册了 131 条 Express 路由（含嵌套子注册器）并包裹约 2,000 行闭包辅助函数。
+
+由于大量 daemon 会话功能与修复 PR 都会改动此文件，且棘轮上限只降不升，日常 PR 频繁在 `Lint & Static` 阶段撞上文件体积门禁，被迫反复做零星应急抽离（例如 `#20305` 及随后补导入的 `#20290`）。
+
+与此同时，`packages/cli/src/serve/server.ts` 自身也已逼近棘轮上限（`4,942 / 4,962`，余量 20 行），并在源码中明确注释不能继续把新会话路由注册移入 `createServeApp`。
+
+## 目标与非目标
+
+目标：
+
+- 将 `registerSessionRoutes()` 按业务域拆分为位于 `packages/cli/src/serve/routes/session/` 下的高内聚内部模块，使每个模块的体积稳定控制在 1,500 行以内（同时远低于当前 5,000 行门槛及未来收紧目标）。
+- 保留 `packages/cli/src/serve/routes/session.ts` 作为薄兼容入口（facade），对外维持完全一致的 `registerSessionRoutes(app, deps)` 签名、返回值（`{ resolveSubagentSessionRuntime }`）及测试导出（`workspaceTranscriptCursorExceedsLimitForTesting`、`serializeWorkspaceTranscriptResponseForTesting`），无需修改 `packages/cli/src/serve/server.ts` 或既有路由集成测试。
+- 100% 保持既有行为、HTTP 状态码与错误契约、路由所有权/信任边界校验、中间件（`mutate` / `mutate({ strict: true })`）以及 Express 路由注册顺序不变。
+- 采用多批纯搬运（零行为变更）小 PR 渐进落地，降低合并队列冲突面，避免合并并行上游改动时静默丢失补丁。
+
+非目标：
+
+- 修改任何 REST 接口契约、状态码、错误码、所有权策略或响应数据结构。
+- 重构 `packages/cli/src/acp-integration/session/Session.ts`（单独规划跟踪）。
+- 将子路由注册搬回 `packages/cli/src/serve/server.ts`。
+
+## 设计方案
+
+### 闭包状态归属审计
+
+对 `registerSessionRoutes()` 的 AST 依赖审计表明，全文件仅有 7 组带状态的闭包变量，其中 5 组严格私有于单一业务域，拆出后可直接私有下沉进各自模块：
+
+| 闭包状态                                                                                                | 真实消费方                                                            | 归属方式                                            |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------- |
+| `transcriptCursorMasterKey`、`transcriptCursorCodecs`、`transcriptCursorCodecByRuntime`                 | Transcript / tool-calls / turn-index / turn-hooks 路由                | 私有化至 `session/transcript-routes.ts`             |
+| `workspaceArtifactCaches` / `artifactCache`                                                             | Artifact Library 路由                                                 | 私有化至后续 `session/artifact-routes.ts`           |
+| `skillPreparations`                                                                                     | `POST /session/:id/prompt`                                            | 私有化至后续 `session/prompt-attachment-routes.ts`  |
+| `restartRecoveryCache`（含 `addAppDrain` 清理）                                                         | `POST /sessions/recovery`                                             | 私有化至后续 `session/discovery-recovery-routes.ts` |
+| `btwStreams`                                                                                            | BTW 流式路由                                                          | 私有化至后续 `session/turn-control-routes.ts`       |
+| `requestedSessionIdAdmission`                                                                           | `POST /session`、`/session/:id/branch`、`/sessions/recovery/continue` | 共享依赖                                            |
+| `activeBranchSessions`、`inFlightBranchWorkspaces`、`clearBranchSessionEntry`、`rollbackBranchCreation` | `POST /session`（写入/回滚）与 `move`/`delete`（清理）                | 共享分支会话追踪器                                  |
+
+跨业务域的处理器委托仅有一处：`POST /session/:id/worktree-restore` 在恢复完 worktree 快照后委托调用 `restoreSessionHandler('load', fields, worktreeRestoreHandoff)(req, res)`。通过将 `restoreSessionHandler` 显式传入 worktree 所有权路由注册器即可消除循环依赖。
+
+### 目标模块布局
+
+所有抽离出的内部模块统一置于 `packages/cli/src/serve/routes/session/` 目录（遵守 `kebab-case.ts`、ESM `.js` 扩展名导入及 core 子路径直连规则；`scripts/ts-file-size-ratchet.mjs` 会递归纳管）：
+
+1. **PR 1（本次变更实施）**：
+   - `session/shared.ts`：由两个及以上模块共同消费的纯辅助函数（`isValidGitBranchName`、`isSessionNotFoundError`、`sendConversationRuntimeError`）与多模块共享回调类型（`CaptureRuntimeGenerationAssertion`、`ResolveRuntimeForSessionRestore`、`RunOwnerRuntimeActivity`）。
+   - `session/worktree-ownership-routes.ts`：`createWorktreeOwnershipTargetResolver` 以及 `POST /session/:id/worktree-reset`、`POST /session/:id/worktree-restore`、`POST /session/:id/worktree-branch`。
+   - `session/worktree-handoff-routes.ts`：`POST /session/:id/worktree-handoff` 及其 `HANDOFF_RESTORE_NOTE_*` 常量（直接从 `worktree-ownership-routes.ts` 复用 `createWorktreeOwnershipTargetResolver`）。
+   - `session/transcript-routes.ts`：私有 cursor 编解码缓存、`redactSdkSurfaceEvent`、`withRequestAbortSignal`、`readDaemonLocalTranscriptPage`、`handleSessionExport`、`workspaceTranscriptCursorExceedsLimit`、嵌套的 `registerAgentTranscriptRoute` 以及 10 条 transcript/export/tool-calls/turn-hooks/turn-index 路由。
+   - `packages/cli/src/serve/routes/session-route-table.test.ts`：路由表黄金顺序守卫单测，逐条钉住全部 131 条路由的顺序、handler 数量和 `mutate` 模式（`none` / `default` / `strict`）。
+   - `scripts/ts-file-size-ratchet.json`：按实际缩减后的行数下调 `packages/cli/src/serve/routes/session.ts` 的棘轮上限。
+
+2. **PR 2（计划中）**：`session/topology-routes.ts`（`move`、`subagents`、`branch`、`side-task`、`fork`、`sub-sessions`、`cd`、`retirements`）与 `session/discovery-recovery-routes.ts`（`sessions`、`sessions/search`、`live-state`、`sessions/recovery`、`recovery/continue`、`session-info`，内置私有 `restartRecoveryCache`）。
+3. **PR 3（计划中）**：`session/prompt-attachment-routes.ts`（`attachment-uploads`、`attachments`、`prompt`、`generate`、`heartbeat`、`detach`、`cancel`，内置私有 `skillPreparations`）、`session/artifact-routes.ts`（`artifact-library`、`/session/:id/artifacts/*`，内置私有 `workspaceArtifactCaches`）与 `session/inspection-routes.ts`（`status`、`context`、`context-usage`、`stats`、`supported-commands`、`tasks`、`agents`、`agent-trace`、`saved-workflows`、`lsp`、`mcp-app`、`generated-ui`、`resources`、`hooks`、`sources`、`goal`、`continue`）。
+4. **PR 4（计划中）**：`session/organization-batch-routes.ts`（`DELETE /session/:id`、批量 `delete`/`archive`/`unarchive`、`metadata`、`organization`、`session-groups`）与 `session/turn-control-routes.ts`（`model`、`feedback`、`config-option`、`recap`、`mod-row`、内置私有 `btwStreams` 的 `btw`、`mid-turn-messages`、`pending-prompts`、`turns/current`、`turns/:promptId`、`shell`、`message-groups`、`messages/delete`、`rewind`、`approval-mode`、`language`）。
+5. **PR 5（计划中）**：抽离共享 runtime/所有权解析器（`session/runtime-resolvers.ts`）与 `session/lifecycle-routes.ts`（`POST /session`、`/load`、`/resume`），使 `routes/session.ts` 归薄至约 150 行入口并从 `scripts/ts-file-size-ratchet.json` 中移除该条目。
+
+### 路由所有权与注册顺序不变量
+
+- 每个抽离出的路由继续完全复用 `registerSessionRoutes` 定义的统一所有权与信任边界解析器（`resolveRuntimeForSessionRestore`、`runOwnerRuntimeActivity`、`resolveQualifiedSessionTarget`、`resolveQualifiedSessionRuntime`、`resolveTranscriptSessionRuntime`、`captureRuntimeGenerationAssertion`），严禁引入裸 `workspaceRegistry` 查询或静默回落到 primary runtime。
+- 每个子注册器都在 `registerSessionRoutes` 中原内联路由所在的精确位置被调用，原样保持 131 条路由的注册顺序（包括顺序敏感对如 `GET /session/:id/turns/current` 先于 `GET /session/:id/turns/:promptId`）。
+- 每个子注册器只接收自己实际读取的窄依赖接口，不提前声明无消费方的冗余字段或开关。
+
+## 约束与风险
+
+- **并行合并保真风险**：在 PR 1–5 渐进拆分期间，并行 PR 可能编辑正在搬运的行。每批 PR 严格保持纯搬运（不夹带行为改动）并按内聚业务域切分，可最小化冲突面并让合并对齐可机械核对。
+- **跨模块抽离的类型标注**：将闭包函数移出到独立模块时，隐式推断的参数或返回值类型可能丢失（触发 `TS7022` 或隐式 `any`）。所有抽离函数均显式保留 TypeScript 类型签名，并通过 `npm run build && npm run typecheck` 验证。
+- **导入清理不得误删仍在使用的符号**：删除 `routes/session.ts` 搬运段时不得误删剩余路由仍依赖的导入（如 `#20290` 事故）。每次抽离后均执行全仓 `build` 与 `typecheck` 把关。
+
+## 验证计划与验收标准
+
+PR 1 及后续每个拆分 PR 均须满足：
+
+1. `packages/cli/src/serve/routes/session-route-table.test.ts` 通过，证明 131 条路由的 `(method, path, handlers, mutate)` 集合与顺序与拆分前完全一致，且 `registerSessionRoutes` 及两处 `*ForTesting` 导出保持兼容。
+2. 既有路由单测套件未经修改直接通过：`session-worktree-reset.test.ts`、`session-worktree-restore.test.ts`、`session-worktree-branch.test.ts`、`session-worktree-handoff.test.ts`、`session-worktree-custom-root.test.ts`、`session-persisted-index-trust.test.ts`、`session-pr-refresh-route.test.ts`、`session-telemetry.test.ts`、`multi-workspace-sessions.test.ts`、`server/session-list-worktree-workspace.test.ts` 与 `server/telemetry-catalog.test.ts`。
+3. 全仓 `npm run build && npm run typecheck` 零报错通过。
+4. `node scripts/ts-file-size-ratchet.mjs` 与 `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` 通过，`scripts/ts-file-size-ratchet.json` 中 `packages/cli/src/serve/routes/session.ts` 上限已同步下调，且所有新增模块均低于 1,500 行。
+5. 所有新增与改动文件通过 ESLint 与 Prettier 检查。
