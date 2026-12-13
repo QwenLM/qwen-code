@@ -123,7 +123,61 @@ vi.mock('./ChatPane', () => ({
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 import { SplitView, type SplitViewProps } from './SplitView';
-import { useSplitViewBridge } from '../hooks/useSplitViewBridge';
+import {
+  useSplitViewBridge,
+  type SplitViewBridgeParams,
+} from '../hooks/useSplitViewBridge';
+
+function ControlledSplitHarness({
+  requestedPaneIds,
+  actualPaneIdsRef,
+  reconcileExternalSplitIntentRef,
+  onSplitSessionIdsChange,
+  onError,
+  onExit,
+}: {
+  requestedPaneIds: readonly string[];
+  actualPaneIdsRef?: { current: string[] };
+  reconcileExternalSplitIntentRef?: SplitViewBridgeParams['reconcileExternalSplitIntentRef'];
+  onSplitSessionIdsChange: (sessionIds: string[]) => void;
+  onError?: SplitViewProps['onError'];
+  onExit?: SplitViewProps['onExit'];
+}) {
+  const initialPaneIdsRef = React.useRef([...requestedPaneIds]);
+  const splitSessionIdsRef = actualPaneIdsRef ?? initialPaneIdsRef;
+  const closeUsageTabsRef = React.useRef(vi.fn());
+  const setSplitSessionIds = React.useRef(vi.fn()).current;
+  const setOuterSplitPanePending = React.useRef(vi.fn()).current;
+  const ownReconcileRef =
+    React.useRef<
+      SplitViewBridgeParams['reconcileExternalSplitIntentRef']['current']
+    >(undefined);
+  const onSplitSessionIdsChangeRef = React.useRef(onSplitSessionIdsChange);
+  onSplitSessionIdsChangeRef.current = onSplitSessionIdsChange;
+  const bridge = useSplitViewBridge({
+    mainView: 'split',
+    overloadPaused: false,
+    sessionId: splitSessionIdsRef.current[0],
+    closeUsageTabsRef,
+    splitSessionIdsRef,
+    externalSplitControlled: true,
+    externalSplitRequestedIds: requestedPaneIds,
+    setSplitSessionIds,
+    setOuterSplitPanePending,
+    reconcileExternalSplitIntentRef:
+      reconcileExternalSplitIntentRef ?? ownReconcileRef,
+    onSplitSessionIdsChangeRef,
+  });
+  return (
+    <SplitView
+      sessionIds={splitSessionIdsRef.current}
+      onPanesChange={bridge.onPanesChange}
+      onError={onError}
+      onExit={onExit}
+      {...bridge.paneProps}
+    />
+  );
+}
 
 function makeSession(
   id: string,
@@ -886,36 +940,20 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     const paneIds = ['s1', 's2', 's3', 's4', 's5'];
     const onSplitSessionIdsChange = vi.fn();
     const onError = vi.fn();
-    function Harness() {
-      const splitSessionIdsRef = React.useRef(paneIds);
-      const bridge = useSplitViewBridge({
-        mainView: 'split',
-        overloadPaused: false,
-        sessionId: 's1',
-        closeUsageTabsRef: { current: vi.fn() },
-        splitSessionIdsRef,
-        externalSplitControlled: true,
-        externalSplitRequestedIds: paneIds,
-        setSplitSessionIds: vi.fn(),
-        setOuterSplitPanePending: vi.fn(),
-        reconcileExternalSplitIntentRef: { current: undefined },
-        onSplitSessionIdsChangeRef: { current: onSplitSessionIdsChange },
-      });
-      return (
-        <SplitView
-          sessionIds={paneIds}
-          onPanesChange={bridge.onPanesChange}
-          onError={onError}
-          {...bridge.paneProps}
-        />
-      );
-    }
     workspaceClient.createOrAttachSession.mockResolvedValueOnce({
       sessionId: 's-sixth',
       clientId: 'sixth-client',
       workspaceCwd: '/repo/primary',
     });
-    act(() => root.render(<Harness />));
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={paneIds}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+          onError={onError}
+        />,
+      ),
+    );
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
@@ -928,13 +966,125 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       's-sixth',
     ]);
 
-    act(() => root.render(<Harness />));
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={paneIds}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+          onError={onError}
+        />,
+      ),
+    );
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
     expect(onError).not.toHaveBeenCalled();
     expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+  });
+
+  it('refreshes capacity when a rejected sixth creation times out without host rerenders', async () => {
+    vi.useFakeTimers();
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const onSplitSessionIdsChange = vi.fn();
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-timeout-sixth',
+      clientId: 'timeout-sixth-client',
+      workspaceCwd: '/repo/primary',
+    });
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={paneIds}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+          onError={onError}
+        />,
+      ),
+    );
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={paneIds}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+          onError={onError}
+        />,
+      ),
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(30_001);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-timeout-sixth',
+      'timeout-sixth-client',
+    );
+    expect(onError).toHaveBeenCalledOnce();
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="split-new-session"]',
+      )?.disabled,
+    ).toBe(false);
+  });
+
+  it('exits an empty split after the last abandoned creation times out without host rerenders', async () => {
+    vi.useFakeTimers();
+    const actualPaneIdsRef = { current: ['s1'] };
+    const reconcileExternalSplitIntentRef: SplitViewBridgeParams['reconcileExternalSplitIntentRef'] =
+      { current: undefined };
+    const onSplitSessionIdsChange = vi.fn();
+    const onError = vi.fn();
+    const onExit = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-empty',
+      clientId: 'empty-client',
+      workspaceCwd: '/repo/primary',
+    });
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={['s1']}
+          actualPaneIdsRef={actualPaneIdsRef}
+          reconcileExternalSplitIntentRef={reconcileExternalSplitIntentRef}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+          onError={onError}
+          onExit={onExit}
+        />,
+      ),
+    );
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      actualPaneIdsRef.current = [];
+      reconcileExternalSplitIntentRef.current?.(['s1'], []);
+    });
+    expect(onExit).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(30_001);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-empty',
+      'empty-client',
+    );
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onExit).toHaveBeenCalledOnce();
   });
 
   it('detaches a host-accepted creation withdrawn before its actual pane appears', async () => {

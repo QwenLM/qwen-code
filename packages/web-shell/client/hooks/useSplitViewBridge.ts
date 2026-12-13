@@ -201,6 +201,7 @@ export function useSplitViewBridge({
       if (!externalSplitControlled || !intent?.includes(sessionId)) return;
       externalIntentIdsRef.current = intent.filter((id) => id !== sessionId);
       externalIntentChangesRef.current.delete(sessionId);
+      setAcceptedPaneRevision((previous) => previous + 1);
       onSplitSessionIdsChangeRef.current?.(externalIntentIdsRef.current);
     },
     [externalSplitControlled, onSplitSessionIdsChangeRef],

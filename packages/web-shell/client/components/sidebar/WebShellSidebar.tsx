@@ -7041,7 +7041,8 @@ export function WebShellSidebar({
         hasGoalMarker && session.goal ? (
           <SessionGoalMarker goal={session.goal} />
         ) : null;
-      const showSplitIndicator = !standalone && !selectionMode;
+      const showSplitIndicator =
+        !standalone && !selectionMode && !options.ambiguousId;
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
       const detailsReadOnly =

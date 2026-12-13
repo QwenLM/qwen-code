@@ -2,6 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { RecentSessions } from './RecentSessions';
+
+type RenderRecentSession = Parameters<
+  typeof RecentSessions
+>[0]['renderSession'];
+
+let ambiguousRecentRows: Parameters<RenderRecentSession>[0][] = [];
+
 import {
   clickSidebarElement as click,
   createSidebarMocks,
@@ -61,6 +69,23 @@ vi.mock('../../live/live-presence', () => ({
   useLivePresence: () => null,
 }));
 
+vi.mock('./RecentSessions', () => ({
+  RecentSessions: ({
+    renderSession,
+  }: {
+    renderSession: RenderRecentSession;
+  }) => (
+    <>
+      {ambiguousRecentRows.map((entry) => (
+        <div key={entry.workspaceCwd}>
+          {/* Exercise the same ambiguous scope signal RecentSessions produces. */}
+          {renderSession(entry, true)}
+        </div>
+      ))}
+    </>
+  ),
+}));
+
 const { I18nProvider } = await import('../../i18n');
 const { WebShellPortalRootContext } = await import('../../portalRoot');
 const { WebShellSidebar } = await import('./WebShellSidebar');
@@ -117,6 +142,7 @@ describe('WebShellSidebar split coordination', () => {
     portalRoot = document.createElement('div');
     document.body.appendChild(portalRoot);
     root = createRoot(container);
+    ambiguousRecentRows = [];
     const capabilities = {
       qwenCodeVersion: '1.2.3',
       features: [
@@ -124,6 +150,7 @@ describe('WebShellSidebar split coordination', () => {
         'session_export',
         'session_archive',
         'workspace_session_metadata',
+        'workspace_qualified_rest_core',
       ],
     };
     mocks.connection.capabilities = capabilities;
@@ -216,6 +243,54 @@ describe('WebShellSidebar split coordination', () => {
     ).find((el) => el.textContent?.includes('Candidate session'))!;
     await act(async () => click(candidateText as HTMLElement));
     expect(onLoadSession).toHaveBeenCalledWith('candidate', '/tmp/project');
+  });
+
+  it('withholds ambiguous Recent badges while keeping a unique workspace pane focusable', async () => {
+    ambiguousRecentRows = [
+      {
+        workspaceCwd: '/tmp/project',
+        session: {
+          sessionId: 'duplicate-session',
+          displayName: 'Duplicate primary',
+        },
+      },
+      {
+        workspaceCwd: '/tmp/other-workspace',
+        session: {
+          sessionId: 'duplicate-session',
+          displayName: 'Duplicate other',
+        },
+      },
+    ];
+    active.sessions.push({
+      sessionId: 'target-unique',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Unambiguous workspace pane',
+    });
+    const onFocusSplitPane = vi.fn();
+    renderSidebar({
+      canOpenSplitView: true,
+      splitSessionIds: ['duplicate-session', 'target-unique'],
+      onFocusSplitPane,
+      onAddSessionToSplitView: vi.fn(),
+    });
+    await expandWorkspace('project');
+
+    const titles = Array.from(
+      container.querySelectorAll('[data-web-shell-session-title]'),
+    ).map((node) => node.textContent);
+    expect(titles).toContain('Duplicate primary');
+    expect(titles).toContain('Duplicate other');
+    expect(titles).toContain('Unambiguous workspace pane');
+    const badges = Array.from(
+      container.querySelectorAll('[data-testid="sidebar-split-badge"]'),
+    );
+    expect(badges).toHaveLength(1);
+    expect(badges[0]!.getAttribute('data-web-shell-split-pane-index')).toBe(
+      '2',
+    );
+    await act(async () => click(badges[0]!));
+    expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('target-unique');
   });
 
   it('keeps numbered pane badges reachable in touch/action-sheet mode without inline quick-add', async () => {

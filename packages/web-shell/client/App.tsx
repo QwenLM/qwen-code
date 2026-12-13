@@ -12506,6 +12506,13 @@ export function App({
       const memo = splitSessionClassificationRef.current;
       const cached = memo.get(sessionId);
       if (cached) return cached.promise;
+      if (
+        !workspace.capabilities?.features?.includes(
+          STANDALONE_SESSIONS_CAPABILITY,
+        )
+      ) {
+        return Promise.resolve('workspace');
+      }
       const outcome = classifyWorkspaceSession(
         workspace.client,
         workspace.capabilities,
