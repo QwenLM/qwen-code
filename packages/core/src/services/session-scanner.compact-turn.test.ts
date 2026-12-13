@@ -29,6 +29,27 @@ import {
   tryRunRustTranscriptIndexPass,
 } from './session-transcript-prefix-hash.js';
 
+const scannerDebug = vi.hoisted(() => ({ lines: [] as string[] }));
+
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      if (tag !== 'SESSION_SCANNER') return logger;
+      return {
+        ...logger,
+        debug: (...args: unknown[]) => {
+          scannerDebug.lines.push(args.map(String).join(' '));
+          logger.debug(...args);
+        },
+      };
+    },
+  };
+});
+
 interface CompactEntry {
   offset: number;
   length: number;
@@ -139,6 +160,162 @@ function fakeChild(
 }
 
 describe('compact-turn native protocol', () => {
+  it.each([true, false])(
+    'checks UTF-8 bytes before parsing long fallback frames (allowed=%s)',
+    async (allowed) => {
+      useMockScannerBinary();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      const header = JSON.stringify({
+        version: 1,
+        bytesRead: 10,
+        endsWithNewline: true,
+        projection: 'compact-turn-v2',
+      });
+      const marker = JSON.stringify({
+        version: 1,
+        status: 'fallback',
+        reason: '长'.repeat(150),
+      });
+      setSessionScannerSpawnForTesting(
+        fakeChild(`${header}\n#proj\t${marker}\n`),
+      );
+      const parse = vi.spyOn(JSON, 'parse');
+      try {
+        const result = forEachPrunedTranscriptLine(
+          'session.jsonl',
+          {
+            startOffset: 0,
+            endOffset: 10,
+            maxLineBytes: 1024,
+            compactTurnProjection: true,
+            collapseTurnProjection: true,
+            expectedSessionId: 'sid',
+            emitHash: true,
+            chunkOnly: true,
+            checkProjectionBytes(bytes) {
+              expect(bytes).toBe(Buffer.byteLength(marker));
+              if (!allowed) throw new Error('frame budget');
+            },
+          },
+          () => undefined,
+        );
+        if (allowed) {
+          await expect(result).resolves.toMatchObject({
+            collapsedFallback: true,
+          });
+        } else {
+          await expect(result).rejects.toThrow('frame budget');
+        }
+        expect(
+          parse.mock.calls.filter(([text]) => text === marker),
+        ).toHaveLength(allowed ? 1 : 0);
+      } finally {
+        parse.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ['{not json', 'malformed #proj frame'],
+    [
+      '{"version":2,"status":"ok","secret":"leak-me"}',
+      '#proj envelope version=2',
+    ],
+  ])(
+    'reports a rejected #proj frame with the file path and without its payload (%s)',
+    async (payload, expected) => {
+      useMockScannerBinary();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      const header = JSON.stringify({
+        version: 1,
+        bytesRead: 10,
+        endsWithNewline: true,
+        projection: 'compact-turn-v2',
+      });
+      setSessionScannerSpawnForTesting(
+        fakeChild(`${header}\n#proj\t${payload}\n`),
+      );
+      scannerDebug.lines.length = 0;
+      const seen: unknown[] = [];
+      await expect(
+        forEachPrunedTranscriptLine(
+          'session.jsonl',
+          {
+            startOffset: 0,
+            endOffset: 10,
+            maxLineBytes: 1024,
+            compactTurnProjection: true,
+            collapseTurnProjection: true,
+            expectedSessionId: 'sid',
+            emitHash: true,
+            chunkOnly: true,
+            onCollapsedProjection: (f) => {
+              seen.push(f);
+            },
+          },
+          () => undefined,
+        ),
+      ).resolves.toBeUndefined();
+      expect(seen).toEqual([]);
+      const line = scannerDebug.lines.find((l) => l.includes(expected));
+      expect(line).toBeDefined();
+      expect(line).toContain('file=session.jsonl');
+      expect(line).not.toContain('leak-me');
+    },
+  );
+
+  it.each(['ok', 'fallback', 'unknown'])(
+    'admits only ok/fallback envelopes to the projection callback (%s)',
+    async (status) => {
+      useMockScannerBinary();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      const header = JSON.stringify({
+        version: 1,
+        bytesRead: 10,
+        endsWithNewline: true,
+        projection: 'compact-turn-v2',
+      });
+      const frame = JSON.stringify({ version: 1, status });
+      // A trailing #hash keeps the missing-trailer rule from masking the
+      // envelope verdict, so only the status clause can reject 'unknown'.
+      const hash = JSON.stringify({
+        version: 1,
+        linearOmitted: true,
+        chunkSize: 1048576,
+        deltaFullChunkHashes: '',
+        tailMidstate: '',
+        snapshotStable: true,
+      });
+      setSessionScannerSpawnForTesting(
+        fakeChild(`${header}\n#proj\t${frame}\n#hash\t${hash}\n`),
+      );
+      const seen: string[] = [];
+      const meta = await forEachPrunedTranscriptLine(
+        'session.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 10,
+          maxLineBytes: 1024,
+          compactTurnProjection: true,
+          collapseTurnProjection: true,
+          expectedSessionId: 'sid',
+          emitHash: true,
+          chunkOnly: true,
+          onCollapsedProjection: (f) => {
+            seen.push(String(f['status']));
+          },
+        },
+        () => undefined,
+      );
+      if (status === 'unknown') {
+        expect(seen).toEqual([]);
+        expect(meta).toBeUndefined();
+      } else {
+        expect(seen).toEqual([status]);
+      }
+    },
+  );
+
   // On targets that ship a prebuilt helper a missing binary is a degraded
   // install and must fail loudly; ripgrep-only targets (darwin-x64, win32-x64)
   // skip visibly instead of reporting a vacuous pass.

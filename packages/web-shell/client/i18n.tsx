@@ -2760,6 +2760,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.sessionLinkCopied': 'Session link copied',
   'sidebar.sessionLinkCopyFailed': 'Failed to copy session link',
   'sidebar.actionBusy': 'Action in progress',
+  'sidebar.pullRequests': 'Pull requests',
+  'sidebar.sessionDetails': 'Session details',
   'sidebar.workspaceUntrusted': 'untrusted',
   'sidebar.manageWorkspaces': 'Manage workspaces…',
   'sidebar.collapseAllWorkspaces': 'Collapse all workspaces',
@@ -4435,6 +4437,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'trajectory.turnPartial': (v) => `Turn ${v?.index ?? 0} (continued)`,
   'trajectory.turnSummary': (v) =>
     `${plural(v?.requests, 'request')} · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
   'trajectory.request': 'Model request',
   'trajectory.requestFailed': 'Request failed',
   'trajectory.toolFailed': 'Tool failed',
