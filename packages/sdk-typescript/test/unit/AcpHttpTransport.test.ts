@@ -509,27 +509,31 @@ describe('AcpHttpTransport', () => {
       transport.dispose();
     });
 
-    it('reports a non-SSE connection response after a 202 request', async () => {
-      const response = jsonResponse(200, { error: 'proxy error' });
-      const { fetch } = initAwareFetch({
-        connectionIdHeader: 'conn-1',
-        subsequentReply: (req) =>
-          req.method === 'POST'
-            ? new Response(null, { status: 202 })
-            : response,
-      });
-      const transport = new AcpHttpTransport('http://d', undefined, fetch);
+    it.each(['application/json', 'application/json, text/event-stream'])(
+      'rejects connection replies with content type %s after a 202 request',
+      async (contentType) => {
+        const response = jsonResponse(200, { error: 'proxy error' });
+        response.headers.set('content-type', contentType);
+        const { fetch } = initAwareFetch({
+          connectionIdHeader: 'conn-1',
+          subsequentReply: (req) =>
+            req.method === 'POST'
+              ? new Response(null, { status: 202 })
+              : response,
+        });
+        const transport = new AcpHttpTransport('http://d', undefined, fetch);
 
-      try {
-        await expect(
-          transport.fetch('http://d/session', { method: 'POST', body: '{}' }),
-        ).rejects.toThrow(
-          'expected content-type text/event-stream, got "application/json"',
-        );
-      } finally {
-        transport.dispose();
-      }
-    });
+        try {
+          await expect(
+            transport.fetch('http://d/session', { method: 'POST', body: '{}' }),
+          ).rejects.toThrow(
+            `expected content-type text/event-stream, got "${contentType}"`,
+          );
+        } finally {
+          transport.dispose();
+        }
+      },
+    );
 
     it.each([
       'text/event-stream',
