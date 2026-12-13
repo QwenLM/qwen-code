@@ -882,13 +882,91 @@ describe('session-scan split audit declarations', () => {
     expect(() => attrKeys(['struct S<T>', '}', '    a: u32,'], [])).toThrow(
       /declaration struct S has an unbalanced header/,
     );
-    // A body opener sharing its line with nested content leaves the container
-    // below its own field depth, where nothing inside it would be compared.
-    expect(() =>
-      attrKeys(['enum E { Data {', '    /// First.', '    a: u32,', '} }'], []),
-    ).toThrow(
-      /declaration enum E opens its body on a line that nests further content/,
+    // The outer enum and first variant may share a line; the payload's first
+    // field may follow immediately on that line too.
+    const sameLine = [
+      'enum E { Data { x: u32,',
+      '    /// First.',
+      '    a: u32,',
+      '    /// Second.',
+      '    b: u32,',
+      '    },',
+      '}',
+    ];
+    expect(attrKeys(sameLine, swapDocs(sameLine))).toEqual([
+      'field E::Data::a',
+      'field E::Data::b',
+    ]);
+    expect(
+      attrKeys(
+        sameLine,
+        sameLine.map((line) =>
+          line === 'enum E { Data { x: u32,' ? 'enum E { Data {' : line,
+        ),
+      ),
+    ).toEqual(['field E::Data::x']);
+    expect(attrKeys(sameLine, sameLine)).toEqual([]);
+
+    const nextVariant = [
+      'enum E { Data { x: u32 }, Other {',
+      '    /// Contract.',
+      '    y: u32,',
+      '    }',
+      '}',
+    ];
+    expect(
+      attrKeys(
+        nextVariant,
+        nextVariant.filter((line) => line !== '    /// Contract.'),
+      ),
+    ).toEqual(['field E::Other::y']);
+    expect(attrKeys(nextVariant, nextVariant)).toEqual([]);
+    const sourceLocations = audit({
+      monolithLines: nextVariant,
+      moduleMap: new Map([
+        [
+          's.rs',
+          nextVariant.map((line) =>
+            line === '    /// Contract.' ? '    /// Revised.' : line,
+          ),
+        ],
+      ]),
+      stats: {},
+    });
+    expect(
+      sourceLocations.find((finding) => finding.includes('field E::Other::y')),
+    ).toBe('attribute-stack: field E::Other::y @ s.rs:3 differs');
+
+    const attributed = sameLine.map((line) =>
+      line === 'enum E { Data { x: u32,'
+        ? 'enum E { #[cfg(unix)] Data { x: u32,'
+        : line,
     );
+    expect(
+      attrKeys(
+        attributed,
+        attributed.map((line) => line.replace('#[cfg(unix)] ', '')),
+      ),
+    ).toEqual(['variant E::Data']);
+    expect(attrKeys(attributed, attributed)).toEqual([]);
+  });
+
+  it('distinguishes inline discriminants from struct variants', () => {
+    const baseline = [
+      '#[repr(isize)]',
+      'enum E { #[cfg(unix)] Unit = { 1 }, Data {',
+      '    /// Contract.',
+      '    x: u32,',
+      '}',
+      '}',
+    ];
+    expect(attrKeys(baseline, baseline)).toEqual([]);
+    expect(
+      attrKeys(
+        baseline,
+        baseline.map((line) => line.replace('#[cfg(unix)] ', '')),
+      ),
+    ).toEqual(['variant E::Unit']);
   });
 
   it('tracks generic impl blocks, const fn, and single-line fn bodies', () => {

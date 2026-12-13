@@ -495,6 +495,31 @@ describe('session-scan split audit CLI', () => {
       expect(viaAncestor.status).not.toBe(0);
       expect(viaAncestor.stderr).toContain('resolves to the crate under test');
 
+      // The comparison walks crate/src, not just the crate root. Resolving that
+      // actual root must refuse a link which dereferences to the baseline.
+      fs.renameSync(path.join(crate, 'src'), path.join(crate, 'actual-src'));
+      fs.symlinkSync(
+        path.join(otherCopy, 'src'),
+        path.join(crate, 'src'),
+        'dir',
+      );
+      const viaCrateSrc = spawnSync(
+        process.execPath,
+        [
+          script,
+          '--monolith-dir',
+          path.join(otherCopy, 'src'),
+          '--crate-dir',
+          crate,
+          '--json',
+        ],
+        opts,
+      );
+      expect(viaCrateSrc.status).not.toBe(0);
+      expect(viaCrateSrc.stderr).toContain('resolves to the crate under test');
+      fs.unlinkSync(path.join(crate, 'src'));
+      fs.renameSync(path.join(crate, 'actual-src'), path.join(crate, 'src'));
+
       // An independent directory with byte-identical contents is a genuine
       // clean reverse run and must still exit 0.
       const genuine = spawnSync(

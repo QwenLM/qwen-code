@@ -108,6 +108,10 @@ function readSourceFiles(dir, hint = '') {
 const VIS_RE = '(?:pub(?:\\([^)]*\\))?\\s+)?';
 const MOD_RE =
   '(?:default\\s+)?(?:const\\s+)?(?:async\\s+)?(?:unsafe\\s+)?(?:extern(?:\\s+"[^"]*")?\\s+)?';
+const IMPL_GENERIC_RE = new RegExp(`^\\s*${MOD_RE}impl\\s+$`);
+const FN_GENERIC_PREFIX_RE = new RegExp(
+  `^\\s*${VIS_RE}${MOD_RE}fn\\s+((?:r#)?[A-Za-z0-9_]+)\\s*$`,
+);
 const ITEM_RE = new RegExp(
   `^(\\s*)${VIS_RE}${MOD_RE}(fn|const|static|struct|enum|type|mod|trait|impl|union|macro_rules!)\\s+((?:r#)?[A-Za-z0-9_]+)`,
 );
@@ -229,7 +233,9 @@ function maskComments(lines) {
 function maskGenerics(line) {
   const out = line.split('');
   for (let i = 0; i < line.length; i++) {
-    if (line[i] !== '<' || !/[A-Za-z0-9_]/.test(line[i - 1] ?? '')) continue;
+    if (line[i] !== '<') continue;
+    const implSpace = IMPL_GENERIC_RE.test(line.slice(0, i));
+    if (!/[A-Za-z0-9_]/.test(line[i - 1] ?? '') && !implSpace) continue;
     let depth = 0;
     let end = -1;
     for (let j = i; j < line.length; j++) {
@@ -278,6 +284,7 @@ function scanCodeLine(line, base, trackAngles = true) {
     where: null,
     arrow: null,
     groupClose: null,
+    close: null,
   };
   const b0 = base?.braces ?? 0;
   const p0 = base?.parens ?? 0;
@@ -315,6 +322,7 @@ function scanCodeLine(line, base, trackAngles = true) {
       if (atTop && top.brace === null) top.brace = i;
       braces++;
     } else if (ch === '}') {
+      if (atTop && top.close === null) top.close = i;
       braces--;
     } else if (ch === '(') {
       if (atTop && top.paren === null) top.paren = i;
@@ -325,12 +333,25 @@ function scanCodeLine(line, base, trackAngles = true) {
       // Inside a const-generic block `<` and `>` are comparison operators, not
       // generic delimiters; counting them would leave the header's angle depth
       // negative and hide the real body opener on a later line.
-      if (trackAngles && b0 + braces === 0) angleBrackets++;
+      if (
+        trackAngles &&
+        b0 + braces === 0 &&
+        (trackAngles !== 'fn' ||
+          a0 + angleBrackets > 0 ||
+          /[A-Za-z_]\s*$/.test(line.slice(0, i)) ||
+          FN_GENERIC_PREFIX_RE.test(line.slice(0, i)))
+      )
+        angleBrackets++;
     } else if (ch === '>' && !['-', '='].includes(line[i - 1])) {
       // Neither arrow's `>` closes a generic group: counting it nets a wrapped
       // `fn() -> HashMap<` tuple field to depth 0, so its continuation lines
       // would be recorded as positional fields.
-      if (trackAngles && b0 + braces === 0) angleBrackets--;
+      if (
+        trackAngles &&
+        b0 + braces === 0 &&
+        (trackAngles !== 'fn' || a0 + angleBrackets > 0)
+      )
+        angleBrackets--;
     } else if (ch === '[') {
       squareBrackets++;
     } else if (ch === ']') {
@@ -424,10 +445,119 @@ function tupleFieldText(lines, code, start, firstCode, firstRaw) {
   return raw.join(' ');
 }
 
+// Present inline struct variants through the ordinary item parser as separate
+// outer-enum, variant-header, and field units. The raw text survives; masked
+// code only locates delimiters. Unknown nested payloads stay fail-closed.
+const inlineSourceLines = new WeakMap();
+const sourceLineAt = (lines, index) =>
+  inlineSourceLines.get(lines)?.[index - 1] ?? index;
+
+function expandInlineEnums(lines) {
+  const { code, decl } = lexicalMasks(lines);
+  const inheritedLines = inlineSourceLines.get(lines);
+  let expanded = false;
+  const out = [];
+  const sourceLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const emit = (text) => {
+      out.push(text);
+      sourceLines.push(inheritedLines?.[i] ?? i + 1);
+    };
+    const m = stripLeadingAttributes(decl[i]).match(ITEM_RE);
+    if (m?.[2] !== 'enum') {
+      emit(lines[i]);
+      continue;
+    }
+    const restOffset = m.index + m[0].length;
+    const signature = scanCodeLine(code[i].slice(restOffset));
+    if (signature.top.brace === null) {
+      emit(lines[i]);
+      continue;
+    }
+    const outerEnd = restOffset + signature.top.brace + 1;
+    let codePart = code[i].slice(outerEnd);
+    let rawPart = lines[i].slice(outerEnd);
+    emit(lines[i].slice(0, outerEnd));
+    let inVariant = false;
+    while (codePart.trim()) {
+      const scan = scanCodeLine(codePart);
+      const positions = [scan.top.brace, scan.top.comma, scan.top.close].filter(
+        (position) => position !== null,
+      );
+      const boundary = positions.length ? Math.min(...positions) : null;
+      if (boundary === null) {
+        emit(rawPart);
+        codePart = '';
+        rawPart = '';
+        break;
+      }
+      const rawPrefix = rawPart.slice(0, boundary);
+      const codePrefix = codePart.slice(0, boundary);
+      if (
+        scan.top.brace === boundary &&
+        /^(?:r#)?[A-Za-z0-9_]+\s*=/.test(
+          stripLeadingAttributes(codePrefix).trim(),
+        )
+      ) {
+        let depth = 1;
+        let end = null;
+        for (let j = boundary + 1; j < codePart.length; j++) {
+          if (codePart[j] === '{') depth++;
+          else if (codePart[j] === '}') {
+            depth--;
+            if (depth === 0) {
+              end = j;
+              break;
+            }
+          }
+        }
+        if (end === null)
+          throw new Error(
+            `unsupported inline enum discriminant at line ${i + 1}`,
+          );
+        emit(rawPart.slice(0, end + 1));
+        codePart = codePart.slice(end + 1);
+        rawPart = rawPart.slice(end + 1);
+        continue;
+      }
+      if (scan.top.brace === boundary) {
+        if (!VARIANT_RE.test(stripLeadingAttributes(codePrefix).trim()))
+          throw new Error(`unsupported inline enum payload at line ${i + 1}`);
+        emit(`${rawPrefix}{`);
+        inVariant = true;
+      } else if (scan.top.comma === boundary) {
+        if (
+          inVariant &&
+          codePrefix.trim() &&
+          !FIELD_RE.test(stripLeadingAttributes(codePrefix).trim())
+        )
+          throw new Error(`unsupported inline enum field at line ${i + 1}`);
+        emit(rawPart.slice(0, boundary + 1));
+      } else {
+        if (
+          inVariant &&
+          codePrefix.trim() &&
+          !FIELD_RE.test(stripLeadingAttributes(codePrefix).trim())
+        )
+          throw new Error(`unsupported inline enum field at line ${i + 1}`);
+        if (rawPrefix.trim()) emit(rawPrefix);
+        emit('}');
+        inVariant = false;
+      }
+      codePart = codePart.slice(boundary + 1);
+      rawPart = rawPart.slice(boundary + 1);
+    }
+    expanded = true;
+  }
+  if (expanded) inlineSourceLines.set(out, sourceLines);
+  return expanded ? out : lines;
+}
+
 // Declarations (top-level, nested, struct/union fields, enum variants) with
 // their attached attribute AND doc-comment stack. Dropping or swapping a `///`
 // contract comment is as much a port slip as dropping a `#[cfg]` gate.
 function items(lines) {
+  lines = expandInlineEnums(lines);
   const { code, decl } = lexicalMasks(lines);
   const out = new Map();
   let stack = [];
@@ -437,7 +567,13 @@ function items(lines) {
   let pendingFnAttributes = null;
   const record = (key, line, indent, extra = {}) => {
     const arr = out.get(key) ?? [];
-    arr.push({ attrs: stack.slice(), line, indent, ...extra });
+    arr.push({
+      attrs: stack.slice(),
+      line,
+      sourceLine: sourceLineAt(lines, line),
+      indent,
+      ...extra,
+    });
     out.set(key, arr);
     stack = [];
   };
@@ -564,7 +700,12 @@ function items(lines) {
             `function header at line ${pendingFnAttributes.line} has no name`,
           );
         const arr = out.get(`fn ${name}`) ?? [];
-        arr.push({ ...pendingFnAttributes, indent: '', ordinal: undefined });
+        arr.push({
+          ...pendingFnAttributes,
+          sourceLine: sourceLineAt(lines, pendingFnAttributes.line),
+          indent: '',
+          ordinal: undefined,
+        });
         out.set(`fn ${name}`, arr);
         pendingFnAttributes = null;
         stack = [];
@@ -602,7 +743,13 @@ function items(lines) {
       for (const name of importNames(statement.split('\n'), true)) {
         const key = `use ${visibility ? `${visibility} ` : ''}${name}`;
         const arr = out.get(key) ?? [];
-        arr.push({ attrs, line: i + 1, indent: '', ordinal: undefined });
+        arr.push({
+          attrs,
+          line: i + 1,
+          sourceLine: sourceLineAt(lines, i + 1),
+          indent: '',
+          ordinal: undefined,
+        });
         out.set(key, arr);
       }
       stack = [];
@@ -675,7 +822,12 @@ function items(lines) {
             });
             const s = scanCodeLine(curCode);
             const pIdx = parenOpener(s.top, false);
-            if (s.top.brace !== null) {
+            const discriminant =
+              s.top.brace !== null &&
+              /^\s*(?:r#)?[A-Za-z0-9_]+\s*=/.test(
+                curCode.slice(0, s.top.brace),
+              );
+            if (s.top.brace !== null && !discriminant) {
               openBody('struct', name, 'brace', curCode, s.top.brace);
               continue;
             }
@@ -767,6 +919,8 @@ function items(lines) {
         const rest = curCode.slice(m.index + m[0].length);
         const s = scanCodeLine(rest);
         const pIdx = parenOpener(s.top, false);
+        if (s.braces > 1 && m[2] === 'enum')
+          throw new Error(`unsupported inline enum payload at line ${i + 1}`);
         if (s.top.brace !== null) {
           openBody(m[2], m[3], 'brace', rest, s.top.brace);
         } else if (pIdx !== null) {
@@ -835,7 +989,12 @@ function stripLeadingAttributes(text) {
 // Ordered function bodies, bounded by brace depth in masked code, so comments,
 // incidental indentation and nested blocks cannot move the boundary.
 function fnBodies(lines, itemIndex = items(lines)) {
+  lines = expandInlineEnums(lines);
   const { code, decl } = lexicalMasks(lines);
+  const scopeEntries = [...itemIndex.values()]
+    .flat()
+    .filter((entry) => typeof entry.scope === 'string')
+    .sort((a, b) => a.line - b.line);
   const out = new Map();
   for (let i = 0; i < lines.length; i++) {
     let m = decl[i].match(FN_RE);
@@ -845,7 +1004,7 @@ function fnBodies(lines, itemIndex = items(lines)) {
       !(FN_PREFIX_RE.test(decl[i]) || code[i].trimStart().startsWith('#['))
     )
       continue;
-    const sig = scanCodeLine(code[i]);
+    const sig = scanCodeLine(code[i], undefined, m ? 'fn' : true);
     let bodyStart = i;
     let macroArrow = sig.top.arrow !== null;
     if (
@@ -947,22 +1106,15 @@ function fnBodies(lines, itemIndex = items(lines)) {
         .filter((entry) => entry.line <= bodyStart + 1)
         .at(-1);
       const attrs = item?.attrs ?? [];
-      const scope = [...itemIndex.values()]
-        .flat()
-        .filter(
-          (entry) =>
-            typeof entry.scope === 'string' &&
-            entry.line <= bodyStart + 1 &&
-            entry.end >= j - 1,
-        )
-        .sort((a, b) => a.line - b.line)
+      const scope = scopeEntries
+        .filter((entry) => entry.line <= bodyStart + 1 && entry.end >= j - 1)
         .map((entry) => entry.scope)
         .join(' > ');
       const arr = out.get(m[2]) ?? [];
       arr.push({
         body,
         attrs,
-        line: bodyStart + 1,
+        line: sourceLineAt(lines, bodyStart + 1),
         scope,
         start: i,
         end: j - 1,
@@ -1061,7 +1213,7 @@ function importNames(lines, keepAlias = false) {
   };
   const text = lexicalMasks(lines).code.join('\n');
   const re = new RegExp(
-    `(?:^|\\n)\\s*${VIS_RE}use\\s+((?:(?:::)?(?:r#)?[A-Za-z0-9_]+(?:::(?:r#)?[A-Za-z0-9_]+)*::)?[\\s\\S]*?);`,
+    `(?:^|\\n)[ \\t]*${VIS_RE}use[ \\t]+((?:(?:::)?(?:r#)?[A-Za-z0-9_]+(?:::(?:r#)?[A-Za-z0-9_]+)*::)?[^;]*?);`,
     'g',
   );
   let m;
@@ -1300,7 +1452,7 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
             'attribute-stack',
             key,
             e.file,
-            `attribute-stack: ${key} @ ${e.file}:${e.line} differs`,
+            `attribute-stack: ${key} @ ${e.file}:${e.sourceLine ?? e.line} differs`,
             { stack },
           );
         }
@@ -1577,7 +1729,7 @@ export function runCli(
     // own file set, and so does an ancestor that holds no other .rs files
     // (`packages/core/vendor` in this repo). Either way the audit would
     // certify a self-comparison as clean.
-    const crateReal = fs.realpathSync(args.crateDir);
+    const crateReal = fs.realpathSync(srcDir);
     const baseReal = fs.realpathSync(args.monolithDir);
     const contains = (from, to) => {
       const r = path.relative(from, to);

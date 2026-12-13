@@ -203,6 +203,93 @@ describe('session-scan split audit semantic ownership', () => {
     }
   });
 
+  it('retains unsafe generic impl cfg bindings for same-named methods', () => {
+    const baseline = [
+      'unsafe trait A { fn get(&self) -> u8; }',
+      'unsafe trait B { fn get(&self) -> u8; }',
+      '#[cfg(unix)]',
+      'unsafe impl <T> A for T {',
+      '    fn get(&self) -> u8 { 1 }',
+      '}',
+      '#[cfg(windows)]',
+      'unsafe impl <T> B for T {',
+      '    fn get(&self) -> u8 { 2 }',
+      '}',
+    ];
+    const swapped = [...baseline];
+    [swapped[2], swapped[4], swapped[6], swapped[8]] = [
+      swapped[6],
+      swapped[8],
+      swapped[2],
+      swapped[4],
+    ];
+    expect(findings(baseline.join('\n'), baseline.join('\n'))).toEqual([]);
+    expect(
+      findings(baseline.join('\n'), swapped.join('\n')).filter(
+        (finding) =>
+          finding.startsWith('fn-body:') && finding.includes('binds'),
+      ),
+    ).toEqual([
+      'fn-body: get @ s.rs:5 binds the body to a different attribute stack or enclosing scope',
+      'fn-body: get @ s.rs:9 binds the body to a different attribute stack or enclosing scope',
+    ]);
+  });
+
+  it('keeps later impl ownership and locations after inline enum expansion', () => {
+    const baseline = [
+      'enum E { Data { x: u32 } }',
+      'trait A {}',
+      'trait B {}',
+      'impl<T> A for T {',
+      '    fn shared() -> u8 { 1 }',
+      '}',
+      'impl<T> B for T {',
+      '    fn shared() -> u8 { 2 }',
+      '}',
+    ];
+    const swapped = [...baseline];
+    [swapped[4], swapped[7]] = [baseline[7], baseline[4]];
+    expect(findings(baseline.join('\n'), baseline.join('\n'))).toEqual([]);
+    expect(
+      findings(baseline.join('\n'), swapped.join('\n')).filter(
+        (finding) =>
+          finding.startsWith('fn-body:') && finding.includes('binds'),
+      ),
+    ).toEqual([
+      'fn-body: shared @ s.rs:5 binds the body to a different attribute stack or enclosing scope',
+      'fn-body: shared @ s.rs:8 binds the body to a different attribute stack or enclosing scope',
+    ]);
+  });
+
+  it('retains outer enum attributes and pending-function locations', () => {
+    const outer = [
+      '#[repr(isize)] enum E { Unit = { 1 }, Data {',
+      '    /// Contract.',
+      '    x: u32,',
+      '}',
+      '}',
+    ].join('\n');
+    expect(findings(outer, outer)).toEqual([]);
+    expect(
+      findings(outer, outer.replace('    /// Contract.\n', '\n')),
+    ).toContain('attribute-stack: field E::Data::x @ s.rs:3 differs');
+
+    const pending = [
+      'enum E { Data { x: u32 }, Other {',
+      '    y: u32,',
+      '}',
+      '}',
+      '#[inline]',
+      'fn',
+      'skip_ws() {}',
+    ].join('\n');
+    const changed = pending.replace('#[inline]', '#[cold]');
+    expect(findings(pending, pending)).toEqual([]);
+    expect(findings(pending, changed)).toContain(
+      'attribute-stack: fn skip_ws @ s.rs:6 differs',
+    );
+  });
+
   it('accepts non-BMP Unicode in a balanced attribute', () => {
     const baseline = '#[doc = "😀"]\nfn f() {}';
     expect(findings(baseline, baseline)).toEqual([]);

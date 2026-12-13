@@ -210,12 +210,12 @@ describe('session-scan split audit lexing', () => {
     const baseline = [
       '/// First.',
       '#[cfg(unix)]',
-      'impl<T: AsRef<[u8]>> Foo for T {',
+      'impl <T: AsRef<[u8]>> Foo for T {',
       '    fn f() {}',
       '}',
       '/// Second.',
       '#[cfg(windows)]',
-      'impl<T: AsRef<[u8]>> Bar for T {',
+      'unsafe impl <T: AsRef<[u8]>> Bar for T {',
       '    fn g() {}',
       '}',
     ];
@@ -224,6 +224,42 @@ describe('session-scan split audit lexing', () => {
       'impl Foo',
     ]);
     expect(keys(baseline, baseline)).toEqual([]);
+  });
+
+  it('does not treat a shift in an array return length as a generic opener', () => {
+    const baseline = ['fn f() -> [u8; 1 << 10] {', '    [0; 1024]', '}'];
+    expect(findings(baseline, baseline)).toEqual([]);
+    expect(
+      findings(baseline, [
+        'fn f() -> [u8; 1 << 11] {',
+        '    [0; 2048]',
+        '}',
+      ]).filter((finding) => finding.startsWith('fn-body:')),
+    ).toEqual(['fn-body: f @ s.rs:1 differs']);
+  });
+
+  it('keeps a const-generic return type outside the function body', () => {
+    for (const type of ['Foo<{ 1 }>', 'Foo <{ 1 }>']) {
+      const baseline = [
+        'struct Foo<const N: usize>;',
+        `fn f() -> ${type}`,
+        '{',
+        '    #[cfg(unix)]',
+        '    let v = 1;',
+        '    #[cfg(windows)]',
+        '    let v = 2;',
+        '    Foo',
+        '}',
+      ];
+      const swapped = [...baseline];
+      [swapped[4], swapped[6]] = [swapped[6], swapped[4]];
+      expect(findings(baseline, baseline)).toEqual([]);
+      expect(
+        findings(baseline, swapped).filter((finding) =>
+          finding.startsWith('fn-body:'),
+        ),
+      ).toEqual(['fn-body: f @ s.rs:2 differs']);
+    }
   });
 
   it('keys a positional field whose array type wraps across lines', () => {
