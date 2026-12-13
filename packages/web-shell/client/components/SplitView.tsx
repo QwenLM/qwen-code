@@ -964,6 +964,8 @@ export function SplitView({
 
   const readOnlyPaneList =
     !canAcceptNewPanes || (sessionIdsControlled && !onPanesChange);
+  const readOnlyPaneListRef = useRef(readOnlyPaneList);
+  readOnlyPaneListRef.current = readOnlyPaneList;
   useEffect(() => {
     if (readOnlyPaneList) settleControlledPane(false);
   }, [readOnlyPaneList, settleControlledPane]);
@@ -999,12 +1001,14 @@ export function SplitView({
           async (created) => {
             const attachedClientId = created.clientId ?? paneClientId;
             let detached = false;
+            let ownsMetadata = false;
             const detachCreated = () => {
               if (detached) return;
               detached = true;
               void workspace.client
                 .detachSession(created.sessionId, attachedClientId)
                 .catch(() => undefined);
+              if (!ownsMetadata) return;
               createdPaneClientIdsRef.current.delete(created.sessionId);
               createdPaneWorkspacesRef.current.delete(created.sessionId);
               pendingCreatedPaneIdsRef.current.delete(created.sessionId);
@@ -1013,6 +1017,7 @@ export function SplitView({
             const currentPaneIds = paneIdsRef.current;
             if (
               !mountedRef.current ||
+              readOnlyPaneListRef.current ||
               currentPaneIds.length >= MAX_PANES ||
               currentPaneIds.includes(created.sessionId)
             ) {
@@ -1035,6 +1040,7 @@ export function SplitView({
               created.sessionId,
               creationEpoch,
             );
+            ownsMetadata = true;
             const next = [...currentPaneIds, created.sessionId];
             if (sessionIdsControlled) {
               const adoption = new Promise<boolean>((resolve) => {
@@ -1581,7 +1587,16 @@ export function SplitView({
   }, [measureColumns, paneIds, paneRowElement]);
 
   return (
-    <div className={styles.split} data-testid="split-view">
+    <div
+      className={styles.split}
+      data-testid="split-view"
+      onPointerDownCapture={() => {
+        paneInteractionEpochRef.current += 1;
+      }}
+      onFocusCapture={() => {
+        paneInteractionEpochRef.current += 1;
+      }}
+    >
       <header className={styles.toolbar}>
         <button
           type="button"
@@ -1773,7 +1788,6 @@ export function SplitView({
                   onDragLeave={(event) => handlePaneDragLeave(sessionId, event)}
                   onDrop={(event) => handlePaneDrop(sessionId, event)}
                   onPointerDownCapture={(event) => {
-                    paneInteractionEpochRef.current += 1;
                     if (event.currentTarget.contains(event.target as Node)) {
                       setActivePaneId(sessionId);
                       setPaneFocusId((pending) =>
@@ -1782,7 +1796,6 @@ export function SplitView({
                     }
                   }}
                   onFocusCapture={(event) => {
-                    paneInteractionEpochRef.current += 1;
                     if (event.currentTarget.contains(event.target as Node)) {
                       setActivePaneId(sessionId);
                       setPaneFocusId((pending) =>

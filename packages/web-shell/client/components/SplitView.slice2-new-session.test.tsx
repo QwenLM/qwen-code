@@ -281,6 +281,23 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(providerEl.getAttribute('data-clientid')).toBe(createClientId);
     expect(reloadPrimaryMock).toHaveBeenCalled();
     expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-new-1',
+      clientId: 'duplicate-session-client',
+      workspaceCwd: '/repo/primary',
+    });
+    await act(async () => {
+      newBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledWith(
+      's-new-1',
+      'duplicate-session-client',
+    );
+    expect(providerEl.getAttribute('data-clientid')).toBe(createClientId);
+    expect(onPanesChange).toHaveBeenCalledOnce();
   });
 
   it('fails closed for an embedded session adapter without issuing raw daemon creates', async () => {
@@ -322,6 +339,84 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       trigger.click();
     });
     expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
+  it('rechecks host admission when an in-flight creation becomes read-only', async () => {
+    let resolveCreate!: (value: unknown) => void;
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+    const onPanesChange = vi.fn();
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      canAcceptNewPanes: true,
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledOnce();
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      canAcceptNewPanes: false,
+    });
+
+    await act(async () => {
+      resolveCreate({
+        sessionId: 's-readonly-late',
+        clientId: 'readonly-late-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-readonly-late',
+      'readonly-late-client',
+    );
+    expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
+  it('does not use a controlled callback removed while creation is in flight', async () => {
+    let resolveCreate!: (value: unknown) => void;
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+    const removedCallback = vi.fn();
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: removedCallback,
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+    renderSplit({ sessionIds: ['s1', 's2'] });
+
+    await act(async () => {
+      resolveCreate({
+        sessionId: 's-callback-removed',
+        clientId: 'callback-removed-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(removedCallback).not.toHaveBeenCalled();
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-callback-removed',
+      'callback-removed-client',
+    );
     expect(paneOrder()).toEqual(['s1', 's2']);
   });
 
@@ -821,6 +916,61 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(document.activeElement).toBe(focused);
     expect(document.activeElement).not.toBe(paneSlots()[2]);
   });
+
+  it.each(['focus', 'pointer'])(
+    'preserves toolbar %s intent during a deferred create',
+    async (mode) => {
+      let resolveCreate!: (value: unknown) => void;
+      workspaceClient.createOrAttachSession.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        }),
+      );
+      const onPanesChange = vi.fn();
+      renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="split-new-session"]',
+          )!
+          .click();
+      });
+      const copyButton = container.querySelector<HTMLButtonElement>(
+        '[data-testid="split-copy-link"]',
+      )!;
+      act(() => {
+        if (mode === 'focus') copyButton.focus();
+        else {
+          copyButton.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        }
+      });
+      const intentElement = document.activeElement;
+      const sessionId = `s-toolbar-${mode}`;
+      await act(async () => {
+        resolveCreate({
+          sessionId,
+          clientId: `${sessionId}-client`,
+          workspaceCwd: '/repo/primary',
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      renderSplit({
+        sessionIds: ['s1', 's2', sessionId],
+        onPanesChange,
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(intentElement);
+      expect(document.activeElement).not.toBe(paneSlots()[2]);
+      expect(
+        paneSlots()[0]!
+          .querySelector('[data-testid="chat-pane"]')
+          ?.hasAttribute('data-pane-active'),
+      ).toBe(true);
+    },
+  );
 
   it('preserves create-time clientId across an intermediate controlled-mode rerender before parent appends the new id', async () => {
     workspaceClient.createOrAttachSession.mockImplementation(

@@ -12683,15 +12683,21 @@ export function App({
       projectFeaturesAvailable,
     ],
   );
-  const externalSplitSignature = useMemo(() => {
-    const requested = Array.from(
-      new Set((externalSplitSessionIds ?? []).filter(Boolean)),
-    ).slice(0, MAX_SPLIT_PANES);
-    return requested.join('\0');
-  }, [externalSplitSessionIds]);
+  const externalSplitRequestedIds = useMemo(
+    () =>
+      Array.from(
+        new Set((externalSplitSessionIds ?? []).filter(Boolean)),
+      ).slice(0, MAX_SPLIT_PANES),
+    [externalSplitSessionIds],
+  );
+  const externalSplitSignature = externalSplitRequestedIds.join('\0');
   const externalSplitControlled = externalSplitSessionIds !== undefined;
   const onSplitSessionIdsChangeRef = useRef(onSplitSessionIdsChange);
   onSplitSessionIdsChangeRef.current = onSplitSessionIdsChange;
+  const reconcileExternalSplitIntentRef = useRef<
+    | ((classified: readonly string[], kept: readonly string[]) => void)
+    | undefined
+  >(undefined);
   // The pane list a fresh split seeds with when the user picks no explicit
   // sessions: the current session, but only in a workspace context — a
   // standalone/live session is its own pane and must not be duplicated.
@@ -12777,6 +12783,7 @@ export function App({
         pushToast('info', t('session.splitAddFailed'));
       }
       const kept = result.kept;
+      reconcileExternalSplitIntentRef.current?.(requested, kept);
       setSplitSessionIds((previous) =>
         areSessionIdsEqual(previous, kept) ? previous : kept,
       );
@@ -12812,8 +12819,10 @@ export function App({
     closeUsageTabsRef,
     splitSessionIdsRef,
     externalSplitControlled,
+    externalSplitRequestedIds,
     setSplitSessionIds,
     setOuterSplitPanePending,
+    reconcileExternalSplitIntentRef,
     onSplitSessionIdsChangeRef,
   });
   const { onPanesChange: splitPanesChange } = splitBridge;

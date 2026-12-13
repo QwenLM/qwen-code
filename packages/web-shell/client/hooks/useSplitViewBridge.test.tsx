@@ -41,6 +41,7 @@ describe('useSplitViewBridge', () => {
       externalSplitControlled: false,
       setSplitSessionIds,
       setOuterSplitPanePending,
+      reconcileExternalSplitIntentRef: { current: undefined },
       onSplitSessionIdsChangeRef: { current: onSplitSessionIdsChange },
     };
   });
@@ -115,6 +116,54 @@ describe('useSplitViewBridge', () => {
 
     const writable = mount({ externalSplitControlled: true });
     expect(writable.latest().paneProps.canAcceptNewPanes).toBe(true);
+  });
+
+  it.each([false, true])(
+    'preserves a newer picker choice when an older pane creation completes (props settled=%s)',
+    (propsSettled) => {
+      const initialIds = ['a', 'b', 'c'];
+      const pickerList = ['a', 'b', 'c', 'picker-session'];
+      const { latest, rerender } = mount({
+        externalSplitControlled: true,
+        externalSplitRequestedIds: initialIds,
+      });
+      act(() => latest().onPanesChange(pickerList));
+      // Classification has not updated the actual pane list yet.
+      rerender({
+        externalSplitControlled: true,
+        externalSplitRequestedIds: propsSettled ? pickerList : initialIds,
+      });
+      act(() => latest().onPanesChange(['a', 'b', 'c', 'created-session']));
+      expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+        'a',
+        'b',
+        'c',
+        'picker-session',
+        'created-session',
+      ]);
+    },
+  );
+
+  it('drops classified-away choices without dropping newer unclassified panes', () => {
+    const initialRequested = ['a', 'b', 'c', 'picker-session'];
+    const { latest } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: initialRequested,
+    });
+    act(() => latest().onPanesChange([...initialRequested, 'created-session']));
+
+    const reconcile = params.reconcileExternalSplitIntentRef.current;
+    expect(reconcile).toBeTypeOf('function');
+    act(() => reconcile?.(initialRequested, ['a', 'b', 'c']));
+    act(() => latest().onPanesChange(['a', 'b', 'c', 'new-created-session']));
+
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+      'a',
+      'b',
+      'c',
+      'created-session',
+      'new-created-session',
+    ]);
   });
 
   it('keeps onPanesChange stable so SplitView reporting cannot loop', () => {
