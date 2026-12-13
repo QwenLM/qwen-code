@@ -91,6 +91,17 @@ describe('PermissionManager — parameter expansions and scoped aliases (#19760)
     });
     expect(await pm.evaluate(sh('qwen review capture-local'))).toBe('allow');
     expect(await pm.evaluate(sh('rm -rf build'))).not.toBe('allow');
+    // The `/review` skill's mandated spelling needs `Bash(${QWEN_CODE_CLI:-qwen} review:*)`.
+    expect(
+      await pm.evaluate(sh('"${QWEN_CODE_CLI:-qwen}" review capture-local')),
+    ).not.toBe('allow');
+  });
+
+  it('does not let allow rules collapse leading unresolved expansions', async () => {
+    const pm = makePm({
+      permissionsAllow: ['Bash(git status:*)'],
+    });
+    expect(await pm.evaluate(sh('"${SHELL}" git status'))).not.toBe('allow');
   });
 
   it('allows only matching paths for scoped Write alias rules', async () => {

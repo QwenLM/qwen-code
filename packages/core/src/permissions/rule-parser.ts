@@ -1247,20 +1247,20 @@ export function splitCompoundCommand(command: string): string[] {
 export function matchesCommandPattern(
   pattern: string,
   command: string,
+  options: { restrictive?: boolean } = {},
 ): boolean {
   // Special case: lone `*` matches any single command
   if (pattern === '*') {
     return true;
   }
 
-  // Match on either the preserved-expansion form or the legacy collapsed form,
-  // and try both the raw pattern and its normalized form (so quoted or
-  // brace-less patterns like `Bash("${QWEN_CODE_CLI:-qwen}" review:*)` or
-  // `Bash($HOME/bin/qwen review:*)` align with normalized commands).
-  // Keeping both forms ensures allow rules gain the as-written `${VAR}`
-  // spelling without losing deny/ask coverage when expansions collapse
-  // (`git ${X}push` still hits `Bash(git push:*)`). Since this is a strict
-  // superset of the legacy matcher, existing allow rules do not regress.
+  // Allow rules match only the as-written command so an unresolved expansion
+  // can never vanish and let an allow rule approve a program it does not name
+  // (`"${SHELL}" git status`, `npm ${X} run build`). Restrictive rules
+  // (deny/ask) additionally match the collapsed form so `git ${X}push` and
+  // `git ${X} push` still hit `Bash(git push:*)`. Both paths also try the
+  // normalized pattern so quoted/brace-less variable patterns (`Bash($HOME/...)`,
+  // `Bash("${QWEN_CODE_CLI:-qwen}" review:*)`) align with normalized commands.
   const normalizedPattern = normalizeCommandPattern(pattern);
   const matchesPattern = (normalizedCommand: string): boolean =>
     matchesNormalizedCommand(pattern, normalizedCommand) ||
@@ -1268,11 +1268,14 @@ export function matchesCommandPattern(
       matchesNormalizedCommand(normalizedPattern, normalizedCommand));
 
   const preserved = stripLeadingVariableAssignments(command, true);
+  if (matchesPattern(preserved)) {
+    return true;
+  }
+  if (options.restrictive !== true) {
+    return false;
+  }
   const collapsed = stripLeadingVariableAssignments(command, false);
-  return (
-    matchesPattern(preserved) ||
-    (collapsed !== preserved && matchesPattern(collapsed))
-  );
+  return collapsed !== preserved && matchesPattern(collapsed);
 }
 
 function matchesNormalizedCommand(
@@ -1453,7 +1456,7 @@ function preserveExpansion(name: string): string {
 }
 
 function normalizeCommandPattern(pattern: string): string {
-  if (!/["'$]/.test(pattern)) {
+  if (!/\$/.test(pattern)) {
     return pattern;
   }
 
@@ -1470,6 +1473,12 @@ function normalizeCommandPattern(pattern: string): string {
     const tokens: string[] = [];
     for (const token of parse(trimmed, preserveExpansion)) {
       if (typeof token === 'string') {
+        // String tokens containing `*` or whitespace came from a quoted
+        // region; bail out so quoted literals never turn into live wildcards
+        // or lose argument boundaries.
+        if (token.includes('*') || /\s/.test(token)) {
+          return pattern;
+        }
         tokens.push(token);
       } else if (token && typeof token === 'object' && 'op' in token) {
         if (
@@ -2262,7 +2271,9 @@ export function matchesRule(
         if (command === undefined) {
           return false;
         }
-        specifierMatched = matchesCommandPattern(rule.specifier, command);
+        specifierMatched = matchesCommandPattern(rule.specifier, command, {
+          restrictive,
+        });
         break;
       }
 

@@ -152,4 +152,34 @@ describe('loadCliConfig non-interactive permission allowlists (#19760)', () => {
 
     expect(config.getPermissionsDeny()).toContain('run_shell_command');
   });
+
+  it('ignores non-string or blank entries in permissions.allow without throwing', async () => {
+    process.argv = ['node', 'script.js', '-p', 'test'];
+    const argv = await parseArguments();
+    const configWithValid = await loadCliConfig(
+      {
+        permissions: {
+          allow: [null, 'Bash(git *)'] as unknown as string[],
+        },
+      },
+      argv,
+      undefined,
+      [],
+    );
+    expect(configWithValid.getPermissionsDeny()).not.toContain(
+      'run_shell_command',
+    );
+
+    const configOnlyNull = await loadCliConfig(
+      {
+        permissions: {
+          allow: [null] as unknown as string[],
+        },
+      },
+      argv,
+      undefined,
+      [],
+    );
+    expect(configOnlyNull.getPermissionsDeny()).toContain('run_shell_command');
+  });
 });

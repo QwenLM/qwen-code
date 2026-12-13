@@ -1729,6 +1729,9 @@ export async function loadCliConfig(
     // 1. Check permissions.allow / allowedTools rules (both canonical names and aliases like Bash/Write).
     if (
       mergedAllow.some((rule) => {
+        if (typeof rule !== 'string' || !rule.trim()) {
+          return false;
+        }
         const parsed = parseRule(rule);
         if (parsed.invalid) {
           return false;

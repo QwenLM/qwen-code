@@ -131,14 +131,48 @@ describe('matchesCommandPattern parameter expansion preservation', () => {
     ).toBe(false);
   });
 
-  it('keeps legacy collapsed expansion matching for deny/ask rules', () => {
-    expect(matchesCommandPattern('rm -rf *', '${NOTHING}rm -rf /')).toBe(true);
+  it('keeps legacy collapsed expansion matching only for restrictive (deny/ask) rules', () => {
     expect(
-      matchesCommandPattern('git push *', 'git ${X}push --force origin main'),
+      matchesCommandPattern('rm -rf *', '${NOTHING}rm -rf /', {
+        restrictive: true,
+      }),
     ).toBe(true);
     expect(
-      matchesCommandPattern('git push *', 'git ${X} push --force origin main'),
+      matchesCommandPattern('git push *', 'git ${X}push --force origin main', {
+        restrictive: true,
+      }),
     ).toBe(true);
+    expect(
+      matchesCommandPattern('git push *', 'git ${X} push --force origin main', {
+        restrictive: true,
+      }),
+    ).toBe(true);
+
+    // Non-restrictive (allow) matching must not drop unresolved expansions.
+    expect(matchesCommandPattern('git status *', '"${SHELL}" git status')).toBe(
+      false,
+    );
+    expect(matchesCommandPattern('npm run build *', 'npm ${X} run build')).toBe(
+      false,
+    );
+    expect(matchesCommandPattern('git push *', 'git ${X}push --force')).toBe(
+      false,
+    );
+  });
+
+  it('keeps quoted literals and multi-word quoted arguments literal', () => {
+    expect(matchesCommandPattern('"*"', 'rm -rf /')).toBe(false);
+    expect(matchesCommandPattern('"git *"', 'git push --force')).toBe(false);
+    expect(
+      matchesCommandPattern(
+        'git log --grep "fix*"',
+        'git log --grep fixANYTHING',
+      ),
+    ).toBe(false);
+    expect(
+      matchesCommandPattern('git commit -m "a b"', 'git commit -m a b'),
+    ).toBe(false);
+    expect(matchesCommandPattern('"$X *"', 'anything here')).toBe(false);
   });
 
   it('normalizes quoted and brace-less variable patterns to match invocations', () => {
