@@ -26,7 +26,7 @@ Web Shell 已经具备 `/autofix-pr` 的监视状态展示能力（`GET /autofix
 当 `autofix_pr_watches` 与工作区项目能力均可用（且非 managed 模式）时，`App.tsx` 统一轮询一次各可操作工作区的 `useAutofixPrWatches`，通过 `indexAutofixPrWatches` 按规范化 PR URL 键（`host/owner/repo#number`，忽略大小写）建立索引，并通过 `AutofixPrContext` 暴露：
 
 - `canStartInWorkspace(workspaceCwd)`：校验工作区信任状态与 `lockedWorkspaceCwd` 范围。
-- `isWatchStateReady(workspaceCwd)`：仅在监视状态无错误加载完成（且目标工作区列表已落盘）后，才对未监视 PR 露出「自动修复」启动按钮。
+- `isWatchStateReady(workspaceCwd)`：仅在监视状态无错误加载完成（且目标工作区列表已落盘）后，才对未监视 PR 露出「监视并修复」启动按钮。
 - `getWatchListForWorkspace(workspaceCwd)`：返回严格限定在 `workspaceCwd` 所属工作区内的监视列表，供会话归属界面解析监视属主，避免依赖克隆当选顺序或跨工作区泄漏。
 - `startInNewSession({ prompt, workspaceCwd, sessionTitle })`：在目标工作区创建独立会话，待空草稿状态提交渲染后自动提交 `/autofix-pr` 指令，按写入时的对象身份而非显示名字符串在超时、被取代、中止或卸载路径上清除 `pendingManualTitleRef`，主动取代/卸载使用 `AbortError`（UI 边界静默不弹报错），超时文案走本地化翻译。
 - `startInSession({ prompt, sessionId, workspaceCwd })`：加载一个既有会话，并经共享的手动运行闩锁把 `/autofix-pr` 指令投递进去，使修复发生在该对话已经所在的检出里。只有「本次尝试被有意丢弃」——等待期间被更新的绑定运行取代——才带窄口径的丢弃标记并静默返回。其余一律上报，包括「已有运行正在投递」这条拒绝：它什么都没启动，不能看起来像成功。这些信号全都是 `AbortError`，而通用错误接收端会丢弃它们，因此需要上报的调用点改用能感知 abort 的接收端；丢弃标记刻意置于取消家族之外，使未被本改动触及的消费方仍会上报一次从未开始的运行。停止与重启调用方同理上报整个带标记家族。
@@ -41,7 +41,7 @@ Web Shell 已经具备 `/autofix-pr` 的监视状态展示能力（`GET /autofix
 - `merged` / `closed` 状态的 PR（或实时监视已处于 `merged` / `closed` 终态的 PR）：不渲染按钮。
 - 活跃监视中的 PR（`watching` / `fixing` / `abandonedFix`）：优先展示 `待决定 (N)`（存在 `entry.needsHumanCount > 0` 时），否则按阶段展示 `修复中`、`将重试` 或 `监视中`；点击直达宿主会话或「PR 监视」页（若不可用会话自己就是宿主则隐藏）。
 - 空闲监视（`idle`）：展示 `恢复监视`；跨会话 PR 列表（`GitHubPrsDialog` / `GitDialog`）优先在监视自身克隆（`entry.workspaceCwd`）的新会话中运行 `/autofix-pr resume <n>`，而会话归属界面（`targetSession`）仅当该会话在其所属工作区准备了该监视时才在该会话内运行 `/autofix-pr resume <n>`。
-- 未监视、`ended` 或 `unscheduled` 的开放 PR：展示 `自动修复`；跨会话 PR 列表在目标工作区新会话中运行 `/autofix-pr <prUrl>`（重启已有 `inPlace: true` 监视时保留 `--in-place --watch`），而会话归属界面（`targetSession`）全新启动在该会话内运行 `/autofix-pr <prUrl> --in-place --watch`，重启本会话拥有的监视时沿用其记录模式与参数（未监视时受 `isWatchStateReady` 门控，非属主监视或不可用会话均隐藏）。
+- 未监视、`ended` 或 `unscheduled` 的开放 PR：展示 `监视并修复`；跨会话 PR 列表在目标工作区新会话中运行 `/autofix-pr <prUrl>`（重启已有 `inPlace: true` 监视时保留 `--in-place --watch`），而会话归属界面（`targetSession`）全新启动在该会话内运行 `/autofix-pr <prUrl> --in-place --watch`，重启本会话拥有的监视时沿用其记录模式与参数（未监视时受 `isWatchStateReady` 门控，非属主监视或不可用会话均隐藏）。
 
 ### 3. 接入界面
 
@@ -52,7 +52,7 @@ Web Shell 已经具备 `/autofix-pr` 的监视状态展示能力（`GET /autofix
 5. **侧边栏导航角标、`SessionPrBadge` 状态指示与会话 `...` 菜单**：
    - 左侧「PR 监视」导航项在存在未结束监视的 `needsHuman` 待决定项时显示警告角标计数（折叠态与 rail 布局下在图标右上角显示提醒点），否则在存在活跃监视时显示活跃数量角标/圆点。
    - `SessionPrBadge` 仅在当前展示的 `latest` PR 为开放状态时显示紧凑状态圆点（绿色监视中、蓝色 `--status-running-fg` 脉冲修复中、琥珀色重试/待决定）并同步补充 `aria-label` / `title` 无障碍文案，避免把已合入/已关闭的最新 PR 播报为监视中。
-   - 会话 `...` 更多菜单为每条开放 PR 提供状态感知菜单项（`在本会话中自动修复 PR #<n>`、`恢复监视 PR #<n>` 或 `查看 PR #<n> 监视（<状态>）`），兼顾移动端、触屏与键盘可达性。与 `SessionDetailsTooltip` 一致，该菜单经 `startInSession` 投递进目标对话，绝不新建专属会话：全新启动发送 `/autofix-pr <prUrl> --in-place --watch`；重启 `ended` / `unscheduled` 监视则沿用该监视记录的模式及其 `--every` / `--no-reply` / `--no-resolve` / 附加指令（`watch` 被 `cleanup` 清除后回退读取保留的 `lastWatch`），因为 in-place 的 `prepare` 拒绝转换 worktree 监视。触屏 Action Sheet 由同一份菜单构造并内嵌 `SessionDetailsContent`，两处行为完全一致。
+   - 会话 `...` 更多菜单为每条开放 PR 提供状态感知菜单项（`在本会话中监视并修复 PR #<n>`、`恢复监视 PR #<n>` 或 `查看 PR #<n> 监视（<状态>）`），兼顾移动端、触屏与键盘可达性。与 `SessionDetailsTooltip` 一致，该菜单经 `startInSession` 投递进目标对话，绝不新建专属会话：全新启动发送 `/autofix-pr <prUrl> --in-place --watch`；重启 `ended` / `unscheduled` 监视则沿用该监视记录的模式及其 `--every` / `--no-reply` / `--no-resolve` / 附加指令（`watch` 被 `cleanup` 清除后回退读取保留的 `lastWatch`），因为 in-place 的 `prepare` 拒绝转换 worktree 监视。触屏 Action Sheet 由同一份菜单构造并内嵌 `SessionDetailsContent`，两处行为完全一致。
    - 会话归属入口**仅在准备该监视的会话上**提供启动与恢复项。这正是 CLI 检查的身份：in-place 的 prepare 拒绝任何其他检出，而 worktree 的 prepare 会把 worktree 建在该会话自己的目录下。启动/恢复派发的属主身份严格从本会话所属工作区自己的监视列表里解析，而不是从索引当选的那一个监视里读取，也不跨工作区扫描；这样既不随克隆当选顺序而变，也不会在会话被移出监视所在克隆后仍放行（注：若会话在**同一克隆**的两个 linked worktree 之间迁移，客户端无从分辨，因为 daemon 按克隆扫描且刻意剥离了 `worktreePath`）。会话已归档（所有活动路由加载都返回 `409 session_archived`）、其 worktree 已被移除、所在工作区无法承载该动作、或全新就地启动的目标目录不是 Git 仓库（`available: false`）时，同样不提供。只读的状态项使用跨克隆汇总的 `watchIndex` 且不受上述限制：它打开的是**宿主**会话，因此在非 Git 目录或不可用行上依然可用——除非该不可用行自己就是宿主（按 `sessionId` 与克隆根/工作区路径复合身份判定，使另一克隆中的同 ID 归档会话仍可跳转至活跃宿主），那样加载会失败。被拒的恢复使用恢复专用文案，而非启动文案。
 
 ## 关键设计决策与权衡
