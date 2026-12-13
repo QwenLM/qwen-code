@@ -8,6 +8,7 @@ import type { Content } from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { estimateRawResourceTokens } from '../omni/estimation.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { parseImageDimensions } from '../utils/image-dimensions.js';
 import {
   isUserPromptSubmitContextPartText,
   wrapUserPromptSubmitContext,
@@ -402,6 +403,31 @@ describe('compactionInputSlimming', () => {
           1600,
         ),
       ).toBe(1600 * 4);
+    });
+
+    it('bills JPEG-signature text files flat, not a phantom frame (#17321 R2-1)', () => {
+      // The signature is two bytes on purpose: the JPEG walk that follows
+      // needs a well-formed frame header, so text that merely starts with
+      // the SOI marker — with or without a third 0xFF — never yields
+      // dimensions.
+      for (const text of [
+        '\xff\xd8JPEG export notes: this is not an image',
+        '\xff\xd8\xffJPEG export notes: no frame header here',
+      ]) {
+        const bytes = new Uint8Array(Buffer.from(text, 'latin1'));
+        expect(parseImageDimensions(bytes)).toBeUndefined();
+        expect(
+          estimatePartChars(
+            {
+              inlineData: {
+                mimeType: 'image/jpeg',
+                data: Buffer.from(bytes).toString('base64'),
+              },
+            },
+            1600,
+          ),
+        ).toBe(1600 * 4);
+      }
     });
 
     it('bills a real GIF flat through the animation guard, not the parse floor (#17321 F5)', () => {
