@@ -180,6 +180,30 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
     ).toBe(false);
   });
 
+  it('accepts a symlinked anchor-store root, which the CLI reads through too', async () => {
+    // A dotfiles-managed `~/.qwen` or a store moved to another volume: the
+    // root is the user's own layout. Refusing it would be permanent, because
+    // `prepare` writes the anchor back through the same link.
+    const realStore = path.join(fx.tmpRoot, 'anchors-real');
+    fs.renameSync(fx.anchorDir, realStore);
+    fs.symlinkSync(realStore, fx.anchorDir, 'dir');
+    expect(
+      await inspectConfirmedWatch(makeConfig(), preparedBase(), signal()),
+    ).toEqual({ ok: true });
+  });
+
+  it('still refuses a symlinked directory below the anchor-store root', async () => {
+    // The hardening the root resolution must not cost: a slug directory
+    // swapped for a link is refused even though the root itself is trusted.
+    const slugDir = path.join(fx.anchorDir, 'github.com+o+r');
+    const outside = path.join(fx.tmpRoot, 'outside-store');
+    fs.renameSync(slugDir, outside);
+    fs.symlinkSync(outside, slugDir, 'dir');
+    expect(
+      (await inspectConfirmedWatch(makeConfig(), preparedBase(), signal())).ok,
+    ).toBe(false);
+  });
+
   it('keeps the compromise wording for a forged worktree gitfile', async () => {
     // A real repository, so the submodule scan still succeeds: the gitfile
     // containment check is then the only thing that can refuse this watch.

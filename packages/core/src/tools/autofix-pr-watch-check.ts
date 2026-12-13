@@ -409,7 +409,20 @@ function anchorPathFor(
   prNumber: number,
   cloneRoot: string,
 ): { storeRoot: string; file: string } {
-  const storeRoot = anchorStoreRoot();
+  // The configured store root is the user's own layout, not the PR's: a
+  // dotfiles-managed `~/.qwen` or a store symlinked to another volume is
+  // benign, and the CLI's `readAnchor` reads through it. Resolve it so the
+  // ancestor walk below starts INSIDE the store — otherwise the root itself
+  // reads as a redirect and every anchor there is refused forever, with a
+  // "re-run prepare" remedy that writes back through the same link.
+  const configured = anchorStoreRoot();
+  let storeRoot = configured;
+  try {
+    storeRoot = realpathSync.native(configured);
+  } catch {
+    // Missing or unresolvable: keep the configured spelling; the read below
+    // then reports the anchor as unconfirmed, which is the truthful answer.
+  }
   const slug = [
     normalizeHostForUrl(repository.host).replace(/:/g, '@'),
     normalizeSegment(repository.owner),

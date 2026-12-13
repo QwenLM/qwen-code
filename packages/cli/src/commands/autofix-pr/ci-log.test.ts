@@ -125,8 +125,16 @@ describe('parseJobIdsOption', () => {
     expect(parseJobIdsOption(['10,20', 30, '20'])).toEqual([10, 20, 30]);
   });
 
-  it('rejects malformed, zero, negative, empty, or oversized job id lists', () => {
-    for (const bad of ['', '0', '-5', '12abc', '10,,20', '1.5', '10/../20']) {
+  it('treats a blank --job-ids as absent, so the round falls back to the listing', () => {
+    // `--job-ids=` is "no ids", not a crash-class refusal.
+    expect(parseJobIdsOption('')).toBeUndefined();
+    expect(parseJobIdsOption('   ')).toBeUndefined();
+    expect(parseJobIdsOption(['', '  '])).toBeUndefined();
+    expect(parseJobIdsOption(['', '7'])).toEqual([7]);
+  });
+
+  it('rejects malformed, zero, negative, or oversized job id lists', () => {
+    for (const bad of ['0', '-5', '12abc', '10,,20', '1.5', '10/../20']) {
       expect(() => parseJobIdsOption(bad)).toThrow(/positive integer/);
     }
     const tooMany = Array.from(
@@ -371,6 +379,15 @@ describe('runCiLog', () => {
       'api',
       'repos/o/r/actions/jobs/2/logs',
     ]);
+    // The retry is a second in-flight fetch: it needs the remaining budget
+    // too, or an old gh turns the bounded download back into an unbounded one.
+    expect(mocks.ghAsync.mock.calls).toHaveLength(2);
+    for (const call of mocks.ghAsync.mock.calls) {
+      const options = call[1] as { timeoutMs?: number } | undefined;
+      expect(typeof options?.timeoutMs).toBe('number');
+      expect(options!.timeoutMs!).toBeGreaterThan(0);
+      expect(options!.timeoutMs!).toBeLessThanOrEqual(8 * 60_000);
+    }
     const { path } = JSON.parse(mocks.stdout.mock.calls[0][0]);
     expect(readFileSync(path, 'utf8')).toBe('Test\tboom\n');
   });

@@ -81,6 +81,10 @@ export function parseJobIdsOption(raw: unknown): number[] | undefined {
         `--job-ids must be positive integers, got ${String(entry)}`,
       );
     }
+    // `--job-ids=` with nothing after it means "no ids", the same as omitting
+    // the flag: fall back to the run listing rather than refuse the round.
+    // A blank token INSIDE a non-blank list is still a malformed list.
+    if (entry.trim() === '') continue;
     const tokens = entry.split(',');
     for (const rawToken of tokens) {
       const token = rawToken.trim();
