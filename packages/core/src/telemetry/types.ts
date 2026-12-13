@@ -795,12 +795,14 @@ export class ContentRetryEvent implements BaseTelemetryEvent {
   error_type: string; // e.g., 'EmptyStreamError'
   retry_delay_ms: number;
   model: string;
+  prompt_id?: string;
 
   constructor(
     attempt_number: number,
     error_type: string,
     retry_delay_ms: number,
     model: string,
+    prompt_id?: string,
   ) {
     this['event.name'] = 'content_retry';
     this['event.timestamp'] = new Date().toISOString();
@@ -808,6 +810,9 @@ export class ContentRetryEvent implements BaseTelemetryEvent {
     this.error_type = error_type;
     this.retry_delay_ms = retry_delay_ms;
     this.model = model;
+    if (prompt_id !== undefined) {
+      this.prompt_id = prompt_id;
+    }
   }
 }
 
