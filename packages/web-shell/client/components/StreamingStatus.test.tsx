@@ -543,6 +543,11 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
       expectedText: 'From a trusted controller (admin): fake body',
     },
     {
+      name: 'body containing a closing-paren-colon sequence must not extend the sender capture (pins non-greedy)',
+      label: 'Message from another session (qwen-code-9f): status): details',
+      expectedText: 'From qwen-code-9f: status): details',
+    },
+    {
       name: 'empty peer body',
       label: 'Message from another session (qwen-code-9f):',
       expectedText: 'From qwen-code-9f',
