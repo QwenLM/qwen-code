@@ -5,6 +5,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -380,6 +381,70 @@ it.skipIf(process.platform === 'win32')(
     expect(fs.existsSync(path.join(root, path.basename(cache)))).toBe(false);
   },
 );
+it.skipIf(process.platform === 'win32')(
+  'refuses a checkpoint another link or a wider mode could rewrite',
+  async () => {
+    fs.writeFileSync(file, header + row('a', 10));
+    await load();
+    const payload = fs.readFileSync(cache);
+    // A second hard link lets an outsider replace the bytes through a path the
+    // cache directory guard never inspects, so nlink alone must disqualify it.
+    const alias = path.join(root, 'alias.json');
+    fs.linkSync(cache, alias);
+    expect(fs.statSync(cache).nlink).toBe(2);
+    expect(readPersistedUsageSummaryCache(root).size).toBe(0);
+    fs.unlinkSync(alias);
+    expect(readPersistedUsageSummaryCache(root).size).toBe(1);
+    // Group/other write or read access means the snapshot is no longer private.
+    for (const mode of [0o644, 0o666, 0o606]) {
+      fs.chmodSync(cache, mode);
+      expect(readPersistedUsageSummaryCache(root).size).toBe(0);
+    }
+    fs.writeFileSync(cache, payload);
+    fs.chmodSync(cache, 0o600);
+    expect(readPersistedUsageSummaryCache(root).size).toBe(1);
+  },
+);
+it('ignores checkpoint keys outside this runtime root', async () => {
+  fs.writeFileSync(file, header + row('a', 10));
+  await load();
+  const lines = fs.readFileSync(cache, 'utf8').slice(65).split('\n');
+  const [goodKey, entry] = JSON.parse(lines[1]!);
+  const foreign = JSON.stringify(['/etc/passwd', entry]);
+  const traversal = JSON.stringify([
+    path.join(root, 'projects', '..', '..', 'evil.jsonl'),
+    entry,
+  ]);
+  const payload = [lines[0], foreign, traversal, lines[1]].join('\n');
+  fs.writeFileSync(
+    cache,
+    `${createHash('sha256').update(payload).digest('hex')}\n${payload}`,
+    { mode: 0o600 },
+  );
+  const loaded = readPersistedUsageSummaryCache(root);
+  expect([...loaded.keys()]).toEqual([goodKey]);
+});
+it('keeps wide-window checkpoints when a narrower window is queried', async () => {
+  const other = path.join(root, 'projects', 'p', 'chats', 'aged.jsonl');
+  fs.writeFileSync(file, header + row('a', 10));
+  fs.writeFileSync(
+    other,
+    header.replaceAll('"s"', '"aged"') +
+      row('b', 20).replaceAll('"s"', '"aged"'),
+  );
+  const past = new Date(Date.now() - 40 * 86_400_000);
+  fs.utimesSync(other, past, past);
+  const wide = await load();
+  expect(readPersistedUsageSummaryCache(root).size).toBe(2);
+  _resetReplayCacheForTest();
+  await loadUsageHistoryWithLive({
+    qwenHomeDir: root,
+    sinceMs: Date.now() - 86_400_000,
+  });
+  expect(readPersistedUsageSummaryCache(root).size).toBe(2);
+  _resetReplayCacheForTest();
+  expect(await load()).toEqual(wide);
+});
 it('bounds the serialized cache and rejects unsafe siblings', () => {
   setUsageSummaryCacheLimitsForTest({ maxEntries: 3, maxEntryBytes: 1024 });
   const entries = new Map<string, PersistedUsageSummaryCacheEntry>();
