@@ -452,6 +452,155 @@ describe('row identity', () => {
       'first\nsecond',
     );
   });
+
+  it('stamps no identity when the item id is empty', async () => {
+    const page = await pageOf([
+      event(3, 'assistant_delta', { itemId: '', text: 'answer' }),
+    ]);
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect('_meta' in update).toBe(false);
+  });
+
+  it('emits no frame for empty assistant text', async () => {
+    const page = await pageOf([
+      event(3, 'assistant_delta', { itemId: 'item_a', text: '' }),
+    ]);
+    expect(page.events).toHaveLength(0);
+  });
+});
+
+describe('attachment-only prompts', () => {
+  async function pageOf(events: ManagedAgentSessionEvent[]) {
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({ getTranscript: vi.fn(async () => transcript(events)) }),
+      REQUEST,
+      { toolTiming: false },
+    );
+    return client.getSessionTranscriptPage(SESSION_ID, { limit: 100 });
+  }
+
+  const imageBlock = {
+    type: 'image',
+    data: 'aGk=',
+    mimeType: 'image/png',
+  };
+  const fileBlock = {
+    type: 'resource',
+    resource: {
+      uri: 'managed-input:///notes.md',
+      mimeType: 'text/markdown',
+      text: 'file body',
+    },
+  };
+
+  it('opens the turn for an image-only prompt', async () => {
+    const page = await pageOf([
+      event(1, 'accepted', { itemId: 'umsg_1', prompt: [imageBlock] }),
+      event(2, 'assistant_delta', { text: 'answer' }),
+    ]);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const users = trajectory.rows.filter((row) => row.kind === 'user');
+    expect(users).toHaveLength(1);
+    expect(users[0]?.kind === 'user' && users[0].block.text).toBe('[image]');
+    expect(trajectory.turns).toHaveLength(1);
+    const message = trajectory.rows.find((row) => row.kind === 'message');
+    expect(message?.turnIndex).toBe(users[0]?.turnIndex);
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(update['_meta']).toEqual({
+      'qwen.session.recordId': 'umsg_1',
+      qwenTranscript: {
+        segmentId: 'umsg_1#0',
+        sourceRecordIds: ['umsg_1'],
+      },
+    });
+  });
+
+  it('names a file-only prompt from the recorded resource uri', async () => {
+    const page = await pageOf([
+      event(1, 'accepted', { itemId: 'umsg_1', prompt: [fileBlock] }),
+    ]);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const users = trajectory.rows.filter((row) => row.kind === 'user');
+    expect(users).toHaveLength(1);
+    expect(users[0]?.kind === 'user' && users[0].block.text).toBe(
+      '[file: notes.md]',
+    );
+  });
+
+  it('merges multiple attachments into one user row with newline separation', async () => {
+    const page = await pageOf([
+      event(1, 'accepted', {
+        itemId: 'umsg_1',
+        prompt: [imageBlock, fileBlock],
+      }),
+    ]);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const users = trajectory.rows.filter((row) => row.kind === 'user');
+    expect(users).toHaveLength(1);
+    expect(users[0]?.kind === 'user' && users[0].block.text).toBe(
+      '[image]\n[file: notes.md]',
+    );
+  });
+
+  it('keeps text blocks authoritative when a prompt mixes text and attachments', async () => {
+    const page = await pageOf([
+      event(1, 'accepted', {
+        itemId: 'umsg_1',
+        prompt: [{ type: 'text', text: 'look' }, imageBlock],
+      }),
+    ]);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const users = trajectory.rows.filter((row) => row.kind === 'user');
+    expect(users).toHaveLength(1);
+    expect(users[0]?.kind === 'user' && users[0].block.text).toBe('look');
+  });
+
+  it('falls back to the bare label for a malformed resource uri', async () => {
+    const page = await pageOf([
+      event(1, 'accepted', {
+        itemId: 'umsg_1',
+        prompt: [
+          {
+            type: 'resource',
+            resource: {
+              uri: 'managed-input:///%E0%A4%A',
+              mimeType: 'text/plain',
+            },
+          },
+        ],
+      }),
+    ]);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const users = trajectory.rows.filter((row) => row.kind === 'user');
+    expect(users).toHaveLength(1);
+    expect(users[0]?.kind === 'user' && users[0].block.text).toBe('[file]');
+  });
+
+  it('never decodes a foreign resource uri into a file name', async () => {
+    const page = await pageOf([
+      event(1, 'accepted', {
+        itemId: 'umsg_1',
+        prompt: [
+          {
+            type: 'resource',
+            resource: {
+              uri: 'https://example.com/a.md',
+              mimeType: 'text/markdown',
+            },
+          },
+          { type: 'resource', resource: { uri: 'managed-input:///' } },
+        ],
+      }),
+    ]);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const users = trajectory.rows.filter((row) => row.kind === 'user');
+    expect(users).toHaveLength(1);
+    expect(users[0]?.kind === 'user' && users[0].block.text).toBe(
+      '[file]\n[file]',
+    );
+  });
 });
 
 describe('tool timing join', () => {
@@ -580,7 +729,7 @@ describe('tool timing join', () => {
 
   it('places each timing frame right after its own tool when a page carries four', async () => {
     const events: ManagedAgentSessionEvent[] = [];
-    const items = [];
+    const items: Invocation[] = [];
     for (let k = 0; k < 4; k += 1) {
       const callId = `call-${k}`;
       events.push(
@@ -631,6 +780,20 @@ describe('tool timing join', () => {
         timingEntry.kind === 'timing' && timingEntry.timing.durationMs,
       ).toBe((k + 1) * 10);
     }
+    // Raw insertion position: each timing frame sits directly after its own
+    // tool's last frame. The projection pairs by callId either way, so only
+    // a frame-layer assertion discriminates the splice index.
+    for (let k = 0; k < 4; k += 1) {
+      const callId = `call-${k}`;
+      const lastIndex = page.events.reduce((acc, frame, i) => {
+        const update = (frame.data as { update?: Record<string, unknown> })
+          .update;
+        return update?.['toolCallId'] === callId ? i : acc;
+      }, -1);
+      const next = page.events[lastIndex + 1]!;
+      expect(JSON.stringify(next.data)).toContain('"timing"');
+      expect(JSON.stringify(next.data)).toContain(`"callId":"${callId}"`);
+    }
   });
 
   it('stops at the page budget even when calls remain uncovered', async () => {
@@ -653,6 +816,33 @@ describe('tool timing join', () => {
     const listActivity = vi.fn();
     await readPageWithTimings(listActivity, { toolTiming: false });
     expect(listActivity).not.toHaveBeenCalled();
+  });
+
+  it('stops after one read when the only call is seen but unmeasurable', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([invocation('call-1', { execution: 'running' })], {
+        hasMore: true,
+        nextCursor: 'page-2',
+      }),
+    );
+    const page = await readPageWithTimings(listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(1);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
+  });
+
+  it('clamps a zero page budget to one read', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured('call-1', '12')]),
+    );
+    const page = await readPageWithTimings(listActivity, {
+      activityPageBudget: 0,
+    });
+    expect(listActivity).toHaveBeenCalledTimes(1);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(12);
   });
 });
 
@@ -819,12 +1009,15 @@ describe('guard pins (verify round-2 survivors)', () => {
   });
 
   it('stops on a non-tools activity page', async () => {
-    const listActivity = vi.fn(async () => ({
-      ...toolsPage([]),
-      kind: 'files' as const,
-      hasMore: true,
-      nextCursor: 'more',
-    }));
+    const listActivity = vi.fn(
+      async (): Promise<Schemas['ManagedDiagnosticActivityPage']> => ({
+        ...toolsPage([]),
+        kind: 'files',
+        items: [],
+        hasMore: true,
+        nextCursor: 'more',
+      }),
+    );
     const page = await pageWith(completion('completed'), listActivity);
     expect(listActivity).toHaveBeenCalledTimes(1);
     expect(toolRow(page.events)?.timing).toBeUndefined();
@@ -840,6 +1033,45 @@ describe('guard pins (verify round-2 survivors)', () => {
     const page = await pageWith(completion('completed'), listActivity);
     expect(listActivity).toHaveBeenCalledTimes(1);
     expect(toolRow(page.events)?.timing).toBeUndefined();
+  });
+
+  it('stops when hasMore is true but the cursor is missing', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured('call-other', '5')], {
+        hasMore: true,
+        nextCursor: null,
+      }),
+    );
+    await pageWith(completion('completed'), listActivity);
+    expect(listActivity).toHaveBeenCalledTimes(1);
+  });
+
+  // The projector's normalizeData sets both flags for a cancelled completion
+  // (failed is true for failed/cancelled statuses), so the cancelled check
+  // must run first — swapping the two flag branches settles this as failed.
+  it('settles a both-flags cancelled completion as cancelled, not failed', async () => {
+    const page = await pageWith(
+      completion('cancelled', { cancelled: true, failed: true }),
+      vi.fn(async () => toolsPage([])),
+    );
+    expect(toolRow(page.events)?.block.status).toBe('cancelled');
+  });
+
+  it('omits an empty title instead of carrying it', async () => {
+    const page = await pageWith(
+      [
+        event(6, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+          title: '',
+          status: 'in_progress',
+        }),
+      ],
+      vi.fn(async () => toolsPage([])),
+    );
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect('title' in update).toBe(false);
   });
 });
 
@@ -895,6 +1127,14 @@ describe('managedTrajectoryLiveFrames', () => {
       { v: 1, type: 'state_resync_required', data: { reason: 'stream_gap' } },
     ]);
   });
+
+  it('emits nothing for a live start with an empty call id', () => {
+    expect(
+      managedTrajectoryLiveFrames(
+        event(16, 'tool_started', { toolCallId: '', toolName: 'read_file' }),
+      ),
+    ).toEqual([]);
+  });
 });
 
 describe('createManagedTrajectoryLiveFeed', () => {
@@ -921,10 +1161,8 @@ describe('createManagedTrajectoryLiveFeed', () => {
     return { provider, seen };
   }
 
-  async function collect(
-    feed: AsyncIterable<ManagedAgentSessionEvent | unknown>,
-  ) {
-    const frames = [];
+  async function collect(feed: AsyncIterable<DaemonEvent>) {
+    const frames: DaemonEvent[] = [];
     for await (const frame of feed) frames.push(frame);
     return frames;
   }
@@ -979,7 +1217,9 @@ describe('createManagedTrajectoryLiveFeed', () => {
     );
     expect(entry?.status).toBe('success');
     expect(
-      entry?.event.phase === 'ended' && entry.event.executionDurationMs,
+      entry?.event.phase === 'ended' &&
+        entry.event.executionStatus !== 'not_started' &&
+        entry.event.executionDurationMs,
     ).toBe(40);
   });
 
@@ -1093,6 +1333,336 @@ describe('createManagedTrajectoryLiveFeed', () => {
     await iterator.return!();
     expect(seen[0]!.signal?.aborted).toBe(true);
   });
+
+  it.each(['failed', 'cancelled'] as const)(
+    'settles overlays and notifies on a %s turn',
+    async (turnType) => {
+      const onTurnSettled = vi.fn();
+      const listActivity = vi.fn(async () =>
+        toolsPage([measured('call-1', '40')]),
+      );
+      const { provider } = feedProvider(
+        [
+          event(11, 'tool_started', {
+            toolCallId: 'call-1',
+            toolName: 'read_file',
+          }),
+          event(12, 'tool_completed', {
+            toolCallId: 'call-1',
+            toolName: 'read_file',
+          }),
+          event(13, turnType, {}),
+        ],
+        listActivity,
+      );
+      const frames = await collect(
+        createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+          request: REQUEST,
+          onTurnSettled,
+        }),
+      );
+      expect(onTurnSettled).toHaveBeenCalledTimes(1);
+      expect(listActivity).toHaveBeenCalledTimes(1);
+      expect(
+        frames.filter((frame) =>
+          JSON.stringify(frame.data).includes('"phase":"ended"'),
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
+  it('ends the feed at a stream gap even when more tool events follow', async () => {
+    const { provider } = feedProvider([
+      event(11, 'tool_started', {
+        toolCallId: 'call-1',
+        toolName: 'read_file',
+      }),
+      event(12, 'stream_gap'),
+      event(13, 'tool_started', {
+        toolCallId: 'call-2',
+        toolName: 'grep',
+      }),
+    ]);
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    expect(frames.at(-1)?.type).toBe('state_resync_required');
+    expect(
+      frames.filter((frame) =>
+        JSON.stringify(frame.data).includes('"phase":"started"'),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('aborts the subscription when the outer request signal aborts', async () => {
+    const outer = new AbortController();
+    const { provider, seen } = feedProvider([
+      event(11, 'tool_started', {
+        toolCallId: 'call-1',
+        toolName: 'read_file',
+      }),
+      event(12, 'completed', {}),
+    ]);
+    const iterator = createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+      request: { ...REQUEST, signal: outer.signal },
+    })[Symbol.asyncIterator]();
+    await iterator.next(); // replay_complete
+    outer.abort();
+    let ended = false;
+    while (!ended) {
+      try {
+        ended = (await iterator.next()).done === true;
+      } catch {
+        ended = true;
+      }
+    }
+    expect(seen[0]!.signal?.aborted).toBe(true);
+  });
+
+  it('refuses to start when the outer signal is already aborted', async () => {
+    const outer = new AbortController();
+    outer.abort();
+    const { provider, seen } = feedProvider([
+      event(11, 'tool_started', {
+        toolCallId: 'call-1',
+        toolName: 'read_file',
+      }),
+    ]);
+    await expect(
+      collect(
+        createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+          request: { ...REQUEST, signal: outer.signal },
+        }),
+      ),
+    ).rejects.toThrow('aborted');
+    expect(seen[0]!.signal?.aborted).toBe(true);
+  });
+
+  it('keeps the feed alive and settles through the refresh when the activity read fails', async () => {
+    const onTurnSettled = vi.fn();
+    const listActivity = vi.fn(async () => {
+      throw Object.assign(new Error('diagnostics down'), { status: 503 });
+    });
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+        event(14, 'tool_started', {
+          toolCallId: 'call-2',
+          toolName: 'grep',
+        }),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+        onTurnSettled,
+      }),
+    );
+    expect(onTurnSettled).toHaveBeenCalledTimes(1);
+    expect(
+      frames.filter((frame) =>
+        JSON.stringify(frame.data).includes('"phase":"started"'),
+      ),
+    ).toHaveLength(2);
+    expect(
+      frames.some((frame) =>
+        JSON.stringify(frame.data).includes('"phase":"ended"'),
+      ),
+    ).toBe(false);
+  });
+
+  it('forwards onAlive to the subscription', async () => {
+    const onAlive = vi.fn();
+    let captured: (() => void) | undefined;
+    const provider = fakeProvider({
+      async *subscribeEvents(_sessionId, opts) {
+        captured = opts.onAlive;
+        opts.onEstablished?.();
+        yield event(11, 'completed', {});
+      },
+    });
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+        onAlive,
+      }),
+    );
+    expect(captured).toBe(onAlive);
+    captured!();
+    expect(onAlive).toHaveBeenCalledTimes(1);
+    expect(frames[0]!.type).toBe('replay_complete');
+  });
+
+  it('consumes observed starts even when the settlement read fails', async () => {
+    const listActivity = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('diagnostics down'))
+      .mockResolvedValueOnce(toolsPage([measured('call-1', '40')]));
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+        event(14, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(15, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    expect(listActivity).toHaveBeenCalledTimes(2);
+    expect(
+      frames.some((frame) =>
+        JSON.stringify(frame.data).includes('"phase":"ended"'),
+      ),
+    ).toBe(false);
+  });
+
+  it('emits one ended frame when a completion is delivered twice', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured('call-1', '40')]),
+    );
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+        event(14, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(15, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    expect(
+      frames.filter((frame) =>
+        JSON.stringify(frame.data).includes('"phase":"ended"'),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('never settles a completion whose start was not observed', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured('call-1', '40')]),
+    );
+    const { provider } = feedProvider(
+      [
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    expect(listActivity).toHaveBeenCalledTimes(1);
+    expect(
+      frames.some((frame) =>
+        JSON.stringify(frame.data).includes('"phase":"ended"'),
+      ),
+    ).toBe(false);
+  });
+
+  it('never registers a start for an empty call id', async () => {
+    const listActivity = vi.fn(async () => toolsPage([measured('', '40')]));
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', { toolCallId: '', toolName: 'read_file' }),
+        event(12, 'tool_completed', { toolCallId: '', toolName: 'read_file' }),
+        event(13, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    expect(
+      frames.filter((frame) =>
+        JSON.stringify(frame.data).includes('toolLifecycle'),
+      ),
+    ).toHaveLength(0);
+    expect(listActivity).not.toHaveBeenCalled();
+  });
+
+  it('keeps concurrent next() calls reachable', async () => {
+    // Gate the subscription so both next() calls park on an empty queue:
+    // replay_complete is pushed synchronously at iterator creation, so
+    // without the gate the first caller would never wait and a single wake
+    // slot could not be observed starving it.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const provider = fakeProvider({
+      async *subscribeEvents(_sessionId, opts) {
+        opts.onEstablished?.();
+        await gate;
+        yield event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        });
+        yield event(12, 'completed', {});
+      },
+    });
+    const iterator = createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+      request: REQUEST,
+    })[Symbol.asyncIterator]();
+    expect((await iterator.next()).value).toMatchObject({
+      type: 'replay_complete',
+    });
+    const first = iterator.next();
+    const second = iterator.next();
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.done).toBe(false);
+    expect(JSON.stringify((a.value as { data: unknown }).data)).toContain(
+      '"phase":"started"',
+    );
+    expect(b.done).toBe(true);
+    await iterator.return!();
+  });
 });
 
 describe('coverage reads', () => {
@@ -1128,6 +1698,32 @@ describe('coverage reads', () => {
       kind: 'tools',
       limit: 1,
     });
+  });
+
+  it('degrades to undefined when the activity read fails', async () => {
+    const provider = fakeProvider({
+      listActivity: vi.fn(async () => {
+        throw Object.assign(new Error('forbidden'), { status: 403 });
+      }),
+    });
+    expect(
+      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
+    ).toBeUndefined();
+  });
+
+  it('refuses a non-tools activity page', async () => {
+    const provider = fakeProvider({
+      listActivity: vi.fn(
+        async (): Promise<Schemas['ManagedDiagnosticActivityPage']> => ({
+          ...toolsPage([]),
+          kind: 'files',
+          items: [],
+        }),
+      ),
+    });
+    expect(
+      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
+    ).toBeUndefined();
   });
 });
 

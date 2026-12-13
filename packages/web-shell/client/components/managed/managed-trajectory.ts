@@ -126,6 +126,29 @@ function transcriptIdentity(
   };
 }
 
+/**
+ * An attachment-only prompt still opens its turn: the server stores the raw
+ * input as `inputAttachments` and the TS projector hands it over verbatim, so
+ * without a label frame the turn's rows would fold into the previous turn.
+ * Labels name recorded attachments; they never invent prompt text.
+ */
+function attachmentLabel(block: Record<string, unknown>): string | undefined {
+  if (block['type'] === 'image') return '[image]';
+  if (block['type'] !== 'resource') return undefined;
+  const resource = isRecord(block['resource']) ? block['resource'] : {};
+  const uri = resource['uri'];
+  const prefix = 'managed-input:///';
+  if (typeof uri === 'string' && uri.startsWith(prefix)) {
+    try {
+      const name = decodeURIComponent(uri.slice(prefix.length));
+      if (name.length > 0) return `[file: ${name}]`;
+    } catch {
+      // Malformed percent-encoding falls back to the bare label.
+    }
+  }
+  return '[file]';
+}
+
 function textFrames(
   kind: 'agent_message_chunk' | 'agent_thought_chunk',
   event: ManagedAgentSessionEvent,
@@ -193,15 +216,24 @@ function managedEventFrames(event: ManagedAgentSessionEvent): DaemonEvent[] {
     case 'accepted': {
       const data = isRecord(event.data) ? event.data : {};
       const prompt = Array.isArray(data['prompt']) ? data['prompt'] : [];
+      const blocks = prompt.filter(isRecord);
+      const hasText = blocks.some(
+        (block) =>
+          block['type'] === 'text' &&
+          typeof block['text'] === 'string' &&
+          block['text'].length > 0,
+      );
       let index = 0;
-      return prompt.flatMap((block) => {
-        if (
-          !isRecord(block) ||
-          block['type'] !== 'text' ||
-          typeof block['text'] !== 'string' ||
-          block['text'].length === 0
-        )
-          return [];
+      return blocks.flatMap((block) => {
+        const text =
+          block['type'] === 'text' &&
+          typeof block['text'] === 'string' &&
+          block['text'].length > 0
+            ? block['text']
+            : hasText
+              ? undefined
+              : attachmentLabel(block);
+        if (text === undefined) return [];
         // Distinct segments per prompt block keep the reducer's newline
         // separator; the shared record id merges them into one user row.
         const identity = transcriptIdentity(data, `${data['itemId']}#${index}`);
@@ -211,7 +243,7 @@ function managedEventFrames(event: ManagedAgentSessionEvent): DaemonEvent[] {
             event.sessionId,
             {
               sessionUpdate: 'user_message_chunk',
-              content: { type: 'text', text: block['text'] },
+              content: { type: 'text', text },
               ...(identity ? { _meta: identity } : {}),
             },
             event.id,
@@ -270,9 +302,11 @@ interface ToolTiming {
 
 /**
  * Walk the activity projection newest-first within a bounded page budget,
- * collecting executor-measured durations for the page's tool calls. Any read
- * failure degrades to the measurements found so far — the transcript page
- * itself stays complete.
+ * collecting executor-measured durations for the page's tool calls. The walk
+ * stops once every call has been seen, measurable or not: a pending, denied
+ * or out-of-scope call cannot acquire a measurement on an older page. Any
+ * read failure degrades to the measurements found so far — the transcript
+ * page itself stays complete.
  */
 async function readToolTimings(
   provider: ManagedAgentProvider,
@@ -282,6 +316,7 @@ async function readToolTimings(
   budget: number,
 ): Promise<Map<string, ToolTiming>> {
   const timings = new Map<string, ToolTiming>();
+  const seen = new Set<string>();
   const listActivity = provider.diagnostics?.listActivity;
   if (!listActivity || callIds.size === 0) return timings;
   let cursor: string | undefined;
@@ -296,12 +331,9 @@ async function readToolTimings(
       if (answer.kind !== 'tools') break;
       for (const item of answer.items) {
         const callId = item.functionCallId;
-        if (
-          typeof callId !== 'string' ||
-          !callIds.has(callId) ||
-          timings.has(callId)
-        )
-          continue;
+        if (typeof callId !== 'string' || !callIds.has(callId)) continue;
+        seen.add(callId);
+        if (timings.has(callId)) continue;
         const measurements = item.measurements;
         if (measurements?.availability !== 'available') continue;
         const durationMs = measuredDurationMs(measurements.executionDurationMs);
@@ -313,11 +345,7 @@ async function readToolTimings(
           ...(toolStatus !== undefined ? { toolStatus } : {}),
         });
       }
-      if (
-        timings.size === callIds.size ||
-        !answer.hasMore ||
-        !answer.nextCursor
-      )
+      if (seen.size === callIds.size || !answer.hasMore || !answer.nextCursor)
         break;
       cursor = answer.nextCursor;
     }
@@ -588,12 +616,15 @@ export function createManagedTrajectoryLiveFeed(
   return {
     [Symbol.asyncIterator]() {
       const frames: DaemonEvent[] = [];
-      let wake: (() => void) | undefined;
+      // Concurrent next() calls are legal (e.g. Promise.race with a timeout);
+      // a FIFO of resolvers keeps every waiter reachable, where a single wake
+      // slot would be overwritten by the second caller and starve the first.
+      const waiters: Array<() => void> = [];
       let done = false;
       let failure: unknown;
       const push = (frame: DaemonEvent) => {
         frames.push(frame);
-        wake?.();
+        waiters.shift()?.();
       };
       const controller = new AbortController();
       const outerSignal = options.request.signal;
@@ -602,7 +633,7 @@ export function createManagedTrajectoryLiveFeed(
         done = true;
         if (error !== undefined) failure = error;
         outerSignal?.removeEventListener('abort', onOuterAbort);
-        wake?.();
+        for (const waiter of waiters.splice(0)) waiter();
       };
       if (outerSignal) {
         if (outerSignal.aborted) controller.abort();
@@ -617,6 +648,19 @@ export function createManagedTrajectoryLiveFeed(
       const settleTurn = async () => {
         const calls = [...pending.entries()];
         pending.clear();
+        // Consume the observed starts regardless of the read outcome: a call
+        // completed in this feed is not completed again by a well-formed
+        // stream, and retaining starts across failed reads would leak one
+        // entry per call for the life of the feed.
+        const starts = new Map<
+          string,
+          { startedAt: number; toolName: string }
+        >();
+        for (const [callId] of calls) {
+          const start = started.get(callId);
+          if (start) starts.set(callId, start);
+          started.delete(callId);
+        }
         const listActivity = provider.diagnostics?.listActivity;
         if (calls.length === 0 || !listActivity) return;
         let answer: Schemas['ManagedDiagnosticActivityPage'];
@@ -632,8 +676,7 @@ export function createManagedTrajectoryLiveFeed(
         }
         if (answer.kind !== 'tools') return;
         for (const [callId, endedAt] of calls) {
-          const start = started.get(callId);
-          started.delete(callId);
+          const start = starts.get(callId);
           if (!start) continue;
           const item = answer.items.find(
             (candidate) => candidate.functionCallId === callId,
@@ -713,9 +756,8 @@ export function createManagedTrajectoryLiveFeed(
         async next() {
           while (frames.length === 0 && !done) {
             await new Promise<void>((resolve) => {
-              wake = resolve;
+              waiters.push(resolve);
             });
-            wake = undefined;
           }
           if (frames.length > 0) return { value: frames.shift()!, done: false };
           if (failure !== undefined) throw failure;
@@ -743,7 +785,8 @@ export type ManagedTrajectoryToolCoverage = Pick<
 /**
  * Coverage envelope of the tool activity projection from a bounded read, so
  * the panel can name what the timing column does not cover. `undefined` when
- * the provider has no activity list.
+ * the provider has no activity list, the read fails, or the answer is not a
+ * tools page — the same degradation the sibling reads apply.
  */
 export async function readManagedTrajectoryToolCoverage(
   provider: ManagedAgentProvider,
@@ -752,11 +795,17 @@ export async function readManagedTrajectoryToolCoverage(
 ): Promise<ManagedTrajectoryToolCoverage | undefined> {
   const listActivity = provider.diagnostics?.listActivity;
   if (!listActivity) return undefined;
-  const page = await listActivity(sessionId, {
-    ...request,
-    kind: 'tools',
-    limit: 1,
-  });
+  let page: Schemas['ManagedDiagnosticActivityPage'];
+  try {
+    page = await listActivity(sessionId, {
+      ...request,
+      kind: 'tools',
+      limit: 1,
+    });
+  } catch {
+    return undefined;
+  }
+  if (page.kind !== 'tools') return undefined;
   return {
     availability: page.availability,
     coverageReasons: page.coverageReasons,
