@@ -8,6 +8,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   plugins: [react({ jsxRuntime: 'classic' })],
   build: {
+    reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
     outDir: 'dist',
     emptyOutDir: true,
     minify: true,

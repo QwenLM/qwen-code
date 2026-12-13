@@ -497,6 +497,7 @@ export default defineConfig(({ mode }) => ({
     jsxDev: false,
   },
   build: {
+    reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
     // Only the managed-host pass owns its outDir, so it can safely empty it;
     // the other passes share `dist/` with the app build.
     emptyOutDir: mode === 'managed-host',
