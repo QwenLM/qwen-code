@@ -24,6 +24,12 @@ import {
   getSidechannelFollowupSuggestion,
   subscribeSidechannelFollowupSuggestion,
 } from './followupSidechannel.js';
+import {
+  parseDaemonBackgroundTurn,
+  parseQwenAgentMessageMeta,
+  QWEN_AGENT_MESSAGE_META_KEY,
+  type DaemonTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
 import type { DaemonMessage } from '../adapters/messageTypes.js';
 import type { DaemonPromptSettledEvent } from './session/types.js';
 
@@ -64,42 +70,115 @@ const INITIAL_FOLLOWUP_STATE: Readonly<FollowupState> = Object.freeze({
   shownAt: 0,
 });
 
-/**
- * Background turns are skipped by `hasSettledLiveTurnAnswer`, so the raw-block
- * short-circuit must skip them too or a streaming background agent would mask a
- * settled main-turn answer.
- */
-function isBackgroundBlock(block: {
-  background?: boolean;
-  meta?: Record<string, unknown>;
-}): boolean {
-  if (block.background === true) return true;
-  const source = block.meta?.['source'];
+const NON_FOREGROUND_USER_SOURCES = new Set([
+  'background_notification',
+  'background_notification_turn_started',
+  'background_task_completed',
+  'mid_turn_message_injected',
+]);
+
+const NON_FOREGROUND_ASSISTANT_SOURCES = new Set([
+  'background_notification',
+  'background_notification_turn_started',
+  'background_task_completed',
+  'vision_bridge_notice',
+  'slash_command',
+]);
+
+const INSIGHT_MARKERS = [
+  '"insight_progress":',
+  '"insight_ready":',
+  '"insight_error":',
+];
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function isAssistantAgentMessageBlock(
+  block: DaemonTranscriptBlock,
+  meta: Record<string, unknown> | undefined,
+): boolean {
+  const live = parseQwenAgentMessageMeta(meta?.[QWEN_AGENT_MESSAGE_META_KEY]);
+  if (live) return live.kind === 'agent_message';
+  const author = asRecord((block as { author?: unknown }).author);
   return (
-    source === 'background_notification' ||
-    source === 'background_notification_turn_started' ||
-    source === 'background_task_completed'
+    typeof author?.['name'] === 'string' && author['name'].trim().length > 0
   );
 }
 
+function isRegisteredBackgroundTurnPrompt(
+  blocks: readonly DaemonTranscriptBlock[],
+  beforeIndex: number,
+  promptId: string,
+): boolean {
+  for (let j = beforeIndex - 1; j >= 0; j--) {
+    const prior = blocks[j];
+    if ('parentToolCallId' in prior && prior.parentToolCallId) continue;
+    const priorMeta = asRecord((prior as { meta?: unknown }).meta);
+    if (
+      priorMeta?.['source'] === 'background_task_completed' ||
+      (prior.kind === 'status' && prior.source === 'background_task_completed')
+    ) {
+      continue;
+    }
+    const rawTurn = prior.backgroundTurn ?? priorMeta?.['backgroundTurn'];
+    if (!rawTurn) continue;
+    if (parseDaemonBackgroundTurn(rawTurn)?.turnId === promptId) return true;
+  }
+  return false;
+}
+
 /**
- * True when the newest foreground user/assistant block is a streaming answer,
- * which means the projection cannot report a settled turn. Used to skip an
- * O(transcript) re-projection on every streamed chunk.
+ * True when the newest foreground user/assistant block is guaranteed to project
+ * to a streaming foreground assistant message, which means
+ * `hasSettledLiveTurnAnswer` cannot report a settled turn. Mirrors the
+ * projection's skip rules (background turns including promptId inheritance,
+ * sub-agent `parentToolCallId`, agent messages, slash commands, system notices)
+ * and returns `false` on any ambiguous shape so the caller falls back to full
+ * projection.
  */
 export function hasStreamingForegroundTail(
-  blocks: readonly {
-    kind: string;
-    streaming?: boolean;
-    background?: boolean;
-    meta?: Record<string, unknown>;
-  }[],
+  blocks: readonly DaemonTranscriptBlock[],
 ): boolean {
   for (let index = blocks.length - 1; index >= 0; index--) {
     const block = blocks[index];
     if (block.kind !== 'user' && block.kind !== 'assistant') continue;
-    if (isBackgroundBlock(block)) continue;
-    return block.kind === 'assistant' && block.streaming === true;
+    const meta = asRecord(block.meta);
+    const source =
+      typeof meta?.['source'] === 'string' ? meta['source'] : undefined;
+    if (block.kind === 'user') {
+      if (source && NON_FOREGROUND_USER_SOURCES.has(source)) continue;
+      return false;
+    }
+    if (block.parentToolCallId) continue;
+    if (source && NON_FOREGROUND_ASSISTANT_SOURCES.has(source)) continue;
+    if (isAssistantAgentMessageBlock(block, meta)) continue;
+    if (
+      parseDaemonBackgroundTurn(
+        block.backgroundTurn ?? meta?.['backgroundTurn'],
+      ) ||
+      (block.promptId &&
+        isRegisteredBackgroundTurnPrompt(blocks, index, block.promptId))
+    ) {
+      continue;
+    }
+    if (
+      meta?.['contextCompressionNotice'] !== undefined ||
+      meta?.['contextCompression'] !== undefined
+    ) {
+      return false;
+    }
+    if (block.streaming !== true) return false;
+    if (
+      block.text.trim().length === 0 ||
+      INSIGHT_MARKERS.some((marker) => block.text.includes(marker))
+    ) {
+      return false;
+    }
+    return true;
   }
   return false;
 }

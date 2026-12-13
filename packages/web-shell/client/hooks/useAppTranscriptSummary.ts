@@ -118,9 +118,16 @@ function computeTranscriptVisibility(
     return { hasProjectedMessages: false, hasVisibleMessages: false };
   }
   for (const block of blocks) {
-    if (block.kind === 'user' && !block.parentToolCallId) {
-      return { hasProjectedMessages: true, hasVisibleMessages: true };
+    if (block.kind !== 'user' || block.parentToolCallId) continue;
+    const source = block.meta?.['source'];
+    if (
+      source === 'background_notification' ||
+      source === 'background_notification_turn_started' ||
+      source === 'background_task_completed'
+    ) {
+      continue;
     }
+    return { hasProjectedMessages: true, hasVisibleMessages: true };
   }
   // No top-level user turn: fall back to the projection the transcript renders.
   // The filtered count drives the empty state, so a session whose only records

@@ -30379,9 +30379,9 @@ export function App({
                             </span>
                           </div>
                         )}
-                        {waitingMinigameVisible && waitingMinigameOpen && (
+                        {waitingMinigameVisible && (
                           <LiveWaitingMinigame
-                            open
+                            open={waitingMinigameOpen}
                             onClose={closeWaitingMinigame}
                             onSelectActivity={locateWaitingActivity}
                             gamesEnabled={waitingGamesEnabled}

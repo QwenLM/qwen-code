@@ -3,7 +3,7 @@
  * Pins the leaf half of the transcript-subscription split: the App root stops
  * subscribing structurally, and these wrappers must be the ones that do.
  */
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
@@ -21,6 +21,9 @@ const live = vi.hoisted(() => ({
   viewportMessages: [] as readonly unknown[],
   rewindBlocks: [] as readonly DaemonTranscriptBlock[],
   minigameActivity: undefined as unknown,
+  minigameOpenHistory: [] as boolean[],
+  minigameMounts: 0,
+  minigameUnmounts: 0,
 }));
 
 vi.mock('../hooks/useAnimationFrameTranscriptBlocks', () => ({
@@ -58,8 +61,15 @@ vi.mock('./dialogs/RewindDialog', () => ({
 }));
 
 vi.mock('./WaitingMinigame', () => ({
-  WaitingMinigame: (props: { activity: unknown }) => {
+  WaitingMinigame: (props: { open: boolean; activity: unknown }) => {
     live.minigameActivity = props.activity;
+    live.minigameOpenHistory.push(props.open);
+    useEffect(() => {
+      live.minigameMounts += 1;
+      return () => {
+        live.minigameUnmounts += 1;
+      };
+    }, []);
     return null;
   },
 }));
@@ -94,6 +104,9 @@ describe('Live transcript wrappers', () => {
     live.viewportMessages = [];
     live.rewindBlocks = [];
     live.minigameActivity = undefined;
+    live.minigameOpenHistory = [];
+    live.minigameMounts = 0;
+    live.minigameUnmounts = 0;
   });
 
   afterEach(() => {
@@ -110,7 +123,11 @@ describe('Live transcript wrappers', () => {
     act(() => root!.render(node));
   }
 
-  it('LiveMessageList subscribes to the live transcript and renders its blocks', () => {
+  function rerender(node: React.ReactNode) {
+    act(() => root!.render(node));
+  }
+
+  it('LiveMessageList subscribes to the full live transcript (never structuralOnly) and renders its blocks', () => {
     mount(
       <LiveMessageList
         sessionKey="s1"
@@ -120,6 +137,9 @@ describe('Live transcript wrappers', () => {
       />,
     );
     expect(live.options.length).toBeGreaterThan(0);
+    expect(live.options).not.toContainEqual(
+      expect.objectContaining({ structuralOnly: true }),
+    );
     expect(live.viewportMessages.map((m) => (m as { id: string }).id)).toEqual([
       'live-1',
     ]);
@@ -148,20 +168,37 @@ describe('Live transcript wrappers', () => {
     expect(live.rewindBlocks.map((b) => b.id)).toEqual(['live-1']);
   });
 
-  it('LiveWaitingMinigame subscribes structurally and derives activity from live blocks', () => {
-    mount(
-      <LiveWaitingMinigame
-        open
-        onClose={() => {}}
-        onSelectActivity={() => {}}
-        gamesEnabled
-        t={t}
-        tokenUsageInput={{} as never}
-        tokenCount={undefined as never}
-        contextWindow={undefined as never}
-      />,
-    );
+  it('LiveWaitingMinigame defers subscribing until first open and stays mounted across close/reopen', () => {
+    const baseProps = {
+      onClose: () => {},
+      onSelectActivity: () => {},
+      gamesEnabled: true,
+      t,
+      tokenUsageInput: {} as never,
+      tokenCount: undefined as never,
+      contextWindow: undefined as never,
+    };
+
+    mount(<LiveWaitingMinigame {...baseProps} open={false} />);
+    expect(live.options).toEqual([]);
+    expect(live.minigameMounts).toBe(0);
+
+    rerender(<LiveWaitingMinigame {...baseProps} open />);
     expect(live.options).toContainEqual({ structuralOnly: true });
     expect(live.minigameActivity).toEqual({ from: 1 });
+    expect(live.minigameMounts).toBe(1);
+    expect(live.minigameUnmounts).toBe(0);
+
+    // Closing within the same wait keeps WaitingMinigame mounted so it pauses
+    // its boards instead of discarding in-progress games.
+    rerender(<LiveWaitingMinigame {...baseProps} open={false} />);
+    expect(live.minigameMounts).toBe(1);
+    expect(live.minigameUnmounts).toBe(0);
+    expect(live.minigameOpenHistory.at(-1)).toBe(false);
+
+    rerender(<LiveWaitingMinigame {...baseProps} open />);
+    expect(live.minigameMounts).toBe(1);
+    expect(live.minigameUnmounts).toBe(0);
+    expect(live.minigameOpenHistory.at(-1)).toBe(true);
   });
 });

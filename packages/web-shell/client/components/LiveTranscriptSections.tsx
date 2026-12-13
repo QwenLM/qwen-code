@@ -11,6 +11,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import type { Message } from '../adapters/types';
@@ -167,7 +168,7 @@ export interface LiveWaitingMinigameProps {
 export const EMPTY_TOKEN_USAGE_INPUT: LiveWaitingMinigameProps['tokenUsageInput'] =
   {};
 
-export const LiveWaitingMinigame = memo(function LiveWaitingMinigame({
+const MountedLiveWaitingMinigame = memo(function MountedLiveWaitingMinigame({
   open,
   onClose,
   onSelectActivity,
@@ -202,6 +203,18 @@ export const LiveWaitingMinigame = memo(function LiveWaitingMinigame({
       gamesEnabled={gamesEnabled}
     />
   );
+});
+
+export const LiveWaitingMinigame = memo(function LiveWaitingMinigame(
+  props: LiveWaitingMinigameProps,
+) {
+  // Defer mounting the second transcript pipeline until the user opens the card
+  // during this wait, then keep it mounted across close/reopen so
+  // WaitingMinigame preserves its paused boards until the turn finishes.
+  const [everOpened, setEverOpened] = useState(props.open);
+  if (props.open && !everOpened) setEverOpened(true);
+  if (!props.open && !everOpened) return null;
+  return <MountedLiveWaitingMinigame {...props} />;
 });
 
 export type LiveRewindDialogProps = Omit<

@@ -445,6 +445,23 @@ describe('useAppTranscriptSummary', () => {
     expect(h.getLatest().summary.hasProjectedMessages).toBe(true);
   });
 
+  it('does not treat a skipped background-notification user block as visible', () => {
+    testStore.setBlocks([
+      {
+        id: 'bg-start-u',
+        kind: 'user',
+        text: 'Background turn started',
+        meta: { source: 'background_notification_turn_started' },
+        clientReceivedAt: 1000,
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+    ]);
+    const h = mountHarness();
+    expect(h.getLatest().summary.hasProjectedMessages).toBe(false);
+    expect(h.getLatest().summary.hasVisibleMessages).toBe(false);
+  });
+
   it('applies the published agent-resolution overlay so root task activity stops', () => {
     // A background sub-agent whose tool block never flips terminal: only the
     // probe (mounted in the transcript leaves) learns it finished. Without the
