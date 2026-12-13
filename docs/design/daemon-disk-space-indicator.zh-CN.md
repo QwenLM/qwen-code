@@ -337,7 +337,7 @@
 
 ### 本 head 的 CI 归因
 
-- **`web-shell E2E Smoke` 是继承红，不是回归。** 四条失败全在同一个关于转录/输入框对齐与时间线居中的 spec，断言以 strict-mode violation 失败：导航 rail 的 `action` 属性是两个带 title 按钮的 fragment，故 `:scope > button[title]` 匹配到两个。该 spec、导航组件、传入该 fragment 的 viewport、应用外壳及其样式表在本 PR 的 base 与 head 之间**全部逐字节相同**，且同一 spec 在本机可复现。本 PR 的 diff 不在该渲染路径上。
+- **`web-shell E2E Smoke` 是继承红，不是回归。** 四条失败全在同一个关于转录/输入框对齐与时间线居中的 spec，断言以 strict-mode violation 失败：导航 rail 的 `action` 属性是两个带 title 按钮（「Conversation outline」与「Search this conversation」）的 fragment，故 `:scope > button[title]` 匹配到两个。三条证据：该 spec、导航组件、传入该 fragment 的 viewport、应用外壳及其样式表在本 PR 的 base 与 head 之间**全部逐字节相同**；本机双臂跑该 spec，在 head 与「把本 PR 触碰的每个文件还原成 base 提交」两种情形下都复现同一 strict-mode violation，且 base 臂失败的正是 CI 失败的那四条；本 PR 的 diff 不在该渲染路径上。首次本机尝试被丢弃而非计入：两臂都因缺共享库而未能启动浏览器，那是环境失败、不是复现。
 - **Java 车道的 `Hosted failover E2E` 失败属基础设施。** 它报 Spring 服务从未就绪，而其自身日志显示服务已启动并绑定端口；同时伴随 Maven 校验和验证失败。本 PR 不改任何 Java 或 managed-agent 文件。
 
 ## 开放问题
