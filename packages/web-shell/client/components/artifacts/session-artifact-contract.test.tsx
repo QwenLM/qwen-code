@@ -14,6 +14,7 @@ import { I18nProvider } from '../../i18n';
 import {
   WEB_SHELL_CAPABILITIES,
   getDeliverableDetailFields,
+  isHttpArtifactUrl,
   type WebShellArtifactsProvider,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
@@ -358,6 +359,20 @@ describe('TurnOutputs pure-data host hooks & non-byte degradation', () => {
         }),
       ),
     ).toEqual([{ label: 'Content', value: 'unavailable' }]);
+  });
+
+  it('accepts only http and https artifact URLs', () => {
+    expect(isHttpArtifactUrl('https://example.com/report.pdf')).toBe(true);
+    expect(isHttpArtifactUrl('http://example.com/report.pdf')).toBe(true);
+    expect(isHttpArtifactUrl('mailto:host@example.com')).toBe(false);
+    expect(isHttpArtifactUrl('javascript:alert(1)')).toBe(false);
+    expect(isHttpArtifactUrl('data:text/html,<script>alert(1)</script>')).toBe(
+      false,
+    );
+    expect(isHttpArtifactUrl('file:///etc/passwd')).toBe(false);
+    expect(isHttpArtifactUrl('   ')).toBe(false);
+    expect(isHttpArtifactUrl(undefined)).toBe(false);
+    expect(isHttpArtifactUrl('not a url')).toBe(false);
   });
 
   it('applies resolveMeta iconKey override and renders role=reference indicator', () => {
