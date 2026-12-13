@@ -44,10 +44,6 @@
   color: var(--muted-foreground);
 }
 
-.hiddenMetrics {
-  display: none;
-}
-
 .summaryMetrics {
   min-width: 0;
   overflow: hidden;
