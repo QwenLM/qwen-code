@@ -46,9 +46,46 @@ const {
   pinned,
   archived,
   refreshSessionCatalogQueries,
-  useSessionCatalogQueries,
   loadSession,
 } = mocks;
+
+const sessionCatalogController = {
+  refreshQueries: refreshSessionCatalogQueries,
+  invalidateWorkspace: vi.fn(),
+  refreshWorkspace: vi.fn(),
+  renamed: vi.fn(),
+  toggleSessionPinned: vi.fn(),
+};
+
+const secondaryCatalogByCwd = new Map<
+  string,
+  { pinned?: DaemonSessionSummary[]; archived?: DaemonSessionSummary[] }
+>();
+
+const useSessionCatalogQueries = vi.fn(
+  (
+    _client: unknown,
+    queries: Array<{
+      workspaceCwd: string;
+      options?: { archiveState?: string; group?: string };
+    }>,
+  ) =>
+    queries.map((query) => {
+      const bucket = secondaryCatalogByCwd.get(query.workspaceCwd);
+      const list =
+        query.options?.archiveState === 'archived'
+          ? (bucket?.archived ?? [])
+          : query.options?.group === 'pinned'
+            ? (bucket?.pinned ?? [])
+            : [];
+      return {
+        page: { sessions: list },
+        sessions: list,
+        loading: false,
+        error: undefined,
+      };
+    }),
+);
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DAEMON_APPROVAL_MODES,
@@ -68,13 +105,7 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
     archiveState?: string;
     group?: string;
   }) => useResolvedWebShellSessions(mocks, options),
-  useSessionCatalogController: () => ({
-    refreshQueries: refreshSessionCatalogQueries,
-    invalidateWorkspace: vi.fn(),
-    refreshWorkspace: vi.fn(),
-    renamed: vi.fn(),
-    toggleSessionPinned: vi.fn(),
-  }),
+  useSessionCatalogController: () => sessionCatalogController,
   useSessionCatalogPolling: () => undefined,
   useSessionCatalogQuery: (
     client: typeof mocks.workspace.client,
@@ -308,6 +339,7 @@ beforeEach(() => {
   pinned.data = [];
   archived.sessions = [];
   archived.data = [];
+  secondaryCatalogByCwd.clear();
   workspaceActions.listSessionGroups.mockResolvedValue({
     groups: [{ id: 'g-work', name: 'Work', color: 'green' }],
     colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
@@ -322,10 +354,23 @@ beforeEach(() => {
       listWorkspaceSessions: vi.fn().mockResolvedValue([]),
       updateSessionMetadata: (id: string, body: unknown) =>
         workspaceUpdateMeta(cwd, id, body),
-      listSessionGroups: vi.fn().mockResolvedValue({
-        groups: [{ id: 'g-sec', name: 'SecGroup', color: 'blue' }],
-        colorOptions: ['red', 'blue'],
-      }),
+      listSessionGroups: vi.fn().mockResolvedValue(
+        cwd === '/tmp/other'
+          ? {
+              groups: [{ id: 'g-sec', name: 'SecGroup', color: 'blue' }],
+              colorOptions: ['red', 'blue'],
+            }
+          : {
+              groups: [
+                {
+                  id: 'g-other',
+                  name: 'OtherWorkspaceGroup',
+                  color: 'purple',
+                },
+              ],
+              colorOptions: ['red', 'purple'],
+            },
+      ),
       updateSessionOrganization: vi.fn().mockResolvedValue({}),
       archiveSessions: vi.fn().mockResolvedValue({
         archived: [],
@@ -555,8 +600,26 @@ describe('WebShellSidebar session menu P0', () => {
       readGroupOrder(remoteMenu, '[role="menuitem"]').flat(),
     ).not.toContain('Copy session link');
 
-    // Locked workspace rejects cross-context qwen-live copyLink while keeping locked workspace copyLink.
+    // Locked workspace rejects cross-context live and other-workspace copyLink
+    // while keeping locked-workspace copyLink; unlocked allows both.
     workspace.baseUrl = window.location.origin;
+    const lockedTestCaps = {
+      qwenCodeVersion: '1.2.3',
+      workspaceCwd: '/tmp/project',
+      features: FULL_FEATURES,
+      workspaces: [
+        ...WORKSPACES,
+        {
+          id: 'ws-live',
+          cwd: '/tmp/live',
+          primary: false,
+          trusted: true,
+          kind: 'live' as const,
+        },
+      ],
+    };
+    connection.capabilities = lockedTestCaps as typeof connection.capabilities;
+    workspace.capabilities = connection.capabilities;
     active.sessions = [
       makeSession('a/b', {
         displayName: 'Copy target',
@@ -564,11 +627,26 @@ describe('WebShellSidebar session menu P0', () => {
       }),
       makeSession('live-1', {
         displayName: 'Live locked row',
-        workspaceCwd: '/tmp/project',
+        workspaceCwd: '/tmp/live',
         sourceType: 'qwen-live',
+      }),
+      makeSession('other-1', {
+        displayName: 'Other workspace row',
+        workspaceCwd: '/tmp/other',
       }),
     ];
     active.data = active.sessions;
+    renderSidebar({}, { navBasePath: '/app', enableNav: true });
+    await act(async () => flushSidebar());
+    const unlockedLiveMenu = await openDesktopMenu('Live locked row');
+    expect(
+      readGroupOrder(unlockedLiveMenu, '[role="menuitem"]').flat(),
+    ).toContain('Copy session link');
+    const unlockedOtherMenu = await openDesktopMenu('Other workspace row');
+    expect(
+      readGroupOrder(unlockedOtherMenu, '[role="menuitem"]').flat(),
+    ).toContain('Copy session link');
+
     renderSidebar(
       { lockedWorkspaceCwd: '/tmp/project' },
       { navBasePath: '/app', enableNav: true },
@@ -581,6 +659,10 @@ describe('WebShellSidebar session menu P0', () => {
     const lockedLiveMenu = await openDesktopMenu('Live locked row');
     expect(
       readGroupOrder(lockedLiveMenu, '[role="menuitem"]').flat(),
+    ).not.toContain('Copy session link');
+    const lockedOtherMenu = await openDesktopMenu('Other workspace row');
+    expect(
+      readGroupOrder(lockedOtherMenu, '[role="menuitem"]').flat(),
     ).not.toContain('Copy session link');
     active.sessions = [active.sessions[0]!];
     active.data = active.sessions;
@@ -611,6 +693,24 @@ describe('WebShellSidebar session menu P0', () => {
     connection.sessionId = 'twin';
     connection.workspaceCwd = '/tmp/project';
     connection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    const primarySolo = makeSession('primary-solo', {
+      displayName: 'Primary recent solo',
+      workspaceCwd: '/tmp/project',
+    });
+    const primaryTreeStTwin = makeSession('st-tree-twin', {
+      displayName: 'Primary active twin',
+      workspaceCwd: '/tmp/project',
+    });
+    const primaryRecentCrossTwin = makeSession('cross-recent-twin', {
+      displayName: 'Primary recent ambiguous',
+      workspaceCwd: '/tmp/project',
+    });
+    const otherRecentCrossTwin = makeSession('cross-recent-twin', {
+      displayName: 'Other recent ambiguous',
+      workspaceCwd: '/tmp/other',
+    });
+    active.sessions = [primaryTreeStTwin, primarySolo];
+    active.data = active.sessions;
     pinned.sessions = [
       makeSession('twin', {
         displayName: 'Primary pinned twin',
@@ -627,15 +727,26 @@ describe('WebShellSidebar session menu P0', () => {
               displayName: 'Secondary recent twin',
               workspaceCwd: '/tmp/other',
             }),
+            otherRecentCrossTwin,
           ],
         };
       }
-      return { sessions: [] };
+      return { sessions: [primarySolo, primaryRecentCrossTwin] };
     });
     listStandaloneSessionsPage.mockResolvedValue({
       sessions: [
         {
           ...makeSession('twin', { displayName: 'Standalone twin' }),
+          sourceType: 'standalone',
+          context: { kind: 'standalone' },
+        },
+        {
+          ...makeSession('st-tree-twin', {
+            displayName: 'Standalone tree twin',
+            updatedAt: '2020-01-01T00:00:00Z',
+            createdAt: '2020-01-01T00:00:00Z',
+            lastUserPromptAt: '2020-01-01T00:00:00Z',
+          }),
           sourceType: 'standalone',
           context: { kind: 'standalone' },
         },
@@ -716,10 +827,106 @@ describe('WebShellSidebar session menu P0', () => {
       displayName: 'Renamed secondary',
     });
 
-    // 2. Standalone twin in Recent: not marked current despite same ID as attached workspace session; uses standalone link & delete.
-    const standaloneRow = findRow('Standalone twin', recentSection);
+    // 1b. Primary Recent rows: non-colliding offers Split View and inline-renames only the Recent copy (not the Project tree copy); cross-workspace ambiguous ID hides Split View; primary Project tree row colliding with standalone hides Split View.
+    const primaryRecentMenu = await openDesktopMenu(
+      'Primary recent solo',
+      recentSection,
+    );
+    expect(
+      readGroupOrder(primaryRecentMenu, '[role="menuitem"]').flat(),
+    ).toContain('Add to Split View');
+    const primaryAmbiguousMenu = await openDesktopMenu(
+      'Primary recent ambiguous',
+      recentSection,
+    );
+    expect(
+      readGroupOrder(primaryAmbiguousMenu, '[role="menuitem"]').flat(),
+    ).not.toContain('Add to Split View');
+
+    // Primary Project tree row colliding with standalone 'twin' must also hide Split View (R1-3).
+    const projectTreeTwinMenu = await openDesktopMenu('Primary active twin');
+    expect(
+      readGroupOrder(projectTreeTwinMenu, '[role="menuitem"]').flat(),
+    ).not.toContain('Add to Split View');
+    const projectTreeSoloMenu = await openDesktopMenu('Primary recent solo');
+    expect(
+      readGroupOrder(projectTreeSoloMenu, '[role="menuitem"]').flat(),
+    ).toContain('Add to Split View');
+
+    // Starting inline rename from Recent mounts exactly one input (inside Recent, not duplicated in Project tree).
+    const primaryRecentRenameMenu = await openDesktopMenu(
+      'Primary recent solo',
+      recentSection,
+    );
+    await act(async () => {
+      click(
+        Array.from(
+          primaryRecentRenameMenu.querySelectorAll<HTMLElement>(
+            '[role="menuitem"]',
+          ),
+        ).find((el) => el.textContent?.includes('Rename'))!,
+      );
+      await flushSidebar();
+    });
+    expect(container.querySelectorAll('input')).toHaveLength(1);
+    expect(recentSection.querySelectorAll('input')).toHaveLength(1);
+    await act(async () => {
+      fireEvent.keyDown(recentSection.querySelector('input')!, {
+        key: 'Escape',
+      });
+      await flushSidebar();
+    });
+
+    // 2. Standalone twin in No-workspace group & Recent: not marked current while workspace 'twin' is attached, IS marked current once context flips to standalone.
+    const standaloneGroup = container.querySelector(
+      '[data-testid="standalone-active-group"]',
+    )!;
+    expect(
+      findRow('Standalone twin', standaloneGroup).getAttribute('aria-current'),
+    ).toBeNull();
+    const stGroupMenuWhileWs = await openDesktopMenu(
+      'Standalone twin',
+      standaloneGroup,
+    );
+    const stGroupArchiveWhileWs = Array.from(
+      stGroupMenuWhileWs.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent?.startsWith('Archive'))!;
+    expect(stGroupArchiveWhileWs.getAttribute('data-disabled')).toBeNull();
+
+    connection.sessionContext = { kind: 'standalone' };
+    renderSidebar(
+      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
+      { navBasePath: '/app', enableNav: true },
+    );
+    await act(async () => flushSidebar());
+    const standaloneGroupNow = container.querySelector(
+      '[data-testid="standalone-active-group"]',
+    )!;
+    expect(
+      findRow('Standalone twin', standaloneGroupNow).getAttribute(
+        'aria-current',
+      ),
+    ).toBe('page');
+    const stGroupMenuWhileSt = await openDesktopMenu(
+      'Standalone twin',
+      standaloneGroupNow,
+    );
+    const stGroupArchiveWhileSt = Array.from(
+      stGroupMenuWhileSt.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent?.startsWith('Archive'))!;
+    expect(stGroupArchiveWhileSt.getAttribute('data-disabled')).not.toBeNull();
+
+    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    renderSidebar(
+      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
+      { navBasePath: '/app', enableNav: true },
+    );
+    await act(async () => flushSidebar());
+
+    const recentSectionAfter = container.querySelector(recentSelector)!;
+    const standaloneRow = findRow('Standalone twin', recentSectionAfter);
     expect(standaloneRow.getAttribute('aria-current')).toBeNull();
-    const stMenu = await openDesktopMenu('Standalone twin', recentSection);
+    const stMenu = await openDesktopMenu('Standalone twin', recentSectionAfter);
     const stLabels = readGroupOrder(stMenu, '[role="menuitem"]').flat();
     expect(stLabels).toEqual([
       'Copy session link',
@@ -740,7 +947,10 @@ describe('WebShellSidebar session menu P0', () => {
       `${window.location.origin}/app/session/twin?context=standalone`,
     );
 
-    const stMenuDel = await openDesktopMenu('Standalone twin', recentSection);
+    const stMenuDel = await openDesktopMenu(
+      'Standalone twin',
+      recentSectionAfter,
+    );
     await act(async () => {
       click(
         Array.from(
@@ -976,10 +1186,135 @@ describe('WebShellSidebar session menu P0', () => {
     expect(findRow('Standalone twin idle').className).not.toContain(
       'busySession',
     );
+    // Standalone menu items must stay enabled during an unrelated primary-workspace archive (R1-8 4/6).
+    const stGroup = container.querySelector(
+      '[data-testid="standalone-active-group"]',
+    )!;
+    const stIdleMenu = await openDesktopMenu('Standalone twin idle', stGroup);
+    for (const label of ['Rename', 'Archive', 'Delete']) {
+      const item = Array.from(
+        stIdleMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.startsWith(label))!;
+      expect(item.getAttribute('data-disabled')).toBeNull();
+    }
     await act(async () => {
       resolveArchive(true);
       await flushSidebar();
     });
+
+    // Single-flight standalone mutation disables sibling standalone row actions without marking sibling row busy (R1-4).
+    let resolveStArchive!: (value: {
+      archived: string[];
+      alreadyArchived: string[];
+      notFound: string[];
+      errors: [];
+    }) => void;
+    archiveStandaloneSessions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStArchive = resolve;
+        }),
+    );
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          ...makeSession('st-a', { displayName: 'Standalone A' }),
+          sourceType: 'standalone',
+          context: { kind: 'standalone' },
+        },
+        {
+          ...makeSession('st-b', { displayName: 'Standalone B' }),
+          sourceType: 'standalone',
+          context: { kind: 'standalone' },
+        },
+      ],
+    });
+    act(() => {
+      root?.unmount();
+    });
+    root = createRoot(container);
+    renderSidebar({}, { navBasePath: '/app', enableNav: true });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Standalone B');
+    });
+    const stGroupTwo = container.querySelector(
+      '[data-testid="standalone-active-group"]',
+    )!;
+    const stAMenu = await openDesktopMenu('Standalone A', stGroupTwo);
+    await act(async () => {
+      click(
+        Array.from(
+          stAMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.startsWith('Archive'))!,
+      );
+      await flushSidebar();
+    });
+    expect(findRow('Standalone A', stGroupTwo).className).toContain(
+      'busySession',
+    );
+    expect(findRow('Standalone B', stGroupTwo).className).not.toContain(
+      'busySession',
+    );
+    const stBMenu = await openDesktopMenu('Standalone B', stGroupTwo);
+    for (const label of ['Rename', 'Export', 'Archive', 'Delete']) {
+      const item = Array.from(
+        stBMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.startsWith(label))!;
+      expect(item.getAttribute('data-disabled')).not.toBeNull();
+      expect(item.textContent).toContain('Action in progress');
+    }
+    await act(async () => {
+      resolveStArchive({
+        archived: ['st-a'],
+        alreadyArchived: [],
+        notFound: [],
+        errors: [],
+      });
+      await flushSidebar();
+    });
+
+    // Pinned secondary session that does NOT collide with primary keeps Add to Split View;
+    // colliding pinned secondary session hides it (R1-1 + R1-9 3/3).
+    pinned.sessions = [
+      makeSession('prim-pin-twin', {
+        displayName: 'Primary pinned twin',
+        workspaceCwd: '/tmp/project',
+        isPinned: true,
+      }),
+    ];
+    pinned.data = pinned.sessions;
+    secondaryCatalogByCwd.set('/tmp/other', {
+      pinned: [
+        makeSession('sec-pin-solo', {
+          displayName: 'Secondary pinned solo',
+          workspaceCwd: '/tmp/other',
+          isPinned: true,
+        }),
+        makeSession('prim-pin-twin', {
+          displayName: 'Secondary pinned colliding',
+          workspaceCwd: '/tmp/other',
+          isPinned: true,
+        }),
+      ],
+    });
+    renderSidebar(
+      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
+      { navBasePath: '/app', enableNav: true },
+    );
+    await act(async () => flushSidebar());
+    const secPinnedSoloMenu = await openDesktopMenu('Secondary pinned solo');
+    expect(
+      readGroupOrder(secPinnedSoloMenu, '[role="menuitem"]').flat(),
+    ).toContain('Add to Split View');
+    const secPinnedCollidingMenu = await openDesktopMenu(
+      'Secondary pinned colliding',
+    );
+    expect(
+      readGroupOrder(secPinnedCollidingMenu, '[role="menuitem"]').flat(),
+    ).not.toContain('Add to Split View');
+    pinned.sessions = [];
+    pinned.data = [];
+    secondaryCatalogByCwd.clear();
 
     // On touch, a delayed primary group reload settling while the secondary
     // action sheet is open must not clobber the secondary workspace's groups.

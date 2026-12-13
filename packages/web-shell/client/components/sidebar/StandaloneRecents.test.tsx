@@ -398,8 +398,8 @@ describe('StandaloneRecents', () => {
     expect(renderSession).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'archived' }),
       expect.objectContaining({
-        active: false,
         busy: false,
+        actionsBusy: false,
         isArchived: true,
         onUnarchive: expect.any(Function),
       }),
@@ -996,6 +996,27 @@ describe('StandaloneRecents', () => {
     await act(async () => edit.click());
     expect(container.querySelector('input')?.value).toBe('Recent chat');
     expect(container.querySelector('section')).toBeNull();
+  });
+
+  it('keeps the empty standalone group hidden when a Recent row open fails and surfaces the error', async () => {
+    list.mockResolvedValue({ sessions: [] });
+    const openFailure = new Error('load boom');
+    const onLoadSession = vi.fn().mockRejectedValue(openFailure);
+    const { onError } = await render({
+      onLoadSession,
+      renderRecent: (adapter) => {
+        const actions = adapter?.(summary('recent-only', 'Recent only'));
+        return <button onClick={actions?.onOpen}>Open recent</button>;
+      },
+    });
+    expect(container.querySelector('section')).toBeNull();
+    await act(async () => {
+      container.querySelector('button')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('section')).toBeNull();
+    expect(onError).toHaveBeenCalledWith(openFailure, 'session.loadFailed');
   });
 
   it('reports a confirmed rename', async () => {

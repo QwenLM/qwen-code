@@ -179,6 +179,47 @@ describe('recent sessions', () => {
       ]),
     );
   });
+  it('flags bare IDs whose cross-scope twin is truncated past the 20-row Recent window', async () => {
+    const newer = Array.from({ length: 21 }, (_, index) =>
+      session(
+        `new-${index}`,
+        `2026-10-25T${String(index).padStart(2, '0')}:00:00Z`,
+      ),
+    );
+    listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+      sessions:
+        cwd === '/project'
+          ? [
+              session('twin', '2026-10-26T12:00:00Z'),
+              session('solo', '2026-10-26T11:00:00Z'),
+              ...newer.slice(0, 10),
+            ]
+          : newer.slice(10),
+    }));
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        ...newer
+          .slice(0, 20)
+          .map((item, idx) =>
+            session(
+              `st-new-${idx}`,
+              `2026-10-25T23:${String(idx).padStart(2, '0')}:00Z`,
+            ),
+          ),
+        session('twin', '2026-10-01T00:00:00Z'),
+      ],
+    });
+    await render(undefined, false, (entry, ambiguousId) => (
+      <span>{`${entry.workspaceCwd ?? 'standalone'}:${entry.session.sessionId}:${ambiguousId}`}</span>
+    ));
+    const rows = Array.from(
+      container.querySelectorAll('span'),
+      (node) => node.textContent,
+    );
+    expect(rows).toContain('/project:twin:true');
+    expect(rows).toContain('/project:solo:false');
+    expect(rows).not.toContain('standalone:twin:true');
+  });
   it('merges independent workspace and standalone catalogs by activity and opens each scope', async () => {
     listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
       sessions: [

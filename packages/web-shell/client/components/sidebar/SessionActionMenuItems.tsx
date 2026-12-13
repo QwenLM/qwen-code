@@ -79,21 +79,40 @@ function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
   return <Icon className="size-4 shrink-0" aria-hidden="true" />;
 }
 
+const ACTION_GROUP_ORDER: Record<
+  SessionActionSheetItemId,
+  readonly [group: 0 | 1 | 2 | 3 | 4, order: number]
+> = {
+  copyLink: [0, 0],
+  split: [0, 1],
+  rename: [1, 0],
+  pin: [1, 1],
+  group: [1, 2],
+  move: [1, 3],
+  bindPr: [2, 0],
+  autofixOpen: [2, 1],
+  autofixResume: [2, 1],
+  autofixStart: [2, 1],
+  export: [3, 0],
+  archive: [4, 0],
+  unarchive: [4, 1],
+  delete: [4, 2],
+};
+
 export function sessionActionGroups(
   actions: readonly SessionActionSheetItem[],
-) {
-  const byId = (id: SessionActionSheetItemId) =>
-    actions.filter((item) => item.id === id);
-  return [
-    [...byId('copyLink'), ...byId('split')],
-    [...byId('rename'), ...byId('pin'), ...byId('group'), ...byId('move')],
-    [
-      ...byId('bindPr'),
-      ...actions.filter((item) => item.id.startsWith('autofix')),
-    ],
-    byId('export'),
-    [...byId('archive'), ...byId('unarchive'), ...byId('delete')],
-  ].filter((group) => group.length > 0);
+): SessionActionSheetItem[][] {
+  const groups: SessionActionSheetItem[][] = [[], [], [], [], []];
+  for (const action of actions) {
+    groups[ACTION_GROUP_ORDER[action.id][0]].push(action);
+  }
+  return groups
+    .filter((group) => group.length > 0)
+    .map((group) =>
+      group.sort(
+        (a, b) => ACTION_GROUP_ORDER[a.id][1] - ACTION_GROUP_ORDER[b.id][1],
+      ),
+    );
 }
 
 export function SessionActionContent({

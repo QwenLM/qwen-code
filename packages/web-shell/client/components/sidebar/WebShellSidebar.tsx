@@ -338,8 +338,8 @@ const DEFAULT_CUSTOM_GROUP_COLOR: DaemonSessionGroupHexColor = '#416ef5';
 type SidebarSessionSource = 'default' | 'channel';
 
 interface StandaloneSessionRowAdapter {
-  active: boolean;
   busy: boolean;
+  actionsBusy: boolean;
   isArchived: boolean;
   onOpen: () => void;
   onRename: () => void;
@@ -2321,6 +2321,9 @@ export function WebShellSidebar({
     () => new Set(),
   );
   const exportingSessionIdsRef = useRef<Set<string>>(new Set());
+  const [standaloneSessionIds, setStandaloneSessionIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   const [creatingSession, setCreatingSession] = useState(false);
   const creatingSessionRef = useRef(false);
   // The workspace whose header menu is open: its action wrapper must stay
@@ -6924,7 +6927,9 @@ export function WebShellSidebar({
       const items: SessionActionSheetItem[] = [];
       const scope = resolveSessionWorkspaceScope(session);
       const identity = getIdentityForSession(session);
-      const busy = standalone?.busy ?? busySessionIds.has(identity);
+      const busy = standalone
+        ? standalone.busy || standalone.actionsBusy
+        : busySessionIds.has(identity);
       const isCurrent = standalone
         ? connection.sessionContext?.kind === 'standalone' &&
           connection.sessionId === session.sessionId
@@ -6943,10 +6948,7 @@ export function WebShellSidebar({
         typeof window !== 'undefined' &&
         isPageOriginDaemon(workspace.baseUrl) &&
         (lockedWorkspaceCwd
-          ? !standalone &&
-            !isLiveSession &&
-            trusted &&
-            scope.cwd === lockedWorkspaceCwd
+          ? !standalone && trusted && scope.cwd === lockedWorkspaceCwd
           : standalone || trusted);
       if (copyLinkAllowed) {
         let target: SessionUrlTarget | undefined;
@@ -7012,13 +7014,16 @@ export function WebShellSidebar({
       const conflictsPrimary =
         scope.kind !== 'primary' &&
         (sessions.some((entry) => entry.sessionId === session.sessionId) ||
-          pinnedSessions.some(
+          primaryPinnedSessions.some(
             (entry) => entry.sessionId === session.sessionId,
           ));
+      const collidesStandalone =
+        !standalone && standaloneSessionIds.has(session.sessionId);
       if (
         !standalone &&
         !ambiguousId &&
         !conflictsPrimary &&
+        !collidesStandalone &&
         (!recent || scope.kind === 'primary') &&
         (session.sessionId !== connection.sessionId || isCurrent) &&
         canUseWorkspaceQualifiedActions(scope) &&
@@ -7138,7 +7143,9 @@ export function WebShellSidebar({
         items.push({
           id: 'export',
           label: t('sidebar.export'),
-          disabled: standalone?.busy ?? exportingSessionIds.has(identity),
+          disabled: standalone
+            ? standalone.busy || standalone.actionsBusy
+            : exportingSessionIds.has(identity),
           onSelect: standalone
             ? standalone.onExport
             : () => handleExportSession(session),
@@ -7211,7 +7218,8 @@ export function WebShellSidebar({
       onAddSessionToSplitView,
       canUseWorkspaceQualifiedActions,
       sessions,
-      pinnedSessions,
+      primaryPinnedSessions,
+      standaloneSessionIds,
       splitSessionIds,
       canRenameSession,
       openRenameDialog,
@@ -7453,7 +7461,9 @@ export function WebShellSidebar({
                   <button
                     className={styles.archivedIconAction}
                     type="button"
-                    disabled={exporting}
+                    disabled={
+                      standalone ? busy || standalone.actionsBusy : exporting
+                    }
                     aria-label={t('sidebar.export')}
                     title={t('sidebar.export')}
                     onClick={() => {
@@ -7486,7 +7496,9 @@ export function WebShellSidebar({
                       <DropdownMenuGroup>
                         {showArchivedRename && (
                           <DropdownMenuItem
-                            disabled={busy}
+                            disabled={
+                              standalone ? busy || standalone.actionsBusy : busy
+                            }
                             onSelect={() => {
                               if (standalone) standalone.onRename();
                               else handleRenameFromMenu(session);
@@ -7499,7 +7511,9 @@ export function WebShellSidebar({
                         {showArchivedDelete && (
                           <DropdownMenuItem
                             variant="destructive"
-                            disabled={busy}
+                            disabled={
+                              standalone ? busy || standalone.actionsBusy : busy
+                            }
                             onSelect={() => {
                               if (standalone) standalone.onDelete();
                               else handleDeleteSession(session);
@@ -7517,7 +7531,9 @@ export function WebShellSidebar({
                   <button
                     className={styles.archivedRestoreButton}
                     type="button"
-                    disabled={busy}
+                    disabled={
+                      standalone ? busy || standalone.actionsBusy : busy
+                    }
                     aria-label={t('sidebar.unarchive')}
                     title={t('sidebar.unarchive')}
                     onClick={() => {
@@ -11733,6 +11749,7 @@ export function WebShellSidebar({
                     )
                   }
                   onMutated={handleStandaloneMutation}
+                  onSessionIdsChange={setStandaloneSessionIds}
                   onError={onError}
                   onNotice={onStandaloneNotice}
                   renderRecent={renderRecent}

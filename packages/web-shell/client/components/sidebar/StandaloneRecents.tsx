@@ -65,8 +65,8 @@ interface StandaloneRecentsProps {
   renderSession: (
     session: DaemonStandaloneSessionSummary,
     options: {
-      active: boolean;
       busy: boolean;
+      actionsBusy: boolean;
       isArchived: boolean;
       onOpen: () => void;
       onRename: () => void;
@@ -77,6 +77,7 @@ interface StandaloneRecentsProps {
     },
   ) => ReactNode;
   renderRecent?: (adapter?: StandaloneAdapter) => ReactNode;
+  onSessionIdsChange?: (sessionIds: ReadonlySet<string>) => void;
   onLoadSession: (
     sessionId: string,
     displayName?: string,
@@ -157,6 +158,7 @@ export function StandaloneRecents({
   onLoadSession,
   onRenameSession,
   onMutated,
+  onSessionIdsChange,
   onStatusChange,
   onError,
   onNotice,
@@ -400,14 +402,20 @@ export function StandaloneRecents({
           setDeleteCandidate((current) =>
             current?.sessionId === sessionId ? undefined : current,
           );
-          setSessionError({
-            sessionId,
-            kind: 'action',
-            messageKey: 'session.writerBlocked',
-            retry: () => {
-              void run(sessionId, action);
-            },
-          });
+          if (
+            sessionsRef.current.some((entry) => entry.sessionId === sessionId)
+          ) {
+            setSessionError({
+              sessionId,
+              kind: 'action',
+              messageKey: 'session.writerBlocked',
+              retry: () => {
+                void run(sessionId, action);
+              },
+            });
+          } else {
+            onError(error, t('session.writerBlocked'));
+          }
         } else {
           onError(error, t('sidebar.standaloneActionFailed'));
         }
@@ -526,23 +534,48 @@ export function StandaloneRecents({
         if (generation !== openGenerationRef.current) return;
         if (isSessionWriterBlockedCode(getDaemonErrorCode(error))) return;
         console.warn('[web-shell] standalone session load failed:', error);
-        setSessionError({
-          sessionId,
-          kind: 'open',
-          messageKey: 'session.loadFailed',
-          retry: () => {
-            void openSession(session);
-          },
-        });
+        if (
+          sessionsRef.current.some((entry) => entry.sessionId === sessionId)
+        ) {
+          setSessionError({
+            sessionId,
+            kind: 'open',
+            messageKey: 'session.loadFailed',
+            retry: () => {
+              void openSession(session);
+            },
+          });
+        } else {
+          onError(error, t('session.loadFailed'));
+        }
       }
     },
-    [onLoadSession],
+    [onError, onLoadSession, t],
   );
 
+  useEffect(() => {
+    if (!onSessionIdsChange) return;
+    onSessionIdsChange(
+      supported ? new Set(sessions.map((entry) => entry.sessionId)) : new Set(),
+    );
+  }, [onSessionIdsChange, sessions, supported]);
+
+  useEffect(() => {
+    if (!onSessionIdsChange) return;
+    return () => {
+      onSessionIdsChange(new Set());
+    };
+  }, [onSessionIdsChange]);
+
   if (!supported) return renderRecent?.(undefined) ?? null;
+  const groupSessionError =
+    sessionError &&
+    sessions.some((entry) => entry.sessionId === sessionError.sessionId)
+      ? sessionError
+      : undefined;
   const hideGroup =
     !loadError &&
-    !sessionError &&
+    !groupSessionError &&
     !loading &&
     !hasMore &&
     (sessions.length === 0 ||
@@ -556,8 +589,8 @@ export function StandaloneRecents({
     : visibleSessions;
 
   const adapter: StandaloneAdapter = (session) => ({
-    active: session.sessionId === currentSessionId,
     busy: busySessionId === session.sessionId,
+    actionsBusy: busySessionId !== undefined,
     isArchived: archiveState === 'archived',
     onOpen: () => void openSession(session),
     onRename: () => {
@@ -676,16 +709,17 @@ export function StandaloneRecents({
             </div>
           )}
         </div>
-        {sessionError && (
+        {groupSessionError && (
           <div role="alert" className="px-2 py-1 text-xs text-muted-foreground">
             <span>
-              {sessionError.sessionId.slice(0, 8)}: {t(sessionError.messageKey)}
+              {groupSessionError.sessionId.slice(0, 8)}:{' '}
+              {t(groupSessionError.messageKey)}
             </span>
             <Button
               variant="ghost"
               size="sm"
               disabled={!!busySessionId}
-              onClick={sessionError.retry}
+              onClick={groupSessionError.retry}
             >
               {t('common.retry')}
             </Button>

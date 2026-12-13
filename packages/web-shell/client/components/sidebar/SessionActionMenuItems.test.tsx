@@ -13,8 +13,14 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-import { SessionActionMenuItems } from './SessionActionMenuItems';
-import type { SessionActionSheetItem } from './SessionActionSheet';
+import {
+  SessionActionMenuItems,
+  sessionActionGroups,
+} from './SessionActionMenuItems';
+import type {
+  SessionActionSheetItem,
+  SessionActionSheetItemId,
+} from './SessionActionSheet';
 
 afterEach(cleanup);
 
@@ -96,4 +102,34 @@ it('omits empty groups and selects the requested action', () => {
   expect(screen.queryByRole('separator')).toBeNull();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Restore' }));
   expect(onSelect).toHaveBeenCalledOnce();
+});
+
+it('places every SessionActionSheetItemId union member into its group once', () => {
+  const onSelect = vi.fn();
+  const allIds: SessionActionSheetItemId[] = [
+    'delete',
+    'unarchive',
+    'archive',
+    'export',
+    'autofixStart',
+    'autofixResume',
+    'autofixOpen',
+    'bindPr',
+    'move',
+    'group',
+    'pin',
+    'rename',
+    'split',
+    'copyLink',
+  ];
+  const groups = sessionActionGroups(
+    allIds.map((id) => ({ id, label: id, onSelect })),
+  );
+  expect(groups.map((group) => group.map((item) => item.id))).toEqual([
+    ['copyLink', 'split'],
+    ['rename', 'pin', 'group', 'move'],
+    ['bindPr', 'autofixStart', 'autofixResume', 'autofixOpen'],
+    ['export'],
+    ['archive', 'unarchive', 'delete'],
+  ]);
 });

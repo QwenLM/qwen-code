@@ -41,5 +41,19 @@ describe('buildSessionLink', () => {
     expect(
       buildSessionLink(new URL('?daemon=remote', page), target, ''),
     ).toBeUndefined();
+    expect(
+      buildSessionLink(
+        page,
+        { sessionId: 'a', workspaceId: 'w', context: 'live' },
+        '/app',
+      ),
+    ).toBeUndefined();
+    expect(
+      buildSessionLink(
+        page,
+        { sessionId: 'a', workspaceId: 'w', context: 'standalone' },
+        '/app',
+      ),
+    ).toBeUndefined();
   });
 });
