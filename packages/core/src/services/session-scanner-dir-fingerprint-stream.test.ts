@@ -276,15 +276,7 @@ describe('dir-fingerprint NDJSON streaming and unsupported negative cache', () =
     });
     // A silent fallback is indistinguishable in the field from a missing
     // helper or a below-threshold skip, so each rejection must name its gate.
-    for (const [gate, payload] of [
-      ['header-fields', legacy + '\n'],
-      ['tuple-arity', header(1) + '\n["a.jsonl",1,2,3,4,5]\n'],
-      ['tuple-types', header(1) + '\n["a.jsonl",1,"2",3,4]\n'],
-      ['trailing-output', ndjson(1) + 'junk\n'],
-    ] as const) {
-      scannerLoggerMocks.debug.mockClear();
-      respondWith(payload);
-      expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    const expectGate = (gate: string) => {
       const logged = scannerLoggerMocks.debug.mock.calls.map((call) =>
         String(call[0]),
       );
@@ -292,6 +284,55 @@ describe('dir-fingerprint NDJSON streaming and unsupported negative cache', () =
         logged.some((line) => line.includes(`gate=${gate}`)),
         `expected a debug line naming gate=${gate}, got ${JSON.stringify(logged)}`,
       ).toBe(true);
+    };
+    for (const [gate, payload] of [
+      ['header-json', 'not json\n'],
+      ['header-shape', 'null\n'],
+      ['version', JSON.stringify({ version: 2, kind: 'fingerprinted' }) + '\n'],
+      [
+        'state-identity',
+        JSON.stringify({ version: 1, kind: 'oversized' }) + '\n',
+      ],
+      ['kind:mystery', JSON.stringify({ version: 1, kind: 'mystery' }) + '\n'],
+      ['header-fields', legacy + '\n'],
+      ['tuple-json', header(1) + '\n{oops}\n'],
+      ['tuple-arity', header(1) + '\n["a.jsonl",1,2,3,4,5]\n'],
+      ['tuple-types', header(1) + '\n["a.jsonl",1,"2",3,4]\n'],
+      ['trailing-output', ndjson(1) + 'junk\n'],
+    ] as const) {
+      scannerLoggerMocks.debug.mockClear();
+      respondWith(payload);
+      expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+      expectGate(gate);
     }
+
+    // The remaining three gates are not payload-shaped: an execution failure,
+    // no resolvable helper at all, and a remembered `unsupported` directory.
+    scannerLoggerMocks.debug.mockClear();
+    setSessionScannerExecFileForTesting(((
+      _file: string,
+      _args: readonly string[],
+      _opts: unknown,
+      cb: (err: Error | null, out: string, stderr: string) => void,
+    ) => {
+      cb(new Error('helper exited non-zero'), '', '');
+      return {};
+    }) as unknown as SessionScannerExecFile);
+    expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    expectGate('exec-failed');
+
+    scannerLoggerMocks.debug.mockClear();
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', path.join(dir, 'absent-scanner'));
+    resetSessionScannerCacheForTesting();
+    expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    expectGate('no-helper');
+
+    fakeBin(dir);
+    resetSessionScannerCacheForTesting();
+    respondWith(JSON.stringify({ version: 1, kind: 'unsupported' }) + '\n');
+    expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    scannerLoggerMocks.debug.mockClear();
+    expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    expectGate('cached-unsupported');
   });
 });

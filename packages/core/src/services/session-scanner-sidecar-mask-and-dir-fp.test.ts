@@ -213,6 +213,17 @@ describe('session-scanner sidecarMask & dir-fingerprint', () => {
     // rows shaped that way would not pin them.
     const nd = (entryCount: number, ...tuples: string[]) =>
       fp({ ...identities, entryCount }) + '\n' + tuples.join('\n') + '\n';
+    // One bad header field with every other clause satisfied, so each clause of
+    // the header guard is pinned on its own instead of only as a group.
+    const ndWith = (
+      overrides: Record<string, unknown>,
+      entryCount: number,
+      ...tuples: string[]
+    ) =>
+      fp({ ...identities, entryCount, ...overrides }) +
+      '\n' +
+      tuples.join('\n') +
+      '\n';
     const observed: Array<[string, boolean, boolean]> = [];
 
     for (const [label, stdout] of [
@@ -222,9 +233,23 @@ describe('session-scanner sidecarMask & dir-fingerprint', () => {
       ['unknown kind', JSON.stringify({ version: 1, kind: 'mystery' })],
       ['legacy single-array shape', fp({ ...identities, entries: 'x' })],
       ['missing identities', fp({ entries: [] })],
+      ['dirDev not finite', ndWith({ dirDev: null }, 1, '["a",1,2,3,4]')],
+      ['dirIno not finite', ndWith({ dirIno: null }, 1, '["a",1,2,3,4]')],
       [
-        'non-finite dir clock',
-        fp({ ...identities, dirMtimeMs: null, entries: [] }),
+        'dirMtimeMs not finite',
+        ndWith({ dirMtimeMs: null }, 1, '["a",1,2,3,4]'),
+      ],
+      [
+        'dirCtimeMs not finite',
+        ndWith({ dirCtimeMs: null }, 1, '["a",1,2,3,4]'),
+      ],
+      [
+        'entryCount not finite',
+        ndWith({ entryCount: '1' }, 1, '["a",1,2,3,4]'),
+      ],
+      [
+        'entryCount not integer',
+        ndWith({ entryCount: 1.5 }, 2, '["a",1,2,3,4]', '["b",1,2,3,4]'),
       ],
       ['arity 4', nd(1, '["a",1,2,3]')],
       ['arity 6', nd(1, '["a",1,2,3,4,5]')],
@@ -234,6 +259,13 @@ describe('session-scanner sidecarMask & dir-fingerprint', () => {
       ['non-finite mtime', nd(1, '["a",1,2,null,4]')],
       ['non-finite ctime', nd(1, '["a",1,2,3,null]')],
       ['entry not array', nd(1, '{}')],
+      // `{}` also fails the length guard, so it cannot pin `!Array.isArray` on
+      // its own. An array-like with a numeric length of 5 passes that guard and
+      // only the array check rejects it.
+      [
+        'array-like with length 5',
+        nd(1, '{"0":"a","1":1,"2":2,"3":3,"4":4,"length":5}'),
+      ],
       [
         'oversized without identity',
         JSON.stringify({ version: 1, kind: 'oversized' }),
