@@ -58,7 +58,7 @@
 
 `WebShellArtifactsProvider` 提供：
 
-- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })`（`turnId` 与 `turnIds` 为面向宿主 provider 的公开可选过滤参数，供按轮次查询使用；当前内建 Hook 按会话维度查询）
+- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })` → `Promise<{ artifacts: readonly WebShellSessionArtifact[]; truncated?: boolean }>`（`turnId` 与 `turnIds` 为面向宿主 provider 的公开可选过滤参数，供按轮次查询使用；当前内建 Hook 按会话维度查询）。`truncated` 为可选字段；只有返回 `truncated: true` 面板才会展示列表已截断的提示，宿主若从不设置该字段，被截断的列表也会被当作完整列表呈现。
 - 可选 `readArtifactContent?(artifact, { sessionId?, signal? })`
 - 可选 `subscribe?(sessionId, onChange)`
 
@@ -92,7 +92,7 @@
 
 ## 约束与风险
 
-- **服务端兼容性**：未升级 `#19889` 的老 Managed Agent 服务端访问 `/deliverables/query` 会返回 404/405，`use-managed-deliverables.ts` 需将其降级为空列表而非弹出报错横幅。
+- **服务端兼容性**：未升级 `#19889` 的老 Managed Agent 服务端访问 `/deliverables/query` 会返回 404/405/501，`use-managed-deliverables.ts` 需将其降级为空列表而非弹出报错横幅。
 - **Daemon 零回归**：不修改 daemon 连接、追赶（catch-up）、`restoredSnapshot`、`artifactsVersion` 与旧 `toolCallId` 推断逻辑。
 - **外链安全**：Managed 交付产物 URL 在渲染与打开前均通过 `URL` 解析严格限制为 `http:` 与 `https:`。
 

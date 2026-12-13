@@ -327,7 +327,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `مخرجات الجلسة (${v?.count ?? 0})`,
   'managed.deliverables.groupReferences': (v) => `المراجع (${v?.count ?? 0})`,
   'managed.deliverables.truncatedNotice': (v) =>
-    `عرض أول ${v?.count ?? 0} مخرجات؛ تم إخفاء العناصر الأقدم.`,
+    `عرض أول ${arPlural(
+      v?.count,
+      '0 مخرجات',
+      'مخرج واحد',
+      'مخرجان',
+      `${v?.count ?? 0} مخرجات`,
+      `${v?.count ?? 0} مخرجًا`,
+      `${v?.count ?? 0} مخرج`,
+    )}؛ تم إخفاء العناصر الأقدم.`,
   'managed.deliverables.previewTooLarge':
     'يتجاوز محتوى الملف الحد الأقصى لحجم المعاينة المضمنة.',
   'managed.deliverables.noticeOversized':
