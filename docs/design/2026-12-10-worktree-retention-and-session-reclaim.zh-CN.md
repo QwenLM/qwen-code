@@ -478,6 +478,16 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **门禁：** 精确 26 文件矩阵 **665 通过 / 0 失败 / 0 跳过**（claims 36 → 37）；`check:serve-boundary` **PASS**（58 导入 / 58 allowlist）；棘轮 **4278 文件 / 35 pin**；diff-scoped `check-test-file-size` **red = []**；Prettier 净。 生产代码自 `7217f3320436` 未变，故 §5.15 的 rig 与变异证据仍描述已交付谓词；本轮只新增测试。
 - **本轮同时闭合：** `bff2f310` 上自引的 `check:serve-boundary` 红——R9-14 从 `cli/src/test-utils` 导入 `arePermissionBitsEnforced`，被 #19476 边界门禁禁止于 serve 侧。现改从兄弟 residue 套件已在用的 `@qwen-code/serve/support/test-utils/permission-bits.js` 导入，未扩 allowlist。
 
+### 5.17 第四次 main 同步 — 上游迁移中保住 deferral 接线，并以抽取清棘轮（`010ac55bd62b` 历史快照）
+
+`origin/main` 前进到 `68d0b1e9109a`，与本 PR 重叠十一个文件。合并有一处文本冲突与一处静默丢失风险，均显式处理。
+
+- **抓到的静默丢失：** 上游 `#19907` 把 `restartForUpdate` 的构造从启动路径移入懒加载工厂。Git 把旧位置标为冲突、且上游侧为空；若只取该侧，就会丢掉本 PR 的 `deferCloseUntilDrain` 接线，而新位置又没有它。现删除旧块并在新位置补回接线——该处 `runtimeApp`/`runtimeAppForCleanup` 在作用域内（同一工厂已在读它们），`hasPendingForgetClaimsForApp` 已导入。合并后两处 deferral 均在。
+- **棘轮：** 合并树以 `routes/session.ts` 14217 对上限 14212 失败。实测归因：上游 `#19907`（`36e6088dffe2`）把该文件从 14200 增到 14214，已超 main 自身上限两行，本 PR 的三行门参数使其超五行。按门禁自身指引（「上限只降不升；改为抽取 helper 模块」），把内聚的媒体块校验组——`isSvgMimeType`、`MediaBlockParseResult`、`parseMediaContentBlock`、`mediaBlockParseError`，共 78 行——逐字抽到 `routes/session-media-block.ts`。与上游原文做归一化比对，确认除新增 `export` 关键字外文本完全相同。合并后该文件 **14143** 行，低于上限 69 行；棘轮通过，**4301** 个生产文件、**35** 个 pin。`sessionService.ts` 经上游 `#20147` 降到 7322，§5.13 的零余量状态解除。
+- **度量假象公开：** 合并提交前，diff 级测试体积门曾报 `core/client.test.ts` +51 行。那是运行器的 `merge-base HEAD origin/main` 仍指向合并前 base，diff 因而带上上游自身的增长。提交合并后该门报 **red = []**；本 PR 没有测试文件跨过硬门。
+- **净增量：** 51 个文件——原 50 个加新 helper 模块；无丢失。
+- **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **665 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig 在合并树上 **4/4 链 exit 0**；棘轮 **4301 生产文件 / 35 pin**，`routes/session.ts` **14143** 对上限 14212；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；三个改动文件 Prettier 与 ESLint 均净。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不
