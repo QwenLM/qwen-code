@@ -184,12 +184,24 @@ it('returns to manual checks if the accepted result was replaced while offline',
   expect(request).toHaveBeenCalledTimes(5);
 });
 
-it('distinguishes a completed job from unavailable release discovery', async () => {
+it('surfaces unavailable release discovery when no completion can be claimed', async () => {
   request.mockResolvedValueOnce(
-    Response.json({ ...succeeded, discoveryFailed: true }),
+    Response.json({
+      ...succeeded,
+      current: '1',
+      target: '2',
+      discoveryFailed: true,
+    }),
   );
   await open();
   expect(portal.textContent).toContain('Unable to check for updates');
+  expect(button(apply)).toBeUndefined();
+});
+
+it('reports a completion that finished before this mount', async () => {
+  request.mockResolvedValue(Response.json({ ...succeeded }));
+  await open();
+  expect(portal.textContent).toContain('Refresh the page');
   expect(button(apply)).toBeUndefined();
 });
 
@@ -365,7 +377,12 @@ it('marks the closed trigger with the success suffix once the accepted job compl
 
 it.each([
   Response.json({ ...idle, phase: 'failed', target: '2' }),
-  Response.json({ ...succeeded, discoveryFailed: true }),
+  Response.json({
+    ...succeeded,
+    current: '1',
+    target: '2',
+    discoveryFailed: true,
+  }),
 ])(
   'marks the closed trigger with the alert suffix on failure or unavailable discovery %#',
   async (response) => {
