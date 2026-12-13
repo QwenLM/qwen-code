@@ -43,7 +43,12 @@ describe('daemon housekeeping failed-category marker withholding', () => {
   const nowMs = Date.parse('2026-12-10T12:00:00.000Z');
 
   beforeEach(() => {
-    rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-daemon-catfail-'));
+    // Prune removes the realpath-resolved directory, so the fixture root must
+    // already be canonical: on macOS os.tmpdir() reaches /var/folders through
+    // the /var -> /private/var symlink and the injected failure would miss.
+    rootDir = fs.mkdtempSync(
+      path.join(fs.realpathSync(os.tmpdir()), 'qwen-daemon-catfail-'),
+    );
     qwenHome = path.join(rootDir, 'qwen-home');
     primaryWorkspace = path.join(rootDir, 'workspace');
     fs.mkdirSync(qwenHome, { recursive: true });

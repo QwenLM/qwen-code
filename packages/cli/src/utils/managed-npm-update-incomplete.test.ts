@@ -14,7 +14,11 @@ const LAUNCHER_ID = '574c8526593fb595';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function seedLauncher(): { root: string; target: string } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-prune-incomplete-'));
+  // Prune removes the realpath-resolved directory; a symlinked os.tmpdir()
+  // (macOS /var -> /private/var) would otherwise make the injected rm miss.
+  const root = fs.mkdtempSync(
+    path.join(fs.realpathSync(os.tmpdir()), 'qwen-prune-incomplete-'),
+  );
   const launcherRoot = path.join(root, LAUNCHER_ID);
   const versionsDir = path.join(launcherRoot, 'versions');
   // Newest-2 keeps 0.29.9/0.29.8; active.json keeps 0.29.4; 0.29.0 is prunable.

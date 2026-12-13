@@ -117,7 +117,9 @@ describe('managed npm lease concurrency', () => {
   it.skipIf(process.platform !== 'linux')(
     'does not overwrite a competing bare-PID lease during acquisition',
     async () => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-lease-atomic-'));
+      const root = fs.mkdtempSync(
+        path.join(fs.realpathSync(os.tmpdir()), 'qwen-lease-atomic-'),
+      );
       const launcherId = '574c8526593fb595';
       const bare = path.join(root, launcherId, 'leases', `${process.pid}.json`);
       fixture.bareName = path.basename(bare);
@@ -159,7 +161,9 @@ describe('managed npm lease concurrency', () => {
   it.skipIf(process.platform !== 'linux')(
     'serializes lease creation with the last candidate deletion',
     async () => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-prune-race-'));
+      const root = fs.mkdtempSync(
+        path.join(fs.realpathSync(os.tmpdir()), 'qwen-prune-race-'),
+      );
       const launcherId = '574c8526593fb595';
       const launcherRoot = path.join(root, launcherId);
       const versionsDir = path.join(launcherRoot, 'versions');
@@ -258,7 +262,7 @@ describe('managed npm lease concurrency', () => {
     'refuses a lease when the observed directory changes before creation lock',
     async () => {
       const root = fs.mkdtempSync(
-        path.join(os.tmpdir(), 'qwen-lease-checkpoint-'),
+        path.join(fs.realpathSync(os.tmpdir()), 'qwen-lease-checkpoint-'),
       );
       const launcherId = '574c8526593fb595';
       const launcherRoot = path.join(root, launcherId);
@@ -325,7 +329,9 @@ describe('managed npm lease concurrency', () => {
   it.each(['EOPNOTSUPP', 'EPERM'] as const)(
     'falls back to atomic exclusive writeFile when link(2) fails with %s and still protects the version (R5-4)',
     async (errorCode) => {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-lease-wx-'));
+      const root = fs.mkdtempSync(
+        path.join(fs.realpathSync(os.tmpdir()), 'qwen-lease-wx-'),
+      );
       const launcherId = '574c8526593fb595';
       const launcherRoot = path.join(root, launcherId);
       const versionsDir = path.join(launcherRoot, 'versions');
@@ -381,7 +387,7 @@ describe('managed npm lease concurrency', () => {
     'preserves competing bare-PID lease on EEXIST even when link(2) falls back to wx (R5-4)',
     async () => {
       const root = fs.mkdtempSync(
-        path.join(os.tmpdir(), 'qwen-lease-wx-eexist-'),
+        path.join(fs.realpathSync(os.tmpdir()), 'qwen-lease-wx-eexist-'),
       );
       const launcherId = '574c8526593fb595';
       const bare = path.join(root, launcherId, 'leases', `${process.pid}.json`);
@@ -416,7 +422,7 @@ describe('managed npm lease concurrency', () => {
 
   it('removes a partial target file when wx fallback fails mid-write (ENOSPC)', async () => {
     const root = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'qwen-lease-wx-enospc-'),
+      path.join(fs.realpathSync(os.tmpdir()), 'qwen-lease-wx-enospc-'),
     );
     const launcherId = '574c8526593fb595';
     fixture.linkErrorCode = 'EOPNOTSUPP';
@@ -436,7 +442,9 @@ describe('managed npm lease concurrency', () => {
   });
 
   it('refuses to lock or delete when leases/ becomes an in-root symlink before per-version lock', async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-prune-symlink-'));
+    const root = fs.mkdtempSync(
+      path.join(fs.realpathSync(os.tmpdir()), 'qwen-prune-symlink-'),
+    );
     const launcherId = '574c8526593fb595';
     const launcherRoot = path.join(root, launcherId);
     const versionsDir = path.join(launcherRoot, 'versions');
