@@ -143,17 +143,35 @@ function buildFixture(): Fixture {
 }
 
 /**
- * utime+stime ticks of a live worker. procfs is Linux-only: macOS is POSIX but
- * has no `/proc`, and its `ps -o time=` resolves to whole seconds — too coarse
- * to witness a sub-second burst. The CPU witness therefore runs on Linux only;
- * worker reuse, row parity and the orphan checks below run on every POSIX host.
+ * CPU time burned by a live worker, in nanoseconds. procfs is Linux-only: macOS
+ * is POSIX but has no `/proc`, and its `ps -o time=` resolves to whole seconds —
+ * too coarse to witness a sub-second burst. The CPU witness therefore runs on
+ * Linux only; worker reuse, row parity and the orphan checks below run on every
+ * POSIX host.
+ *
+ * `schedstat`'s first field is nanoseconds on the CPU. The `stat` tick counters
+ * are only whole scheduler ticks (10 ms), and a cold burst can finish inside one
+ * tick — the tick counter legitimately reads 0 for a process that did real work,
+ * which would make this witness flaky rather than wrong. Ticks remain the
+ * fallback for kernels built without schedstat.
  */
 const hasProcfs = process.platform === 'linux';
+const TICK_NANOS = 10_000_000;
 
-function workerCpuTicks(pid: number): number {
+function workerCpuNanos(pid: number): number {
+  try {
+    const [onCpu] = fs
+      .readFileSync(`/proc/${pid}/schedstat`, 'utf8')
+      .trim()
+      .split(' ');
+    const nanos = Number(onCpu);
+    if (Number.isFinite(nanos)) return nanos;
+  } catch {
+    // Kernel without schedstat: fall back to whole-tick accounting.
+  }
   const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
   const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-  return Number(fields[11]) + Number(fields[12]);
+  return (Number(fields[11]) + Number(fields[12])) * TICK_NANOS;
 }
 
 function workerPids(daemonPid: number): number[] {
@@ -347,7 +365,7 @@ describe.skipIf(
     // a warm workspace is served from the persisted session-list snapshot and
     // performs no native scan at all, so it cannot witness worker concurrency.
     const [burstA, burstB] = activeFixture.coldBurst;
-    const cpuBefore = hasProcfs ? workerCpuTicks(reusedPid) : 0;
+    const cpuBefore = hasProcfs ? workerCpuNanos(reusedPid) : 0;
     const burstRows = await Promise.all([
       listSessionsWhenReady(workerDaemon, burstA),
       listSessionsWhenReady(workerDaemon, burstB),
@@ -365,7 +383,7 @@ describe.skipIf(
     // The reused worker must actually have done the scanning: a regression that
     // serialised or bypassed worker-mode concurrency would leave CPU flat.
     if (hasProcfs) {
-      expect(workerCpuTicks(reusedPid)).toBeGreaterThan(cpuBefore);
+      expect(workerCpuNanos(reusedPid)).toBeGreaterThan(cpuBefore);
     }
 
     const controlDaemon = await startDaemon(activeFixture.warm, {
