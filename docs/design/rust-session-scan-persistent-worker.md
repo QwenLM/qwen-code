@@ -1,10 +1,10 @@
-# Persistent Rust `qwen-session-scan` Worker (Issue #19608 Phase 2)
+# Persistent Rust `qwen-session-scan` Worker (Issue #19608 Phase 2a)
 
 [English](rust-session-scan-persistent-worker.md) | [简体中文](rust-session-scan-persistent-worker.zh-CN.md)
 
-- **Status**: Implemented (Phase 2 of `#19608`)
+- **Status**: Implemented (Phase 2a of `#19608`: worker transport; native residency deferred)
 - **Date**: 2026-12-12
-- **Related Issue**: `#19608` (Phase 1 Cargo crate modularization landed in `#19611`)
+- **Related Issue**: `#19608` (Phase 1 Cargo crate modularization landed in `#19611`). **`#19608` is not closed by this slice.** Its measured payload half — `prune-transcript` piping 39.73 MiB of TSV and `summarize-usage` 38.71 MiB of JSON into V8, and hot indexes/caches residing in native memory — remains open: both ops are Non-Goals here and in-worker residency is deferred to the Evolution Roadmap below.
 
 ## Problem Statement
 
@@ -119,6 +119,18 @@ directly via one-shot with zero retry overhead.
 - **Cooperative cancellation**: `{"id": 1, "op": "cancel"}` sets the task's
   `Arc<AtomicBool>` flag. Queued tasks skip execution; active tasks abort at
   cooperative checkpoints or on their next `WorkerOutputSink::write`/`flush`.
+  **Scope**: the three streaming ops (`scan-prompt-time`, `scan-artifacts`,
+  `scan-pr-commands`) check the flag inside their per-file loops and return
+  early. The four request/response ops (`scan-catalog`, `scan-project-ids`,
+  `verify-prefix`, `aggregate-token-ledger`) check it before starting and emit
+  `cancelled` as their terminal frame, but their scan/hash phase runs to
+  completion because it has no interior checkpoint. Callers are never blocked by
+  this: `cancelInFlight` settles the request promise _before_ sending the frame,
+  and the per-request timeout plus the hung-worker SIGTERM/SIGKILL path bound the
+  wait. The residual is worker CPU and thread-budget occupancy until the op
+  finishes. Threading a stop flag through those four scan loops is deferred: it
+  would modify the catalog/verify/ledger business logic this slice deliberately
+  leaves untouched.
 - **Health ping**: `{"id": 0, "op": "ping"}` (any `id >= 0`) is answered
   immediately on the reader loop with `{"id": <id>, "type": "pong"}`, allowing
   liveness checks even when all worker threads are busy.
@@ -252,12 +264,13 @@ Phase 2 wires 7 high-frequency call sites into the persistent worker:
 Measured against the real helper on the same corpus:
 
 - **Byte-identical**: `scan-catalog`, `scan-project-ids`, `verify-prefix`,
-  `scan-pr-commands`, `aggregate-token-ledger`.
-- **Per-record identical**: `scan-prompt-time` and `scan-artifacts` emit the same
-  records, but their order follows thread completion and varies run to run —
-  including between two consecutive **one-shot** runs. With `--threads 1` these
-  two are byte-identical as well. This ordering is pre-existing one-shot
-  behaviour, not something the worker changes; callers key results by `key`, so
+  `aggregate-token-ledger`.
+- **Per-record identical**: `scan-prompt-time`, `scan-artifacts` and
+  `scan-pr-commands` emit the same records, but their order follows thread
+  completion and varies run to run — including between two consecutive
+  **one-shot** runs. With `--threads 1` these three are byte-identical as well.
+  This ordering is pre-existing one-shot behaviour, not something the worker
+  changes; callers key results by `key` (or by `idx` for `scan-pr-commands`), so
   ordering carries no meaning.
 
 ## Concurrency cap tradeoff
@@ -344,6 +357,46 @@ reported by the sandbox verification rounds, each with a mutation witness:
   therefore kills this fixture. The fast-path is **not** redundant defence: it
   is load-bearing for failure-reason classification whenever a start is in
   flight, which the quiescent-state mutation alone cannot observe.
+
+### Review-Driven Assertion Hardening
+
+A subsequent review round found that several assertions added by this slice
+could not fail, and that two fixtures did not exercise the surface they named.
+Each was made distinguishing and witnessed by mutation:
+
+- Fixture temp dirs are canonicalised with `realpathSync`, matching the key
+  production uses (`resolveSessionScanner`), so a symlinked `TMPDIR` (macOS
+  `/var`) no longer hides the worker from `getWorkerStats`.
+- The 7-op parity fixture now writes a real `session_artifact_event` record
+  (the previous `artifact_recorded` subtype is recognised by neither scanner, so
+  that leg compared empty to empty), and the one-shot arm is asserted non-empty
+  and discriminating before any comparison.
+- `scan-pr-commands` worker coverage now delivers `skip` / `fallback` / `ok`
+  frames **out of `idx` order** and compares the map key-for-key against the
+  one-shot arm, plus an exit-2 retirement case. Keying by arrival position or
+  collapsing `fallback` into `skip` both kill it.
+- Mid-batch crash replay is covered for **both** caller shapes: with `onResult`
+  (only unseen keys replayed) and without it (the whole batch replayed). Deleting
+  either `seenResultKeys` clear kills its twin.
+- The backoff test now drives four crashes so the `maxBackoffMs` clamp is
+  actually reached; a separate fixture pins that a healthy completion zeroes both
+  the crash streak and the backoff window. The cancel test asserts the logged id
+  matched a real in-flight task, not merely that a log line exists.
+- Rust: the id-0 rejection is counted (two distinct rejections) and no id-0
+  result frame may exist; unexpected EOF asserts one terminal frame per queued id
+  with the queue tail cancelled; new tests cover `cancel` of a queued request and
+  `shutdown` with `force: true`.
+- The real-daemon burst now targets workspaces that have never been listed and
+  asserts the reused worker's `/proc` CPU ticks increased, so a burst served
+  entirely from the session-list snapshot cannot pass it.
+- The CI parity battery asserts `pong` and `shutdown_ack` on the rebuilt arm as
+  well as the committed one.
+
+The `stableWindowMs` forgiveness branch in `recordCrash` is retained as defensive
+code: a served lifetime zeroes the streak on every healthy completion, so the
+branch is only reachable through a transient spawn failure after a served
+lifetime, which the current fixtures cannot construct. It is reported as a
+coverage residual rather than removed.
 
 ### Real-Daemon Integration Verification
 

@@ -39,6 +39,7 @@ interface Fixture {
   readonly warm: readonly string[];
   readonly coldDuring: string;
   readonly coldAfter: string;
+  readonly coldBurst: readonly [string, string];
 }
 
 function projectSlug(cwd: string): string {
@@ -110,23 +111,42 @@ function buildFixture(): Fixture {
     fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-scan-worker-rig-')),
   );
   const qwenHome = path.join(root, '.qwen');
-  const names = ['ws-warm-a', 'ws-warm-b', 'ws-cold-during', 'ws-cold-after'];
+  const names = [
+    'ws-warm-a',
+    'ws-warm-b',
+    'ws-cold-during',
+    'ws-cold-after',
+    'ws-cold-burst-a',
+    'ws-cold-burst-b',
+  ];
   const dirs = names.map((name) => {
     const dir = path.join(root, name);
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   });
-  const [warmA, warmB, coldDuring, coldAfter] = dirs as [
-    string,
-    string,
-    string,
-    string,
-  ];
+  const [warmA, warmB, coldDuring, coldAfter, coldBurstA, coldBurstB] =
+    dirs as [string, string, string, string, string, string];
   seedWorkspace(qwenHome, warmA, 'a');
   seedWorkspace(qwenHome, warmB, 'b');
   seedWorkspace(qwenHome, coldDuring, 'e');
   seedWorkspace(qwenHome, coldAfter, 'f');
-  return { root, qwenHome, warm: [warmA, warmB], coldDuring, coldAfter };
+  seedWorkspace(qwenHome, coldBurstA, 'c');
+  seedWorkspace(qwenHome, coldBurstB, 'd');
+  return {
+    root,
+    qwenHome,
+    warm: [warmA, warmB],
+    coldDuring,
+    coldAfter,
+    coldBurst: [coldBurstA, coldBurstB],
+  };
+}
+
+/** utime+stime ticks of a live worker, read from /proc (POSIX only). */
+function workerCpuTicks(pid: number): number {
+  const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  return Number(fields[11]) + Number(fields[12]);
 }
 
 function workerPids(daemonPid: number): number[] {
@@ -152,6 +172,24 @@ async function waitFor(
     await sleep(50);
   }
   return predicate();
+}
+
+/**
+ * A non-primary workspace can answer 200 with zero rows until its runtime
+ * finishes bootstrapping. Retry while empty so the first *non-empty* listing is
+ * still the cold native scan for a workspace nobody has listed before.
+ */
+async function listSessionsWhenReady(
+  daemon: SpawnedDaemon,
+  workspaceCwd: string,
+  query = '',
+): Promise<SessionRow[]> {
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const rows = await listSessions(daemon, workspaceCwd, query);
+    if (rows.length > 0 || Date.now() > deadline) return rows;
+    await sleep(100);
+  }
 }
 
 interface SessionRow {
@@ -282,6 +320,7 @@ describe.skipIf(
     const [warmA, warmB] = activeFixture.warm as [string, string];
     const workerDaemon = await startDaemon([
       ...activeFixture.warm,
+      ...activeFixture.coldBurst,
       activeFixture.coldDuring,
       activeFixture.coldAfter,
     ]);
@@ -297,17 +336,28 @@ describe.skipIf(
     expect(initialWorkers).toHaveLength(1);
     const reusedPid = initialWorkers[0]!;
 
-    await Promise.all([
-      listSessions(workerDaemon, warmA),
-      listSessions(workerDaemon, warmB),
-      listSessions(workerDaemon, warmA, '?sortBy=lastUserPromptAt'),
-      listSessions(workerDaemon, warmB, '?sortBy=lastUserPromptAt'),
-      listSessions(workerDaemon, warmA),
-      listSessions(workerDaemon, warmB),
-      listSessions(workerDaemon, warmA, '?sortBy=lastUserPromptAt'),
-      listSessions(workerDaemon, warmB, '?sortBy=lastUserPromptAt'),
+    // Burst against workspaces that have never been listed: a repeat listing of
+    // a warm workspace is served from the persisted session-list snapshot and
+    // performs no native scan at all, so it cannot witness worker concurrency.
+    const [burstA, burstB] = activeFixture.coldBurst;
+    const cpuBefore = workerCpuTicks(reusedPid);
+    const burstRows = await Promise.all([
+      listSessionsWhenReady(workerDaemon, burstA),
+      listSessionsWhenReady(workerDaemon, burstB),
+      listSessionsWhenReady(workerDaemon, burstA, '?sortBy=lastUserPromptAt'),
+      listSessionsWhenReady(workerDaemon, burstB, '?sortBy=lastUserPromptAt'),
+      listSessionsWhenReady(workerDaemon, burstA),
+      listSessionsWhenReady(workerDaemon, burstB),
+      listSessionsWhenReady(workerDaemon, burstA, '?sortBy=lastUserPromptAt'),
+      listSessionsWhenReady(workerDaemon, burstB, '?sortBy=lastUserPromptAt'),
     ]);
+    for (const rows of burstRows) {
+      expect(rows).toHaveLength(SESSIONS_PER_WORKSPACE + 1);
+    }
     expect(workerPids(workerDaemon.daemon.pid!)).toEqual([reusedPid]);
+    // The reused worker must actually have done the scanning: a regression that
+    // serialised or bypassed worker-mode concurrency would leave CPU flat.
+    expect(workerCpuTicks(reusedPid)).toBeGreaterThan(cpuBefore);
 
     const controlDaemon = await startDaemon(activeFixture.warm, {
       QWEN_DISABLE_RUST_SESSION_SCAN_WORKER: '1',

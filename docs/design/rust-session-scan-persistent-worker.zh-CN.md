@@ -1,10 +1,10 @@
-# 常驻 Rust `qwen-session-scan` Worker（Issue #19608 阶段二）
+# 常驻 Rust `qwen-session-scan` Worker（Issue #19608 阶段二 a）
 
 [English](rust-session-scan-persistent-worker.md) | [简体中文](rust-session-scan-persistent-worker.zh-CN.md)
 
-- **状态**：已实现（`#19608` 阶段二）
+- **状态**：已实现（`#19608` 阶段二 a：worker 传输层；原生常驻延后）
 - **日期**：2026-12-12
-- **关联 Issue**：`#19608`（阶段一 Cargo 多模块拆分已由 `#19611` 合入）
+- **关联 Issue**：`#19608`（阶段一 Cargo 多模块拆分已由 `#19611` 合入）。**本切片不闭合 `#19608`**：该 issue 中可量化的载荷一半——`prune-transcript` 跨管道送入 V8 的 39.73 MiB TSV、`summarize-usage` 的 38.71 MiB JSON，以及热索引/缓存常驻原生内存——仍未完成；这两个 op 在本文档中属非目标，worker 内常驻见下方演进路线。
 
 ## 问题背景
 
@@ -78,7 +78,7 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 - `args` 与 one-shot 的 `argv[2..]` 完全一致，保持参数解析与 `main.rs` 语义对齐。
 - `stdin` 为依赖标准输入载荷的子命令（`scan-prompt-time`、`scan-pr-commands`、`scan-artifacts`）透传输入文本。
 - `stream: true` 指示 `WorkerOutputSink` 在每次子命令 `flush()` 或缓冲达到 `64 KiB` 时增量刷出按 UTF-8 字符边界对齐的 `chunk` 帧。
-- **协作取消**：`{"id": 1, "op": "cancel"}` 将对应任务的 `Arc<AtomicBool>` 置为 `true`。仍在队列中的任务跳过执行；运行中的任务在协作检查点或下一次 `WorkerOutputSink::write`/`flush` 时中止。
+- **协作取消**：`{"id": 1, "op": "cancel"}` 将对应任务的 `Arc<AtomicBool>` 置为 `true`。仍在队列中的任务跳过执行；运行中的任务在协作检查点或下一次 `WorkerOutputSink::write`/`flush` 时中止。**范围**：三个流式 op（`scan-prompt-time`、`scan-artifacts`、`scan-pr-commands`）在逐文件循环内检查该标志并提前返回；四个请求/响应 op（`scan-catalog`、`scan-project-ids`、`verify-prefix`、`aggregate-token-ledger`）只在启动前检查，并以 `cancelled` 作为终止帧，但其扫描/哈希阶段内部没有检查点，会跑完为止。调用方不会因此被阻塞：`cancelInFlight` 在发送取消帧**之前**就已结算请求 promise，且单请求超时与挂死 worker 的 SIGTERM/SIGKILL 路径为等待兜底。残余影响仅是 worker CPU 与线程预算被占用到该 op 结束。给这四个扫描循环穿入 stop 标志一项延后处理：那会改动本切片刻意不触碰的 catalog/verify/ledger 业务逻辑。
 - **健康检查**：`{"id": 0, "op": "ping"}`（任意 `id >= 0`）在读线程中立即回复 `{"id": <id>, "type": "pong"}`，即使工作线程池全忙也能毫秒级确认事件循环存活。
 - **优雅退出**：`{"id": 0, "op": "shutdown", "force": false}` 停止接收新任务，排空队列（携带 `force: true` 时立即取消所有在途任务），join 全部工作线程，以 `{"id": 0, "type": "shutdown_ack"}` 作为最后一帧后以退出码 `0` 退出。
 
@@ -146,8 +146,8 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 在同一语料上对真实 helper 实测：
 
-- **逐字节一致**：`scan-catalog`、`scan-project-ids`、`verify-prefix`、`scan-pr-commands`、`aggregate-token-ledger`。
-- **逐记录一致**：`scan-prompt-time` 与 `scan-artifacts` 返回相同记录，但顺序取决于线程完成次序、每次运行都可能不同——**one-shot 自身**连续两次运行同样如此。加 `--threads 1` 后这两个 op 也逐字节一致。该顺序是 one-shot 既有行为，非 worker 引入；调用方按 `key` 取结果，顺序不承载语义。
+- **逐字节一致**：`scan-catalog`、`scan-project-ids`、`verify-prefix`、`aggregate-token-ledger`。
+- **逐记录一致**：`scan-prompt-time`、`scan-artifacts` 与 `scan-pr-commands` 返回相同记录，但顺序取决于线程完成次序、每次运行都可能不同——**one-shot 自身**连续两次运行同样如此。加 `--threads 1` 后这三个 op 也逐字节一致。该顺序是 one-shot 既有行为，非 worker 引入；调用方按 `key` 取结果（`scan-pr-commands` 按 `idx`），顺序不承载语义。
 
 ## 并发上限权衡
 
@@ -176,6 +176,21 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 - **`packages/cli/src/serve/run-qwen-serve.scanner-worker-shutdown.test.ts`**（3 条用例）驱动真实 `runQwenServe` 装配与 `ServeAppLifecycleController` 关闭路径。钉住：启动时恰好获取一次 worker 模式；daemon 关闭时释放模式引用并关停 worker；当**第一个** `addAppDrain` 回调（磁盘空间 dispose / PR watch 停止）抛错时，worker 清理仍然执行；以及仍有其他持有者占用 worker 模式时跳过关停。把两个 drain 合并回一个回调会杀掉抛错用例；去掉 `isSessionScannerWorkerEnabled()` 守卫会杀掉共享持有者用例。生命周期控制器对每个 drain 独立启动并以 `Promise.allSettled` 等待，这正是该拆分所依赖的性质。
 - **`session-scanner-worker.adversarial.test.ts`** 新增一条同 tick 兄弟请求夹具，钉住 `run()` 顶部的退避快路径。含 NUL 的二进制路径会让 `spawn()` 同步抛错，于是 `recordCrash()` 设置 `restartBlockedUntil` 时，`ensureReady()` 的启动 promise 仍在同一 tick 内结算。该 tick 内发出的第二个请求必须归类为 `backoff`；若没有外层门，`ensureReady()` 会把在途启动 promise 交给它，从而归类为 `spawn_error`。因此删除外层门会杀掉该夹具。该快路径**不是**冗余防御：只要有启动在途，它对失败原因归类就是承重的，而仅针对静默态的变异观察不到这一点。
+
+### 评审驱动的断言加固
+
+后续一轮评审发现本切片新增的多条断言无法失败，且两份夹具并未触达其声称的表面。逐条改为区分性断言并配变异见证：
+
+- 夹具临时目录统一用 `realpathSync` 规范化，与生产侧注册键（`resolveSessionScanner`）一致，因此软链 `TMPDIR`（macOS `/var`）不再让 `getWorkerStats` 查不到 worker。
+- 7 op parity 夹具改写真正的 `session_artifact_event` 记录（原 `artifact_recorded` subtype 两侧扫描器都不识别，该段实为空对空），并在任何比较之前先断言 one-shot 一侧非空且具区分力。
+- `scan-pr-commands` 的 worker 覆盖现在**乱序**投递 `skip`/`fallback`/`ok` 帧，逐 key 与 one-shot 对比，并补 exit-2 退休用例。按到达位置取键、或把 `fallback` 折叠成 `skip`，两种变异都被杀。
+- 中批崩溃重放覆盖**两种**调用方形态：传 `onResult`（只重放未见 key）与不传（整批重放）。删掉任一 `seenResultKeys` 清除都会杀掉其对应用例。
+- 退避用例现在驱动四次崩溃，真正触达 `maxBackoffMs` 上限；另配夹具钉住健康完成会同时清零崩溃连击与退避窗口。取消用例断言日志中的 id 命中了真实在途任务，而非仅断言日志非空。
+- Rust：id-0 拒绝按计数断言（两次不同拒绝）且不得存在 id-0 结果帧；意外 EOF 断言每个排队 id 恰有一个终止帧且队尾被取消；新增排队请求 `cancel` 与 `force: true` 关闭两条用例。
+- 真实 daemon 突发改打从未列过的工作区，并断言被复用 worker 的 `/proc` CPU tick 增加，因此完全由 session-list 快照承接的突发无法通过。
+- CI parity 电池对 rebuilt 一侧同样断言 `pong` 与 `shutdown_ack`，不再只断言 committed 一侧。
+
+`recordCrash` 中的 `stableWindowMs` 宽恕分支作为防御性代码保留：已服务过的生命周期在每次健康完成时都会清零连击，因此该分支只能经由「已服务生命周期之后的瞬时 spawn 失败」到达，现有夹具构造不出。按覆盖残余如实报告，不删除。
 
 ### 真实 Daemon 集成验证
 

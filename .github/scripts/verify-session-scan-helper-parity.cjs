@@ -2646,6 +2646,8 @@ try {
   assert.equal(wRebuilt[0]?.sourceSha256, expectedSha);
   assert.ok(wCommitted.some((f) => f.type === 'pong' && f.id === 0));
   assert.ok(wCommitted.some((f) => f.type === 'shutdown_ack' && f.id === 0));
+  assert.ok(wRebuilt.some((f) => f.type === 'pong' && f.id === 0));
+  assert.ok(wRebuilt.some((f) => f.type === 'shutdown_ack' && f.id === 0));
   const wCommittedCat = wCommitted.find((f) => f.id === 1 && f.type === 'ok');
   const wRebuiltCat = wRebuilt.find((f) => f.id === 1 && f.type === 'ok');
   const latestOneShotCommitted = runHelper(committed, ['scan-catalog', chats], {

@@ -13,6 +13,10 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { scanPrCommandsWithRust } from './pr-command-scanner.js';
 import { scanSessionArtifactsBatchWithRust } from './session-artifact-scanner.js';
+import {
+  SESSION_ARTIFACT_PERSISTENCE_VERSION,
+  stableSessionArtifactId,
+} from './session-artifact-persistence.js';
 import { scanSessionPromptTimesBatchWithRust } from './session-prompt-time-scanner.js';
 import {
   isRustSessionScanDisabled,
@@ -103,14 +107,31 @@ function createFixtureCorpus(rootDir: string) {
       version: '0.29.10',
       timestamp: '2026-12-12T00:00:05.000Z',
       type: 'system',
-      subtype: 'artifact_recorded',
+      subtype: 'session_artifact_event',
       systemPayload: {
-        artifact: {
-          id: 'art-1',
-          kind: 'file',
-          title: 'Report',
-          workspacePath: 'report.md',
-        },
+        v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
+        sessionId: sid1,
+        sequence: 1,
+        recordedAt: '2026-12-12T00:00:05.000Z',
+        changes: [
+          {
+            action: 'created',
+            artifactId: stableSessionArtifactId(sid1, 'workspace:report.md'),
+            artifact: {
+              id: stableSessionArtifactId(sid1, 'workspace:report.md'),
+              title: 'Report',
+              kind: 'file',
+              storage: 'workspace',
+              workspacePath: 'report.md',
+              source: 'tool',
+              status: 'available',
+              retention: 'restorable',
+              clientRetained: false,
+              createdAt: '2026-12-12T00:00:05.000Z',
+              updatedAt: '2026-12-12T00:00:05.000Z',
+            },
+          },
+        ],
       },
     }),
   ];
@@ -181,7 +202,9 @@ describe('session-scanner persistent worker lifecycle & resilience', () => {
   const tempDirs: string[] = [];
 
   const makeTempDir = (prefix: string): string => {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), prefix));
+    // Production keys workers by resolveSessionScanner's realpath, so a
+    // symlinked TMPDIR (macOS /var) must be canonicalised before lookup.
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), prefix)));
     tempDirs.push(dir);
     return dir;
   };
@@ -267,8 +290,11 @@ rl.on('line', (line) => {
     process.exit(0);
   }
   if (req.op === 'cancel') {
-    fs.appendFileSync(${JSON.stringify(cancelLog)}, String(req.id) + '\\n');
     const t = timers.get(req.id);
+    fs.appendFileSync(
+      ${JSON.stringify(cancelLog)},
+      String(req.id) + ':' + (t ? 'matched' : 'unmatched') + '\\n',
+    );
     if (t) {
       clearTimeout(t);
       timers.delete(req.id);
@@ -353,13 +379,21 @@ rl.on('close', () => process.exit(0));
         const cancelRes = await cancellable;
         expect(cancelRes).toEqual({ kind: 'aborted' });
 
-        // Worker remains alive with same PID and receives the cancel frame.
+        // Worker remains alive with same PID and receives a cancel frame whose
+        // id the worker recognises as its in-flight task — a wrong id would be
+        // logged as 'unmatched' and produce no cancelled frame.
         const sawCancel = await waitForCondition(
           () =>
             fs.existsSync(cancelLog) &&
             fs.readFileSync(cancelLog, 'utf8').trim().length > 0,
         );
         expect(sawCancel).toBe(true);
+        const cancelLines = fs
+          .readFileSync(cancelLog, 'utf8')
+          .trim()
+          .split('\n');
+        expect(cancelLines).toHaveLength(1);
+        expect(cancelLines[0]).toMatch(/^[1-9]\d*:matched$/);
         const after = await runSessionScannerWorker({
           binaryPath: fakeBin,
           op: 'scan-catalog',
@@ -488,16 +522,58 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(workerJs)} "$@"
         });
         expect(getWorkerStats(scriptBin)?.spawnCount).toBe(2);
 
-        // Switch worker to healthy and wait past second backoff -> recovers and resets crash streak.
-        fs.writeFileSync(modeFile, 'healthy', 'utf8');
+        // Drive two more crashes so the maxBackoffMs clamp is actually reached:
+        // crash 3 doubles to the 1600ms cap and crash 4 would be 3200ms.
         const wait2 = Math.max(20, s2!.restartBlockedUntil - Date.now() + 25);
         await new Promise((r) => setTimeout(r, wait2));
-        const r3 = await scanCatalogWithRust(dir, { binaryPath: scriptBin });
-        expect(r3).toEqual({ truncated: false, entries: [] });
+        const crash3Res = await runSessionScannerWorker({
+          binaryPath: scriptBin,
+          op: 'scan-catalog',
+          args: [dir],
+        });
+        expect(crash3Res).toEqual({
+          kind: 'fallback',
+          reason: 'worker_exited',
+        });
+        const nowAfterCrash3 = Date.now();
         const s3 = getWorkerStats(scriptBin);
         expect(s3?.spawnCount).toBe(3);
-        expect(s3?.consecutiveCrashes).toBe(0);
-        expect(s3?.alive).toBe(true);
+        expect(s3?.consecutiveCrashes).toBe(3);
+        const thirdWindow = s3!.restartBlockedUntil - nowAfterCrash3;
+        expect(thirdWindow).toBeGreaterThan(1_350);
+        expect(thirdWindow).toBeLessThanOrEqual(1_600);
+
+        const wait3 = Math.max(20, s3!.restartBlockedUntil - Date.now() + 25);
+        await new Promise((r) => setTimeout(r, wait3));
+        const crash4Res = await runSessionScannerWorker({
+          binaryPath: scriptBin,
+          op: 'scan-catalog',
+          args: [dir],
+        });
+        expect(crash4Res).toEqual({
+          kind: 'fallback',
+          reason: 'worker_exited',
+        });
+        const nowAfterCrash4 = Date.now();
+        const s4 = getWorkerStats(scriptBin);
+        expect(s4?.spawnCount).toBe(4);
+        expect(s4?.consecutiveCrashes).toBe(4);
+        const fourthWindow = s4!.restartBlockedUntil - nowAfterCrash4;
+        // Deleting the Math.min clamp in recordCrash parks this for ~3200ms.
+        expect(fourthWindow).toBeGreaterThan(1_350);
+        expect(fourthWindow).toBeLessThanOrEqual(1_600);
+
+        // Switch worker to healthy and wait past the clamped backoff -> recovers
+        // and resets the crash streak.
+        fs.writeFileSync(modeFile, 'healthy', 'utf8');
+        const wait4 = Math.max(20, s4!.restartBlockedUntil - Date.now() + 25);
+        await new Promise((r) => setTimeout(r, wait4));
+        const r3 = await scanCatalogWithRust(dir, { binaryPath: scriptBin });
+        expect(r3).toEqual({ truncated: false, entries: [] });
+        const s5 = getWorkerStats(scriptBin);
+        expect(s5?.spawnCount).toBe(5);
+        expect(s5?.consecutiveCrashes).toBe(0);
+        expect(s5?.alive).toBe(true);
       } finally {
         release();
       }
@@ -581,7 +657,7 @@ describeWithBinary(
     const tempDirs: string[] = [];
 
     const makeTempDir = (prefix: string): string => {
-      const dir = fs.mkdtempSync(path.join(tmpdir(), prefix));
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), prefix)));
       tempDirs.push(dir);
       return dir;
     };
@@ -606,126 +682,89 @@ describeWithBinary(
       const fx = createFixtureCorpus(dir);
       vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', '0');
 
+      const promptTargets = [
+        {
+          key: 'k1',
+          filePath: fx.file1,
+          expectedSessionId: fx.sid1,
+          expectedSize: fx.size1,
+        },
+        {
+          key: 'k2',
+          filePath: fx.file2,
+          expectedSessionId: fx.sid2,
+          expectedSize: fx.size2,
+        },
+      ];
+      const artifactTargets = [
+        {
+          key: 'a1',
+          filePath: fx.file1,
+          expectedSessionId: fx.sid1,
+          expectedSize: fx.size1,
+        },
+        {
+          key: 'a2',
+          filePath: fx.file2,
+          expectedSessionId: fx.sid2,
+          expectedSize: fx.size2,
+        },
+      ];
+      const runSevenOps = async () => {
+        const [catalog, ids, verify, prCmds, promptTimes, artifacts, ledger] =
+          await Promise.all([
+            scanCatalogWithRust(fx.chatsDir, { maxFiles: 50 }),
+            scanProjectIdsWithRust(fx.chatsDir, { maxFiles: 50 }),
+            verifyTranscriptPrefixWithRust(fx.file1, {
+              prefixSize: fx.size1,
+              expectedSha256: fx.sha1,
+              requireTrailingNewline: true,
+            }),
+            scanPrCommandsWithRust([fx.file1, fx.file2]),
+            scanSessionPromptTimesBatchWithRust(promptTargets, {
+              maxLineBytes: 1024 * 1024,
+              maxIndexBytes: 16 * 1024 * 1024,
+            }),
+            scanSessionArtifactsBatchWithRust(artifactTargets, {
+              maxLineBytes: 1024 * 1024,
+              maxRetainedBytes: 16 * 1024 * 1024,
+            }),
+            aggregateTokenUsageMonthWithRust(
+              fx.ledgerFile,
+              '2026-12-01',
+              fx.ledgerSize,
+            ),
+          ]);
+        return { catalog, ids, verify, prCmds, promptTimes, artifacts, ledger };
+      };
+
       // Arm A: one-shot (worker disabled)
       expect(isSessionScannerWorkerEnabled()).toBe(false);
-      const osCatalog = await scanCatalogWithRust(fx.chatsDir, {
-        maxFiles: 50,
+      const os = await runSevenOps();
+
+      // Pin the one-shot arm to a non-empty, discriminating shape first: an
+      // undefined-vs-undefined or empty-vs-empty comparison would let a worker
+      // regression that drops a whole frame pass this parity test.
+      expect(os.catalog?.entries).toHaveLength(2);
+      expect(os.ids).toHaveLength(2);
+      expect(os.verify?.matched).toBe(true);
+      expect(os.prCmds?.get(fx.file1)).toEqual({
+        status: 'ok',
+        prompts: ['/review 42 你好 🚀'],
       });
-      const osIds = await scanProjectIdsWithRust(fx.chatsDir, { maxFiles: 50 });
-      const osVerify = await verifyTranscriptPrefixWithRust(fx.file1, {
-        prefixSize: fx.size1,
-        expectedSha256: fx.sha1,
-        requireTrailingNewline: true,
-      });
-      const osPrCmds = await scanPrCommandsWithRust([fx.file1, fx.file2]);
-      const osPromptTimes = await scanSessionPromptTimesBatchWithRust(
-        [
-          {
-            key: 'k1',
-            filePath: fx.file1,
-            expectedSessionId: fx.sid1,
-            expectedSize: fx.size1,
-          },
-          {
-            key: 'k2',
-            filePath: fx.file2,
-            expectedSessionId: fx.sid2,
-            expectedSize: fx.size2,
-          },
-        ],
-        { maxLineBytes: 1024 * 1024, maxIndexBytes: 16 * 1024 * 1024 },
-      );
-      const osArtifacts = await scanSessionArtifactsBatchWithRust(
-        [
-          {
-            key: 'a1',
-            filePath: fx.file1,
-            expectedSessionId: fx.sid1,
-            expectedSize: fx.size1,
-          },
-          {
-            key: 'a2',
-            filePath: fx.file2,
-            expectedSessionId: fx.sid2,
-            expectedSize: fx.size2,
-          },
-        ],
-        { maxLineBytes: 1024 * 1024, maxRetainedBytes: 16 * 1024 * 1024 },
-      );
-      const osLedger = await aggregateTokenUsageMonthWithRust(
-        fx.ledgerFile,
-        '2026-12-01',
-        fx.ledgerSize,
-      );
+      expect(os.promptTimes?.get('k1')?.status).toBe('ok');
+      expect(os.promptTimes?.get('k2')?.status).toBe('ok');
+      const osA1 = os.artifacts?.get('a1');
+      expect(osA1?.status).toBe('ok');
+      expect(
+        osA1?.status === 'ok' ? osA1.artifactRecords.length : 0,
+      ).toBeGreaterThan(0);
+      expect(os.ledger?.validCount).toBeGreaterThan(0);
 
       // Arm B: persistent worker enabled
       const release = acquireSessionScannerWorkerMode();
       try {
-        const [
-          wCatalog,
-          wIds,
-          wVerify,
-          wPrCmds,
-          wPromptTimes,
-          wArtifacts,
-          wLedger,
-        ] = await Promise.all([
-          scanCatalogWithRust(fx.chatsDir, { maxFiles: 50 }),
-          scanProjectIdsWithRust(fx.chatsDir, { maxFiles: 50 }),
-          verifyTranscriptPrefixWithRust(fx.file1, {
-            prefixSize: fx.size1,
-            expectedSha256: fx.sha1,
-            requireTrailingNewline: true,
-          }),
-          scanPrCommandsWithRust([fx.file1, fx.file2]),
-          scanSessionPromptTimesBatchWithRust(
-            [
-              {
-                key: 'k1',
-                filePath: fx.file1,
-                expectedSessionId: fx.sid1,
-                expectedSize: fx.size1,
-              },
-              {
-                key: 'k2',
-                filePath: fx.file2,
-                expectedSessionId: fx.sid2,
-                expectedSize: fx.size2,
-              },
-            ],
-            { maxLineBytes: 1024 * 1024, maxIndexBytes: 16 * 1024 * 1024 },
-          ),
-          scanSessionArtifactsBatchWithRust(
-            [
-              {
-                key: 'a1',
-                filePath: fx.file1,
-                expectedSessionId: fx.sid1,
-                expectedSize: fx.size1,
-              },
-              {
-                key: 'a2',
-                filePath: fx.file2,
-                expectedSessionId: fx.sid2,
-                expectedSize: fx.size2,
-              },
-            ],
-            { maxLineBytes: 1024 * 1024, maxRetainedBytes: 16 * 1024 * 1024 },
-          ),
-          aggregateTokenUsageMonthWithRust(
-            fx.ledgerFile,
-            '2026-12-01',
-            fx.ledgerSize,
-          ),
-        ]);
-
-        expect(wCatalog).toEqual(osCatalog);
-        expect(wIds).toEqual(osIds);
-        expect(wVerify).toEqual(osVerify);
-        expect(wPrCmds).toEqual(osPrCmds);
-        expect(wPromptTimes).toEqual(osPromptTimes);
-        expect(wArtifacts).toEqual(osArtifacts);
-        expect(wLedger).toEqual(osLedger);
+        expect(await runSevenOps()).toEqual(os);
 
         const stats = getWorkerStats(nativeBinary!);
         expect(stats?.alive).toBe(true);

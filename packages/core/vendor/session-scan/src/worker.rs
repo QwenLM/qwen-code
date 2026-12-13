@@ -1515,6 +1515,22 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
+    // Enough entries that one catalog scan takes milliseconds, so a queued tail
+    // cannot drain before stdin EOF or a cancel frame arrives.
+    fn seed_slow_catalog(tmp: &TempDir, files: usize) {
+        for i in 0..files {
+            let sid = format!("11111111-1111-4111-8111-{i:012}");
+            let path = tmp.0.join(format!("{sid}.jsonl"));
+            fs::write(
+                &path,
+                format!(
+                    "{{\"type\":\"user\",\"cwd\":\"/w\",\"sessionId\":\"{sid}\",\"timestamp\":\"2026-12-12T00:00:00.000Z\",\"message\":{{\"role\":\"user\",\"parts\":[{{\"text\":\"hello\"}}]}}}}\n"
+                ),
+            )
+            .unwrap();
+        }
+    }
+
     #[test]
     fn worker_ready_ping_shutdown_and_invalid_frames() {
         let input = concat!(
@@ -1535,6 +1551,22 @@ mod tests {
         assert!(lines
             .iter()
             .any(|l| l.contains("\"id\":0,\"type\":\"error\",\"code\":\"invalid_request\"")));
+        // Two distinct id-0 rejections: the malformed line and the id-0 task
+        // frame. An existential check is satisfied by the malformed line alone,
+        // so deleting the `id >= 1` task guard would otherwise stay green.
+        let id0_invalid = lines
+            .iter()
+            .filter(|l| l.contains("\"id\":0,\"type\":\"error\",\"code\":\"invalid_request\""))
+            .count();
+        assert_eq!(id0_invalid, 2, "got:\n{}", lines.join("\n"));
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.starts_with("{\"id\":0,\"type\":\"ok\"")
+                    || l.starts_with("{\"id\":0,\"type\":\"done\"")
+                    || l.starts_with("{\"id\":0,\"type\":\"chunk\"")),
+            "an id-0 task frame must never produce a result frame"
+        );
         assert!(lines.iter().any(|l| {
             l.contains("\"id\":9,\"type\":\"error\",\"code\":\"unsupported_op\"")
                 && l.contains("\"exitCode\":2")
@@ -1908,6 +1940,7 @@ mod tests {
         // hit stdin EOF (no shutdown frame). Because EOF arms cancel_all(),
         // queued tasks after the first must be cancelled rather than executed.
         let tmp = TempDir::new("eof-cancel");
+        seed_slow_catalog(&tmp, 240);
         let dir_json = json_escape_str(tmp.0.to_str().unwrap());
         let mut input = String::new();
         for id in 1..=32u64 {
@@ -1917,26 +1950,119 @@ mod tests {
         }
         let out_buf = Arc::new(Mutex::new(Vec::new()));
         let writer = SharedBuffer(Arc::clone(&out_buf));
-        run_worker_loop_with_budget(
-            Cursor::new(input.into_bytes()),
-            writer,
-            1,
-            1,
-            "deadbeef",
-        )
-        .unwrap();
+        run_worker_loop_with_budget(Cursor::new(input.into_bytes()), writer, 1, 1, "deadbeef")
+            .unwrap();
         let raw = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap();
-        let cancelled_count = raw
-            .lines()
+        let lines: Vec<&str> = raw.lines().collect();
+        let cancelled_count = lines
+            .iter()
             .filter(|l| l.contains("\"type\":\"cancelled\""))
             .count();
+        let ok_count = lines
+            .iter()
+            .filter(|l| l.contains("\"type\":\"ok\""))
+            .count();
+        // Every queued id must get exactly one terminal frame, and the tail of
+        // the queue must be cancelled rather than executed: counting "at least
+        // one cancelled" is satisfied by the single in-flight task alone.
+        for id in 1..=32u64 {
+            let prefix = format!("{{\"id\":{id},\"type\":");
+            let terminals = lines
+                .iter()
+                .filter(|l| {
+                    l.starts_with(&prefix)
+                        && (l.contains("\"type\":\"ok\"")
+                            || l.contains("\"type\":\"cancelled\"")
+                            || l.contains("\"type\":\"error\""))
+                })
+                .count();
+            assert_eq!(terminals, 1, "id {id} terminal frames, got:\n{raw}");
+        }
+        assert_eq!(cancelled_count + ok_count, 32);
         assert!(
-            cancelled_count > 0,
-            "expected unexpected EOF without shutdown to cancel queued tasks, got:\n{raw}"
+            cancelled_count >= 31,
+            "expected the queued tail to be cancelled, got {cancelled_count} cancelled / {ok_count} ok:\n{raw}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| *l == "{\"id\":32,\"type\":\"cancelled\"}"),
+            "the last queued id must be cancelled, got:\n{raw}"
         );
         assert!(
             !raw.contains("\"type\":\"shutdown_ack\""),
             "unexpected EOF must not emit shutdown_ack"
+        );
+    }
+
+    #[test]
+    fn worker_cancel_frame_cancels_a_queued_request_without_a_result_frame() {
+        // One pool thread: task 1 occupies it, task 2 stays queued, and a cancel
+        // for task 2 must produce a cancelled frame and no result for that id.
+        let tmp = TempDir::new("cancel-queued");
+        seed_slow_catalog(&tmp, 240);
+        let dir_json = json_escape_str(tmp.0.to_str().unwrap());
+        let mut input = String::new();
+        input.push_str(&format!(
+            "{{\"id\":1,\"op\":\"scan-catalog\",\"args\":[{dir_json}]}}\n"
+        ));
+        input.push_str(&format!(
+            "{{\"id\":2,\"op\":\"scan-catalog\",\"args\":[{dir_json}]}}\n"
+        ));
+        input.push_str("{\"id\":2,\"op\":\"cancel\"}\n");
+        input.push_str("{\"id\":0,\"op\":\"shutdown\"}\n");
+        let lines = run_session(&input, 1);
+        let raw = lines.join("\n");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "{\"id\":2,\"type\":\"cancelled\"}"),
+            "queued task 2 must be cancelled, got:\n{raw}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.starts_with("{\"id\":2,\"type\":\"ok\"")
+                    || l.starts_with("{\"id\":2,\"type\":\"done\"")
+                    || l.starts_with("{\"id\":2,\"type\":\"chunk\"")),
+            "a cancelled id must not also produce a result frame:\n{raw}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "{\"id\":0,\"type\":\"shutdown_ack\"}"),
+            "shutdown must still ack:\n{raw}"
+        );
+    }
+
+    #[test]
+    fn worker_force_shutdown_cancels_in_flight_work_and_acks_last() {
+        let tmp = TempDir::new("force-shutdown");
+        seed_slow_catalog(&tmp, 240);
+        let dir_json = json_escape_str(tmp.0.to_str().unwrap());
+        let mut input = String::new();
+        input.push_str(&format!(
+            "{{\"id\":1,\"op\":\"scan-catalog\",\"args\":[{dir_json}]}}\n"
+        ));
+        input.push_str("{\"id\":0,\"op\":\"shutdown\",\"force\":true}\n");
+        let lines = run_session(&input, 1);
+        let raw = lines.join("\n");
+        assert_eq!(
+            lines.last().map(|l| l.as_str()),
+            Some("{\"id\":0,\"type\":\"shutdown_ack\"}"),
+            "shutdown_ack must be the final frame:\n{raw}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "{\"id\":1,\"type\":\"cancelled\"}"),
+            "force shutdown must cancel the in-flight task:\n{raw}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.starts_with("{\"id\":1,\"type\":\"ok\"")),
+            "a force-cancelled task must not report success:\n{raw}"
         );
     }
 }
