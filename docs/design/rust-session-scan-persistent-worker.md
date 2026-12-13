@@ -389,8 +389,15 @@ concurrent inner-thread oversubscription.
 ### Vendored Binary Synchronization Note
 
 All four vendored targets embed the exact production source digest
-(`1f1e9c305eb9`). `x64-linux` and `riscv64-linux` are rebuilt locally;
+(`9c11e5124560`). `x64-linux` and `riscv64-linux` are rebuilt locally;
 `arm64-linux` and `arm64-darwin` cannot be cross-linked on this x64 Linux host
 and were taken from the `Verify Session Scan helper` lane artifacts, with each
 artifact's embedded digest verified against `--print-source-sha256` before
 installation.
+
+The digest moved from `1f1e9c305eb9` to `9c11e5124560` when `#20209` (native
+turn-projection collapse) landed on `main` and added `src/turn_projection.rs`.
+The merge keeps both sides: `main.rs` declares `mod turn_projection;` and
+`mod worker;`, the module-count guard expects 19 tracked files (17 modules plus
+`Cargo.toml` and `Cargo.lock`), and `cargo test` runs 124 tests across both
+features. All four binaries were rebuilt from the merged source.

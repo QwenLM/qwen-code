@@ -198,4 +198,6 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 ### Vendored 二进制同步说明
 
-四个 vendored target 均内嵌当前源码生产前缀摘要（`1f1e9c305eb9`）。`x64-linux` 与 `riscv64-linux` 本机重编；`arm64-linux` 与 `arm64-darwin` 在本 x64 Linux 宿主无法交叉链接，取自 `Verify Session Scan helper` 车道产物，落盘前逐枚以 `--print-source-sha256` 校验内嵌摘要相符。
+四个 vendored target 均内嵌当前源码生产前缀摘要（`9c11e5124560`）。`x64-linux` 与 `riscv64-linux` 本机重编；`arm64-linux` 与 `arm64-darwin` 在本 x64 Linux 宿主无法交叉链接，取自 `Verify Session Scan helper` 车道产物，落盘前逐枚以 `--print-source-sha256` 校验内嵌摘要相符。
+
+摘要由 `1f1e9c305eb9` 变为 `9c11e5124560`，是因为 `#20209`（原生 turn 投影折叠）合入 `main` 并新增 `src/turn_projection.rs`。合并保留双方：`main.rs` 同时声明 `mod turn_projection;` 与 `mod worker;`，模块计数守卫期望 19 个受跟踪文件（17 个模块加 `Cargo.toml`、`Cargo.lock`），`cargo test` 在两套特性上共跑 124 条用例。四个二进制均按合并后的源码重编。
