@@ -402,6 +402,7 @@ import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
 import { trajectoryTabId } from './trajectory/trajectory-navigation';
 import { useAppTrajectoryNavigation } from './trajectory/useAppTrajectoryNavigation';
+import { resolveHeaderCompactActions } from './sidebar-core/compact-actions';
 import { WorkspacesOverviewPanel } from './components/workspaces/WorkspacesOverviewPanel';
 import { WorkspaceLocation } from './components/workspaces/WorkspaceLocation';
 import {
@@ -27000,20 +27001,15 @@ export function App({
   });
   primaryContextControlsRef.current = primaryContextControls;
 
-  const currentSessionId = useCallback(() => currentSessionIdRef.current, []);
   const { trajectoryNavigation, openFromChat, trajectorySession } =
     useAppTrajectoryNavigation({
-      enabled:
-        trajectoryAvailable &&
-        !managedMode &&
-        !activePanel &&
-        mainView === 'chat',
+      gate: { trajectoryAvailable, managedMode, activePanel, mainView },
       sessionId: connection.sessionId,
       contextKey: sessionContextKey(connection.sessionContext),
       client: workspace.client,
       open: artifactPanelOpen,
       activeTabId: activeArtifactPanelTabId ?? undefined,
-      currentSessionId,
+      currentSessionIdRef,
       messages: () => messagesRef.current,
       transcript: () => messageListRef.current,
       floating: useFloatingArtifactPanel,
@@ -28439,11 +28435,10 @@ export function App({
                         (isChatEmptyState && composerNamesWorkspace)
                       }
                       onNewSession={headerNewSessionAction}
-                      compactActions={
-                        sidebarLayoutWidth === undefined
-                          ? isNarrowMobileViewport
-                          : sidebarLayoutWidth <= 459
-                      }
+                      compactActions={resolveHeaderCompactActions(
+                        sidebarLayoutWidth,
+                        isNarrowMobileViewport,
+                      )}
                       environmentOpen={environmentPanelVisible}
                       environmentAvailable={
                         !isChatEmptyState &&
