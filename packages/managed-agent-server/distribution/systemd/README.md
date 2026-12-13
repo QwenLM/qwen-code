@@ -9,7 +9,7 @@ path and user before enabling them.
 
 ## Optional: upgrade the host from Managed Web Shell
 
-Pass `enableDeploymentUpgrade={true}` to `ManagedAgentWebShell` or `WebShell` only on the administrator site. For standalone deployments a trusted gateway can add `"enableDeploymentUpgrade": true` to the same-origin `/managed/boot` response. Omission or `false` hides the control and makes no upgrade requests. Only interactive views outside `hostSessionOnly` can show the control. This does not replace proxy authentication.
+Pass `enableDeploymentUpgrade={true}` to `ManagedAgentWebShell` or `WebShell` only on the administrator site. For standalone deployments a trusted gateway can add `"enableDeploymentUpgrade": true` to the same-origin `/managed/boot` response. Omission or `false` hides the control and makes no upgrade requests. The control mounts in any view outside `hostSessionOnly`, including non-interactive ones, so a panel switch cannot discard a running upgrade's completion report; non-interactive views disable the check and apply buttons while polling and reporting continue. This does not replace proxy authentication.
 
 Keep hooks in the foreground. Each hook and CLI command has a 30-minute limit. A timeout kills its process group, not detached services; inspect systemd jobs before recovery. The journal reports command labels and exit details, not raw output. For a `harness-env` warning, preflight must confirm the `harness` hook can migrate the affected settings after backup; `start` rejects unmigrated settings. Changed unit templates still require manual intervention.
 

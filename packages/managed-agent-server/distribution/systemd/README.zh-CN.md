@@ -6,7 +6,7 @@
 
 ## 可选：从 Managed Web Shell 升级整机
 
-仅在管理员站点为 `ManagedAgentWebShell` 或 `WebShell` 传入 `enableDeploymentUpgrade={true}`。独立部署可由可信网关在同源 `/managed/boot` 响应中添加 `"enableDeploymentUpgrade": true`。省略或设为 `false` 时不显示入口，也不请求升级接口。只有非 `hostSessionOnly` 的交互视图能显示入口。该开关不替代代理鉴权。
+仅在管理员站点为 `ManagedAgentWebShell` 或 `WebShell` 传入 `enableDeploymentUpgrade={true}`。独立部署可由可信网关在同源 `/managed/boot` 响应中添加 `"enableDeploymentUpgrade": true`。省略或设为 `false` 时不显示入口，也不请求升级接口。只要未开启 `hostSessionOnly`，任何视图（含非交互视图）都会挂载入口，面板切换不会丢失进行中升级的完成报告；非交互视图禁用检查与升级按钮，但轮询与报告继续。该开关不替代代理鉴权。
 
 钩子以前台方式运行。每个钩子和 CLI 命令分别限时 30 分钟。超时终止对应进程组，不会终止已脱离的服务；恢复前应检查 systemd 作业。日志记录命令标识和退出信息，不输出原始内容。遇到 `harness-env` 警告时，预检必须确认 `harness` 钩子可在备份后迁移相关配置；`start` 会拒绝未迁移的配置。unit 模板变化仍须人工处理。
 

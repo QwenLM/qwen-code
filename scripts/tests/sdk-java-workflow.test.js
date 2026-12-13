@@ -7239,6 +7239,9 @@ it('runs both web upgrade suites on reference distribution PRs', () => {
   );
   const paths = reference.on.pull_request.paths;
   expect(paths).toContain('scripts/tests/managed-web-upgrade.test.mjs');
+  expect(paths).toContain(
+    'packages/web-shell/client/components/managed/ManagedUpgrade.tsx',
+  );
   expect(paths).toContain('packages/managed-agent-server/**');
   const step = reference.jobs.build.steps.find(
     (s) => s.name === 'Test the packager and the upgrade command',
