@@ -28418,12 +28418,13 @@ export function App({
                         ) : null
                       }
                       secondaryContent={
-                        !compactShell && headerPrSession ? (
+                        !compactShell && activeHeaderPrSession ? (
                           <SessionPrHeaderStatus
-                            key={headerPrSession.sessionId}
-                            session={headerPrSession}
+                            key={activeHeaderPrSession.sessionId}
+                            session={activeHeaderPrSession}
                             label={headerPrLabel}
                             compact={false}
+                            hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
                             onSendSyncFollowUp={sendStackSyncFollowUp}
                           />

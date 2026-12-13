@@ -76,6 +76,7 @@ const mountedRoots: Root[] = [];
 function renderHeader(
   session: DaemonSessionSummary,
   onSendSyncFollowUp?: (id: string, prompt: string) => Promise<void>,
+  hidePrSummary = false,
 ) {
   const container = document.createElement('div');
   const portalRoot = document.createElement('div');
@@ -100,6 +101,7 @@ function renderHeader(
               session={session}
               label="Upstream slice"
               compact={false}
+              hidePrSummary={hidePrSummary}
               onOpen={vi.fn()}
               {...(onSendSyncFollowUp ? { onSendSyncFollowUp } : {})}
             />
@@ -148,5 +150,24 @@ describe('SessionPrHeaderStatus stack sync wiring', () => {
     expect(
       container.querySelector('[data-testid="session-stack-sync-trigger"]'),
     ).toBeNull();
+  });
+
+  it('still surfaces the stack sync trigger when the sidebar hides the PR summary badge', () => {
+    const { upstream, downstream } = makeStack();
+    catalog.sessions = [upstream, downstream];
+    const { container } = renderHeader(
+      upstream,
+      vi.fn().mockResolvedValue(undefined),
+      true,
+    );
+    expect(
+      container.querySelector('[data-web-shell-session-pr-summary]'),
+    ).toBeNull();
+    const trigger = container.querySelector(
+      '[data-testid="session-stack-sync-trigger"]',
+    );
+    expect(trigger?.getAttribute('data-stack-state')).toBe(
+      'upstream-updated-stale',
+    );
   });
 });

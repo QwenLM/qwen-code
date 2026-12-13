@@ -195,6 +195,7 @@ interface SessionPrHeaderStatusProps {
   session: DaemonSessionSummary;
   label: string;
   compact: boolean;
+  hidePrSummary?: boolean;
   actionClassName?: string;
   onOpen: () => void;
   /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
@@ -208,6 +209,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   session,
   label,
   compact,
+  hidePrSummary = false,
   actionClassName,
   onOpen,
   onSendSyncFollowUp,
@@ -401,7 +403,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   // instance instead and hands focus off via the `presentationOpenRef` cleanup.
   return (
     <>
-      {trigger}
+      {hidePrSummary ? null : trigger}
       {onSendSyncFollowUp ? (
         <SessionStackSyncCard
           session={session}
@@ -409,17 +411,19 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
           onSendSyncFollowUp={onSendSyncFollowUp}
         />
       ) : null}
-      <SessionActionSheet
-        open={compact && detailsOpen}
-        onOpenChange={handleOpenChange}
-        session={session}
-        label={label}
-        time=""
-        completedUnread={false}
-        showDetails
-        actions={NO_SESSION_ACTIONS}
-        returnFocusEl={summaryElement}
-      />
+      {hidePrSummary ? null : (
+        <SessionActionSheet
+          open={compact && detailsOpen}
+          onOpenChange={handleOpenChange}
+          session={session}
+          label={label}
+          time=""
+          completedUnread={false}
+          showDetails
+          actions={NO_SESSION_ACTIONS}
+          returnFocusEl={summaryElement}
+        />
+      )}
     </>
   );
 });
