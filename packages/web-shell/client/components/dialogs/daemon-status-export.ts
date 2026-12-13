@@ -9,6 +9,11 @@ import type {
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
+import {
+  formatDiskCarriedAgeClause,
+  formatDiskInodeAgeClause,
+  getDiskFreshness,
+} from './daemon-disk-copy';
 import { isFullReportFresher } from './daemon-status-format';
 
 export interface DaemonDiagnosticsExportInput {
@@ -627,11 +632,31 @@ export function formatDaemonDiagnosticsSummary({
       lines.push('  disabled');
     } else if (diskSpace.sampledAtMs === 0 && diskSpace.mounts.length === 0) {
       // The monitor publishes `level: 'ok', mounts: []` before its first sample
-      // lands; that is not a measured host with no mounts.
-      lines.push('  Level: not yet sampled');
+      // lands; that is not a measured host with no mounts. A monitor broken
+      // since boot still reports its attempts, so it cannot read like a fresh one.
+      const attempt = diskSpace.tickSampledAtMs ?? 0;
+      lines.push(
+        attempt > 0
+          ? `  Level: not yet sampled (last attempt ${new Date(attempt).toISOString()})`
+          : '  Level: not yet sampled',
+      );
     } else {
+      // Same freshness evidence the disk card prints: a tick that carried every
+      // device must not export as a freshly sampled one, and a host that never
+      // completed a sample keeps its partial qualifier when it stalls.
+      const { newestReading, tickAtMs, state } = getDiskFreshness(diskSpace);
       const partialSuffix =
-        diskSpace.sampledAtMs === 0 ? ' (partial sample)' : '';
+        state.kind === 'stalled'
+          ? ` (no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`
+          : state.kind === 'stalledPartial'
+            ? ` (partial sample; no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`
+            : diskSpace.sampledAtMs === 0
+              ? // Older daemons omit per-mount stamps, so a cold-start tick with
+                // mounts is still partial even when no reading time is known.
+                ' (partial sample)'
+              : state.kind === 'partialAfterComplete'
+                ? ` (last complete ${new Date(diskSpace.sampledAtMs).toISOString()})`
+                : '';
       lines.push(
         `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}${partialSuffix}`,
       );
@@ -642,14 +667,16 @@ export function formatDaemonDiagnosticsSummary({
             : 'n/a';
         // A mount flagged `inodes` / `both` trips on inode exhaustion, so the
         // byte figures alone do not explain the warning.
+        const inodeAge = formatDiskInodeAgeClause(mount);
         const inodeText =
           mount.freeInodes !== null &&
           mount.totalInodes !== null &&
           mount.freeInodeRatio !== null
-            ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)`
+            ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)${inodeAge}`
             : '';
+        const carriedAge = formatDiskCarriedAgeClause(mount, tickAtMs);
         lines.push(
-          `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
+          `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]${carriedAge}: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
         );
       }
     }

@@ -49,7 +49,13 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
     },
   };
   const jump = vi.fn();
-  const resolve = vi.fn(() => jump);
+  const resolve = Object.assign(
+    vi.fn(() => jump),
+    {
+      getPromptPreview: (_s: typeof status, id: string) =>
+        id === 'p' ? 'Explain the panel layout' : undefined,
+    },
+  );
   try {
     window.localStorage.clear();
     act(() => root.render(<UsageHistory status={base} />));
@@ -63,17 +69,22 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
         </I18nProvider>,
       ),
     );
-    expect(
-      container.querySelector('details[data-testid="token-usage-history"]'),
-    ).not.toBeNull();
+    const details = container.querySelector('details')!;
+    expect(details.getAttribute('data-testid')).toBe('token-usage-history');
+    expect(details.open).toBe(false);
     expect(container.querySelector('summary h3')?.textContent).toBe(
       'Live history · 1 min',
     );
     expect(container.querySelector('summary svg')).not.toBeNull();
     expect(container.textContent).toContain('Older data omitted');
+    act(() => {
+      details.open = true;
+      details.dispatchEvent(new Event('toggle'));
+    });
     expect(container.textContent).toContain('Retry ×2');
     expect(container.textContent).toContain('80.0%');
     expect(container.textContent).toContain('700');
+    expect(container.textContent).toContain('Explain the panel layout');
     expect(
       container.querySelectorAll('table')[0].querySelectorAll('tbody')[1]
         .textContent,
@@ -87,12 +98,7 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
     expect(resolve).toHaveBeenCalledWith(status, 'p');
     buttons[0].click();
     expect(jump).toHaveBeenCalledOnce();
-    const details = container.querySelector('details')!;
-    act(() => {
-      details.open = false;
-      details.dispatchEvent(new Event('toggle'));
-    });
-    // Remount to prove board state persisted in localStorage, not DOM residue.
+    // Remount to prove open state persisted in localStorage, not DOM residue.
     act(() => root.unmount());
     const remountRoot = createRoot(container);
     try {
@@ -105,7 +111,8 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
           </I18nProvider>,
         ),
       );
-      expect(container.querySelector('details')!.open).toBe(false);
+      const remountedDetails = container.querySelector('details')!;
+      expect(remountedDetails.open).toBe(true);
       expect(container.textContent).toContain('較早資料已截斷');
       expect(container.textContent).toContain('重試 ×2');
       // Turns-only history (before first model finishes) hides empty minutes table.
@@ -122,7 +129,12 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
         ),
       );
       expect(container.querySelectorAll('table')).toHaveLength(1);
-      expect(container.textContent).not.toContain('Avg ms');
+      act(() => {
+        remountedDetails.open = false;
+        remountedDetails.dispatchEvent(new Event('toggle'));
+      });
+      expect(remountedDetails.open).toBe(false);
+      expect(container.textContent).not.toContain('Avg');
     } finally {
       act(() => remountRoot.unmount());
     }
