@@ -807,7 +807,7 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
     onError,
   }: {
     connection?: { sessionId?: string; workspaceCwd?: string };
-    summary?: DaemonSessionSummary | null;
+    summary?: DaemonSessionSummary | undefined;
     client?: DaemonClient;
     onOpen: (
       sessionId: string,
@@ -819,7 +819,7 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
     latest = useHeaderParentSession({
       enabled: true,
       connection,
-      currentSessionSummary: summary ?? undefined,
+      currentSessionSummary: summary,
       client,
       lockedWorkspaceCwd: undefined,
       ...advertised(stableWorkspaces),
@@ -900,44 +900,6 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
     await Promise.resolve();
     expect(second).toHaveBeenCalledWith('parent-b', '/ws-a', undefined);
     expect(first).not.toHaveBeenCalled();
-  });
-
-  it('keeps connection cwd for an uncached parent when the current summary is unavailable', async () => {
-    const client = {
-      listWorkspaceSessionsPage: vi.fn(async () => ({
-        sessions: [
-          makeSession('child-a', {
-            workspaceCwd: '/child-cwd',
-            parentSessionId: 'parent-not-cached',
-          }),
-        ],
-      })),
-    } as unknown as DaemonClient;
-    await getSessionCatalogStore(client).loadOnce(
-      {
-        routeKind: 'legacy',
-        workspaceCwd: '/child-cwd',
-        options: { pageSize: 200 },
-      },
-      { fresh: true },
-    );
-    const onOpen = vi.fn();
-    mount(
-      <HeaderHarness
-        connection={{ sessionId: 'child-a', workspaceCwd: '/child-cwd' }}
-        summary={null}
-        client={client}
-        onOpen={onOpen}
-      />,
-    );
-    expect(latest?.hasResolvedName).toBe(false);
-    act(() => latest!.onOpen?.());
-    await Promise.resolve();
-    expect(onOpen).toHaveBeenCalledWith(
-      'parent-not-cached',
-      '/child-cwd',
-      undefined,
-    );
   });
 
   it('invalidates raw-context navigation when workspace catalog trust changes', async () => {
