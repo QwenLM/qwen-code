@@ -74,7 +74,7 @@ const icons = {
   delete: Trash2Icon,
 };
 
-function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
+export function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
   const Icon = icons[id];
   return <Icon className="size-4 shrink-0" aria-hidden="true" />;
 }
