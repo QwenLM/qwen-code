@@ -44,6 +44,7 @@ export interface SessionSortSheetProps {
   recencyEnabled?: boolean;
   questionEnabled?: boolean;
   createdAtEnabled?: boolean;
+  detailed: boolean;
   onDetailedChange: (next: boolean) => void;
   currentWorkspaceLabel: string;
   triggerClassName: string;
@@ -62,6 +63,7 @@ export function SessionSortSheet({
   recencyEnabled = false,
   questionEnabled = true,
   createdAtEnabled = false,
+  detailed,
   onDetailedChange,
   currentWorkspaceLabel,
   triggerClassName,
@@ -308,6 +310,45 @@ export function SessionSortSheet({
                     )}
                   </div>
                 )}
+
+                <div
+                  className="flex flex-col gap-0.5"
+                  role="group"
+                  aria-label={t('sidebar.rowLayout')}
+                >
+                  <div className="px-3 pb-1 text-xs font-medium text-muted-foreground">
+                    {t('sidebar.rowLayout')}
+                  </div>
+                  {(
+                    [
+                      [false, t('sidebar.compactRows')],
+                      [true, t('sidebar.detailedRows')],
+                    ] as const
+                  ).map(([optionValue, label]) => {
+                    const checked = detailed === optionValue;
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={checked}
+                        className={OPTION_ROW_CLASS}
+                        onClick={() => {
+                          onDetailedChange(optionValue);
+                          handleOpenChange(false);
+                        }}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{label}</span>
+                        {checked && (
+                          <CheckIcon
+                            className="size-4 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
 
                 <div className="border-t border-border/60 pt-2">
                   <button

@@ -563,5 +563,38 @@ describe('sidebar-workspace-priority', () => {
         isCurrentSession: () => false,
       }),
     ).toBe(true);
+
+    // R8-4: a retained page committed inside the visible window still shows a
+    // wait, but the fresher compatibility fallback reports the same identity
+    // resolved. The fallback must win per identity, so the bell stays dark;
+    // restoring the page-before-fallback OR turns this red.
+    expect(
+      hasLoadedSidebarActivityAttention({
+        sessions: [],
+        secondaryActiveSnapshots: [
+          {
+            loading: false,
+            stale: false,
+            updatedAt: 3000,
+            page: {
+              sessions: [
+                makeSession('shared', '/work/b', {
+                  isWaitingForPermission: true,
+                }),
+              ],
+            },
+          },
+        ],
+        visibleSince: 2000,
+        attentionFallbackSessions: [
+          makeSession('shared', '/work/b', { isWaitingForPermission: false }),
+        ],
+        allowedWorkspaceCwds: new Set(['/work/b']),
+        preferences: basePreferences,
+        completedUnreadIds: new Set(),
+        getIdentityForSession: getId,
+        isCurrentSession: () => false,
+      }),
+    ).toBe(false);
   });
 });

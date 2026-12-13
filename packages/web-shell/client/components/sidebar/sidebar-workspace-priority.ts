@@ -283,9 +283,14 @@ export function hasLoadedSidebarActivityAttention({
     }
     return false;
   };
+  // The compatibility fallback is the freshest attention source (polled root
+  // plus pins); check it first so its per-identity state wins over a retained
+  // page that still shows a since-resolved wait. `seen` then suppresses the
+  // stale row for any identity the fallback already covered, instead of OR-ing
+  // a stale waiting page into a lit bell.
   return (
-    check(sessions) ||
+    check(attentionFallbackSessions) ||
     check(secondaryActiveSessions) ||
-    check(attentionFallbackSessions)
+    check(sessions)
   );
 }

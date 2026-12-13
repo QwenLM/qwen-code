@@ -226,6 +226,7 @@ export function SessionSortMenu({
         recencyEnabled={recencyEnabled}
         questionEnabled={questionEnabled}
         createdAtEnabled={createdAtEnabled}
+        detailed={detailed}
         onDetailedChange={onDetailedChange}
         currentWorkspaceLabel={currentWorkspaceLabel}
         triggerClassName={triggerClassName}

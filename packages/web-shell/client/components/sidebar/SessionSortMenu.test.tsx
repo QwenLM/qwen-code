@@ -82,6 +82,8 @@ async function renderMenu({
   createdAtEnabled = false,
   groupEnabled = true,
   touchFriendly = false,
+  detailed = false,
+  onDetailedChange = vi.fn(),
 }: {
   value?: SessionSort;
   workspaceValue?: WorkspaceFilter;
@@ -94,13 +96,15 @@ async function renderMenu({
   createdAtEnabled?: boolean;
   groupEnabled?: boolean;
   touchFriendly?: boolean;
+  detailed?: boolean;
+  onDetailedChange?: (next: boolean) => void;
 } = {}) {
   await act(async () =>
     root.render(
       <I18nProvider language="en">
         <SessionSortMenu
-          detailed={false}
-          onDetailedChange={vi.fn()}
+          detailed={detailed}
+          onDetailedChange={onDetailedChange}
           value={value}
           onChange={onChange}
           workspaceValue={workspaceValue}
@@ -582,5 +586,47 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
       item.textContent?.startsWith('Created'),
     );
     expect(created).toBeUndefined();
+  });
+
+  it('R8-1: the touch sheet offers the Compact/Detailed layout control and reflects the persisted choice', async () => {
+    const onDetailedChange = vi.fn();
+    await renderMenu({
+      touchFriendly: true,
+      detailed: true,
+      onDetailedChange,
+    });
+    await openMenu();
+    const detailedRadio = radioItems().find((item) =>
+      item.textContent?.startsWith('Detailed'),
+    );
+    const compactRadio = radioItems().find((item) =>
+      item.textContent?.startsWith('Compact'),
+    );
+    expect(detailedRadio).toBeDefined();
+    expect(compactRadio).toBeDefined();
+    expect(detailedRadio!.getAttribute('aria-checked')).toBe('true');
+    expect(compactRadio!.getAttribute('aria-checked')).toBe('false');
+    await act(async () => click(detailedRadio!, true));
+    expect(onDetailedChange).toHaveBeenCalledWith(true);
+  });
+
+  it('R8-1: the touch sheet marks Compact checked for a compact layout and switches to Detailed', async () => {
+    const onDetailedChange = vi.fn();
+    await renderMenu({
+      touchFriendly: true,
+      detailed: false,
+      onDetailedChange,
+    });
+    await openMenu();
+    const compactRadio = radioItems().find((item) =>
+      item.textContent?.startsWith('Compact'),
+    );
+    const detailedRadio = radioItems().find((item) =>
+      item.textContent?.startsWith('Detailed'),
+    );
+    expect(compactRadio!.getAttribute('aria-checked')).toBe('true');
+    expect(detailedRadio!.getAttribute('aria-checked')).toBe('false');
+    await act(async () => click(detailedRadio!, true));
+    expect(onDetailedChange).toHaveBeenCalledWith(true);
   });
 });

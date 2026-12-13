@@ -1181,7 +1181,17 @@ export class SessionCatalogStore {
           ...(recencyAt !== undefined ? { recencyAt } : {}),
         };
       });
-      if (!changed) continue;
+      if (!changed) {
+        // Stamp every applied pass, not only mutations: an agreeing retained
+        // page must stay fresh across a hide->show cycle, otherwise the
+        // visible-window boundary drops it and the bell goes dark for a
+        // session that has been waiting the whole time.
+        this.setSnapshot(entry, {
+          ...entry.snapshot,
+          liveStateAppliedAt: Date.now(),
+        });
+        continue;
+      }
       if (
         activityAdvanced &&
         entry.query.options.sortBy !== 'lastUserPromptAt' &&
