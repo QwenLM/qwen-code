@@ -141,8 +141,12 @@ function getSessionActivityTime(
   session: DaemonSessionSummary,
   sortBy?: DaemonSessionListPageOptions['sortBy'],
 ): number {
+  // updatedAt only exists once a turn ended in this process; recencyAt is
+  // persisted with the session, so it is the last-activity fallback for a
+  // session restored from disk.
   const time = Date.parse(
     (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ??
+      session.recencyAt ??
       session.createdAt ??
       '',
   );

@@ -57,6 +57,29 @@ describe('SessionRow', () => {
     expect(row().textContent).toContain('2');
   });
 
+  it('dates a restored session by its persisted recency, not by its creation', () => {
+    // A session loaded from disk has no updatedAt (that needs a turn to end in
+    // this process), so the row used to fall back to createdAt and date a
+    // long-running session by the day it was created.
+    const restored = {
+      ...session,
+      updatedAt: undefined,
+      createdAt: '2025-01-01T00:00:00.000Z',
+      recencyAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    } as unknown as DaemonSessionSummary;
+    mount(
+      <SessionRow
+        session={restored}
+        active={false}
+        current={false}
+        onClick={vi.fn()}
+        onActivate={vi.fn()}
+      />,
+    );
+    expect(row().textContent).toContain('2h');
+    expect(row().textContent).not.toContain('2025-01-01');
+  });
+
   it('renders the bound PR badge (latest + overflow) without triggering row selection', () => {
     const onClick = vi.fn();
     const withPrs = {
