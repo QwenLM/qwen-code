@@ -2193,6 +2193,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
           'fast model (user)',
         ),
         ...[
+          'compactionModel',
           'visionModel',
           'modelFallbacks',
           'advisorModel',
@@ -2298,6 +2299,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
           'button',
           {
             'data-testid': 'model-select',
+            'data-mode': props.mode ?? 'main',
             // Mirror the real dialog: without an explicit list it offers the
             // session's ACP models, so a scope-gating assertion sees what the
             // user would actually get.
@@ -2322,6 +2324,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
               const id =
                 props.mode === 'image' ||
                 props.mode === 'advisor' ||
+                props.mode === 'compaction' ||
                 props.mode === 'vision' ||
                 props.mode === 'voice'
                   ? enabled

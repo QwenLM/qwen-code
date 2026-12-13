@@ -46,6 +46,9 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'timeline.tool': 'Tool',
   'timeline.agent': 'Agent',
   'timeline.gap': 'No recorded activity',
+  'timeline.summary': (v) => `${v?.spans ?? 0} spans · ${v?.duration ?? ''}`,
+  'timeline.backgroundMemory': (v) =>
+    `Background memory · ${v?.runs ?? 0} runs · ${v?.spans ?? 0} spans`,
   'timeline.truncated': 'The timeline shows only recent execution intervals.',
   'timeline.note':
     'Work adds model and tool times, including parallel calls and possible approvals. Explicit waits count once and can overlap work. Gaps are unknown.',
@@ -110,6 +113,7 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.trendWindow': (v) =>
     `showing the last ${v?.count ?? 0} observations`,
   'tokenUsage.trendTitle': 'Speed over time',
+  'tokenUsage.trendMode': 'Speed metric',
   'tokenUsage.trendSeconds': 'seconds',
   'tokenUsage.trendRange': 'Time range ending at latest event',
   'tokenUsage.trendAll': 'All',
@@ -122,7 +126,10 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.failureLimit': (v) =>
     `Failure history may be incomplete (${v?.count ?? 0}/model).`,
   'tokenUsage.trendNote': (v) =>
-    `${v?.count ?? 0} intervals ending at the latest event. × Failed. — Insufficient data. Select a speed to plot. Spreads below use all retained samples.`,
+    `${v?.count ?? 0} bins to latest · sample window · × failed · — no data`,
+  'tokenUsage.trendTooltipHint':
+    'Hover or scrub the chart to inspect a bucket.',
+  'tokenUsage.trendNoSamplesInBin': 'No samples in this interval.',
   'tokenUsage.trendFailure': (v) => `Failed · ${v?.kind ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `First token ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
@@ -146,14 +153,15 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.detailTokens': (v) =>
     `Total ${v?.total ?? 0} · Input ${v?.input ?? 0} (cache ${v?.cached ?? 0}) · Output ${v?.output ?? 0}`,
   'tokenUsage.history.title': 'Live history · 1 min',
+  'tokenUsage.history.minutesSection': 'By minute',
   'tokenUsage.history.cache': 'Cache hit',
   'tokenUsage.history.context': 'Last input',
-  'tokenUsage.history.avg': 'Avg ms',
+  'tokenUsage.history.avg': 'Avg',
   'tokenUsage.history.requests': 'Calls',
   'tokenUsage.history.errors': 'Errors',
   'tokenUsage.history.tools': 'Tools',
   'tokenUsage.history.turns': 'User turns',
-  'tokenUsage.history.slow': 'Slowest (ms)',
+  'tokenUsage.history.slow': 'Slowest',
   'tokenUsage.history.truncated': 'Older data omitted',
   'tokenUsage.history.retry': 'Retry',
   'tokenUsage.history.compression': 'Compression',
@@ -197,6 +205,9 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'timeline.tool': '工具',
   'timeline.agent': 'Agent',
   'timeline.gap': '无活动记录',
+  'timeline.summary': (v) => `${v?.spans ?? 0} 个区间 · ${v?.duration ?? ''}`,
+  'timeline.backgroundMemory': (v) =>
+    `后台记忆整理 · ${v?.runs ?? 0} 个任务 · ${v?.spans ?? 0} 个区间`,
   'timeline.truncated': '时间线仅显示近期的执行区间。',
   'timeline.note':
     '工作时间累加模型与工具耗时，包括并行调用，可能含审批。显式等待去重计算，可与工作重叠。空档状态未知。',
@@ -254,6 +265,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次计时请求`,
   'tokenUsage.trendWindow': (v) => `仅显示最近 ${v?.count ?? 0} 次观测`,
   'tokenUsage.trendTitle': '速度趋势',
+  'tokenUsage.trendMode': '速度指标',
   'tokenUsage.trendSeconds': '秒',
   'tokenUsage.trendRange': '截至最新事件的时间范围',
   'tokenUsage.trendAll': '全部',
@@ -266,7 +278,9 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.failureLimit': (v) =>
     `失败记录可能不完整（每模型 ${v?.count ?? 0} 条）。`,
   'tokenUsage.trendNote': (v) =>
-    `截至最新事件，分 ${v?.count ?? 0} 段。× 失败，— 数据不足。选择速度切换图表。下方分布使用全部保留样本。`,
+    `${v?.count ?? 0} 段截至最新 · 样本窗口口径 · × 失败 · — 暂无样本`,
+  'tokenUsage.trendTooltipHint': '悬停或拖动时间轴查看单段明细。',
+  'tokenUsage.trendNoSamplesInBin': '该时段暂无样本。',
   'tokenUsage.trendFailure': (v) => `失败 · ${v?.kind ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
@@ -288,14 +302,15 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.detailTokens': (v) =>
     `总计 ${v?.total ?? 0} · 输入 ${v?.input ?? 0}（缓存 ${v?.cached ?? 0}） · 输出 ${v?.output ?? 0}`,
   'tokenUsage.history.title': '实时历史 · 分钟',
+  'tokenUsage.history.minutesSection': '按分钟',
   'tokenUsage.history.cache': '缓存命中',
   'tokenUsage.history.context': '末次输入',
-  'tokenUsage.history.avg': '平均毫秒',
+  'tokenUsage.history.avg': '平均',
   'tokenUsage.history.requests': '请求',
   'tokenUsage.history.errors': '失败',
   'tokenUsage.history.tools': '工具',
   'tokenUsage.history.turns': '用户轮次',
-  'tokenUsage.history.slow': '最慢（毫秒）',
+  'tokenUsage.history.slow': '最慢',
   'tokenUsage.history.truncated': '较早数据已截断',
   'tokenUsage.history.retry': '重试',
   'tokenUsage.history.compression': '压缩',
@@ -319,6 +334,9 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'timeline.tool': 'Инструмент',
   'timeline.agent': 'Агент',
   'timeline.gap': 'Нет записей',
+  'timeline.summary': (v) => `${v?.spans ?? 0} отрезков · ${v?.duration ?? ''}`,
+  'timeline.backgroundMemory': (v) =>
+    `Фоновая память · ${v?.runs ?? 0} задач · ${v?.spans ?? 0} отрезков`,
   'timeline.truncated': 'Показаны только недавние интервалы выполнения.',
   'timeline.note':
     'Работа суммирует время моделей и инструментов, включая параллельные вызовы и возможные согласования. Явное ожидание учитывается один раз и может совпадать с работой. Пробелы означают отсутствие данных.',
@@ -403,6 +421,7 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.trendWindow': (v) =>
     `показаны последние ${v?.count ?? 0} наблюдений`,
   'tokenUsage.trendTitle': 'Скорость во времени',
+  'tokenUsage.trendMode': 'Показатель скорости',
   'tokenUsage.trendSeconds': 'секунды',
   'tokenUsage.trendRange': 'Интервал до последнего события',
   'tokenUsage.trendAll': 'Все',
@@ -415,7 +434,10 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.failureLimit': (v) =>
     `Ошибки могут быть неполными (${v?.count ?? 0} на модель).`,
   'tokenUsage.trendNote': (v) =>
-    `${v?.count ?? 0} интервалов до последнего события. × Ошибка. — Мало данных. Выберите скорость для графика. Ниже — распределения всех сохранённых замеров.`,
+    `${v?.count ?? 0} интервалов · окно замеров · × ошибка · — нет данных`,
+  'tokenUsage.trendTooltipHint':
+    'Наведите или перетащите для просмотра интервала.',
+  'tokenUsage.trendNoSamplesInBin': 'В этом интервале нет замеров.',
   'tokenUsage.trendFailure': (v) => `Ошибка · ${v?.kind ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `Первый токен ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
@@ -439,14 +461,15 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.detailTokens': (v) =>
     `Всего ${v?.total ?? 0} · Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0}) · Вывод ${v?.output ?? 0}`,
   'tokenUsage.history.title': 'История в реальном времени · 1 мин',
+  'tokenUsage.history.minutesSection': 'По минутам',
   'tokenUsage.history.cache': 'Попадания в кэш',
   'tokenUsage.history.context': 'Последний ввод',
-  'tokenUsage.history.avg': 'Сред. мс',
+  'tokenUsage.history.avg': 'Сред.',
   'tokenUsage.history.requests': 'Запросы',
   'tokenUsage.history.errors': 'Ошибки',
   'tokenUsage.history.tools': 'Инструменты',
   'tokenUsage.history.turns': 'Ходы',
-  'tokenUsage.history.slow': 'Самый долгий (мс)',
+  'tokenUsage.history.slow': 'Самый долгий',
   'tokenUsage.history.truncated': 'Ранние данные опущены',
   'tokenUsage.history.retry': 'Повтор',
   'tokenUsage.history.compression': 'Сжатие',
@@ -470,6 +493,9 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'timeline.tool': 'الأداة',
   'timeline.agent': 'الوكيل',
   'timeline.gap': 'لا نشاط مسجل',
+  'timeline.summary': (v) => `${v?.spans ?? 0} مقاطع · ${v?.duration ?? ''}`,
+  'timeline.backgroundMemory': (v) =>
+    `ذاكرة الخلفية · ${v?.runs ?? 0} مهام · ${v?.spans ?? 0} مقاطع`,
   'timeline.truncated': 'يعرض المخطط الزمني فترات التنفيذ الأخيرة فقط.',
   'timeline.note':
     'يجمع وقت العمل أوقات النماذج والأدوات بما فيها الاستدعاءات المتوازية وقد يشمل الموافقات. يحسب الانتظار الصريح مرة واحدة وقد يتداخل مع العمل. الفجوات مجهولة.',
@@ -553,6 +579,7 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.timedRequests': (v) => `طلبات مسجّلة المدة: ${v?.count ?? 0}`,
   'tokenUsage.trendWindow': (v) => `يعرض آخر ${v?.count ?? 0} مشاهدة`,
   'tokenUsage.trendTitle': 'السرعة عبر الزمن',
+  'tokenUsage.trendMode': 'مقياس السرعة',
   'tokenUsage.trendSeconds': 'ثوانٍ',
   'tokenUsage.trendRange': 'الفترة حتى آخر حدث',
   'tokenUsage.trendAll': 'الكل',
@@ -565,7 +592,9 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.failureLimit': (v) =>
     `قد تنقص الأخطاء (${v?.count ?? 0} لكل نموذج).`,
   'tokenUsage.trendNote': (v) =>
-    `${v?.count ?? 0} فترة حتى آخر حدث. × فشل. — بيانات غير كافية. اختر السرعة للرسم. التوزيعات أدناه لجميع العينات المحفوظة.`,
+    `${v?.count ?? 0} فترة · نافذة العينات · × فشل · — لا بيانات`,
+  'tokenUsage.trendTooltipHint': 'مرّر أو اسحب المخطط لمعاينة الفترة.',
+  'tokenUsage.trendNoSamplesInBin': 'لا توجد عينات في هذه الفترة.',
   'tokenUsage.trendFailure': (v) => `فشل · ${v?.kind ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `أول رمز ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
@@ -587,14 +616,15 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.detailTokens': (v) =>
     `الإجمالي ${v?.total ?? 0} · الإدخال ${v?.input ?? 0} (الذاكرة المؤقتة ${v?.cached ?? 0}) · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.history.title': 'السجل المباشر · دقيقة',
+  'tokenUsage.history.minutesSection': 'حسب الدقيقة',
   'tokenUsage.history.cache': 'إصابة التخزين المؤقت',
   'tokenUsage.history.context': 'آخر إدخال',
-  'tokenUsage.history.avg': 'متوسط مللي ثانية',
+  'tokenUsage.history.avg': 'المتوسط',
   'tokenUsage.history.requests': 'الطلبات',
   'tokenUsage.history.errors': 'الأخطاء',
   'tokenUsage.history.tools': 'الأدوات',
   'tokenUsage.history.turns': 'جولات المستخدم',
-  'tokenUsage.history.slow': 'الأبطأ (مللي ثانية)',
+  'tokenUsage.history.slow': 'الأبطأ',
   'tokenUsage.history.truncated': 'تم حذف البيانات الأقدم',
   'tokenUsage.history.retry': 'إعادة محاولة',
   'tokenUsage.history.compression': 'ضغط السياق',
