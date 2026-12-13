@@ -485,6 +485,13 @@ export function SplitView({
   const [pendingPaneIds, setPendingPaneIds] = useState<Set<string>>(new Set());
   const [paneFocusId, setPaneFocusId] = useState<string | null>(null);
   const panesRef = useRef<HTMLDivElement>(null);
+  const [paneRowElement, setPaneRowElement] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const bindPanesRef = useCallback((node: HTMLDivElement | null) => {
+    panesRef.current = node;
+    setPaneRowElement(node);
+  }, []);
   const previousPaneIdsRef = useRef(paneIds);
   const activeId = paneIds.includes(activePaneId ?? '')
     ? activePaneId
@@ -1426,12 +1433,12 @@ export function SplitView({
       setRenderedPaneWidths(undefined);
       return;
     }
-    const row = panesRef.current;
+    const row = paneRowElement;
     if (!row) return;
-    const panes = Array.from(
-      row.querySelectorAll<HTMLElement>('[data-pane-session-id]'),
-    );
     const updateWidths = () => {
+      const panes = Array.from(
+        row.querySelectorAll<HTMLElement>('[data-pane-session-id]'),
+      );
       const next = panes.map((pane) => pane.getBoundingClientRect().width);
       setRenderedPaneWidths((current) =>
         current?.length === next.length &&
@@ -1439,12 +1446,18 @@ export function SplitView({
           ? current
           : next,
       );
+      panes.forEach((pane) => observer.observe(pane));
     };
-    updateWidths();
     const observer = new ResizeObserver(updateWidths);
-    panes.forEach((pane) => observer.observe(pane));
-    return () => observer.disconnect();
-  }, [measureColumns, paneIds]);
+    const mutationObserver = new MutationObserver(updateWidths);
+    observer.observe(row);
+    mutationObserver.observe(row, { childList: true });
+    updateWidths();
+    return () => {
+      observer.disconnect();
+      mutationObserver.disconnect();
+    };
+  }, [measureColumns, paneIds, paneRowElement]);
 
   return (
     <div className={styles.split} data-testid="split-view">
@@ -1575,7 +1588,7 @@ export function SplitView({
 
       <div
         className={styles.panes}
-        ref={panesRef}
+        ref={bindPanesRef}
         data-layout={effectiveLayout}
         data-grid-columns={
           effectiveLayout === 'grid' ? String(gridColumns) : undefined

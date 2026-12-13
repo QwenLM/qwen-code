@@ -203,3 +203,78 @@ test('keeps the add-session picker panel inside the viewport on narrow split too
   );
   expect(searchBox!.x).toBeGreaterThanOrEqual(splitBox!.x);
 });
+
+test('reconciles dimensions after a pane-slot DOM replacement @smoke', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const at = '2026-07-03T00:00:00.000Z';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd: WORKSPACE_CWD,
+    sessionId: MAIN,
+    sessions: [
+      {
+        sessionId: MAIN,
+        workspaceCwd: WORKSPACE_CWD,
+        createdAt: at,
+        updatedAt: at,
+        displayName: 'Main Session',
+        clientCount: 1,
+        hasActivePrompt: false,
+      },
+      {
+        sessionId: SESSION_A,
+        workspaceCwd: WORKSPACE_CWD,
+        createdAt: at,
+        updatedAt: at,
+        displayName: 'Session A',
+        clientCount: 0,
+        hasActivePrompt: false,
+      },
+    ],
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.setViewportSize({ width: 1700, height: 960 });
+  await page.goto(`/?split=${MAIN},${SESSION_A}`);
+  const panes = page.locator('[data-pane-session-id]');
+  await expect(panes).toHaveCount(2);
+  await expect(
+    page.locator(`[data-pane-session-id="${SESSION_A}"] .cm-content`),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 1700, height: 960 });
+  const divider = page.getByTestId('split-view-divider').first();
+  await divider.focus();
+  await page.keyboard.press('Home');
+  await expect
+    .poll(async () => Number(await divider.getAttribute('aria-valuenow')))
+    .toBeLessThan(45);
+
+  await panes.first().evaluate((pane) => {
+    // A placement witness only: this verifies DOM observer rebinding, not the
+    // separate provider-lifetime and draft-preservation contracts.
+    pane.replaceWith(pane.cloneNode(true));
+  });
+  await expect(panes).toHaveCount(2);
+  await expect(
+    page.locator(`[data-pane-session-id="${MAIN}"]`),
+  ).toHaveAttribute('data-pane-session-id', MAIN);
+  await page.setViewportSize({ width: 1820, height: 960 });
+
+  const widths = await panes.evaluateAll((nodes) =>
+    nodes.map((node) => node.getBoundingClientRect().width),
+  );
+  expect(widths).toHaveLength(2);
+  expect(widths.every((width) => Number.isFinite(width) && width > 0)).toBe(
+    true,
+  );
+  const expectedShare = Math.round(
+    (widths[0]! / (widths[0]! + widths[1]!)) * 100,
+  );
+  await expect
+    .poll(async () => Number(await divider.getAttribute('aria-valuenow')), {
+      timeout: 15_000,
+    })
+    .toBe(expectedShare);
+});
