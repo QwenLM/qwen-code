@@ -238,6 +238,7 @@ import {
   type DaemonWorkspaceServiceDeps,
 } from './workspace-service/index.js';
 import { registerBrandRoutes } from './routes/brand.js';
+import { registerImageProxyRoutes } from './routes/image-proxy.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
 import { createAgentCollaborationSettingsReader } from './server/agent-collaboration-settings.js';
 import {
@@ -3070,6 +3071,7 @@ export function createServeApp(
   registerBrandRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
   });
+  registerImageProxyRoutes(app);
 
   if (liveVoiceSurfaceAvailable) {
     registerLiveRoutes(app, {

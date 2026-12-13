@@ -1044,8 +1044,15 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const [failedSrc, setFailedSrc] = useState<string>();
   const documentMode = renderMode === 'document';
   const localPath = isLocalFilePath(src);
-  const safeSrc =
-    !localPath && isSafeImageSrc(src, documentMode) ? src : undefined;
+  // Live chat cannot load remote images directly: the shell CSP is
+  // `img-src 'self' data: blob:`. Relay them through the daemon's
+  // authenticated same-origin /image-proxy instead of contacting the host.
+  const proxied = !documentMode && !localPath && !!src && /^https?:/i.test(src);
+  const safeSrc = proxied
+    ? `/image-proxy?url=${encodeURIComponent(src)}`
+    : !localPath && isSafeImageSrc(src, documentMode)
+      ? src
+      : undefined;
   if (localPath || !safeSrc || failedSrc === src) {
     // The export builder rewrites remote images upstream, but urlTransform
     // passes https through and hidden copy sources render raw markdown in
@@ -1088,6 +1095,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
       src={safeSrc}
       alt={alt || ''}
       className={styles.image}
+      data-markdown-image-src={documentMode ? undefined : src}
       onError={documentMode ? undefined : () => setFailedSrc(src)}
     />
   );

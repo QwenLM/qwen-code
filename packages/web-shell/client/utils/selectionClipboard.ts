@@ -212,6 +212,21 @@ markdown.addRule('imageFallback', {
       node.getAttribute('data-markdown-image-src') ?? ''
     })`,
 });
+// Proxied images display a same-origin /image-proxy URL; copy must rebuild
+// the original remote reference, not the relay URL.
+markdown.addRule('image', {
+  filter: 'img',
+  replacement: (_content, node) => {
+    const src =
+      node.getAttribute('data-markdown-image-src') ??
+      node.getAttribute('src') ??
+      '';
+    const title = node.getAttribute('title');
+    return `![${node.getAttribute('alt') ?? ''}](${src}${
+      title ? ` "${title}"` : ''
+    })`;
+  },
+});
 markdown.addRule('strikethrough', {
   filter: ['del', 's'],
   replacement: (content) => `~~${content}~~`,
