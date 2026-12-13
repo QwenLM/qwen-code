@@ -18,7 +18,7 @@ Long-running `/autofix-pr` watches poll GitHub frequently and run multiple CLI h
 ### Goals
 
 - Eliminate all `gh auth status` network calls from `autofix-pr` hot paths while preserving clear `gh auth login` diagnostics and full backward compatibility of `ensureAuthenticated()` for `review` and other callers.
-- Introduce a zero-miss two-stage lightweight probe (`GATE_PROBE_QUERY`, 1 GraphQL point) plus stepped idle backoff (`2m -> 4m -> 8m` cap) in `snapshot --gate`, keeping `checkedPath` (`checkedRecently`) accurate for `status` and Web Shell.
+- Introduce a fail-closed two-stage lightweight probe (`GATE_PROBE_QUERY`, 1 GraphQL point) covering every actionable transition tracked by `buildGateSnapshot` plus stepped idle backoff (`2m -> 4m -> 8m` cap) in `snapshot --gate`, keeping `checkedPath` (`checkedRecently`) accurate for `status` and Web Shell.
 - Eliminate unnecessary checks/suites fetching in `reply` when no live check validation is needed, and batch pre-resolve thread rechecks into GraphQL `nodes(ids: [...])` while preserving per-thread fail-closed isolation and single-retry safety.
 
 ### Out of Scope (Deferred to Slices 2/3)
@@ -68,7 +68,7 @@ When `cursor?.probeFingerprint` is present and no unreported `abandonedFix` is p
     - `statusCheckRollup { state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } }`
     - `checkSuites(last: 100) { totalCount pageInfo { hasPreviousPage } nodes { databaseId status conclusion updatedAt } }`
     - `status { contexts { context state createdAt } }` (catches legacy `StatusContext` re-posts with new `createdAt`)
-  - `reviewThreads(first: 100) { totalCount pageInfo { hasNextPage } nodes { id isResolved comments(last: 1) { totalCount nodes { id } } } }`
+  - `reviewThreads(first: 100) { totalCount pageInfo { hasNextPage } nodes { id isResolved comments(last: 1) { totalCount nodes { id state } } } }` (includes comment `state` so a draft review comment moving `PENDING -> SUBMITTED` invalidates the fingerprint without relying on `PR.updatedAt`)
   - `reviews(last: 1) { totalCount nodes { id state } }`
   - `comments(last: 1) { totalCount nodes { id } }`
   - Local deferral/rerun signature (`deferredRuns` + `heldChecks` + `rerunChecks`) so a newly deferred or re-run check cannot be masked by an earlier fingerprint.
@@ -76,7 +76,7 @@ When `cursor?.probeFingerprint` is present and no unreported `abandonedFix` is p
 - **Fail-closed conditions (never short-circuit, always fall through to Stage 2):**
   - `reviewThreads.pageInfo.hasNextPage === true` or `checkSuites.pageInfo.hasPreviousPage === true` (>100 threads or >100 suites);
   - Previous Stage 2 read had `partial !== undefined`, `hasUnknownReplies === true`, `snapshot.deferred > 0`, or `page1Probeable === false` (stores `probeFingerprint: undefined`);
-  - Probe query returns an unsupported-field GraphQL error (older GHES fallback);
+  - Probe query returns an unsupported-field GraphQL error (older GHES fallback — switches Stage 2 directly to `PR_QUERY_LEGACY` and persists `legacySchema: true` on the cursor so subsequent ticks skip Stage 1 with zero rejected calls);
   - Any fingerprint mismatch or unreported `abandonedFix`.
 - **Short-circuit hit (unchanged):**
   - Re-checks task ownership and `fixInFlight` (matching Stage 2 TOCTOU guards).
@@ -84,12 +84,12 @@ When `cursor?.probeFingerprint` is present and no unreported `abandonedFix` is p
   - While CI is active (`!settled`), keeps `backoff` cleared (probes every `every` minutes at 1 point/tick so CI failures wake immediately).
   - When settled on a scheduled tick (`session !== ''`):
     - Normal idle (`every = 2m`): quiet#1 → `2m` (no skip yet, waits for consecutive unchanged), quiet#2 → `4m` (skip 1 tick), quiet#3+ → `8m` cap (skip 3 ticks).
-    - Waiting for human (`state.needsHuman.length > 0` or `cursor.stopped !== null`): quiet#1 → `4m`, quiet#2+ → `8m` cap.
+    - Waiting for human (`state.needsHuman.length > 0` or `cursor.stopped !== null`): quiet#1 → `4m`, quiet#2+ → `8m` cap (intentional latency/API tradeoff: a human reply landing inside the backoff window is picked up once the 4m/8m window elapses or immediately on manual refresh).
   - Touches `checkedPath` via `markChecked(paths.checkedPath)` and exits without running Stage 2.
 
-#### Stage 2: Full `PR_QUERY` Fallback
+#### Stage 2: Full `PR_QUERY` Fallback (and Older GHES `PR_QUERY_LEGACY`)
 
-Runs on cold start (`cursor === null`), probe mismatch, non-probeable large PR (>100 threads/suites), unsupported probe schema, or pending `abandonedFix`. Adds zero-cost metadata fields (`updatedAt`, `totalCount`, `checkRunCountsByState`, `statusContextCountsByState`, `checkSuites.status/updatedAt`, `commit.status`) to `PR_QUERY` so Stage 2 computes `probeFingerprint` directly from its own response with 0 extra API calls. Legacy test fixtures omitting `updatedAt` yield `probeFingerprint: undefined`, preserving 100% compatibility.
+Runs on cold start (`cursor === null`), probe mismatch, non-probeable large PR (>100 threads/suites), unsupported probe schema, or pending `abandonedFix`. Adds zero-cost metadata fields (`updatedAt`, `totalCount`, `checkRunCountsByState`, `statusContextCountsByState`, `checkSuites.status/updatedAt`, `commit.status`) to `PR_QUERY` so Stage 2 computes `probeFingerprint` directly from its own response with 0 extra API calls. When an older GHES host rejects any of those newer fields, `fetchPrData` retries once with the exact pre-PR `PR_QUERY_LEGACY`, omits `probeFingerprint`, and persists `legacySchema: true` on the gate cursor so subsequent ticks run `PR_QUERY_LEGACY` directly at base cost with zero rejected requests. `PR_REPLY_QUERY` and all page-2+ pagination queries (`SUITES_PAGE_QUERY`, `THREADS_PAGE_QUERY`) stay on the legacy field set directly so they incur zero schema rejections on older GHES hosts. Legacy test fixtures omitting `updatedAt` yield `probeFingerprint: undefined`, preserving 100% compatibility.
 
 ### 3.3 `reply.ts` Lightweight PR Fetch & Batched Live Thread Recheck
 

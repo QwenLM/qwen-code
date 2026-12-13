@@ -322,6 +322,10 @@ export type {
   ReportFindingsLevel,
 } from './tools/report-findings.js';
 export { CreateSubSessionTool } from './tools/create-sub-session.js';
+export {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from './tools/sub-session-query.js';
 export type {
   ArtifactPublisher,
   PublishArtifactInput,

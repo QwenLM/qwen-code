@@ -504,21 +504,31 @@ interface GraphQlErrorEntry {
   path?: unknown[];
 }
 
+const NON_ISOLATABLE_GRAPHQL_ERROR_TYPES = new Set([
+  'RATE_LIMITED',
+  'INTERNAL',
+  'SERVICE_UNAVAILABLE',
+  'MAX_NODE_LIMIT_EXCEEDED',
+]);
+
 /**
  * Only per-node lookup errors (e.g. one deleted thread returning `NOT_FOUND`
- * at `path: ["nodes", idx]`) warrant per-thread fallback isolation. Global
- * errors (`RATE_LIMITED`, `INTERNAL`, auth/scope errors) must fail closed
- * without amplifying into N individual requests.
+ * at `path: ["nodes", idx]`) warrant per-thread fallback isolation. Whole-field
+ * errors (`path: ["nodes"]` such as SAML `FORBIDDEN`) and global/backend errors
+ * (`RATE_LIMITED`, `INTERNAL`, `SERVICE_UNAVAILABLE`) must fail closed without
+ * amplifying into N individual requests.
  */
 function isPerNodeLookupErrors(errors: unknown[]): boolean {
   return (
     errors.length > 0 &&
     errors.every((entry) => {
       const e = (entry ?? {}) as GraphQlErrorEntry;
-      if (e.type === 'RATE_LIMITED') return false;
+      if (NON_ISOLATABLE_GRAPHQL_ERROR_TYPES.has(e.type ?? '')) return false;
       return (
         e.type === 'NOT_FOUND' ||
-        (Array.isArray(e.path) && e.path[0] === 'nodes') ||
+        (Array.isArray(e.path) &&
+          e.path[0] === 'nodes' &&
+          typeof e.path[1] === 'number') ||
         /Could not resolve to a node/i.test(e.message ?? '')
       );
     })

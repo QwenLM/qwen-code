@@ -18,7 +18,7 @@
 ### 目标
 
 - 消除 `autofix-pr` 热路径上的全部 `gh auth status` 网络请求，同时保留清晰的 `gh auth login` 提示，并保持 `ensureAuthenticated()` 对 `review` 及其他调用方的完全兼容。
-- 为 `snapshot --gate` 引入零漏报的两阶段轻量探测（`GATE_PROBE_QUERY`，单次仅 1 点 GraphQL 消耗）与阶梯空闲退避（`2m -> 4m -> 8m` 上限），同时正确维护 `checkedPath`（`checkedRecently`），避免 `status` 和 Web Shell 将退避中的活跃 watch 误判为 `idle` / 超期。
+- 为 `snapshot --gate` 引入覆盖 `buildGateSnapshot` 全部可行动状态转换且 fail-closed 的两阶段轻量探测（`GATE_PROBE_QUERY`，单次仅 1 点 GraphQL 消耗）与阶梯空闲退避（`2m -> 4m -> 8m` 上限），同时正确维护 `checkedPath`（`checkedRecently`），避免 `status` 和 Web Shell 将退避中的活跃 watch 误判为 `idle` / 超期。
 - 去除 `reply` 在无需校验实时 checks 时的 checks/suites 拉取与分页，并将 resolve 前的多线程重检合并为 GraphQL `nodes(ids: [...])` 批量查询，同时严格保留逐线程 fail-closed 守卫隔离与单次重试安全语义。
 
 ### 非目标（留待切片 2/3）
@@ -68,7 +68,7 @@
     - `statusCheckRollup { state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } }`
     - `checkSuites(last: 100) { totalCount pageInfo { hasPreviousPage } nodes { databaseId status conclusion updatedAt } }`
     - `status { contexts { context state createdAt } }`（捕获传统 `StatusContext` 以新 `createdAt` 重报失败）
-  - `reviewThreads(first: 100) { totalCount pageInfo { hasNextPage } nodes { id isResolved comments(last: 1) { totalCount nodes { id } } } }`
+  - `reviewThreads(first: 100) { totalCount pageInfo { hasNextPage } nodes { id isResolved comments(last: 1) { totalCount nodes { id state } } } }`（纳入评论 `state`，使草稿评论 `PENDING -> SUBMITTED` 转换无需依赖 `PR.updatedAt` 即可触发指纹变化）
   - `reviews(last: 1) { totalCount nodes { id state } }`
   - `comments(last: 1) { totalCount nodes { id } }`
   - 本地延迟/重跑签名（`deferredRuns` + `heldChecks` + `rerunChecks`），防止新增 deferred/rerun 状态被旧指纹掩盖。
@@ -76,7 +76,7 @@
 - **Fail-closed 条件（绝不短路，必须进入阶段 2）：**
   - `reviewThreads.pageInfo.hasNextPage === true` 或 `checkSuites.pageInfo.hasPreviousPage === true`（超过 100 条线程或超过 100 个 suites）；
   - 上一次阶段 2 拉取存在 `partial !== undefined`、`hasUnknownReplies === true`、`snapshot.deferred > 0` 或 `page1Probeable === false`（写入 `probeFingerprint: undefined`）；
-  - 探测查询返回 GraphQL 不支持字段错误（旧版 GHES 自动降级）；
+  - 探测查询返回 GraphQL 不支持字段错误（旧版 GHES 自动降级：阶段 2 直接改用 `PR_QUERY_LEGACY` 并在游标持久化 `legacySchema: true`，后续拍跳过阶段 1 且零被拒调用）；
   - 指纹不一致，或存在未上报 `abandonedFix`。
 - **短路命中（远端无变化）：**
   - 复核任务所有权与 `fixInFlight`（与阶段 2 保持同等 TOCTOU 防护）。
@@ -84,12 +84,12 @@
   - 当 CI 仍在运行（`!settled`）时，保持清除 `backoff`（按原 `every` 周期每拍 1 点探测，CI 一旦失败立刻唤醒）。
   - 当状态稳定且为定时 tick（`session !== ''`）时：
     - 普通空闲（`every = 2m`）：第 1 次无变化 → 保持 `2m`（确认连续无变化前不跳过），第 2 次 → `4m`（跳过 1 拍），第 3 次及以上 → `8m` 上限（跳过 3 拍）。
-    - 等待人工处理（`state.needsHuman.length > 0` 或 `cursor.stopped !== null`）：第 1 次无变化 → `4m`，第 2 次及以上 → `8m` 上限。
+    - 等待人工处理（`state.needsHuman.length > 0` 或 `cursor.stopped !== null`）：第 1 次无变化 → `4m`，第 2 次及以上 → `8m` 上限（有意识的延迟/API 权衡：退避窗口内的人工回复会在 4m/8m 窗口到期时被捕获，或通过手动刷新立即发现）。
   - 调用 `markChecked(paths.checkedPath)` 后安静退出，完全跳过阶段 2。
 
-#### 阶段 2：全量 `PR_QUERY` 回退
+#### 阶段 2：全量 `PR_QUERY` 回退（及旧版 GHES `PR_QUERY_LEGACY`）
 
-在冷启动（`cursor === null`）、探测指纹失配、超大 PR 不可探测（>100 threads/suites）、旧版 GHES 字段不兼容或待上报 `abandonedFix` 时执行。在 `PR_QUERY` 中增加零额外点数开销的元数据字段（`updatedAt`、`totalCount`、`checkRunCountsByState`、`statusContextCountsByState`、`checkSuites.status/updatedAt`、`commit.status`），使阶段 2 直接从自身响应计算 `probeFingerprint`（0 次额外请求）。缺少 `updatedAt` 的既有单测 mock 会得到 `probeFingerprint: undefined`，保持 100% 兼容。
+在冷启动（`cursor === null`）、探测指纹失配、超大 PR 不可探测（>100 threads/suites）、旧版 GHES 字段不兼容或待上报 `abandonedFix` 时执行。在 `PR_QUERY` 中增加零额外点数开销的元数据字段（`updatedAt`、`totalCount`、`checkRunCountsByState`、`statusContextCountsByState`、`checkSuites.status/updatedAt`、`commit.status`），使阶段 2 直接从自身响应计算 `probeFingerprint`（0 次额外请求）。若旧版 GHES 拒绝这些新增字段，`fetchPrData` 会自动使用与改前完全一致的 `PR_QUERY_LEGACY` 重试一次，清除 `probeFingerprint` 并在门禁游标持久化 `legacySchema: true`，确保后续拍按基线成本直接成功且零被拒请求；同时 `PR_REPLY_QUERY` 与所有第 2 页及以上的分页查询（`SUITES_PAGE_QUERY`、`THREADS_PAGE_QUERY`）直接保持旧字段集，在旧版 GHES 上首调即中、零被拒请求。缺少 `updatedAt` 的既有单测 mock 会得到 `probeFingerprint: undefined`，保持 100% 兼容。
 
 ### 3.3 `reply.ts` 轻量查询与批量重检待 resolve 线程
 

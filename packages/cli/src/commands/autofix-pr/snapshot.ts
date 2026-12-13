@@ -46,6 +46,7 @@ import {
   fetchGateProbe,
   gateDeferredSig,
   isProbeSettled,
+  isUnsupportedProbeFieldError,
   shouldSkipForBackoff,
   type GateProbeCommitStatus,
   type GateProbeStateCount,
@@ -95,6 +96,14 @@ const CHECK_CONTEXT_FIELDS = `nodes {
   ... on StatusContext { context state targetUrl createdAt }
 }`;
 
+const CHECK_SUITE_FIELDS_LEGACY = `pageInfo { hasPreviousPage startCursor }
+nodes {
+  databaseId
+  conclusion
+  app { databaseId }
+  workflowRun { databaseId url event workflow { databaseId name } }
+}`;
+
 // Suites are listed oldest first, and those a push created are the oldest
 // of a head: every review comment can add one after them.
 const CHECK_SUITE_FIELDS = `pageInfo { hasPreviousPage startCursor }
@@ -105,6 +114,20 @@ nodes {
   updatedAt
   app { databaseId }
   workflowRun { databaseId url event workflow { databaseId name } }
+}`;
+
+const REVIEW_THREAD_FIELDS_LEGACY = `pageInfo { hasNextPage endCursor }
+nodes {
+  id
+  isResolved
+  isOutdated
+  path
+  line
+  root: comments(first: 1) { nodes { databaseId } }
+  comments(last: 100) {
+    pageInfo { hasPreviousPage }
+    nodes { id databaseId author { __typename login } authorAssociation body url state replyTo { id } }
+  }
 }`;
 
 // `last: 100`: a thread's newest replies are the ones that can be new; the
@@ -178,10 +201,10 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
-// Lightweight PR read for `reply` when no live check validation is required:
-// omits `commits` (`statusCheckRollup` and `checkSuites`) and all check/suite
-// pagination while preserving comments, reviews, threads, state and mergeable.
-const PR_REPLY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+// Pre-probe schema fallback for older GHES instances that lack newer probe
+// metadata fields (`checkRunCountsByState`, `statusContextCountsByState`,
+// `totalCount`, `updatedAt`, `checkSuites.status`, `commit.status`).
+const PR_QUERY_LEGACY = `query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -192,8 +215,24 @@ const PR_REPLY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
       headRefOid
       mergeable
       author { login }
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              contexts(first: 100) {
+                pageInfo { hasNextPage endCursor }
+                ${CHECK_CONTEXT_FIELDS}
+              }
+            }
+            checkSuites(last: 100) {
+              ${CHECK_SUITE_FIELDS_LEGACY}
+            }
+          }
+        }
+      }
       reviewThreads(first: 100) {
-        ${REVIEW_THREAD_FIELDS}
+        ${REVIEW_THREAD_FIELDS_LEGACY}
       }
       reviews(last: 100) {
         pageInfo { hasPreviousPage }
@@ -207,6 +246,38 @@ const PR_REPLY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
+// Lightweight PR read for `reply` when no live check validation is required:
+// omits `commits` (`statusCheckRollup` and `checkSuites`) and all check/suite
+// pagination while preserving comments, reviews, threads, state and mergeable.
+// Uses the legacy thread field set so older GHES hosts succeed on the first call.
+const PR_REPLY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state
+      isDraft
+      title
+      url
+      headRefOid
+      mergeable
+      author { login }
+      reviewThreads(first: 100) {
+        ${REVIEW_THREAD_FIELDS_LEGACY}
+      }
+      reviews(last: 100) {
+        pageInfo { hasPreviousPage }
+        nodes { id author { __typename login } authorAssociation state body url }
+      }
+      comments(last: 100) {
+        pageInfo { hasPreviousPage }
+        nodes { id author { __typename login } authorAssociation body url }
+      }
+    }
+  }
+}`;
+
+// Pagination past page 1 (>100 suites) never feeds Stage 1 fingerprinting, so
+// it stays on the legacy field set for full older-GHES compatibility.
 const SUITES_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $before: String!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -215,7 +286,7 @@ const SUITES_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!,
           commit {
             oid
             checkSuites(last: 100, before: $before) {
-              ${CHECK_SUITE_FIELDS}
+              ${CHECK_SUITE_FIELDS_LEGACY}
             }
           }
         }
@@ -249,12 +320,13 @@ const CHECKS_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!,
 }`;
 
 // Threads come oldest first, so a new one on a PR past 100 threads is on a
-// later page.
+// later page. Page 2+ never feeds Stage 1 fingerprinting, so it stays on the
+// legacy field set for full older-GHES compatibility.
 const THREADS_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100, after: $after) {
-        ${REVIEW_THREAD_FIELDS}
+        ${REVIEW_THREAD_FIELDS_LEGACY}
       }
     }
   }
@@ -2163,6 +2235,27 @@ export interface FetchPrDataOptions {
    * pagination. Defaults to true; `reply` sets false when no live check
    * validation is needed. */
   includeChecks?: boolean;
+  /** Skip newer probe metadata fields up front (set after a host rejected
+   * them so older GHES instances incur zero rejected calls). */
+  legacySchema?: boolean;
+}
+
+type PrQueryPayload = {
+  errors?: Array<{ message?: string }>;
+  data?: {
+    viewer?: { login: string };
+    repository?: { pullRequest?: PrData | null } | null;
+  };
+};
+
+function hasUnsupportedFieldGraphQlErrors(payload: PrQueryPayload): boolean {
+  return (
+    Array.isArray(payload.errors) &&
+    payload.errors.length > 0 &&
+    payload.errors.some((entry) =>
+      isUnsupportedProbeFieldError(new Error(entry.message ?? '')),
+    )
+  );
 }
 
 export function fetchPrData(
@@ -2176,24 +2269,41 @@ export function fetchPrData(
   partial?: 'checks' | 'suites' | 'threads';
   page1Probeable?: boolean;
   hasUnknownReplies?: boolean;
+  usedLegacySchema?: boolean;
 } {
   const includeChecks = options?.includeChecks !== false;
-  const data = graphql(
-    includeChecks ? PR_QUERY : PR_REPLY_QUERY,
-    target,
-    [],
-  ) as {
-    data: {
-      viewer: { login: string };
-      repository: { pullRequest: PrData | null } | null;
-    };
-  };
-  const pr = data.data.repository?.pullRequest;
+  let legacySchema = options?.legacySchema === true;
+  const primaryQuery = !includeChecks
+    ? PR_REPLY_QUERY
+    : legacySchema
+      ? PR_QUERY_LEGACY
+      : PR_QUERY;
+  let data: PrQueryPayload;
+  try {
+    data = graphql(primaryQuery, target, []) as PrQueryPayload;
+    if (
+      includeChecks &&
+      !legacySchema &&
+      !data.data?.repository?.pullRequest &&
+      hasUnsupportedFieldGraphQlErrors(data)
+    ) {
+      legacySchema = true;
+      data = graphql(PR_QUERY_LEGACY, target, []) as PrQueryPayload;
+    }
+  } catch (err) {
+    if (!includeChecks || legacySchema || !isUnsupportedProbeFieldError(err)) {
+      throw err;
+    }
+    legacySchema = true;
+    data = graphql(PR_QUERY_LEGACY, target, []) as PrQueryPayload;
+  }
+  const pr = data.data?.repository?.pullRequest;
   if (!pr) {
     throw new Error(
       `PR #${target.prNumber} not found in ${target.owner}/${target.repo}`,
     );
   }
+  const viewer = data.data?.viewer?.login ?? '';
   if (!includeChecks) {
     pr.commits ??= { nodes: [] };
   }
@@ -2202,6 +2312,7 @@ export function fetchPrData(
   // observe later pages safely.
   let page1Probeable =
     includeChecks &&
+    !legacySchema &&
     (pr.state !== 'OPEN' ||
       (pr.reviewThreads.pageInfo.hasNextPage !== true &&
         pr.commits.nodes[0]?.commit.checkSuites?.pageInfo?.hasPreviousPage !==
@@ -2210,7 +2321,12 @@ export function fetchPrData(
   // page: on a busy head the paging took most of a gate's time, on every
   // fire after the stop as well.
   if (pr.state !== 'OPEN') {
-    return { pr, viewer: data.data.viewer.login, page1Probeable };
+    return {
+      pr,
+      viewer,
+      page1Probeable,
+      ...(legacySchema ? { usedLegacySchema: true } : {}),
+    };
   }
   const head = includeChecks ? pr.commits.nodes[0]?.commit : undefined;
   const rollup = head?.statusCheckRollup;
@@ -2348,10 +2464,11 @@ export function fetchPrData(
   );
   return {
     pr,
-    viewer: data.data.viewer.login,
+    viewer,
     ...(partial ? { partial } : {}),
     page1Probeable,
     hasUnknownReplies,
+    ...(legacySchema ? { usedLegacySchema: true } : {}),
   };
 }
 
@@ -2541,13 +2658,17 @@ function runGate(args: SnapshotArgs): void {
   // Stage 1: minimal 1-point GraphQL probe when a complete baseline
   // fingerprint exists and no abandoned fix needs reporting.
   const deferredKey = gateDeferredSig(ownState);
+  let forceLegacySchema = existing?.legacySchema === true;
   if (
     existing &&
+    !forceLegacySchema &&
     existing.probeFingerprint !== undefined &&
     !hasUnreportedAbandonedFix
   ) {
     const probeResult = fetchGateProbe({ ...target, prNumber: args.pr });
-    if (probeResult.ok && probeResult.probe !== null) {
+    if (!probeResult.ok) {
+      forceLegacySchema = true;
+    } else if (probeResult.probe !== null) {
       const probeFp = buildProbeFingerprint(probeResult.probe, deferredKey);
       if (probeFp !== undefined && probeFp === existing.probeFingerprint) {
         const postState = readState(paths.statePath);
@@ -2562,7 +2683,7 @@ function runGate(args: SnapshotArgs): void {
           postState !== null && sameRepository(postState, target)
             ? postState
             : null;
-        const postMarker = ownFix ? readFixMarker(paths) : null;
+        const postMarker = postOwnState !== null ? readFixMarker(paths) : null;
         if (freshAttempt(postMarker)) {
           if (session !== '') markChecked(paths.checkedPath);
           return;
@@ -2614,16 +2735,23 @@ function runGate(args: SnapshotArgs): void {
   ]);
   // The gate goes on without an answer: the comment is asked about again
   // at the next fire.
-  const { pr, viewer, partial, page1Probeable, hasUnknownReplies } =
-    fetchPrData(
-      { ...target, prNumber: args.pr },
-      {
-        known: (id) => reportedBefore.has(id),
-        strict: false,
-        cachePath: paths.repliesPath,
-      },
-      deadline,
-    );
+  const {
+    pr,
+    viewer,
+    partial,
+    page1Probeable,
+    hasUnknownReplies,
+    usedLegacySchema,
+  } = fetchPrData(
+    { ...target, prNumber: args.pr },
+    {
+      known: (id) => reportedBefore.has(id),
+      strict: false,
+      cachePath: paths.repliesPath,
+    },
+    deadline,
+    { legacySchema: forceLegacySchema },
+  );
   // When this run finished reading the PR: a round's snapshot that began
   // to read later saw everything it may report.
   const readAt = Date.now();
@@ -2677,6 +2805,7 @@ function runGate(args: SnapshotArgs): void {
   // whether a round's snapshot saw what it reported (`fix-start`). A quiet
   // run, which may still move the cursor, wakes none.
   const canCacheProbe =
+    !usedLegacySchema &&
     partial === undefined &&
     !hasUnknownReplies &&
     (snapshot?.deferred ?? 0) === 0;
@@ -2686,12 +2815,14 @@ function runGate(args: SnapshotArgs): void {
   const {
     probeFingerprint: _prevFp,
     backoff: _prevBackoff,
+    legacySchema: _prevLegacy,
     ...cursorWithoutProbe
   } = reported.cursor;
   const next: AutofixPrGateCursor = {
     ...cursorWithoutProbe,
     ...(snapshot ? { reportedAt: new Date(readAt).toISOString() } : {}),
     ...(freshProbeFp !== undefined ? { probeFingerprint: freshProbeFp } : {}),
+    ...(usedLegacySchema ? { legacySchema: true } : {}),
   };
   // The cursor lands before the output: a probe that prints and then dies
   // would otherwise report the same transitions on the next fire.

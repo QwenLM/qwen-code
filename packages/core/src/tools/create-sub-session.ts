@@ -541,6 +541,8 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             'live-only — it will not survive a daemon restart.'
           : '';
 
+      const taskId = res.taskId ?? (followUp ? undefined : res.sessionId);
+      const taskLine = taskId ? `\ntaskId: ${taskId}` : '';
       if (completion === 'sent') {
         // Fire-and-forget: report the id; the caller did not wait for a result.
         return {
@@ -550,7 +552,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
               ? 'accepted the prompt into its queue. '
               : 'created and the prompt was dispatched. ') +
             'It runs independently — this call did not wait for a ' +
-            `result.${parentWarning}`,
+            `result.${parentWarning}${taskLine}`,
           returnDisplay: `${sessionLink} ${followUp ? 'queued' : 'started'}`,
         };
       }
@@ -561,8 +563,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             (followUp
               ? `Timed out waiting for ${sessionLink}. The original prompt may still be queued or running.`
               : `Timed out waiting for the first turn of ${sessionLink}. It may still be running.`) +
-            (res.result ? `\n\nPartial output:\n\n${res.result}` : '') +
-            parentWarning,
+            parentWarning +
+            taskLine +
+            (res.result ? `\n\nPartial output:\n\n${res.result}` : ''),
           returnDisplay: `${sessionLink} timed out`,
         };
       }
@@ -575,7 +578,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
           : `Sub-session ${sessionLink} completed its ` +
             `${followUp ? 'turn' : 'first turn'} but produced no text output.`;
       return {
-        llmContent: `Sub-session ${sessionLink} ${followUp ? 'result' : 'first-turn result'}${stop}:\n\n${body}${parentWarning}`,
+        llmContent: `Sub-session ${sessionLink} ${followUp ? 'result' : 'first-turn result'}${stop}:${taskLine}\n\n${body}${parentWarning}`,
         returnDisplay: `${sessionLink} completed${stop}`,
       };
     } catch (error) {
