@@ -2,8 +2,8 @@
 
 [English](rust-session-scan-persistent-worker.md) | [简体中文](rust-session-scan-persistent-worker.zh-CN.md)
 
-- **Status**: Implemented (Phase 2a of `#19608`: worker transport; native residency deferred)
-- **Date**: 2026-12-12
+- **Status**: Merged in `#20147` (squash commit `a0f0a2703b9f`, 2026-12-13). Phase 2a of `#19608`: worker transport; native residency deferred. The R1-2 frame-validator consolidation is carried by [Shared NDJSON frame parser](session-scan-ndjson-frame-parser.md).
+- **Date**: 2026-12-12 (merged 2026-12-13)
 - **Related Issue**: `#19608` (Phase 1 Cargo crate modularization landed in `#19611`). **`#19608` is not closed by this slice.** Its measured payload half — `prune-transcript` piping 39.73 MiB of TSV and `summarize-usage` 38.71 MiB of JSON into V8, and hot indexes/caches residing in native memory — remains open: both ops are Non-Goals here and in-worker residency is deferred to the Evolution Roadmap below.
 
 ## Problem Statement
