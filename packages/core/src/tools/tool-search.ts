@@ -38,6 +38,7 @@ import type { ToolRegistry } from './tool-registry.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { escapeJsonTagCharacters } from '../utils/formatters.js';
+import { extractSelectBody, stripMatchingQuotes } from './select-query.js';
 import {
   getExcludedToolUnavailableMessage,
   getLeaderOnlyToolUnavailableMessage,
@@ -183,12 +184,13 @@ class ToolSearchInvocation extends BaseToolInvocation<
     // happens, surface the dropped names in the result so the model knows
     // to re-issue another ToolSearch for them instead of silently
     // assuming they were reviewed.
-    if (query.toLowerCase().startsWith('select:')) {
+    const selector = extractSelectBody(query);
+    if (selector !== null) {
       const knownNames = this.config.getToolRegistry().getAllToolNames();
       const seen = new Set<string>();
       const names: string[] = [];
       const truncated: string[] = [];
-      for (const raw of query.slice('select:'.length).split(',')) {
+      for (const raw of selector.split(',')) {
         // The deferred-tools startup reminder renders names as JSON string
         // literals ("cron_list"), so models often paste them back
         // verbatim with surrounding quotes. Strip a single layer of
@@ -616,23 +618,6 @@ function normalizeSearchTerm(raw: string): string | null {
 function clamp(n: number, lo: number, hi: number): number {
   if (!Number.isFinite(n)) return lo;
   return Math.min(hi, Math.max(lo, Math.floor(n)));
-}
-
-/**
- * Strip a single layer of surrounding `"…"` or `'…'` if present.
- * Used to normalize `select:"foo"` → `foo` so models that paste tool
- * names back as JSON-quoted literals (the form they appear in the
- * deferred-tools startup reminder) resolve correctly.
- * Mismatched / unbalanced quotes are returned unchanged.
- */
-function stripMatchingQuotes(s: string): string {
-  if (s.length < 2) return s;
-  const first = s[0];
-  const last = s[s.length - 1];
-  if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-    return s.slice(1, -1);
-  }
-  return s;
 }
 
 function candidateMatchesRequired(
