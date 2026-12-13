@@ -599,7 +599,7 @@ function items(lines) {
       if (scanCodeLine(statement).top.semi === null)
         throw new Error(`use statement at line ${i + 1} has no terminator`);
       const visibility = curDecl.match(/^\s*(pub(?:\([^)]*\))?)\s+use\b/)?.[1];
-      for (const name of useNames(statement.split('\n'), true)) {
+      for (const name of importNames(statement.split('\n'), true)) {
         const key = `use ${visibility ? `${visibility} ` : ''}${name}`;
         const arr = out.get(key) ?? [];
         arr.push({ attrs, line: i + 1, indent: '', ordinal: undefined });
@@ -1013,7 +1013,7 @@ function sequenceEntries(lines, itemIndex = items(lines)) {
   return entries;
 }
 
-function useNames(lines, keepAlias = false) {
+function importNames(lines, keepAlias = false) {
   const names = new Set();
   const append = (text, prefix) => {
     const open = text.indexOf('{');
@@ -1071,7 +1071,7 @@ function useNames(lines, keepAlias = false) {
 
 function stdNames(lines) {
   return new Set(
-    [...useNames(lines)].filter((name) => /^(?:std|core)::/.test(name)),
+    [...importNames(lines)].filter((name) => /^(?:std|core)::/.test(name)),
   );
 }
 
