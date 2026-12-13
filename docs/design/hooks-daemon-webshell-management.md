@@ -744,8 +744,9 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   child errors can contain expanded commands, paths or other values. Public
   errors retain only the known `hooks` / `session_hooks` kinds, `error`
   status, a validated closed-set `errorKind` when present, and daemon-authored
-  generic text. Raw
-  error messages, hints, malformed cells and unknown categories are withheld.
-  Sanitization remains before enrich, so fallback construction cannot replay
+  generic text. Raw error messages, hints, malformed cells and unknown
+  categories are withheld. Non-array error envelopes are overwritten and
+  discarded rather than surviving the `...status` spread. Sanitization remains
+  before enrich, so fallback construction cannot replay
   the original envelope. Internal runtime diagnostics, approval hashes and
   destructive hook identities are unchanged.

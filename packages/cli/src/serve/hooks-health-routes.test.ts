@@ -373,6 +373,21 @@ describe('Daemon session hooks privacy projection', () => {
       expect(workspaceHooks).toHaveBeenCalledWith(expect.anything(), {
         includeHealth: true,
       });
+
+      hooks.errors = {
+        kind: 'hooks',
+        status: 'error',
+        error: secret,
+        hint: secret,
+      } as unknown as ServeWorkspaceHooksStatus['errors'];
+      const malformed = await request(app)
+        .get('/workspace/hooks?includeHealth=true')
+        .set('Host', HOST);
+      expect(malformed.status).toBe(200);
+      expect(JSON.stringify(malformed.body)).not.toContain(secret);
+      expect(malformed.body.errors).toBeUndefined();
+      expect(malformed.body.hooks).toEqual(res.body.hooks);
+      expect(workspaceHooks).toHaveBeenCalledTimes(2);
     } finally {
       vi.unstubAllEnvs();
       await fsp.rm(scratch, { recursive: true, force: true });
@@ -518,9 +533,23 @@ describe('Daemon session hooks privacy projection', () => {
           },
         ],
       });
+      payload.errors = {
+        kind: 'session_hooks',
+        status: 'error',
+        error: secret,
+        hint: secret,
+      } as unknown as ServeSessionHooksStatus['errors'];
+      const malformed = await request(app)
+        .get('/session/s-1/hooks')
+        .set('Host', HOST);
+      expect(malformed.status).toBe(200);
+      expect(JSON.stringify(malformed.body)).not.toContain(secret);
+      expect(malformed.body.errors).toBeUndefined();
+      expect(malformed.body.hooks).toEqual(res.body.hooks);
       expect(sessionHooks).toHaveBeenCalledWith('s-1', {
         includeHealth: false,
       });
+      expect(sessionHooks).toHaveBeenCalledTimes(2);
     } finally {
       await fsp.rm(scratch, { recursive: true, force: true });
     }

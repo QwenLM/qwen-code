@@ -204,7 +204,8 @@ export function sanitizeChildHooksStatus<T extends { hooks: ServeHookEntry[] }>(
   return {
     ...status,
     disabledHookKeys: undefined,
-    ...(errors !== undefined ? { errors } : {}),
+    // A non-array envelope is withheld; it must not survive the status spread.
+    errors,
     hooks: status.hooks.map((entry): ServeHookEntry => {
       const current = entry.publicProjection === HOOK_PUBLIC_PROJECTION;
       const projected: ServeHookEntry = {

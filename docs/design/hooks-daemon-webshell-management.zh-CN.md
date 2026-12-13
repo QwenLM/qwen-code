@@ -591,5 +591,6 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 - **除 hook 行外，错误 envelope 也要投影。** 当前和旧 child 的错误都可能包含展开
   后的命令、路径或其他值。公开错误仅保留已知的 `hooks` / `session_hooks` kind、
   `error` status、闭集校验通过的可选 `errorKind`，以及 daemon 自己生成的通用文本。原始错误消息、
-  hint、畸形 cell 和未知类别均不外送。清洗仍在 enrich 之前，fallback 构造也不能
+  hint、畸形 cell 和未知类别均不外送。非数组的错误 envelope 总会被投影覆盖并
+  丢弃，不能经 `...status` 保留。清洗仍在 enrich 之前，fallback 构造也不能
   重新放回原 envelope。runtime 内部诊断、审批 hash 与破坏性 hook 身份均不变。

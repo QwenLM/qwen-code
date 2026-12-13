@@ -680,6 +680,22 @@ describe('enrichWorkspaceHooksStatus', () => {
         ]);
       }
       expect(childStatus.errors?.[0]?.error).toContain(secret);
+
+      for (const malformed of [
+        secret,
+        { kind: 'hooks', status: 'error', error: secret, hint: secret },
+      ]) {
+        const raw = {
+          ...baseStatus(),
+          errors: malformed,
+        } as unknown as ServeWorkspaceHooksStatus;
+        const sanitized = sanitizeChildHooksStatus(raw);
+        expect(JSON.stringify(sanitized)).not.toContain(secret);
+        expect(sanitized.errors).toBeUndefined();
+        const enriched = enrichWorkspaceHooksStatus(sanitized, load());
+        expect(JSON.stringify(enriched)).not.toContain(secret);
+        expect(enriched.errors).toBeUndefined();
+      }
     }
   });
 });
