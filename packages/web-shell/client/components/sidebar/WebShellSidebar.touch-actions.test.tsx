@@ -1165,4 +1165,97 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     paneFocusTarget.remove();
     portalRoot.remove();
   });
+
+  it('revalidates pane ownership before a deferred touch focus executes', async () => {
+    vi.useFakeTimers();
+    setTouchMedia(true);
+    active.sessions = [
+      makeSession('alpha', {
+        displayName: 'Alpha pane',
+        workspaceCwd: '/tmp/project',
+      }),
+      makeSession('beta', {
+        displayName: 'Beta pane',
+        workspaceCwd: '/tmp/project',
+      }),
+    ];
+    const paneFocusTarget = document.createElement('button');
+    paneFocusTarget.textContent = 'Target pane';
+    document.body.appendChild(paneFocusTarget);
+    const onFocusSplitPane = vi.fn(() => {
+      paneFocusTarget.focus({ preventScroll: true });
+    });
+    const portalRoot = document.createElement('div');
+    document.body.appendChild(portalRoot);
+    const renderForPaneOwner = (paneCwd: string) => {
+      act(() => {
+        root?.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portalRoot}>
+              <WebShellSidebar
+                collapsed={false}
+                onCollapsedChange={() => {}}
+                onOpenSettings={() => {}}
+                onOpenDaemonStatus={() => {}}
+                onOpenScheduledTasks={() => {}}
+                onOpenGoals={() => {}}
+                onOpenSessions={() => {}}
+                onOpenSplitView={() => {}}
+                canOpenSplitView
+                splitSessionIds={['alpha', 'beta']}
+                splitPaneWorkspaceCwds={
+                  new Map([
+                    ['alpha', paneCwd],
+                    ['beta', paneCwd],
+                  ])
+                }
+                onAddSessionToSplitView={vi.fn()}
+                onFocusSplitPane={onFocusSplitPane}
+                onNewSession={() => false}
+                onLoadSession={loadSession}
+                onError={() => {}}
+              />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    };
+    try {
+      renderForPaneOwner('/tmp/project');
+      await flushSidebar();
+      const moreButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          'button[aria-label="More actions"]',
+        ),
+      );
+      act(() => {
+        click(moreButtons[1]!);
+      });
+      const sheet = portalRoot.querySelector<HTMLElement>(
+        '[data-web-shell-session-action-sheet]',
+      )!;
+      const focusAction = Array.from(sheet.querySelectorAll('button')).find(
+        (b) => b.textContent?.includes('Focus pane 2'),
+      );
+      expect(focusAction).toBeDefined();
+      await act(async () => {
+        click(focusAction!);
+        await Promise.resolve();
+      });
+
+      renderForPaneOwner('/tmp/other-workspace');
+      expect(onFocusSplitPane).not.toHaveBeenCalled();
+      act(() => {
+        vi.runAllTimers();
+      });
+      expect(onFocusSplitPane).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(paneFocusTarget);
+      expect(document.activeElement).toBe(moreButtons[1]);
+      expect(loadSession).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      paneFocusTarget.remove();
+      portalRoot.remove();
+    }
+  });
 });

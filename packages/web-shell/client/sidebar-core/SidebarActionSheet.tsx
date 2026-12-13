@@ -66,7 +66,7 @@ export function SidebarActionSheet({
   const [showSubpage, setShowSubpage] = useState(false);
   const [loading, setLoading] = useState(false);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const pendingCloseActionRef = useRef<(() => void) | null>(null);
+  const pendingCloseActionRef = useRef<(() => boolean | void) | null>(null);
   const returnFocusOnCloseRef = useRef(true);
   const lastReturnFocusElRef = useRef<HTMLElement | null>(null);
   const loadRequestRef = useRef(0);
@@ -77,8 +77,8 @@ export function SidebarActionSheet({
     pendingCloseActionRef.current = null;
     lastReturnFocusElRef.current = null;
     if (action) {
-      action();
-      return;
+      // A deferred action can be invalidated while the sheet is closing.
+      if (action() !== false) return;
     }
     if (returnFocusOnCloseRef.current && focusTarget?.isConnected) {
       focusTarget.focus({ preventScroll: true });
@@ -115,7 +115,7 @@ export function SidebarActionSheet({
     return () => window.cancelAnimationFrame(raf);
   }, [open, showSubpage]);
 
-  const closeAndRun = (action: () => void) => {
+  const closeAndRun = (action: () => boolean | void) => {
     pendingCloseActionRef.current = action;
     onOpenChange(false);
   };

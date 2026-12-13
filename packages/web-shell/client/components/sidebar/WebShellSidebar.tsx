@@ -3129,6 +3129,18 @@ export function WebShellSidebar({
       workspaces,
     ],
   );
+  const latestSplitFocusRef = useRef({
+    splitSessionIds,
+    splitPaneWorkspaceCwds,
+    onFocusSplitPane,
+  });
+  useLayoutEffect(() => {
+    latestSplitFocusRef.current = {
+      splitSessionIds,
+      splitPaneWorkspaceCwds,
+      onFocusSplitPane,
+    };
+  }, [splitSessionIds, splitPaneWorkspaceCwds, onFocusSplitPane]);
   const getSessionWorkspaceCwd = useCallback(
     (session: DaemonSessionSummary) =>
       resolveSessionWorkspaceScope(session).cwd,
@@ -6736,9 +6748,25 @@ export function WebShellSidebar({
             isCurrent,
             busy,
             splitSessionIds,
-            onFocusSplitPane: canFocusExistingPane
-              ? onFocusSplitPane
-              : undefined,
+            onFocusSplitPane:
+              canFocusExistingPane && onFocusSplitPane
+                ? () => {
+                    const current = latestSplitFocusRef.current;
+                    const paneCwd = current.splitPaneWorkspaceCwds?.get(
+                      session.sessionId,
+                    );
+                    if (
+                      paneCwd !== undefined &&
+                      paneCwd === scope.cwd &&
+                      current.splitSessionIds?.includes(session.sessionId) &&
+                      current.onFocusSplitPane
+                    ) {
+                      current.onFocusSplitPane(session.sessionId);
+                      return true;
+                    }
+                    return false;
+                  }
+                : undefined,
             onAddSessionToSplitView,
             t,
           }),

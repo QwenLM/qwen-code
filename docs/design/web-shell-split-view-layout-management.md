@@ -238,6 +238,8 @@ The first floor-on-add approach applied `enforcePaneWidthFloor` only in the rend
 - A numbered focus badge is offered only when the row resolves to the cwd of the actual pane. Missing or mismatched ownership withholds the badge; a matching foreign-workspace Recent row remains a valid focus target. The same proof gates the touch ActionSheet Focus callback. Quick-add and ordinary row-open behavior retain their existing meanings.
 - An explicitly empty advertised workspace catalog is not a missing legacy catalog. `SplitView` retains its creation fallback only when the workspace-capability list or its merged substitute is undefined. An empty list without a trusted matching cwd disables creation, including direct component use; the embedded adapter remains unsupported for raw daemon creation.
 
+- A selected touch Focus rechecks the latest pane-id membership and actual pane cwd at deferred execution, against the workspace resolved from the row at selection time. Unknown or changed ownership, removal from the pane list, or a withdrawn focus handler cancels that action and takes the normal close-and-return-focus path instead of applying stale authorization. Other deferred actions keep their existing behavior.
+
 ## 4. Accessibility, i18n, and CSS Conventions
 
 - All new UI labels, tooltips, and `aria-label`s live in `split-view-messages.ts` across all 5 shipped Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`), are stubbed in the document-export transcript build to preserve its byte budget, and are verified by `i18n.test.ts` and the split-view-specific catalog suite.

@@ -238,6 +238,8 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - 只有行解析出的 cwd 与实际窗格 cwd 一致时才提供可聚焦编号；归属未知或不一致时不显示该徽标。归属确实匹配的另一工作区 Recent 行仍可以聚焦。触摸 ActionSheet 的 Focus 回调使用同一凭据。快速添加和普通行点击打开保持原语义。
 - 明确为空的 workspace catalog 不等于缺少 legacy catalog。只有 workspace capability 列表或其 merged 替代值为 undefined 时，`SplitView` 才保留创建回退。空列表中不存在匹配的受信任 cwd 时禁止创建，直接使用组件也不例外；内嵌 sessionAdapter 仍不允许冒充原生 daemon 创建协议。
 
+- 选中的触摸 Focus 在 ActionSheet 延迟关闭之后、实际执行之前，依据点击时行解析出的 cwd，复核最新窗格 ID 成员关系与实际 pane cwd。归属未知或已改变、pane 离开列表、Focus handler 被移除时，取消该动作并沿用正常关闭和触发按钮焦点恢复流程，不应用已经过期的授权。其它 deferred action 维持既有行为。
+
 ## 4. 无障碍、i18n 与 CSS 规范
 
 - 新增文案集中在 `split-view-messages.ts`，覆盖 Web Shell 全部 5 种内置语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），并在导出文档 transcript 构建中替换为空 stub 以守住字节预算，由 `i18n.test.ts` 与独立的 Split View 目录一致性套件共同验证。
