@@ -55,6 +55,15 @@ export type MessageValue =
 
 export type Messages = Record<string, MessageValue>;
 
+function actionCount(noun: string, verb = '', unit = noun): MessageValue {
+  return (v) => {
+    const count = v?.count ?? 0;
+    const label = v?.compact ? noun : unit;
+    const suffix = count === 1 ? '' : label === 'search' ? 'es' : 's';
+    return `${v?.compact ? '' : verb}${count} ${label}${suffix}`;
+  };
+}
+
 const EN: Messages = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
@@ -1038,6 +1047,8 @@ const EN: Messages = {
     `${v?.count ?? 0} parallel agent${v?.count === 1 ? '' : 's'}`,
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
+  'timeline.outline': 'Conversation outline',
+  'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
   'timeline.currentTurn': 'Current turn',
   'timeline.kind.thought': 'thinking',
@@ -2706,6 +2717,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.pinnedSessions': 'Pinned',
   'sidebar.sessionSort': 'Sort sessions',
   'sidebar.sessionDisplay': 'Display options',
+  'sidebar.rowLayout': 'Session layout',
+  'sidebar.compactRows': 'Compact',
+  'sidebar.detailedRows': 'Detailed',
   'sidebar.groupBy': 'Group by',
   'sidebar.groupWorkspace': 'Workspace',
   'sidebar.groupActivityDate': 'Activity date',
@@ -4972,25 +4986,29 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tool.collapseHint': 'Collapse',
   'tool.status.failed': 'Failed',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
-  'toolGroup.summary': (v) =>
-    `Ran ${v?.count ?? 0} tool${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.ranAgents': (v) =>
-    `Ran ${v?.count ?? 0} agent${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.editedFiles': (v) =>
-    `Edited files ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.ranCommands': (v) =>
-    `Ran ${v?.count ?? 0} command${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.readFiles': (v) =>
-    `Read files ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.searched': (v) =>
-    `Searched ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
+  'toolGroup.summary': actionCount('tool', 'Ran '),
+  'toolGroup.summary.ranAgents': actionCount('agent', 'Ran '),
+  'toolGroup.summary.editedFiles': actionCount(
+    'file edit',
+    'Edited files ',
+    'time',
+  ),
+  'toolGroup.summary.ranCommands': actionCount('command', 'Ran '),
+  'toolGroup.summary.readFiles': actionCount(
+    'file read',
+    'Read files ',
+    'time',
+  ),
+  'toolGroup.summary.searched': actionCount('search', 'Searched ', 'time'),
   'toolGroup.summary.updatedTodos': (v) =>
     `Updated task list${v?.count === 1 ? '' : ` ${v?.count ?? 0} times`}`,
   'toolGroup.summary.provideInformation': 'Provide information',
-  'toolGroup.summary.askedQuestions': (v) =>
-    `Asked ${v?.count ?? 0} question${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.otherTools': (v) =>
-    `Called ${v?.count ?? 0} other tool${v?.count === 1 ? '' : 's'}`,
+  'toolGroup.summary.askedQuestions': actionCount('question', 'Asked '),
+  'toolGroup.summary.otherTools': actionCount(
+    'other call',
+    'Called ',
+    'other tool',
+  ),
   'toolGroup.running': (v) =>
     Number(v?.count ?? 0) > 1
       ? `Running ${v?.count ?? 0} tools: ${v?.name ?? 'tool'}`

@@ -153,6 +153,8 @@ export function writeWorkspaceFilter(
 }
 
 export function SessionSortMenu({
+  detailed,
+  onDetailedChange,
   value,
   onChange,
   workspaceValue,
@@ -167,6 +169,8 @@ export function SessionSortMenu({
   questionEnabled = true,
   triggerClassName = 'rounded-lg p-2 hover:bg-accent',
 }: {
+  detailed: boolean;
+  onDetailedChange: (next: boolean) => void;
   value: SessionSort;
   onChange: (value: SessionSort) => void;
   workspaceValue: WorkspaceFilter;
@@ -349,9 +353,33 @@ export function SessionSortMenu({
             </DropdownMenuRadioGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <span className="flex min-w-0 flex-1 items-center gap-2">
+              <span>{t('sidebar.rowLayout')}</span>
+              <span className="ms-auto truncate text-muted-foreground">
+                {t(detailed ? 'sidebar.detailedRows' : 'sidebar.compactRows')}
+              </span>
+            </span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuRadioGroup
+              value={detailed ? 'detailed' : 'compact'}
+              onValueChange={(next) => onDetailedChange(next === 'detailed')}
+            >
+              <DropdownMenuRadioItem value="compact">
+                {t('sidebar.compactRows')}
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="detailed">
+                {t('sidebar.detailedRows')}
+              </DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => {
+            onDetailedChange(false);
             onGroupChange('workspace');
             onWorkspaceChange('all');
             onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
