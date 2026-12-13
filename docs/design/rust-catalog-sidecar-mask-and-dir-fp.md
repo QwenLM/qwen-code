@@ -26,7 +26,7 @@ Relevance is decided on raw filename bytes before any UTF-8 validation, mirrorin
 
 ## Follow-up after merge
 
-Four non-blocking review notes landed just before the merge and are addressed here.
+Four non-blocking review notes landed just before the merge and are addressed here, together with three fixture gaps found while auditing the merge of current `main`.
 
 **Streamed payload.** A single JSON array forced one synchronous parse of up to 50,000 tuples plus the object and `Map` rebuild, blocking the event loop for the whole capture, where the JS track it replaced yielded between batches of 16. `dir-fingerprint` now emits NDJSON: a header carrying `entryCount`, then one tuple per line. The consumer parses the header, then entries in batches of 2,000, yielding a macrotask between batches so unrelated HTTP/SSE work and timers still run. A pre-streaming single-array payload has no `entryCount` and is rejected, so an older external helper falls back to JS instead of being half-read. Count drift, a truncated tuple and trailing non-empty lines are rejected too.
 
@@ -46,6 +46,10 @@ Four non-blocking review notes landed just before the merge and are addressed he
 | 4096           | 57.20         | 28.96         | 1.98x         |
 
 The default is now **2048**, the smallest count where the offload won in every run. Counts between roughly 512 and 1536 were noisy on this shared host (individual samples flipped either side of parity), so the default sits above that band rather than on it. Operators can still lower `QWEN_DIR_FINGERPRINT_MIN_FILES`. The large-directory win the slice targets is unchanged.
+
+Re-measured after merging current `main` (which adds the W11 persistent worker), with real UUID-shaped session filenames and the same interleaved method: 64 → 0.22x, 256 → 0.56x, 2048 → 1.36x, 4096 → 1.50x. A factor isolation over filename shape (short vs real UUID) and per-call scanner-cache reset kept 2048 winning in all four combinations (1.32x–1.62x) and 64 losing in all four (0.19x–0.36x), so the crossover is not an artifact of either factor. `dir-fingerprint` is not worker-multiplexed, so the persistent worker does not change its framing.
+
+**Fixtures that had stopped discriminating.** Raising the default to 2048 put it above both counts in the offload-gate fixture, so a gate keyed on all directory entries instead of relevant names passed unchanged; the fixture now pins the threshold between the two counts and that mutation is killed. The negative-cache retry fixture assumed a create always advances the directory stamp, but these clocks are coarse and only advance on modification, so a create landing in the same tick as the cached stat left the stamp unchanged forever and the assertion was a coin flip; it now creates until the stamp actually moves. The predicate matrix additionally pins that no JS `lstat` ran, so a helper fallback cannot silently turn it into a JS-vs-JS tautology.
 
 ## Acceptance
 
