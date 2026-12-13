@@ -96,6 +96,44 @@ describe('estimateTextWidthPx', () => {
     }
   });
 
+  it('measures the Latin-1 symbol band between ASCII and U+2713', () => {
+    vi.stubGlobal('CanvasRenderingContext2D', class {});
+    const measureText = vi.fn(() => ({ width: 10 }));
+    const context = { font: '', measureText };
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    const shell = document.createElement('div');
+    shell.style.fontFamily = 'serif';
+    try {
+      // U+00A2 is the first \p{Symbol} above the ASCII guard; U+00D7 sits
+      // mid-band. No Symbol exists between them and ASCII, so these two pin
+      // the threshold as tightly as the Unicode category allows.
+      const columns = [
+        { headerText: '¢', cellTexts: ['¢'.repeat(12)] },
+        { headerText: '×', cellTexts: ['×'.repeat(12)] },
+      ];
+      const metrics = computeAdaptiveColumnMetrics(columns, 'standard', shell);
+      expect(measureText).toHaveBeenCalledTimes(2);
+      expect(measureText).toHaveBeenNthCalledWith(1, '¢');
+      expect(measureText).toHaveBeenNthCalledWith(2, '×');
+      expect(metrics.map((metric) => metric.headerFloor)).toEqual([98, 98]);
+      expect(metrics.map((metric) => metric.autoFitWidth)).toEqual([144, 144]);
+      getContext.mockReturnValue(null);
+      expect(
+        computeAdaptiveColumnMetrics(columns, 'standard', shell).map(
+          ({ headerFloor, autoFitWidth }) => ({ headerFloor, autoFitWidth }),
+        ),
+      ).toEqual([
+        { headerFloor: 96, autoFitWidth: 119 },
+        { headerFloor: 96, autoFitWidth: 119 },
+      ]);
+    } finally {
+      getContext.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('measures complex lines without Intl.Segmenter', async () => {
     vi.stubGlobal('Intl', { Segmenter: undefined });
     try {
