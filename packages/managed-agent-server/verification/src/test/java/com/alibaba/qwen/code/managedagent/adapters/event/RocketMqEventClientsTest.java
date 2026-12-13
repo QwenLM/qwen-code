@@ -112,6 +112,7 @@ public class RocketMqEventClientsTest {
         when(config.getWakeBootstrapGroup()).thenReturn("wake-group");
         when(config.getWakeBootstrapLiteTopic()).thenReturn("qwen-wake-bootstrap");
         when(config.getWakeBootstrapShards()).thenReturn(WakeBootstrapLanes.DEFAULT_SHARDS);
+        when(config.getProducerRetryBufferCapacity()).thenReturn(ProducerRetryBuffer.DEFAULT_CAPACITY);
         settings = mock(ManagedAgentSettings.class);
         when(settings.getEventTransport()).thenReturn(config);
     }
@@ -786,7 +787,64 @@ public class RocketMqEventClientsTest {
         IllegalStateException tooManyShards = assertThrows(IllegalStateException.class,
                 () -> new RocketMqEventClients(provider).producer(settings));
         assertTrue(tooManyShards.getMessage().contains("wake-bootstrap-shards"), tooManyShards.getMessage());
+
+        when(config.getWakeBootstrapShards()).thenReturn(WakeBootstrapLanes.DEFAULT_SHARDS);
+        when(config.getProducerRetryBufferCapacity()).thenReturn(-1);
+        IllegalStateException negativeBuffer = assertThrows(IllegalStateException.class,
+                () -> new RocketMqEventClients(provider).producer(settings));
+        assertTrue(negativeBuffer.getMessage().contains("producer-retry-buffer-capacity"),
+                negativeBuffer.getMessage());
+
+        when(config.getProducerRetryBufferCapacity()).thenReturn(ProducerRetryBuffer.MAX_CAPACITY + 1);
+        IllegalStateException oversizedBuffer = assertThrows(IllegalStateException.class,
+                () -> new RocketMqEventClients(provider).producer(settings));
+        assertTrue(oversizedBuffer.getMessage().contains("producer-retry-buffer-capacity"),
+                oversizedBuffer.getMessage());
         verify(provider, never()).newProducerBuilder();
+    }
+
+    @Test
+    public void degradedStartupBuffersJournalEnvelopesAndFlushesOnReconnect() throws Exception {
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        LitePushConsumerBuilder unreachableProbe = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        when(unreachableProbe.build()).thenThrow(new StatusRuntimeException(
+                org.apache.rocketmq.shaded.io.grpc.Status.UNAVAILABLE));
+        LitePushConsumerBuilder probeOk = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        LitePushConsumerBuilder ownerOk = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        LitePushConsumerBuilder wakeOk = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        when(probeOk.build()).thenReturn(mock(LitePushConsumer.class));
+        when(ownerOk.build()).thenReturn(mock(LitePushConsumer.class));
+        when(wakeOk.build()).thenReturn(mock(LitePushConsumer.class));
+        when(provider.newLitePushConsumerBuilder()).thenReturn(unreachableProbe, probeOk, ownerOk, wakeOk);
+        when(producer.sendAsync(any())).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+
+        RocketMqEventClients clients = new RocketMqEventClients(
+                provider, clock::get, Duration.ofSeconds(1), Duration.ofSeconds(15));
+        EventMessageListener listener = (body, id) -> {};
+        RocketMqEventClients.Publisher pub = clients.producer(settings);
+        EventSubscriptions owner = clients.owner(settings, listener, ignored -> {}, ManagedTracer.NOOP);
+        EventSubscriptions wake = clients.wake(settings, listener, ManagedTracer.NOOP);
+        LiteTopicEventTransport journal = clients.journal(pub, settings);
+
+        byte[] record = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-buf-1\","
+                + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                + "\"kind\":\"wake.requested\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        journal.publishCommitted(record);
+        assertEquals(2, clients.status().bufferedEnvelopes());
+        assertEquals(0L, clients.status().droppedEnvelopes());
+        verify(producer, never()).sendAsync(any());
+
+        clock.addAndGet(Duration.ofSeconds(1).toNanos());
+        assertTrue(clients.reconnectIfNeeded());
+        verify(producer, times(2)).sendAsync(any());
+        assertEquals(0, clients.status().bufferedEnvelopes());
+        assertEquals(0L, clients.status().droppedEnvelopes());
+
+        wake.close();
+        owner.close();
+        pub.close();
     }
 
     @Test

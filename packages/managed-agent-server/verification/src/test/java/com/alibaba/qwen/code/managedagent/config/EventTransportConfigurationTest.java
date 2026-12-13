@@ -301,7 +301,7 @@ class EventTransportConfigurationTest {
                             .containsEntry("state", "DEGRADED_UNREACHABLE")
                             .containsEntry("endpoints", "127.0.0.1:8081");
 
-                    // Publishing while degraded drops without throwing or calling an unbuilt producer.
+                    // Publishing while degraded buffers envelopes without throwing or calling an unbuilt producer.
                     byte[] journalLine = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
                             + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-1\","
                             + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
@@ -312,19 +312,28 @@ class EventTransportConfigurationTest {
                             new EventRecord("t1", "s1", 1, "evt-pub-1", "turn-1", "turn.started",
                                     Map.of(), false, null, 1_760_000_000_001L)));
                     verify(producer, never()).sendAsync(any());
+                    assertThat(indicator.health().getDetails())
+                            .containsEntry("bufferedEnvelopes", 2)
+                            .containsEntry("droppedEnvelopes", 0L);
 
-                    // Bring the broker online and wait for the background scheduler to reconnect.
+                    // Bring the broker online and wait for the background scheduler to reconnect and flush.
                     brokerReachable.set(true);
                     long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
                     while (!clients.isConnected() && System.nanoTime() < deadline) {
                         Thread.sleep(25);
                     }
                     assertThat(clients.isConnected()).isTrue();
-                    assertThat(indicator.health().getStatus()).isEqualTo(
+                    Health recovered = indicator.health();
+                    assertThat(recovered.getStatus()).isEqualTo(
                             org.springframework.boot.actuate.health.Status.UP);
+                    assertThat(recovered.getDetails())
+                            .containsEntry("bufferedEnvelopes", 0)
+                            .containsEntry("droppedEnvelopes", 0L);
 
+                    // The two degraded-window envelopes were flushed immediately upon reconnect.
+                    verify(producer, org.mockito.Mockito.times(2)).sendAsync(any());
                     started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
-                    verify(producer, org.mockito.Mockito.atLeastOnce()).sendAsync(any());
+                    verify(producer, org.mockito.Mockito.times(4)).sendAsync(any());
                 });
         verify(probe).subscribeLite("capability-probe");
         verify(probe).unsubscribeLite("capability-probe");
@@ -474,6 +483,33 @@ class EventTransportConfigurationTest {
             enabled().withPropertyValues("qwen.managed-agent.event-transport.wake-bootstrap-shards=" + invalid)
                     .run(started -> assertThat(started).hasFailed()
                             .getFailure().hasStackTraceContaining("wake-bootstrap-shards"));
+            verify(provider, never()).newProducerBuilder();
+        }
+    }
+
+    @Test
+    void bindsProducerRetryBufferCapacityAndRejectsOutOfRangeValues() throws Exception {
+        enabled().withPropertyValues("qwen.managed-agent.event-transport.producer-retry-buffer-capacity=0")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(started.getBean(ManagedAgentProperties.class).getEventTransport()
+                            .getProducerRetryBufferCapacity()).isZero();
+                });
+
+        setUp();
+        enabled().withPropertyValues("qwen.managed-agent.event-transport.producer-retry-buffer-capacity=256")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(started.getBean(ManagedAgentProperties.class).getEventTransport()
+                            .getProducerRetryBufferCapacity()).isEqualTo(256);
+                });
+
+        for (String invalid : List.of("-1", "65537")) {
+            setUp();
+            enabled().withPropertyValues(
+                    "qwen.managed-agent.event-transport.producer-retry-buffer-capacity=" + invalid)
+                    .run(started -> assertThat(started).hasFailed()
+                            .getFailure().hasStackTraceContaining("producer-retry-buffer-capacity"));
             verify(provider, never()).newProducerBuilder();
         }
     }

@@ -171,6 +171,7 @@ public class EventTransportConfiguration {
             ManagedAgentProperties properties) {
         return eventTransportScheduler.scheduleWithFixedDelay(() -> {
             if (provider.reconnectIfNeeded() || provider.isConnected()) {
+                provider.flushRetryBuffer();
                 owners.reconcile();
             }
         }, properties.getEventTransport().getOwnerReconcileInterval());
@@ -198,7 +199,9 @@ public class EventTransportConfiguration {
                 builder.withDetail("state", status.state().name())
                         .withDetail("endpoints", status.endpoints())
                         .withDetail("topic", status.topic())
-                        .withDetail("reconnectAttempts", status.reconnectAttempts());
+                        .withDetail("reconnectAttempts", status.reconnectAttempts())
+                        .withDetail("bufferedEnvelopes", status.bufferedEnvelopes())
+                        .withDetail("droppedEnvelopes", status.droppedEnvelopes());
                 if (status.lastError() != null) {
                     builder.withDetail("lastError", status.lastError());
                 }

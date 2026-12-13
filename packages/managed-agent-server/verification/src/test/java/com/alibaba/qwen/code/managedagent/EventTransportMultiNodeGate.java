@@ -529,12 +529,16 @@ public class EventTransportMultiNodeGate {
     }
 
     /**
-     * §8 broker long outage (#14249): with the proxy frozen past the client's
-     * own attempts, a running node keeps serving Turns with both hand-offs
-     * bounded; a node restarted with the flag on during the outage starts
-     * degraded (never refusing startup) and serves Turns as the sole surviving
-     * node. Once the broker returns, that node re-runs the capability probes,
-     * reconnects, subscribes, and carries wakes without another restart.
+     * §8 broker long outage (#14249 + #14250): with the proxy frozen past the
+     * client's own attempts, a running node buffers failed sends and keeps
+     * serving Turns with both hand-offs bounded; a node restarted with the
+     * flag on during the outage starts degraded (never refusing startup),
+     * serves Turns as the sole surviving node, and buffers envelopes committed
+     * while degraded. Once the broker returns, that node re-runs the
+     * capability probes, reconnects, flushes the outage-committed wakes onto
+     * the bootstrap lane, and — on a subsequent outage while already connected
+     * — buffers failed async sends and flushes both wakes and public notices
+     * once the proxy resumes.
      */
     @Test
     @Timeout(360)
@@ -550,6 +554,7 @@ public class EventTransportMultiNodeGate {
         assertThat(writerId(session)).isEqualTo(a.bootId);
 
         long bLogOffsetBeforeOutage;
+        String other;
         try (Frozen proxy = freezeProxy()) {
             turn(a, session, "MQ3_DURING_LONG_OUTAGE");
             assertThat(writerId(session)).isEqualTo(a.bootId);
@@ -561,9 +566,9 @@ public class EventTransportMultiNodeGate {
             b.startSpring(true);
             assertThat(readLogFrom(bLog, bLogOffsetBeforeOutage))
                     .contains("event-transport broker unreachable");
-            // The client's own attempts have run out: sends are failing.
+            // The client's own attempts have run out: failed sends enter the retry buffer (#14250).
             await().atMost(DELIVERY).until(() -> Files.readString(a.root.resolve(
-                    "spring.log")).contains("dropped authoritative_journal envelope"));
+                    "spring.log")).contains("buffered authoritative_journal envelope"));
             Map<Node, Integer> journalBefore = baseline("journal-handoff", null, a);
             Map<Node, Integer> publicBefore = baseline("public-handoff", null, a);
             turn(a, session, "MQ3_DEEP_IN_THE_OUTAGE");
@@ -582,7 +587,7 @@ public class EventTransportMultiNodeGate {
             // Turns while the proxy is still frozen, with bounded hand-offs.
             Map<Node, Integer> degradedJournalBefore = baseline("journal-handoff", null, b);
             Map<Node, Integer> degradedPublicBefore = baseline("public-handoff", null, b);
-            String other = createSession(b);
+            other = createSession(b);
             long degradedStarted = System.nanoTime();
             turn(b, other, "MQ3_DEGRADED_NODE_DURING_OUTAGE");
             assertThat(Duration.ofNanos(System.nanoTime() - degradedStarted))
@@ -592,15 +597,41 @@ public class EventTransportMultiNodeGate {
             assertBounded(since(degradedJournalBefore, "journal-handoff", null, b), "journal");
             assertBounded(since(degradedPublicBefore, "public-handoff", null, b), "public");
             assertThat(readLogFrom(bLog, bLogOffsetBeforeOutage))
-                    .contains("dropped authoritative_journal envelope");
+                    .contains("buffered authoritative_journal envelope");
         }
 
-        // Proxy resumed: b reconnects, re-probes, subscribes and carries wakes
-        // without another restart.
+        // Proxy resumed: b reconnects, re-probes, subscribes and flushes the
+        // wakes buffered during degraded startup (#14249 + #14250).
         Path bLog = b.root.resolve("spring.log");
         await().atMost(DELIVERY).until(() ->
                 readLogFrom(bLog, bLogOffsetBeforeOutage)
                         .contains("event-transport connected to broker"));
+        List<Long> degradedWakes = journalWakes(other);
+        await().atMost(DELIVERY).untilAsserted(() ->
+                assertThat(sentWakes(other)).containsAll(degradedWakes));
+
+        // #14250 connected-node outage probe: freeze while b is already connected
+        // past RocketMQ client retries, then verify both buffered wakes and public
+        // notices flush once the proxy returns.
+        String connectedOutage = createSession(b);
+        watch(connectedOutage);
+        long bLogOffsetBeforeSecondOutage = Files.size(bLog);
+        try (Frozen secondOutage = freezeProxy()) {
+            Map<Node, Integer> connectedJournalBefore = baseline("journal-handoff", null, b);
+            Map<Node, Integer> connectedPublicBefore = baseline("public-handoff", null, b);
+            turn(b, connectedOutage, "MQ3_CONNECTED_BUFFER_DURING_OUTAGE");
+            assertBounded(since(connectedJournalBefore, "journal-handoff", null, b), "journal");
+            assertBounded(since(connectedPublicBefore, "public-handoff", null, b), "public");
+            await().atMost(DELIVERY).until(() ->
+                    readLogFrom(bLog, bLogOffsetBeforeSecondOutage)
+                            .contains("buffered authoritative_journal envelope"));
+        }
+        List<Long> connectedOutageWakes = journalWakes(connectedOutage);
+        await().atMost(DELIVERY).untilAsserted(() -> {
+            assertThat(sentWakes(connectedOutage)).containsAll(connectedOutageWakes);
+            assertThat(seenPublic(connectedOutage)).isPositive();
+        });
+
         String later = createSession(b);
         turn(b, later, "MQ3_AFTER_LONG_OUTAGE");
         assertThat(writerId(later)).isEqualTo(b.bootId);

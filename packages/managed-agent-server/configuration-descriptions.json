@@ -373,6 +373,10 @@
       "en": "How often a node re-aligns its owner-group subscriptions with the Sessions it holds, subscribing to newly held ones and dropping released ones. A plain number is seconds.",
       "zh": "节点将其在 owner 消费组中的订阅与自己持有的 Session 对齐的频率：订阅新持有的 Session，退订已释放的 Session。不带单位的数字按秒计。"
     },
+    "qwen.managed-agent.event-transport.producer-retry-buffer-capacity": {
+      "en": "Maximum number of EventTransport envelopes (`authoritative_journal` and `public_event` combined, including in-flight retries) retained in memory for asynchronous retry while the broker is degraded or rejecting sends transiently (`0` to `65536`, default `1024`). When full, newest envelopes are dropped with an overflow count while SQL scans remain authoritative. Setting `0` disables buffering and drops failed sends immediately; values outside `0..65536` fail startup.",
+      "zh": "当 broker 处于降级状态或发送出现瞬态失败时，在内存中保留用于异步重试的 EventTransport 信封上限（`authoritative_journal` 与 `public_event` 合计，含在途重试；范围 `0` 到 `65536`，默认 `1024`）。缓冲满时丢弃最新信封并计入溢出计数，SQL 扫描始终作为权威兜底。设为 `0` 时关闭缓冲并在发送失败后立即丢弃；超出 `0..65536` 范围时启动失败。"
+    },
     "qwen.managed-agent.event-transport.secret-key": {
       "en": "Optional RocketMQ ACL secret key paired with `qwen.managed-agent.event-transport.access-key`. Must be set whenever `access-key` is set and left blank whenever `access-key` is blank; setting only one fails startup. Never exposed in health details or logs.",
       "zh": "可选的 RocketMQ ACL secret key，须与 `qwen.managed-agent.event-transport.access-key` 成对配置。配置了 `access-key` 时必须同时设置，未配置时必须留空；只设置其中一项会在启动时失败。不会暴露在健康检查详情或日志中。"
