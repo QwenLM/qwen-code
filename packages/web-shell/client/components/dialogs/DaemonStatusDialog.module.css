@@ -19,6 +19,7 @@
 .toolbarActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-inline-start: auto;
 }
@@ -26,6 +27,17 @@
 .updatedAt {
   color: var(--muted-foreground);
   font-size: 12px;
+}
+
+.pausedNotice {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
 }
 
 .refreshError {
@@ -41,6 +53,12 @@
   color: var(--foreground);
   font-size: 12px;
   cursor: pointer;
+}
+
+.refreshButtonActive {
+  border-color: color-mix(in srgb, var(--warning-color) 55%, var(--border));
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 10%, transparent);
 }
 
 .refreshButton:disabled {

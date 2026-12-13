@@ -488,7 +488,7 @@ const RECORDED_DEFAULTS: Record<string, unknown> = {
   'serve.channels': [],
   'serve.maxConcurrentSubSessionsPerCaller': 16,
   'serve.maxConcurrentSubSessionsTotal': 24,
-  'serve.maxSessions': 32,
+  'serve.maxSessions': 128,
   'serve.sessionPrWatch': {},
   'serve.sessionPrWatch.actions': {},
   'serve.sessionPrWatch.events': [],

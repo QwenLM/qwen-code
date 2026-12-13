@@ -42,6 +42,10 @@ export function formatDurationMs(ms: number): string {
 }
 
 export function formatBytes(bytes: number): string {
+  // Chart-oriented precision (2 decimal GB, 1 decimal MB) intentionally differs
+  // from the compact alert-facing `formatDiskBytes` in daemon-disk-copy.ts
+  // (1 decimal GB, rounded MB) used by the disk strip, card and Runtime row;
+  // aligning them would change the established memory-chart formatting.
   const kb = bytes / 1024;
   if (kb < 1) return `${Math.round(bytes)} B`;
   const mb = kb / 1024;
@@ -87,6 +91,24 @@ export function formatPathTail(path: string, segments = 2): string {
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
   if (parts.length <= segments) return trimmed;
   return parts.slice(-segments).join('/');
+}
+
+/**
+ * Shared summary-vs-full freshness arbitration for the dialog's overload
+ * source and the clipboard export, so the two surfaces cannot drift apart.
+ * Strictly newer valid timestamps win. Ties and unparseable timestamps keep
+ * the live summary unless its poll errored, in which case the full report is
+ * the last coherent reading on screen.
+ */
+export function isFullReportFresher(
+  summaryTs: number,
+  fullTs: number,
+  summaryErrored: boolean,
+): boolean {
+  const bothValid = Number.isFinite(summaryTs) && Number.isFinite(fullTs);
+  if (bothValid && fullTs > summaryTs) return true;
+  if (bothValid && summaryTs > fullTs) return false;
+  return summaryErrored;
 }
 
 export function resolveRelativeAnchorMs(

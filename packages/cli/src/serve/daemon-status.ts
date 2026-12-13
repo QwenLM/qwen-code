@@ -51,9 +51,10 @@ import {
   MAX_CHANNEL_STARTUP_FAILURE_CHANNEL_LENGTH,
 } from './channel-worker-startup-ipc.js';
 import type { ChannelWorkerGroupSnapshot } from './channel-worker-group.js';
-import type {
-  DaemonMetricsBucket,
-  DaemonSlowRouteSummary,
+import {
+  dedupeManagedRuntimesByBridge,
+  type DaemonMetricsBucket,
+  type DaemonSlowRouteSummary,
 } from './daemon-metrics-ring.js';
 import type {
   DaemonWorkspaceService,
@@ -143,6 +144,23 @@ export interface ParseDaemonStatusDetailResult {
   detail?: DaemonStatusDetail;
 }
 
+export interface ParseDaemonStatusIncludeMetricsResult {
+  ok: boolean;
+  includeMetrics?: boolean;
+}
+
+export type ParseDaemonStatusQueryResult =
+  | {
+      ok: true;
+      detail: DaemonStatusDetail;
+      includeMetrics: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+      code: 'invalid_detail' | 'invalid_metrics';
+    };
+
 export interface BuildDaemonStatusOptions {
   opts: ServeOptions;
   boundWorkspace: string;
@@ -168,6 +186,8 @@ export interface BuildDaemonStatusOptions {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
+  /** When false, omit `runtime.metrics` (`series` and `slowRoutes`). Defaults to true. */
+  includeMetrics?: boolean;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
@@ -319,6 +339,7 @@ interface DaemonStatusLimits {
   channelIdleTimeoutMs: number;
   sessionIdleTimeoutMs: number;
   sessionPromptSettledCloseGraceMs: number;
+  maxSessionsPerChild?: number | null;
   acpConnectionCap: number | null;
   acpPreAttachMaxFramesPerStream: number | null;
   acpPreAttachMaxFramesPerConnection: number | null;
@@ -575,10 +596,12 @@ interface DaemonStatusRuntimeMemory {
    * process-tree observation — channel workers and the children's own MCP
    * descendants report nothing (see `children`).
    *
-   * Sampling is gated on an active SSE/WS watcher; with no client observing,
-   * `children.sampled` falls to 0 even though children are live. The drop is
-   * not instant: after the last watcher detaches, each reading persists until
-   * it ages out of the staleness window (~30s).
+   * Sampling is driven by an active SSE/WS watcher and, under sharding, by
+   * shard selection itself (a selection that finds no fresh reading fires a
+   * refresh that warms subsequent selections). With neither, `children.sampled`
+   * falls to 0 even though children are live. The drop is not instant: after
+   * the last driver stops, each reading persists until it ages out of the
+   * staleness window (~30s).
    */
   childRssCoverage: 'active_children';
   /**
@@ -774,6 +797,44 @@ export function parseDaemonStatusDetail(
   return { ok: false };
 }
 
+export function parseDaemonStatusIncludeMetrics(
+  raw: unknown,
+): ParseDaemonStatusIncludeMetricsResult {
+  if (raw === undefined || raw === '1' || raw === 'true') {
+    return { ok: true, includeMetrics: true };
+  }
+  if (raw === '0' || raw === 'false') {
+    return { ok: true, includeMetrics: false };
+  }
+  return { ok: false };
+}
+
+export function parseDaemonStatusQuery(
+  query: Record<string, unknown>,
+): ParseDaemonStatusQueryResult {
+  const detail = parseDaemonStatusDetail(query['detail']);
+  if (!detail.ok || !detail.detail) {
+    return {
+      ok: false,
+      error: 'detail must be one of: summary, full',
+      code: 'invalid_detail',
+    };
+  }
+  const metrics = parseDaemonStatusIncludeMetrics(query['metrics']);
+  if (!metrics.ok || metrics.includeMetrics === undefined) {
+    return {
+      ok: false,
+      error: 'metrics must be one of: 0, 1, false, true',
+      code: 'invalid_metrics',
+    };
+  }
+  return {
+    ok: true,
+    detail: detail.detail,
+    includeMetrics: metrics.includeMetrics,
+  };
+}
+
 export async function buildDaemonStatusResponse(
   detail: DaemonStatusDetail,
   input: BuildDaemonStatusOptions,
@@ -887,7 +948,9 @@ export async function buildDaemonStatusResponse(
     // is excluded (dying channel); registered-but-dormant workspaces have no
     // live child, so the registered count remains unsafe to divide by. A
     // paired runtime holds up to one live child per engine.
-    const managedRuntimes = input.workspaceRegistry?.listManaged();
+    const managedRuntimes = input.workspaceRegistry
+      ? dedupeManagedRuntimesByBridge(input.workspaceRegistry.listManaged())
+      : undefined;
     const liveChildren = (runtime: WorkspaceRuntime): number =>
       runtime.bridge.liveChannelCount ??
       (runtime.bridge.isChannelLive() ? 1 : 0);
@@ -1270,6 +1333,9 @@ export async function buildDaemonStatusResponse(
       sessionIdleTimeoutMs: bridgeSnapshot.limits.sessionIdleTimeoutMs,
       sessionPromptSettledCloseGraceMs:
         bridgeSnapshot.limits.sessionPromptSettledCloseGraceMs,
+      ...(bridgeSnapshot.limits.maxSessionsPerChild !== undefined
+        ? { maxSessionsPerChild: bridgeSnapshot.limits.maxSessionsPerChild }
+        : {}),
       acpConnectionCap: acpSnapshot?.connectionCap ?? null,
       acpPreAttachMaxFramesPerStream:
         acpSnapshot !== undefined ? ACP_PRE_ATTACH_MAX_FRAMES_PER_STREAM : null,
@@ -1371,6 +1437,7 @@ export async function buildDaemonStatusResponse(
       },
       ...(input.getPerfSnapshot ? { perf: input.getPerfSnapshot() } : {}),
       ...(() => {
+        if (input.includeMetrics === false) return {};
         const slowRoutes = input.getSlowRoutes?.();
         if (!input.getMetricsSeries && slowRoutes === undefined) return {};
         return {
@@ -1472,9 +1539,22 @@ async function buildFullStatus(
       ),
     ]);
 
+  const managedRuntimes = input.workspaceRegistry?.listManaged?.();
+  const acpMounts = (acpSnapshot?.mounts ?? []).map((mount) => {
+    if (!managedRuntimes) return mount;
+    const runtime = mount.primary
+      ? managedRuntimes.find((r) => r.primary)
+      : managedRuntimes.find((r) => r.workspaceId === mount.workspaceId);
+    if (!runtime) return mount;
+    const activeAcpChildren =
+      runtime.bridge.liveChannelCount ??
+      (runtime.bridge.isChannelLive() ? 1 : 0);
+    return { ...mount, activeAcpChildren };
+  });
+
   return {
     sessions,
-    acpMounts: acpSnapshot?.mounts ?? [],
+    acpMounts,
     acpConnections: acpSnapshot?.connections ?? [],
     workspace: {
       mcp,

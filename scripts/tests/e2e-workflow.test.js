@@ -173,6 +173,23 @@ describe('TUI product evidence', () => {
       'packages/serve/src/support/utils/escape-ansi-ctrl-codes.test.ts',
       ['component', 'render'],
     ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-session.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.test.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
+      ['component'],
+    ],
+    ['packages/settings/src/utils/jsonc-editor.ts', ['component', 'input']],
+    [
+      'packages/settings/src/utils/jsonc-editor.test.ts',
+      ['component', 'input'],
+    ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
       'packages/cli/src/ui/components/shared/text-buffer.ts',
@@ -348,7 +365,7 @@ describe('TUI product evidence', () => {
     expect(outputs.reason).not.toContain(filename);
   });
 
-  it('fails the classifier on API errors but routes all downstream full steps even without outputs', async () => {
+  it('fails the classifier on API errors with sanitized status/message detail and routes all downstream full steps', async () => {
     const { outputs, core } = await impact(
       [],
       0,
@@ -356,7 +373,13 @@ describe('TUI product evidence', () => {
       new Error('API unavailable'),
     );
     expect(core.setFailed).toHaveBeenCalledOnce();
+    expect(core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (API unavailable); full acceptance requested',
+    );
     expect(outputs).toMatchObject(flags(lanes));
+    expect(outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
     for (const values of [outputs, {}]) {
       for (const [job, prefixes] of [
         [
@@ -381,6 +404,27 @@ describe('TUI product evidence', () => {
       expect(
         condition(named('parity', 'Targeted product').if, values, 'failure'),
       ).toBe(false);
+    }
+
+    const rateLimitError = Object.assign(
+      new Error('API rate limit exceeded for installation.\n\u202ESee docs'),
+      { status: 403 },
+    );
+    const rateLimited = await impact([], 0, 'pull_request', rateLimitError);
+    expect(rateLimited.core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (HTTP 403: API rate limit exceeded for installation. See docs); full acceptance requested',
+    );
+    expect(rateLimited.outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
+    for (const err of [
+      { status: 502, message: { nested: true } },
+      { status: 502, message: ' \n\u202E\t ' },
+    ]) {
+      const res = await impact([], 0, 'pull_request', err);
+      expect(res.core.setFailed).toHaveBeenCalledWith(
+        'Cannot classify a complete PR diff (HTTP 502); full acceptance requested',
+      );
     }
   });
 

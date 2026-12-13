@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -244,9 +244,11 @@ describe('no-AK integration CI wiring', () => {
       './cli/qwen-serve-routes.test.ts',
       './cli/qwen-serve-restart-recovery.test.ts',
       './cli/qwen-serve-liveness-grace.test.ts',
+      './cli/qwen-serve-linked-followup.test.ts',
       './cli/qwen-serve-scheduled-task-delete.test.ts',
       './cli/qwen-serve-session-cd.test.ts',
       './cli/qwen-serve-session-scheduled-tasks.test.ts',
+      './cli/qwen-serve-session-scan-worker.test.ts',
       './cli/qwen-serve-workspace-input-history.test.ts',
       './cli/qwen-serve-generated-ui-state.test.ts',
       './cli/qwen-serve-mod-rows.test.ts',
@@ -368,6 +370,7 @@ describe('no-AK integration CI wiring', () => {
       'cli/qwen-serve-channel-workers.test.ts': 'Runtime budget',
       'cli/qwen-serve-client-mcp.test.ts': 'Runtime budget',
       'cli/qwen-serve-live-journal-recovery.test.ts': 'Runtime budget',
+      'cli/qwen-serve-transcript-native-select.test.ts': 'Runtime budget',
       'cli/qwen-serve-web-shell-live-journal-recovery.test.ts':
         'Runtime budget',
       'cli/read_many_files.test.ts': 'Real model required',
@@ -552,7 +555,12 @@ describe('no-AK integration CI wiring', () => {
       "path: 'trusted-ci-classifier'",
     );
     expect(trustedClassifierCheckout).toContain(
-      "sparse-checkout: '.github/scripts/ci'",
+      'sparse-checkout-cone-mode: false',
+    );
+    expect(trustedClassifierCheckout).toContain('/.github/scripts/ci/');
+    expect(trustedClassifierCheckout).toContain('/packages/**/package.json');
+    expect(trustedClassifierCheckout).toContain(
+      '/integrations/**/package.json',
     );
     expect(trustedClassifierCheckout).toContain('persist-credentials: false');
     expect(trustedClassifierCheckout).not.toContain('head.sha');
@@ -663,9 +671,20 @@ describe('no-AK integration CI wiring', () => {
       'Run required no-AK integration gate',
     );
     const integrationTypecheckCommand = `npm run ${INTEGRATION_TYPECHECK_SCRIPT}`;
+    const batchHarnessCommand =
+      'node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"';
     expect(gateStep).toContain(integrationTypecheckCommand);
+    expect(gateStep).toContain(batchHarnessCommand);
     expect(gateStep).toContain(`npm run ${NO_AK_SCRIPT}`);
     expect(gateStep.indexOf(integrationTypecheckCommand)).toBeLessThan(
+      gateStep.indexOf(`npm run ${NO_AK_SCRIPT}`),
+    );
+    // getWorkflowStep returns the whole step, so the toContain above stays
+    // green if the harness moves into the shard-1 arm or above the `if`.
+    expect(gateStep.indexOf('\n          else\n')).toBeLessThan(
+      gateStep.indexOf(batchHarnessCommand),
+    );
+    expect(gateStep.indexOf(batchHarnessCommand)).toBeLessThan(
       gateStep.indexOf(`npm run ${NO_AK_SCRIPT}`),
     );
     // The job's first step publishes the run-unique HOME via GITHUB_ENV
@@ -958,7 +977,6 @@ describe('no-AK integration CI wiring', () => {
     expect(verifyTemp).toContain(
       'if: "${{ needs.classify_pr.outputs.skip_ci != \'true\' }}"',
     );
-    expect(verifyTemp).toContain('fs.realpathSync(value)');
     // The guard's decisions are asserted by executing it, below; pinning the
     // JS text here only fixes its spelling in place.
     const configureAction = readFileSync(
@@ -1264,13 +1282,6 @@ describe('no-AK integration CI wiring', () => {
   });
 });
 
-// The 8.3 alias this guard exists for (`C:\Users\RUNNER~1` realpathing to
-// `C:\Users\runneradmin`) cannot be reproduced off Windows, but every
-// decision the guard makes is a comparison between an env value and its
-// realpath — and a symlink reproduces each of those on any platform. Run the
-// real script rather than pinning its text: the case-insensitive comparison
-// below is the whole point of the step, and a substring pin cannot tell a
-// working comparison from a reverted one.
 describe('Windows temp short-alias guard', () => {
   const workflow = readFileSync(
     path.join(ROOT, '.github/workflows/ci.yml'),
@@ -1300,6 +1311,28 @@ describe('Windows temp short-alias guard', () => {
   it('extracts a runnable script from the workflow', () => {
     expect(script).toBeTruthy();
   });
+
+  it.each(['TEMP', 'TMP'])(
+    'rejects an alias that only the native resolver expands in %s',
+    (key) => {
+      const canonical = 'C:\\Users\\runneradmin\\temp';
+      const alias = 'C:\\Users\\RUNNER~1\\temp';
+      // Model the resolver results observed for an NTFS short name. A symlink
+      // alone cannot distinguish the two resolvers.
+      const resolvers = `
+        const fixtureFs = require('node:fs');
+        fixtureFs.realpathSync = (value) => value;
+        fixtureFs.realpathSync.native = () => ${JSON.stringify(canonical)};
+      `;
+      const result = spawnSync(process.execPath, ['-e', resolvers + script], {
+        env: { TEMP: canonical, TMP: canonical, [key]: alias },
+        encoding: 'utf8',
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`${key} carries a short alias`);
+    },
+  );
 
   it.runIf(process.platform === 'linux')(
     'accepts, warns, or fails on the three ways an env path can meet its realpath',

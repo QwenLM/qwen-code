@@ -66,52 +66,6 @@ main_workspaces=('@qwen-code/qwen-code' '@qwen-code/serve' '@qwen-code/qwen-code
 # The heap cap `npm run test:ci:workspaces` gives each workspace suite.
 workspace_node_options='--max-old-space-size=3072'
 
-# Every other workspace that defines test:ci, in npm's workspace order: the
-# set `npm run test:ci:workspaces` runs, minus the main lane's.
-if ! workspace_scripts="$(npm pkg get scripts.test:ci --workspaces --json)" ||
-  ! side_args="$(
-    printf '%s' "$workspace_scripts" |
-      MAIN_WORKSPACES="${main_workspaces[*]}" node -e "
-        const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-        const main = process.env.MAIN_WORKSPACES.split(' ');
-        for (const [name, script] of Object.entries(scripts)) {
-          if (typeof script !== 'string' || main.includes(name)) {
-            continue;
-          }
-          // mapfile reads one argument per line below.
-          if (/[\s\p{Cc}]/u.test(name)) {
-            console.error('A workspace name holds whitespace: ' + JSON.stringify(name));
-            process.exit(1);
-          }
-          console.log('--workspace=' + name);
-        }
-      "
-  )"; then
-  echo '::error::Could not list the workspaces that define test:ci; the error is above.'
-  exit 1
-fi
-if [ -z "$side_args" ]; then
-  # An empty list would run the root's own test:ci, every suite again.
-  echo '::error::Found no workspaces to test beside the CLI, serve, and core suites.'
-  exit 1
-fi
-mapfile -t side_workspaces <<<"$side_args"
-
-if [ -n "${SIDE_LANE_LOG:-}" ]; then
-  side_log="$SIDE_LANE_LOG"
-  if ! : > "$side_log"; then
-    echo "::error::Could not create the side lane's log file ${side_log}; running no suites."
-    exit 1
-  fi
-elif ! side_log="$(mktemp "${TMPDIR:-/tmp}/side-lane-tests.XXXXXX")"; then
-  echo "::error::Could not create the side lane's log file under ${TMPDIR:-/tmp}; running no suites."
-  exit 1
-fi
-# scripts/tests runs `npm run test:scripts:unit`, this script again: a nested
-# run that inherited the caller's log would truncate the outer side lane's,
-# replay it and remove it.
-unset SIDE_LANE_LOG
-
 # Half a Vitest worker cap, at least 1; 2 where the cap is unset or not a count.
 half_cap() {
   case "$1" in
@@ -167,6 +121,27 @@ run_suite() {
   return "$rc"
 }
 
+# The side lane replays its log late. Use Vitest's wall time, not log timestamps
+# or JUnit's sum across parallel workers. Only copy names and numeric durations.
+report_workspace_times() {
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+  awk '
+    /^> [@a-zA-Z0-9._\/-]+@[0-9][^ ]* test:ci$/ {
+      name = $2
+      sub(/@[^@]+$/, "", name)
+      next
+    }
+    name && $1 == "Duration" && $2 ~ /^[0-9]+([.][0-9]+)?m?s$/ {
+      if (!rows++) {
+        print "\n| Workspace | Vitest duration (first attempt) |"
+        print "| --- | ---: |"
+      }
+      printf "| `%s` | %s |\n", name, $2
+      name = ""
+    }
+  ' "$1" >> "$GITHUB_STEP_SUMMARY" || true
+}
+
 # Run a lane's workspace suites in ONE npm call, exactly as before, then re-run
 # only the workspaces npm names as failed when each of their reports shows no
 # failed test and only the RPC error. The first attempt keeps npm's own
@@ -186,6 +161,7 @@ run_lane_suites() {
   }
   npm run test:ci "$@" -- "${suite_args[@]}" 2>&1 | tee "$log"
   rc="${PIPESTATUS[0]}"
+  report_workspace_times "$log"
   if [ "$rc" -eq 0 ] || [ "$RPC_RETRY" = '0' ]; then
     rm -f "$log"
     return "$rc"
@@ -328,6 +304,59 @@ rpc_only_failure_text() {
 }
 
 suite_args=("$@")
+
+# The trusted base selected one standalone package. Both shards still run,
+# including the existing workspace-specific failure and RPC retry handling.
+if [ -n "${QWEN_CI_WORKSPACE:-}" ]; then
+  NODE_OPTIONS="$workspace_node_options" run_lane_suites "--workspace=$QWEN_CI_WORKSPACE"
+  exit $?
+fi
+
+# Every other workspace that defines test:ci, in npm's workspace order: the
+# set `npm run test:ci:workspaces` runs, minus the main lane's.
+if ! workspace_scripts="$(npm pkg get scripts.test:ci --workspaces --json)" ||
+  ! side_args="$(
+    printf '%s' "$workspace_scripts" |
+      MAIN_WORKSPACES="${main_workspaces[*]}" node -e "
+        const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+        const main = process.env.MAIN_WORKSPACES.split(' ');
+        for (const [name, script] of Object.entries(scripts)) {
+          if (typeof script !== 'string' || main.includes(name)) {
+            continue;
+          }
+          // mapfile reads one argument per line below.
+          if (/[\s\p{Cc}]/u.test(name)) {
+            console.error('A workspace name holds whitespace: ' + JSON.stringify(name));
+            process.exit(1);
+          }
+          console.log('--workspace=' + name);
+        }
+      "
+  )"; then
+  echo '::error::Could not list the workspaces that define test:ci; the error is above.'
+  exit 1
+fi
+if [ -z "$side_args" ]; then
+  # An empty list would run the root's own test:ci, every suite again.
+  echo '::error::Found no workspaces to test beside the CLI, serve, and core suites.'
+  exit 1
+fi
+mapfile -t side_workspaces <<<"$side_args"
+
+if [ -n "${SIDE_LANE_LOG:-}" ]; then
+  side_log="$SIDE_LANE_LOG"
+  if ! : > "$side_log"; then
+    echo "::error::Could not create the side lane's log file ${side_log}; running no suites."
+    exit 1
+  fi
+elif ! side_log="$(mktemp "${TMPDIR:-/tmp}/side-lane-tests.XXXXXX")"; then
+  echo "::error::Could not create the side lane's log file under ${TMPDIR:-/tmp}; running no suites."
+  exit 1
+fi
+# scripts/tests runs `npm run test:scripts:unit`, this script again: a nested
+# run that inherited the caller's log would truncate the outer side lane's,
+# replay it and remove it.
+unset SIDE_LANE_LOG
 
 (
   NODE_OPTIONS="$workspace_node_options" VITEST_MAX_FORKS="$side_forks" \

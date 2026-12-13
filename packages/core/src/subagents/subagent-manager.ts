@@ -1336,8 +1336,19 @@ export class SubagentManager {
     // CC's `scope: 'agent'` semantics). The runtime MCP loader still owns
     // the per-spec discriminated union validation; this only widens the set
     // of servers visible to the subagent's tool registry.
+    // Safe mode only keeps the caller-declared top-tier servers, which
+    // `runtimeContext.getMcpServers()` already narrows to; the frontmatter
+    // half is repo-shipped and must not join them.
+    const safeModeBlocksAgentMcp = runtimeContext.isSafeMode() === true;
     const hasAgentMcpServers =
-      config.mcpServers && Object.keys(config.mcpServers).length > 0;
+      !safeModeBlocksAgentMcp &&
+      config.mcpServers &&
+      Object.keys(config.mcpServers).length > 0;
+    if (safeModeBlocksAgentMcp && config.mcpServers) {
+      debugLogger.warn(
+        `Skipping per-agent MCP servers for subagent "${config.name}": safe mode disables agent-declared MCP servers`,
+      );
+    }
     if (hasAgentMcpServers) {
       const sessionServers = runtimeContext.getMcpServers() ?? {};
       // Cast: per-frontmatter specs share the same record-of-records shape as
