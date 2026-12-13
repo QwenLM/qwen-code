@@ -238,7 +238,7 @@ export const RU_PART5: Record<
   'model.useMain': 'Использовать основную модель',
   'model.disabled': 'Отключено',
   'model.setVision': 'Задать модель зрения',
-  'model.setVisionTimeout': 'Задать тайм-аут моста зрения',
+  'model.setVisionTimeout': 'Задать тайм-аут визуального моста',
   'model.invalidOption': (v) =>
     `Недопустимый параметр /model «${v?.option ?? ''}».`,
   'model.invalidVisionTimeout': (v) =>
@@ -513,6 +513,8 @@ export const RU_PART5: Record<
   'trajectory.turnPartial': (v) => `Ход ${v?.index ?? 0} (продолжение)`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} ${ruPlural(v?.requests, 'запрос', 'запроса', 'запросов')} · ${v?.tools ?? 0} ${ruPlural(v?.tools, 'инструмент', 'инструмента', 'инструментов')} · основная модель всего ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} ${ruPlural(v?.tools, 'инструмент', 'инструмента', 'инструментов')} · основная модель всего ${v?.duration ?? ''}`,
   'trajectory.request': 'Запрос модели',
   'trajectory.requestFailed': 'Запрос не выполнен',
   'trajectory.toolFailed': 'Инструмент не выполнен',
@@ -817,6 +819,7 @@ export const RU_PART5: Record<
   'environment.history': 'История коммитов',
   'environment.agents': 'Субагенты',
   'environment.unnamedAgent': (v) => `Агент (${v?.index ?? 0})`,
+  'environment.subSessions': 'Подсессии',
   'workflow.open': 'Открыть воркфлоу агента',
   'workflow.mainAgent': 'Основной агент',
   'workflow.empty': 'В этом воркфлоу нет субагентов',

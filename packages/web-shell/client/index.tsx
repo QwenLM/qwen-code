@@ -71,6 +71,24 @@ export type {
   ManagedWorkspaceArtifactReader,
 } from './components/managed/managed-tool-result-types';
 export {
+  WEB_SHELL_CAPABILITIES,
+  WEB_SHELL_SESSION_ARTIFACTS_CAPABILITY,
+  isArtifactContentReadBlocked,
+  isHttpArtifactUrl,
+  type WebShellArtifactClickHandler,
+  type WebShellArtifactContentStatus,
+  type WebShellArtifactHookContext,
+  type WebShellArtifactMetaResolver,
+  type WebShellArtifactResolvedMeta,
+  type WebShellArtifactRole,
+  type WebShellArtifactTurnAction,
+  type WebShellArtifactTurnAttribution,
+  type WebShellArtifactsListParams,
+  type WebShellArtifactsListResult,
+  type WebShellArtifactsProvider,
+  type WebShellSessionArtifact,
+} from './components/artifacts/session-artifact-contract';
+export {
   type ManagedAgentCommandOptions,
   type ManagedAgentPendingAction,
   type ManagedAgentPendingPermissionAction,

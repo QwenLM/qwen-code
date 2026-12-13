@@ -20,6 +20,7 @@ import {
   isRustTranscriptIndexDisabled,
   verifyTranscriptPrefixWithRust,
   type RustPrunedTranscriptHashMeta,
+  type RustPruneTranscriptOptions,
   type RustVerifyPrefixResult,
 } from './session-scanner.js';
 
@@ -1561,7 +1562,8 @@ export async function tryRunRustTranscriptIndexPass(params: {
   collapseTurnProjection?: boolean;
   expectedSessionId?: string;
   initialStateJson?: string;
-  onCollapsedProjection?: (rawJson: string) => void | Promise<void>;
+  checkProjectionBytes?: RustPruneTranscriptOptions['checkProjectionBytes'];
+  onCollapsedProjection?: RustPruneTranscriptOptions['onCollapsedProjection'];
   verifySnapshotStable: () => Promise<boolean>;
   signal?: AbortSignal;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
@@ -1616,6 +1618,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
       collapseTurnProjection: params.collapseTurnProjection,
       expectedSessionId: params.expectedSessionId,
       initialStateJson: params.initialStateJson,
+      checkProjectionBytes: params.checkProjectionBytes,
       onCollapsedProjection: params.onCollapsedProjection,
       chunkSize,
       ...(linearBase
@@ -1642,6 +1645,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
         await params.afterUnit(length, params.signal);
         return;
       }
+      // Keep v1 for rollback until the helper drops --compact-turn-projection without collapse.
       if (offset !== 0 || length !== 0) {
         throw new Error('invalid compact-turn batch frame');
       }

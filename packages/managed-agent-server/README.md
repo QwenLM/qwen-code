@@ -1013,6 +1013,22 @@ Legacy registrations contain only the numeric device. Ordinary startup preserves
 
 ## Embedded Runtime Broker
 
+### Retrying the first warm-up of an external Workspace
+
+If the provider reports `GONE` before the first lease, the Broker can retain a
+`RECOVERY_BLOCKED` binding with its original provision seed and resource handle.
+A status lookup only reads that row. Once the provider can verify the original
+Worker again, the authorized host can retry `warm(harnessSessionId)` for the
+same live Session. The Broker observes that placement and checks the Worker's
+identity before marking it `READY`. A conflicting identity keeps it blocked.
+
+Versioned snapshot recovery requires a lease with a previously verified
+endpoint. Without that first lease, the Broker gateway returns
+`runtime_broker_recovery_blocked` even with the latest binding version.
+Preserve the binding and check the provider's evidence for the original
+Worker before retrying. A missing binding or a retired Worker requires a
+separate diagnosis.
+
 ### Public foreground Shell admission
 
 Stored AgentDefinition Sessions keep their compiled profile and approval mode;

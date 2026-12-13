@@ -10,9 +10,11 @@ PR badges and status labels compete with desktop session titles. Touch rows alre
 
 Use the existing `SessionSortMenu` to select compact or detailed rows. Store the preference in the browser. Reset restores compact. Invalid or unavailable storage must not block switching.
 
-In `WebShellSidebar` and `SessionRowMeta`, keep the title, status and actions on the first line. Use a single metadata line for attention, PR, task markers, worktree or branch, and relative activity time (`updatedAt`, then `createdAt`). Truncate the branch first. Keep sorting independent of time display.
+In `WebShellSidebar` and `SessionRowMeta`, keep the title, status and actions on the first line. Use a single metadata line for attention, PR, task markers, worktree or branch, and relative activity time (the active sort key's stamp, falling back to `updatedAt` then `createdAt`). When a PR or branch is present, use `m`, `h` and `d` for relative time. Keep the localized text for tooltips and assistive technology. Leave standalone times, “just now” and dates unchanged. When space runs out, truncate the branch before other fields. Keep its suffix visible and retain a short prefix such as `feat/` when space permits. At 70 px or less for the branch badge, hide the decorative icon to make room for the suffix. Preserve the full name in the DOM and tooltip. Keep at least 6 px between the branch badge and the time so a filled badge never reads as colliding with the stamp. The displayed stamp follows the active sort; sort order never depends on the displayed label.
 
-Separate adjacent detailed rows with a 1 px line at 10% foreground opacity, from the title edge to 8 px before the trailing edge. Do not add height, cross group boundaries, or draw next to a selected or hovered row.
+Group the two lines with closer spacing, regular-weight PR numbers and stronger light-theme metadata contrast. Align time to the start when it appears alone and to the end otherwise.
+
+Separate adjacent detailed rows with a 1 px line at 10% foreground opacity. Start at the title edge and stop 8 px before the trailing edge on desktop or before the action column on touch. Do not add height, cross group boundaries, or draw next to a selected or hovered row.
 
 ## Acceptance
 

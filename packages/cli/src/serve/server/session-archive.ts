@@ -9,14 +9,20 @@ import path from 'node:path';
 import { isWorktreeSnapshotFileForSessionSync } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
   readCronTasks,
+  updateCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
   SessionIdCaseConflictError,
   SessionMoveError,
-  SessionService,
+} from '@qwen-code/qwen-code-core/services/session-errors.js';
+import {
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
-  updateCronTasks,
-  type DurableCronTask,
-  type SessionLocation,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import type {
+  DurableCronTask,
+  SessionLocation,
 } from '@qwen-code/qwen-code-core';
 import { unanchorDetachedSnapshotCommit } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 
@@ -602,6 +608,8 @@ export async function deleteDaemonSessions(params: {
   requireIdle?: boolean;
   assertCanMutate?: () => void;
   runtimeWorkspaceCwd?: string;
+  isClaimWorkspaceActive?: (workspaceCwd: string) => boolean;
+  workspaceRegistry?: WorkspaceRegistry;
   onError?: (entry: {
     phase: DaemonDeleteErrorPhase;
     sessionId: string;
@@ -617,6 +625,8 @@ export async function deleteDaemonSessions(params: {
     requireIdle = false,
     assertCanMutate,
     runtimeWorkspaceCwd,
+    isClaimWorkspaceActive = () => false,
+    workspaceRegistry,
     onError,
   } = params;
   const uniqueSessionIds = [
@@ -680,6 +690,11 @@ export async function deleteDaemonSessions(params: {
       const ownership = await verifyWorktreeCleanupOwnership(
         cleanupPlan,
         isSessionLive,
+        undefined,
+        [],
+        isClaimWorkspaceActive,
+        false,
+        workspaceRegistry,
       );
       if (!ownership.ok) {
         logWorktreeCleanupPreserve(sessionId, ownership.reason);
@@ -692,7 +707,23 @@ export async function deleteDaemonSessions(params: {
         if (ownership.ok) {
           try {
             assertCanMutate?.();
-            await executeWorktreeCleanup(cleanupPlan);
+            await executeWorktreeCleanup(cleanupPlan, {
+              beforePhysicalRemoval: async () => {
+                const finalOwnership = await verifyWorktreeCleanupOwnership(
+                  cleanupPlan,
+                  isSessionLive,
+                  undefined,
+                  [],
+                  isClaimWorkspaceActive,
+                  true,
+                  workspaceRegistry,
+                );
+                if (!finalOwnership.ok) {
+                  logWorktreeCleanupPreserve(sessionId, finalOwnership.reason);
+                }
+                return finalOwnership.ok;
+              },
+            });
           } catch (error) {
             // The capture and its anchor may already be committed: a cleanup
             // failure must never delete the only restorable copy of work.
