@@ -96,7 +96,17 @@ export function normalizeSource(source: string | string[]): string {
   return Array.isArray(source) ? source.join('') : source;
 }
 
-export type NotebookNumberSources = WeakMap<object, Map<string, string>>;
+export type NotebookNumberSources = Map<object, Map<string, string>>;
+
+function needsNumberTracking(content: string): boolean {
+  // Notebook numbers follow a colon, comma or opening bracket. Matches inside
+  // strings can only trigger an extra reviver pass; JSON.parse decides types.
+  const candidates = /[[:,]\s*(-?\d[\d.eE+-]*)/g;
+  for (const [, source] of content.matchAll(candidates)) {
+    if (source !== String(Number(source))) return true;
+  }
+  return false;
+}
 
 export function parseNotebook(
   content: string,
@@ -106,29 +116,30 @@ export function parseNotebook(
     content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
   const parsed = JSON.parse(
     jsonContent,
-    numberSources &&
-      function (
-        this: object,
-        key: string,
-        value: unknown,
-        context?: { source?: string },
-      ) {
-        const source = context?.source;
-        if (
-          typeof value === 'number' &&
-          source !== undefined &&
-          source !== String(value)
+    numberSources && needsNumberTracking(jsonContent)
+      ? function (
+          this: object,
+          key: string,
+          value: unknown,
+          context?: { source?: string },
         ) {
-          // Track the containing object so inserting or deleting cells cannot shift the mapping.
-          let fields = numberSources.get(this);
-          if (!fields) {
-            fields = new Map();
-            numberSources.set(this, fields);
+          const source = context?.source;
+          if (
+            typeof value === 'number' &&
+            source !== undefined &&
+            source !== String(value)
+          ) {
+            // Track the containing object so inserting or deleting cells cannot shift the mapping.
+            let fields = numberSources.get(this);
+            if (!fields) {
+              fields = new Map();
+              numberSources.set(this, fields);
+            }
+            fields.set(key, source);
           }
-          fields.set(key, source);
+          return value;
         }
-        return value;
-      },
+      : undefined,
   ) as unknown;
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Invalid notebook: expected a JSON object');
@@ -165,7 +176,8 @@ export function inferNotebookJsonFormat(content: string): NotebookJsonFormat {
 /**
  * @param numberSources To preserve numeric literals, pass the same map used by
  * `parseNotebook` and edit the parsed objects in place. Deep copies lose the
- * object identities used to look up the original literals.
+ * object identities used to look up the original literals. Numbers stored
+ * directly in arrays must keep their indices. Cell objects can move freely.
  */
 export function serializeNotebook(
   notebook: NotebookContent,
@@ -175,13 +187,14 @@ export function serializeNotebook(
   const { rawJSON } = JSON as JSON & { rawJSON(source: string): unknown };
   const serialized = JSON.stringify(
     notebook,
-    numberSources &&
-      function (this: object, key: string, value: unknown) {
-        const source = numberSources.get(this)?.get(key);
-        return source !== undefined && Object.is(value, Number(source))
-          ? rawJSON(source)
-          : value;
-      },
+    numberSources?.size
+      ? function (this: object, key: string, value: unknown) {
+          const source = numberSources.get(this)?.get(key);
+          return source !== undefined && Object.is(value, Number(source))
+            ? rawJSON(source)
+            : value;
+        }
+      : undefined,
     format.indent,
   );
   return format.trailingNewline ? `${serialized}\n` : serialized;

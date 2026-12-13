@@ -214,7 +214,7 @@ export function applyNotebookEdit(
   rawContent: string,
   params: NotebookEditToolParams,
 ): NotebookEditResult {
-  const numberSources: NotebookNumberSources = new WeakMap();
+  const numberSources: NotebookNumberSources = new Map();
   let notebook: ReturnType<typeof parseNotebook>;
   try {
     notebook = parseNotebook(rawContent, numberSources);
