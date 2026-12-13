@@ -718,3 +718,27 @@ describe('session-scan Cargo source tree digest', () => {
     },
   );
 });
+
+describe('committed session-scan helpers', () => {
+  // The helper workflow only runs when vendor paths change, so a stale binary
+  // would otherwise reach the unit lane unnoticed and silently fall back.
+  it('embed the current source digest in every shipped target', () => {
+    const expected = computeSessionScanSourceSha256(
+      DEFAULT_SESSION_SCAN_CRATE_DIR,
+    );
+    for (const target of [
+      'x64-linux',
+      'arm64-linux',
+      'riscv64-linux',
+      'arm64-darwin',
+    ]) {
+      const blob = readFileSync(
+        path.join(DEFAULT_SESSION_SCAN_CRATE_DIR, target, 'qwen-session-scan'),
+      );
+      expect(
+        blob.includes(Buffer.from(expected, 'utf8')),
+        `${target}: committed helper does not embed ${expected}`,
+      ).toBe(true);
+    }
+  });
+});

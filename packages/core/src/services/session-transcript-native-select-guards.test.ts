@@ -17,6 +17,7 @@ import {
   setSessionTranscriptExpandedPageBytesForTest,
 } from './session-transcript-reader.js';
 import {
+  isRustTranscriptSelectDisabled,
   setNativeTranscriptSelectModeHookForTest,
   setNativeTranscriptSelectSpawnForTest,
   type NativeTranscriptSelectModeEvent,
@@ -49,7 +50,10 @@ function asSpawn(
   return impl as unknown as typeof import('node:child_process').spawn;
 }
 
-const describeGuards = resolveSessionScanner() ? describe : describe.skip;
+const describeGuards =
+  resolveSessionScanner() && !isRustTranscriptSelectDisabled()
+    ? describe
+    : describe.skip;
 
 describeGuards('session-transcript-native-select admission and guards', () => {
   let tmpRoot: string;

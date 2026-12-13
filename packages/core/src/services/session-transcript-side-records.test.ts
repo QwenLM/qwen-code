@@ -18,6 +18,7 @@ import type { ChatRecord } from './chatRecordingService.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import { SessionService } from './sessionService.js';
 import { resolveSessionScanner } from './session-scanner.js';
+import { isRustTranscriptSelectDisabled } from './session-transcript-native-select.js';
 import {
   SessionTranscriptReader,
   getSessionTranscriptIndexCacheStatsForTest,
@@ -37,7 +38,8 @@ const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const CARD_A = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
 const CARD_B = 'gc_bbbbbbbbbbbbbbbbbbbbbb';
 
-const itNative = resolveSessionScanner() ? it : it.skip;
+const itNative =
+  resolveSessionScanner() && !isRustTranscriptSelectDisabled() ? it : it.skip;
 
 function makeSourceSnapshot(
   sessionId: string,

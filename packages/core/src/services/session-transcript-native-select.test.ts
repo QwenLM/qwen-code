@@ -24,6 +24,7 @@ import {
   setSessionTranscriptSelectedLineReadHookForTest,
 } from './session-transcript-reader.js';
 import {
+  isRustTranscriptSelectDisabled,
   setNativeTranscriptSelectModeHookForTest,
   setNativeTranscriptSelectSpawnForTest,
   type NativeTranscriptSelectModeEvent,
@@ -35,7 +36,7 @@ function line(record: Record<string, unknown>): string {
 
 import { resolveSessionScanner } from './session-scanner.js';
 
-describe.skipIf(!resolveSessionScanner())(
+describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
   'session-transcript-native-select parity and fail-closed fallbacks',
   () => {
     let tmpRoot: string;
