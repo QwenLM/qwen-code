@@ -650,6 +650,13 @@ export function RecentSessions({
           anyFailed = results.some((result) => result.status === 'rejected');
         }
         if (disposed) return;
+        catalogStore.rememberSessionDisplayNames(
+          allEntries.map((entry) => ({
+            sessionId: entry.session.sessionId,
+            displayName: entry.session.displayName,
+            workspaceCwd: entry.workspaceCwd ?? entry.session.workspaceCwd,
+          })),
+        );
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
         setLoading(false);

@@ -26,6 +26,7 @@ import {
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
 } from '../../constants/sessions';
+import { rememberSessionDisplayNames } from '../../session-catalog/session-catalog-store';
 import {
   getDaemonErrorCode,
   isSessionWriterBlockedCode,
@@ -232,6 +233,7 @@ export function StandaloneRecents({
         }
         loadedRef.current = true;
         setLoadedSort(sortBy);
+        rememberSessionDisplayNames(workspace.client, loaded);
         setSessions(loaded);
         setCursor(page.nextCursor);
         setLoadError(undefined);
@@ -344,6 +346,7 @@ export function StandaloneRecents({
       });
       if (loadGenerationRef.current !== generation) return;
       const appended = withoutChildren(page.sessions);
+      rememberSessionDisplayNames(workspace.client, appended);
       setSessions((current) => appendUnique(current, appended));
       // A fetched page must stay visible in full: reveal the already-loaded
       // catalog plus the appended page, rather than adding the page length to

@@ -165,7 +165,8 @@ import {
   getCurrentMode,
   getPlanExecutionMode,
   getReplayUsageSummary,
-  getSessionDisplayName,
+  getActiveSessionDisplayName,
+  getConnectedDisplayNameFields,
   mapProviderStatus,
   mapSessionContextModels,
   mapSessionContextReasoning,
@@ -3721,7 +3722,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   getTurnNotificationContent(
                     event,
                     store.getSnapshot().blocks,
-                    getSessionDisplayName(activeSession.state),
+                    getActiveSessionDisplayName(activeSession),
                   ),
                 );
               }
@@ -3768,11 +3769,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeProductSessionContext.kind === 'standalone'
                 ? getStandaloneConnectionState(activeSession.session)
                 : undefined,
-            displayName:
-              getSessionDisplayName(activeSession.state) ??
-              (current.sessionId === activeSession.sessionId
-                ? current.displayName
-                : undefined),
+            ...getConnectedDisplayNameFields(current, activeSession),
             tokenUsage:
               replayUsage.tokenUsage ??
               (current.sessionId === activeSession.sessionId
@@ -4066,7 +4063,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   ? mapSessionContextReasoning(context)
                   : current.reasoning,
               displayName:
-                getSessionDisplayName(activeSession.state) ??
+                getActiveSessionDisplayName(activeSession) ??
                 current.displayName,
               contextWindow: configSnapshotCurrent
                 ? (sessionContextWindow ?? current.contextWindow)
@@ -4854,7 +4851,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     store.getSnapshot().blocks,
                     connectionRef.current.sessionId === activeSession.sessionId
                       ? connectionRef.current.displayName
-                      : getSessionDisplayName(activeSession.state),
+                      : getActiveSessionDisplayName(activeSession),
                   );
                 });
               }
