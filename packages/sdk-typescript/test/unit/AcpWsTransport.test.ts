@@ -491,6 +491,198 @@ describe('AcpWsTransport', () => {
       const res = await pendingPrompt;
       await expect(res.json()).resolves.toEqual({ stopReason: 'end_turn' });
     });
+
+    it('negotiates async subprotocols via getProtocols and routes Client-MCP frames', async () => {
+      const originalWebSocket = globalThis.WebSocket;
+      let capturedProtocols: unknown;
+      const sent: string[] = [];
+      let socketInstance: {
+        onmessage: ((event: { data: string }) => void) | null;
+      } | null = null;
+      class ProtocolFakeWebSocket {
+        static readonly OPEN = 1;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((event: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+
+        constructor(_url: string, protocols?: unknown) {
+          capturedProtocols = protocols;
+          // eslint-disable-next-line @typescript-eslint/no-this-alias
+          socketInstance = this;
+          queueMicrotask(() => this.onopen?.());
+        }
+
+        send(payload: string) {
+          sent.push(payload);
+          const frame = JSON.parse(payload) as Record<string, unknown>;
+          if (
+            frame['method'] === 'initialize' &&
+            typeof frame['id'] === 'number'
+          ) {
+            queueMicrotask(() =>
+              this.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: frame['id'],
+                  result: {
+                    protocolVersion: 1,
+                    agentCapabilities: {
+                      _meta: { qwen: { clientMcpOverWs: true } },
+                    },
+                  },
+                }),
+              }),
+            );
+          }
+        }
+
+        close() {
+          this.onclose?.();
+        }
+      }
+      Object.defineProperty(globalThis, 'WebSocket', {
+        configurable: true,
+        value: ProtocolFakeWebSocket,
+      });
+
+      const mcpFrames: Record<string, unknown>[] = [];
+      const getProtocols = vi.fn(async () => [
+        'qwen-ws',
+        'qwen-bearer.ticket-xyz',
+      ]);
+      const transport = new AcpWsTransport(
+        'ws://managed/acp',
+        undefined,
+        vi.fn(async () => synthesizeResponse(404, {})),
+        {
+          getProtocols,
+          onMcpFrame: (frame) => mcpFrames.push(frame),
+        },
+      );
+      try {
+        expect(
+          transport.sendMcpFrame({
+            type: 'mcp_register',
+            server: 'local-files',
+          }),
+        ).toBe(false);
+        const capRes = await transport.fetch('http://managed/capabilities', {
+          method: 'GET',
+        });
+        expect(capRes.status).toBe(200);
+        expect(getProtocols).toHaveBeenCalledOnce();
+        expect(capturedProtocols).toEqual([
+          'qwen-ws',
+          'qwen-bearer.ticket-xyz',
+        ]);
+
+        expect(
+          transport.sendMcpFrame({
+            type: 'mcp_register',
+            server: 'local-files',
+            sessionId: 'sess-1',
+          }),
+        ).toBe(true);
+        expect(JSON.parse(sent.at(-1)!)).toEqual({
+          type: 'mcp_register',
+          server: 'local-files',
+          sessionId: 'sess-1',
+        });
+
+        socketInstance!.onmessage?.({
+          data: JSON.stringify({
+            type: 'mcp_registered',
+            server: 'local-files',
+            toolCount: 4,
+          }),
+        });
+        expect(mcpFrames).toEqual([
+          { type: 'mcp_registered', server: 'local-files', toolCount: 4 },
+        ]);
+      } finally {
+        transport.dispose();
+        Object.defineProperty(globalThis, 'WebSocket', {
+          configurable: true,
+          value: originalWebSocket,
+        });
+      }
+    });
+
+    it('passes synchronous subprotocols from getProtocols in browser environments', async () => {
+      const originalWebSocket = globalThis.WebSocket;
+      const originalWindow = Object.getOwnPropertyDescriptor(
+        globalThis,
+        'window',
+      );
+      let capturedProtocols: unknown;
+      class BrowserFakeWebSocket {
+        static readonly OPEN = 1;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((event: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+
+        constructor(_url: string, protocols?: unknown) {
+          capturedProtocols = protocols;
+          queueMicrotask(() => this.onopen?.());
+        }
+
+        send(payload: string) {
+          const frame = JSON.parse(payload) as { id?: number };
+          if (typeof frame.id === 'number') {
+            queueMicrotask(() =>
+              this.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: frame.id,
+                  result: { protocolVersion: 1 },
+                }),
+              }),
+            );
+          }
+        }
+
+        close() {
+          this.onclose?.();
+        }
+      }
+      Object.defineProperty(globalThis, 'WebSocket', {
+        configurable: true,
+        value: BrowserFakeWebSocket,
+      });
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { document: {} },
+      });
+
+      const transport = new AcpWsTransport(
+        'ws://daemon/acp',
+        undefined,
+        vi.fn(async () => synthesizeResponse(404, {})),
+        { getProtocols: () => ['qwen-ws', 'qwen-bearer.browser-ticket'] },
+      );
+      try {
+        await transport.fetch('http://daemon/capabilities', { method: 'GET' });
+        expect(capturedProtocols).toEqual([
+          'qwen-ws',
+          'qwen-bearer.browser-ticket',
+        ]);
+      } finally {
+        transport.dispose();
+        Object.defineProperty(globalThis, 'WebSocket', {
+          configurable: true,
+          value: originalWebSocket,
+        });
+        if (originalWindow) {
+          Object.defineProperty(globalThis, 'window', originalWindow);
+        } else {
+          Reflect.deleteProperty(globalThis, 'window');
+        }
+      }
+    });
   });
 
   // ---- dispose() --------------------------------------------------------

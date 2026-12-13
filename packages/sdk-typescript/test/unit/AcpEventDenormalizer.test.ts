@@ -143,6 +143,53 @@ describe('denormalizeAcpNotification', () => {
     expect(event?.type).toBe('replay_complete');
   });
 
+  it('preserves sessionId across Managed Agent _qwen/notify shapes', () => {
+    const resolved = denormalizeAcpNotification({
+      jsonrpc: '2.0',
+      method: '_qwen/notify',
+      params: {
+        kind: 'permission_resolved',
+        data: { requestId: 'act-1', sessionId: 'sess-1', state: 'approved' },
+      },
+    });
+    expect(resolved?.type).toBe('permission_resolved');
+    expect(resolved?.data).toEqual({
+      requestId: 'act-1',
+      sessionId: 'sess-1',
+      state: 'approved',
+    });
+
+    const streamErr = denormalizeAcpNotification({
+      jsonrpc: '2.0',
+      method: '_qwen/notify',
+      params: {
+        kind: 'stream_error',
+        sessionId: 'sess-1',
+        error: 'The ACP session stream encountered an internal error.',
+      },
+    });
+    expect(streamErr?.type).toBe('stream_error');
+    expect(streamErr?.data).toMatchObject({
+      sessionId: 'sess-1',
+      error: 'The ACP session stream encountered an internal error.',
+    });
+
+    const outerSessionId = denormalizeAcpNotification({
+      jsonrpc: '2.0',
+      method: '_qwen/notify',
+      params: {
+        kind: 'session_closed',
+        sessionId: 'sess-2',
+        data: { reason: 'archived' },
+      },
+    });
+    expect(outerSessionId?.type).toBe('session_closed');
+    expect(outerSessionId?.data).toEqual({
+      reason: 'archived',
+      sessionId: 'sess-2',
+    });
+  });
+
   it('converts workspace-scoped snake_case methods', () => {
     const notification: JsonRpcNotification = {
       jsonrpc: '2.0',

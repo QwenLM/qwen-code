@@ -120,7 +120,10 @@ import {
   mountWebShellSpaFallback,
 } from './web-shell-static.js';
 import {
+  forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
+  isManagedAcpUpgradePath,
+  isManagedAcpUpgradeRequest,
   isManagedTerminalUpgradePath,
   mountManagedLocalWeb,
   parseManagedLocalJavaUrl,
@@ -4600,20 +4603,36 @@ export function createServeApp(
     ...(managedLocalJava
       ? {
           managedTerminalUpgrade: {
-            matches: isManagedTerminalUpgradePath,
+            matches: (rawPath: string) =>
+              isManagedTerminalUpgradePath(rawPath) ||
+              isManagedAcpUpgradePath(rawPath, false),
             forward: (
               req: IncomingMessage,
               socket: Duplex,
               head: Buffer,
               tracked: Set<Duplex>,
-            ) =>
-              forwardManagedTerminalUpgrade(
-                managedLocalJava,
-                req,
-                socket,
-                head,
-                tracked,
-              ),
+            ) => {
+              const rawPath = (req.url ?? '').split('?')[0] ?? '';
+              if (isManagedTerminalUpgradePath(rawPath)) {
+                forwardManagedTerminalUpgrade(
+                  managedLocalJava,
+                  req,
+                  socket,
+                  head,
+                  tracked,
+                );
+              } else if (isManagedAcpUpgradeRequest(req, false)) {
+                forwardManagedAcpUpgrade(
+                  managedLocalJava,
+                  req,
+                  socket,
+                  head,
+                  tracked,
+                );
+              } else {
+                socket.destroy();
+              }
+            },
           },
         }
       : {}),
