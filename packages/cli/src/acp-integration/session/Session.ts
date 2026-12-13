@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -523,6 +524,10 @@ import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
 import { escapeJsonTagCharacters } from '@qwen-code/qwen-code-core/utils/formatters.js';
 import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from '@qwen-code/qwen-code-core/tools/sub-session-query.js';
+import {
   READ_SESSION_TOOL_NAME,
   ReadSessionTool,
   resolveSessionReferences,
@@ -631,10 +636,10 @@ import {
   buildPermissionRequestContent,
   interactionMetaFields,
   type PermissionPersistencePolicy,
-  requestPermissionWithAbort,
   resolvePermissionOutcome,
   toPermissionOptions,
 } from './permissionUtils.js';
+import { SessionPermissionQueue } from './session-permission-queue.js';
 import {
   DaemonTodoStopGuard,
   type TodoStopGuardContinuation,
@@ -645,6 +650,7 @@ import {
   readPromptSource,
 } from './daemon-prompt-context.js';
 import { subSessionCreateParams } from './sub-session-request.js';
+import { createSubSessionQuerier } from './session-sub-session-querier.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
@@ -2034,14 +2040,13 @@ function collectMcpServerMentionRefs(
 }
 
 /**
- * Register `create_sub_session` on a daemon session's tool registry — the one
- * registry the core-side gate in `Config.createToolRegistry` cannot cover,
- * because `config.initialize()` builds it before the {@link Session}
- * constructor wires the sub-session spawner. Registries built later (sub-agent
- * / override rebuilds) pick the tool up from that gate instead;
+ * Register sub-session tools on the one registry the core-side gate in
+ * `Config.createToolRegistry` cannot cover: `config.initialize()` builds it
+ * before the {@link Session} constructor wires the daemon callbacks. Later
+ * registries (sub-agent / override rebuilds) pick them up from that gate;
  * `copyDiscoveredToolsFrom` never carries built-ins.
  *
- * Gated on the spawner being wired: only daemon-backed sessions wire it (see
+ * Only daemon-backed sessions wire these callbacks (see
  * {@link Session.#registerSubSessionSpawner}). A standalone `--acp` session's
  * peer is the editor, which does not implement the bridge's `qwen/control/*`
  * methods — declaring the tool there would only advertise an action whose
@@ -2058,41 +2063,31 @@ function collectMcpServerMentionRefs(
 export async function registerCreateSubSessionTool(
   config: Config,
 ): Promise<void> {
-  if (!config.getSubSessionSpawner()) {
-    return;
+  const tools = [
+    ...(config.getSubSessionSpawner() ? [CreateSubSessionTool] : []),
+    ...(config.getSubSessionQuerier()
+      ? [ListSubSessionsTool, WaitSubSessionsTool]
+      : []),
+  ];
+  if (!tools.length) return;
+  const pm = config.getPermissionManager();
+  const registry = config.getToolRegistry();
+  let changed = false;
+  for (const Tool of tools) {
+    const status = await pm?.getToolRegistrationStatus(Tool.Name);
+    if (status === 'disabled') continue;
+    changed = true;
+    if (status === 'deferred')
+      registry.registerPermissionDeferredFactory(
+        Tool.Name,
+        async () => new Tool(config),
+      );
+    else registry.registerTool(new Tool(config));
   }
-  const permissionManager = config.getPermissionManager();
-  const registrationStatus = permissionManager
-    ? await permissionManager.getToolRegistrationStatus(
-        ToolNames.CREATE_SUB_SESSION,
-      )
-    : 'registered';
-  if (registrationStatus === 'disabled') {
-    return;
-  }
-  const toolRegistry = config.getToolRegistry();
-  if (registrationStatus === 'deferred') {
-    toolRegistry.registerPermissionDeferredFactory(
-      ToolNames.CREATE_SUB_SESSION,
-      async () => new CreateSubSessionTool(config),
-    );
-    await config.getLlmClient().setTools();
-    return;
-  }
-  toolRegistry.registerTool(new CreateSubSessionTool(config));
-  // The registration lands after `config.initialize()` → `startChat()` already
-  // snapshotted the chat's tool declarations, and the tool is deferred — so it
-  // stays filtered out of the declarations until revealed. Reveal it and
-  // refresh the snapshot so the model is actually offered the tool this
-  // session. Pin the reveal so a `/clear`-style `startChat` re-run
-  // re-declares it: the startup preload that would otherwise restore it is
-  // all-or-nothing on a schema-size budget (and off entirely when the
-  // operator threshold is ≤ 0 / non-finite), so an unpinned reveal would
-  // silently drop the tool from the declarations on the first `/clear` in
-  // those configurations.
-  toolRegistry.revealDeferredTool(ToolNames.CREATE_SUB_SESSION);
-  toolRegistry.pinDeferredToolReveal(ToolNames.CREATE_SUB_SESSION);
-  await config.getLlmClient().setTools();
+  if (!changed) return;
+  const llmClient = config.getLlmClient();
+  await llmClient.setTools();
+  await llmClient.refreshStartupContextReminder?.();
 }
 
 export interface AvailableCommandsSnapshot {
@@ -2613,6 +2608,7 @@ export class Session implements SessionContext {
   private restoredAskUserQuestionSkipPersistence = false;
 
   // Implement SessionContext interface
+  usageHistory: UsageHistory;
   readonly sessionId: string;
   private mods?: AcpModSession;
   private modsInstalled = false;
@@ -2625,13 +2621,13 @@ export class Session implements SessionContext {
   private readonly restoredHistoryGaps?: HistoryGap[];
   private historySnapshotBoundary?: { hash: string; prefixLength: number };
   /**
-   * Tail of this session's permission queue. The serialization unit is the
+   * This session's permission queue. The serialization unit is the
    * session, not the `AgentSideConnection`: one daemon child owns a single
    * connection that every session on it multiplexes onto, so a connection-wide
    * queue makes unrelated sessions inherit the wait behind a question nobody
    * is going to answer. Mirrors `promptQueue`, which is per session bridge-side.
    */
-  private permissionRequestTail: Promise<void> = Promise.resolve();
+  private permissionQueue = new SessionPermissionQueue();
 
   constructor(
     id: string,
@@ -2666,6 +2662,7 @@ export class Session implements SessionContext {
       effort: ReasoningEffort,
     ) => Promise<void>,
   ) {
+    this.usageHistory = new UsageHistory(config, id);
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
     // Config releases the restore projection after this Session is created.
@@ -2870,7 +2867,9 @@ export class Session implements SessionContext {
    */
   rebindGoalRuntimeForNewSession(): void {
     if (this.disposed || this.closing) return;
-    this.requestLifecycleSessionId = this.config.getSessionId();
+    const sessionId = this.config.getSessionId();
+    this.requestLifecycleSessionId = sessionId;
+    this.usageHistory = new UsageHistory(this.config, sessionId);
     this.goalRuntimeUnsubscribe?.();
     this.goalRuntimeUnsubscribe = undefined;
     this.goalHostUnbind?.();
@@ -3492,7 +3491,11 @@ export class Session implements SessionContext {
     ]);
 
     try {
-      const response = await this.#requestPermissionQueued(params, signal);
+      const response = await this.#requestPermissionQueued(
+        params,
+        signal,
+        approval.subagentId,
+      );
       const outcome = resolvePermissionOutcome(
         response,
         offeredPermissionOptions,
@@ -4166,6 +4169,7 @@ export class Session implements SessionContext {
         throw error;
       }
     };
+    this.config.setSubSessionQuerier(createSubSessionQuerier(request));
     this.config.setSubSessionSpawner(
       async (req) => {
         const resp = await request(
@@ -4188,6 +4192,9 @@ export class Session implements SessionContext {
         }
         return {
           sessionId: resp['sessionId'],
+          ...(typeof resp['taskId'] === 'string' && resp['taskId']
+            ? { taskId: resp['taskId'] }
+            : {}),
           ...(typeof resp['worktreePath'] === 'string'
             ? { worktreePath: resp['worktreePath'] }
             : {}),
@@ -5438,6 +5445,7 @@ export class Session implements SessionContext {
     this.unsubscribeChatRecordingFailure?.();
     this.unsubscribeChatRecordingFailure = undefined;
     this.config.setSubSessionSpawner(undefined);
+    this.config.setSubSessionQuerier(undefined);
     this.config.setCurrentSessionScheduledTaskCreator(undefined);
     this.config
       .getWorkflowRunRegistry?.()
@@ -7996,6 +8004,9 @@ export class Session implements SessionContext {
               }
             }
 
+            if (isNewUserPrompt)
+              this.usageHistory.beginTurn(promptId, daemonPromptId);
+            if (isRetry) this.usageHistory.mark('retry');
             userTurn.fileHistory = { promptId };
 
             if (
@@ -15733,35 +15744,13 @@ export class Session implements SessionContext {
   #requestPermissionQueued(
     params: RequestPermissionRequest,
     signal: AbortSignal,
+    agentId?: string,
   ): Promise<RequestPermissionResponse> {
-    params = this.#withPermissionTurn(params);
-    const prior = this.permissionRequestTail;
-    const transportRequest = prior.then(() =>
-      signal.aborted
-        ? requestPermissionWithAbort(this.client, params, signal)
-        : this.client.requestPermission(params),
-    );
-    // Advance the queue when the transport settles OR when the caller's
-    // signal aborts — an orphaned RPC must not wedge later requests.
-    let abortListener: (() => void) | undefined;
-    const tail = Promise.race([
-      transportRequest.then(
-        () => undefined,
-        () => undefined,
-      ),
-      new Promise<void>((resolve) => {
-        if (signal.aborted) return resolve();
-        abortListener = () => resolve();
-        signal.addEventListener('abort', abortListener, { once: true });
-      }),
-    ]).finally(() => {
-      if (abortListener) signal.removeEventListener('abort', abortListener);
-    });
-    this.permissionRequestTail = tail;
-    return requestPermissionWithAbort(
-      { requestPermission: () => transportRequest },
-      params,
+    return this.permissionQueue.run(
+      this.client,
+      this.#withPermissionTurn(params),
       signal,
+      this.usageHistory.beginWait(agentId),
     );
   }
 
@@ -16009,6 +15998,8 @@ export class Session implements SessionContext {
       }
       throw error;
     }
+    if (previousModelId && previousModelId !== effectiveModelId)
+      this.usageHistory.mark('modelChange');
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault,
     });

@@ -1830,7 +1830,7 @@ class ManagedAgentMySqlIT {
                                     assertThat(error.getCode())
                                             .isEqualTo("session_operation_active"));
         }
-        assertThat(store.findDeliverableOperations(Long.MAX_VALUE, 1000))
+        assertThat(store.findDeliverableOperations(1000))
                 .extracting(target -> target.operationId())
                 .contains(close.operationId());
         OperationRecord claimed =
