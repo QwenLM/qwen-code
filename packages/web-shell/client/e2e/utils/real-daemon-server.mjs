@@ -4,6 +4,8 @@
 // and streams SSE itself; the browser drives the real UI. No Playwright route
 // mocks — only the external LLM endpoint is stubbed at the wire.
 import { spawn } from 'node:child_process';
+import process from 'node:process';
+import { setTimeout } from 'node:timers';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
@@ -144,7 +146,7 @@ export async function startRealDaemon({ markdown, port }) {
   while (Date.now() < deadline) {
     if (child.exitCode !== null) break;
     try {
-      const res = await fetch(`${baseUrl}/capabilities`);
+      const res = await globalThis.fetch(`${baseUrl}/capabilities`);
       if (res.ok) {
         ready = true;
         break;
@@ -164,7 +166,7 @@ export async function startRealDaemon({ markdown, port }) {
   // the daemon itself writes the transcript and streams SSE; the browser then
   // only renders. Avoids composer/contenteditable input variability.
   const sessionId = randomUUID();
-  const createRes = await fetch(`${baseUrl}/session`, {
+  const createRes = await globalThis.fetch(`${baseUrl}/session`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -181,13 +183,16 @@ export async function startRealDaemon({ markdown, port }) {
     rmSync(root, { recursive: true, force: true });
     throw new Error(`create session failed: ${createRes.status}`);
   }
-  const promptRes = await fetch(`${baseUrl}/session/${sessionId}/prompt`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      prompt: [{ type: 'text', text: 'Show the benchmark table.' }],
-    }),
-  });
+  const promptRes = await globalThis.fetch(
+    `${baseUrl}/session/${sessionId}/prompt`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: [{ type: 'text', text: 'Show the benchmark table.' }],
+      }),
+    },
+  );
   if (!promptRes.ok) {
     child.kill('SIGKILL');
     stub.close();
