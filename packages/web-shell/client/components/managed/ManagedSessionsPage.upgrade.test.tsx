@@ -125,7 +125,9 @@ describe('ManagedSessionsPage deployment upgrade', () => {
   });
 
   it('disables upgrade actions while non-interactive and enables them when interactive', async () => {
-    fetch.mockResolvedValue(
+    // Each mount reads the status once; a shared Response body would be
+    // consumed by the first read and hide the second mount's control.
+    fetch.mockImplementation(async () =>
       Response.json({
         current: '1',
         available: '2',
@@ -145,6 +147,17 @@ describe('ManagedSessionsPage deployment upgrade', () => {
     await render({ ...props, interactive: true });
     expect(dialogButton('Check for updates')!.disabled).toBe(false);
     expect(dialogButton('Confirm downtime and upgrade')!.disabled).toBe(false);
+    // The session layout's mount site must bind actionsEnabled the same way.
+    await render({
+      navigationTarget: undefined,
+      sessionId: 's1',
+      enableDeploymentUpgrade: true,
+      interactive: false,
+    });
+    await act(async () => {});
+    await act(async () => upgradeTrigger()!.click());
+    expect(dialogButton('Check for updates')!.disabled).toBe(true);
+    expect(dialogButton('Confirm downtime and upgrade')!.disabled).toBe(true);
   });
 
   it('reports upgrade success even if interactive turns false mid-upgrade', async () => {

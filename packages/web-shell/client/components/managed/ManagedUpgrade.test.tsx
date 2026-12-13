@@ -73,6 +73,7 @@ const apply = 'Confirm downtime and upgrade';
 
 it.each([
   Response.json(idle, { status: 403 }),
+  Response.json(idle, { status: 503 }),
   new Response(JSON.stringify(idle)),
   Response.json({ ...idle, phase: 'unsupported' }),
   Response.json({ ...idle, available: 2 }),
@@ -85,6 +86,25 @@ it.each([
   await tick();
   expect(container.childElementCount).toBe(0);
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('accepts a JSON status with a charset parameter', async () => {
+  request.mockResolvedValueOnce(
+    new Response(JSON.stringify(idle), {
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    }),
+  );
+  await mount();
+  expect(container.querySelector('button')!.textContent).toBe(
+    'Managed upgrade',
+  );
+});
+
+it('shows the up-to-date line when no release is staged', async () => {
+  request.mockResolvedValueOnce(Response.json({ ...idle, available: null }));
+  await open();
+  expect(portal.textContent).toContain('Up to date');
+  expect(button(apply)).toBeUndefined();
 });
 
 it('checks before confirmation and polls only for the accepted target, ignoring stale successes', async () => {
@@ -281,6 +301,67 @@ it.each([200, 409, null])(
   },
 );
 
+it('allows a fresh apply after a rejected one is manually re-checked', async () => {
+  request
+    .mockResolvedValueOnce(Response.json(idle))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json(idle))
+    .mockResolvedValueOnce(new Response(null, { status: 202 }))
+    .mockImplementation(async () =>
+      Response.json({
+        ...idle,
+        available: null,
+        phase: 'install',
+        target: '2',
+      }),
+    );
+  await open();
+  await act(async () => button(apply)!.click());
+  expect(portal.textContent).toContain('not confirmed');
+  await act(async () => button('Check for updates')!.click());
+  await act(async () => button(apply)!.click());
+  expect(
+    request.mock.calls.filter(([, init]) => init?.method === 'POST'),
+  ).toHaveLength(2);
+});
+
+it('resets the mismatch budget when the accepted job is observed again', async () => {
+  const other = () =>
+    Response.json({ ...succeeded, current: '3', target: '3' });
+  request
+    .mockResolvedValueOnce(
+      Response.json({
+        ...idle,
+        available: null,
+        phase: 'install',
+        target: '2',
+      }),
+    )
+    .mockResolvedValueOnce(other())
+    .mockResolvedValueOnce(other())
+    .mockResolvedValueOnce(other())
+    .mockResolvedValueOnce(
+      Response.json({
+        ...idle,
+        available: null,
+        phase: 'install',
+        target: '2',
+      }),
+    )
+    .mockImplementation(other);
+  await open();
+  for (let i = 0; i < 3; i++) await tick();
+  expect(portal.textContent).toContain('Waiting for upgrade status');
+  await tick();
+  expect(portal.textContent).toContain('install · 2');
+  for (let i = 0; i < 3; i++) await tick();
+  expect(portal.textContent).toContain('Waiting for upgrade status');
+  expect(portal.textContent).not.toContain('not confirmed');
+  await tick();
+  expect(portal.textContent).toContain('not confirmed');
+  expect(request).toHaveBeenCalledTimes(9);
+});
+
 it('reports the accepted success even when release discovery failed (R2-6)', async () => {
   request
     .mockResolvedValueOnce(Response.json(idle))
@@ -327,7 +408,9 @@ it('renders the dialog with both actions disabled when actionsEnabled is false',
 });
 
 it('continues polling a running upgrade when actions are disabled', async () => {
-  request.mockResolvedValue(
+  // A shared Response body is consumed by the first read; every later read
+  // needs a fresh one or the running phase is never actually observed.
+  request.mockImplementation(async () =>
     Response.json({ ...idle, available: null, phase: 'install', target: '2' }),
   );
   await mount({ actionsEnabled: false });
@@ -336,8 +419,14 @@ it('continues polling a running upgrade when actions are disabled', async () => 
   );
   await tick();
   expect(request).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('button')!.textContent).toBe(
+    'Managed upgrade · …',
+  );
   await tick();
   expect(request).toHaveBeenCalledTimes(3);
+  expect(container.querySelector('button')!.textContent).toBe(
+    'Managed upgrade · …',
+  );
 });
 
 it('aborts an in-flight read on unmount and stops polling', async () => {

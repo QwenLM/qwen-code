@@ -592,10 +592,20 @@ test('ships systemd units with the documented kill modes', async () => {
   // The upgrade socket is root-only, and the coordinator binds to it.
   assert.match(upgradeSocket, /^SocketMode=0660$/m);
   assert.match(upgradeSocket, /^SocketUser=root$/m);
+  assert.match(upgradeSocket, /^SocketGroup=root$/m);
+  assert.match(
+    upgradeSocket,
+    /^ListenStream=\/run\/qwen-managed-upgrade\.sock$/m,
+  );
   assert.match(upgradeSocket, /^RemoveOnStop=yes$/m);
   assert.match(upgradeService, /^Requires=qwen-managed-upgrade\.socket$/m);
   assert.match(upgradeService, /^After=qwen-managed-upgrade\.socket$/m);
+  assert.match(upgradeService, /^StateDirectory=qwen-managed-upgrade$/m);
   assert.match(upgradeService, /^StateDirectoryMode=0700$/m);
+  assert.match(
+    upgradeService,
+    /^EnvironmentFile=\/etc\/qwen-managed-agent\/upgrade\.env$/m,
+  );
   assert.match(
     upgradeService,
     /^ExecStart=\/usr\/bin\/node \/usr\/local\/lib\/qwen-managed-upgrade\/managed-web-upgrade\.mjs$/m,

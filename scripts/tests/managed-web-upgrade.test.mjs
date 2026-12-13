@@ -3,7 +3,13 @@ import childProcess, { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -96,6 +102,10 @@ async function fixture(t, settings = {}) {
         }),
       getApply: (auth = admin) => fetch(base + '/apply', { headers: auth }),
       calls: () => calls,
+      file: options.file,
+      setCurrent: (value) => {
+        current = value;
+      },
       gate,
       start,
     };
@@ -124,6 +134,14 @@ test('only the proxy admin can request a same-origin staged upgrade', async (t) 
       .status,
     403,
   );
+  assert.equal(
+    (await api.apply(undefined, { ...headers, 'content-type': 'text/plain' }))
+      .status,
+    403,
+  );
+  const noOrigin = { ...headers };
+  delete noOrigin.origin;
+  assert.equal((await api.apply(undefined, noOrigin)).status, 403);
   assert.equal((await api.apply('../old')).status, 409);
   assert.equal(api.calls(), 0);
 });
@@ -173,6 +191,55 @@ test('a stale installed version persists failure and prevents replay', async (t)
   assert.equal((await (await api.status()).json()).phase, 'failed');
   assert.equal((await (await api.start()).apply()).status, 409);
   assert.equal(api.calls(), 1);
+});
+
+test('a null-version apply after success is refused without locking out', async (t) => {
+  const api = await fixture(t);
+  assert.equal((await api.apply()).status, 202);
+  api.gate.resolve();
+  assert.equal((await (await api.status()).json()).phase, 'succeeded');
+  const before = readFileSync(api.file, 'utf8');
+  // available is null now: only the !available clause can refuse this.
+  assert.equal((await api.apply(null)).status, 409);
+  assert.equal(api.calls(), 1);
+  assert.equal(readFileSync(api.file, 'utf8'), before);
+});
+
+test('a corrupt state file refuses startup instead of resetting silently', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'upgrade-corrupt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'state.json');
+  writeFileSync(file, '{not json');
+  assert.throws(
+    () =>
+      createUpgradeServer({
+        origin,
+        file,
+        inspect: async () => ({ current: '1.0.0', available: null }),
+        upgrade: async () => {},
+      }),
+    SyntaxError,
+  );
+});
+
+test('a rolled-back installation refuses the discovery-recovery fallback', async (t) => {
+  let scans = 0;
+  const api = await fixture(t, {
+    beforeInspect() {
+      if (++scans > 1) throw new Error('discovery broken');
+    },
+  });
+  assert.equal((await api.apply()).status, 202);
+  api.gate.resolve();
+  assert.deepEqual(await (await api.status()).json(), {
+    current: '1.1.0',
+    target: '1.1.0',
+    phase: 'succeeded',
+    available: null,
+    discoveryFailed: true,
+  });
+  api.setCurrent('1.0.0');
+  assert.equal((await api.status()).status, 503);
 });
 
 test('a later broken candidate does not poison a completed job', async (t) => {
@@ -401,9 +468,19 @@ PASS   unit-files     unchanged
       ),
       'utf8',
     );
-    const block = /^const running = \[([^\]]*)\];/m.exec(source);
-    assert.ok(block, 'client declares the running array at line start');
-    const client = [...block[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    // Tolerate a type annotation or `as const` on the declaration, and
+    // ignore comments inside the array so they cannot join the vocabulary.
+    const pattern =
+      /^const running(?:\s*:\s*[^=]+)? = \[([^\]]*)\](?: as const)?;/m;
+    const block = pattern.exec(source);
+    assert.ok(
+      block,
+      `client declares the running array at line start: ${pattern}`,
+    );
+    const body = block[1]
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '');
+    const client = [...body.matchAll(/'([^']+)'/g)].map((m) => m[1]);
 
     // Observe what the server actually persists: the state file at the first
     // report still holds the acceptance save, and each report is followed by
