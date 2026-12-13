@@ -1783,7 +1783,11 @@ export interface ServeWorkspaceHooksStatus {
   allHooksDisabled?: boolean;
   /** Scope supplying the effective boolean, including an explicit false. */
   allHooksDisabledScope?: 'user' | 'workspace' | 'system' | 'systemDefaults';
-  /** Union of `hooks.disabled` keys across settings scopes (dedup, ordered). */
+  /**
+   * Union of `hooks.disabled` keys across settings scopes (dedup, ordered).
+   * Internal write/provenance state only: the raw keys may embed an expanded
+   * matcher, so HTTP responses always withhold the list.
+   */
   disabledHookKeys?: string[];
   /** Entries whose static health is `broken`. */
   brokenCount?: number;

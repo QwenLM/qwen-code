@@ -169,6 +169,7 @@ export interface DaemonWorkspaceHooksStatus {
   errors?: DaemonStatusCell[];
   allHooksDisabled?: boolean;
   allHooksDisabledScope?: 'user' | 'workspace' | 'system' | 'systemDefaults';
+  /** Internal provenance only; the daemon always withholds it on the wire. */
   disabledHookKeys?: string[];
   brokenCount?: number;
   writable?: boolean;

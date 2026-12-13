@@ -24,7 +24,6 @@ export const hooksManagementStatus = {
   writable: true,
   disabled: false,
   allHooksDisabled: false,
-  disabledHookKeys: ['v1:Stop:*:off1'],
   brokenCount: 2,
   hooks: [
     {
