@@ -331,9 +331,11 @@ The expert review that approved this PR left three non-blocking notes. All three
 
 ### Round-10 validation counts
 
-- CLI: 138 tests across 7 files; Web Shell: 587 tests across 15 files; SDK public-surface: 35 tests; TS line-count ratchet: 9 tests.
+- CLI: 138 tests across 7 files; Web Shell: 588 tests across 15 files (the merge of `main` brought one more upstream case into these files); SDK public-surface: 35 tests; TS line-count ratchet: 9 tests.
 - Full `npm run build` and full `npm run typecheck` green after the merge; Prettier, ESLint and oxlint clean on every changed file.
 - Production mutation matrix: 3/3 killed with byte-exact restoration — the inode conjunct replaced by `true`, the export hand-writing the colon spelling again, and dropping the untimed-partial classification.
+- Independent real environment re-run on the rebuilt daemon: 12/12 checks passed (real byte exhaustion to 9 MB free, session admission HTTP 200 under that critical pressure, a genuine `ELOOP` probe failure carrying the whole alerting mount and making the issue message name its reading age, both recoveries, and real OS inode exhaustion to `ffree=0`).
+- Real Chromium on the bundled production components: 7/7 checks passed, now including a cross-surface check that renders one snapshot through both the card's copied text and the toolbar export and requires the bracketed reading-age clauses to be identical — witnessing the unified spelling in the shipped code, not only in unit fixtures.
 
 ### CI attribution at this head
 
