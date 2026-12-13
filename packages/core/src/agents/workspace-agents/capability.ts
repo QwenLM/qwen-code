@@ -57,6 +57,8 @@ export const AGENT_TOOL_CLASSIFICATION = {
   [ToolNames.AUTOFIX_PR]: 'deny',
   [ToolNames.LOOP_WAKEUP]: 'deny',
   [ToolNames.CREATE_SUB_SESSION]: 'deny',
+  [ToolNames.LIST_SUB_SESSIONS]: 'deny',
+  [ToolNames.WAIT_SUB_SESSIONS]: 'deny',
   [ToolNames.LIST_AGENTS]: 'deny',
   // Both context tools resolve config.getLlmClient().getChat(), which in a
   // deriveConfig'd subagent still points at the BASE session's chat — the

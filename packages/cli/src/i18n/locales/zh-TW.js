@@ -272,6 +272,8 @@ export default {
   'toolDisplayName.AutofixPr': 'PR 自動修復',
   'toolDisplayName.LoopWakeup': '循環喚醒',
   'toolDisplayName.CreateSubSession': '建立子會話',
+  'toolDisplayName.ListSubSessions': '列出子會話',
+  'toolDisplayName.WaitSubSessions': '等待子會話',
   'toolDisplayName.ListAgents': '列出 Agent',
   'toolDisplayName.GetContextRemaining': '查詢剩餘上下文',
   'toolDisplayName.TaskCreate': '建立任務',

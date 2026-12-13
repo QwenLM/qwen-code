@@ -246,6 +246,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   create_sub_session: 'create_sub_session',
   CreateSubSession: 'create_sub_session',
   CreateSubSessionTool: 'create_sub_session',
+  list_sub_sessions: 'list_sub_sessions',
+  ListSubSessions: 'list_sub_sessions',
+  ListSubSessionsTool: 'list_sub_sessions',
+  wait_sub_sessions: 'wait_sub_sessions',
+  WaitSubSessions: 'wait_sub_sessions',
+  WaitSubSessionsTool: 'wait_sub_sessions',
 
   // List Agents tool
   list_agents: 'list_agents',
@@ -726,7 +732,7 @@ const FILE_TARGETED_TOOLS = new Set([
  * (e.g. `Read`), which matches **all** invocations of that tool category.
  *
  * @param ctx - The permission check context (built in coreToolScheduler L4).
- * @returns Array of rule strings (usually a single element).
+ * @returns Rule strings, or an empty list for a one-time root approval.
  */
 export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
   const canonicalName = resolveToolName(ctx.toolName);
@@ -746,9 +752,12 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
       if (ctx.filePath) {
         // For file-targeted tools, scope to the containing directory;
         // for directory-targeted tools the path is already a directory.
+        const paths = isWindowsAbsolutePath(ctx.filePath) ? path.win32 : path;
         const dirPath = FILE_TARGETED_TOOLS.has(canonicalName)
-          ? path.dirname(ctx.filePath)
+          ? paths.dirname(ctx.filePath)
           : ctx.filePath;
+        const normalized = paths.normalize(dirPath);
+        if (normalized === paths.parse(normalized).root) return [];
         // Use the `//` prefix for absolute filesystem paths in rule grammar.
         // Append `/**` so the gitignore-style glob matches all files in the
         // directory recursively (picomatch uses `**` for recursive descent).
@@ -1564,6 +1573,14 @@ export function matchesPathPattern(
   matchMode: 'lexical' | 'canonical' = 'lexical',
 ): boolean {
   const resolvedPattern = resolvePathPattern(specifier, projectRoot, cwd);
+  // Old auto-generated root grants have a doubled separator before **.
+  // Ignore only these allow patterns. Deny and ask use canonical matching.
+  if (
+    matchMode === 'lexical' &&
+    (resolvedPattern === '//**' || /^[a-z]:\/\/\*\*$/i.test(resolvedPattern))
+  ) {
+    return false;
+  }
   const patterns =
     matchMode === 'canonical'
       ? getCanonicalPatternCandidates(resolvedPattern)
