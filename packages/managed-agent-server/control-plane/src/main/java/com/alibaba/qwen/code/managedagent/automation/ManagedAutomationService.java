@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.automation;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.session.HarnessConflictCodes;
@@ -441,7 +442,10 @@ public class ManagedAutomationService {
                     throw deferred(occurrence);
                 }
                 try {
-                    scanner.fire(held, occurrence, owner, fence, now);
+                    scanner.fireSpan(held, occurrenceKey, occurrence.trigger())
+                            .link(replayed ? occurrence.traceContext() : null)
+                            .call(span -> scanner.fire(held, occurrence, owner,
+                                    fence, now));
                 } catch (RuntimeException error) {
                     // The claim is durable and re-driven by the scanner
                     // with backoff; the same key answers it once known.
@@ -609,7 +613,7 @@ public class ManagedAutomationService {
     private Map<String, Object> relay(String tenantId, String sessionId,
             Map<String, Object> body) {
         try {
-            return harness.runAutomationOperation(tenantId, sessionId, body);
+            return HarnessClaimWait.awaiting(() -> harness.runAutomationOperation(tenantId, sessionId, body));
         } catch (RuntimeException error) {
             throw unobtained(error);
         }
@@ -625,7 +629,7 @@ public class ManagedAutomationService {
                     "automation_unavailable",
                     "The Hosted Harness is not available.");
         }
-        if (error instanceof HarnessFailure) {
+        if (error instanceof HarnessFailure || error instanceof HarnessClaimWait) {
             return new ManagedAgentException(503,
                     "automation_operation_unknown",
                     "The Hosted Harness answer was lost; retry the same key.");

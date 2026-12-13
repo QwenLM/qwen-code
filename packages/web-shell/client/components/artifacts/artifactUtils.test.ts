@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
+import {
+  DaemonHttpError,
+  isSessionLevelNotFound,
+  type DaemonSessionArtifact,
+} from '@qwen-code/sdk/daemon';
 import {
   artifactDisplayName,
   artifactKindLabel,
@@ -12,12 +16,15 @@ import {
   getArtifactImageMimeType,
   getArtifactTypeLabel,
   getReviewDownloadMimeType,
+  isArtifactSnapshotUnavailableError,
   isDownloadOnlyWorkspaceArtifact,
   isOfficeDocumentPath,
   isExcelFile,
   isDocxFile,
   isPdfArtifact,
+  isSessionNotFoundArtifactError,
   normalizePath,
+  readDaemonHttpErrorInfo,
   readWorkspaceFileAsBlob,
 } from './artifactUtils';
 
@@ -592,9 +599,61 @@ describe('artifactUtils', () => {
       );
       expect(parse).toHaveBeenCalledTimes(1);
       expect(fetchMock).not.toHaveBeenCalled();
+
+      // Changing only the localized title must reuse the cached preview body
+      // without re-parsing or re-fetching, while wrapping with the new title.
+      const rewrapped = await loadArtifactPreviewDocument(
+        '<p>Hello</p>',
+        '预览',
+        new AbortController().signal,
+      );
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(rewrapped).toContain('title="预览"');
     } finally {
       parse.mockRestore();
     }
+  });
+
+  it('loads content-addressed OSS export resources only when the URL hash matches SRI', async () => {
+    vi.stubGlobal('__WEB_SHELL_VERSION__', '0.23.4');
+    const integrity = `sha384-${'a'.repeat(64)}`;
+    const hashHex = Array.from(
+      atob(integrity.slice('sha384-'.length)),
+      (char) => char.charCodeAt(0).toString(16).padStart(2, '0'),
+    )
+      .join('')
+      .slice(0, 32);
+    const ossBase = `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-${hashHex}/`;
+    const html = `<script id="transcript-document" type="application/json">{}</script>
+      <script id="transcript-renderer" integrity="${integrity}" crossorigin="anonymous" src="${ossBase}export-transcript-document.js"></script>
+      <link id="transcript-stylesheet" rel="stylesheet" integrity="${integrity}" crossorigin="anonymous" href="${ossBase}export-transcript-document.css">`;
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => new Response('oss verified bytes'));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+
+    const preview = await loadArtifactPreviewDocument(html, 'Export', signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${ossBase}export-transcript-document.js`,
+      {
+        integrity,
+        signal,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+      },
+    );
+    expect(preview).toContain('data:text/javascript;base64,');
+
+    fetchMock.mockClear();
+    const tampered = html.replaceAll(hashHex, '0'.repeat(32));
+    await expect(
+      loadArtifactPreviewDocument(tampered, 'Export', signal),
+    ).rejects.toThrow('Unsupported export preview resource');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('loads only exact export resources with SRI and embeds them in offline frames', async () => {
@@ -749,5 +808,119 @@ describe('artifactUtils', () => {
     expect(output).not.toMatch(/http-equiv=["']?refresh/i);
     expect(output).not.toMatch(/<noscript\b/i);
     expect(output).toContain('<p>Hello</p>');
+  });
+
+  it('matches DaemonHttpError and isSessionLevelNotFound semantics without importing daemon runtime classes', () => {
+    const plainWithStatus = Object.assign(new Error('not daemon'), {
+      status: 404,
+      body: { code: 'session_not_found' },
+    });
+    const cases: Array<{ label: string; error: unknown; expected: boolean }> = [
+      {
+        label: 'session-level 404',
+        error: new DaemonHttpError(404, { code: 'session_not_found' }, 'gone'),
+        expected: true,
+      },
+      {
+        label: 'session-level 404 with null toolCallId',
+        error: new DaemonHttpError(
+          404,
+          { code: 'session_not_found', toolCallId: null },
+          'gone',
+        ),
+        expected: true,
+      },
+      {
+        label: 'subagent 404 with string toolCallId',
+        error: new DaemonHttpError(
+          404,
+          { code: 'session_not_found', toolCallId: 'call-1' },
+          'subagent gone',
+        ),
+        expected: false,
+      },
+      {
+        label: 'non-404 status',
+        error: new DaemonHttpError(500, { code: 'session_not_found' }, 'boom'),
+        expected: false,
+      },
+      {
+        label: 'different 404 code',
+        error: new DaemonHttpError(
+          404,
+          { code: 'artifact_snapshot_unavailable' },
+          'missing',
+        ),
+        expected: false,
+      },
+      {
+        label: 'plain Error with status 404',
+        error: plainWithStatus,
+        expected: false,
+      },
+      {
+        label: 'non-Error string',
+        error: 'session_not_found',
+        expected: false,
+      },
+    ];
+
+    for (const entry of cases) {
+      expect({
+        label: entry.label,
+        result: isSessionNotFoundArtifactError(entry.error),
+      }).toEqual({ label: entry.label, result: entry.expected });
+      expect({
+        label: entry.label,
+        result: isSessionNotFoundArtifactError(entry.error),
+      }).toEqual({
+        label: entry.label,
+        result: isSessionLevelNotFound(entry.error),
+      });
+    }
+
+    expect(
+      readDaemonHttpErrorInfo(
+        new DaemonHttpError(
+          404,
+          {
+            code: 'artifact_snapshot_unavailable',
+            message: 'snapshot evicted',
+          },
+          'fallback',
+        ),
+      ),
+    ).toEqual({
+      status: 404,
+      code: 'artifact_snapshot_unavailable',
+      message: 'snapshot evicted',
+    });
+    expect(
+      isArtifactSnapshotUnavailableError(
+        new DaemonHttpError(
+          404,
+          { code: 'artifact_snapshot_unavailable' },
+          'missing',
+        ),
+      ),
+    ).toBe(true);
+    expect(readDaemonHttpErrorInfo(plainWithStatus)).toEqual({
+      message: 'not daemon',
+    });
+
+    // Recognizes an error whose prototype chain is broken while preserving
+    // `name === 'DaemonHttpError'` (intentionally diverges from
+    // `isSessionLevelNotFound`, which uses `instanceof DaemonHttpError`).
+    const foreignClassError = Object.assign(new Error('gone'), {
+      name: 'DaemonHttpError',
+      status: 404,
+      body: { code: 'session_not_found' },
+    });
+    expect(isSessionNotFoundArtifactError(foreignClassError)).toBe(true);
+    expect(readDaemonHttpErrorInfo(foreignClassError)).toEqual({
+      status: 404,
+      code: 'session_not_found',
+      message: 'gone',
+    });
   });
 });

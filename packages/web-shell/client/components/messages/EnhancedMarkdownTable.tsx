@@ -1,10 +1,13 @@
 import {
   Children,
   Fragment,
+  forwardRef,
   isValidElement,
+  memo,
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -19,6 +22,7 @@ import {
   type RefObject,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
 import { useWebShellPortalRoot } from '../../portalRoot';
@@ -213,6 +217,12 @@ const ACTION_COLUMN_STYLE: CSSProperties = {
 const AUTO_SCROLL_EDGE = 24;
 const AUTO_SCROLL_MIN_STEP = 4;
 const AUTO_SCROLL_MAX_STEP = 24;
+const OVERFLOW_TOOLTIP_OPEN_DELAY_MS = 300;
+const OVERFLOW_TOOLTIP_CLOSE_DELAY_MS = 150;
+const OVERFLOW_TOOLTIP_TOLERANCE_PX = 1;
+const OVERFLOW_TOOLTIP_COLLISION_PADDING_PX = 12;
+const OVERFLOW_TOOLTIP_CLICK_SLOP_PX = 4;
+const TABLE_DATA_CELL_SELECTOR = 'td[data-row-index][data-column-index]';
 
 function autoScrollStep(distanceIntoEdge: number): number {
   const ratio = Math.min(
@@ -238,6 +248,19 @@ function isInteractiveSelectionTarget(target: EventTarget | null): boolean {
       ),
     )
   );
+}
+
+function tableElementAtPoint(
+  shell: HTMLElement | null,
+  clientX: number,
+  clientY: number,
+): Element | undefined {
+  if (!shell) return undefined;
+  const root = shell.getRootNode();
+  const hitTestRoot = root instanceof ShadowRoot ? root : shell.ownerDocument;
+  return hitTestRoot
+    .elementsFromPoint?.(clientX, clientY)
+    .find((element) => shell.contains(element));
 }
 
 function preventMenuTriggerDismiss(
@@ -333,6 +356,53 @@ function isLongCellText(value: string): boolean {
   return (
     value.length > LONG_CELL_TEXT_LENGTH ||
     value.split(/\r\n|\r|\n/).length > LONG_CELL_LINE_COUNT
+  );
+}
+
+function isElementOverflowing(element: HTMLElement): boolean {
+  return (
+    element.scrollWidth > element.clientWidth + OVERFLOW_TOOLTIP_TOLERANCE_PX ||
+    element.scrollHeight > element.clientHeight + OVERFLOW_TOOLTIP_TOLERANCE_PX
+  );
+}
+
+function hasSelectionInside(container: HTMLElement | null): boolean {
+  if (!container) return false;
+  const root = container.getRootNode();
+  const shadowSelection =
+    root instanceof ShadowRoot &&
+    'getSelection' in root &&
+    typeof root.getSelection === 'function'
+      ? (
+          root as ShadowRoot & { getSelection(): Selection | null }
+        ).getSelection()
+      : null;
+  const selection = shadowSelection ?? container.ownerDocument.getSelection();
+  if (!selection) return false;
+  if (root instanceof ShadowRoot && !shadowSelection) {
+    // WebKit reports a collapsed document selection for selected shadow text.
+    const range = (
+      selection as Selection & {
+        getComposedRanges?: (options: {
+          shadowRoots: ShadowRoot[];
+        }) => StaticRange[];
+      }
+    ).getComposedRanges?.({ shadowRoots: [root] })[0];
+    if (range) {
+      const { startContainer, startOffset, endContainer, endOffset } = range;
+      return (
+        (startContainer !== endContainer || startOffset !== endOffset) &&
+        (container.contains(startContainer) || container.contains(endContainer))
+      );
+    }
+  }
+  if (selection.isCollapsed || selection.rangeCount === 0) {
+    return false;
+  }
+  const { anchorNode, focusNode } = selection;
+  return Boolean(
+    (anchorNode && container.contains(anchorNode)) ||
+      (focusNode && container.contains(focusNode)),
   );
 }
 
@@ -1003,7 +1073,7 @@ function ValueFilterSection({
           }
         />
         <span>{t('markdownTable.filter.selectVisible')}</span>
-        <span className="ml-auto text-muted-foreground tabular-nums">
+        <span className="ms-auto text-muted-foreground tabular-nums">
           {filteredOptions.length}
         </span>
       </Label>
@@ -1022,7 +1092,7 @@ function ValueFilterSection({
               onCheckedChange={() => onToggleValue(option.value)}
             />
             <span className="min-w-0 flex-1 truncate">{option.label}</span>
-            <span className="ml-auto text-muted-foreground tabular-nums">
+            <span className="ms-auto text-muted-foreground tabular-nums">
               {option.count}
             </span>
           </Label>
@@ -1444,6 +1514,474 @@ export function EnhancedMarkdownTable({
   return <EnhancedTable table={table} toolbarExtra={toolbarExtra} />;
 }
 
+interface TableOverflowTooltipData {
+  headers: EnhancedTableCell[];
+  visibleRows: EnhancedTableRow[];
+  defaultColumnLabel: (columnIndex: number) => string;
+}
+
+interface ActiveOverflowTooltip {
+  target: HTMLElement;
+  content: ReactNode;
+  text: string;
+  anchorStyle: CSSProperties;
+  collisionPaddingTop: number;
+}
+
+interface TableOverflowTooltipHandle {
+  handleMouseOver: (event: ReactMouseEvent<HTMLDivElement>) => void;
+  handleMouseOut: (event: ReactMouseEvent<HTMLDivElement>) => void;
+}
+
+interface TableOverflowTooltipProps {
+  shellRef: RefObject<HTMLDivElement | null>;
+  scrollerRef: RefObject<HTMLDivElement | null>;
+  dataRef: RefObject<TableOverflowTooltipData>;
+  disabled: boolean;
+  resetKey: string;
+  onCoveredCellClick: (rowIndex: number, columnIndex: number) => void;
+}
+
+function resolveOverflowTooltipData(
+  targetElement: HTMLElement,
+  data: TableOverflowTooltipData,
+): { content: ReactNode; text: string } | null {
+  const kind = targetElement.dataset.overflowTooltip;
+  if (kind === 'header' || kind === 'detail-label') {
+    const columnIndex = Number(targetElement.dataset.columnIndex);
+    if (!Number.isInteger(columnIndex)) return null;
+    const header = data.headers[columnIndex];
+    if (!header) return null;
+    return {
+      content: header.content,
+      text: header.text || data.defaultColumnLabel(columnIndex),
+    };
+  }
+  if (kind === 'cell' || kind === 'detail-value') {
+    const cellContainer = targetElement.closest<HTMLElement>(
+      '[data-row-index][data-column-index]',
+    );
+    if (!cellContainer) return null;
+    const rowIndex = Number(cellContainer.dataset.rowIndex);
+    const columnIndex = Number(cellContainer.dataset.columnIndex);
+    if (!Number.isInteger(rowIndex) || !Number.isInteger(columnIndex)) {
+      return null;
+    }
+    const cell = data.visibleRows[rowIndex]?.cells[columnIndex];
+    if (!cell) return null;
+    return {
+      content: cell.content,
+      text: cellReadableText(cell),
+    };
+  }
+  return null;
+}
+
+const TableOverflowTooltip = /* @__PURE__ */ memo(
+  /* @__PURE__ */
+  forwardRef<TableOverflowTooltipHandle, TableOverflowTooltipProps>(
+    function TableOverflowTooltip(
+      {
+        shellRef,
+        scrollerRef,
+        dataRef,
+        disabled,
+        resetKey,
+        onCoveredCellClick,
+      },
+      ref,
+    ) {
+      const [active, setActive] = useState<ActiveOverflowTooltip | null>(null);
+      const activeRef = useRef<ActiveOverflowTooltip | null>(null);
+      activeRef.current = active;
+      const disabledRef = useRef(disabled);
+      disabledRef.current = disabled;
+
+      const tooltipContentRef = useRef<HTMLDivElement | null>(null);
+      const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+      const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+      const pendingTargetRef = useRef<HTMLElement | null>(null);
+      const pointerInTooltipRef = useRef(false);
+      const pointerDownInTooltipRef = useRef(false);
+      const cellClickStartRef = useRef<{ x: number; y: number } | null>(null);
+
+      const clearOpenTimer = useCallback(() => {
+        if (openTimerRef.current) {
+          clearTimeout(openTimerRef.current);
+          openTimerRef.current = null;
+        }
+        pendingTargetRef.current = null;
+      }, []);
+
+      const clearCloseTimer = useCallback(() => {
+        if (closeTimerRef.current) {
+          clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+      }, []);
+
+      const closeImmediately = useCallback(() => {
+        clearOpenTimer();
+        clearCloseTimer();
+        pointerInTooltipRef.current = false;
+        pointerDownInTooltipRef.current = false;
+        cellClickStartRef.current = null;
+        if (activeRef.current !== null) {
+          activeRef.current = null;
+          setActive(null);
+        }
+      }, [clearCloseTimer, clearOpenTimer]);
+
+      const scheduleClose = useCallback(() => {
+        clearCloseTimer();
+        closeTimerRef.current = setTimeout(() => {
+          closeTimerRef.current = null;
+          if (
+            !pointerInTooltipRef.current &&
+            !pointerDownInTooltipRef.current &&
+            !hasSelectionInside(tooltipContentRef.current)
+          ) {
+            closeImmediately();
+          }
+        }, OVERFLOW_TOOLTIP_CLOSE_DELAY_MS);
+      }, [clearCloseTimer, closeImmediately]);
+
+      const openForTarget = useCallback(
+        (targetElement: HTMLElement) => {
+          if (disabledRef.current || !targetElement.isConnected) return;
+          if (!isElementOverflowing(targetElement)) return;
+          const shell = shellRef.current;
+          if (!shell) return;
+          const resolved = resolveOverflowTooltipData(
+            targetElement,
+            dataRef.current,
+          );
+          if (!resolved || !resolved.text) return;
+
+          const shellRect = shell.getBoundingClientRect();
+          const targetRect = targetElement.getBoundingClientRect();
+          const scroller = scrollerRef.current;
+          const scrollerRect = scroller?.getBoundingClientRect();
+          const clampToScroller =
+            scrollerRect && scrollerRect.width > 0 && scrollerRect.height > 0;
+          const left = clampToScroller
+            ? Math.max(targetRect.left, scrollerRect.left)
+            : targetRect.left;
+          const right = clampToScroller
+            ? Math.min(targetRect.right, scrollerRect.right)
+            : targetRect.right;
+          const top = clampToScroller
+            ? Math.max(targetRect.top, scrollerRect.top)
+            : targetRect.top;
+          const bottom = clampToScroller
+            ? Math.min(targetRect.bottom, scrollerRect.bottom)
+            : targetRect.bottom;
+
+          // The scroller starts below the toolbar. Its header cells are sticky.
+          const boundaryTop =
+            targetElement.dataset.overflowTooltip === 'header'
+              ? scrollerRect?.top
+              : scroller?.querySelector('thead th')?.getBoundingClientRect()
+                  .bottom;
+          const viewportTop = window.visualViewport?.offsetTop ?? 0;
+          const collisionPaddingTop =
+            OVERFLOW_TOOLTIP_COLLISION_PADDING_PX +
+            Math.max(0, (boundaryTop ?? 0) - viewportTop);
+
+          clearCloseTimer();
+          pointerInTooltipRef.current = false;
+          pointerDownInTooltipRef.current = false;
+          cellClickStartRef.current = null;
+          const nextActive: ActiveOverflowTooltip = {
+            target: targetElement,
+            content: resolved.content,
+            text: resolved.text,
+            collisionPaddingTop,
+            anchorStyle: {
+              position: 'absolute',
+              left: left - shellRect.left - shell.clientLeft,
+              top: top - shellRect.top - shell.clientTop,
+              width: Math.max(1, right - left),
+              height: Math.max(1, bottom - top),
+              pointerEvents: 'none',
+            },
+          };
+          activeRef.current = nextActive;
+          setActive(nextActive);
+        },
+        [clearCloseTimer, dataRef, scrollerRef, shellRef],
+      );
+
+      useImperativeHandle(
+        ref,
+        () => ({
+          handleMouseOver(event: ReactMouseEvent<HTMLDivElement>) {
+            if (disabledRef.current) return;
+            const targetElement =
+              event.target instanceof Element
+                ? event.target.closest<HTMLElement>('[data-overflow-tooltip]')
+                : null;
+            if (!targetElement) return;
+
+            if (activeRef.current?.target === targetElement) {
+              clearCloseTimer();
+              return;
+            }
+            if (pendingTargetRef.current === targetElement) {
+              return;
+            }
+            if (!isElementOverflowing(targetElement)) {
+              clearOpenTimer();
+              return;
+            }
+
+            if (activeRef.current !== null) {
+              if (
+                pointerDownInTooltipRef.current ||
+                hasSelectionInside(tooltipContentRef.current)
+              ) {
+                return;
+              }
+              clearOpenTimer();
+              openForTarget(targetElement);
+              return;
+            }
+
+            clearOpenTimer();
+            pendingTargetRef.current = targetElement;
+            openTimerRef.current = setTimeout(() => {
+              openTimerRef.current = null;
+              pendingTargetRef.current = null;
+              openForTarget(targetElement);
+            }, OVERFLOW_TOOLTIP_OPEN_DELAY_MS);
+          },
+          handleMouseOut(event: ReactMouseEvent<HTMLDivElement>) {
+            const targetElement =
+              event.target instanceof Element
+                ? event.target.closest<HTMLElement>('[data-overflow-tooltip]')
+                : null;
+            if (!targetElement) return;
+
+            const relatedTarget =
+              event.relatedTarget instanceof Node ? event.relatedTarget : null;
+            if (relatedTarget && targetElement.contains(relatedTarget)) {
+              return;
+            }
+
+            if (pendingTargetRef.current === targetElement) {
+              clearOpenTimer();
+            }
+
+            if (activeRef.current?.target === targetElement) {
+              if (
+                relatedTarget &&
+                tooltipContentRef.current?.contains(relatedTarget)
+              ) {
+                clearCloseTimer();
+                return;
+              }
+              scheduleClose();
+            }
+          },
+        }),
+        [clearCloseTimer, clearOpenTimer, openForTarget, scheduleClose],
+      );
+
+      useEffect(() => {
+        if (disabled) {
+          closeImmediately();
+        }
+      }, [closeImmediately, disabled]);
+
+      useEffect(() => {
+        closeImmediately();
+      }, [closeImmediately, resetKey]);
+
+      useEffect(() => {
+        return () => {
+          clearOpenTimer();
+          clearCloseTimer();
+        };
+      }, [clearCloseTimer, clearOpenTimer]);
+
+      useEffect(() => {
+        if (!active) return;
+        const scroller = scrollerRef.current;
+        const handleScroll = () => closeImmediately();
+        const handleResize = () => closeImmediately();
+        const handleSelectionChange = () => {
+          if (
+            !pointerInTooltipRef.current &&
+            !pointerDownInTooltipRef.current &&
+            !hasSelectionInside(tooltipContentRef.current)
+          ) {
+            scheduleClose();
+          }
+        };
+        const handleWindowPointerUp = (event: PointerEvent) => {
+          if (!pointerDownInTooltipRef.current) return;
+          pointerDownInTooltipRef.current = false;
+          const content = tooltipContentRef.current;
+          if (content && event.composedPath().includes(content)) {
+            return;
+          }
+          cellClickStartRef.current = null;
+          pointerInTooltipRef.current = false;
+          scheduleClose();
+        };
+        const handleInterruptedPress = () => {
+          if (!pointerDownInTooltipRef.current) return;
+          pointerDownInTooltipRef.current = false;
+          pointerInTooltipRef.current = false;
+          cellClickStartRef.current = null;
+          scheduleClose();
+        };
+        const handleVisibilityChange = () => {
+          if (document.hidden) handleInterruptedPress();
+        };
+        scroller?.addEventListener('scroll', handleScroll, { passive: true });
+        document.addEventListener('selectionchange', handleSelectionChange);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        window.addEventListener('resize', handleResize);
+        window.addEventListener('pointerup', handleWindowPointerUp);
+        window.addEventListener('pointercancel', handleInterruptedPress);
+        window.addEventListener('blur', handleInterruptedPress);
+        return () => {
+          scroller?.removeEventListener('scroll', handleScroll);
+          document.removeEventListener(
+            'selectionchange',
+            handleSelectionChange,
+          );
+          document.removeEventListener(
+            'visibilitychange',
+            handleVisibilityChange,
+          );
+          window.removeEventListener('resize', handleResize);
+          window.removeEventListener('pointerup', handleWindowPointerUp);
+          window.removeEventListener('pointercancel', handleInterruptedPress);
+          window.removeEventListener('blur', handleInterruptedPress);
+        };
+      }, [active, closeImmediately, scheduleClose, scrollerRef]);
+
+      if (!active) return null;
+
+      return (
+        <TooltipProvider delayDuration={0} disableHoverableContent>
+          <Tooltip
+            open
+            disableHoverableContent
+            onOpenChange={(open) => {
+              if (!open) closeImmediately();
+            }}
+          >
+            <TooltipTrigger asChild>
+              <span
+                aria-hidden="true"
+                data-selection-copy-ignore
+                data-overflow-tooltip-anchor
+                style={active.anchorStyle}
+              />
+            </TooltipTrigger>
+            <TooltipContent
+              ref={tooltipContentRef}
+              side="top"
+              sideOffset={6}
+              collisionPadding={{
+                top: active.collisionPaddingTop,
+                right: OVERFLOW_TOOLTIP_COLLISION_PADDING_PX,
+                bottom: OVERFLOW_TOOLTIP_COLLISION_PADDING_PX,
+                left: OVERFLOW_TOOLTIP_COLLISION_PADDING_PX,
+              }}
+              aria-label={active.text}
+              className={`${styles.overflowTooltipContent} z-[calc(var(--web-shell-tooltip-z-index,1000)+1)] block max-w-none p-0 select-none`}
+              onPointerEnter={() => {
+                pointerInTooltipRef.current = true;
+                clearCloseTimer();
+              }}
+              onPointerMove={(event) => {
+                if (pointerDownInTooltipRef.current) {
+                  const start = cellClickStartRef.current;
+                  if (
+                    start &&
+                    Math.hypot(
+                      event.clientX - start.x,
+                      event.clientY - start.y,
+                    ) > OVERFLOW_TOOLTIP_CLICK_SLOP_PX
+                  ) {
+                    cellClickStartRef.current = null;
+                  }
+                  return;
+                }
+                if (isInteractiveSelectionTarget(event.target)) return;
+                const tableTarget = tableElementAtPoint(
+                  shellRef.current,
+                  event.clientX,
+                  event.clientY,
+                );
+                if (tableTarget && isInteractiveSelectionTarget(tableTarget)) {
+                  // Let the browser hit the control on the next pointerdown.
+                  flushSync(closeImmediately);
+                }
+              }}
+              onPointerLeave={() => {
+                pointerInTooltipRef.current = false;
+                if (!pointerDownInTooltipRef.current) {
+                  scheduleClose();
+                }
+              }}
+              onPointerDown={(event) => {
+                pointerDownInTooltipRef.current = true;
+                cellClickStartRef.current =
+                  event.button === 0 &&
+                  !isInteractiveSelectionTarget(event.target) &&
+                  !hasSelectionInside(tooltipContentRef.current)
+                    ? { x: event.clientX, y: event.clientY }
+                    : null;
+                clearCloseTimer();
+              }}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                const start = cellClickStartRef.current;
+                cellClickStartRef.current = null;
+                if (
+                  !start ||
+                  isInteractiveSelectionTarget(event.target) ||
+                  hasSelectionInside(tooltipContentRef.current)
+                ) {
+                  return;
+                }
+                const tableTarget = tableElementAtPoint(
+                  shellRef.current,
+                  event.clientX,
+                  event.clientY,
+                );
+                const cell = tableTarget?.closest<HTMLTableCellElement>(
+                  TABLE_DATA_CELL_SELECTOR,
+                );
+                if (!cell || isInteractiveSelectionTarget(tableTarget ?? null))
+                  return;
+                // Reveal the cell before the second press of a double-click.
+                closeImmediately();
+                onCoveredCellClick(
+                  Number(cell.dataset.rowIndex),
+                  Number(cell.dataset.columnIndex),
+                );
+              }}
+            >
+              <div
+                className={`${styles.overflowTooltipBody} select-text`}
+                data-overflow-tooltip-content
+              >
+                {active.content}
+              </div>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      );
+    },
+  ),
+);
+
 function CustomColumnsPopover({
   headers,
   columnOrder,
@@ -1620,7 +2158,7 @@ export function EnhancedTable({
   table: EnhancedTableData;
   toolbarExtra?: ReactNode;
 }) {
-  const { language, t } = useI18n();
+  const { language, isRtl, t } = useI18n();
   const registerInteractionBlocker = useInteractionBlocker();
   const portalRoot = useWebShellPortalRoot();
   const tableId = useId();
@@ -1673,7 +2211,13 @@ export function EnhancedTable({
   const copiedCellDialogGenRef = useRef(0);
   const mountedRef = useRef(true);
   const [shell, setShell] = useState<HTMLDivElement | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const attachShell = useCallback((node: HTMLDivElement | null) => {
+    shellRef.current = node;
+    setShell(node);
+  }, []);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const overflowTooltipRef = useRef<TableOverflowTooltipHandle | null>(null);
   const fullscreenButtonRef = useRef<HTMLButtonElement | null>(null);
   const copyButtonRef = useRef<HTMLButtonElement | null>(null);
   const densityButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -1821,23 +2365,28 @@ export function EnhancedTable({
       const headerHeight =
         scroller.querySelector('thead')?.getBoundingClientRect().height ?? 0;
       const firstCell = scroller.querySelector<HTMLTableCellElement>(
-        'tbody [data-row-index][data-column-index]',
+        `tbody ${TABLE_DATA_CELL_SELECTOR}`,
       );
       if (!firstCell) return null;
       const cells =
         firstCell.parentElement!.querySelectorAll<HTMLTableCellElement>(
           '[data-column-index]',
         );
+      // RTL lays the columns out right-to-left, so the DOM-first cell is the
+      // rightmost one and the DOM-last cell the leftmost: take the edges by
+      // position, or the bounds invert and every hit test is skipped.
+      const firstCellRect = firstCell.getBoundingClientRect();
+      const lastCellRect = cells[cells.length - 1]!.getBoundingClientRect();
       const left = Math.max(
         0,
         rect.left + 1,
-        firstCell.getBoundingClientRect().left + 1,
+        Math.min(firstCellRect.left, lastCellRect.left) + 1,
       );
       const right = Math.min(
         window.innerWidth - 1,
         rect.right - 1,
         rect.left + (scroller.clientWidth || rect.width) - 1,
-        cells[cells.length - 1]!.getBoundingClientRect().right - 1,
+        Math.max(firstCellRect.right, lastCellRect.right) - 1,
       );
       const bottom = Math.min(
         window.innerHeight - 1,
@@ -1852,7 +2401,7 @@ export function EnhancedTable({
       const hitTestRoot = root instanceof ShadowRoot ? root : document;
       const cell = hitTestRoot
         .elementFromPoint?.(x, y)
-        ?.closest<HTMLTableCellElement>('[data-row-index][data-column-index]');
+        ?.closest<HTMLTableCellElement>(TABLE_DATA_CELL_SELECTOR);
       if (!cell || !scroller.contains(cell)) return null;
       return {
         rowIndex: Number(cell.dataset.rowIndex),
@@ -2089,6 +2638,7 @@ export function EnhancedTable({
   }, [columnContextMenu]);
 
   useEffect(() => {
+    if (activeColumn === null) return;
     const clearActiveColumnOnOutsideMouseDown = (event: MouseEvent) => {
       const path = event.composedPath();
       const menu = columnContextMenuRef.current;
@@ -2115,7 +2665,7 @@ export function EnhancedTable({
       );
       document.removeEventListener('keydown', clearActiveColumnOnEscape);
     };
-  }, [cellDialog, columnContextMenu, openFilterMenu, shell]);
+  }, [activeColumn, cellDialog, columnContextMenu, openFilterMenu, shell]);
 
   useEffect(() => {
     if (!selection) return;
@@ -2221,8 +2771,11 @@ export function EnhancedTable({
       );
     };
     const resizeColumn = (event: MouseEvent) => {
+      const deltaX = isRtl
+        ? resizingColumn.startX - event.clientX
+        : event.clientX - resizingColumn.startX;
       pendingResizeWidthRef.current = clampColumnWidth(
-        resizingColumn.startWidth + event.clientX - resizingColumn.startX,
+        resizingColumn.startWidth + deltaX,
       );
       if (resizeFrameRef.current) return;
       resizeFrameRef.current = requestAnimationFrame(applyPendingResize);
@@ -2249,7 +2802,7 @@ export function EnhancedTable({
       }
       pendingResizeWidthRef.current = null;
     };
-  }, [resizingColumn]);
+  }, [isRtl, resizingColumn]);
 
   useEffect(() => {
     if (detailRowKey && !visibleRows.some((row) => row.key === detailRowKey)) {
@@ -2548,7 +3101,12 @@ export function EnhancedTable({
       const shellRect = shell.getBoundingClientRect();
       const headerRect = frozenHeader.getBoundingClientRect();
       setFrozenColumnShadowLeft(
-        Math.max(0, headerRect.right - shellRect.left - shell.clientLeft),
+        Math.max(
+          0,
+          (isRtl ? headerRect.left - 14 : headerRect.right) -
+            shellRect.left -
+            shell.clientLeft,
+        ),
       );
     };
     updateShadowPosition();
@@ -2565,6 +3123,7 @@ export function EnhancedTable({
     density,
     freezeFirstColumn,
     frozenColumnIndex,
+    isRtl,
     orderedVisibleColumnIndexes,
     shell,
   ]);
@@ -2595,9 +3154,13 @@ export function EnhancedTable({
 
     let delta = 0;
     if (event.key === 'ArrowRight') {
-      delta = KEYBOARD_COLUMN_RESIZE_STEP;
+      delta = isRtl
+        ? -KEYBOARD_COLUMN_RESIZE_STEP
+        : KEYBOARD_COLUMN_RESIZE_STEP;
     } else if (event.key === 'ArrowLeft') {
-      delta = -KEYBOARD_COLUMN_RESIZE_STEP;
+      delta = isRtl
+        ? KEYBOARD_COLUMN_RESIZE_STEP
+        : -KEYBOARD_COLUMN_RESIZE_STEP;
     }
 
     if (delta === 0) return;
@@ -2659,25 +3222,46 @@ export function EnhancedTable({
     );
   };
 
+  const setSingleCellSelection = useCallback(
+    (rowIndex: number, columnIndex: number) => {
+      setOpenFilterMenu(null);
+      setActiveColumn(null);
+      setSelection({
+        anchorRow: rowIndex,
+        anchorCol: columnIndex,
+        focusRow: rowIndex,
+        focusCol: columnIndex,
+      });
+    },
+    [],
+  );
+
+  const focusCellSelection = useCallback(() => {
+    const scroller = containerRef.current;
+    if (scroller) {
+      scroller.focus({ preventScroll: true });
+      scroller.dataset.pointerFocus = 'true';
+    }
+  }, []);
+
+  const selectCoveredCell = useCallback(
+    (rowIndex: number, columnIndex: number) => {
+      focusCellSelection();
+      setSingleCellSelection(rowIndex, columnIndex);
+    },
+    [focusCellSelection, setSingleCellSelection],
+  );
+
   const startSelectionAtCell = (
     rowIndex: number,
     columnIndex: number,
     pointer: { x: number; y: number },
   ) => {
-    if (openFilterMenu !== null) {
-      setOpenFilterMenu(null);
-    }
-    setActiveColumn(null);
+    setSingleCellSelection(rowIndex, columnIndex);
     draggingRef.current = true;
     setIsDragging(true);
     pointerRef.current = pointer;
     startAutoScroll();
-    setSelection({
-      anchorRow: rowIndex,
-      anchorCol: columnIndex,
-      focusRow: rowIndex,
-      focusCol: columnIndex,
-    });
   };
 
   const startSelection = (
@@ -2688,11 +3272,7 @@ export function EnhancedTable({
     if (event.button !== 0 || isInteractiveSelectionTarget(event.target))
       return;
     event.preventDefault();
-    const scroller = containerRef.current;
-    if (scroller) {
-      scroller.focus({ preventScroll: true });
-      scroller.dataset.pointerFocus = 'true';
-    }
+    focusCellSelection();
     startSelectionAtCell(rowIndex, columnIndex, {
       x: event.clientX,
       y: event.clientY,
@@ -2706,7 +3286,7 @@ export function EnhancedTable({
     const hitTestRoot = root instanceof ShadowRoot ? root : document;
     const element = hitTestRoot.elementFromPoint(touch.clientX, touch.clientY);
     const cell = element?.closest<HTMLTableCellElement>(
-      '[data-row-index][data-column-index]',
+      TABLE_DATA_CELL_SELECTOR,
     );
     if (!cell || !shell?.contains(cell)) return null;
     const rowIndex = Number(cell.dataset.rowIndex);
@@ -2863,33 +3443,64 @@ export function EnhancedTable({
           visible: visibleRows.length,
           total: table.rows.length,
         });
+  const overflowTooltipDataRef = useRef<TableOverflowTooltipData>({
+    headers: table.headers,
+    visibleRows,
+    defaultColumnLabel: (columnIndex) =>
+      t('markdownTable.column', { index: columnIndex + 1 }),
+  });
+  overflowTooltipDataRef.current = {
+    headers: table.headers,
+    visibleRows,
+    defaultColumnLabel: (columnIndex) =>
+      t('markdownTable.column', { index: columnIndex + 1 }),
+  };
+
   const renderCellContent = (cell: EnhancedTableCell, expanded: boolean) => {
     const displayText = cellReadableText(cell);
     const isLong = isLongCellText(displayText);
+    const collapsed = isLong && !expanded;
     return (
       <div
         className={`${styles.cellContent} ${
-          isLong && !expanded ? styles.cellContentCollapsed : ''
+          collapsed ? styles.cellContentCollapsed : ''
         }`}
-        title={isLong && !expanded ? displayText : undefined}
       >
-        <div className={styles.cellText}>{cell.content}</div>
+        <div
+          className={styles.cellText}
+          data-overflow-tooltip={collapsed ? 'cell' : undefined}
+        >
+          {cell.content}
+        </div>
       </div>
     );
   };
 
-  const renderDetailValue = (cell: EnhancedTableCell, expanded: boolean) => {
+  const renderDetailValue = (
+    cell: EnhancedTableCell,
+    expanded: boolean,
+    rowIndex: number,
+    columnIndex: number,
+  ) => {
     const isEmpty = cell.text.length === 0;
     const displayText = cellReadableText(cell);
     const isLong = isLongCellText(displayText);
+    const collapsed = isLong && !expanded;
+    const showOverflowTooltip = collapsed && !isEmpty;
     return (
       <div
         className={`${styles.detailValueContent} ${
-          isLong && !expanded ? styles.detailValueCollapsed : ''
+          collapsed ? styles.detailValueCollapsed : ''
         } ${isEmpty ? styles.emptyValue : ''}`}
-        title={isLong && !expanded ? displayText : undefined}
       >
-        <div className={styles.detailValueText}>
+        <div
+          className={styles.detailValueText}
+          data-overflow-tooltip={
+            showOverflowTooltip ? 'detail-value' : undefined
+          }
+          data-row-index={showOverflowTooltip ? rowIndex : undefined}
+          data-column-index={showOverflowTooltip ? columnIndex : undefined}
+        >
           {isEmpty ? t('markdownTable.emptyValue') : cell.content}
         </div>
       </div>
@@ -2915,8 +3526,9 @@ export function EnhancedTable({
   );
   const tableContent = (
     <div
-      ref={setShell}
+      ref={attachShell}
       data-selection-copy-table
+      dir={isRtl ? 'rtl' : 'ltr'}
       className={`${styles.tableShell} ${densityClassName(density)} ${
         freezeFirstColumn ? styles.hasFrozenColumn : ''
       } ${isDragging ? styles.dragging : ''} ${fullscreen ? styles.fullscreenTable : ''}`}
@@ -3190,6 +3802,12 @@ export function EnhancedTable({
           delete event.currentTarget.dataset.pointerFocus;
         }}
         onCopy={handleCopy}
+        onMouseOver={(event) =>
+          overflowTooltipRef.current?.handleMouseOver(event)
+        }
+        onMouseOut={(event) =>
+          overflowTooltipRef.current?.handleMouseOut(event)
+        }
       >
         <table className={styles.table}>
           <colgroup>
@@ -3247,16 +3865,18 @@ export function EnhancedTable({
                     className={`${styles.headerCell} ${
                       isFrozenColumn ? styles.frozenHeaderCell : ''
                     } ${isActiveColumn ? styles.activeHeaderCell : ''}`}
+                    aria-label={header.text ? undefined : columnName}
                     aria-sort={ariaSort}
                     onContextMenu={(event) =>
                       openColumnContextMenu(event, columnIndex)
                     }
                     style={headerAlignStyle}
-                    title={columnName}
                   >
                     <div className={styles.headerControls}>
                       <span
                         className={styles.headerText}
+                        data-overflow-tooltip="header"
+                        data-column-index={columnIndex}
                         style={
                           headerAlignStyle
                             ? { ...headerAlignStyle, flex: '1 1 auto' }
@@ -3448,12 +4068,18 @@ export function EnhancedTable({
                               >
                                 <div
                                   className={styles.detailLabel}
-                                  title={header.text}
+                                  data-overflow-tooltip="detail-label"
+                                  data-column-index={columnIndex}
                                 >
                                   {header.content}
                                 </div>
                                 <div className={styles.detailValue}>
-                                  {renderDetailValue(cell, longTextExpanded)}
+                                  {renderDetailValue(
+                                    cell,
+                                    longTextExpanded,
+                                    rowIndex,
+                                    columnIndex,
+                                  )}
                                 </div>
                               </div>
                             );
@@ -3480,6 +4106,21 @@ export function EnhancedTable({
           </div>
         )}
       </div>
+      <TableOverflowTooltip
+        ref={overflowTooltipRef}
+        shellRef={shellRef}
+        scrollerRef={containerRef}
+        dataRef={overflowTooltipDataRef}
+        onCoveredCellClick={selectCoveredCell}
+        disabled={
+          isDragging ||
+          resizingColumn !== null ||
+          openFilterMenu !== null ||
+          columnContextMenu !== null ||
+          cellDialog !== null
+        }
+        resetKey={`${longTextExpanded ? 1 : 0}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}`}
+      />
       {freezeFirstColumn && frozenColumnShadowLeft !== null && (
         <div
           className={styles.frozenColumnShadow}
@@ -3532,7 +4173,7 @@ export function EnhancedTable({
             <DialogClose asChild>
               <Button
                 variant="ghost"
-                className="absolute top-2 right-2"
+                className="absolute top-2 end-2"
                 size="icon-sm"
                 aria-label={t('markdownTable.close')}
               >

@@ -21,6 +21,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,6 +30,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 /**
  * The Broker as the control plane's producer for an external worker's
@@ -82,8 +86,8 @@ public final class ExternalShellPublicationProducer
     private final ExternalStorageRegistrationStore registrations;
     // Same virtual-thread rule as the other guarded repository lanes: a JDBC
     // call must not pin the carrier of the stage that scheduled it.
-    private final java.util.concurrent.ExecutorService worker =
-            java.util.concurrent.Executors.newThreadPerTaskExecutor(
+    private final ExecutorService worker =
+            Executors.newThreadPerTaskExecutor(
                     Thread.ofVirtual().name("external-shell-publication-", 0).factory());
 
     public ExternalShellPublicationProducer(HttpRuntimeTransport transport,
@@ -128,6 +132,8 @@ public final class ExternalShellPublicationProducer
         }
     }
 
+    private record StreamSummary(long segmentCount, long lastSequence) { }
+
     @Override
     public CompletionStage<Void> drain(RuntimeLease lease, RuntimeBindingRecord binding,
             ToolExecutionRecord execution, RuntimePublicationGrant grant, String channelId,
@@ -142,25 +148,38 @@ public final class ExternalShellPublicationProducer
             String publicationId = grant.publicationId();
             String token = grant.token();
             JsonNode identity = manifestIdentity(key, grant.binding());
-            CompletionStage<Map<String, Long>> moved =
+            // Prefetch block 0 of both streams in parallel so small captures
+            // pay one network RTT while control-plane publication writes stay
+            // serialized per publicationId.
+            Map<String, CompletableFuture<Map<String, Object>>> prefetched = new LinkedHashMap<>();
+            for (String stream : STREAMS) {
+                prefetched.put(stream, readReadyBlock(lease, binding, revision, channelId,
+                        stream, 0, -1));
+            }
+            CompletionStage<Map<String, StreamSummary>> moved =
                     CompletableFuture.completedFuture(new LinkedHashMap<>());
             // Both streams report the same process outcome, and the copy chain
-            // visits them one at a time.
+            // writes to the control-plane store one stream at a time.
             Map<String, JsonNode> facts = new LinkedHashMap<>();
             for (String stream : STREAMS) {
-                moved = moved.thenCompose(counts -> move(lease, binding, revision, key,
-                        publicationId, token, channelId, stream, facts)
-                        .thenApply(segments -> {
-                            counts.put(stream, segments);
-                            return counts;
+                moved = moved.thenCompose(summaries -> move(lease, binding, revision, key,
+                        publicationId, token, channelId, stream, prefetched.get(stream), facts)
+                        .thenApply(summary -> {
+                            summaries.put(stream, summary);
+                            return summaries;
                         }));
             }
             return moved
-                    .thenCompose(counts -> CompletableFuture.supplyAsync(() -> {
-                        publishResult(key, publicationId, token, identity, envelope, facts, counts);
-                        return counts;
+                    .thenCompose(summaries -> CompletableFuture.supplyAsync(() -> {
+                        publishResult(key, publicationId, token, identity, envelope, facts, summaries);
+                        return summaries;
                     }, worker))
-                    .thenCompose(counts -> acknowledge(lease, binding, revision, channelId, counts));
+                    .thenCompose(summaries -> acknowledge(lease, binding, revision, channelId, summaries))
+                    .whenComplete((ignored, error) -> {
+                        if (error != null) {
+                            prefetched.values().forEach(future -> future.cancel(true));
+                        }
+                    });
         } catch (RuntimeException invalid) {
             return CompletableFuture.failedFuture(invalid);
         }
@@ -173,78 +192,120 @@ public final class ExternalShellPublicationProducer
                 "External Shell capture is not complete");
     }
 
-    /**
-     * Copies one stream block by block, sealing it once the worker's EOF
-     * arrives. The empty EOF block is not published as a segment; it only
-     * bounds the stream, exactly as the worker's own capture does.
-     */
-    private CompletionStage<Long> move(RuntimeLease lease, RuntimeBindingRecord binding,
-            long revision, JsonNode key, String publicationId, String token,
-            String channelId, String stream, Map<String, JsonNode> facts) {
-        CompletableFuture<Long> done = new CompletableFuture<>();
-        copy(lease, binding, revision, key, publicationId, token, channelId, stream,
-                0, -1, facts, done);
-        return done;
+    private CompletableFuture<Map<String, Object>> readReadyBlock(RuntimeLease lease,
+            RuntimeBindingRecord binding, long revision, String channelId, String stream,
+            long sequence, long acknowledged) {
+        CompletableFuture<Map<String, Object>> ready = new CompletableFuture<>();
+        fetchReadyBlock(lease, binding, revision, channelId, stream, sequence, acknowledged, ready);
+        return ready;
     }
 
-    private void copy(RuntimeLease lease, RuntimeBindingRecord binding, long revision,
-            JsonNode key, String publicationId, String token, String channelId, String stream,
-            long sequence, long acknowledged, Map<String, JsonNode> facts,
-            CompletableFuture<Long> done) {
-        if (done.isDone()) {
-            return;
-        }
-        if (sequence > (long) SEGMENTS_PER_PAGE * MAX_PAGES_PER_STREAM) {
-            done.completeExceptionally(new RuntimeBrokerException(409,
-                    "external_shell_publication_capacity",
-                    "External Shell capture exceeds its retained segment bound.", false));
+    private void fetchReadyBlock(RuntimeLease lease, RuntimeBindingRecord binding, long revision,
+            String channelId, String stream, long sequence, long acknowledged,
+            CompletableFuture<Map<String, Object>> ready) {
+        if (ready.isDone()) {
             return;
         }
         transport.externalPublicationRead(lease, binding.getRequest(), binding.getProvisionSeed(),
                 revision, channelId, stream, sequence, acknowledged)
                 .whenCompleteAsync((answer, error) -> {
-                    if (done.isDone()) {
+                    if (ready.isDone()) {
                         return;
                     }
                     if (error != null) {
-                        done.completeExceptionally(error);
+                        ready.completeExceptionally(error);
                         return;
                     }
-                    try {
-                        if ("pending".equals(answer.get("state"))) {
-                            // The worker settles its capture only after the
-                            // process ends; until then the stream has no final
-                            // manifest to read against. Yield the carrier so a
-                            // long-running process cannot spin this executor.
+                    if ("pending".equals(answer.get("state"))) {
+                        // The worker settles its capture only after the
+                        // process ends; until then the stream has no final
+                        // manifest to read against. Yield the carrier so a
+                        // long-running process cannot spin this executor.
+                        try {
                             pause();
-                            copy(lease, binding, revision, key, publicationId, token,
-                                    channelId, stream, sequence, acknowledged, facts, done);
+                        } catch (RuntimeException interrupted) {
+                            ready.completeExceptionally(interrupted);
                             return;
                         }
-                        facts.put("exitCode", fact(answer.get("exitCode")));
-                        facts.put("signal", fact(answer.get("signal")));
-                        byte[] block = (byte[]) answer.get("bytes");
-                        if (block.length > 0) {
-                            String digest = ToolPublicationContract.sha256(block);
-                            operation(key, publicationId, token,
-                                    "seg-" + stream + "-" + sequence,
-                                    () -> publications.publishSegment(key, publicationId, token,
-                                            "seg-" + stream + "-" + sequence, stream,
-                                            Math.toIntExact(sequence), block, digest));
-                        }
-                        if (Boolean.TRUE.equals(answer.get("eof"))) {
-                            require(block.length == 0, "External Shell EOF carried bytes");
-                            seal(key, publicationId, token, stream, sequence);
-                            done.complete(sequence);
-                            return;
-                        }
-                        require(block.length > 0, "External Shell block was empty before its EOF");
-                        copy(lease, binding, revision, key, publicationId, token, channelId,
-                                stream, sequence + 1, sequence, facts, done);
-                    } catch (RuntimeException failure) {
-                        done.completeExceptionally(failure);
+                        fetchReadyBlock(lease, binding, revision, channelId, stream,
+                                sequence, acknowledged, ready);
+                        return;
                     }
+                    ready.complete(answer);
                 }, worker);
+    }
+
+    /**
+     * Copies one stream block by block, sealing it once the worker's EOF
+     * arrives. Both final data blocks with {@code eof: true} and empty EOF
+     * blocks (for empty streams) are supported without publishing empty segments.
+     */
+    private CompletionStage<StreamSummary> move(RuntimeLease lease, RuntimeBindingRecord binding,
+            long revision, JsonNode key, String publicationId, String token,
+            String channelId, String stream, CompletableFuture<Map<String, Object>> firstBlock,
+            Map<String, JsonNode> facts) {
+        CompletableFuture<StreamSummary> done = new CompletableFuture<>();
+        consume(lease, binding, revision, key, publicationId, token, channelId, stream,
+                0, firstBlock, facts, done);
+        return done;
+    }
+
+    private void consume(RuntimeLease lease, RuntimeBindingRecord binding, long revision,
+            JsonNode key, String publicationId, String token, String channelId, String stream,
+            long sequence, CompletableFuture<Map<String, Object>> nextBlock,
+            Map<String, JsonNode> facts, CompletableFuture<StreamSummary> done) {
+        if (done.isDone()) {
+            return;
+        }
+        nextBlock.whenCompleteAsync((answer, error) -> {
+            if (done.isDone()) {
+                return;
+            }
+            if (error != null) {
+                done.completeExceptionally(error);
+                return;
+            }
+            try {
+                facts.put("exitCode", fact(answer.get("exitCode")));
+                facts.put("signal", fact(answer.get("signal")));
+                byte[] block = (byte[]) answer.get("bytes");
+                if (block.length > 0) {
+                    if (sequence >= (long) SEGMENTS_PER_PAGE * MAX_PAGES_PER_STREAM) {
+                        done.completeExceptionally(new RuntimeBrokerException(409,
+                                "external_shell_publication_capacity",
+                                "External Shell capture exceeds its retained segment bound.", false));
+                        return;
+                    }
+                    String digest = ToolPublicationContract.sha256(block);
+                    operation(key, publicationId, token,
+                            "seg-" + stream + "-" + sequence,
+                            () -> publications.publishSegment(key, publicationId, token,
+                                    "seg-" + stream + "-" + sequence, stream,
+                                    Math.toIntExact(sequence), block, digest));
+                }
+                if (Boolean.TRUE.equals(answer.get("eof"))) {
+                    long segmentCount = block.length > 0 ? sequence + 1 : sequence;
+                    seal(key, publicationId, token, stream, segmentCount);
+                    done.complete(new StreamSummary(segmentCount, sequence));
+                    return;
+                }
+                require(block.length > 0, "External Shell block was empty before its EOF");
+                long nextSequence = sequence + 1;
+                if (nextSequence > (long) SEGMENTS_PER_PAGE * MAX_PAGES_PER_STREAM) {
+                    done.completeExceptionally(new RuntimeBrokerException(409,
+                            "external_shell_publication_capacity",
+                            "External Shell capture exceeds its retained segment bound.", false));
+                    return;
+                }
+                consume(lease, binding, revision, key, publicationId, token, channelId,
+                        stream, nextSequence,
+                        readReadyBlock(lease, binding, revision, channelId, stream,
+                                nextSequence, sequence),
+                        facts, done);
+            } catch (RuntimeException failure) {
+                done.completeExceptionally(failure);
+            }
+        }, worker);
     }
 
     /**
@@ -290,13 +351,13 @@ public final class ExternalShellPublicationProducer
      */
     private void publishResult(JsonNode key, String publicationId, String token,
             JsonNode identity, JsonNode envelope, Map<String, JsonNode> facts,
-            Map<String, Long> segments) {
+            Map<String, StreamSummary> summaries) {
         requireCompleteCapture(envelope);
         ArrayNode contents = JSON.createArrayNode();
         for (String stream : STREAMS) {
-            Long count = segments.get(stream);
-            require(count != null, "External Shell stream was not moved");
-            contents.add(content(key, publicationId, token, identity, stream, count));
+            StreamSummary summary = summaries.get(stream);
+            require(summary != null, "External Shell stream was not moved");
+            contents.add(content(key, publicationId, token, identity, stream, summary.segmentCount()));
         }
         ObjectNode manifest = JSON.createObjectNode();
         manifest.put("toolResult", "managed-tool-result/1").put("type", "manifest");
@@ -403,35 +464,18 @@ public final class ExternalShellPublicationProducer
     }
 
     /**
-     * Acknowledges every delivered sequence, the empty EOF included. Only after
-     * this does the worker consider the channel drained, which is the evidence
-     * the guarded stop requires.
+     * Acknowledges both streams' final delivered sequences in a single round
+     * trip. Only after this does the worker consider the channel drained, which
+     * is the evidence the guarded stop requires.
      */
     private CompletionStage<Void> acknowledge(RuntimeLease lease, RuntimeBindingRecord binding,
-            long revision, String channelId, Map<String, Long> segments) {
-        CompletionStage<Void> confirmed = CompletableFuture.completedFuture(null);
-        for (String stream : STREAMS) {
-            confirmed = confirmed.thenCompose(ignored -> confirm(lease, binding, revision,
-                    channelId, stream, segments.get(stream)));
-        }
-        return confirmed;
-    }
-
-    /**
-     * The copy loop already acknowledged every block as it advanced, so only
-     * the EOF sequence is still owed. Re-reading the whole stream here would
-     * double the traffic for no additional evidence.
-     */
-    private CompletionStage<Void> confirm(RuntimeLease lease, RuntimeBindingRecord binding,
-            long revision, String channelId, String stream, long sequence) {
-        return transport.externalPublicationRead(lease, binding.getRequest(),
-                binding.getProvisionSeed(), revision, channelId, stream, sequence, sequence)
-                .thenAccept(answer -> {
-                    require("ready".equals(answer.get("state"))
-                            && Boolean.TRUE.equals(answer.get("eof"))
-                            && ((byte[]) answer.get("bytes")).length == 0,
-                            "External Shell capture changed while draining");
-                });
+            long revision, String channelId, Map<String, StreamSummary> summaries) {
+        StreamSummary stdout = summaries.get("stdout");
+        StreamSummary stderr = summaries.get("stderr");
+        require(stdout != null && stderr != null, "External Shell stream was not moved");
+        return transport.externalPublicationAck(lease, binding.getRequest(),
+                binding.getProvisionSeed(), revision, channelId,
+                stdout.lastSequence(), stderr.lastSequence());
     }
 
     /**
@@ -442,30 +486,32 @@ public final class ExternalShellPublicationProducer
      * slot, so a resubmission after a lost answer meets the same row.
      */
     private JsonNode operation(JsonNode key, String publicationId, String token,
-            String operationId, java.util.function.Supplier<JsonNode> submit) {
-        long deadline = System.nanoTime() + java.time.Duration.ofMinutes(30).toNanos();
+            String operationId, Supplier<JsonNode> submit) {
+        long deadline = System.nanoTime() + Duration.ofMinutes(30).toNanos();
         int recoveries = 0;
-        JsonNode status;
+        JsonNode status = null;
         while (System.nanoTime() < deadline) {
-            try {
-                status = submit.get();
-            } catch (ManagedAgentException refused) {
-                if (PERMANENT.contains(refused.getCode())
-                        || !retryable(refused) && !RESUMABLE.contains(refused.getCode())) {
-                    throw refused;
-                }
-                status = observe(key, publicationId, token, operationId, deadline);
-                if (status == null) {
-                    // The row never existed, so the refusal came before it was
-                    // written (`busy` rolls back while claiming the active
-                    // slot). A retryable refusal is resubmitted; a terminal one
-                    // is the store's real answer and must not be retried into a
-                    // 30-minute spin.
-                    if (!retryable(refused)) {
+            if (status == null) {
+                try {
+                    status = submit.get();
+                } catch (ManagedAgentException refused) {
+                    if (PERMANENT.contains(refused.getCode())
+                            || !retryable(refused) && !RESUMABLE.contains(refused.getCode())) {
                         throw refused;
                     }
-                    pause();
-                    continue;
+                    status = observe(key, publicationId, token, operationId, deadline);
+                    if (status == null) {
+                        // The row never existed, so the refusal came before it was
+                        // written (`busy` rolls back while claiming the active
+                        // slot). A retryable refusal is resubmitted; a terminal one
+                        // is the store's real answer and must not be retried into a
+                        // 30-minute spin.
+                        if (!retryable(refused)) {
+                            throw refused;
+                        }
+                        pause();
+                        continue;
+                    }
                 }
             }
             String state = status.path("state").asText();
@@ -480,6 +526,7 @@ public final class ExternalShellPublicationProducer
             }
             if ("RETRYABLE".equals(state)) {
                 pause();
+                status = null;
                 continue;
             }
             if ("EXPIRED".equals(state)) {
@@ -502,14 +549,14 @@ public final class ExternalShellPublicationProducer
                     pause();
                     observe(key, publicationId, token, operationId, deadline);
                 }
+                status = null;
                 continue;
             }
-            if (!"PENDING".equals(state) && !"EXPIRED".equals(state)) {
+            if (!"PENDING".equals(state)) {
                 throw new ManagedAgentException(409, "managed_tool_publication_failed",
                         "Publication operation ended as " + state);
             }
-            pause();
-            status = observe(key, publicationId, token, operationId, deadline);
+            status = awaitPending(key, publicationId, token, operationId, deadline);
             if (status == null) {
                 throw new ManagedAgentException(409, "managed_tool_publication_failed",
                         "Publication operation disappeared while draining");
@@ -517,6 +564,30 @@ public final class ExternalShellPublicationProducer
         }
         throw new ManagedAgentException(504, "managed_tool_publication_timeout",
                 "Publication operation exceeded its observation deadline");
+    }
+
+    private JsonNode awaitPending(JsonNode key, String publicationId, String token,
+            String operationId, long deadline) {
+        if (publications.hasActiveVerifier()) {
+            try {
+                JsonNode awaited = publications.awaitVerification(key, publicationId, token,
+                        operationId, 50);
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new ManagedAgentException(503, "managed_tool_publication_interrupted",
+                            "Publication drain was interrupted");
+                }
+                return awaited;
+            } catch (ManagedAgentException failure) {
+                if ("managed_tool_publication_operation_unknown".equals(failure.getCode())) {
+                    return null;
+                }
+                if (!retryable(failure)) {
+                    throw failure;
+                }
+            }
+        }
+        pause();
+        return observe(key, publicationId, token, operationId, deadline);
     }
 
     /** The saved operation, or null when the store never created that row. */

@@ -241,6 +241,12 @@ describe('qwen resolve workflow', () => {
     path.join(repoRoot, '.github/workflows/qwen-code-pr-review.yml'),
     'utf8',
   );
+  const triage = parse(
+    readFileSync(
+      path.join(repoRoot, '.github/workflows/qwen-triage.yml'),
+      'utf8',
+    ),
+  );
 
   it('serialises /resolve against the autofix conflict path on the same PR head', () => {
     // Both jobs merge the base branch and push to the PR's head. They live in
@@ -304,26 +310,16 @@ describe('qwen resolve workflow', () => {
   });
 
   it('cancels in-flight lifecycle reviews when the PR closes', () => {
-    const concurrencyStart = workflow.indexOf('\nconcurrency:');
-    const concurrency = workflow.slice(
-      concurrencyStart,
-      workflow.indexOf('\njobs:', concurrencyStart),
-    );
+    const review = triage.jobs['pr-lifecycle-review'];
 
-    expect(workflow).toContain("- 'closed'");
-    expect(concurrency).toContain("github.event.action == 'closed'");
-    expect(concurrency).toContain(
+    expect(review.uses).toBe('./.github/workflows/qwen-code-pr-review.yml');
+    expect(review.if).toContain('"closed"');
+    expect(review.concurrency.group).toContain(
       "format('qwen-pr-review-pr-{0}', github.event.pull_request.number)",
     );
   });
 
   it('cancels in progress on closed only — synchronize supersede is decided in-run (#10110)', () => {
-    const concurrencyStart = workflow.indexOf('\nconcurrency:');
-    const concurrency = workflow.slice(
-      concurrencyStart,
-      workflow.indexOf('\njobs:', concurrencyStart),
-    );
-
     // Verbatim: re-adding `synchronize` here silently reinstates the
     // declarative cancel that discarded a 4h06m review minutes from posting
     // (PR #9729, run 32726618419). A push now queues PENDING in the PR group
@@ -331,15 +327,18 @@ describe('qwen resolve workflow', () => {
     // the threshold, post against the reviewed head) vs CEDE (end early);
     // `closed` still cancels — a closed PR's review is pointless and its
     // posting is blocked by the OPEN guard anyway.
-    expect(concurrency).toContain(
-      "cancel-in-progress: \"${{ github.event_name == 'pull_request_target' && github.event.action == 'closed' }}\"",
+    expect(
+      triage.jobs['pr-lifecycle-review'].concurrency['cancel-in-progress'],
+    ).toBe(
+      "${{ github.event_name == 'pull_request_target' && github.event.action == 'closed' }}",
     );
     // The other half of the model: every CEDE branch relies on a push
     // QUEUING a replacement lifecycle run, which only happens while
     // `synchronize` stays a pull_request_target trigger.
-    const types = parse(workflow).on?.pull_request_target?.types ?? [];
+    const types = triage.on.pull_request_target.types;
     expect(types).toContain('synchronize');
     expect(types).toContain('closed');
+    expect(parse(workflow).on).not.toHaveProperty('pull_request_target');
   });
 
   it('listens for /resolve comments', () => {
@@ -476,13 +475,28 @@ describe('qwen resolve workflow', () => {
   it('isolates review agent state per run', () => {
     const cleanStep = step(reviewJob, 'Clean stale agent state');
     const agentStep = step(reviewJob, 'Run review');
+    const homeAssignment = 'QWEN_HOME="${RUNNER_TEMP:?}/qwen-home"';
 
-    expect(cleanStep).toContain('QWEN_HOME="${RUNNER_TEMP:?}/qwen-home"');
+    expect(cleanStep).toContain(homeAssignment);
     expect(cleanStep).toContain('rm -rf "$QWEN_HOME"');
     expect(cleanStep).toContain('mkdir -p "$QWEN_HOME"');
     expect(cleanStep).toContain('rm -f /tmp/stage-*.md');
     expect(cleanStep).toContain('echo "stale agent state cleaned"');
-    expect(agentStep).toContain("QWEN_HOME: '${{ runner.temp }}/qwen-home'");
+    expect(agentStep).toContain(`export ${homeAssignment}`);
+    // Ordering, not membership: the export must PRECEDE the launch, or the
+    // trusted lane launches through AGENT_LAUNCH=(env -u ...) with QWEN_HOME
+    // unset, qwen falls back to $HOME/.qwen on the reused pool, and the next
+    // review inherits this PR's sessions — the clean step never touches that
+    // path (R3-24).
+    const exportAt = agentStep.indexOf(`export ${homeAssignment}`);
+    const launchAt = agentStep.indexOf('AGENT_LAUNCH=(');
+    expect(launchAt).toBeGreaterThan(-1);
+    expect(exportAt).toBeLessThan(launchAt);
+    // And the fork lane's `env -i` allowlist must carry it: without the
+    // element the agent loses the per-run home, so the settings.json holding
+    // QWEN_PR_REVIEW_EFFORT is ignored and state lands in the review-agent
+    // user's own ~/.qwen.
+    expect(agentStep).toContain('"QWEN_HOME=$QWEN_HOME"');
   });
 
   it('allows maintainers to extend review timeout from /review comments', () => {

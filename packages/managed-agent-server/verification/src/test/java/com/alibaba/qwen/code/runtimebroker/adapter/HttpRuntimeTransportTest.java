@@ -44,6 +44,8 @@ import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -108,6 +110,13 @@ class HttpRuntimeTransportTest {
                 .toFile());
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
+            String method = exchange.getRequestMethod();
+            if (!"POST".equals(method) && !"PUT".equals(method)) {
+                exchange.getResponseHeaders().set("Allow", "POST, PUT");
+                exchange.sendResponseHeaders(405, -1);
+                exchange.close();
+                return;
+            }
             requested.countDown();
             captured.set(exchange.getRequestBody().readAllBytes());
             capturedAuthorization.set(exchange.getRequestHeaders()
@@ -146,7 +155,8 @@ class HttpRuntimeTransportTest {
     private void externalAttestation(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         server.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
             captured.set(exchange.getRequestBody().readAllBytes());
-            byte[] body = JsonCodec.encode(ManagedContextProtocol.attestationResponse(ManagedContextProtocol.boot(request, seed)));
+            byte[] body = JsonCodec.encode(ManagedContextProtocol.attestationResponse(
+                    ManagedContextProtocol.boot(request, seed).toWire()));
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
@@ -465,7 +475,7 @@ class HttpRuntimeTransportTest {
         var remoteLease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:2"),
                 seed.getToken(), seed.getLeaseId(), seed.getEpoch());
         reply.set(json(200, JsonCodec.encode(ManagedContextProtocol.attestationResponse(
-                ManagedContextProtocol.boot(request, seed)))));
+                ManagedContextProtocol.boot(request, seed).toWire()))));
         routed.attest(remoteLease, request, seed).toCompletableFuture().get(2, TimeUnit.SECONDS);
         assertEquals(ManagedContextProtocol.ATTEST_PATH, capturedPath.get());
         assertEquals(URI.create("http://127.0.0.1:2/"), remoteLease.getEndpoint());
@@ -476,12 +486,12 @@ class HttpRuntimeTransportTest {
         var request = ManagedContextProtocolTest.request();
         var seed = ManagedContextProtocolTest.seed();
         var boot = ManagedContextProtocol.boot(request, seed);
-        reply.set(json(200, JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot))));
+        reply.set(json(200, JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot.toWire()))));
         droppedResponses.set(1);
         assertEquals(request.getStorageId(), transport.attest(contextLease(seed), request, seed)
                 .toCompletableFuture().get(2, TimeUnit.SECONDS).getStorageId());
         assertEquals(2, requestCount.get());
-        assertEquals(JSON.valueToTree(ManagedContextProtocol.attestationRequest(boot)),
+        assertEquals(JSON.valueToTree(ManagedContextProtocol.attestationRequest(boot.toWire())),
                 JSON.readTree(captured.get()));
         assertEquals("Bearer " + seed.getToken(), capturedAuthorization.get());
         assertEquals(seed.getLeaseId(), capturedHeaders.get().getFirst("X-Qwen-Managed-Lease-Id"));
@@ -556,7 +566,7 @@ class HttpRuntimeTransportTest {
         RuntimeProvisionRequest request = ManagedContextProtocolTest.request();
         RuntimeProvisionSeed seed = ManagedContextProtocolTest.seed();
         RuntimeLease lease = contextLease(seed);
-        Map<String, Object> boot = ManagedContextProtocol.boot(request, seed);
+        Map<String, Object> boot = ManagedContextProtocol.boot(request, seed).toWire();
         Map<String, Object> proof = ManagedContextProtocol.attestationResponse(boot);
         reply.set(json(200, JsonCodec.encode(proof)));
         assertEquals(request.getStorageId(), transport.attest(lease, request, seed)
@@ -612,12 +622,22 @@ class HttpRuntimeTransportTest {
             assertFalse(failure.isRetryable());
             assertFalse(failure.getMessage().contains("private detail"));
         }
+        var livenessProbe = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                + server.getAddress().getPort() + "/actuator/health/liveness"))
+                .timeout(Duration.ofSeconds(2))
+                .GET()
+                .build();
+        var probeClient = HttpClient.newHttpClient();
         for (int status : List.of(404, 405)) {
             reply.set(json(status, "{}".getBytes(StandardCharsets.UTF_8)));
             ExecutionException error = assertThrows(ExecutionException.class, () -> transport
                     .attest(lease, request, seed).toCompletableFuture().get(2, TimeUnit.SECONDS));
             assertEquals("managed_runtime_incompatible", ((RuntimeBrokerException) error.getCause()).getCode());
+            int attestRequests = requestCount.get();
+            var probeResponse = probeClient.send(livenessProbe, HttpResponse.BodyHandlers.discarding());
             assertEquals(ManagedContextProtocol.ATTEST_PATH, capturedPath.get());
+            assertEquals(405, probeResponse.statusCode());
+            assertEquals(attestRequests, requestCount.get());
         }
         reply.set(json(200, new byte[HttpRuntimeTransport.BODY_LIMIT_BYTES + 1]));
         ExecutionException error = assertThrows(ExecutionException.class, () -> transport.installContext(

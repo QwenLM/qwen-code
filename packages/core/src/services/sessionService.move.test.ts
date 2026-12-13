@@ -1,0 +1,732 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs, {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatRecord } from './chatRecordingService.js';
+import {
+  readArtifactSnapshot,
+  saveArtifactSnapshot,
+} from '../tools/artifact/artifact-snapshots.js';
+import { SessionMoveError, SessionService } from './sessionService.js';
+import {
+  assertSessionArchiveGeneration,
+  readSessionArchiveGeneration,
+} from './session-archive-write-fence.js';
+import {
+  sessionTitleSidecarPath,
+  writeSessionTitleSidecar,
+} from './session-title-sidecar.js';
+import {
+  getSessionWriterLockPath,
+  SessionTranscriptIdentityUnavailableError,
+  SessionWriterConflictError,
+} from './session-writer-lease.js';
+
+const SESSION_ID = '550e8400-e29b-41d4-a716-446655440000';
+
+describe('SessionService.moveSessionToProject', () => {
+  let root: string;
+  let sourceRoot: string;
+  let targetRoot: string;
+  let runtimeBaseDir: string;
+  let source: SessionService;
+  let target: SessionService;
+
+  const record = (
+    type: ChatRecord['type'],
+    uuid: string,
+    parentUuid: string | null,
+  ): ChatRecord =>
+    ({
+      uuid,
+      parentUuid,
+      sessionId: SESSION_ID,
+      timestamp: '2026-01-01T00:00:00.000Z',
+      type,
+      cwd: sourceRoot,
+      version: '1.0.0',
+      message: { role: type === 'user' ? 'user' : 'model', parts: [] },
+    }) as unknown as ChatRecord;
+
+  const writeTranscript = (): string => {
+    const transcriptPath = source.getSessionTranscriptPath(SESSION_ID);
+    mkdirSync(path.dirname(transcriptPath), { recursive: true });
+    const lines = [
+      record('user', 'u1', null),
+      record('assistant', 'a1', 'u1'),
+    ].map((r) => JSON.stringify(r));
+    writeFileSync(transcriptPath, `${lines.join('\n')}\n`, { mode: 0o600 });
+    return transcriptPath;
+  };
+
+  const listedIds = async (service: SessionService) =>
+    (await service.listSessions()).items.map((item) => item.sessionId);
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(tmpdir(), 'qwen-session-move-'));
+    sourceRoot = path.join(root, 'source');
+    targetRoot = path.join(root, 'target');
+    runtimeBaseDir = path.join(root, '.qwen');
+    mkdirSync(sourceRoot);
+    mkdirSync(targetRoot);
+    source = new SessionService(sourceRoot, { runtimeBaseDir });
+    target = new SessionService(targetRoot, { runtimeBaseDir });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('moves the transcript and sidecars so only the target lists it', async () => {
+    const sourcePath = writeTranscript();
+    const original = readFileSync(sourcePath, 'utf8');
+    const lastActivity = new Date('2026-01-02T03:04:05.000Z');
+    utimesSync(sourcePath, lastActivity, lastActivity);
+    writeSessionTitleSidecar(
+      sessionTitleSidecarPath(path.dirname(sourcePath), SESSION_ID),
+      'Moved title',
+      'manual',
+    );
+    const subagentDir = path.join(
+      path.dirname(path.dirname(sourcePath)),
+      'subagents',
+      SESSION_ID,
+    );
+    mkdirSync(subagentDir, { recursive: true });
+    writeFileSync(path.join(subagentDir, 'agent-x.jsonl'), '{}\n');
+    expect(await listedIds(source)).toEqual([SESSION_ID]);
+    expect(await listedIds(target)).toEqual([]);
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    expect(await listedIds(source)).toEqual([]);
+    expect(await listedIds(target)).toEqual([SESSION_ID]);
+    expect(existsSync(sourcePath)).toBe(false);
+    const moved = readFileSync(
+      target.getSessionTranscriptPath(SESSION_ID),
+      'utf8',
+    );
+    const [head, ...rest] = moved.split('\n');
+    expect(JSON.parse(head!).cwd).toBe(targetRoot);
+    expect(rest.join('\n')).toBe(original.split('\n').slice(1).join('\n'));
+    const movedStats = statSync(target.getSessionTranscriptPath(SESSION_ID));
+    expect(movedStats.mtime.getTime()).toBe(lastActivity.getTime());
+    if (process.platform !== 'win32')
+      expect(movedStats.mode & 0o777).toBe(0o600);
+    const [listed] = (await target.listSessions()).items;
+    expect(listed?.customTitle).toBe('Moved title');
+    expect(
+      existsSync(
+        path.join(
+          path.dirname(
+            path.dirname(target.getSessionTranscriptPath(SESSION_ID)),
+          ),
+          'subagents',
+          SESSION_ID,
+          'agent-x.jsonl',
+        ),
+      ),
+    ).toBe(true);
+    expect(existsSync(subagentDir)).toBe(false);
+  });
+
+  it('rewrites the first recoverable object and preserves every surrounding byte', async () => {
+    const sourcePath = writeTranscript();
+    const prefix = Buffer.concat([
+      Buffer.from('\uFEFF \r\n\r\n'),
+      Buffer.from([0xff]),
+      Buffer.from(' {broken} \t'),
+    ]);
+    const first = record('user', 'u1', null);
+    const suffix = Buffer.from(
+      `${JSON.stringify(record('assistant', 'a1', 'u1'))}\r\n`,
+    );
+    writeFileSync(
+      sourcePath,
+      Buffer.concat([prefix, Buffer.from(JSON.stringify(first)), suffix]),
+    );
+
+    await expect(source.getSessionLocation(SESSION_ID)).resolves.toBe('active');
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    expect(readFileSync(target.getSessionTranscriptPath(SESSION_ID))).toEqual(
+      Buffer.concat([
+        prefix,
+        Buffer.from(JSON.stringify({ ...first, cwd: targetRoot })),
+        suffix,
+      ]),
+    );
+    await expect(target.getSessionLocation(SESSION_ID)).resolves.toBe('active');
+  });
+
+  it('preserves the decoded size allowance for an existing non-ASCII transcript', async () => {
+    const sourcePath = writeTranscript();
+    const first = {
+      ...record('user', 'u1', null),
+      message: { role: 'user', parts: [{ text: '字'.repeat(400_000) }] },
+    };
+    writeFileSync(sourcePath, `${JSON.stringify(first)}\n`);
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    expect(
+      readFileSync(target.getSessionTranscriptPath(SESSION_ID), 'utf8'),
+    ).toBe(`${JSON.stringify({ ...first, cwd: targetRoot })}\n`);
+  });
+
+  it('preserves the source if the rewritten first record cannot be scanned', async () => {
+    const sourcePath = writeTranscript();
+    const longerRoot = path.join(root, 'target-with-a-longer-workspace-name');
+    mkdirSync(longerRoot);
+    const longerTarget = new SessionService(longerRoot, { runtimeBaseDir });
+    const targetPath = longerTarget.getSessionTranscriptPath(SESSION_ID);
+    const part = { text: '' };
+    const first = {
+      ...record('user', 'u1', null),
+      message: { role: 'user', parts: [part] },
+    };
+    // Put the newline near the end of the scanner's last accepted read.
+    const boundary = 17 * 64 * 1024;
+    part.text = 'x'.repeat(
+      boundary - 16 - Buffer.byteLength(JSON.stringify(first)),
+    );
+    const original = `${JSON.stringify(first)}\n`;
+    writeFileSync(sourcePath, original);
+
+    await expect(
+      source.getMaintainableSessionLocation(SESSION_ID),
+    ).resolves.toBe('active');
+    await expect(
+      source.moveSessionToProject(SESSION_ID, longerTarget),
+    ).rejects.toBeInstanceOf(SessionTranscriptIdentityUnavailableError);
+    expect(readFileSync(sourcePath, 'utf8')).toBe(original);
+    expect(fs.readdirSync(path.dirname(targetPath))).toEqual([]);
+    await expect(
+      source.getMaintainableSessionLocation(SESSION_ID),
+    ).resolves.toBe('active');
+  });
+
+  it('rejects a stored channel session', async () => {
+    const sourcePath = writeTranscript();
+    const metadata = {
+      ...record('system', 'source', 'a1'),
+      subtype: 'session_source',
+      systemPayload: { sourceType: 'channel' },
+    };
+    appendFileSync(sourcePath, `${JSON.stringify(metadata)}\n`);
+
+    await expect(
+      source.assertSessionMoveSupported(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'channel' });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'channel' });
+    expect(existsSync(sourcePath)).toBe(true);
+  });
+
+  it('preserves a saved webpage when retrying an interrupted move in the same snapshot namespace', async () => {
+    const sourcePath = writeTranscript();
+    const snapshot = await saveArtifactSnapshot(
+      '<p>saved</p>',
+      'Saved webpage',
+      'https://example.com/',
+      SESSION_ID,
+      runtimeBaseDir,
+    );
+    const timestamp = record('user', 'u1', null).timestamp;
+    const snapshotRecord = {
+      ...record('system', 'artifact', 'a1'),
+      subtype: 'session_artifact_snapshot',
+      systemPayload: {
+        v: 2,
+        sessionId: SESSION_ID,
+        sequence: 1,
+        recordedAt: timestamp,
+        artifacts: [
+          {
+            ...snapshot,
+            id: 'saved-webpage',
+            source: 'tool',
+            toolName: 'artifact',
+            status: 'available',
+            retention: 'restorable',
+            clientRetained: false,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          },
+        ],
+      },
+    };
+    appendFileSync(sourcePath, `${JSON.stringify(snapshotRecord)}\n`);
+    const separateTarget = new SessionService(targetRoot, {
+      runtimeBaseDir: path.join(root, 'other-runtime'),
+    });
+
+    await expect(
+      source.assertSessionMoveSupported(SESSION_ID, separateTarget),
+    ).rejects.toMatchObject({ reason: 'artifact_snapshot' });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, separateTarget),
+    ).rejects.toMatchObject({ reason: 'artifact_snapshot' });
+    expect(existsSync(sourcePath)).toBe(true);
+
+    const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+    const [, ...rest] = readFileSync(sourcePath, 'utf8').split('\n');
+    const first = { ...record('user', 'u1', null), cwd: targetRoot };
+    const provisional = [JSON.stringify(first), ...rest].join('\n');
+    mkdirSync(path.dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, provisional, { mode: 0o600 });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'target_exists' });
+
+    const backupPath = path.join(root, 'interrupted-move.jsonl');
+    renameSync(targetPath, backupPath);
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    expect(readFileSync(backupPath, 'utf8')).toBe(provisional);
+    expect(readFileSync(targetPath, 'utf8')).toBe(provisional);
+    expect(existsSync(sourcePath)).toBe(false);
+    const saved = await target.readSessionArtifactSnapshot(SESSION_ID);
+    expect(saved?.artifacts).toHaveLength(1);
+    await expect(
+      readArtifactSnapshot(saved!.artifacts[0], runtimeBaseDir),
+    ).resolves.toBe('<p>saved</p>');
+  });
+
+  it('refuses an archived session and leaves both workspaces unchanged', async () => {
+    writeTranscript();
+    await source.archiveSessions([SESSION_ID]);
+
+    await expect(
+      source.assertSessionMoveSupported(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'archived' });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'archived' });
+    await expect(source.getSessionLocation(SESSION_ID)).resolves.toBe(
+      'archived',
+    );
+    expect(existsSync(target.getSessionTranscriptPath(SESSION_ID))).toBe(false);
+  });
+
+  it('refuses a worktree-bound session', async () => {
+    writeTranscript();
+    writeFileSync(source.getWorktreeSessionPath(SESSION_ID), '{}');
+
+    await expect(
+      source.assertSessionMoveSupported(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'worktree' });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'worktree' });
+    expect(await listedIds(source)).toEqual([SESSION_ID]);
+  });
+
+  it('refuses a managed session at preflight and commit', async () => {
+    const sourcePath = writeTranscript();
+    appendFileSync(
+      sourcePath,
+      `${JSON.stringify({
+        ...record('system', 'owner', 'a1'),
+        subtype: 'session_execution_engine',
+        systemPayload: { engine: 'managed' },
+      })}\n`,
+    );
+
+    await expect(
+      source.assertSessionMoveSupported(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'managed' });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'managed' });
+    expect(existsSync(sourcePath)).toBe(true);
+    expect(existsSync(target.getSessionTranscriptPath(SESSION_ID))).toBe(false);
+  });
+
+  it.each([false, true])(
+    'preserves both subagent directories on a move conflict (appears during move: %s)',
+    async (appearsDuringMove) => {
+      const sourcePath = writeTranscript();
+      const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+      const sourceAgent = path.join(
+        path.dirname(path.dirname(sourcePath)),
+        'subagents',
+        SESSION_ID,
+        'agent-source.jsonl',
+      );
+      const targetAgent = path.join(
+        path.dirname(path.dirname(targetPath)),
+        'subagents',
+        SESSION_ID,
+        'agent-target.jsonl',
+      );
+      mkdirSync(path.dirname(sourceAgent), { recursive: true });
+      writeFileSync(sourceAgent, '{"uuid":"source"}\n');
+      const writeTargetAgent = () => {
+        mkdirSync(path.dirname(targetAgent), { recursive: true });
+        writeFileSync(targetAgent, '{"uuid":"target"}\n');
+      };
+      if (!appearsDuringMove) writeTargetAgent();
+
+      if (appearsDuringMove) {
+        expect(() =>
+          source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+        ).not.toThrow();
+      } else {
+        expect(() =>
+          source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+        ).toThrow(expect.objectContaining({ reason: 'subagent_conflict' }));
+      }
+      await expect(
+        source.moveSessionToProject(SESSION_ID, target, {
+          assertStorageUnchanged: async () => {
+            if (appearsDuringMove) writeTargetAgent();
+          },
+        }),
+      ).rejects.toMatchObject({ reason: 'subagent_conflict' });
+      expect(existsSync(sourcePath)).toBe(true);
+      expect(existsSync(targetPath)).toBe(false);
+      expect(readFileSync(sourceAgent, 'utf8')).toBe('{"uuid":"source"}\n');
+      expect(readFileSync(targetAgent, 'utf8')).toBe('{"uuid":"target"}\n');
+    },
+  );
+
+  it('refuses to adopt subagents retained from a deleted target session', async () => {
+    const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+    mkdirSync(path.dirname(targetPath), { recursive: true });
+    writeFileSync(
+      targetPath,
+      `${JSON.stringify({ ...record('user', 'old', null), cwd: targetRoot })}\n`,
+    );
+    const targetAgent = path.join(
+      path.dirname(path.dirname(targetPath)),
+      'subagents',
+      SESSION_ID,
+      'agent-old.jsonl',
+    );
+    const agentRecord = '{"uuid":"old"}\n';
+    mkdirSync(path.dirname(targetAgent), { recursive: true });
+    writeFileSync(targetAgent, agentRecord);
+    await expect(target.removeSession(SESSION_ID)).resolves.toBe(true);
+    const sourcePath = writeTranscript();
+    const original = readFileSync(sourcePath, 'utf8');
+
+    expect(() =>
+      source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+    ).toThrow(expect.objectContaining({ reason: 'subagent_conflict' }));
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'subagent_conflict' });
+    expect(readFileSync(sourcePath, 'utf8')).toBe(original);
+    expect(existsSync(targetPath)).toBe(false);
+    expect(readFileSync(targetAgent, 'utf8')).toBe(agentRecord);
+  });
+
+  it('refuses when the target already has the session id', async () => {
+    const sourcePath = writeTranscript();
+    const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+    mkdirSync(path.dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, 'existing\n');
+
+    const error = await source
+      .moveSessionToProject(SESSION_ID, target)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SessionMoveError);
+    expect(error).toMatchObject({ reason: 'target_exists' });
+    expect(existsSync(sourcePath)).toBe(true);
+    expect(readFileSync(targetPath, 'utf8')).toBe('existing\n');
+  });
+
+  it.each(['active', 'archived'] as const)(
+    'refuses a target id spelled in uppercase in %s storage',
+    async (state) => {
+      const sourcePath = writeTranscript();
+      const chatsDirectory = path.dirname(
+        target.getSessionTranscriptPath(SESSION_ID),
+      );
+      const directory =
+        state === 'archived'
+          ? path.join(chatsDirectory, 'archive')
+          : chatsDirectory;
+      const targetPath = path.join(
+        directory,
+        `${SESSION_ID.toUpperCase()}.jsonl`,
+      );
+      mkdirSync(path.dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, 'existing\n');
+
+      expect(() =>
+        source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+      ).toThrow(expect.objectContaining({ reason: 'target_exists' }));
+      await expect(
+        source.moveSessionToProject(SESSION_ID, target),
+      ).rejects.toMatchObject({ reason: 'target_exists' });
+      expect(existsSync(sourcePath)).toBe(true);
+      expect(readFileSync(targetPath, 'utf8')).toBe('existing\n');
+    },
+  );
+
+  it('refuses a move across storage filesystems before publishing either copy', async () => {
+    const sourcePath = writeTranscript();
+    const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+    const targetDirectory = path.dirname(targetPath);
+    mkdirSync(targetDirectory, { recursive: true });
+    const originalStat = fs.statSync;
+    vi.spyOn(fs, 'statSync').mockImplementation((pathname, options) => {
+      const stats = originalStat(pathname, options);
+      if (pathname === targetDirectory && stats) stats.dev++;
+      return stats;
+    });
+
+    expect(() =>
+      source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+    ).toThrow(expect.objectContaining({ reason: 'cross_device' }));
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'cross_device' });
+    expect(existsSync(sourcePath)).toBe(true);
+    expect(existsSync(targetPath)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses Linux mounts with the same device but different mount IDs',
+    () => {
+      writeTranscript();
+      vi.stubGlobal(
+        'process',
+        Object.create(process, { platform: { value: 'linux' } }),
+      );
+      const readInfo = vi.spyOn(fs, 'readFileSync');
+      readInfo
+        .mockReturnValueOnce('mnt_id:\t4\n')
+        .mockReturnValueOnce('mnt_id:\t5\n');
+
+      expect(() =>
+        source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+      ).toThrow(expect.objectContaining({ reason: 'cross_device' }));
+      expect(readInfo).toHaveBeenCalledTimes(2);
+      expect(
+        readInfo.mock.calls.every(([file]) =>
+          String(file).startsWith('/proc/self/fdinfo/'),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it('falls back to the device on Linux when fdinfo is unavailable', () => {
+    writeTranscript();
+    vi.stubGlobal(
+      'process',
+      Object.create(process, { platform: { value: 'linux' } }),
+    );
+    vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('fdinfo unavailable'), { code: 'ENOENT' });
+    });
+
+    expect(() =>
+      source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+    ).not.toThrow();
+  });
+
+  it('does not replace a target transcript created during publication', async () => {
+    const sourcePath = writeTranscript();
+    const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+    const originalLink = fs.linkSync;
+    vi.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+      if (to === targetPath) writeFileSync(targetPath, 'existing\n');
+      originalLink(from, to);
+    });
+
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'target_exists' });
+    expect(existsSync(sourcePath)).toBe(true);
+    expect(readFileSync(targetPath, 'utf8')).toBe('existing\n');
+  });
+
+  it('rolls back the target when writing the source archive generation fails', async () => {
+    const sourcePath = writeTranscript();
+    const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+    const generationPath = `${sourcePath}.archive-generation`;
+    mkdirSync(generationPath);
+    const previousTargetGeneration = readSessionArchiveGeneration(targetPath);
+
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toThrow('archive-generation');
+    expect(existsSync(sourcePath)).toBe(true);
+    expect(existsSync(targetPath)).toBe(false);
+    expect(() =>
+      assertSessionArchiveGeneration(targetPath, previousTargetGeneration),
+    ).toThrow();
+    rmSync(generationPath, { recursive: true });
+
+    await source.moveSessionToProject(SESSION_ID, target);
+    expect(existsSync(sourcePath)).toBe(false);
+    expect(existsSync(targetPath)).toBe(true);
+  });
+
+  it.each([false, true])(
+    'reserves and releases the target writer with a separate runtime directory (rollback=%s)',
+    async (rollback) => {
+      const sourcePath = writeTranscript();
+      const targetBase = path.join(root, 'target-runtime');
+      target = new SessionService(targetRoot, { runtimeBaseDir: targetBase });
+      const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+      const targetLock = getSessionWriterLockPath(targetBase, SESSION_ID);
+      const acquireTargetWriter = () =>
+        target.acquireSessionWriterLease(SESSION_ID, {
+          processKind: 'daemon',
+          reclaimPolicy: 'never',
+        });
+      const stopMove = new Error('stop after the target is published');
+      let observedPublishedCopy = false;
+
+      const move = source.moveSessionToProject(SESSION_ID, target, {
+        assertStorageUnchanged: async () => {
+          if (!existsSync(targetPath)) return;
+          observedPublishedCopy = true;
+          await expect(acquireTargetWriter()).rejects.toBeInstanceOf(
+            SessionWriterConflictError,
+          );
+          if (rollback) throw stopMove;
+        },
+        assertCleanupOwned: () => expect(existsSync(targetLock)).toBe(true),
+      });
+      if (rollback) await expect(move).rejects.toThrow(stopMove.message);
+      else await move;
+
+      expect(observedPublishedCopy).toBe(true);
+      expect(existsSync(sourcePath)).toBe(rollback);
+      expect(existsSync(targetPath)).toBe(!rollback);
+      const nextWriter = await acquireTargetWriter();
+      await nextWriter.release();
+    },
+  );
+
+  it.each(['commit', 'rollback'] as const)(
+    'fences a delayed legacy resume after the move ends in %s',
+    async (outcome) => {
+      const { ChatRecordingService } = await import(
+        './chatRecordingService.js'
+      );
+      const sourcePath = writeTranscript();
+      const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+      const staleService = outcome === 'rollback' ? target : source;
+      const stalePath = staleService.getSessionTranscriptPath(SESSION_ID);
+      let loaded: Awaited<ReturnType<SessionService['loadSession']>>;
+      const cancelMove = new Error('cancel before source unlink');
+      const move = source.moveSessionToProject(SESSION_ID, target, {
+        assertStorageUnchanged: async () => {
+          if (!existsSync(targetPath)) return;
+          loaded = await staleService.loadSession(SESSION_ID);
+          if (outcome === 'rollback') throw cancelMove;
+        },
+      });
+      if (outcome === 'rollback')
+        await expect(move).rejects.toThrow(cancelMove.message);
+      else await move;
+
+      expect(loaded?.archiveReadIdentity).toBeDefined();
+      expect(existsSync(stalePath)).toBe(false);
+      const recorder = new ChatRecordingService(
+        {
+          getResumedSessionData: () => loaded,
+          getSessionService: () => staleService,
+          getSessionId: () => SESSION_ID,
+          getProjectRoot: () => staleService.getProjectRoot(),
+          getCliVersion: () => '1.0.0',
+          getModel: () => 'test',
+          getAuthType: () => 'test',
+          getApprovalMode: () => 'default',
+          storage: {
+            getProjectDir: () => path.dirname(path.dirname(stalePath)),
+          },
+        } as unknown as ConstructorParameters<typeof ChatRecordingService>[0],
+        undefined,
+        false,
+      );
+      recorder.recordUserMessage('prompt from delayed legacy resume');
+
+      await expect(recorder.flush()).rejects.toMatchObject({
+        name: 'SessionTranscriptChangedError',
+      });
+      expect(existsSync(stalePath)).toBe(false);
+      expect(existsSync(outcome === 'rollback' ? sourcePath : targetPath)).toBe(
+        true,
+      );
+    },
+  );
+
+  it('rejects a missing resumed transcript even when its generation is unchanged', async () => {
+    const { advanceSessionArchiveGeneration } = await import(
+      './session-archive-write-fence.js'
+    );
+    const sourcePath = writeTranscript();
+    advanceSessionArchiveGeneration(sourcePath);
+    const loaded = await source.loadSession(SESSION_ID);
+    const identity = loaded?.archiveReadIdentity;
+    expect(identity?.generation).toBeDefined();
+    rmSync(sourcePath);
+
+    expect(readSessionArchiveGeneration(sourcePath)).toBe(identity?.generation);
+    expect(() =>
+      assertSessionArchiveGeneration(
+        sourcePath,
+        identity?.generation,
+        identity,
+      ),
+    ).toThrow();
+  });
+
+  it('reuses the source writer fence when runtime directories alias', async () => {
+    writeTranscript();
+    const alias = path.join(root, 'runtime-alias');
+    symlinkSync(runtimeBaseDir, alias, 'junction');
+    target = new SessionService(targetRoot, { runtimeBaseDir: alias });
+    const sourceWriter = await source.acquireSessionWriterLease(SESSION_ID, {
+      processKind: 'daemon',
+      reclaimPolicy: 'never',
+    });
+
+    try {
+      await source.moveSessionToProject(SESSION_ID, target);
+      await expect(listedIds(target)).resolves.toEqual([SESSION_ID]);
+    } finally {
+      await sourceWriter.release();
+    }
+  });
+
+  it('reports an unknown session as not found', async () => {
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'not_found' });
+  });
+
+  it('rejects a non-session id during move preflight', () => {
+    expect(() =>
+      source.assertSessionMoveStorageCompatible('not-a-session', target),
+    ).toThrow(expect.objectContaining({ reason: 'not_found' }));
+  });
+});

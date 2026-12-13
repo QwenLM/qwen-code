@@ -8,16 +8,20 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,15 +33,18 @@ final class AgentEventJournal {
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final CommittedEventPublisher eventPublisher;
+    private final long deltaMaterializeDelayMs;
 
     AgentEventJournal(AgentStoreRows storeRows,
             JdbcTemplate jdbc,
             Clock clock,
-            CommittedEventPublisher eventPublisher) {
+            CommittedEventPublisher eventPublisher,
+            long deltaMaterializeDelayMs) {
         this.storeRows = storeRows;
         this.jdbc = jdbc;
         this.clock = clock;
         this.eventPublisher = eventPublisher;
+        this.deltaMaterializeDelayMs = Math.max(0L, deltaMaterializeDelayMs);
         this.eventMapper = (result, row) ->
                 new EventRecord(result.getString("tenant_id"),
                         result.getString("session_id"),
@@ -75,6 +82,33 @@ final class AgentEventJournal {
                 sessionId,
                 afterSequence,
                 limit);
+    }
+
+    /** Bounds one tail read's parameter list; larger requests are split. */
+    private static final int TAIL_BATCH = 500;
+
+    Map<SessionKey, Long> findEventTails(Collection<SessionKey> sessions) {
+        List<SessionKey> keys = List.copyOf(sessions);
+        Map<SessionKey, Long> tails = new HashMap<>(keys.size() * 2);
+        RowCallbackHandler reader = row -> tails.put(
+                new SessionKey(row.getString(1), row.getString(2)), row.getLong(3));
+        for (int from = 0; from < keys.size(); from += TAIL_BATCH) {
+            List<SessionKey> batch = keys.subList(from, Math.min(keys.size(), from + TAIL_BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() * 2);
+            for (SessionKey key : batch) {
+                arguments.add(key.tenantId());
+                arguments.add(key.sessionId());
+            }
+            // OR equality groups keep the optimizer on an index range scan;
+            // a row-constructor IN this wide can fall back to a full table scan.
+            jdbc.query("SELECT tenant_id, session_id, last_sequence FROM ma_event_stream"
+                            + " WHERE stream_kind = 'SESSION' AND stream_id = ''"
+                            + " AND ("
+                            + String.join(" OR ", Collections.nCopies(batch.size(),
+                                    "(tenant_id = ? AND session_id = ?)")) + ")",
+                    reader, arguments.toArray());
+        }
+        return tails;
     }
 
     /**
@@ -164,7 +198,7 @@ final class AgentEventJournal {
         } else {
             rows = new ArrayList<>(rows);
         }
-        java.util.Collections.reverse(rows);
+        Collections.reverse(rows);
         return new EventPage(List.copyOf(rows), hasMore);
     }
 
@@ -174,9 +208,10 @@ final class AgentEventJournal {
             long now) {
         List<EventRecord> records = new ArrayList<>();
         long next = sequence;
-        Identity previous = events.isEmpty() ? null
+        Identity initialPrevious = events.isEmpty() ? null
                 : findIdentity(tenantId, sessionId, next,
                         events.getFirst().projection().type());
+        Identity previous = initialPrevious;
         for (HarnessEvent event : events) {
             ProjectedEvent projection = event.projection();
             previous = EventIdentity.of(projection.type(), turnId, ++next,
@@ -193,14 +228,35 @@ final class AgentEventJournal {
                         + " gmt_modified = ?, version = version + 1 WHERE"
                         + " tenant_id = ? AND session_id = ?",
                 eventEpoch, lastSourceId, now, tenantId, sessionId);
-        jdbc.update(
-                "UPDATE ma_event_stream SET last_sequence = ?, gmt_modified = ? WHERE tenant_id = ?"
-                    + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
-                next,
-                now,
-                tenantId,
-                sessionId);
         if (!records.isEmpty()) {
+            if (isContinuingDeltaBatch(records, initialPrevious)) {
+                long dueAt = deltaMaterializeDelayMs > Long.MAX_VALUE - now
+                        ? Long.MAX_VALUE : now + deltaMaterializeDelayMs;
+                // projection_due_at is assigned before last_sequence so MySQL's
+                // left-to-right SET evaluation checks the pre-update pending
+                // state, preserving an existing due time (or 0 for an already
+                // pending immediate event) instead of sliding the deadline.
+                jdbc.update(
+                        "UPDATE ma_event_stream SET projection_due_at = CASE WHEN"
+                            + " last_sequence > covered_sequence THEN projection_due_at"
+                            + " ELSE ? END, last_sequence = ?, gmt_modified = ? WHERE"
+                            + " tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
+                            + " AND stream_id = ''",
+                        dueAt,
+                        next,
+                        now,
+                        tenantId,
+                        sessionId);
+            } else {
+                jdbc.update(
+                        "UPDATE ma_event_stream SET projection_due_at = 0, last_sequence = ?,"
+                            + " gmt_modified = ? WHERE tenant_id = ? AND session_id = ?"
+                            + " AND stream_kind = 'SESSION' AND stream_id = ''",
+                        next,
+                        now,
+                        tenantId,
+                        sessionId);
+            }
             jdbc.batchUpdate(INSERT_EVENT, records, records.size(),
                     (statement, event) -> {
                         statement.setString(1, event.tenantId());
@@ -285,7 +341,7 @@ final class AgentEventJournal {
                 now, EventIdentity.SCHEMA_VERSION,
                 EventIdentity.PROJECTION_VERSION, identity.itemId(),
                 identity.contentPartId());
-        jdbc.update("UPDATE ma_event_stream SET last_sequence = ?,"
+        jdbc.update("UPDATE ma_event_stream SET projection_due_at = 0, last_sequence = ?,"
                         + " gmt_modified = ? WHERE tenant_id = ? AND session_id = ?"
                         + " AND stream_kind = 'SESSION' AND stream_id = ''",
                 next, now, tenantId, sessionId);
@@ -337,6 +393,24 @@ final class AgentEventJournal {
             }
             previous = identity;
         }
+    }
+
+    private boolean isContinuingDeltaBatch(List<EventRecord> records,
+            Identity initialPrevious) {
+        if (deltaMaterializeDelayMs <= 0 || records.isEmpty()
+                || initialPrevious == null
+                || initialPrevious.contentPartId() == null) {
+            return false;
+        }
+        String partId = initialPrevious.contentPartId();
+        for (EventRecord record : records) {
+            if (!EventIdentity.continuesPrevious(record.type())
+                    || record.terminal()
+                    || !partId.equals(record.contentPartId())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Only a text delta continues the event before it, so other events skip
@@ -406,5 +480,15 @@ final class AgentEventJournal {
                         sessionId,
                         sourceKey);
         return count != null && count > 0;
+    }
+
+    // The suffix of a Harness source key is the journal event sequence.
+    static long harnessSourceId(String sourceKey) {
+        try {
+            return Long.parseLong(
+                    sourceKey.substring(sourceKey.lastIndexOf(':') + 1));
+        } catch (NumberFormatException error) {
+            return -1;
+        }
     }
 }

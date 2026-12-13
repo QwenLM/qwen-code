@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { I18nProvider } from '../../i18n';
+import { I18nProvider, type WebShellLanguage } from '../../i18n';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -86,7 +86,7 @@ function makeDashboard(overrides: Record<string, unknown> = {}) {
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function renderTab(language: 'en' | 'zh-CN' = 'en') {
+function renderTab(language: WebShellLanguage = 'en') {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -145,6 +145,24 @@ describe('UsageDashboardTab', () => {
     expect(grid!.querySelectorAll('div').length).toBeGreaterThan(150);
   });
 
+  it('shows the output tile without billing reasoning twice', () => {
+    // The server already counted reasoning once in outputTokens; thoughtsTokens
+    // is the raw subset of it. Adding the two would render 5.8M under a 746.7M
+    // hero whose input + output is 742.1M + 4.6M.
+    mockState = {
+      dashboard: makeDashboard({
+        summary: { ...makeDashboard().summary, thoughtsTokens: 1_200_000 },
+      }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    const text = digits();
+    expect(text).toContain('4.6M');
+    expect(text).not.toContain('5.8M');
+  });
+
   it('renders model share, skill table, and daily charts', () => {
     mockState = {
       dashboard: makeDashboard(),
@@ -170,8 +188,25 @@ describe('UsageDashboardTab', () => {
     expect(
       container!.querySelectorAll('svg[role="img"]').length,
     ).toBeGreaterThanOrEqual(1);
-    // Daily sessions bar chart section renders (locale-independent sub-label).
-    expect(text).toContain('activesessioncountsperday');
+    // The label states that daily sessions count distinct active sessions per day.
+    expect(text).toContain('activesessionsperday');
+  });
+
+  it.each([
+    ['en', 'active sessions per day'],
+    ['zh-CN', '每日活跃会话数'],
+    ['zh-TW', '每日活躍會話數'],
+    ['ru', 'активные сессии по дням'],
+  ] as const)('labels active sessions in %s', (language, label) => {
+    mockState = {
+      dashboard: makeDashboard(),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab(language);
+
+    expect(container!.textContent).toContain(label);
   });
 
   it('renders the Today/7D/30D toggle and passes the selected range to the hook', () => {
@@ -276,5 +311,51 @@ describe('UsageDashboardTab', () => {
     expect(text).toContain('今日');
     expect(text).toContain('Token 拆分');
     expect(text).toContain('Token 热力图');
+  });
+
+  it('keeps the latest-day legend readout stable when hovering the daily tokens chart', () => {
+    mockState = {
+      dashboard: makeDashboard(),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    const svg = container!.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    expect(svg).not.toBeNull();
+    svg.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 120,
+        right: 300,
+        bottom: 260,
+        width: 300,
+        height: 140,
+        x: 0,
+        y: 120,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const legendValue = () =>
+      container!.querySelector('[data-chart-value-mode]');
+    expect(legendValue()?.getAttribute('data-chart-value-mode')).toBe('latest');
+    expect(legendValue()?.textContent).toBe('800.0M');
+
+    // Hover the earliest day (index 0 -> 1.7B): the floating tooltip reads the
+    // hovered day, while the standalone legend stays pinned to the latest day.
+    const move = new MouseEvent('pointermove', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 0,
+      clientY: 160,
+    });
+    Object.defineProperty(move, 'pointerType', { value: 'mouse' });
+    act(() => {
+      svg.dispatchEvent(move);
+    });
+    expect(container!.querySelector('[role="tooltip"]')?.textContent).toContain(
+      '1700.0M',
+    );
+    expect(legendValue()?.getAttribute('data-chart-value-mode')).toBe('latest');
+    expect(legendValue()?.textContent).toBe('800.0M');
   });
 });

@@ -48,13 +48,6 @@ import {
   isToolExcludedForCurrentContext,
 } from '../agents/runtime/subagent-plan-tool-policy.js';
 import { isMediaPolicyToolHiddenFromModel } from '../omni/policy/model-access.js';
-import {
-  describeCodeModeBinding,
-  ToolMode,
-  type CodeModeToolBinding,
-} from './code-mode.js';
-import { getToolCallRuntime } from '../code-mode/tool-call-runtime.js';
-
 const debugLogger = createDebugLogger('TOOL_SEARCH');
 
 export interface ToolSearchParams {
@@ -141,8 +134,7 @@ export function isDeferredToolBridgeAvailable(registry: ToolRegistry): boolean {
 /**
  * Whether model-facing prose may offer the Direct-mode route (`tool_search`,
  * then `tool_call`): the bridge is registered and the session is not
- * CodeModeOnly, which hides and refuses `tool_call` even though both halves
- * stay registered there.
+ * CodeModeOnly, where discovery happens inside exec.
  */
 export function isDirectToolBridgeAvailable(registry: ToolRegistry): boolean {
   return (
@@ -150,21 +142,7 @@ export function isDirectToolBridgeAvailable(registry: ToolRegistry): boolean {
   );
 }
 
-const toolSearchDescription = `Reviews function declarations for deferred tools without changing the active tool list.
-
-Deferred tools appear by name in the deferred-tools startup reminder. This tool takes a query, matches it against the deferred tool list, and returns the matched tools' function declarations (name + description + parameter schema) inside a <functions> block.
-
-The returned <functions> block is informational. After reviewing a hidden deferred tool's schema, invoke it through tool_call with its exact name and schema-shaped arguments. Do not call a hidden deferred tool directly: its declaration remains hidden so the model-facing tool list and prompt-cache prefix stay stable (a tool-set refresh may still re-declare it when the live history contains a direct call to it). If select: returns a tool that is already declared, call that tool directly; tool_call accepts hidden deferred tools only.
-
-Query forms:
-- "select:ToolA,ToolB" — fetch these exact tools by name
-- "keyword phrase" — keyword search, up to max_results best matches
-- "+must-word other" — require "must-word" in the name, rank remaining terms
-`;
-
-const codeModeSearchDescription = `Find tools whose descriptions and parameter schemas are deferred from the exec declaration. Invoke this as a separate top-level tool call, outside exec; tool_search is not a JavaScript global or a tools binding. Search by keywords when the registered name is unknown. Use "select:<name>,<name>" with exact registered names, including the full mcp__<server>__<tool> name for MCP tools. Prefix a required keyword with "+". Keyword results are limited by max_results.
-
-Results contain each tool's description, full parameter schema, normalized JavaScript name (jsName), and signature. Read the results, then call tools.<jsName>(args) inside a later exec call using the returned jsName exactly. Supply all required parameters according to the returned schema. Reuse schemas already in the current context; search again if a schema is missing, including after context compression. Tools remain callable through exec; searching does not change the active tool declarations. Only tools callable in your current execution scope are returned.`;
+const toolSearchDescription = `Review deferred tool declarations by exact name (select:A,B), keywords, or +required plus keywords (require the term in the name). max_results caps results. The <functions> block lists names, descriptions, and parameter schemas. After review, invoke hidden tools via tool_call with the exact name and schema-shaped arguments. Call declared tools directly. Search leaves the active tool list unchanged. A tool-set refresh may re-declare tools called directly in live history.`;
 
 class ToolSearchInvocation extends BaseToolInvocation<
   ToolSearchParams,
@@ -182,18 +160,6 @@ class ToolSearchInvocation extends BaseToolInvocation<
   }
 
   async execute(_signal: AbortSignal): Promise<ToolResult> {
-    const codeMode = this.config.getToolMode?.() === ToolMode.CodeModeOnly;
-    const allowedNames = getToolCallRuntime()?.allowedToolNames;
-    const bindings = codeMode
-      ? new Map(
-          this.config
-            .getToolRegistry()
-            .getCodeModeBindingPlan(
-              allowedNames ? new Set(allowedNames) : undefined,
-            )
-            .bindings.map((binding) => [binding.name, binding]),
-        )
-      : undefined;
     const query = (this.params.query ?? '').trim();
     if (!query) {
       return {
@@ -218,9 +184,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
     // to re-issue another ToolSearch for them instead of silently
     // assuming they were reviewed.
     if (query.toLowerCase().startsWith('select:')) {
-      const knownNames = bindings
-        ? [...bindings.keys()]
-        : this.config.getToolRegistry().getAllToolNames();
+      const knownNames = this.config.getToolRegistry().getAllToolNames();
       const seen = new Set<string>();
       const names: string[] = [];
       const truncated: string[] = [];
@@ -252,7 +216,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
         }
         names.push(stripped);
       }
-      return this.returnSchemas(names, truncated, bindings);
+      return this.returnSchemas(names, truncated);
     }
 
     // Mode 2: keyword search. Require-word prefix with "+" boosts mandatory
@@ -275,10 +239,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
       };
     }
 
-    if (
-      !codeMode &&
-      !isDeferredToolBridgeAvailable(this.config.getToolRegistry())
-    ) {
+    if (!isDeferredToolBridgeAvailable(this.config.getToolRegistry())) {
       const message =
         'The deferred-tool bridge is unavailable in this session, so hidden tool schemas cannot be reviewed or invoked.';
       return {
@@ -288,7 +249,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
       };
     }
 
-    const candidates = this.collectCandidates(bindings);
+    const candidates = this.collectCandidates();
     const scored: ScoredTool[] = [];
     for (const tool of candidates) {
       if (!candidateMatchesRequired(tool, requiredTerms)) continue;
@@ -308,7 +269,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
         returnDisplay: `No matches for '${query}'`,
       };
     }
-    return this.returnSchemas(matches, [], bindings);
+    return this.returnSchemas(matches);
   }
 
   /**
@@ -321,9 +282,7 @@ class ToolSearchInvocation extends BaseToolInvocation<
    * want to re-inspect the schema of a visible tool — and handles its
    * own lookup via {@link returnSchemas}.
    */
-  private collectCandidates(
-    bindings?: ReadonlyMap<string, CodeModeToolBinding>,
-  ): AnyDeclarativeTool[] {
+  private collectCandidates(): AnyDeclarativeTool[] {
     const registry = this.config.getToolRegistry();
     // Mirror the invocation side (resolveDeferredToolCall): a subagent or
     // teammate must not even be SHOWN the schema of a tool the exclusion set
@@ -339,7 +298,6 @@ class ToolSearchInvocation extends BaseToolInvocation<
       (t) =>
         registry.isDeferredAndHidden(t.name) &&
         registry.isToolDeclared(t.name) &&
-        (!bindings || bindings.has(t.name)) &&
         // Context-gated: the leader's discovery stays unrestricted (the
         // predicate itself is ungated so prepareTools can fail closed).
         !(
@@ -355,7 +313,6 @@ class ToolSearchInvocation extends BaseToolInvocation<
   private async returnSchemas(
     names: string[],
     truncated: string[] = [],
-    bindings?: ReadonlyMap<string, CodeModeToolBinding>,
   ): Promise<ToolResult> {
     if (names.length === 0) {
       return {
@@ -370,18 +327,13 @@ class ToolSearchInvocation extends BaseToolInvocation<
     const missing: string[] = [];
     const blocked: string[] = [];
     const bridgeUnavailable: string[] = [];
-    const bridgeAvailable =
-      !!bindings || isDeferredToolBridgeAvailable(registry);
+    const bridgeAvailable = isDeferredToolBridgeAvailable(registry);
 
     // Resolve across all known names (instance names + factory names) with
     // the rule tool_call applies, so the schema reviewed here is the tool
     // that call invokes. Preserve the user-supplied casing in the error list
-    // so the response matches what the model asked for. In Code Mode the
-    // binding names are the only resolvable names, which is what keeps lookup
-    // inside the current agent's allowed tools.
-    const knownNames = bindings
-      ? [...bindings.keys()]
-      : registry.getAllToolNames();
+    // so the response matches what the model asked for.
+    const knownNames = registry.getAllToolNames();
     const ambiguous: Array<{ requested: string; candidates: string[] }> = [];
 
     for (const requested of names) {
@@ -490,17 +442,10 @@ class ToolSearchInvocation extends BaseToolInvocation<
     // model interprets the JSON, but as raw text inside the wrapper they are
     // no longer tag delimiters.
     const schemaBlocks = reviewed.map((tool) => {
-      const binding = bindings?.get(tool.name);
       const declaration = {
         ...tool.schema,
         ...(tool instanceof DiscoveredMCPTool
           ? { serverName: tool.serverName }
-          : {}),
-        ...(binding
-          ? {
-              jsName: binding.jsName,
-              signature: describeCodeModeBinding(binding),
-            }
           : {}),
       };
       return `<function>${escapeJsonTagCharacters(JSON.stringify(declaration))}</function>`;
@@ -508,18 +453,10 @@ class ToolSearchInvocation extends BaseToolInvocation<
     let llmContent = '';
     if (schemaBlocks.length > 0) {
       llmContent += `<functions>\n${schemaBlocks.join('\n')}\n</functions>`;
-      if (bindings) {
-        llmContent +=
-          '\n\nCall these tools through exec using tools.<jsName>(args) and the required parameters above.';
-      }
     }
     if (missing.length > 0) {
       const header = llmContent ? '\n\n' : '';
       llmContent += `${header}Not found: ${escapeJsonTagCharacters(missing.join(', '))}`;
-      if (bindings) {
-        llmContent +=
-          '\nselect: requires the registered name, including mcp__<server>__<tool> for MCP tools. Search with keywords without select: to discover the full name and schema, then use the returned jsName in exec.';
-      }
     }
     if (ambiguous.length > 0) {
       const header = llmContent ? '\n\n' : '';
@@ -610,9 +547,7 @@ export class ToolSearchTool extends BaseDeclarativeTool<
     super(
       ToolSearchTool.Name,
       ToolDisplayNames.TOOL_SEARCH,
-      config.getToolMode?.() === ToolMode.CodeModeOnly
-        ? codeModeSearchDescription
-        : toolSearchDescription,
+      toolSearchDescription,
       Kind.Other,
       {
         type: 'object',
