@@ -654,6 +654,18 @@ source: the same file, same merge-base, and the same assertion pass 24/24 under
 Node 22. That evidence is kept separate from product validation rather than
 being silently hidden.
 
+### Audit follow-up: collaboration cache failure isolation
+
+The collaboration settings reader invalidates its shared global-layer snapshot
+when that global capture itself fails. A malformed or transiently unreadable
+workspace settings file invalidates that workspace's fallback cache, not the
+already valid global snapshot shared by its siblings. It returns the last-known
+answer (or false) without caching the fallback as a valid answer. Each later
+pass still re-stats the global layers; a repaired workspace file is read again,
+and a genuine global capture failure is retried rather than frozen into the
+cache. Regression coverage includes consecutive malformed workspaces, a
+repaired workspace, and a global capture failure followed by recovery.
+
 ## Acceptance Criteria
 
 - Global settings reads during 23-workspace boot drop from `O(3N)` to `O(1)`

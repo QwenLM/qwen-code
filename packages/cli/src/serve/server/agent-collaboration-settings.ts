@@ -139,7 +139,13 @@ export function createAgentCollaborationSettingsReader(
           if (cachedGlobal && cachedGlobal.fingerprint === globalFp) {
             globalLayersSnapshot = cachedGlobal.snapshot;
           } else {
-            const freshGlobal = readGlobalSettingsLayersSnapshot();
+            let freshGlobal: GlobalSettingsLayersSnapshot;
+            try {
+              freshGlobal = readGlobalSettingsLayersSnapshot();
+            } catch (error) {
+              cachedGlobal = undefined;
+              throw error;
+            }
             cachedGlobal = { fingerprint: globalFp, snapshot: freshGlobal };
             globalLayersSnapshot = freshGlobal;
           }
@@ -166,8 +172,8 @@ export function createAgentCollaborationSettingsReader(
     } catch {
       // Never cache fallback answers: transient read errors or a broken
       // settings/trust file must recover on the next call once cleared.
+      // A workspace-local failure must not invalidate the shared global snapshot.
       cache.delete(workspaceCwd);
-      cachedGlobal = undefined;
       return lastKnown.get(workspaceCwd) ?? false;
     }
   };

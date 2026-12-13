@@ -24,7 +24,7 @@ import {
 } from '../workspace-registry.js';
 import { registerCapabilitiesRoutes } from './capabilities.js';
 
-const globalLayersCapture = vi.hoisted(() => ({ calls: 0 }));
+const globalLayersCapture = vi.hoisted(() => ({ calls: 0, failures: 0 }));
 
 // Count captures without replacing them: the reader only takes the snapshot
 // path when its loader is the real `loadSettings`, so the wrapper must keep
@@ -36,6 +36,10 @@ vi.mock('../../config/settings.js', async (importOriginal) => {
     ...actual,
     readGlobalSettingsLayersSnapshot: () => {
       globalLayersCapture.calls += 1;
+      if (globalLayersCapture.failures > 0) {
+        globalLayersCapture.failures -= 1;
+        throw new Error('synthetic global settings read failure');
+      }
       return actual.readGlobalSettingsLayersSnapshot();
     },
   };
@@ -749,6 +753,123 @@ describe('GET /capabilities caching and ETag / 304', () => {
       ).toEqual([true, true, true]);
       expect(countUserStats()).toBe(1);
     } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps shared global layers when workspace-local parses fail within one pass', () => {
+    const tmp = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qws-collab-local-error-'),
+    );
+    const home = path.join(tmp, 'home');
+    const goodA = path.join(tmp, 'good-a');
+    const goodB = path.join(tmp, 'good-b');
+    const badA = path.join(tmp, 'bad-a');
+    const badB = path.join(tmp, 'bad-b');
+    const goodSettings = path.join(goodB, '.qwen', 'settings.json');
+    const badSettings = path.join(badA, '.qwen', 'settings.json');
+    fs.mkdirSync(home, { recursive: true });
+    const trusted: Record<string, string> = {};
+    for (const dir of [goodA, goodB, badA, badB]) trusted[dir] = 'TRUST_FOLDER';
+    fs.writeFileSync(
+      path.join(home, 'trustedFolders.json'),
+      JSON.stringify(trusted),
+    );
+    for (const dir of [goodA, goodB]) {
+      const file = path.join(dir, '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          experimental: { agentCollaboration: true },
+        }),
+      );
+    }
+    for (const dir of [badA, badB]) {
+      const file = path.join(dir, '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{');
+    }
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    try {
+      const readCollab = createAgentCollaborationSettingsReader();
+      expect(readCollab(goodA)).toBe(true);
+
+      globalLayersCapture.calls = 0;
+      const mixedPass = readCollab.forPass();
+      expect(mixedPass(badA)).toBe(false);
+      expect(mixedPass(goodB)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(0);
+
+      globalLayersCapture.calls = 0;
+      const consecutiveFailures = readCollab.forPass();
+      expect(consecutiveFailures(badA)).toBe(false);
+      expect(consecutiveFailures(badB)).toBe(false);
+      expect(consecutiveFailures(goodA)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(0);
+
+      fs.writeFileSync(badSettings, fs.readFileSync(goodSettings, 'utf8'));
+      globalLayersCapture.calls = 0;
+      const repairedPass = readCollab.forPass();
+      expect(repairedPass(badA)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(0);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('retries global captures after a global read failure instead of caching the fallback', () => {
+    const tmp = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qws-collab-global-error-'),
+    );
+    const home = path.join(tmp, 'home');
+    const workspace = path.join(tmp, 'workspace');
+    const otherWorkspace = path.join(tmp, 'other-workspace');
+    const trusted: Record<string, string> = {};
+    fs.mkdirSync(home, { recursive: true });
+    for (const dir of [workspace, otherWorkspace]) {
+      const file = path.join(dir, '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          experimental: { agentCollaboration: true },
+        }),
+      );
+      trusted[dir] = 'TRUST_FOLDER';
+    }
+    fs.writeFileSync(
+      path.join(home, 'trustedFolders.json'),
+      JSON.stringify(trusted),
+    );
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    try {
+      const readCollab = createAgentCollaborationSettingsReader();
+      globalLayersCapture.calls = 0;
+      globalLayersCapture.failures = 2;
+      const pass = readCollab.forPass();
+      expect(pass(workspace)).toBe(false);
+      expect(pass(otherWorkspace)).toBe(false);
+      expect(globalLayersCapture.calls).toBe(2);
+
+      expect(pass(workspace)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(3);
+    } finally {
+      globalLayersCapture.failures = 0;
       if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = prevQwenHome;
       resetHomeEnvBootstrapForTesting();
