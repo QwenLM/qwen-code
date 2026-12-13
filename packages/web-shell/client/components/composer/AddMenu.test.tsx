@@ -1511,6 +1511,38 @@ describe('AddMenu BTW entry', () => {
     expect(onSelect).toHaveBeenCalledOnce();
   });
 
+  it('replays a pending mobile close action on immediate reopen before onCloseAutoFocus fires', async () => {
+    const onSelect = vi.fn();
+    renderWith(
+      baseProps({
+        btw: { onSelect },
+        mobileActions: {
+          commands: [],
+          onHistory: vi.fn(),
+          onToggleShell: vi.fn(),
+          shellMode: false,
+        },
+      }),
+    );
+    await openMenu();
+    await act(async () => {
+      menuItem('composer-add-menu-btw')!.click();
+    });
+    // Reopen before the deferred onCloseAutoFocus timer fires: handleOpenChange
+    // must flush the pending action synchronously and clear it so a later close
+    // cannot invoke it a second time.
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="composer-add-menu-trigger"]',
+        )!
+        .click();
+    });
+    expect(onSelect).toHaveBeenCalledOnce();
+    await settle();
+    expect(onSelect).toHaveBeenCalledOnce();
+  });
+
   it('offers Input history in the desktop Add menu when onHistory is provided', async () => {
     const onHistory = vi.fn();
     renderWith(baseProps({ onHistory }));

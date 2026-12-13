@@ -756,6 +756,9 @@ export default {
   'Stopped because': '停止原因',
   'Version:': '版本：',
   'Status:': '状态：',
+  'Key:': '键：',
+  'Mute:': '静音：',
+  'Health:': '健康：',
   'Are you sure you want to uninstall extension "{{name}}"?':
     '确定要卸载扩展 "{{name}}" 吗？',
   'This action cannot be undone.': '此操作无法撤销。',
@@ -1492,7 +1495,11 @@ export default {
   'disabled (not approved)': '已禁用（未批准）',
   'disabled (rejected)': '已禁用（已拒绝）',
   'disabled (folder not trusted)': '已禁用（文件夹未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（设置中持久禁用，修改设置后重载恢复）',
   'disabled (turned off for this session)': '已禁用（本会话中已关闭）',
+  'disabled (auto-muted after repeated failures)':
+    '已禁用（连续失败后本会话自动静音）',
   'Server:': '服务器：',
   'Error:': '错误：',
   tool: '工具',
@@ -2728,6 +2735,8 @@ export default {
   'Unable to check for updates: {{reason}}': '无法检查更新：{{reason}}',
   'Update successful! The new version will be used on your next run.':
     '更新成功！新版本将在下次运行时生效。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新正在进行中。请在更新完成后重新启动 Qwen Code。',
   'Update downloaded. It will be applied after you exit this session.':
     '更新已下载。将在退出当前会话后应用。',
   'Update failed: {{error}}': '更新失败：{{error}}',

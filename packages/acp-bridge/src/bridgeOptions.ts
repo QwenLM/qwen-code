@@ -333,7 +333,7 @@ export interface BridgeOptions {
    * Cap on concurrent live sessions. `spawnOrAttach` calls that would
    * cross this throw `SessionLimitExceededError`; attaches to an
    * existing session (same workspace under `single` scope) are not
-   * counted. `0` / `Infinity` disable the cap. Defaults to 32 — see
+   * counted. `0` / `Infinity` disable the cap. Defaults to 128 — see
    * `ServeOptions.maxSessions` for the rationale.
    */
   maxSessions?: number;
@@ -818,6 +818,7 @@ export const MAX_SUB_SESSION_NAME_CHARS = 200;
  * the `create_sub_session` tool requests a sub-session.
  */
 export interface CreateSubSessionInfo {
+  isolation?: 'worktree';
   /** Prompt to run in the freshly-spawned sub-session. */
   prompt: string;
   /** When the request resolves: `'sent'` = as soon as the prompt is dispatched;
@@ -864,7 +865,8 @@ export interface CreateSubSessionInfo {
  * (the sub-session's first-turn output) is present only for `'first-turn'`. */
 export interface CreateSubSessionResult {
   sessionId: string;
-  /** Canonical destination for a cross-workspace session link. */
+  worktreePath?: string;
+  /** Canonical workspace for the session link. */
   workspaceCwd?: string;
   result?: string;
   stopReason?: string;

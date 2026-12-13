@@ -25,7 +25,7 @@ const DYNAMIC_COLLECTION_PARENTS = new Set([
 const UUID_OR_HEX_RE =
   /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$/i;
 const PERSISTENT_SSE_PATH_RE =
-  /^(?:\/workspaces\/[^/]+)?\/(?:session\/[^/]+\/events|agent\/session-events|acp)\/?$/;
+  /^(?:\/workspaces\/[^/]+)?\/(?:session\/[^/]+\/events|agent\/session-events|acp|events\/multiplex)\/?$/;
 
 export interface DaemonInFlightSnapshot {
   inFlightRequests: number;

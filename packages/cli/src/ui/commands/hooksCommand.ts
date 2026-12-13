@@ -18,6 +18,7 @@ import {
   HookEventName,
   type HookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { supportsMatchers } from '../components/hooks/constants.js';
 import { normalizeMatcher } from '../components/hooks/matcherGrouping.js';
@@ -26,6 +27,7 @@ import { MessageType } from '../types.js';
 import { resolveHookSettingsForConfig } from '../../config/hook-settings.js';
 import {
   applyProjectHooksApproval,
+  getProjectHooksApprovalState,
   getProjectHooksForApproval,
 } from '../../config/hook-approvals.js';
 import { appEvents, AppEvent } from '../../utils/events.js';
@@ -80,8 +82,13 @@ async function reloadHooksFromSettings(
   // An edited project hooks block has a new hash and so no approval: keep it
   // out of the registry and let the approval dialog ask again. Keyed like
   // startup, by the project the settings came from, not the live cwd.
+  const approval = getProjectHooksForApproval(settings);
+  config.setProjectHooksApproval?.(
+    approval,
+    getProjectHooksApprovalState(approval),
+  );
   const state = config.isProjectHooksApprovalGated()
-    ? applyProjectHooksApproval(config, getProjectHooksForApproval(settings))
+    ? applyProjectHooksApproval(config, approval)
     : undefined;
   await hookSystem.reload();
   if (state === 'pending') {
@@ -207,6 +214,7 @@ const listCommand: SlashCommand = {
     interface FlattenedHook {
       name: string;
       source: string;
+      hookKey: string;
     }
 
     const hooksByEvent = new Map<string, Map<string, FlattenedHook[]>>();
@@ -249,6 +257,7 @@ const listCommand: SlashCommand = {
       addHook(hook.eventName, normalizeMatcher(hook.matcher), {
         name: extractName(hook.config),
         source: formatHookSource(hook.source),
+        hookKey: computeHookKey(hook.config, hook.eventName, hook.matcher),
       });
     }
 
@@ -256,6 +265,7 @@ const listCommand: SlashCommand = {
       addHook(hook.eventName, normalizeMatcher(hook.matcher), {
         name: extractName(hook.config),
         source: formatHookSource('session'),
+        hookKey: computeHookKey(hook.config, hook.eventName, hook.matcher),
       });
     }
 
@@ -272,6 +282,11 @@ const listCommand: SlashCommand = {
             addHook(eventName, normalizeMatcher(def.matcher), {
               name: extractName(hookConfig),
               source: `${formatHookSource('project')}; disabled (${withheldReason})`,
+              hookKey: computeHookKey(
+                hookConfig as HookConfig,
+                eventName as HookEventName,
+                def.matcher,
+              ),
             });
           }
         }
@@ -287,14 +302,14 @@ const listCommand: SlashCommand = {
         for (const [matcher, hookList] of matcherMap) {
           output += `#### ${t('Matcher:')} ${matcher}\n`;
           for (const hook of hookList) {
-            output += `- **${hook.name}** [${hook.source}]\n`;
+            output += `- **${hook.name}** [${hook.source}] (\`${hook.hookKey}\`)\n`;
           }
           output += '\n';
         }
       } else {
         for (const hookList of matcherMap.values()) {
           for (const hook of hookList) {
-            output += `- **${hook.name}** [${hook.source}]\n`;
+            output += `- **${hook.name}** [${hook.source}] (\`${hook.hookKey}\`)\n`;
           }
         }
         output += '\n';

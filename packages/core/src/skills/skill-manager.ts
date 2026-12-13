@@ -978,6 +978,8 @@ export class SkillManager {
           ...(hook['args'] !== undefined && { args: hook['args'] as string[] }),
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
+          enabled:
+            typeof hook['enabled'] === 'boolean' ? hook['enabled'] : undefined,
           shell: hook['shell'] as 'bash' | 'powershell' | undefined,
           // Skill hooks don't copy the async flag into the runtime config.
           onFailure:
@@ -995,6 +997,8 @@ export class SkillManager {
           allowedEnvVars: hook['allowedEnvVars'] as string[] | undefined,
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
+          enabled:
+            typeof hook['enabled'] === 'boolean' ? hook['enabled'] : undefined,
           onFailure: hook['onFailure'] as HookOnFailure | undefined,
           if: hook['if'] as string | undefined,
         };

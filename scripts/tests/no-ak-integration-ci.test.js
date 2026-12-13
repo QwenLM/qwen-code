@@ -244,6 +244,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/qwen-serve-routes.test.ts',
       './cli/qwen-serve-restart-recovery.test.ts',
       './cli/qwen-serve-liveness-grace.test.ts',
+      './cli/qwen-serve-linked-followup.test.ts',
       './cli/qwen-serve-scheduled-task-delete.test.ts',
       './cli/qwen-serve-session-cd.test.ts',
       './cli/qwen-serve-session-scheduled-tasks.test.ts',
@@ -552,7 +553,12 @@ describe('no-AK integration CI wiring', () => {
       "path: 'trusted-ci-classifier'",
     );
     expect(trustedClassifierCheckout).toContain(
-      "sparse-checkout: '.github/scripts/ci'",
+      'sparse-checkout-cone-mode: false',
+    );
+    expect(trustedClassifierCheckout).toContain('/.github/scripts/ci/');
+    expect(trustedClassifierCheckout).toContain('/packages/**/package.json');
+    expect(trustedClassifierCheckout).toContain(
+      '/integrations/**/package.json',
     );
     expect(trustedClassifierCheckout).toContain('persist-credentials: false');
     expect(trustedClassifierCheckout).not.toContain('head.sha');
@@ -663,9 +669,20 @@ describe('no-AK integration CI wiring', () => {
       'Run required no-AK integration gate',
     );
     const integrationTypecheckCommand = `npm run ${INTEGRATION_TYPECHECK_SCRIPT}`;
+    const batchHarnessCommand =
+      'node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"';
     expect(gateStep).toContain(integrationTypecheckCommand);
+    expect(gateStep).toContain(batchHarnessCommand);
     expect(gateStep).toContain(`npm run ${NO_AK_SCRIPT}`);
     expect(gateStep.indexOf(integrationTypecheckCommand)).toBeLessThan(
+      gateStep.indexOf(`npm run ${NO_AK_SCRIPT}`),
+    );
+    // getWorkflowStep returns the whole step, so the toContain above stays
+    // green if the harness moves into the shard-1 arm or above the `if`.
+    expect(gateStep.indexOf('\n          else\n')).toBeLessThan(
+      gateStep.indexOf(batchHarnessCommand),
+    );
+    expect(gateStep.indexOf(batchHarnessCommand)).toBeLessThan(
       gateStep.indexOf(`npm run ${NO_AK_SCRIPT}`),
     );
     // The job's first step publishes the run-unique HOME via GITHUB_ENV

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
@@ -9,29 +10,36 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ManagedSessionStoreControllerTest {
     private final JdbcManagedSessionStore store = mock(JdbcManagedSessionStore.class);
+    private final JdbcManagedUserMessageStore userMessages = mock(JdbcManagedUserMessageStore.class);
     private final ManagedSessionStoreController controller = new ManagedSessionStoreController(
-            store, mock(JdbcManagedUserMessageStore.class),
+            store, userMessages,
             mock(ManagedNativeJournalSnapshots.class), mock(JdbcSessionResourceObjects.class));
 
     // Both writer endpoints advertise: the Harness client replaces its grant
@@ -43,7 +51,10 @@ class ManagedSessionStoreControllerTest {
         when(store.renewWriter(any(), any(), any(), any(), any())).thenReturn(grant);
         ReflectionTestUtils.setField(controller, "wakeDispatch", true);
         ReflectionTestUtils.setField(controller, "runtimeObservation", true);
-        ReflectionTestUtils.setField(controller, "actionParking", true);
+        ManagedAgentProperties properties = new ManagedAgentProperties();
+        properties.getActionParking().setEnabled(true);
+        properties.getActionParking().setIdleDelay(Duration.ofSeconds(30));
+        controller.configureProperties(properties);
         TenantContext tenant = new TenantContext("tenant", "actor");
 
         for (WriterGrant advertised : List.of(
@@ -56,7 +67,12 @@ class ManagedSessionStoreControllerTest {
             assertThat(advertised.wakeActionParking()).isTrue();
             assertThat(advertised.suspensionPlacementRelease()).isTrue();
             assertThat(advertised.ephemeralTextDeltas()).isTrue();
+            assertThat(advertised.actionParkIdleMs()).isEqualTo(30_000L);
         }
+        properties.getActionParking().setEnabled(false);
+        WriterGrant withoutParking = controller.acquire(tenant, "session", "token", null, new HttpHeaders());
+        assertThat(withoutParking.actionParking()).isFalse();
+        assertThat(withoutParking.actionParkIdleMs()).isNull();
         ReflectionTestUtils.setField(controller, "wakeDispatch", false);
         assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders())
                 .suspensionPlacementRelease()).isFalse();
@@ -67,6 +83,7 @@ class ManagedSessionStoreControllerTest {
         assertThat(grant.wakeActionParking()).isFalse();
         assertThat(grant.suspensionPlacementRelease()).isFalse();
         assertThat(grant.ephemeralTextDeltas()).isFalse();
+        assertThat(grant.actionParkIdleMs()).isNull();
     }
 
     @Test
@@ -148,5 +165,35 @@ class ManagedSessionStoreControllerTest {
         assertThat(controller.authorizeOrdinary(tenant, "session", "token", configuration))
                 .containsEntry("authorized", true);
         verify(store).authorizeOrdinary("tenant", "session", "token", configuration);
+    }
+
+    @Test
+    void claimAnswersAnEmptyQueueFromTheLockFreeCheckAndOtherwiseTakesTheLockedClaim() {
+        var tenant = new TenantContext("tenant", "actor");
+        var owner = new AuthorizeLifecycleRequest("workspace", "writer", 1, null);
+        var request = new ManagedSessionStoreController.QueueClaim("workspace", "writer", 1, "prompt", false);
+        when(store.ordinaryClaimFindsNothing("tenant", "session", "token", owner)).thenReturn(true);
+        assertThat(controller.claimUserMessages(tenant, "session", "token", request)).isEqualTo(List.of());
+        verifyNoInteractions(userMessages);
+
+        when(store.ordinaryClaimFindsNothing("tenant", "session", "token", owner)).thenReturn(false);
+        when(store.authorizeOrdinaryStatus("tenant", "session", "token", owner)).thenReturn("ACTIVE");
+        var claimed = new Message("message", 1, 1, "claimed", List.of(), null);
+        when(userMessages.claimAuthorized(eq("tenant"), eq("session"), any(), eq("prompt"), eq(false)))
+                .thenAnswer(call -> {
+                    assertThat(call.<Supplier<String>>getArgument(2).get()).isEqualTo("ACTIVE");
+                    return List.of(claimed);
+                });
+        assertThat(controller.claimUserMessages(tenant, "session", "token", request)).isEqualTo(List.of(claimed));
+        verify(userMessages).claimAuthorized(eq("tenant"), eq("session"), any(), eq("prompt"), eq(false));
+        verify(store).authorizeOrdinaryStatus("tenant", "session", "token", owner);
+    }
+
+    @Test
+    void claimRouteOpensNoTransactionOfItsOwn() throws Exception {
+        var route = ManagedSessionStoreController.class.getMethod("claimUserMessages", TenantContext.class,
+                String.class, String.class, ManagedSessionStoreController.QueueClaim.class);
+        assertThat(new AnnotationTransactionAttributeSource()
+                .getTransactionAttribute(route, ManagedSessionStoreController.class)).isNull();
     }
 }

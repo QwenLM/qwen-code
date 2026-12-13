@@ -95,6 +95,8 @@ import type {
 } from '@qwen-code/acp-bridge/status';
 import * as qwenCore from '@qwen-code/qwen-code-core';
 import * as serverModule from './server.js';
+import * as daemonLoggerModule from './daemon-logger.js';
+import { expectWorkflowRuntimeLoggerPropagation } from './workflow-runtime-log.test-helpers.js';
 import * as sharedEnvKeysModule from '../config/shared-env-keys.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
@@ -144,6 +146,7 @@ import type { WorkspaceFileSystemFactory } from './fs/workspace-file-system.js';
 import { ConversationWorkspace } from './conversations/conversation-workspace.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 import * as scheduledTaskKeepalive from './scheduled-task-keepalive.js';
+import * as daemonHousekeeping from './daemon-housekeeping.js';
 import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
 
 const originalTestRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
@@ -3037,6 +3040,21 @@ describe('maxSessionsFromSettings', () => {
   });
 });
 
+describe('runQwenServe maxSessions flag validation', () => {
+  it('rejects a fractional --max-sessions like the settings entry does', async () => {
+    const workspace = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-maxsessions-flag-')),
+    );
+    try {
+      await expect(
+        startDeferredDaemon(workspace, { serveOptions: { maxSessions: 2.5 } }),
+      ).rejects.toThrow(/Invalid maxSessions: 2\.5/);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
 const dialLoopback = (
   host: string,
   port: number,
@@ -5894,7 +5912,7 @@ describe('serve.maxSessions boot resolution', () => {
   });
 
   it('keeps the built-in default for an invalid setting', async () => {
-    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(32);
+    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(128);
   });
 });
 
@@ -7669,6 +7687,25 @@ describe('runQwenServe paired execution engines', () => {
     }
   }
 
+  it.skipIf(process.platform === 'win32')(
+    'propagates the daemon logger to every runtime workflow-history reader',
+    async () => {
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-workflow-runtime-log-')),
+      );
+      delete process.env['QWEN_RUNTIME_DIR'];
+      vi.stubEnv('QWEN_HOME', path.join(tmpDir, 'qwen-home'));
+      await expectWorkflowRuntimeLoggerPropagation({
+        tmpDir,
+        bootWorkspaceRuntimes,
+        canonicalizeWorkspace,
+        trustedFoldersRuntime,
+        qwenCore,
+        daemonLoggerModule,
+      });
+    },
+  );
+
   it('pairs the startup, added and scratch runtimes from their own factory and storage, changing nothing else', async () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-paired-engines-')),
@@ -8065,7 +8102,7 @@ describe('runQwenServe deployment profiles', () => {
     { hosted: false, deferred: true },
     { hosted: true, deferred: true },
   ])(
-    'scopes local session recovery to ordinary profiles (Hosted: $hosted, deferred: $deferred)',
+    'scopes local recovery and housekeeping to ordinary profiles (Hosted: $hosted, deferred: $deferred)',
     async ({ hosted, deferred }) => {
       const workspace = fs.realpathSync(
         fs.mkdtempSync(path.join(os.tmpdir(), 'qws-hosted-local-state-')),
@@ -8074,6 +8111,11 @@ describe('runQwenServe deployment profiles', () => {
         qwenCore.SessionService.prototype,
         'getWorktreeSessionPath',
       );
+      const attach = vi.spyOn(
+        daemonHousekeeping,
+        'attachServeDaemonHousekeeping',
+      );
+      const openaiLoggingDir = path.join(workspace, 'custom-openai-logs');
       let handle: RunHandle | undefined;
       let restoreBridge: (() => void) | undefined;
       try {
@@ -8082,6 +8124,7 @@ describe('runQwenServe deployment profiles', () => {
           hostname: '127.0.0.1',
           mode: 'http-bridge',
           workspace,
+          openaiLoggingDir,
           serveWebShell: false,
           ...(hosted
             ? {
@@ -8114,10 +8157,16 @@ describe('runQwenServe deployment profiles', () => {
         }
         if (hosted) expect(chats).not.toHaveBeenCalled();
         else expect(chats).toHaveBeenCalled();
+        expect(attach).toHaveBeenCalledTimes(hosted ? 0 : 1);
+        if (!hosted) {
+          expect(attach.mock.lastCall?.[3]).toBeTypeOf('function');
+          expect(attach.mock.lastCall?.[4]).toBe(openaiLoggingDir);
+        }
       } finally {
         await handle?.close();
         restoreBridge?.();
         chats.mockRestore();
+        attach.mockRestore();
         fs.rmSync(workspace, { recursive: true, force: true });
       }
     },

@@ -19,6 +19,10 @@ import {
   ACTIVE_WORK_NOTIFICATION_METHOD,
 } from './bridgeTypes.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
+import {
+  SUB_SESSION_SOURCE_TYPE,
+  WORKSPACE_SEND_SOURCE_TYPE,
+} from './session-source.js';
 import { WS_A, makeBridge, makeChannel } from './internal/testUtils.js';
 
 type ExtNotificationFn = (
@@ -381,6 +385,77 @@ describe('unattached sub-session shell lifetime (#19252)', () => {
         expect.arrayContaining([parent.sessionId, child.sessionId]),
       );
       expect(closeCalls).toEqual([]);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('(f) exempts person-sent workspace_send sessions from parent-close cascade while closing sub_session children', async () => {
+    const closeCalls: Array<Record<string, unknown>> = [];
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls.push(params);
+          return { closed: true, holds: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionReapIntervalMs: 0,
+      sessionIdleTimeoutMs: 0,
+      sessionPromptSettledCloseGraceMs: 0,
+    });
+    const parent = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+    });
+    const personSent = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+      sourceType: WORKSPACE_SEND_SOURCE_TYPE,
+    });
+    const modelChild = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+      sourceType: SUB_SESSION_SOURCE_TYPE,
+    });
+
+    await sendActiveWorkSnapshot(handle, 1, [
+      {
+        sessionId: personSent.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+      {
+        sessionId: modelChild.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+    ]);
+    await bridge.detachClient(personSent.sessionId, personSent.clientId);
+    await bridge.detachClient(modelChild.sessionId, modelChild.clientId);
+
+    try {
+      await bridge.closeSession(parent.sessionId);
+      await vi.waitFor(() => {
+        const ids = bridge.listWorkspaceSessions(WS_A).map((s) => s.sessionId);
+        expect(ids).not.toContain(modelChild.sessionId);
+      });
+      const remaining = bridge
+        .listWorkspaceSessions(WS_A)
+        .map((s) => s.sessionId);
+      expect(remaining).toContain(personSent.sessionId);
+      expect(closeCalls.map((c) => c['sessionId'])).toContain(
+        modelChild.sessionId,
+      );
+      expect(closeCalls.map((c) => c['sessionId'])).not.toContain(
+        personSent.sessionId,
+      );
     } finally {
       await bridge.shutdown();
     }

@@ -7088,7 +7088,7 @@ export const MessageList = memo(
         if (!followPausedByUserRef.current) {
           setShouldFollow(true);
         }
-        scrollToBottom(isNewUserMessage ? 'smooth' : 'auto');
+        scrollToBottom('auto');
         pendingNewUserSmoothScroll.current = false;
       }
     }, [

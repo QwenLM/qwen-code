@@ -15,6 +15,7 @@ import {
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
 } from './status.js';
+import { WORKSPACE_SEND_SOURCE_TYPE } from './session-source.js';
 
 export const MAX_CLOSED_PARENT_SESSIONS = 1024;
 
@@ -32,7 +33,17 @@ export const ORPHANED_CHILD_TEARDOWN_OPTS = {
 export interface SubSessionLineageEntry {
   readonly sessionId: string;
   readonly parentSessionId?: string;
+  readonly sourceType?: string;
   readonly attachCount: number;
+}
+
+export function isCascadeEligibleChildSubSession(
+  entry: Pick<SubSessionLineageEntry, 'parentSessionId' | 'sourceType'>,
+): boolean {
+  return (
+    entry.parentSessionId !== undefined &&
+    entry.sourceType !== WORKSPACE_SEND_SOURCE_TYPE
+  );
 }
 
 export function isOrphanedUnattachedSubSession(
@@ -40,9 +51,9 @@ export function isOrphanedUnattachedSubSession(
   closedParentIds: ReadonlySet<string>,
 ): boolean {
   return (
-    entry.parentSessionId !== undefined &&
+    isCascadeEligibleChildSubSession(entry) &&
     entry.attachCount === 0 &&
-    closedParentIds.has(entry.parentSessionId)
+    closedParentIds.has(entry.parentSessionId!)
   );
 }
 
@@ -54,6 +65,17 @@ export function hasNonShellHoldCategories(
     if (category !== 'shell') return true;
   }
   return false;
+}
+
+export function entryHasReportedHeldWork(
+  entry: { childHolds: ReadonlyMap<string, ActiveWorkHoldCategory> | null },
+  hasFreshHolds: boolean,
+  nonShellOnly = false,
+): boolean {
+  if (!hasFreshHolds) return false;
+  return nonShellOnly
+    ? hasNonShellHoldCategories(entry.childHolds)
+    : entry.childHolds !== null && entry.childHolds.size > 0;
 }
 
 export function parseRefusedCloseHolds(
@@ -93,7 +115,12 @@ export function recordClosedParentSession<T extends SubSessionLineageEntry>(
   let hasAnyLiveChild = false;
   const unattachedChildren: T[] = [];
   for (const child of byId.values()) {
-    if (child.parentSessionId !== parentSessionId) continue;
+    if (
+      child.parentSessionId !== parentSessionId ||
+      !isCascadeEligibleChildSubSession(child)
+    ) {
+      continue;
+    }
     hasAnyLiveChild = true;
     if (child.attachCount === 0) {
       unattachedChildren.push(child);
@@ -123,6 +150,24 @@ export function cascadeClosedParentChildren<T extends SubSessionLineageEntry>(
   )) {
     onOrphanedChild(child);
   }
+}
+
+export async function closeOrphanedChildIfCandidate<
+  T extends SubSessionLineageEntry,
+>(
+  entry: T,
+  trigger: string,
+  isCandidate: (
+    entry: T,
+    opts: typeof ORPHANED_CHILD_CLOSE_CANDIDATE_OPTS,
+  ) => boolean,
+  closeChild: (
+    entry: T,
+    opts: typeof ORPHANED_CHILD_TEARDOWN_OPTS & { trigger: string },
+  ) => Promise<void>,
+): Promise<void> {
+  if (!isCandidate(entry, ORPHANED_CHILD_CLOSE_CANDIDATE_OPTS)) return;
+  await closeChild(entry, { trigger, ...ORPHANED_CHILD_TEARDOWN_OPTS });
 }
 
 export interface PersistSubSessionParentLinkArgs {
