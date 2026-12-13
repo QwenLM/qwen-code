@@ -904,7 +904,7 @@ describe('session-scan split audit declarations', () => {
           line === 'enum E { Data { x: u32,' ? 'enum E { Data {' : line,
         ),
       ),
-    ).toEqual(['field E::Data::x']);
+    ).toEqual(['field E::Data::a', 'field E::Data::b', 'field E::Data::x']);
     expect(attrKeys(sameLine, sameLine)).toEqual([]);
 
     const nextVariant = [

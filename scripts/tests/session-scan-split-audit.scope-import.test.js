@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { audit } from '../session-scan-split-audit.mjs';
 
@@ -148,6 +149,88 @@ describe('session-scan split audit scopes and imports', () => {
         ),
       ).toEqual([]);
     }
+  });
+
+  it('keeps imports attached to their enclosing module in the real usage scanner', () => {
+    const source = fs.readFileSync(
+      new URL(
+        '../../packages/core/vendor/session-scan/src/usage.rs',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const outerImport = 'use std::thread;\n';
+    const testModule = 'mod tests {\n';
+    expect(source).toContain(outerImport);
+    expect(source).toContain(testModule);
+    const moved = source
+      .replace(outerImport, '')
+      .replace(testModule, `${testModule}    ${outerImport.trimEnd()}\n`);
+    const runAudit = (text) =>
+      audit({
+        monolithLines: source.split('\n'),
+        moduleMap: new Map([['usage.rs', text.split('\n')]]),
+      });
+    expect(runAudit(source)).toEqual([]);
+    expect(runAudit(moved)).toEqual([
+      expect.stringMatching(
+        /^attribute-stack: use std::thread @ usage\.rs:\d+ binds the attributes to a different enclosing scope or ordinal$/,
+      ),
+    ]);
+  });
+
+  it('binds scoped field and variant attributes to their owner', () => {
+    const baseline = `mod left {
+    struct Row {
+        /// Left contract.
+        value: u8,
+    }
+    enum E {
+        #[cfg(unix)]
+        Ready,
+    }
+}
+mod right {
+    struct Row {
+        /// Right contract.
+        value: u8,
+    }
+    enum E {
+        #[cfg(windows)]
+        Ready,
+    }
+}`;
+    const changed = baseline
+      .replaceAll('/// Left contract.', '/// TEMP.')
+      .replaceAll('/// Right contract.', '/// Left contract.')
+      .replaceAll('/// TEMP.', '/// Right contract.')
+      .replaceAll('#[cfg(unix)]', '#[cfg(TEMP)]')
+      .replaceAll('#[cfg(windows)]', '#[cfg(unix)]')
+      .replaceAll('#[cfg(TEMP)]', '#[cfg(windows)]');
+    expect(findings(baseline, baseline, 'usage.rs')).toEqual([]);
+    const actual = findings(baseline, changed, 'usage.rs');
+    expect(actual).toHaveLength(4);
+    expect(actual.sort()).toEqual([
+      'attribute-stack: field Row::value @ usage.rs:14 binds the attributes to a different enclosing scope or ordinal',
+      'attribute-stack: field Row::value @ usage.rs:4 binds the attributes to a different enclosing scope or ordinal',
+      'attribute-stack: variant E::Ready @ usage.rs:18 binds the attributes to a different enclosing scope or ordinal',
+      'attribute-stack: variant E::Ready @ usage.rs:8 binds the attributes to a different enclosing scope or ordinal',
+    ]);
+  });
+
+  it('rejects moving the sole foundation function into a test module', () => {
+    const baseline = `fn helper() -> u8 { 1 }
+fn caller() -> u8 { helper() }
+mod tests {
+}`;
+    const moved = `mod tests {
+    fn helper() -> u8 { 1 }
+}
+fn caller() -> u8 { helper() }`;
+    expect(findings(baseline, baseline, 'json.rs')).toEqual([]);
+    expect(findings(baseline, moved, 'json.rs')).toEqual([
+      'fn-body: helper @ json.rs:2 binds the body to a different attribute stack or enclosing scope',
+    ]);
   });
 
   it('distinguishes an outer doc comment from an ordinary four-slash comment', () => {

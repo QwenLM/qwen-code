@@ -116,6 +116,10 @@
 
 当前 binary 的 `cargo check --target x86_64-pc-windows-msvc --frozen --release` 通过；额外的 `--tests` 仍保留六条既有 warning-as-error：`search_text.rs` 的未使用 `entry` 与不可达语句、`dir_fingerprint.rs` 的未使用 `TestDir`、`new`、`join` 和 `run_fp`，以及未使用的 `usage_result_bytes`。这些属于测试构建诊断，不表示 Windows 测试 profile 已修复或执行。worker 的 x64/Linux 客户端及对抗性测试已通过全部 **23** 项真实系统调用与 `/proc` 状态验证，包括父进程 SIGKILL 和短 CLI 退出。
 
+## 当前合并跟进（#20217）
+
+在上述按平台分节的历史记录之外，当前包含 #20217 的合并保留了上游的用量持久化缓存与增量续扫。crate 仍有 19 个 `.rs` 源文件和 17 个命令；最新原生 Rust 运行在 Linux 上通过 **147** 项、Darwin 上通过 **145** 项。独立导出的 `origin/main` 模块反向对照为零差异，并消费全部五条限定豁免。新增检查将 import、field/variant 属性及 ordinal、单函数 body 绑定到 enclosing scope，即使普通顺序比较被跳过也有效。多行属性的闭合标记不再进入顺序比较；反向输入 containment 除符号链接和祖先包含外，还拒绝硬链接的源文件别名。独立且逐字节相同的副本仍然通过；四个旧实现 scope/alias 变异均在真实模块或 CLI 入口失败。Windows `--tests` 现有七条继承的 warning-as-error 诊断：上述六条加上 #20217 引入的 Windows 专用未使用 `scan_one_usage_file_delta` helper；Windows binary 检查仍单独通过。
+
 ## 后续工作
 
 - **#19608 阶段二（常驻 Daemon Worker）：** 在上述模块化能力底座之上增量叠加可选的常驻 Worker 模块（`src/worker.rs`），引入分帧 stdio/UDS IPC 与原生内存热缓存/索引驻留，并全程保留一次性 CLI 调用模式作为降级回退。

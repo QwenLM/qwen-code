@@ -303,6 +303,27 @@ describe('session-scan split audit lexing', () => {
     expect(findings(baseline, baseline)).toEqual([]);
   });
 
+  it('drops a closed attribute continuation from the order comparison', () => {
+    const baseline = [
+      'const A: u32 = 1;',
+      'fn z() {}',
+      '#[cfg(any(',
+      '    test,',
+      '))]',
+      'use std::io;',
+    ];
+    const importMoved = [
+      '#[cfg(any(',
+      '    test,',
+      '))]',
+      'use std::io;',
+      'const A: u32 = 1;',
+      'fn z() {}',
+    ];
+    expect(findings(baseline, importMoved)).toEqual([]);
+    expect(findings(baseline, baseline)).toEqual([]);
+  });
+
   it('decides body-vs-declaration lexically, not by trailing text', () => {
     const plain = ['fn a() -> u32 { 1 }', 'fn b() -> u32 {', '    2', '}'];
     const commented = [

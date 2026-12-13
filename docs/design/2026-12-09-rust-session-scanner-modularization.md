@@ -120,6 +120,10 @@ Dependency direction is strictly layered:
 
 The current binary's `cargo check --target x86_64-pc-windows-msvc --frozen --release` passes. Its additional `--tests` check retains six known warning-as-errors: the unused `entry` and unreachable statement in `search_text.rs`, unused `TestDir`, `new`, `join` and `run_fp` helpers in `dir_fingerprint.rs`, and the unused `usage_result_bytes` helper. These are test-build diagnostics, not a claim that the Windows test profile is repaired or executed. The worker's x64 Linux client and adversarial suites pass all 23 cases with real system calls and `/proc` state, including parent SIGKILL and short-CLI exit.
 
+## Current post-merge follow-up (#20217)
+
+Beyond the platform-specific historical sections above, the current #20217 merge preserves the upstream persisted usage cache and incremental resume handling. The crate still has 19 `.rs` source files and 17 commands; the latest native Rust runs pass 147 tests on Linux and 145 on Darwin. Its independent reverse `origin/main` comparison is clean with all five scoped exemptions consumed. New checks bind imports, field/variant attributes and ordinals, and singleton function bodies to their enclosing scopes even where ordinary-order comparison is skipped. Multiline attribute closers no longer enter order comparisons, and reverse input containment rejects hard-linked source aliases in addition to symbolic-link and ancestor containment. Independent byte-identical copies remain accepted, and four old-implementation scope/alias mutations fail through the actual module or CLI entry point. The Windows `--tests` check now has seven inherited warning-as-error diagnostics: the six above plus the unused Windows `scan_one_usage_file_delta` helper from #20217. The Windows binary check remains distinct and passing.
+
 ## Follow-up Work
 
 - **Phase 2 of #19608 (Persistent Daemon Worker):** Layer an optional long-lived daemon-managed worker module (`src/worker.rs`) with framed stdio/UDS IPC and native-memory cache/index residency on top of these modular capabilities while keeping one-shot CLI invocation intact as fallback.

@@ -565,15 +565,27 @@ function items(lines) {
   const containers = [];
   let tupleIdx = 0;
   let pendingFnAttributes = null;
+  const scopeEntries = [];
+  const enclosingScope = (line) =>
+    scopeEntries
+      .filter((entry) => entry.line <= line && entry.end >= line - 1)
+      .map((entry) => entry.scope)
+      .sort()
+      .join('\n');
   const record = (key, line, indent, extra = {}) => {
     const arr = out.get(key) ?? [];
-    arr.push({
+    const entry = {
       attrs: stack.slice(),
       line,
       sourceLine: sourceLineAt(lines, line),
       indent,
       ...extra,
-    });
+    };
+    if (entry.scope === undefined && /^(?:fn|use|field|variant) /.test(key))
+      entry.scope = enclosingScope(line);
+    arr.push(entry);
+    if (entry.end !== undefined && typeof entry.scope === 'string')
+      scopeEntries.push(entry);
     out.set(key, arr);
     stack = [];
   };
@@ -705,6 +717,7 @@ function items(lines) {
           sourceLine: sourceLineAt(lines, pendingFnAttributes.line),
           indent: '',
           ordinal: undefined,
+          scope: enclosingScope(pendingFnAttributes.line),
         });
         out.set(`fn ${name}`, arr);
         pendingFnAttributes = null;
@@ -749,6 +762,7 @@ function items(lines) {
           sourceLine: sourceLineAt(lines, i + 1),
           indent: '',
           ordinal: undefined,
+          scope: enclosingScope(i + 1),
         });
         out.set(key, arr);
       }
@@ -1262,7 +1276,7 @@ function orderBearing(lines) {
       inAttr = false;
       l = norm(line.slice(close + 1));
     }
-    let remainder = line;
+    let remainder = l;
     while (/^\s*#\[/.test(remainder)) {
       const { close } = attrClose(remainder, 0);
       if (close === -1) {
@@ -1424,6 +1438,11 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
       ourItems.set(k, arr);
     }
   }
+  const attrSignature = (rows) =>
+    rows
+      .map((row) => row.attrs.slice().sort().join('|'))
+      .sort()
+      .join('\n');
   for (const [key, entries] of upItems) {
     const mine = ourItems.get(key);
     if (!mine) {
@@ -1501,6 +1520,28 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
           { stack: s, missing: deficit },
         );
     }
+    if (
+      /^(?:use|field|variant) /.test(key) &&
+      attrSignature(entries) === attrSignature(mine)
+    ) {
+      const binding = (e) =>
+        JSON.stringify([
+          e.attrs.slice().sort(),
+          e.scope ?? '',
+          e.ordinal ?? null,
+        ]);
+      const expected = new Set(entries.map(binding));
+      for (const e of mine) {
+        if (!expected.has(binding(e)))
+          add(
+            'attribute-stack',
+            key,
+            e.file,
+            `attribute-stack: ${key} @ ${e.file}:${e.sourceLine ?? e.line} binds the attributes to a different enclosing scope or ordinal`,
+            { stack: e.attrs.join('|'), position: binding(e) },
+          );
+      }
+    }
   }
 
   const upFns = fnBodies(monolithLines, upItems);
@@ -1567,7 +1608,11 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
     // multisets are unchanged. A dropped attribute is already an exact
     // attribute-stack difference; counting it again as a new body would
     // incorrectly turn that property into a physical part of the body.
-    if (entries.length > 1 && mine.length > 1) {
+    if (
+      attrSignature(entries) === attrSignature(mine) &&
+      ((entries.length > 1 && mine.length > 1) ||
+        new Set([...entries, ...mine].map((e) => e.scope ?? '')).size > 1)
+    ) {
       const bindings = (list) =>
         list
           .map(
@@ -1575,28 +1620,17 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
               `${e.body.join('\n')}\0${e.attrs.slice().sort().join('|')}\0${e.scope ?? ''}`,
           )
           .sort();
-      if (
-        entries
-          .map((e) => e.attrs.slice().sort().join('|'))
-          .sort()
-          .join('\n') ===
-        mine
-          .map((e) => e.attrs.slice().sort().join('|'))
-          .sort()
-          .join('\n')
-      ) {
-        const expected = new Set(bindings(entries));
-        for (const e of mine) {
-          const binding = bindings([e])[0];
-          if (!expected.has(binding))
-            add(
-              'fn-body',
-              name,
-              e.file,
-              `fn-body: ${name} @ ${e.file}:${e.line} binds the body to a different attribute stack or enclosing scope`,
-              { body: sha256Hex(binding) },
-            );
-        }
+      const expected = new Set(bindings(entries));
+      for (const e of mine) {
+        const binding = bindings([e])[0];
+        if (!expected.has(binding))
+          add(
+            'fn-body',
+            name,
+            e.file,
+            `fn-body: ${name} @ ${e.file}:${e.line} binds the body to a different attribute stack or enclosing scope`,
+            { body: sha256Hex(binding) },
+          );
       }
     }
   }
@@ -1627,11 +1661,6 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
   const ourBoundValues = withImplValues(ourItems, (file) =>
     ourFnIndexes.get(file),
   );
-  const attrSignature = (rows) =>
-    rows
-      .map((row) => row.attrs.slice().sort().join('|'))
-      .sort()
-      .join('\n');
   for (const [key, rows] of upBoundValues) {
     const mine = ourBoundValues.get(key);
     if (
@@ -1743,11 +1772,29 @@ export function runCli(
         `--monolith-dir resolves to the crate under test (${crateReal}), a directory inside it, or an ancestor of it; pass the baseline crate's src/ directory`,
       );
   }
-  const monolith = args.monolithDir
-    ? readSourceFiles(
-        args.monolithDir,
-        " (pass the crate's src/ directory)",
-      ).flatMap((f) =>
+  const baselineFiles = args.monolithDir
+    ? readSourceFiles(args.monolithDir, " (pass the crate's src/ directory)")
+    : null;
+  const sourceFiles = readSourceFiles(srcDir);
+  if (baselineFiles) {
+    const candidateFiles = new Map();
+    for (const file of sourceFiles) {
+      const stat = fs.lstatSync(path.join(srcDir, file), { bigint: true });
+      candidateFiles.set(`${stat.dev}:${stat.ino}`, file);
+    }
+    for (const file of baselineFiles) {
+      const stat = fs.lstatSync(path.join(args.monolithDir, file), {
+        bigint: true,
+      });
+      const shared = candidateFiles.get(`${stat.dev}:${stat.ino}`);
+      if (shared)
+        throw new Error(
+          `--monolith-dir and the crate source share the same file (${file} and ${shared}); pass independent source snapshots, not hard links`,
+        );
+    }
+  }
+  const monolith = baselineFiles
+    ? baselineFiles.flatMap((f) =>
         fs.readFileSync(path.join(args.monolithDir, f), 'utf8').split('\n'),
       )
     : execFileSync('git', ['show', `${args.rev}:${args.monolithPath}`], {
@@ -1756,7 +1803,7 @@ export function runCli(
         maxBuffer: 256 * 1024 * 1024,
       }).split('\n');
   const moduleMap = new Map();
-  for (const f of readSourceFiles(srcDir))
+  for (const f of sourceFiles)
     moduleMap.set(f, fs.readFileSync(path.join(srcDir, f), 'utf8').split('\n'));
   // The shipped allow file excuses deliberate post-split rewrites against the
   // pre-split monolith; applying it to a crate-to-crate --monolith-dir reverse

@@ -548,6 +548,70 @@ describe('session-scan split audit CLI', () => {
     }
   });
 
+  it('rejects baseline files hard-linked into the compared crate', () => {
+    const lines = ['fn upstream_only() -> u32 {', '    1', '}'];
+    const crate = cliCrate(lines);
+    const baseline = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-hardlink-baseline-'),
+    );
+    const independent = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-independent-baseline-'),
+    );
+    try {
+      fs.linkSync(
+        path.join(crate, 'src', 'json.rs'),
+        path.join(baseline, 'json.rs'),
+      );
+      fs.copyFileSync(
+        path.join(crate, 'src', 'json.rs'),
+        path.join(independent, 'json.rs'),
+      );
+      const script = path.join(
+        repoRoot,
+        'scripts/session-scan-split-audit.mjs',
+      );
+      const opts = { cwd: repoRoot, encoding: 'utf8' };
+      const linked = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', baseline, '--crate-dir', crate, '--json'],
+        opts,
+      );
+      expect(linked.status).not.toBe(0);
+      expect(linked.stderr).toContain(
+        'pass independent source snapshots, not hard links',
+      );
+      const original = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', independent, '--crate-dir', crate, '--json'],
+        opts,
+      );
+      expect(original.status).toBe(0);
+      expect(JSON.parse(original.stdout).findings).toEqual([]);
+      fs.writeFileSync(
+        path.join(crate, 'src', 'json.rs'),
+        'const UNRELATED: u32 = 1;\n',
+      );
+      const changed = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', independent, '--crate-dir', crate, '--json'],
+        opts,
+      );
+      expect(changed.status).toBe(1);
+      expect(JSON.parse(changed.stdout).findings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'attribute-stack',
+            key: 'fn upstream_only',
+          }),
+        ]),
+      );
+    } finally {
+      fs.rmSync(crate, { recursive: true, force: true });
+      fs.rmSync(baseline, { recursive: true, force: true });
+      fs.rmSync(independent, { recursive: true, force: true });
+    }
+  });
+
   it('requires exactly one baseline and rejects missing or flag-shaped values', () => {
     const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
     const opts = { cwd: repoRoot, encoding: 'utf8' };
