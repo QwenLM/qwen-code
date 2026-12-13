@@ -406,6 +406,15 @@ export function createDaemonCleanupController(
                 );
                 removed += res.removed;
                 reclaimedBytes += res.reclaimedBytes;
+                // A sweep that could not enumerate returns the same zero counts
+                // as a workspace that never used worktrees; only this flag tells
+                // them apart, so it must fail the pass rather than certify it.
+                if (res.completed === false) {
+                  errors++;
+                  debugLogger.warn(
+                    `agent-worktrees sweep could not enumerate ${runtime.workspaceCwd}`,
+                  );
+                }
               } catch (error) {
                 // An unusable worktree.root is a per-workspace refusal, not a
                 // failed sweep: skip that workspace and keep the pass complete.

@@ -746,3 +746,63 @@ describe('worktreeHasWork', () => {
     }
   });
 });
+
+describe('cleanupStaleAgentWorktreesWithStats enumeration completeness', () => {
+  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+
+  let parent: string;
+  let repoRoot: string;
+
+  beforeEach(async () => {
+    parent = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-wt-complete-')),
+    );
+    repoRoot = path.join(parent, 'repo');
+    await fs.mkdir(repoRoot);
+    execFileSync('git', ['init', '-q'], { cwd: repoRoot });
+  });
+
+  afterEach(async () => {
+    const worktreesDir = path.join(repoRoot, '.qwen', 'worktrees');
+    await fs.chmod(worktreesDir, 0o700).catch(() => {});
+    await fs.rm(parent, { recursive: true, force: true });
+  });
+
+  it('reports a completed sweep for a workspace that never used worktrees', async () => {
+    const res = await cleanupStaleAgentWorktreesWithStats(repoRoot);
+    expect(res.removed).toBe(0);
+    expect(res.completed).toBeUndefined();
+  });
+
+  it('marks an invalid worktree.root incomplete instead of certifying zero', async () => {
+    const res = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      worktreeRoot: '../outside',
+    });
+    expect(res).toEqual({ removed: 0, reclaimedBytes: 0, completed: false });
+  });
+
+  it('marks an unsafe worktree.root containment incomplete', async () => {
+    // A path component of the configured root is a regular file, so the
+    // containment check cannot certify the sweep.
+    await fs.writeFile(path.join(repoRoot, '.qwen'), 'not-a-directory');
+    const res = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      worktreeRoot: '.qwen/worktrees',
+    });
+    expect(res).toEqual({ removed: 0, reclaimedBytes: 0, completed: false });
+  });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'marks an unreadable worktrees directory incomplete',
+    async () => {
+      const worktreesDir = path.join(repoRoot, '.qwen', 'worktrees');
+      await fs.mkdir(worktreesDir, { recursive: true });
+      await fs.chmod(worktreesDir, 0o000);
+      const res = await cleanupStaleAgentWorktreesWithStats(repoRoot);
+      expect(res).toEqual({ removed: 0, reclaimedBytes: 0, completed: false });
+      await fs.chmod(worktreesDir, 0o700);
+      // Control: the same workspace sweeps cleanly once it is readable again.
+      const after = await cleanupStaleAgentWorktreesWithStats(repoRoot);
+      expect(after.completed).toBeUndefined();
+    },
+  );
+});

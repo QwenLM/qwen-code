@@ -68,6 +68,13 @@ export interface StaleAgentWorktreeCleanupOptions {
 export interface StaleAgentWorktreeCleanupResult {
   removed: number;
   reclaimedBytes: number;
+  /**
+   * False when the sweep could not enumerate the worktrees directory (invalid
+   * root, unsafe containment, or an unreadable directory). Absent on a
+   * completed sweep, including the common "never used worktrees" case, so a
+   * caller can tell a silent failure from a genuinely empty workspace.
+   */
+  completed?: boolean;
 }
 
 const MAX_WORKTREE_MEASURE_DEPTH = 32;
@@ -148,7 +155,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
     debugLogger.warn(
       `Stale worktree sweep skipped due to invalid worktree.root: ${error}`,
     );
-    return { removed: 0, reclaimedBytes: 0 };
+    return { removed: 0, reclaimedBytes: 0, completed: false };
   }
 
   const service = new GitWorktreeService(projectRoot, {
@@ -166,7 +173,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
     debugLogger.warn(
       `Stale worktree sweep skipped due to unsafe worktree.root containment: ${error}`,
     );
-    return { removed: 0, reclaimedBytes: 0 };
+    return { removed: 0, reclaimedBytes: 0, completed: false };
   }
 
   // Fast bail-out for the common case (user has never used worktrees):
@@ -187,7 +194,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
       return { removed: 0, reclaimedBytes: 0 };
     }
     debugLogger.warn(`Failed to read ${worktreesDir}: ${error}`);
-    return { removed: 0, reclaimedBytes: 0 };
+    return { removed: 0, reclaimedBytes: 0, completed: false };
   }
 
   const protectedWorkspaceCwds = new Set(
