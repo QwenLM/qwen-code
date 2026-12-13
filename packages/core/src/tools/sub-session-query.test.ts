@@ -100,6 +100,61 @@ describe('sub-session queries', () => {
     expect(res.returnDisplay).toBe('0 result(s) (timed out)');
   });
 
+  it('keeps a 20-task wait parseable and under the truncation threshold', async () => {
+    // Include the metadata the daemon really sends: it is what pushed an
+    // earlier, results-only fixture under the threshold while production was
+    // over it.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1${String(i).padStart(2, '0')}`,
+      sessionId: `0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1${String(i).padStart(2, '0')}`,
+      workspaceCwd: `/Users/dev/work/monorepo/packages/sub-project-${i}/src`,
+      label: `investigate failure ${i} in the parser pipeline`,
+      status: 'completed',
+      startTime: 1_797_000_000_000,
+      endTime: 1_797_000_060_000,
+      waitingForInput: false,
+      result: 'x'.repeat(8000),
+    }));
+    const tool = new WaitSubSessionsTool(
+      config(vi.fn(async () => ({ timedOut: false, tasks }))),
+    );
+    // Self-managed size, so the scheduler must not replace the JSON.
+    expect(tool.maxOutputChars).toBe(Infinity);
+    const res = await tool
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    // The generic gate stands down only for a marked body.
+    expect(res.outputBudgetApplied).toBe(true);
+    const text = String(res.llmContent);
+    expect(text.length).toBeLessThan(25_000);
+    const parsed = JSON.parse(text) as {
+      tasks: Array<{
+        result: string;
+        resultTruncated?: boolean;
+        workspaceCwd?: string;
+      }>;
+    };
+    expect(parsed.tasks).toHaveLength(20);
+    expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
+    expect(parsed.tasks.every((t) => t.result.length <= 700)).toBe(true);
+    expect(parsed.tasks[0]?.workspaceCwd).toBe(tasks[0].workspaceCwd);
+  });
+
+  it('leaves a small wait result untouched', async () => {
+    const res = await new WaitSubSessionsTool(
+      config(
+        vi.fn(async () => ({
+          tasks: [{ taskId: 'a', status: 'completed', result: 'short' }],
+        })),
+      ),
+    )
+      .build({ taskIds: ['a'] })
+      .execute(signal);
+    expect(JSON.parse(String(res.llmContent))).toEqual({
+      tasks: [{ taskId: 'a', status: 'completed', result: 'short' }],
+    });
+  });
+
   it('accepts inclusive upper bounds', () => {
     const taskIds = Array.from({ length: 20 }, (_, i) =>
       String(i).padStart(256, 'x'),

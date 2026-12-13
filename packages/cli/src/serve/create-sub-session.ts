@@ -2880,6 +2880,10 @@ export function createSubSessionLauncher(
   const waiters = new Map<string, Set<() => void>>();
   const activeOutgoing = new Map<string, number>();
   const activeFirstTurn = new Map<string, number>();
+  // Records a parked wait still has to read, refcounted across concurrent
+  // waits. Evicting one would report a task that completed during the wait as
+  // unavailable, so trimming skips them until that wait settles.
+  const pinned = new Map<OutgoingSubSessionTask, number>();
   const trimOutgoing = (
     list: OutgoingSubSessionTask[],
     keep?: OutgoingSubSessionTask,
@@ -2891,7 +2895,8 @@ export function createSubSessionLauncher(
       // only trimmable one. Evicting it here would drop the result before any
       // waiter re-snapshots, reporting a completed task as unavailable.
       const settled = list.findIndex(
-        (entry) => entry.status !== 'running' && entry !== keep,
+        (entry) =>
+          entry.status !== 'running' && entry !== keep && !pinned.has(entry),
       );
       if (settled === -1) break;
       results.delete(list[settled]!);
@@ -2962,6 +2967,16 @@ export function createSubSessionLauncher(
     const initial = snapshot();
     if (!initial.timedOut || timeoutMs === 0) return initial;
 
+    const heldBridge = getBridge();
+    const heldTrusted = heldBridge && isTrusted?.(heldBridge);
+    const held = (outgoing.get(key) ?? []).filter(
+      (task) =>
+        !task.byPerson &&
+        (heldTrusted ||
+          (!task.daemonLink && task.workspaceCwd === boundWorkspace)) &&
+        taskIds?.includes(task.id),
+    );
+    for (const task of held) pinned.set(task, (pinned.get(task) ?? 0) + 1);
     return new Promise<typeof initial>((resolve, reject) => {
       const listeners = waiters.get(key) ?? new Set<() => void>();
       const cleanup = () => {
@@ -2969,6 +2984,11 @@ export function createSubSessionLauncher(
         cancellation.removeEventListener('abort', abort);
         listeners.delete(changed);
         if (!listeners.size) waiters.delete(key);
+        for (const task of held) {
+          const left = (pinned.get(task) ?? 1) - 1;
+          if (left > 0) pinned.set(task, left);
+          else pinned.delete(task);
+        }
       };
       const abort = () => {
         cleanup();

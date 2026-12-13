@@ -349,6 +349,90 @@ describe('plain sent sub-session launches', () => {
     launcher.stop();
   });
 
+  it('keeps every result a parked wait still needs across another launch', async () => {
+    // 18 held `/send` rows + a completed A + a running B fill the list. A
+    // later launch's started() trims without `keep`, so only pinning the
+    // parked wait's own ids keeps A readable until B settles.
+    const opts: {
+      blockAfterEvents: boolean;
+      events: (pid: string) => Array<ReturnType<typeof chunk>>;
+    } = { blockAfterEvents: true, events: () => [] };
+    const fake = makeFakeBridge(opts);
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 4,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 4,
+    });
+    const callerSessionId = 'parent-1';
+    await Promise.all(
+      Array.from({ length: MAX_OUTGOING_PER_CALLER - 2 }, (_, i) =>
+        launcher.launchForPerson({ prompt: `person ${i}`, callerSessionId }),
+      ),
+    );
+    opts.blockAfterEvents = false;
+    opts.events = (pid) => [chunk('answer-A'), turnComplete(pid)];
+    const a = await launcher.launch({
+      prompt: 'A',
+      completion: 'sent',
+      callerSessionId,
+    });
+    const signal = new AbortController().signal;
+    await vi.waitFor(async () =>
+      expect(
+        await launcher.queryOutgoing(
+          { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },
+          signal,
+        ),
+      ).toMatchObject({ tasks: [{ status: 'completed', result: 'answer-A' }] }),
+    );
+    opts.blockAfterEvents = true;
+    opts.events = () => [];
+    const b = await launcher.launch({
+      prompt: 'B',
+      completion: 'sent',
+      callerSessionId,
+    });
+    const parked = new AbortController();
+    const waiting = launcher.queryOutgoing(
+      {
+        callerSessionId,
+        taskIds: [a.sessionId, b.sessionId],
+        timeoutMs: 30000,
+      },
+      parked.signal,
+    );
+    // Another launch pushes the list past the cap while the wait is parked.
+    // Its started() trims without `keep`, so A survives only because the
+    // parked wait pinned it.
+    await launcher.launchForPerson({ prompt: 'one more', callerSessionId });
+    expect(launcher.listOutgoing(callerSessionId).length).toBeGreaterThan(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: a.sessionId, status: 'completed', result: 'answer-A' }],
+    });
+    // Releasing the wait lifts the pin, so A becomes trimmable again.
+    parked.abort();
+    await expect(waiting).rejects.toBeDefined();
+    await launcher.launchForPerson({ prompt: 'another', callerSessionId });
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toEqual({
+      tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+      timedOut: false,
+    });
+    launcher.stop();
+  });
+
   it('does not list a scheduled-task run', async () => {
     const fake = makeFakeBridge({
       events: (pid) => [chunk('done'), turnComplete(pid)],
