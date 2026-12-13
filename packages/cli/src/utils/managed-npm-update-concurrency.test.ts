@@ -29,6 +29,8 @@ const fixture = vi.hoisted(() => ({
   linkCalls: 0,
   wxWriteFailCode: '',
   symlinkLeasesTarget: '',
+  realpathFailPath: '',
+  realpathFailCode: '',
 }));
 
 // Keep production deletion, creation and linking operations on the real
@@ -40,8 +42,22 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const link = actual.link.bind(actual);
   const mkdir = actual.mkdir.bind(actual);
   const writeFile = actual.writeFile.bind(actual);
+  const realpath = actual.realpath.bind(actual);
   return {
     ...actual,
+    realpath: async (...args: Parameters<typeof actual.realpath>) => {
+      if (
+        fixture.realpathFailPath &&
+        String(args[0]) === fixture.realpathFailPath
+      ) {
+        const error: NodeJS.ErrnoException = new Error(
+          `realpath refused (${fixture.realpathFailCode})`,
+        );
+        error.code = fixture.realpathFailCode;
+        throw error;
+      }
+      return realpath(...args);
+    },
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       const filename = String(args[0]);
       fixture.lstatCalls.push(filename);
@@ -107,6 +123,8 @@ beforeEach(() => {
   fixture.linkCalls = 0;
   fixture.wxWriteFailCode = '';
   fixture.symlinkLeasesTarget = '';
+  fixture.realpathFailPath = '';
+  fixture.realpathFailCode = '';
 });
 
 afterEach(() => {
@@ -457,6 +475,12 @@ describe('managed npm lease concurrency', () => {
           path.join(directory, 'node_modules', 'bundle.js'),
           'runtime',
         );
+        // Age the versions: prune captures `nowMs` once at entry, so a fresh
+        // directory whose fs mtime lands at/after that instant reads as "too
+        // young" under minAgeMs 0 and is kept without reaching the symlink
+        // guard this test exists to pin.
+        const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+        fs.utimesSync(directory, old, old);
       }
       fs.writeFileSync(
         path.join(launcherRoot, 'active.json'),
@@ -485,4 +509,55 @@ describe('managed npm lease concurrency', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // The two launcher-level realpath guards are not reachable with a permission
+  // fixture (a symlink launcher entry is skipped earlier, and realpath on a real
+  // directory under a searchable parent does not fail on the directory's own
+  // mode), so they are pinned by injecting the refusal at that exact call.
+  for (const level of ['launcher', 'versions'] as const) {
+    it(`reports incomplete when the ${level} realpath is refused`, async () => {
+      const root = fs.mkdtempSync(
+        path.join(fs.realpathSync(os.tmpdir()), 'qwen-prune-realpath-'),
+      );
+      const launcherRoot = path.join(root, '574c8526593fb595');
+      const versionsDir = path.join(launcherRoot, 'versions');
+      const target = path.join(versionsDir, '0.29.0');
+      try {
+        for (const version of ['0.29.0', '0.29.4']) {
+          const dir = path.join(versionsDir, version);
+          fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
+          fs.writeFileSync(path.join(dir, 'node_modules', 'bundle.js'), 'x');
+          const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+          fs.utimesSync(dir, old, old);
+        }
+        fs.writeFileSync(
+          path.join(launcherRoot, 'active.json'),
+          JSON.stringify({ version: '0.29.4' }),
+        );
+        fixture.realpathFailPath =
+          level === 'launcher' ? launcherRoot : versionsDir;
+        fixture.realpathFailCode = 'EACCES';
+        const lockSpy = vi.spyOn(lockfile, 'lock');
+
+        const pruned = await pruneManagedNpmUpdateVersions({
+          updateRoot: root,
+          keepVersions: 1,
+          minAgeMs: 0,
+          pinned: null,
+        });
+        expect(pruned.removed).toBe(0);
+        expect(pruned.errors).toBeGreaterThan(0);
+        expect(pruned.incomplete).toBe(true);
+        expect(pruned.incompleteReason).toBe('managed_updates_unreadable');
+        expect(fs.existsSync(target)).toBe(true);
+        expect(
+          lockSpy.mock.calls.filter((call) =>
+            String(call[0]).includes('.prune-'),
+          ),
+        ).toEqual([]);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
 });

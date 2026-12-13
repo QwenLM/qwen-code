@@ -93,6 +93,34 @@ describe('pruneManagedNpmUpdateVersions incomplete reporting', () => {
     }
   });
 
+  it('treats a launcher without a versions directory as an ordinary skip', async () => {
+    const { root, target } = seedLauncher();
+    // A launcher that never installed an update has no versions/ child. That
+    // absence must not report errors or incomplete, or the throttle marker
+    // would never be stamped and every tick would run a full sweep.
+    const emptyLauncher = path.join(root, 'abcdef0123456789');
+    fs.mkdirSync(emptyLauncher, { recursive: true });
+    fs.writeFileSync(
+      path.join(emptyLauncher, 'active.json'),
+      JSON.stringify({ version: '0.29.4' }),
+    );
+    try {
+      const res = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 2,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(res.removed).toBe(1);
+      expect(fs.existsSync(target)).toBe(false);
+      expect(res.errors).toBe(0);
+      expect(res.incomplete).toBeUndefined();
+      expect(res.incompleteReason).toBeUndefined();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)(
     'reports an unexamined launcher instead of certifying the sweep',
     async () => {
