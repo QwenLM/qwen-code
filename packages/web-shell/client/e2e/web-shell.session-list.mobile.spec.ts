@@ -194,7 +194,7 @@ test.describe('Chromium CDP drawer gestures', () => {
         name: 'Workspace sidebar',
       });
       await expect(sidebar).toBeVisible();
-      await expect(sidebar).toHaveAttribute('data-narrow', '');
+      await expect(sidebar).not.toHaveAttribute('data-narrow');
       await expect(sidebar).not.toHaveAttribute('data-ultra-narrow');
       const wideRow = sidebar
         .locator('[data-web-shell-session-title]')

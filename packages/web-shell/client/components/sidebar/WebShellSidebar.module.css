@@ -490,6 +490,38 @@
   border-bottom: 1px solid var(--sidebar-border);
 }
 
+.navigationTrigger {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  margin: -8px -4px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.navigationTrigger:is(:hover, :focus-visible) {
+  background: var(--accent);
+}
+
+.sectionHeader .navigationTrigger {
+  margin-inline-end: 4px;
+}
+
+.moreMenu.navigationSheet {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.navigationSheet.moreMenu button {
+  min-height: 44px;
+}
+
 .topRow .newChatButton {
   flex: 1 1 auto;
   width: auto;
