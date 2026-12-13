@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-The touch editor shows cursor and insertion keys while the user reads. Hiding the entire row would also hide the only button that collapses the composer. This change targets the default conversation editor, not welcome or simple mode.
+The touch editor shows cursor and insertion keys while the user reads. Hiding the entire row would also hide the only button that collapses the composer. Reading mode targets existing conversations. The default editor shares its Send and label styles with the [welcome composer](web-shell-welcome-b.md). Simple mode stays unchanged.
 
 ## Design
 
