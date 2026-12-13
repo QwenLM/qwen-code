@@ -1397,11 +1397,13 @@ export const ZH: Messages = {
   'send.workspaceLocked': '此视图只能向当前工作区发送消息并打开其中的会话。',
   'send.remoteSessionUnavailable': (v) =>
     `这个子会话运行在关联的 daemon「${v?.['name'] ?? ''}」上。请先把这个浏览器连接到该 daemon，再打开它。`,
-  'send.missingMessage':
-    '请在选项后写上消息：/send [--workspace <名称>] [--session-id <id>] <消息>',
+  'send.daemonUnavailable':
+    '请先升级 Web Shell、SDK 和发起端 daemon，再使用 /send --daemon。',
+  'send.missingMessage': '请输入 /send 消息。',
   'send.missingValue': (v) => `${v?.option ?? ''} 缺少值`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} 重复了`,
-  'send.option.workspace': '发送到哪个 workspace（默认当前）',
+  'send.option.daemon': '连接名（需填 --workspace）',
+  'send.option.workspace': '目标工作区',
   'send.option.sessionId': '发送到哪个会话（默认新建）',
   'at.category.mcpResources': 'MCP 资源',
   'at.category.mcpResources.description': '引用 MCP server 资源',
@@ -4465,6 +4467,7 @@ export const ZH: Messages = {
   'environment.history': '提交历史',
   'environment.agents': '子智能体',
   'environment.unnamedAgent': (v) => `智能体（${v?.index ?? 0}）`,
+  'environment.subSessions': '子会话',
   'workflow.open': '打开智能体工作流',
   'workflow.mainAgent': '主智能体',
   'workflow.empty': '此工作流中暂无子智能体',
@@ -5447,6 +5450,7 @@ export const ZH: Messages = {
   'localControl.openSettings': '打开设置',
   'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
+  'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
   'welcome.titlePrefix': '欢迎使用',

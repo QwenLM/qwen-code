@@ -177,6 +177,7 @@ import {
   SESSION_LIST_PAGE_SIZE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
+  SESSION_SUB_SESSION_SEND_DAEMON_FEATURE,
   SESSION_SUB_SESSION_SEND_FEATURE,
   SESSION_TRANSCRIPT_PAGINATION_FEATURE,
   WEB_SHELL_SESSION_SOURCE_TYPE,
@@ -614,7 +615,7 @@ import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
-import { useSubSessionTasks } from './hooks/useSubSessionTasks';
+import { useEnvironmentSubSessions } from './hooks/useSubSessionTasks';
 import {
   extractErrorDetail,
   formatError,
@@ -633,7 +634,12 @@ import {
   resolveSendWorkspace,
   type SendCommand,
 } from './utils/sendCommand';
-import { createSendArgumentCompleter } from './completions/sendCompletion';
+import {
+  createSendArgumentCompleter,
+  resolveSendCompletionCwd,
+  sendSessionChoices,
+  sendWorkspaceChoices,
+} from './completions/sendCompletion';
 import {
   getSubagentDetailsUnavailableReason,
   toolContainsCallId,
@@ -2018,6 +2024,7 @@ const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
     'environment',
     'sources',
     'subagents',
+    'subSessions',
     'backgroundTasks',
     'scheduledTasks',
     'artifacts',
@@ -6144,6 +6151,13 @@ export function App({
     connection.capabilities?.features.includes(
       SESSION_SUB_SESSION_SEND_FEATURE,
     ) === true;
+  const sendDaemonAvailable =
+    sendCommandAvailable &&
+    !lockedWorkspaceCwd &&
+    workspace.client.supportsLinkedSubSessionSend === true &&
+    connection.capabilities?.features.includes(
+      SESSION_SUB_SESSION_SEND_DAEMON_FEATURE,
+    ) === true;
   const sideTaskRestoreAvailable =
     sideTasksAvailable &&
     connection.capabilities?.features.includes('session_archive') === true;
@@ -9373,11 +9387,15 @@ export function App({
       catalog.items.length === 0 ? { ...catalog, loaded: false } : catalog,
     );
   }, []);
-  const openRemoteSession = useOpenRemoteSession(openSessionPanel, {
-    openRef: artifactPanelOpenRef,
-    activeTabIdRef: activeArtifactPanelTabIdRef,
-    close: closeArtifactPanel,
-  });
+  const openRemoteSession = useOpenRemoteSession(
+    openSessionPanel,
+    {
+      openRef: artifactPanelOpenRef,
+      activeTabIdRef: activeArtifactPanelTabIdRef,
+      close: closeArtifactPanel,
+    },
+    t,
+  );
   useLayoutEffect(() => {
     // Fullscreen hides the chat pane (display:none); measuring it there
     // reports 0 and would clamp the panel down to its minimum width.
@@ -9846,14 +9864,18 @@ export function App({
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
-  const subSessionTasks = useSubSessionTasks(
-    connection.sessionId,
-    connection.status === 'connected' &&
-      connection.capabilities?.features.includes(
-        SESSION_SUB_SESSION_SEND_FEATURE,
-      ) === true,
-    subSessionTasksRefresh,
-  );
+  const subSessions = useEnvironmentSubSessions({
+    connection,
+    refreshKey: subSessionTasksRefresh,
+    lockedWorkspaceCwd,
+    workspaceCwd: activeWorkspaceCwd ?? connection.workspaceCwd,
+    logicalSessionKey,
+    artifactPanelOpenRef,
+    environmentOpenRef: environmentArtifactsOpenRef,
+    preserveEnvironmentPanelRef: preserveEnvironmentPanelOnArtifactOpenRef,
+    openLocal: openSessionPanel,
+    openRemote: openRemoteSession,
+  });
   const [sessionAgentInventory, setSessionAgentInventory] = useState<{
     sessionKey: string;
     tasks: DaemonSessionAgentTaskStatus[];
@@ -10105,6 +10127,8 @@ export function App({
   const environmentRunning =
     (environmentPanelItems.includes('subagents') &&
       environmentAgentTasks.some((task) => isTaskInProgress(task.status))) ||
+    (environmentPanelItems.includes('subSessions') &&
+      subSessions.tasks.some((task) => isTaskInProgress(task.status))) ||
     (environmentPanelItems.includes('backgroundTasks') &&
       backgroundTasks.some((task) => isTaskInProgress(task.status)));
   const monitorDetailsSessionIdRef = useRef(connection.sessionId);
@@ -12794,56 +12818,30 @@ export function App({
   const sendArgumentCompleter = useMemo(() => {
     const callerCwd = connection.workspaceCwd;
     if (!sendCommandAvailable || !callerCwd) return undefined;
-    const visible = lockedWorkspaceCwd
-      ? sendWorkspaces.filter((entry) => entry.cwd === lockedWorkspaceCwd)
-      : sendWorkspaces;
-    const workspaces = disambiguateWorkspaceLabels(
-      visible.map((entry) => ({
-        cwd: entry.cwd,
-        label: workspaceLabel(entry),
-      })),
-    ).map((entry, index) => {
-      const workspace = visible[index]!;
-      const name = workspaceLabel(workspace);
-      return {
-        cwd: entry.cwd,
-        label: entry.label,
-        detail: entry.cwd,
-        value:
-          !/["']/.test(name) &&
-          resolveSendWorkspace(sendWorkspaces, name) === entry.cwd
-            ? name
-            : workspace.id,
-      };
-    });
-    const callerSessionId = connection.sessionId;
     return createSendArgumentCompleter({
-      workspaces,
+      allowDaemon: sendDaemonAvailable,
+      workspaces: sendWorkspaceChoices(sendWorkspaces, lockedWorkspaceCwd),
       currentWorkspaceCwd: callerCwd,
       resolveWorkspace: (value) => resolveSendWorkspace(sendWorkspaces, value),
       sessionsFor: (cwd) =>
         cwd === sendCompletionCwd
-          ? sendCompletionSessions
-              ?.filter((session) => session.sessionId !== callerSessionId)
-              .map((session) => ({
-                value: session.sessionId,
-                label:
-                  session.displayName?.trim() || session.sessionId.slice(0, 8),
-                detail: session.sessionId.slice(0, 8),
-              }))
+          ? sendSessionChoices(sendCompletionSessions, connection.sessionId)
           : undefined,
-      optionDetail: (option) =>
-        t(
+      optionDetail: (option) => {
+        if (option === '--daemon') return t('send.option.daemon');
+        return t(
           option === '--workspace'
             ? 'send.option.workspace'
             : 'send.option.sessionId',
-        ),
+        );
+      },
     });
   }, [
     connection.sessionId,
     connection.workspaceCwd,
     lockedWorkspaceCwd,
     sendCommandAvailable,
+    sendDaemonAvailable,
     sendCompletionCwd,
     sendCompletionSessions,
     sendWorkspaces,
@@ -12851,21 +12849,16 @@ export function App({
   ]);
   const trackSendCompletionTarget = useCallback(
     (text: string) => {
-      let next: string | undefined;
-      if (sendCommandAvailable && /^\/send\s/.test(text)) {
-        const named = getSendWorkspace(text.slice('/send'.length));
-        const cwd = named
-          ? resolveSendWorkspace(sendWorkspaces, named)
-          : connection.workspaceCwd;
-        // Only a workspace it knows; a half-typed name lists nothing.
-        next =
-          (!lockedWorkspaceCwd || cwd === lockedWorkspaceCwd) &&
-          (cwd === connection.workspaceCwd ||
-            sendWorkspaces.some((entry) => entry.cwd === cwd))
-            ? (cwd ?? undefined)
-            : undefined;
-      }
-      setSendCompletionCwd((current) => (current === next ? current : next));
+      setSendCompletionCwd(
+        sendCommandAvailable
+          ? resolveSendCompletionCwd(
+              text,
+              sendWorkspaces,
+              connection.workspaceCwd,
+              lockedWorkspaceCwd,
+            )
+          : undefined,
+      );
     },
     [
       connection.workspaceCwd,
@@ -12884,12 +12877,21 @@ export function App({
       const callerSessionId = connection.sessionId;
       const callerCwd = connection.workspaceCwd;
       if (!callerSessionId || !callerCwd) return;
-      const workspaceCwd =
-        command.workspace === undefined
+      const linked = command.daemon !== undefined;
+      const workspaceCwd = linked
+        ? command.workspace
+        : command.workspace === undefined
           ? callerCwd
           : resolveSendWorkspace(sendWorkspaces, command.workspace);
-      if (lockedWorkspaceCwd && workspaceCwd !== lockedWorkspaceCwd) {
+      if (
+        lockedWorkspaceCwd &&
+        (linked || workspaceCwd !== lockedWorkspaceCwd)
+      ) {
         pushToast('error', t('send.workspaceLocked'));
+        return;
+      }
+      if (linked && !sendDaemonAvailable) {
+        pushToast('error', t('send.daemonUnavailable'));
         return;
       }
       const owner = sessionOwnerGuard.capture();
@@ -12908,7 +12910,7 @@ export function App({
             !owner.isCurrent() ||
             sessionWriteBlockedRef.current ||
             isCurrentDraft?.() === false ||
-            (currentLock && workspaceCwd !== currentLock)
+            (currentLock && (linked || workspaceCwd !== currentLock))
           )
             return;
         }
@@ -12927,7 +12929,10 @@ export function App({
           callerSessionId,
           {
             prompt: command.message,
-            ...(workspaceCwd !== callerCwd ? { workspace: workspaceCwd } : {}),
+            ...(linked ? { daemon: command.daemon } : {}),
+            ...(linked || workspaceCwd !== callerCwd
+              ? { workspace: workspaceCwd }
+              : {}),
             ...(command.sessionId
               ? { targetSessionId: command.sessionId }
               : {}),
@@ -12935,10 +12940,12 @@ export function App({
           connection.clientId,
         );
         commitAccepted?.();
-        sessionCatalogController.sessionCreated(
-          result.workspaceCwd ?? callerCwd,
-          result.sessionId,
-        );
+        if (!linked) {
+          sessionCatalogController.sessionCreated(
+            result.workspaceCwd ?? callerCwd,
+            result.sessionId,
+          );
+        }
         if (owner.isCurrent()) {
           setSubSessionTasksRefresh((value) => value + 1);
         }
@@ -12965,6 +12972,7 @@ export function App({
       lockedWorkspaceCwd,
       onSubmitBefore,
       pushToast,
+      sendDaemonAvailable,
       sendWorkspaces,
       sessionCatalogController,
       sessionOwnerGuard,
@@ -23563,7 +23571,11 @@ export function App({
             runVisibleRecap();
             return true;
           }
-          if (cmd === 'send' && sendCommandAvailable) {
+          if (
+            cmd === 'send' &&
+            (sendCommandAvailable ||
+              getSendWorkspace(text.slice(match[0].length)) === null)
+          ) {
             if (!requireActiveSessionForLocalCommand()) return false;
             if (images?.length || files?.length) {
               pushToast('error', t('send.noAttachments'));
@@ -24974,9 +24986,6 @@ export function App({
   );
   const customComposerPlaceholder =
     composerPlaceholders?.[composerPlaceholderState];
-  const composerPlaceholderText = customComposerPlaceholder?.trim()
-    ? customComposerPlaceholder
-    : t(getComposerPlaceholderKey(composerPlaceholderInputState));
 
   const handleModelSelect = useCallback(
     (modelId: string) => {
@@ -25720,6 +25729,7 @@ export function App({
           sideTaskAvailable: sideTasksAvailable,
           subscriptionAvailable,
           sendAvailable: sendCommandAvailable,
+          sendDaemonAvailable,
         }),
         [...additionalSlashCommands],
       ),
@@ -25772,6 +25782,7 @@ export function App({
     loadedSkills,
     pendingSessionContext,
     sendCommandAvailable,
+    sendDaemonAvailable,
     sideTasksAvailable,
     t,
     useWorkspaceSkillSnapshot,
@@ -25802,7 +25813,7 @@ export function App({
         {renderWelcomeHeader ? (
           renderWelcomeHeader(welcomeHeaderProps)
         ) : (
-          <WelcomeHeader {...welcomeHeaderProps} />
+          <WelcomeHeader {...welcomeHeaderProps} brandOnly />
         )}
       </>
     ),
@@ -25819,6 +25830,13 @@ export function App({
     !showFloatingTodos &&
     !pendingApproval &&
     !btwMessage;
+  const welcomeComposer =
+    isChatEmptyState && !renderWelcomeHeader && composerVariant === 'default';
+  const composerPlaceholderText = customComposerPlaceholder?.trim()
+    ? customComposerPlaceholder
+    : welcomeComposer && composerPlaceholderState === 'idle'
+      ? t('welcome.placeholder')
+      : t(getComposerPlaceholderKey(composerPlaceholderInputState));
   const welcomeComposerVersion = composerSourceVersionRef.current;
   const welcomeSuggestionList = useWelcomeSuggestions(
     welcomeSuggestions,
@@ -26077,21 +26095,11 @@ export function App({
     settledRunIds: settledAgentRunIds,
   });
   const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
-    const visible = lockedWorkspaceCwd
-      ? subSessionTasks.filter(
-          (task) => task.workspaceCwd === lockedWorkspaceCwd,
-        )
-      : subSessionTasks;
     const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);
-    return visible.length || remoteRuns.length
-      ? [...sessionTasks, ...visible, ...remoteRuns]
+    return subSessions.tasks.length || remoteRuns.length
+      ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
-  }, [
-    lockedWorkspaceCwd,
-    sessionTasks,
-    subSessionTasks,
-    sessionAgentRuns.runs,
-  ]);
+  }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
   useEffect(() => {
     if (
       runFocusRequest &&
@@ -26233,7 +26241,9 @@ export function App({
       const [text, images, files, commit, metadata] = args;
       if (
         !collaborationAvailable ||
-        (sendCommandAvailable && /^\/send(?:\s|$)/i.test(text))
+        (/^\/send(?:\s|$)/i.test(text) &&
+          (sendCommandAvailable ||
+            getSendWorkspace(text.slice('/send'.length)) === null))
       ) {
         return handleEditorSubmit(...args);
       }
@@ -28347,6 +28357,11 @@ export function App({
                         (isChatEmptyState && composerNamesWorkspace)
                       }
                       onNewSession={headerNewSessionAction}
+                      compactActions={
+                        sidebarLayoutWidth === undefined
+                          ? isNarrowMobileViewport
+                          : sidebarLayoutWidth <= 459
+                      }
                       environmentOpen={environmentPanelVisible}
                       environmentAvailable={
                         !isChatEmptyState &&
@@ -30758,6 +30773,7 @@ export function App({
                               : 'below'
                             : 'header',
                           mobileControlsRow: isChatEmptyState,
+                          welcomeComposer,
                           tokenCount: observedContextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,
@@ -30955,6 +30971,7 @@ export function App({
                 }
                 tasks={sessionTasks}
                 agentTasks={environmentAgentTasks}
+                {...subSessions.props}
                 scheduledTasks={sessionScheduledTasks.tasks}
                 scheduledTaskBusyIds={sessionScheduledTasks.busyIds}
                 manualRunActive={sessionScheduledTasks.manualRunActive}
