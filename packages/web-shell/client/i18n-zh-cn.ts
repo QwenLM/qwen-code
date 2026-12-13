@@ -2297,7 +2297,14 @@ export const ZH: Messages = {
   'scheduledTasks.gate.cardPrefix': '闸门：',
   'autofixPrWatches.title': 'PR 监视',
   'autofixPrWatches.description':
-    '各工作区的 /autofix-pr 监视：每一轮做了什么，哪些事在等你决定。',
+    '查看绑定会话、Verify 和 Autofix 监听及近期 GitHub Channel 事件。监听不等于正在执行。',
+  'prLinks.bound': '已绑定',
+  'prLinks.verify': 'Verify 监听',
+  'prLinks.unknown': '未知',
+  'prLinks.partial': '部分 PR 关联或 Channel 历史不可用。',
+  'prLinks.threads': '未解决评审线程',
+  'prLinks.conflicts': '合并状态',
+  'prLinks.history': '近期 Channel',
   'autofixPrWatches.empty':
     '还没有 /autofix-pr 监视。在会话里运行 /autofix-pr <PR> 即可开始。',
   'autofixPrWatches.loadFailed': '加载 PR 监视失败',

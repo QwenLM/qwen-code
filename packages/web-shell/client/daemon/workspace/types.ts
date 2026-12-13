@@ -15,6 +15,7 @@ import type {
   DaemonAuthStatusSnapshot,
   DaemonSubscriptionActivation,
   DaemonCapabilities,
+  DaemonSessionPrActivity,
   DaemonChannelDelivery,
   DaemonChannelEvent,
   DaemonChannelEventsQuery,
@@ -388,6 +389,13 @@ export interface DaemonScheduledTaskGateStatus {
 }
 
 export interface DaemonScheduledTask {
+  lifecycle?: {
+    role: 'fix' | 'verify';
+    repo: string;
+    pr: number;
+    revision: string;
+    state?: 'active' | 'paused' | 'closed' | 'merged';
+  };
   id: string;
   name: string | null;
   cron: string;
@@ -872,6 +880,11 @@ export interface DaemonWorkspaceActions
   // every trusted workspace and threads each task's `workspaceId` back into the
   // mutations.
   listScheduledTasks(workspaceId?: string): Promise<DaemonScheduledTask[]>;
+  changePrLifecycle?(
+    task: DaemonScheduledTask,
+    action: 'link' | 'pause' | 'resume' | 'stop',
+    workspaceId?: string,
+  ): Promise<void>;
   createScheduledTask(
     req: DaemonCreateScheduledTaskRequest,
     workspaceId?: string,
@@ -905,6 +918,17 @@ export interface DaemonWorkspaceActions
   /** The `/autofix-pr` watches of a workspace's clone; `workspaceId` as for
    * `listScheduledTasks`. Only to a daemon advertising `autofix_pr_watches`. */
   listAutofixPrWatches(workspaceId?: string): Promise<DaemonAutofixPrWatchList>;
+  listPrLinks?(cwd: string): Promise<{
+    links: Array<{
+      url: string;
+      sessionId: string;
+      kind: 'binding' | 'verify';
+      role?: 'review' | 'verify' | 'fix';
+      activity?: DaemonSessionPrActivity;
+    }>;
+    partial: boolean;
+    journal?: DaemonChannelEventsSnapshot;
+  }>;
 
   /** Batch `/autofix-pr` watches across multiple registered workspaces in one
    * request (`POST /autofix-pr/watches`, advertised as `autofix_pr_watches_batch`). */

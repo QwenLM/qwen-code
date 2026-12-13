@@ -109,6 +109,9 @@ describe('pr-watch-store', () => {
     });
     expect(parsePrWatchState(rich, identity)).toEqual(rich);
     expect(
+      parsePrWatchState(minimalState({ commentsChangedAt: 'invalid' })),
+    ).toBeNull();
+    expect(
       parsePrWatchState(
         minimalState({ latestComment: { id: 'x', createdAt: 'invalid' } }),
       ),

@@ -1,0 +1,559 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  readCronTasks,
+  updateCronTasks,
+  type DurableCronTask,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  fetchRemoteWebUrl,
+  type GitHubPullRequestView,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import { scheduledTask } from '../../commands/autofix-pr/schedule.js';
+import {
+  autofixPrPaths,
+  isRegularFile,
+  readGateCursor,
+  readRegularFile,
+  readState,
+  vouchedScanRootsAsync,
+} from '../../commands/autofix-pr/state.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
+import { cloneWorktreesOf } from './autofix-pr-watches.js';
+import { parseVerifyPrWatchGate, shellWords } from './session-pr-watches.js';
+
+type Task = DurableCronTask;
+type Link = NonNullable<Task['prLink']>;
+type ResolveOwner = WorkspaceRegistry['resolveLiveSessionOwner'];
+
+function digest(...values: unknown[]): string {
+  return createHash('sha256').update(JSON.stringify(values)).digest('hex');
+}
+
+function identity(task: Task) {
+  if (
+    !task.sessionId ||
+    !task.recurring ||
+    task.sessionMode === 'per_run' ||
+    !task.gate ||
+    task.disabledByArchive ||
+    task.delivery ||
+    task.deliveries?.length
+  )
+    return;
+  const fix =
+    /^"\$\{QWEN_CODE_CLI:-qwen\}" autofix-pr snapshot ([1-9]\d*) --gate --repo ([\w.-]+\/[\w.-]+) --host ([\w.:-]+) --session (\S+) --task ([a-f0-9]{12})$/.exec(
+      task.gate,
+    );
+  if (
+    fix &&
+    fix[4] === task.sessionId &&
+    Number.isSafeInteger(Number(fix[1]))
+  ) {
+    return {
+      role: 'fix' as const,
+      pr: Number(fix[1]),
+      repo: fix[2]!,
+      host: fix[3]!,
+    };
+  }
+  const verify = parseVerifyPrWatchGate(task.gate);
+  if (verify.kind !== 'watch' || !Number.isSafeInteger(verify.pr)) return;
+  const words = shellWords(task.gate);
+  if (
+    !words ||
+    words[0] !== 'node' ||
+    !words[1]?.endsWith('/scripts/verify-pr-watch-gate.mjs') ||
+    words[2] !== String(verify.pr) ||
+    words[3] !== '--repo' ||
+    words[4] !== verify.repo ||
+    !(
+      words.length === 5 ||
+      (words.length === 7 && words[5] === '--cli' && isAbsolute(words[6]!))
+    )
+  )
+    return;
+  return {
+    role: 'verify' as const,
+    pr: verify.pr,
+    repo: verify.repo,
+    script: words[1],
+  };
+}
+
+export function lifecycleView(task: Task) {
+  const target = identity(task);
+  if (!target || (!task.prLink && task.enabled === false)) return;
+  const { role, repo, pr } = target;
+  return {
+    role,
+    repo,
+    pr,
+    state: task.prLink?.state,
+    revision: digest(
+      task.id,
+      task.sessionId,
+      task.createdAt,
+      task.gate,
+      task.prompt,
+      task.cron,
+      task.enabled,
+      task.prLink?.changedAt,
+    ),
+  };
+}
+
+async function context(runtime: WorkspaceRuntime) {
+  const cwd = runtime.workspaceCwd;
+  const roots = await vouchedScanRootsAsync(await cloneWorktreesOf(cwd));
+  if (!roots.length) return;
+  const fingerprint = () => {
+    try {
+      return [join(roots[0]!, '.git', 'config'), join(cwd, '.git')]
+        .map((file) => {
+          const stat = statSync(file, { bigint: true });
+          return `${stat.dev}:${stat.ino}:${stat.isDirectory() ? '' : `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`}`;
+        })
+        .join('/');
+    } catch {
+      return undefined;
+    }
+  };
+  const initial = fingerprint();
+  const remote = await fetchRemoteWebUrl(cwd, runtime.env.effectiveEnv);
+  if (!initial || !roots.includes(cwd) || !remote) return;
+  const origin = new URL(remote);
+  return {
+    roots,
+    unchanged: () => fingerprint() === initial,
+    remote: `${origin.host}${origin.pathname}`.toLowerCase(),
+  };
+}
+
+function authority(
+  runtime: WorkspaceRuntime,
+  resolve: ResolveOwner,
+  ctx: NonNullable<Awaited<ReturnType<typeof context>>>,
+  task: Task,
+) {
+  runtime.generationGuard?.assertOpen();
+  const target = identity(task);
+  if (!target || !runtime.trusted || runtime.provenance === 'live-conversation')
+    return;
+  const owner = resolve(task.sessionId!);
+  if (owner.kind !== 'found' || owner.runtime !== runtime || !ctx.unchanged())
+    return;
+  try {
+    const session = runtime.bridge.getSessionSummary(task.sessionId!);
+    if (
+      session.sessionId !== task.sessionId ||
+      session.workspaceCwd !== runtime.workspaceCwd ||
+      session.sourceType === 'channel'
+    )
+      return;
+    const root = session.worktree?.path ?? runtime.workspaceCwd;
+    const { pr, repo, role } = target;
+    if (
+      !ctx.roots.includes(root) ||
+      realpathSync(join(root, '.qwen', 'tmp')) !== join(root, '.qwen', 'tmp')
+    )
+      return;
+    // The snapshot gate discovers an Autofix owner clone-wide by PR number.
+    if (
+      ctx.roots.some(
+        (other) =>
+          other !== root && isRegularFile(autofixPrPaths(other, pr).statePath),
+      )
+    )
+      return;
+    const paths = autofixPrPaths(root, pr);
+    const state = readState(paths.statePath);
+    let host: string;
+    let token: string;
+    if (role === 'fix') {
+      if (
+        ctx.roots.some(
+          (candidate) =>
+            lstatSync(
+              join(
+                candidate,
+                '.qwen',
+                'tmp',
+                `verify-pr-watch-${pr}.owner.json`,
+              ),
+              { throwIfNoEntry: false },
+            ) !== undefined,
+        )
+      )
+        return;
+      if (
+        !state?.watch?.task ||
+        state.ended ||
+        state.authorCanPush !== true ||
+        state.prNumber !== pr ||
+        state.sessionId !== task.sessionId
+      )
+        return;
+      const expected = scheduledTask(state, state.watch, true);
+      if (expected.gate !== task.gate || expected.prompt !== task.prompt)
+        return;
+      host = state.host;
+      token = state.watch.task;
+    } else {
+      if (
+        state ||
+        root !== ctx.roots[0] ||
+        target.script !== join(root, 'scripts', 'verify-pr-watch-gate.mjs') ||
+        realpathSync(target.script) !== target.script
+      )
+        return;
+      const cursor = readGateCursor(paths.gatePath);
+      if (
+        !cursor ||
+        cursor.prNumber !== pr ||
+        `${cursor.owner}/${cursor.repo}` !== repo
+      )
+        return;
+      host = cursor.host;
+      const env = runtime.env.effectiveEnv ?? process.env;
+      if (env['GH_HOST'] && env['GH_HOST'] !== host) return;
+      const claim = JSON.parse(
+        readRegularFile(
+          join(root, '.qwen', 'tmp', `verify-pr-watch-${pr}.owner.json`),
+        ) ?? 'null',
+      );
+      if (
+        claim?.pr !== pr ||
+        claim.version !== 1 ||
+        !(Date.parse(claim.claimedAt) <= task.createdAt)
+      )
+        return;
+      token = claim.claimedAt;
+    }
+    const url = `https://${host}/${repo}/pull/${pr}`.toLowerCase();
+    if (
+      ctx.remote !== `${host}/${repo}`.toLowerCase() ||
+      !session.prs?.some(
+        (p) =>
+          p.url.toLowerCase() === url &&
+          p.number === pr &&
+          (role === 'fix'
+            ? p.role === undefined || p.role === 'fix'
+            : p.role === role),
+      )
+    )
+      return;
+    return {
+      url,
+      owner: digest(
+        root,
+        runtime.workspaceCwd,
+        token,
+        url,
+        task.id,
+        task.createdAt,
+        task.sessionId,
+        task.gate,
+        task.prompt,
+        task.cron,
+      ),
+    };
+  } catch {
+    return;
+  }
+}
+
+type Action = 'link' | 'pause' | 'resume' | 'stop';
+export interface LinkRequest {
+  id: string;
+  sessionId: string;
+  revision: string;
+  action: Action;
+}
+
+type AutofixGateParse =
+  | { kind: 'none' }
+  | { kind: 'unknown' }
+  | { kind: 'snapshot'; pr: number; session?: string; task?: string };
+
+// Only for detecting competing gates. Authorization requires the exact schedule.
+function parseAutofixGate(gate: string): AutofixGateParse {
+  const words = shellWords(gate.replace('"${QWEN_CODE_CLI:-qwen}"', 'qwen'));
+  if (!words) {
+    return gate.includes('autofix-pr') ? { kind: 'unknown' } : { kind: 'none' };
+  }
+  let i = 0;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) {
+    i += 1;
+  }
+  const cmd = words[i];
+  let sub = -1;
+  if (cmd !== undefined && words[i + 1] === 'autofix-pr') {
+    sub = i + 1;
+  } else if (
+    cmd !== undefined &&
+    (cmd === 'node' || cmd === 'node.exe' || cmd.endsWith('/node')) &&
+    words[i + 1] !== undefined &&
+    !words[i + 1]!.startsWith('-') &&
+    words[i + 2] === 'autofix-pr'
+  ) {
+    sub = i + 2;
+  }
+  if (sub === -1) {
+    return words.some((word) => word.includes('autofix-pr'))
+      ? { kind: 'unknown' }
+      : { kind: 'none' };
+  }
+  if (words[sub + 1] !== 'snapshot') {
+    return words
+      .slice(sub + 1)
+      .some(
+        (word) =>
+          word.includes('snapshot') ||
+          word === '--gate' ||
+          word.startsWith('--gate='),
+      )
+      ? { kind: 'unknown' }
+      : { kind: 'none' };
+  }
+  const options = new Map<string, string>();
+  let pr: number | undefined;
+  let gateFlag: boolean | undefined;
+  for (let j = sub + 2; j < words.length; j++) {
+    const word = words[j]!;
+    if (word === '--') return { kind: 'unknown' };
+    if (word === '--gate' || word === '--gate=true') {
+      if (gateFlag !== undefined) return { kind: 'unknown' };
+      gateFlag = true;
+      continue;
+    }
+    if (word === '--no-gate' || word === '--gate=false') {
+      if (gateFlag !== undefined) return { kind: 'unknown' };
+      gateFlag = false;
+      continue;
+    }
+    const option = /^--(session|task|repo|host)(?:=(.*))?$/.exec(word);
+    if (option) {
+      const name = option[1]!;
+      const value = option[2] !== undefined ? option[2] : words[++j];
+      if (
+        value === undefined ||
+        (option[2] === undefined && value.startsWith('-')) ||
+        options.has(name)
+      ) {
+        return { kind: 'unknown' };
+      }
+      options.set(name, value);
+      continue;
+    }
+    if (word.startsWith('-')) return { kind: 'unknown' };
+    if (!/^[1-9]\d*$/.test(word) || pr !== undefined) {
+      return { kind: 'unknown' };
+    }
+    pr = Number(word);
+  }
+  if (!gateFlag) return { kind: 'none' };
+  if (pr === undefined) return { kind: 'unknown' };
+  return {
+    kind: 'snapshot',
+    pr,
+    session: options.get('session'),
+    task: options.get('task'),
+  };
+}
+
+class OwnershipChangedError extends Error {}
+
+export async function changeLink(
+  runtime: WorkspaceRuntime,
+  resolve: ResolveOwner,
+  request:
+    | LinkRequest
+    | {
+        view: GitHubPullRequestView;
+        startedAt: number;
+        commentsStable: boolean;
+        commentsChangedAt?: number;
+        bound: (sessionId: string, role: 'fix' | 'verify') => boolean;
+        covered: (sessionId: string, role: 'fix' | 'verify') => boolean;
+      },
+) {
+  const ctx = await context(runtime);
+  if (!ctx) return false;
+  let changed = false;
+  const checks: Array<() => void> = [];
+  try {
+    await updateCronTasks(
+      runtime.workspaceCwd,
+      (tasks) => {
+        const next = tasks.map((task) => {
+          const old = task.prLink;
+          const current = lifecycleView(task);
+          if (!current || !task.sessionId) return task;
+          if ('action' in request) {
+            if (
+              request.id !== task.id ||
+              request.sessionId !== task.sessionId ||
+              request.revision !== current.revision
+            )
+              return task;
+          } else if (
+            !old ||
+            old.url !== request.view.url.toLowerCase() ||
+            !request.bound(task.sessionId, current.role) ||
+            !Number.isFinite(request.startedAt) ||
+            old.changedAt >= request.startedAt
+          )
+            return task;
+          const parsed =
+            current.role === 'fix' ? parseAutofixGate(task.gate!) : undefined;
+          const claim =
+            parsed?.kind === 'snapshot' && parsed.session && parsed.task
+              ? { pr: parsed.pr, session: parsed.session, task: parsed.task }
+              : undefined;
+          if (
+            tasks.some((other) => {
+              if (other === task) return false;
+              if (other.id === task.id) return true;
+              if (other.enabled === false && !other.prLink) return false;
+              if (other.gate === task.gate) return true;
+              if (!other.gate) return false;
+              const verify = parseVerifyPrWatchGate(other.gate);
+              if (
+                verify.kind === 'unknown' ||
+                (verify.kind === 'watch' && verify.pr === current.pr)
+              ) {
+                return true;
+              }
+              const autofix = parseAutofixGate(other.gate);
+              if (autofix.kind === 'unknown') return true;
+              if (autofix.kind === 'snapshot' && autofix.pr === current.pr) {
+                if (current.role === 'verify') return true;
+                if (!claim || !autofix.session?.trim()) return true;
+                return (
+                  autofix.session === claim.session &&
+                  autofix.task === claim.task
+                );
+              }
+              return (
+                autofix.kind === 'none' &&
+                Boolean(claim && other.gate.includes(claim.task))
+              );
+            })
+          )
+            return task;
+          const auth = authority(runtime, resolve, ctx, task);
+          if (
+            !auth ||
+            (old && (auth.owner !== old.owner || auth.url !== old.url))
+          )
+            return task;
+          const now = Date.now();
+          const updated = { ...task };
+          if ('action' in request) {
+            const action = request.action;
+            if (action === 'link' ? old || task.enabled === false : !old)
+              return task;
+            if (
+              action === 'resume' &&
+              (old?.state !== 'paused' || task.enabled !== false)
+            )
+              return task;
+            if (action === 'pause' && old?.state !== 'active') return task;
+            updated.enabled = action === 'link' || action === 'resume';
+            if (action === 'resume') updated.lastFiredAt = now - (now % 60_000);
+            if (action === 'stop') delete updated.prLink;
+            else
+              updated.prLink = {
+                ...auth,
+                probeAfter:
+                  current.role === 'fix' && action === 'resume'
+                    ? now
+                    : old?.probeAfter,
+                changedAt: Math.max(now, (old?.changedAt ?? 0) + 1),
+                state: updated.enabled ? 'active' : 'paused',
+              };
+          } else {
+            if (
+              !old ||
+              request.startedAt > now ||
+              now - request.startedAt > 60_000
+            )
+              return task;
+            const state = request.view.state;
+            if (state !== 'open' || old.state === 'closed') {
+              if (old.state === state || old.state === 'merged') return task;
+              updated.enabled = false;
+              updated.prLink = {
+                ...auth,
+                changedAt: now,
+                state: state === 'open' ? 'paused' : state,
+              };
+            } else {
+              if (old.state !== 'active' || task.enabled === false) return task;
+              let probeAfter = old.probeAfter;
+              if (current.role === 'fix') {
+                const barrier = request.commentsStable
+                  ? request.commentsChangedAt
+                  : now;
+                if (barrier !== undefined) {
+                  probeAfter = Math.max(probeAfter ?? 0, barrier);
+                }
+              }
+              const probed =
+                probeAfter === undefined ||
+                // A quiet gate can skip the PR query while a fix is in flight.
+                (task.gateStatus?.lastDeliveredAt !== undefined &&
+                  task.gateStatus.lastDeliveredAt > probeAfter &&
+                  !task.gateStatus.consecutiveFailures);
+              const coveredUntil =
+                probed && request.covered(task.sessionId, current.role)
+                  ? request.startedAt + 6 * 60_000
+                  : undefined;
+              if (
+                old.coveredUntil === coveredUntil &&
+                old.probeAfter === probeAfter
+              )
+                return task;
+              updated.prLink = { ...old, coveredUntil, probeAfter };
+            }
+          }
+          checks.push(() => {
+            if (authority(runtime, resolve, ctx, task)?.owner !== auth.owner)
+              throw new OwnershipChangedError();
+          });
+          changed = true;
+          return updated;
+        });
+        return changed ? next : tasks;
+      },
+      { assertCanCommit: () => checks.forEach((check) => check()) },
+    );
+  } catch (error) {
+    if (error instanceof OwnershipChangedError) return false;
+    throw error;
+  }
+  return changed;
+}
+
+export async function linkedTasks(runtime: WorkspaceRuntime): Promise<Link[]> {
+  if (!runtime.trusted || runtime.provenance === 'live-conversation') return [];
+  return Storage.runWithResolvedRuntimeBaseDir(
+    runtime.sessionRuntimeBaseDir,
+    async () =>
+      (await readCronTasks(runtime.workspaceCwd)).flatMap((t) =>
+        t.prLink && t.prLink.state !== 'merged' ? [t.prLink] : [],
+      ),
+  );
+}

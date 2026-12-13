@@ -2358,7 +2358,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.cardPrefix': 'Gate:',
   'autofixPrWatches.title': 'PR watches',
   'autofixPrWatches.description':
-    'The /autofix-pr watches of your workspaces: what each round did, and what waits for you.',
+    'Bound sessions, Verify and Autofix watches, and recent GitHub Channel events. Watching does not mean running.',
+  'prLinks.bound': 'Bound',
+  'prLinks.verify': 'Verify watch',
+  'prLinks.unknown': 'Unknown',
+  'prLinks.partial': 'Some PR links or Channel history are unavailable.',
+  'prLinks.threads': 'Unresolved threads',
+  'prLinks.conflicts': 'Merge status',
+  'prLinks.history': 'Recent Channels',
   'autofixPrWatches.empty':
     'No /autofix-pr watch yet. Run /autofix-pr <PR> in a session to start one.',
   'autofixPrWatches.loadFailed': 'Could not load the PR watches',

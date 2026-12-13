@@ -1217,4 +1217,90 @@ describe('resetWatchCursor and --release --reset-cursor', () => {
       expect(existsSync(c8.ownerFile)).toBe(true);
     }
   });
+
+  it('refuses probe ticks and --check/--claim when autofix-pr state exists in main or a linked worktree', () => {
+    const gitEnv = makeGitEnv(makeRoot());
+    const mainRepo = makeRoot();
+    expect(spawnSync('git', ['init', mainRepo], { env: gitEnv }).status).toBe(
+      0,
+    );
+    writeFileSync(join(mainRepo, 'README.md'), 'init\n');
+    expect(
+      spawnSync('git', ['-C', mainRepo, 'add', '.'], { env: gitEnv }).status,
+    ).toBe(0);
+    expect(
+      spawnSync(
+        'git',
+        [
+          '-C',
+          mainRepo,
+          '-c',
+          'user.email=test@example.com',
+          '-c',
+          'user.name=Test',
+          'commit',
+          '-m',
+          'init',
+        ],
+        { env: gitEnv },
+      ).status,
+    ).toBe(0);
+    const linkedWt = makeRoot();
+    rmSync(linkedWt, { recursive: true, force: true });
+    expect(
+      spawnSync(
+        'git',
+        ['-C', mainRepo, 'worktree', 'add', linkedWt, '-b', 'wt-autofix'],
+        { env: gitEnv },
+      ).status,
+    ).toBe(0);
+
+    const [, stateName] = ownedStateFiles(123);
+    const spawnedLog = join(mainRepo, 'probe-spawned.txt');
+    const stubCli = join(mainRepo, 'stub-qwen');
+    writeFileSync(
+      stubCli,
+      `#!/usr/bin/env bash
+printf 'spawned\\n' > '${spawnedLog}'
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    for (const holder of [linkedWt, mainRepo]) {
+      const stateFile = join(holder, '.qwen', 'tmp', stateName);
+      mkdirSync(join(holder, '.qwen', 'tmp'), { recursive: true });
+      writeFileSync(stateFile, '{"version":1}');
+
+      const check = runGateCli(['123', '--check', '--state-root', mainRepo]);
+      expect(check.status).toBe(3);
+      expect(check.stderr).toContain(stateName);
+
+      const claim = runGateCli([
+        '123',
+        '--check',
+        '--claim',
+        '--state-root',
+        mainRepo,
+      ]);
+      expect(claim.status).toBe(3);
+      expect(existsSync(ownershipPath(mainRepo, 123))).toBe(false);
+
+      const probe = runGateCli([
+        '123',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--cli',
+        stubCli,
+        '--state-root',
+        mainRepo,
+      ]);
+      expect(probe.status).toBe(3);
+      expect(probe.stderr).toContain(stateName);
+      expect(probe.stdout).toBe('');
+      expect(existsSync(spawnedLog)).toBe(false);
+
+      rmSync(stateFile, { force: true });
+    }
+  });
 });

@@ -49,30 +49,53 @@ export { isEntryPoint } from './lib/entry-point.js';
 
 const SCRIPT_CLONE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-function resolveMainWorktree(dir) {
-  const result = spawnSync('git', ['worktree', 'list', '--porcelain'], {
+function listCloneWorktrees(dir) {
+  if (!dir) return [];
+  const nul = spawnSync('git', ['worktree', 'list', '--porcelain', '-z'], {
     cwd: dir,
     encoding: 'utf8',
   });
-  if (result.status !== 0) return null;
-  const first = result.stdout
+  if (nul.status === 0) {
+    return nul.stdout
+      .split('\0')
+      .filter((entry) => entry.startsWith('worktree '))
+      .map((entry) => entry.slice('worktree '.length))
+      .filter((entry) => entry !== '');
+  }
+  const plain = spawnSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd: dir,
+    encoding: 'utf8',
+  });
+  if (plain.status !== 0) return [];
+  return plain.stdout
     .split('\n')
-    .find((line) => line.startsWith('worktree '));
-  return first ? first.slice('worktree '.length).trim() : null;
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length).trim())
+    .filter((line) => line !== '');
+}
+
+function resolveMainWorktree(dir) {
+  return listCloneWorktrees(dir)[0] ?? null;
+}
+
+function sameRealpath(a, b) {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
 }
 
 function checkProbeWorktree(dir) {
-  if (!dir) return { ok: false, mainRoot: null };
-  const mainRoot = resolveMainWorktree(dir);
-  if (!mainRoot) return { ok: false, mainRoot: null };
-  try {
-    return {
-      ok: realpathSync(dir) === realpathSync(mainRoot),
-      mainRoot,
-    };
-  } catch {
-    return { ok: false, mainRoot };
-  }
+  if (!dir) return { ok: false, mainRoot: null, worktrees: [] };
+  const worktrees = listCloneWorktrees(dir);
+  const mainRoot = worktrees[0] ?? null;
+  if (!mainRoot) return { ok: false, mainRoot: null, worktrees: [] };
+  return {
+    ok: sameRealpath(dir, mainRoot),
+    mainRoot,
+    worktrees,
+  };
 }
 
 function sameRepo(a, b) {
@@ -213,6 +236,47 @@ export function conflictingStateFiles(stateRoot, prNumber) {
   return ownedStateFiles(prNumber)
     .map((name) => join(tmp, name))
     .filter((path) => existsSync(path));
+}
+
+function pathIdentity(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+function mergeConflictPaths(base, extra) {
+  const out = [...base];
+  const seen = new Set(base.map(pathIdentity));
+  for (const path of extra) {
+    const key = pathIdentity(path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(path);
+  }
+  return out;
+}
+
+/**
+ * Returns every `autofix-pr-<pr>-state.json` across the clone's worktrees.
+ * `autofix-pr snapshot --gate` resolves state clone-wide by PR number, so a
+ * state file in any worktree means Autofix owns this PR's shared cursor.
+ */
+export function cloneAutofixStateFiles(worktrees, prNumber) {
+  const [, stateName] = ownedStateFiles(prNumber);
+  const found = [];
+  for (const root of worktrees) {
+    const candidate = join(root, '.qwen', 'tmp', stateName);
+    let stat;
+    try {
+      stat = lstatSync(candidate, { throwIfNoEntry: false });
+    } catch {
+      continue;
+    }
+    if (stat !== undefined) found.push(candidate);
+  }
+  return mergeConflictPaths([], found);
 }
 
 /** This watch's own reservation, distinct from the probe cursor it protects. */
@@ -547,8 +611,15 @@ function main() {
   }
 
   if (args.check) {
+    const worktrees = listCloneWorktrees(root);
+    const cloneStates = worktrees.some((wt) => sameRealpath(wt, root))
+      ? cloneAutofixStateFiles(worktrees, args.pr)
+      : [];
     if (args.claim) {
-      const conflicts = conflictingStateFiles(root, args.pr);
+      const conflicts = mergeConflictPaths(
+        conflictingStateFiles(root, args.pr),
+        cloneStates,
+      );
       if (conflicts.length > 0) refuse(args.pr, conflicts);
       const claim = claimOwnership(root, args.pr);
       if (!claim.ok) refuse(args.pr, [claim.path]);
@@ -559,7 +630,10 @@ function main() {
       // A read-only check reports an existing claim too; it runs before any
       // install, so it must not look installable just because no probe has
       // written its cursor yet.
-      const conflicts = checkConflicts(root, args.pr);
+      const conflicts = mergeConflictPaths(
+        checkConflicts(root, args.pr),
+        cloneStates,
+      );
       if (conflicts.length > 0) refuse(args.pr, conflicts);
     }
     return;
@@ -583,6 +657,8 @@ function main() {
     );
     process.exit(2);
   }
+  const autofixConflicts = cloneAutofixStateFiles(probeRoot.worktrees, args.pr);
+  if (autofixConflicts.length > 0) refuse(args.pr, autofixConflicts);
   const probe = spawnSync(
     args.cli,
     ['autofix-pr', 'snapshot', String(args.pr), '--gate', '--repo', args.repo],

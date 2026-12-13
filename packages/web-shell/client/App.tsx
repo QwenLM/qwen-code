@@ -12068,14 +12068,20 @@ export function App({
     setMainView('goals');
     navigationRef.current?.openPage('goals');
   }, [showChat]);
-  const openPrWatches = useCallback(() => {
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    // See openScheduledTasks: leaving the cockpit must strip its deep link.
-    if (!navigationRef.current) showChat();
-    setMainView('prWatches');
-    navigationRef.current?.openPage('pr-watches');
-  }, [showChat]);
+  const [prLinkTarget, setPrLinkTarget] = useState<string>();
+  const openPrWatches = useCallback(
+    (url?: string) => {
+      closeMobileDrawer();
+      setPrLinkTarget(url);
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      // See openScheduledTasks: leaving the cockpit must strip its deep link.
+      if (!navigationRef.current) showChat();
+      setMainView('prWatches');
+      navigationRef.current?.openPage('pr-watches');
+    },
+    [closeMobileDrawer, showChat],
+  );
   // A daemon that stops listing watches (another daemon behind the same
   // origin) leaves no page to show.
   useEffect(() => {
@@ -21383,7 +21389,7 @@ export function App({
           return;
         }
       }
-      openPrWatches();
+      openPrWatches(entry.watch.url);
     },
     [
       autofixPrOperableWorkspaces,
@@ -21411,6 +21417,7 @@ export function App({
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
+            openPrLinks: openPrWatches,
           }
         : null,
     [
@@ -21420,6 +21427,7 @@ export function App({
       getAutofixWatchListForWorkspace,
       isAutofixWatchStateReadyForWorkspace,
       openAutofixPrWatch,
+      openPrWatches,
       sharedAutofixPrWatches.error,
       sharedAutofixPrWatches.lists,
       sharedAutofixPrWatches.loaded,
@@ -27749,10 +27757,7 @@ export function App({
                     : {})}
                   {...(prWatchesAvailable
                     ? {
-                        onOpenPrWatches: () => {
-                          closeMobileDrawer();
-                          openPrWatches();
-                        },
+                        onOpenPrWatches: () => openPrWatches(),
                       }
                     : {})}
                   onOpenSessions={openSessionsOverviewFromSidebar}
@@ -29145,6 +29150,7 @@ export function App({
                     </div>
                     <div className={styles.fullPageBody}>
                       <AutofixPrWatchesDialog
+                        targetUrl={prLinkTarget}
                         // Stopping runs the skill in the watch's own session,
                         // as a scheduled task's manual run does.
                         onRunPrompt={runTaskManually}

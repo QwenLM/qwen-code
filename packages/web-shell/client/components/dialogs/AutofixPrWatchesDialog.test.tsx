@@ -27,6 +27,8 @@ const { actions, workspaceClient } = vi.hoisted(() => {
       listAutofixPrWatches: vi.fn(),
       listAutofixPrWatchesBatch: vi.fn(),
       listScheduledTasks: vi.fn(),
+      listPrLinks: vi.fn().mockResolvedValue({ links: [], partial: false }),
+      changePrLifecycle: vi.fn(),
     },
     workspaceClient: {
       workspaceByCwd: () => ({ workspaceGitHubPullRequests }),
@@ -164,6 +166,143 @@ afterEach(() => {
 });
 
 describe('AutofixPrWatchesDialog', () => {
+  const workspace = (id: string, primary = false) => ({
+    id,
+    cwd: `/${id}`,
+    primary,
+    trusted: true,
+    kind: 'ordinary' as const,
+  });
+
+  it('shows binding-only and Verify-only PRs in the locked workspace without crossing hosts', async () => {
+    const empty = { available: true, watches: [] };
+    actions.listAutofixPrWatches.mockResolvedValue(empty);
+    actions.listScheduledTasks.mockResolvedValue([]);
+    actions.listPrLinks.mockResolvedValueOnce({
+      partial: true,
+      links: [
+        {
+          url: 'https://www.github.com.:443/O/R/pull/4',
+          kind: 'binding',
+          role: 'review',
+          sessionId: SESSION,
+          activity: {
+            observedAt: '2026-01-01',
+            checks: 'failing',
+            unresolvedReviewThreads: 2,
+            unresolvedReviewThreadsTruncated: true,
+            mergeable: 'conflicting',
+          },
+        },
+        {
+          url: 'https://ghe.example/o/r/pull/4',
+          kind: 'verify',
+          sessionId: 'other',
+        },
+      ],
+      journal: {
+        events: [{ channel: 'bot', repository: 'o/r', thread: 'pr:4' }],
+        channelLinkMeta: {
+          bot: { type: 'github', webOrigin: 'https://github.com' },
+        },
+      },
+    });
+    const onOpenSession = vi.fn();
+    await mount({
+      onOpenSession,
+      lockedWorkspace: workspace('locked'),
+      workspaces: [workspace('main', true)],
+    });
+    expect(actions.listPrLinks).toHaveBeenCalledWith('/locked');
+    expect(actions.listPrLinks).not.toHaveBeenCalledWith('/main');
+    const cards = container!.querySelectorAll('[data-pr-link]');
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.textContent).toContain('Bound · review');
+    expect(cards[0]!.textContent).toContain('bot · /locked');
+    expect(cards[0]!.textContent).toContain(
+      'CI: failing · Unresolved threads: 2+ · Merge status: conflicting',
+    );
+    expect(cards[1]!.textContent).not.toContain('bot');
+    expect(cards[1]!.textContent).toContain('Verify watch');
+    expect(cards[1]!.textContent).toContain('CI: Unknown');
+    expect(container!.textContent).toContain('history are unavailable');
+    cards[1]!.querySelector('button')!.click();
+    expect(onOpenSession).toHaveBeenCalledWith('other', '/locked');
+  });
+
+  it('retains both clone controls but opens only the clone that owns the task', async () => {
+    actions.listAutofixPrWatches.mockImplementation(async (id?: string) => ({
+      available: true,
+      root: id ?? '/main',
+      watches: [watch()],
+    }));
+    actions.listScheduledTasks.mockImplementation(async (id?: string) =>
+      id ? [task()] : [],
+    );
+    const onOpenSession = vi.fn();
+    await mount({
+      onOpenSession,
+      workspaces: [workspace('main', true), workspace('second')],
+    });
+    expect(container!.querySelectorAll('[data-pr-link]')).toHaveLength(1);
+    const selector = '[data-testid="autofix-pr-watch"]';
+    const rows = container!.querySelectorAll(selector);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).not.toContain('Open session');
+    button('Open session')!.click();
+    expect(onOpenSession).toHaveBeenCalledWith(SESSION, '/second');
+  });
+
+  it('controls a verify-only task without sending a prompt', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      watches: [],
+    });
+    const verify = {
+      id: 'verify',
+      sessionId: SESSION,
+      lifecycle: {
+        role: 'verify',
+        repo: 'o/r',
+        pr: 7,
+        state: 'active',
+        revision: 'r',
+      },
+    };
+    const paused = {
+      ...verify,
+      enabled: false,
+      lifecycle: { ...verify.lifecycle, state: 'paused', revision: 'r2' },
+    };
+    let currentTask = verify;
+    actions.listScheduledTasks.mockImplementation(async () => [currentTask]);
+    actions.changePrLifecycle.mockImplementation(async () => {
+      currentTask = paused;
+    });
+    const onRunPrompt = vi.fn();
+    await mount({
+      onRunPrompt,
+      lockedWorkspace: {
+        id: 'other',
+        cwd: '/other',
+        primary: false,
+        trusted: true,
+        kind: 'ordinary',
+      },
+    });
+    const callsBefore = actions.listScheduledTasks.mock.calls.length;
+    await act(async () => button('Pause task')!.click());
+    expect(actions.changePrLifecycle).toHaveBeenCalledWith(
+      verify,
+      'pause',
+      'other',
+    );
+    expect(actions.listScheduledTasks.mock.calls.length).toBeGreaterThan(
+      callsBefore,
+    );
+    expect(onRunPrompt).not.toHaveBeenCalled();
+    expect(button('Resume task')).not.toBeNull();
+  });
   it('lists the watches with their state, opening and stopping each in the session its task is bound to', async () => {
     actions.listAutofixPrWatches.mockResolvedValue({
       available: true,
@@ -908,5 +1047,38 @@ describe('AutofixPrWatchesDialog', () => {
         value: false,
       });
     }
+  });
+
+  it('shows the partial PR-link banner when a multi-workspace daemon has an untrusted secondary workspace', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      watches: [],
+    });
+    actions.listPrLinks.mockResolvedValue({ links: [], partial: false });
+    await mount({
+      workspaces: [
+        {
+          id: 'w-main',
+          cwd: '/w/main',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+        {
+          id: 'w-untrusted',
+          cwd: '/w/untrusted',
+          primary: false,
+          trusted: false,
+          kind: 'ordinary',
+        },
+      ],
+      defaultWorkspaceCwd: '/w/main',
+    });
+    expect(actions.listPrLinks).toHaveBeenCalledTimes(1);
+    expect(actions.listPrLinks).toHaveBeenCalledWith('/w/main');
+    expect(container!.textContent).toContain(
+      'Some PR links or Channel history are unavailable.',
+    );
+    expect(container!.textContent).not.toContain('No PR watches');
   });
 });

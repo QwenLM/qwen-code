@@ -971,6 +971,27 @@ export function createDaemonWorkspaceActions({
       return Array.isArray(data.tasks) ? data.tasks : [];
     },
 
+    async changePrLifecycle(task, action, workspaceId) {
+      requireClient(getClient, 'PR automation unavailable');
+      const path = scheduledTasksPath(
+        workspaceId,
+        `/${encodeURIComponent(task.id)}/pr-lifecycle`,
+      );
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          method: 'POST',
+          headers: createDaemonJsonHeaders(token),
+          body: JSON.stringify({
+            sessionId: task.sessionId,
+            revision: task.lifecycle?.revision,
+            action,
+          }),
+        }),
+        'PR automation timed out',
+      );
+      if (!res.ok) throw new Error(await readDaemonError(res, `POST ${path}`));
+    },
+
     async createScheduledTask(req, workspaceId) {
       requireClient(getClient, 'Create scheduled task failed');
       const path = scheduledTasksPath(workspaceId);
@@ -1102,6 +1123,31 @@ export function createDaemonWorkspaceActions({
         throw new Error(await readDaemonError(res, `GET ${path}`));
       }
       return normalizeAutofixPrWatchList(await res.json());
+    },
+
+    async listPrLinks(cwd) {
+      const client = requireClient(getClient, 'Load PR links failed');
+      const path = `/workspaces/${encodeURIComponent(cwd)}/pr-links`;
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          headers: createDaemonHeaders(token),
+        }),
+        'Load PR links timed out',
+      );
+      if (!res.ok) throw new Error(`GET ${path} failed`);
+      const { links, partial } = (await res.json()) as Awaited<
+        ReturnType<NonNullable<DaemonWorkspaceActions['listPrLinks']>>
+      >;
+      if (!Array.isArray(links)) throw new Error('Invalid PR links response');
+      const journal = await withActionTimeout(
+        client.workspaceByCwd(cwd).workspaceChannelEvents(),
+        'Load channel events timed out',
+      ).catch(() => undefined);
+      return {
+        links,
+        partial: partial || !journal || journal.truncated,
+        journal,
+      };
     },
 
     async listAutofixPrWatchesBatch(workspaceIds) {

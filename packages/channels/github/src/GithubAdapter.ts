@@ -70,6 +70,12 @@ import {
 } from './inbound-task-helpers.js';
 import { testBotMention, stripBotMention } from './mention.js';
 import { resolveGithubWebOrigin } from './web-origin.js';
+import {
+  boundEventKey,
+  identifyNotice,
+  singleNoticeFields,
+  type GithubEnvelope,
+} from './pr-ci-failure.js';
 
 interface RepoFilterConfigFields {
   repoFilterMode?: unknown;
@@ -77,6 +83,7 @@ interface RepoFilterConfigFields {
 }
 
 interface GithubConfig extends ChannelConfig, RepoFilterConfigFields {
+  trustedCiBotLogin?: string;
   baseUrl?: string;
   reasonFilter?: unknown;
   useLocalGh?: boolean;
@@ -3470,6 +3477,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         ),
       };
 
+      this.identifyNotice(envelope, body, ctx.issueNumber);
       // Elsewhere the lane passes every comment, and the private path's
       // preflight waives the mention a group requirement would refuse.
       if (
@@ -3701,6 +3709,8 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       metadata: this.buildRouteMetadata(ctx),
     };
 
+    if (newComments.length === 1)
+      this.identifyNotice(envelope, first.body ?? '', ctx.issueNumber);
     await this.dispatchEnvelope(
       envelope,
       ctx.issueNumber,
@@ -4017,8 +4027,21 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     pruneCursorCommentTimes(this.cursor, MAX_COMMENT_TIMES);
   }
 
+  private get completeBindings(): boolean {
+    return (
+      this.boundSnapshotTrusted &&
+      !this.lastBindingsPartial &&
+      !this.boundRefreshFailed
+    );
+  }
+
+  private identifyNotice(event: Envelope, body: string, pr: number): void {
+    const { trustedCiBotLogin } = this.config as GithubConfig;
+    identifyNotice(event, trustedCiBotLogin, body, pr, this.webOrigin);
+  }
+
   private async dispatchEnvelope(
-    envelope: Envelope,
+    envelope: GithubEnvelope,
     issueNumber: number,
     dedupe: InboundTaskDedupe = {},
     privateOnly = false,
@@ -4072,6 +4095,12 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       laneClass,
       excludeSessionIds,
     );
+    if (
+      envelope.ciFailure &&
+      this.deliverToBoundSessions &&
+      (followed || !this.completeBindings)
+    )
+      privateOnly = true;
     if (targets.length > 0) {
       // Fan-out: one durable task per (event, target). Each settles
       // independently — a queue-full role defers without head-of-line
@@ -4117,9 +4146,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     if (
       followed &&
       (excludedByAuthor || this.boundRoleAware || this.requireBoundWatch) &&
-      this.boundSnapshotTrusted &&
-      !this.lastBindingsPartial &&
-      !this.boundRefreshFailed
+      this.completeBindings
     ) {
       // Followers exist but no eligible non-author target matched on a
       // COMPLETE fresh snapshot: retire privately instead of falling through
@@ -4377,13 +4404,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     ) {
       return false;
     }
-    if (
-      this.boundSnapshotTrusted &&
-      !this.boundRefreshFailed &&
-      !this.lastBindingsPartial
-    ) {
-      return false;
-    }
+    if (this.completeBindings) return false;
     const deferCount = (task.deferCount ?? 0) + 1;
     if (deferCount >= MAX_BOUND_DEFERRALS) {
       this.retireBoundTask(
@@ -4860,12 +4881,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
                   task.boundText,
                 );
               }
-            } else if (
-              followed &&
-              this.boundSnapshotTrusted &&
-              !this.lastBindingsPartial &&
-              !this.boundRefreshFailed
-            ) {
+            } else if (followed && this.completeBindings) {
               this.retireBoundTask(
                 task,
                 targets.length > 0
@@ -4902,12 +4918,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
               };
               this.transitionInboundTask(task.id, 'running', { delivery });
               task.delivery = delivery;
-            } else if (
-              followed &&
-              this.boundSnapshotTrusted &&
-              !this.lastBindingsPartial &&
-              !this.boundRefreshFailed
-            ) {
+            } else if (followed && this.completeBindings) {
               // Ineligible on a COMPLETE snapshot: scoping, not absence.
               this.retireBoundTask(
                 task,
@@ -6896,7 +6907,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
 
   private async deliverToBoundSession(
     task: InboundTaskRecord,
-    envelope: Envelope,
+    envelope: GithubEnvelope,
   ): Promise<BoundDeliveryResult> {
     const boundSessions = this.boundSessions;
     let delivery = task.delivery;
@@ -6929,11 +6940,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     // to the old session while the new follower never hears the event. On a
     // partial/failed scan the persisted target stands (fail-closed: an
     // incomplete enumeration is not an absence).
-    if (
-      this.boundSnapshotTrusted &&
-      !this.lastBindingsPartial &&
-      !this.boundRefreshFailed
-    ) {
+    if (this.completeBindings) {
       const current = this.revalidateBoundTarget(
         delivery,
         envelope.chatId,
@@ -6988,10 +6995,14 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         };
       }
     }
-    // The channel path runs the group/sender/pairing gates inside
-    // handleInbound → preflightInbound; bound delivery bypasses
-    // handleInbound, so run the same preflight here (pairing side effects
-    // included).
+    // Synthetic watch mentions must not publish a pairing code for CI.
+    if (
+      envelope.ciFailure &&
+      this.groupGate.check(envelope, { createPairingRequest: false }).reason ===
+        'pairing_trigger_required'
+    ) {
+      return { kind: 'retired', reason: 'preflight_rejected' };
+    }
     // A first-contact body is the PR's own description, not a comment
     // for the session: it keeps the mention requirement.
     const preflight = this.preflightInbound(envelope, {
@@ -7017,32 +7028,28 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       );
       return { kind: 'retired', reason: 'preflight_rejected' };
     }
-    const prompt = this.buildBoundSessionPrompt(
-      envelope,
-      delivery.role,
-      this.boundLaneClass(task.dedupe),
-      task.boundText,
-    );
-    // The idempotency identity is the EVENT (chat + source message), not the
-    // task: a crash after task removal but before the cursor save re-creates
-    // the task with a new id on recovery, and a task-scoped key would let the
-    // daemon admit the same event twice. The event key survives task
-    // re-creation, so the retry dedupes into the original admission.
-    const rawIdempotencyKey = `github:${envelope.chatId}:${envelope.messageId ?? ''}`;
-    // The prompt route caps idempotency keys at 200 characters; a long repo
-    // slug plus a SHA-256 watch key can exceed it and earn a 400 that burns
-    // the retry budget into a dead-letter. Hash the overflow deterministically
-    // so retries of the same event still dedupe.
-    const idempotencyKey =
-      rawIdempotencyKey.length <= 200
-        ? rawIdempotencyKey
-        : `github:h:${createHash('sha256').update(rawIdempotencyKey).digest('hex').slice(0, 40)}`;
-    try {
-      await boundSessions.deliverPrompt(
-        delivery.sessionId,
-        prompt,
-        idempotencyKey,
+    const send = (target: NonNullable<InboundTaskRecord['delivery']>) => {
+      const { sessionId, role } = target;
+      const key = boundEventKey(
+        envelope,
+        (this.config as GithubConfig).trustedCiBotLogin,
+        this.webOrigin,
+        task.issueNumber,
+        role,
       );
+      return boundSessions.deliverPrompt(
+        sessionId,
+        this.buildBoundSessionPrompt(
+          envelope,
+          role,
+          this.boundLaneClass(task.dedupe),
+          task.boundText,
+        ),
+        key,
+      );
+    };
+    try {
+      await send(delivery);
       // Durable event-level delivery history: from this acceptance on, no
       // gone-fallback may route the same event publicly, even after every
       // follower disappears (the ring outlives the tasks).
@@ -7091,24 +7098,8 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         this.transitionInboundTask(task.id, 'running', { delivery: next });
         task.delivery = next;
         try {
-          // Rebuild for THIS target: the legacy fallback scans every
-          // follower, so it can land on a different role (or an untyped
-          // binding). Reusing the first target's prompt would hand this
-          // session the gone session's Role line and role guidance.
-          // Role-aware fallbacks stay inside their role group, where the
-          // deterministic renderer rebuilds the identical string.
-          const targetPrompt = this.buildBoundSessionPrompt(
-            envelope,
-            next.role,
-            this.boundLaneClass(task.dedupe),
-            task.boundText,
-          );
-          // Same event key: a different session's ring has never seen it.
-          await boundSessions.deliverPrompt(
-            next.sessionId,
-            targetPrompt,
-            idempotencyKey,
-          );
+          // A legacy fallback can switch roles. Rebuild both prompt and key.
+          await send(next);
           this.recordBoundDelivered(envelope, next.sessionId);
           return { kind: 'delivered' };
         } catch (retryErr) {
@@ -7724,7 +7715,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       attrKey: string;
       createdAt: string;
       boundText?: string;
-      envelope: Envelope;
+      envelope: GithubEnvelope;
       author: string;
       url: string;
       body: string;
@@ -7779,6 +7770,21 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       const author = comment.user?.login || 'unknown';
       const url = `${this.webOrigin}/${chatId}/pull/${number}#issuecomment-${comment.id}`;
       const rendered = renderBody(comment.body);
+      const envelope: Envelope = {
+        channelName: this.name,
+        senderId: author.toLowerCase(),
+        senderName: author,
+        chatId,
+        threadId,
+        messageId: commentKey,
+        text: `${BOUND_DELIVERY_COPY.en.newCommentLead(author)}\n${rendered.text}\nComment: ${url}`,
+        isGroup: true,
+        isMentioned: true,
+        isExplicitMention: testBotMention(comment.body ?? '', author),
+        isReplyToBot: false,
+        metadata,
+      };
+      this.identifyNotice(envelope, comment.body ?? '', number);
       candidates.push({
         key: commentKey,
         attrKey: `ic:${comment.id}`,
@@ -7790,19 +7796,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           this.locale === 'en'
             ? undefined
             : `${copy.newCommentLead(author)}\n${rendered.boundText}\nComment: ${url}`,
-        envelope: {
-          channelName: this.name,
-          senderId: author.toLowerCase(),
-          senderName: author,
-          chatId,
-          threadId,
-          messageId: commentKey,
-          text: `${BOUND_DELIVERY_COPY.en.newCommentLead(author)}\n${rendered.text}\nComment: ${url}`,
-          isGroup: true,
-          isMentioned: true,
-          isReplyToBot: false,
-          metadata,
-        },
+        envelope,
       });
     }
     for (const comment of review) {
@@ -8091,7 +8085,8 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         // sender would fail the group sender allowlist preflight (the
         // waiver matches the channel login), retiring the digest while the
         // cursor advanced past the whole backlog.
-        const envelope: Envelope = {
+        const envelope: GithubEnvelope = {
+          ...singleNoticeFields(deliverable),
           channelName: this.name,
           senderId: this.botUsername?.toLowerCase() ?? 'github',
           senderName: this.botUsername ?? 'GitHub',
