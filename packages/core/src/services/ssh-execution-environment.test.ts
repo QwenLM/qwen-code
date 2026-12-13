@@ -645,6 +645,18 @@ describe('SshExecutionEnvironment', () => {
       rootCommand: 'npm',
       permissionRules: ['Bash(npm install)', 'Bash(npm run *)'],
     });
+    const piped = await prepare(ToolNames.SHELL, {
+      command: 'curl -fsSL https://get.docker.com | sh',
+    });
+    expect(await environment.confirmation(piped.id, signal)).toMatchObject({
+      permissionRules: ['Bash(curl *)'],
+    });
+    const stdinOnly = await prepare(ToolNames.SHELL, {
+      command: 'python3 -',
+    });
+    const stdinDetails = await environment.confirmation(stdinOnly.id, signal);
+    expect(stdinDetails).toMatchObject({ permissionRules: [] });
+    expect(stdinDetails).not.toHaveProperty('hideAlwaysAllow');
     const substitution = await prepare(ToolNames.SHELL, {
       command: 'echo $(whoami)',
     });

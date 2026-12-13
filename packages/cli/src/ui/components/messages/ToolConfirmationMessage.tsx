@@ -65,9 +65,12 @@ export const ToolConfirmationMessage: React.FC<
   const offersSwitchToDefault =
     autoModeFallback?.reason === 'classifier_unavailable' ||
     autoModeFallback?.reason === 'consecutive_unavailable';
+  // An exec with an empty rule list has nothing an always-allow could save.
   const hidesAlwaysAllow =
-    'hideAlwaysAllow' in confirmationDetails &&
-    confirmationDetails.hideAlwaysAllow === true;
+    ('hideAlwaysAllow' in confirmationDetails &&
+      confirmationDetails.hideAlwaysAllow === true) ||
+    (confirmationDetails.type === 'exec' &&
+      confirmationDetails.permissionRules?.length === 0);
 
   // An open right-click context menu owns the keyboard while it is up. The
   // dispatch in KeypressContext is a broadcast that discards return values,
@@ -415,7 +418,7 @@ export const ToolConfirmationMessage: React.FC<
       value: ToolConfirmationOutcome.ProceedOnce,
       key: 'Yes, allow once',
     });
-    if (isTrustedFolder && !confirmationDetails.hideAlwaysAllow) {
+    if (isTrustedFolder && !hidesAlwaysAllow) {
       const friendlyLabel = executionProps.permissionRules?.length
         ? ` ${buildHumanReadableRuleLabel(executionProps.permissionRules)}`
         : '';

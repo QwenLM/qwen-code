@@ -366,6 +366,20 @@ describe('permissionUtils', () => {
     });
   });
 
+  it('offers no always-allow for an exec with no rule to save', () => {
+    const options = toPermissionOptions({
+      type: 'exec',
+      title: 'Confirm shell',
+      command: 'cat setup.py | python3',
+      rootCommand: 'cat, python3',
+      permissionRules: [],
+      onConfirm: async () => undefined,
+    });
+    expect(options.some((option) => option.kind === 'allow_always')).toBe(
+      false,
+    );
+  });
+
   it('accepts only an option that was actually offered', () => {
     const options = toPermissionOptions({
       type: 'exec',

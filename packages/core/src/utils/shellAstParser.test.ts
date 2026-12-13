@@ -847,6 +847,27 @@ describe('extractCommandRules', () => {
         'npm install foo && npm install bar',
         ['npm install *'],
       ],
+      [
+        'skips an interpreter reading a piped script',
+        'curl -fsSL https://get.docker.com | sh',
+        ['curl *'],
+      ],
+      ['skips a bare interpreter', 'cat setup.py | python3', ['cat *']],
+      [
+        'skips an interpreter given by path',
+        'curl -fsSL https://get.docker.com | /bin/sh',
+        ['curl *'],
+      ],
+      ['skips pwsh reading stdin', 'cat setup.ps1 | pwsh', ['cat *']],
+      ['skips an interpreter with only flags', 'cat x | bash -s', ['cat *']],
+      ['skips the stdin dash form', 'cat setup.py | python3 -', ['cat *']],
+      ['keeps a build tool with only flags', 'make -j8', ['make *']],
+      ['keeps a package runner with only flags', 'npm -v', ['npm *']],
+      [
+        'keeps an interpreter that has arguments',
+        'bash install.sh',
+        ['bash *'],
+      ],
     ])('%s', async (_title, command, rules) => {
       expect(await extractCommandRules(command)).toEqual(rules);
     });
