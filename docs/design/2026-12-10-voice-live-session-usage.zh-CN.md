@@ -92,6 +92,13 @@ response ID 的非 VAD 终帧遵循既有 stale 事件判重，不重复计费�
 忽略，避免迟到的取消终帧占用下一轮用量并吞掉输出。没有任何 owner 的匿名完成
 仍按 `invalid_response` 处理。
 
+本地取消或被取代的回复可能在没有上游 `response.done` 的情况下完成。
+`finalizeCancelledResponse` 释放相应的 `responseStartedAt` 条目，避免省略终帧
+让计时状态在整条连接生命周期内累积。之后仍能通过明确 response ID 收到合
+法终帧用量时，token 仍会上报；由于本地已完成该回复，时长沿用原有未知起点
+的 `durationMs: 0` 兜底。此本地清理不改变匿名歧义旧帧拒绝策略、合法匿名活
+动 `completed` 承接和 VAD 语义。
+
 ### 语音听写
 
 - Web Shell 输入框已经知道自己的会话 id（`sessionKey`）。有会话时，`stop` 控制

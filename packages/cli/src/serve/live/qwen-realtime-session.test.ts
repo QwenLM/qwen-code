@@ -1490,6 +1490,7 @@ describe('qwen-realtime-session', () => {
       const callbacks = {
         onError: vi.fn(),
         onResponseDone: vi.fn(),
+        onUsage: vi.fn(),
       } satisfies QwenRealtimeCallbacks;
       const session = await connect(socket, callbacks);
       responseCreated(socket, responseId);
@@ -1500,6 +1501,24 @@ describe('qwen-realtime-session', () => {
       expect(timingMap?.has(responseId)).toBe(false);
       expect(callbacks.onResponseDone).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ responseId, status: 'cancelled' }),
+      );
+      expect(callbacks.onError).not.toHaveBeenCalled();
+
+      socket.message({
+        type: 'response.done',
+        event_id: 'late-cancelled-with-usage',
+        response: {
+          id: responseId,
+          status: 'cancelled',
+          status_details: { type: 'cancelled', reason: 'client_cancelled' },
+          usage: { input_tokens: 20, output_tokens: 2, total_tokens: 22 },
+        },
+      });
+      expect(callbacks.onUsage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          durationMs: 0,
+          usage: expect.objectContaining({ totalTokens: 22 }),
+        }),
       );
       expect(callbacks.onError).not.toHaveBeenCalled();
     } finally {

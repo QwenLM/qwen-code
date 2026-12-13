@@ -108,6 +108,16 @@ anonymous `completed` terminal may adopt that response. An anonymous
 late cancellation cannot consume the next response's usage and output. A first
 anonymous completion without any owner remains `invalid_response`.
 
+A locally cancelled or superseded response can finish without a provider
+`response.done`. `finalizeCancelledResponse` releases its
+`responseStartedAt` entry so omitted terminals cannot accumulate timing state
+for the lifetime of a connection. If a recognized later terminal with an
+explicit response ID delivers eligible usage, its tokens are still recorded;
+its timing follows the existing unknown-start `durationMs: 0` fallback because
+the response has already finished locally. This local cleanup does not change
+anonymous stale-frame rejection, the legitimate anonymous active-`completed`
+fallback, or VAD handling.
+
 ### Voice dictation
 
 - The Web Shell composer already knows its session id (`sessionKey`). The
