@@ -12,7 +12,9 @@ Timeline ticks show one preview at a time. A collapsed turn shows totals but not
 
 The standard narrow layout places the button in the existing header. Hosts without a header slot keep the separate button. Prompts stay on one line and end with an ellipsis when space runs out. The timestamp stays visible. Desktop rows use 32 px. Touch rows use at least 44 px.
 
-`MessageList` collects the same calls it already counts. Use one line for status, elapsed time, failures, completed actions and secondary metrics, in that order. Truncate the tail first. Replace the visible total with categories when results exist. Keep totals available on hover. Exclude cancelled calls from outcomes. Counts describe calls, not unique files or net changes.
+Show only the total on a single page. Use local Today and Yesterday headings and omit the year within the current year. Align ordinal numbers by page. Emphasize only the current prompt so readers can scan the text column.
+
+`MessageList` collects the same calls it already counts. Put the disclosure arrow first. For finished turns with tools, show failures and actions before elapsed time and secondary metrics, instead of repeating the processed label. Keep the status for live turns and turns without tools. Check keyboard focus and single-line height in both themes. Truncate the tail first. Replace the visible total with categories when results exist. Keep totals available on hover. Exclude cancelled calls from outcomes. Counts describe calls, not unique files or net changes.
 
 ## Acceptance
 
