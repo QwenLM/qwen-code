@@ -2083,6 +2083,7 @@ mod tests {
                 1.0,
                 &titles,
                 &recencies,
+                &masks,
                 &mut Vec::new(),
             );
             assert!(plain.prompt_input_annotations.is_none());
