@@ -2049,6 +2049,8 @@ export default {
     'アップデートを確認できません: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'アップデート成功！新バージョンは次回起動時に使用されます。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新が進行中です。完了後に Qwen Code を再起動してください。',
   'Update downloaded. It will be applied after you exit this session.':
     'アップデートをダウンロードしました。現在のセッション終了後に適用されます。',
   'Update failed: {{error}}': 'アップデート失敗：{{error}}',

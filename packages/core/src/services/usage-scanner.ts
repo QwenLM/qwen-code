@@ -6,14 +6,20 @@
 
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   MAX_EMPTY_STDOUT_LINES,
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
   isRustSessionScanDisabled,
   recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
+import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from './session-scanner-worker.js';
 import type { TokenUsageRecord } from './tokenUsageService.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
 
@@ -58,10 +64,42 @@ export function setUsageScannerBinaryResolverForTesting(
   resolveBinaryImpl = fn ?? resolveSessionScanner;
 }
 
+let readlineUnicodeSeparatorsOverride: boolean | undefined;
+
+/**
+ * Forces the host readline compatibility flag so both line-boundary modes are
+ * observable on one Node major; `undefined` restores the host-derived rule.
+ */
+export function setUsageReadlineUnicodeSeparatorsForTesting(
+  value: boolean | undefined,
+): void {
+  readlineUnicodeSeparatorsOverride = value;
+}
+
+let hostReadlineUnicodeSeparators: boolean | undefined;
+
+function usesReadlineUnicodeSeparators(): boolean {
+  if (readlineUnicodeSeparatorsOverride !== undefined) {
+    return readlineUnicodeSeparatorsOverride;
+  }
+  if (hostReadlineUnicodeSeparators === undefined) {
+    // Readline changes can be backported to an LTS release.
+    const input = new PassThrough();
+    const reader = readline.createInterface({ input, crlfDelay: Infinity });
+    let lines = 0;
+    reader.on('line', () => lines++);
+    input.end('a\u2028b\u2029c\n');
+    reader.close();
+    hostReadlineUnicodeSeparators = lines === 3;
+  }
+  return hostReadlineUnicodeSeparators;
+}
+
 export function resetUsageScannerForTesting(): void {
   failedUsageBinaryPaths.clear();
   spawnImpl = spawn;
   resolveBinaryImpl = resolveSessionScanner;
+  readlineUnicodeSeparatorsOverride = undefined;
 }
 
 export function isRustUsageScanDisabled(): boolean {
@@ -771,6 +809,9 @@ export async function summarizeUsageTranscriptsWithRust(
   const args = omitExecutionIds
     ? ['summarize-usage', '--files-stdin', '--omit-execution-ids']
     : ['summarize-usage', '--files-stdin'];
+  if (usesReadlineUnicodeSeparators()) {
+    args.push('--readline-unicode-separators');
+  }
 
   return new Promise<Map<string, RustUsageFileOutcome> | null>((resolve) => {
     let settled = false;
@@ -1145,6 +1186,9 @@ export async function discoverAndSummarizeUsageWithRust(
   }
   if (options.omitExecutionIds) {
     args.push('--omit-execution-ids');
+  }
+  if (usesReadlineUnicodeSeparators()) {
+    args.push('--readline-unicode-separators');
   }
 
   return new Promise<RustUsageDiscoveryResult | null>((resolve) => {
@@ -1629,6 +1673,32 @@ export async function aggregateTokenUsageMonthWithRust(
   const args = ['aggregate-token-ledger', filePath];
   if (sinceLocalDate.length > 0) {
     args.push('--since', sinceLocalDate);
+  }
+
+  if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'aggregate-token-ledger',
+      args: args.slice(1),
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      maxOutputBytes: MAX_LEDGER_STDOUT_BYTES,
+    });
+    if (workerResult.kind === 'ok') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return parseRustTokenLedgerResponse(workerResult.stdout);
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retireUsageBinary(binary, `exit code 2: ${workerResult.message}`);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
   }
 
   return new Promise<RustTokenLedgerResult | null>((resolve) => {

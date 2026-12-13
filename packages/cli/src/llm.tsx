@@ -69,6 +69,7 @@ import {
 } from './config/settings.js';
 import { SettingsWatcher } from './config/settingsWatcher.js';
 import {
+  registerDisableAllHooksHotReload,
   registerMcpHotReload,
   registerModelProvidersHotReload,
 } from './config/hot-reload.js';
@@ -1152,9 +1153,6 @@ export async function main() {
           }
         : undefined,
       buildEnabledSkillNamesProvider(settings),
-      // Close over the live LoadedSettings: the YOLO-exit re-gate must see
-      // blocks a `/hooks` reload replaced, not the startup snapshot.
-      () => getProjectHooksForApproval(settings),
       settings.user.path,
     );
     markAcpStartup('configConstructionEnd');
@@ -1216,6 +1214,16 @@ export async function main() {
         config,
       );
       registerCleanup(disposeModelProvidersHotReload);
+
+      // Same plumbing for disableAllHooks edits: toggle hooks live without a
+      // session restart (fail-closed in bare/safe/policy-locked sessions).
+      // In ACP mode, runAcpAgent attaches the listener to this shared watcher
+      // so live sessions reconcile before the bootstrap config flips.
+      if (!config.getExperimentalZedIntegration()) {
+        const disposeDisableAllHooksHotReload =
+          registerDisableAllHooksHotReload(settingsWatcher, settings, config);
+        registerCleanup(disposeDisableAllHooksHotReload);
+      }
     }
 
     registerLspHotReload(config, registerCleanup);
@@ -1425,6 +1433,7 @@ export async function main() {
             privateAcpParentCapability !== undefined &&
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
+          settingsWatcher,
         });
       } finally {
         // Clean up child processes even when ACP setup or shutdown fails.

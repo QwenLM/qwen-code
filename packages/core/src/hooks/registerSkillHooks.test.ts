@@ -13,6 +13,7 @@ import { SessionHooksManager } from './sessionHooksManager.js';
 import { HookEventName, HookType } from './types.js';
 import type { CommandHookConfig, HookConfig } from './types.js';
 import type { SkillConfig } from '../skills/types.js';
+import { SkillManager } from '../skills/skill-manager.js';
 
 type SkillHooks = NonNullable<SkillConfig['hooks']>;
 
@@ -341,5 +342,64 @@ describe('registerSkillHooks — the trust gate travels with the entry', () => {
         manager.getHooksForEvent('s1', HookEventName.PreToolUse),
       ).toHaveLength(1);
     });
+  });
+});
+
+describe('registerSkillHooks — narrow session manager compatibility', () => {
+  it('dedupes through getHooksForEvent when getAllSessionHooks is absent', () => {
+    const registered: unknown[] = [];
+    // Mirrors the skill-utils invocation contract: getAllSessionHooks is absent.
+    const narrow = {
+      addSessionHook: (
+        sid: string,
+        event: HookEventName,
+        matcher: string,
+        config: HookConfig,
+        options: { skillRoot?: string },
+      ) => {
+        registered.push({
+          hookId: `hook-${registered.length + 1}`,
+          eventName: event,
+          matcher,
+          config,
+          skillRoot: options.skillRoot,
+        });
+      },
+      getHooksForEvent: () => registered,
+    } as unknown as SessionHooksManager;
+    const skill: SkillConfig = {
+      name: 'narrow-skill',
+      description: 'narrow',
+      level: 'user',
+      filePath: '/skills/narrow/SKILL.md',
+      skillRoot: '/skills/narrow',
+      body: '',
+      hooks: preToolUse('Bash', command('echo narrow')),
+    };
+
+    expect(registerSkillHooks(narrow, 'session-1', skill)).toBe(1);
+    expect(registerSkillHooks(narrow, 'session-1', skill)).toBe(0);
+    expect(registered).toHaveLength(1);
+  });
+});
+
+describe('SkillManager frontmatter — enabled preservation', () => {
+  it('drops enabled:false from both command and HTTP hooks so they do not run', () => {
+    for (const hook of [
+      { type: 'command', command: 'exit 0', enabled: false },
+      { type: 'http', url: 'http://localhost/hook', enabled: false },
+    ]) {
+      const parser = Object.create(SkillManager.prototype) as {
+        parseHookMatcher(matcher: Record<string, unknown>): {
+          hooks: HookConfig[];
+        } | null;
+      };
+      const parsed = parser.parseHookMatcher({
+        matcher: 'Bash',
+        hooks: [hook],
+      });
+      expect(parsed).not.toBeNull();
+      expect(parsed?.hooks[0]).toMatchObject({ enabled: false });
+    }
   });
 });

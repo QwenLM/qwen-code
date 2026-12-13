@@ -1,5 +1,8 @@
 import { ListFilterIcon } from 'lucide-react';
-import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
 import {
@@ -15,9 +18,25 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 
-export type SessionSort = 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+export type SessionSort =
+  | 'updatedAt'
+  | 'lastUserPromptAt'
+  | 'recencyAt'
+  | 'createdAt';
 export type SessionGroupBy = 'workspace' | 'activityDate';
 export type WorkspaceFilter = 'all' | 'standalone' | `workspace:${string}`;
+
+export function sessionSortStamp(
+  session: DaemonSessionSummary,
+  sortBy?: SessionSort,
+) {
+  if (!session.isArchived && sortBy === 'createdAt') return session.createdAt;
+  return (
+    (!session.isArchived && sortBy === 'recencyAt'
+      ? session.recencyAt
+      : session.updatedAt) || session.createdAt
+  );
+}
 
 export function readSessionSort(
   host: string,
@@ -27,6 +46,7 @@ export function readSessionSort(
     const stored = localStorage.getItem(`web-shell:session-sort:${host}`);
     return stored === 'lastUserPromptAt' ||
       stored === 'updatedAt' ||
+      stored === 'createdAt' ||
       stored === 'recencyAt'
       ? stored
       : fallback;
@@ -44,11 +64,39 @@ export function resolveSessionSort(
   const preferred = preference ?? readSessionSort(host, 'recencyAt');
   if (preferred === 'recencyAt' && !recency) return 'updatedAt';
   if (
+    preferred === 'createdAt' &&
+    !features.includes('session_created_at_sort')
+  )
+    return recency ? 'recencyAt' : 'updatedAt';
+  if (
     preferred === 'lastUserPromptAt' &&
     !features.includes('session_last_user_prompt_sort')
   )
     return recency ? 'recencyAt' : 'updatedAt';
   return preferred;
+}
+
+export function resolveSessionSortState(
+  host: string,
+  features: readonly string[] = [],
+  preference?: SessionSort,
+) {
+  const questionEnabled = features.includes('session_last_user_prompt_sort');
+  const recencyEnabled = features.includes('session_recency_sort');
+  const createdAtEnabled = features.includes('session_created_at_sort');
+  const sessionSort = resolveSessionSort(host, features, preference);
+  const recencySort = recencyEnabled ? ('recencyAt' as const) : undefined;
+  return {
+    questionEnabled,
+    recencyEnabled,
+    createdAtEnabled,
+    sortEnabled: questionEnabled || recencyEnabled || createdAtEnabled,
+    sessionSort,
+    requestSort:
+      sessionSort === 'updatedAt' && !questionEnabled ? undefined : sessionSort,
+    recencySort,
+    catalogSort: sessionSort === 'createdAt' ? sessionSort : recencySort,
+  };
 }
 
 export function writeSessionSort(host: string, sort: SessionSort): void {
@@ -105,6 +153,8 @@ export function writeWorkspaceFilter(
 }
 
 export function SessionSortMenu({
+  detailed,
+  onDetailedChange,
   value,
   onChange,
   workspaceValue,
@@ -115,9 +165,12 @@ export function SessionSortMenu({
   workspaces,
   sortEnabled = true,
   recencyEnabled = false,
+  createdAtEnabled = false,
   questionEnabled = true,
   triggerClassName = 'rounded-lg p-2 hover:bg-accent',
 }: {
+  detailed: boolean;
+  onDetailedChange: (next: boolean) => void;
   value: SessionSort;
   onChange: (value: SessionSort) => void;
   workspaceValue: WorkspaceFilter;
@@ -128,6 +181,7 @@ export function SessionSortMenu({
   workspaces: readonly DaemonWorkspaceCapability[];
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
+  createdAtEnabled?: boolean;
   questionEnabled?: boolean;
   triggerClassName?: string;
 }) {
@@ -137,7 +191,9 @@ export function SessionSortMenu({
       ? 'sidebar.sortQuestion'
       : value === 'recencyAt'
         ? 'sidebar.recentSessions'
-        : 'sidebar.sortActivity',
+        : value === 'createdAt'
+          ? 'sidebar.sortCreated'
+          : 'sidebar.sortActivity',
   );
   const groupLabel = t(
     groupValue === 'activityDate'
@@ -219,6 +275,7 @@ export function SessionSortMenu({
                   if (
                     next === 'updatedAt' ||
                     next === 'lastUserPromptAt' ||
+                    next === 'createdAt' ||
                     next === 'recencyAt'
                   )
                     onChange(next);
@@ -232,6 +289,11 @@ export function SessionSortMenu({
                 <DropdownMenuRadioItem value="updatedAt">
                   {t('sidebar.sortActivity')}
                 </DropdownMenuRadioItem>
+                {createdAtEnabled && (
+                  <DropdownMenuRadioItem value="createdAt">
+                    {t('sidebar.sortCreated')}
+                  </DropdownMenuRadioItem>
+                )}
                 {questionEnabled && (
                   <DropdownMenuRadioItem value="lastUserPromptAt">
                     {t('sidebar.sortQuestion')}
@@ -291,9 +353,33 @@ export function SessionSortMenu({
             </DropdownMenuRadioGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <span className="flex min-w-0 flex-1 items-center gap-2">
+              <span>{t('sidebar.rowLayout')}</span>
+              <span className="ms-auto truncate text-muted-foreground">
+                {t(detailed ? 'sidebar.detailedRows' : 'sidebar.compactRows')}
+              </span>
+            </span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuRadioGroup
+              value={detailed ? 'detailed' : 'compact'}
+              onValueChange={(next) => onDetailedChange(next === 'detailed')}
+            >
+              <DropdownMenuRadioItem value="compact">
+                {t('sidebar.compactRows')}
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="detailed">
+                {t('sidebar.detailedRows')}
+              </DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => {
+            onDetailedChange(false);
             onGroupChange('workspace');
             onWorkspaceChange('all');
             onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');

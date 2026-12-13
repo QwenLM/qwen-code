@@ -11,13 +11,19 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import type { DaemonAutofixPrWatch } from '@qwen-code/web-shell/daemon-react-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, useI18n } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
+import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
 import {
   derivePrAttention,
   resetPrAttentionAckForTests,
 } from '../utils/prAttention';
+import {
+  AutofixPrContext,
+  type AutofixPrContextValue,
+} from './autofixPr/AutofixPrContext';
 import {
   isHeaderPrEligible,
   isSessionSidebarVisible,
@@ -63,24 +69,84 @@ function makeSession(prs: DaemonSessionPrInfo[]): DaemonSessionSummary {
   };
 }
 
+function makeWatch(
+  number: number,
+  overrides: Partial<DaemonAutofixPrWatch> = {},
+): DaemonAutofixPrWatch {
+  return {
+    pr: number,
+    repo: 'example/repo',
+    host: 'github.com',
+    url: `https://github.com/example/repo/pull/${number}`,
+    headRefName: 'feat',
+    headSha: 'a'.repeat(40),
+    pushes: 0,
+    maxPushes: 10,
+    session: 'sess-pr-header',
+    preparedAt: null,
+    lastCheck: nowIso,
+    checkedRecently: true,
+    lastRound: null,
+    stopped: null,
+    watch: { every: 2, reply: true, instructions: '', task: 'feedc0ffee12' },
+    ended: null,
+    needsHuman: [],
+    worktreeExists: true,
+    fix: null,
+    ...overrides,
+  };
+}
+
+function makeAutofixCtx(
+  watches: DaemonAutofixPrWatch[],
+  overrides: Partial<AutofixPrContextValue> = {},
+): AutofixPrContextValue {
+  const lists = new Map([['', { available: true, watches }]]);
+  return {
+    watchIndex: indexAutofixPrWatches(lists),
+    lists,
+    error: null,
+    loaded: true,
+    reload: vi.fn().mockResolvedValue(undefined),
+    canStartInWorkspace: () => true,
+    startInNewSession: vi.fn().mockResolvedValue(undefined),
+    startInSession: vi.fn().mockResolvedValue(undefined),
+    openWatch: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  };
+}
+
 function renderStatus(
-  overrides: Pick<HeaderStatusProps, 'session'> & { compact?: boolean },
+  overrides: Pick<HeaderStatusProps, 'session'> & {
+    compact?: boolean;
+    autofixCtx?: AutofixPrContextValue | null;
+  },
 ) {
+  const { autofixCtx, ...statusProps } = overrides;
   const container = document.createElement('div');
   const portalRoot = document.createElement('div');
   document.body.append(container, portalRoot);
   const root = createRoot(container);
   mountedRoots.push(root);
+  const content = (
+    <SessionPrHeaderStatus
+      label="Ship PR status in the conversation"
+      compact={false}
+      onOpen={vi.fn()}
+      {...statusProps}
+    />
+  );
   act(() => {
     root.render(
       <I18nProvider language="en">
         <WebShellPortalRootContext.Provider value={portalRoot}>
-          <SessionPrHeaderStatus
-            label="Ship PR status in the conversation"
-            compact={false}
-            onOpen={vi.fn()}
-            {...overrides}
-          />
+          {autofixCtx ? (
+            <AutofixPrContext.Provider value={autofixCtx}>
+              {content}
+            </AutofixPrContext.Provider>
+          ) : (
+            content
+          )}
         </WebShellPortalRootContext.Provider>
       </I18nProvider>,
     );
@@ -119,7 +185,9 @@ describe('useHeaderPrSession', () => {
     sidebarPage: 'home',
   };
 
-  function renderHook(args: Partial<typeof baseArgs> = {}) {
+  function renderHook(
+    args: Partial<Parameters<typeof useHeaderPrSession>[0]> = {},
+  ) {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -164,6 +232,48 @@ describe('useHeaderPrSession', () => {
     expect(snapshots[0]!.headerSession).toBeUndefined();
     expect(snapshots[0]!.activeSession).toBe(baseArgs.summary);
     expect(snapshots[0]!.openable).toHaveLength(1);
+  });
+
+  it('keeps the built-in header entry while the sidebar is visible when a watch signal exists', () => {
+    const watchedCtx = makeAutofixCtx([makeWatch(42)]);
+    const { snapshots, rerender } = renderHook({
+      sidebarCollapsed: false,
+      autofixPr: watchedCtx,
+    });
+    expect(snapshots[0]!.headerSession).toBe(baseArgs.summary);
+    rerender(1);
+    expect(snapshots[1]!.headerSession).toBe(snapshots[0]!.headerSession);
+    expect(snapshots[1]!.openable).toBe(snapshots[0]!.openable);
+
+    // Loaded with an empty watchIndex or not yet loaded still hides the header.
+    expect(
+      renderHook({
+        sidebarCollapsed: false,
+        autofixPr: makeAutofixCtx([]),
+      }).snapshots[0]!.headerSession,
+    ).toBeUndefined();
+    expect(
+      renderHook({
+        sidebarCollapsed: false,
+        autofixPr: makeAutofixCtx([makeWatch(42)], { loaded: false }),
+      }).snapshots[0]!.headerSession,
+    ).toBeUndefined();
+
+    // A refresh error surfaces the unknown watch signal on open PRs, not merged ones.
+    const errorCtx = makeAutofixCtx([], { error: '503' });
+    expect(
+      renderHook({
+        sidebarCollapsed: false,
+        autofixPr: errorCtx,
+      }).snapshots[0]!.headerSession,
+    ).toBe(baseArgs.summary);
+    expect(
+      renderHook({
+        sidebarCollapsed: false,
+        summary: makeSession([makePr(42, { state: 'merged' })]),
+        autofixPr: errorCtx,
+      }).snapshots[0]!.headerSession,
+    ).toBeUndefined();
   });
 
   it('reports nothing to show when the item is disabled or no binding is openable', () => {
@@ -310,5 +420,62 @@ describe('header PR visibility predicates', () => {
     expect(
       container.querySelector('[data-pr-summary-status]')?.textContent,
     ).toBe(shared?.label);
+  });
+
+  it('renders watch signals alongside PR conclusions on both wide and compact triggers', () => {
+    const session = makeSession([
+      makePr(42, {
+        activity: {
+          observedAt: nowIso,
+          commentsObservedAt: nowIso,
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+        },
+      }),
+    ]);
+
+    const wide = renderStatus({
+      session,
+      autofixCtx: makeAutofixCtx([
+        makeWatch(42, {
+          needsHuman: [
+            { sha: 'a'.repeat(40), at: nowIso, text: 'Question 1' },
+            { sha: 'a'.repeat(40), at: nowIso, text: 'Question 2' },
+          ],
+        }),
+      ]),
+    });
+    const wideButton = summary(wide.container);
+    const wideSignal = wideButton.querySelector(
+      '[data-autofix-pr-badge-state="needsHuman"]',
+    );
+    expect(wideSignal?.textContent).toBe('Human 2');
+    expect(wideSignal?.querySelector('svg')).not.toBeNull();
+    expect(
+      wideButton.querySelector('[data-pr-summary-status]')?.textContent,
+    ).toBe('CI failing (1)');
+    expect(wideButton.getAttribute('aria-label')).toContain('Human 2');
+
+    const compact = renderStatus({
+      session,
+      compact: true,
+      autofixCtx: makeAutofixCtx([
+        makeWatch(42, { checkedRecently: false, lastCheck: nowIso }),
+      ]),
+    });
+    const compactButton = summary(compact.container);
+    const compactSignal = compactButton.querySelector(
+      '[data-autofix-pr-badge-state="overdue"]',
+    );
+    expect(compactSignal?.textContent).toBe('Late');
+    expect(compactSignal?.querySelector('svg')).not.toBeNull();
+    expect(
+      compactButton
+        .querySelector('[data-pr-attention-dot]')
+        ?.getAttribute('data-pr-attention-tone'),
+    ).toBe('danger');
+    expect(compactButton.getAttribute('aria-label')).toContain('Late');
+    expect(compactButton.getAttribute('aria-label')).toContain('Overdue');
+    expect(compactButton.getAttribute('title')).toContain('Overdue');
   });
 });

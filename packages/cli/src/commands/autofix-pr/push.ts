@@ -41,6 +41,7 @@ import {
   remoteRef,
   requireWorktree,
 } from './worktree.js';
+import { appendActivity } from './activity.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 /**
@@ -377,6 +378,7 @@ function pushLocked(
   const { lastPush: _prevPush, ...baseState } = current;
   writeState(paths.statePath, {
     ...baseState,
+    activity: appendActivity(current.activity, 'pushed'),
     lastKnownHeadSha: head,
     pushedShas: [...state.pushedShas, head],
     pushCount: pushes + 1,

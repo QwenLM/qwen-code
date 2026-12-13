@@ -10,9 +10,16 @@ import { isPrCiFailure } from '@qwen-code/channel-github/pr-ci-failure';
 import {
   canonicalGhRepoHost,
   fetchGitHubActionsJobFailure,
+  fetchGitHubPullRequestCommentActivitiesBatch,
+  fetchGitHubPullRequestCommentActivity,
   fetchGitHubPullRequestView,
+  fetchGitHubPullRequestViewsBatch,
+  GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE,
+  GITHUB_PR_VIEW_BATCH_SIZE,
+  isGitHubRateLimitMessage,
+  pullRequestViewUrl,
   sanitizeBoundedText,
-  type fetchGitHubPullRequestCommentActivity,
+  type FetchGitHubPullRequestCommentActivityResult,
   type FetchGitHubPullRequestViewResult,
   type GitHubPullRequestView,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
@@ -118,8 +125,6 @@ type PrWatchViewFailureKind = 'terminal' | 'rate_limited' | 'transient';
 
 const TERMINAL_VIEW_FAILURE_RE =
   /could not resolve to a (?:pullrequest|repository)\b|\bno pull requests found\b/i;
-const RATE_LIMIT_FAILURE_RE =
-  /api rate limit(?:\s+already)?\s+exceeded|secondary rate limit|\bhttp 429\b|\b429 too many requests\b|abuse detection/i;
 
 function classifyViewFailure(
   result: Exclude<FetchGitHubPullRequestViewResult, { kind: 'ok' }>,
@@ -128,7 +133,7 @@ function classifyViewFailure(
   if (result.reason === 'not_a_pr_url') return 'terminal';
   if (result.reason === 'gh_failed') {
     if (TERMINAL_VIEW_FAILURE_RE.test(result.message)) return 'terminal';
-    if (RATE_LIMIT_FAILURE_RE.test(result.message)) return 'rate_limited';
+    if (isGitHubRateLimitMessage(result.message)) return 'rate_limited';
   }
   return 'transient';
 }
@@ -699,12 +704,16 @@ export interface PrWatchObservationDeps {
   viewFailures?: Map<string, PrWatchViewFailureStreak>;
   /** The swept workspace's environment (its own GH_TOKEN/GH_CONFIG_DIR). */
   env?: Readonly<Record<string, string | undefined>>;
-  /** Test seam; defaults to {@link fetchGitHubPullRequestView}. */
+  /** Test seam; defaults to batched {@link fetchGitHubPullRequestViewsBatch} when absent or set to {@link fetchGitHubPullRequestView}. */
   viewPullRequest?: typeof fetchGitHubPullRequestView;
   /** Test seam; defaults to {@link fetchGitHubActionsJobFailure}. */
   viewActionsJobFailure?: typeof fetchGitHubActionsJobFailure;
+  /** Optional batched view seam; takes precedence over single-PR view when provided. */
+  viewPullRequestsBatch?: typeof fetchGitHubPullRequestViewsBatch;
   /** Optional comment seam; absent preserves any previous comment snapshot. */
   viewCommentActivity?: typeof fetchGitHubPullRequestCommentActivity;
+  /** Optional batched comment seam; takes precedence over single-PR comment fetch when provided. */
+  viewCommentActivitiesBatch?: typeof fetchGitHubPullRequestCommentActivitiesBatch;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
   /**
@@ -822,6 +831,14 @@ function observationFromView(
   };
 }
 
+function batchTargetGroupKey(target: ViewTarget): string {
+  const canonical = pullRequestViewUrl(target.url);
+  if (canonical === undefined) return `single:${target.key}`;
+  const parsed = new URL(canonical);
+  if (parsed.protocol !== 'https:') return `single:${target.key}`;
+  return `${canonicalGhRepoHost(parsed.host)}/${target.identity.repo.toLowerCase()}`;
+}
+
 /**
  * Observe one workspace's bound PRs and detect transitions into their watch
  * files (master design §1 + §3). No delivery: detected transitions accumulate
@@ -838,9 +855,20 @@ export async function observeWorkspacePrBindings(
 ): Promise<ObserveWorkspacePrBindingsResult> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
-  const view = deps.viewPullRequest ?? fetchGitHubPullRequestView;
   const resolveActionsFailure =
     deps.viewActionsJobFailure ?? fetchGitHubActionsJobFailure;
+  const batchView =
+    deps.viewPullRequestsBatch ??
+    (deps.viewPullRequest === undefined ||
+    deps.viewPullRequest === fetchGitHubPullRequestView
+      ? fetchGitHubPullRequestViewsBatch
+      : undefined);
+  const singleView = deps.viewPullRequest ?? fetchGitHubPullRequestView;
+  const batchComments =
+    deps.viewCommentActivitiesBatch ??
+    (deps.viewCommentActivity === fetchGitHubPullRequestCommentActivity
+      ? fetchGitHubPullRequestCommentActivitiesBatch
+      : undefined);
   const rateLimitedScopes = options.rateLimitedScopes ?? new Set<string>();
   const recordViewFailure = (
     target: ViewTarget,
@@ -936,64 +964,11 @@ export async function observeWorkspacePrBindings(
   let consumed = 0;
   let observed = 0;
   let failed = 0;
-  for (const target of rotated) {
-    if (options.signal?.aborted) break;
-    // The cap bounds views actually started, not the rotated window: a PR
-    // already viewed by another workspace this tick is skipped without
-    // consuming the cap (master §1), so unique PRs past it are still observed.
-    if (consumed >= PR_WATCH_VIEW_CAP) break;
-    if (options.deadline !== undefined && now() > options.deadline) break;
-    if (
-      options.viewedThisTick?.has(target.key) &&
-      !deps.linked?.urls.has(target.url.toLowerCase())
-    )
-      continue;
-    const existingFailure = deps.viewFailures?.get(target.key);
-    if (
-      existingFailure?.nextRetryAt !== undefined &&
-      now() < existingFailure.nextRetryAt
-    ) {
-      continue;
-    }
-    const scopeKey = rateLimitScopeKey(target.identity.host, deps.env);
-    if (rateLimitedScopes.has(scopeKey)) {
-      continue;
-    }
-    const startedAt = now();
-    const detectedAt = new Date(startedAt).toISOString();
-    let result: Awaited<ReturnType<typeof fetchGitHubPullRequestView>>;
-    let viewStarted = false;
-    try {
-      // A retired generation must not run gh with its stale env, and a view
-      // that never started must not advance the rotation (master §1): count
-      // it only once the guard passes and the view is about to start.
-      deps.assertGenerationOpen?.();
-      consumed += 1;
-      viewStarted = true;
-      result = options.signal
-        ? await view(target.url, deps.watchDir, deps.env, {
-            signal: options.signal,
-          })
-        : await view(target.url, deps.watchDir, deps.env);
-    } catch (error) {
-      if (options.signal?.aborted) break;
-      failed += 1;
-      if (!viewStarted) {
-        log(
-          `PR watch: view failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
-        );
-        continue;
-      }
-      options.viewedThisTick?.add(target.key);
-      recordViewFailure(
-        target,
-        `PR watch: view failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
-        error instanceof Error ? error.name : typeof error,
-        'transient',
-      );
-      continue;
-    }
-    if (options.signal?.aborted) break;
+  const acceptViewResult = (
+    target: ViewTarget,
+    scopeKey: string,
+    result: FetchGitHubPullRequestViewResult,
+  ): GitHubPullRequestView | undefined => {
     if (result.kind !== 'ok') {
       options.viewedThisTick?.add(target.key);
       failed += 1;
@@ -1011,7 +986,7 @@ export async function observeWorkspacePrBindings(
         result.kind === 'failed' ? result.reason : result.kind,
         failureKind,
       );
-      continue;
+      return undefined;
     }
     // Identity check by host and number only: a renamed/transferred repository
     // (same host and number, different owner/repo) is accepted and logged.
@@ -1026,72 +1001,62 @@ export async function observeWorkspacePrBindings(
       log(
         `PR watch: discarding view of ${result.view.url} for binding ${target.identity.repo}#${target.identity.number} (host or number mismatch)`,
       );
-      continue;
+      return undefined;
     }
     if (viewIdentity.repo !== target.identity.repo) {
       log(
         `PR watch: ${target.identity.repo}#${target.identity.number} resolved to renamed repository ${viewIdentity.repo}; keeping the binding's own watch file`,
       );
     }
-    let commentActivity: ObservedCommentActivity | undefined;
-    if (
-      deps.viewCommentActivity &&
-      result.view.state === 'open' &&
-      !options.signal?.aborted &&
-      (options.deadline === undefined || now() <= options.deadline)
-    ) {
-      try {
-        deps.assertGenerationOpen?.();
-        const commentResult = options.signal
-          ? await deps.viewCommentActivity(
-              target.url,
-              deps.watchDir,
-              deps.env,
-              { signal: options.signal },
-            )
-          : await deps.viewCommentActivity(target.url, deps.watchDir, deps.env);
-        if (options.signal?.aborted) break;
-        if (commentResult.kind === 'ok') {
-          if (commentResult.unresolvedReviewThreads === undefined) {
-            log(
-              `PR watch: comment response omitted reviewThreads for ${target.identity.repo}#${target.identity.number}; preserving previous freshness timestamp`,
-            );
-          }
-          const { unresolvedReviewThreads, unresolvedReviewThreadsTruncated } =
-            commentResult;
-          commentActivity = {
-            latestComment: commentResult.latestComment ?? null,
-            unresolvedReviewThreads,
-            unresolvedReviewThreadsTruncated,
-            ...(commentResult.approvedBy !== undefined
-              ? { approvedBy: commentResult.approvedBy }
-              : {}),
-          };
-        } else {
-          const commentRateLimited =
-            commentResult.kind === 'failed' &&
-            RATE_LIMIT_FAILURE_RE.test(commentResult.message);
-          if (commentRateLimited) {
-            rateLimitedScopes.add(scopeKey);
-          }
-          log(
-            `PR watch: comment read unavailable for ${target.identity.repo}#${target.identity.number}: ${commentResult.kind}${commentRateLimited ? ' (rate_limited)' : ''}`,
-          );
-        }
-      } catch (error) {
-        if (options.signal?.aborted) break;
+    return result.view;
+  };
+
+  const interpretCommentResult = (
+    target: ViewTarget,
+    scopeKey: string,
+    commentResult: FetchGitHubPullRequestCommentActivityResult,
+  ): ObservedCommentActivity | undefined => {
+    if (commentResult.kind === 'ok') {
+      if (commentResult.unresolvedReviewThreads === undefined) {
         log(
-          `PR watch: comment read failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+          `PR watch: comment response omitted reviewThreads for ${target.identity.repo}#${target.identity.number}; preserving previous freshness timestamp`,
         );
       }
+      return {
+        latestComment: commentResult.latestComment ?? null,
+        ...(commentResult.unresolvedReviewThreads !== undefined
+          ? {
+              unresolvedReviewThreads: commentResult.unresolvedReviewThreads,
+            }
+          : {}),
+        ...(commentResult.unresolvedReviewThreadsTruncated
+          ? { unresolvedReviewThreadsTruncated: true }
+          : {}),
+        ...(commentResult.approvedBy !== undefined
+          ? { approvedBy: commentResult.approvedBy }
+          : {}),
+      };
     }
-    if (options.signal?.aborted) break;
-    // Resolve the full Actions failure identity (including real `runAttempt`)
-    // only on a single new subscribed `ci_failure` edge for an unrenamed
-    // same-host PR; any ambiguity or lookup failure leaves `ciFailure` unset
-    // so both Watch and Channel deliveries are preserved.
-    let verifiedCiFailure: PrWatchPendingEntry['ciFailure'];
-    const failureCandidate = result.view.singleActionsFailure;
+    const commentRateLimited =
+      commentResult.kind === 'failed' &&
+      isGitHubRateLimitMessage(commentResult.message);
+    if (commentRateLimited) {
+      rateLimitedScopes.add(scopeKey);
+    }
+    log(
+      `PR watch: comment read unavailable for ${target.identity.repo}#${target.identity.number}: ${commentResult.kind}${commentRateLimited ? ' (rate_limited)' : ''}`,
+    );
+    return undefined;
+  };
+
+  const resolveVerifiedCiFailure = async (
+    target: ViewTarget,
+    scopeKey: string,
+    viewData: GitHubPullRequestView,
+    startedAt: number,
+  ): Promise<PrWatchPendingEntry['ciFailure'] | undefined> => {
+    const failureCandidate = viewData.singleActionsFailure;
+    const viewIdentity = prWatchIdentityFromUrl(viewData.url);
     const preStem = prWatchStateFileStem(target.identity);
     const preSuppressed = isPrWatchTransitionSuppressed(
       options.suppressTransitionFiles,
@@ -1102,72 +1067,88 @@ export async function observeWorkspacePrBindings(
       (target.events === undefined || target.events.has('ci_failure'));
     const targetHost = targetEndpointHost(target.url);
     if (
-      failureCandidate !== undefined &&
-      ciFailureSubscribed &&
-      targetHost !== undefined &&
-      failureCandidate.host === targetHost &&
-      viewIdentity.repo.toLowerCase() === target.identity.repo.toLowerCase() &&
-      !options.signal?.aborted &&
-      (options.deadline === undefined || now() <= options.deadline) &&
-      !rateLimitedScopes.has(scopeKey)
+      failureCandidate === undefined ||
+      !viewIdentity ||
+      !ciFailureSubscribed ||
+      targetHost === undefined ||
+      failureCandidate.host !== targetHost ||
+      viewIdentity.repo.toLowerCase() !== target.identity.repo.toLowerCase() ||
+      options.signal?.aborted ||
+      (options.deadline !== undefined && now() > options.deadline) ||
+      rateLimitedScopes.has(scopeKey)
     ) {
-      const preRead = await readPrWatchState(deps.watchDir, target.identity);
-      const prev = preRead.kind === 'state' ? preRead.state : undefined;
-      const isStale =
-        prev?.observedAt !== undefined &&
-        startedAt < Date.parse(prev.observedAt);
-      const isNewCiFailureEdge =
-        prev !== undefined &&
-        prev.headSha !== undefined &&
-        !isStale &&
-        result.view.checks === 'failing' &&
-        !(prev.ciFired ?? []).includes(result.view.headSha) &&
-        !(prev.headSha === result.view.headSha && prev.checks === 'failing');
-      if (isNewCiFailureEdge) {
-        try {
-          deps.assertGenerationOpen?.();
-          const jobResult = options.signal
-            ? await resolveActionsFailure(
-                failureCandidate,
-                deps.watchDir,
-                deps.env,
-                { signal: options.signal },
-              )
-            : await resolveActionsFailure(
-                failureCandidate,
-                deps.watchDir,
-                deps.env,
-              );
-          if (options.signal?.aborted) break;
-          if (jobResult.kind === 'ok') {
-            verifiedCiFailure = {
-              ...jobResult.failure,
-              endpoint: failureCandidate.host,
-            };
-          } else if (jobResult.kind === 'ambiguous') {
-            log(
-              `PR watch: omitting CI failure identity for ${target.identity.repo}#${target.identity.number}: ${jobResult.reason}`,
-            );
-          } else {
-            const jobRateLimited =
-              jobResult.kind === 'failed' &&
-              RATE_LIMIT_FAILURE_RE.test(jobResult.message);
-            if (jobRateLimited) {
-              rateLimitedScopes.add(scopeKey);
-            }
-            log(
-              `PR watch: Actions job lookup unavailable for ${target.identity.repo}#${target.identity.number}: ${jobResult.kind}${jobRateLimited ? ' (rate_limited)' : ''}`,
-            );
-          }
-        } catch (error) {
-          if (options.signal?.aborted) break;
-          log(
-            `PR watch: Actions job lookup failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
-          );
-        }
-      }
+      return undefined;
     }
-    if (options.signal?.aborted) break;
+    const preRead = await readPrWatchState(deps.watchDir, target.identity);
+    const prev = preRead.kind === 'state' ? preRead.state : undefined;
+    const isStale =
+      prev?.observedAt !== undefined &&
+      startedAt < Date.parse(prev.observedAt);
+    const isNewCiFailureEdge =
+      prev !== undefined &&
+      prev.headSha !== undefined &&
+      !isStale &&
+      viewData.checks === 'failing' &&
+      !(prev.ciFired ?? []).includes(viewData.headSha) &&
+      !(prev.headSha === viewData.headSha && prev.checks === 'failing');
+    if (!isNewCiFailureEdge) return undefined;
+    try {
+      deps.assertGenerationOpen?.();
+      const jobResult = options.signal
+        ? await resolveActionsFailure(
+            failureCandidate,
+            deps.watchDir,
+            deps.env,
+            { signal: options.signal },
+          )
+        : await resolveActionsFailure(failureCandidate, deps.watchDir, deps.env);
+      if (options.signal?.aborted) return undefined;
+      if (jobResult.kind === 'ok') {
+        return {
+          ...jobResult.failure,
+          endpoint: failureCandidate.host,
+        };
+      }
+      if (jobResult.kind === 'ambiguous') {
+        log(
+          `PR watch: omitting CI failure identity for ${target.identity.repo}#${target.identity.number}: ${jobResult.reason}`,
+        );
+        return undefined;
+      }
+      const jobRateLimited =
+        jobResult.kind === 'failed' &&
+        isGitHubRateLimitMessage(jobResult.message);
+      if (jobRateLimited) {
+        rateLimitedScopes.add(scopeKey);
+      }
+      log(
+        `PR watch: Actions job lookup unavailable for ${target.identity.repo}#${target.identity.number}: ${jobResult.kind}${jobRateLimited ? ' (rate_limited)' : ''}`,
+      );
+      return undefined;
+    } catch (error) {
+      if (options.signal?.aborted) return undefined;
+      log(
+        `PR watch: Actions job lookup failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+      );
+      return undefined;
+    }
+  };
+
+  const persistObservedPrView = async (
+    target: ViewTarget,
+    scopeKey: string,
+    viewData: GitHubPullRequestView,
+    commentActivity: ObservedCommentActivity | undefined,
+    startedAt: number,
+    detectedAt: string,
+  ): Promise<void> => {
+    const verifiedCiFailure = await resolveVerifiedCiFailure(
+      target,
+      scopeKey,
+      viewData,
+      startedAt,
+    );
+    if (options.signal?.aborted) return;
     // A successful view ends the streak here, not after the state write: the
     // warning is about the view, and a read-only or slow-view tick that cannot
     // persist must not leave a warned streak permanently dark.
@@ -1207,7 +1188,7 @@ export async function observeWorkspacePrBindings(
         const detection = detectPrTransitions(
           target.identity,
           previous,
-          observationFromView(result.view, commentActivity, verifiedCiFailure),
+          observationFromView(viewData, commentActivity, verifiedCiFailure),
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,
@@ -1252,11 +1233,11 @@ export async function observeWorkspacePrBindings(
           !suppressed &&
           !options.signal?.aborted &&
           deps.linked?.urls.has(target.url.toLowerCase()) &&
-          target.url.toLowerCase() === result.view.url.toLowerCase()
+          target.url.toLowerCase() === viewData.url.toLowerCase()
         ) {
           await deps.linked
             .apply(
-              result.view,
+              viewData,
               startedAt,
               commentsStable,
               previous?.headSha === undefined ||
@@ -1276,6 +1257,216 @@ export async function observeWorkspacePrBindings(
       failed += 1;
       log(
         `PR watch: write failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+      );
+    }
+  };
+
+  let stopped = false;
+  const canStart = () => {
+    if (
+      stopped ||
+      options.signal?.aborted ||
+      (options.deadline !== undefined && now() > options.deadline)
+    )
+      return false;
+    try {
+      deps.assertGenerationOpen?.();
+      return true;
+    } catch {
+      stopped = true;
+      log('PR watch: workspace generation retired');
+      return false;
+    }
+  };
+  const batchOptions = { signal: options.signal, canStart };
+  const remaining = new Set(rotated);
+  let dispatched = 0;
+  while (remaining.size && dispatched < PR_WATCH_VIEW_CAP && !stopped) {
+    const chunk: ViewTarget[] = [];
+    let slots = PR_WATCH_VIEW_CAP - dispatched;
+    for (const target of remaining) {
+      const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
+      if (
+        (options.viewedThisTick?.has(target.key) &&
+          !deps.linked?.urls.has(target.url.toLowerCase())) ||
+        (retry !== undefined && now() < retry) ||
+        rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
+      ) {
+        remaining.delete(target);
+        continue;
+      }
+      if (
+        !chunk.length ||
+        batchTargetGroupKey(target) === batchTargetGroupKey(chunk[0])
+      ) {
+        chunk.push(target);
+        remaining.delete(target);
+      }
+      if (
+        !batchView ||
+        chunk.length === GITHUB_PR_VIEW_BATCH_SIZE ||
+        --slots === 0
+      )
+        break;
+    }
+    if (
+      !chunk.length ||
+      options.signal?.aborted ||
+      (options.deadline !== undefined && now() > options.deadline)
+    )
+      break;
+    const first = chunk[0];
+    const startedAt = now();
+    const detectedAt = new Date(startedAt).toISOString();
+    let batchResults: Map<string, FetchGitHubPullRequestViewResult>;
+    let viewStarted = false;
+    try {
+      deps.assertGenerationOpen?.();
+      viewStarted = true;
+      dispatched += chunk.length;
+      const chunkUrls = chunk.map((item) => item.url);
+      if (batchView) {
+        batchResults = await batchView(
+          chunkUrls,
+          deps.watchDir,
+          deps.env,
+          batchOptions,
+        );
+      } else {
+        const result = options.signal
+          ? await singleView(first.url, deps.watchDir, deps.env, {
+              signal: options.signal,
+            })
+          : await singleView(first.url, deps.watchDir, deps.env);
+        batchResults = new Map([[first.url, result]]);
+      }
+    } catch (error) {
+      if (options.signal?.aborted) break;
+      if (!viewStarted) {
+        failed += 1;
+        log(
+          `PR watch: view failed for ${first.identity.repo}#${first.identity.number}: ${String(error)}`,
+        );
+        // Generation retired: do not attempt further chunks with stale env.
+        break;
+      }
+      for (const target of chunk) {
+        consumed += 1;
+        failed += 1;
+        options.viewedThisTick?.add(target.key);
+        recordViewFailure(
+          target,
+          `PR watch: view failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+          error instanceof Error ? error.name : typeof error,
+          'transient',
+        );
+      }
+      continue;
+    }
+    if (options.signal?.aborted) break;
+
+    const accepted: Array<{
+      target: ViewTarget;
+      scopeKey: string;
+      viewData: GitHubPullRequestView;
+    }> = [];
+    for (const target of chunk) {
+      if (options.signal?.aborted) break;
+      const scopeKey = rateLimitScopeKey(target.identity.host, deps.env);
+      const rawResult = batchResults.get(target.url);
+      // Once a rate limit trips mid-chunk, skip repeated rate-limit results without
+      // polluting their failure streaks or inflating `consumed`; preserve any
+      // `ok` view already returned in the same response.
+      if (
+        !rawResult &&
+        (stopped ||
+          (options.deadline !== undefined && now() > options.deadline))
+      )
+        continue;
+      if (
+        rawResult?.kind === 'failed' &&
+        classifyViewFailure(rawResult) === 'rate_limited' &&
+        rateLimitedScopes.has(scopeKey)
+      ) {
+        continue;
+      }
+      consumed += 1;
+      const result: FetchGitHubPullRequestViewResult = rawResult ?? {
+        kind: 'failed',
+        reason: 'gh_failed',
+        message: 'missing pull request view result',
+      };
+      const viewData = acceptViewResult(target, scopeKey, result);
+      if (viewData !== undefined) {
+        accepted.push({ target, scopeKey, viewData });
+      }
+    }
+    if (options.signal?.aborted) break;
+
+    const commentsByKey = new Map<string, ObservedCommentActivity>();
+    const openAccepted = accepted.filter(
+      (entry) => entry.viewData.state === 'open',
+    );
+    const commentSize = batchComments
+      ? GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE
+      : 1;
+    const singleComment = deps.viewCommentActivity;
+    for (
+      let offset = 0;
+      offset < openAccepted.length && (batchComments || singleComment);
+      offset += commentSize
+    ) {
+      const entries = openAccepted.slice(offset, offset + commentSize);
+      const { target, scopeKey } = entries[0];
+      if (rateLimitedScopes.has(scopeKey) || !canStart()) break;
+      try {
+        let comments: Map<string, FetchGitHubPullRequestCommentActivityResult>;
+        if (batchComments)
+          comments = await batchComments(
+            entries.map((e) => e.target.url),
+            deps.watchDir,
+            deps.env,
+            batchOptions,
+          );
+        else if (singleComment) {
+          const result = options.signal
+            ? await singleComment(target.url, deps.watchDir, deps.env, {
+                signal: options.signal,
+              })
+            : await singleComment(target.url, deps.watchDir, deps.env);
+          comments = new Map([[target.url, result]]);
+        } else break;
+        if (options.signal?.aborted) break;
+        for (const entry of entries) {
+          const result = comments.get(entry.target.url);
+          if (
+            !result ||
+            (result.kind !== 'ok' && rateLimitedScopes.has(scopeKey))
+          )
+            continue;
+          const activity = interpretCommentResult(
+            entry.target,
+            scopeKey,
+            result,
+          );
+          if (activity) commentsByKey.set(entry.target.key, activity);
+        }
+      } catch (error) {
+        if (options.signal?.aborted) break;
+        log(
+          `PR watch: comment read failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+        );
+      }
+    }
+    for (const entry of accepted) {
+      if (options.signal?.aborted) break;
+      await persistObservedPrView(
+        entry.target,
+        entry.scopeKey,
+        entry.viewData,
+        commentsByKey.get(entry.target.key),
+        startedAt,
+        detectedAt,
       );
     }
   }
@@ -1301,7 +1492,9 @@ export interface PrWatchObservationTickDeps {
   eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
   viewPullRequest?: typeof fetchGitHubPullRequestView;
   viewActionsJobFailure?: typeof fetchGitHubActionsJobFailure;
+  viewPullRequestsBatch?: typeof fetchGitHubPullRequestViewsBatch;
   viewCommentActivity?: typeof fetchGitHubPullRequestCommentActivity;
+  viewCommentActivitiesBatch?: typeof fetchGitHubPullRequestCommentActivitiesBatch;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
   now?: () => number;
@@ -1437,8 +1630,14 @@ export async function runPrWatchObservationTick(
         ...(deps.viewActionsJobFailure
           ? { viewActionsJobFailure: deps.viewActionsJobFailure }
           : {}),
+        ...(deps.viewPullRequestsBatch
+          ? { viewPullRequestsBatch: deps.viewPullRequestsBatch }
+          : {}),
         ...(deps.viewCommentActivity
           ? { viewCommentActivity: deps.viewCommentActivity }
+          : {}),
+        ...(deps.viewCommentActivitiesBatch
+          ? { viewCommentActivitiesBatch: deps.viewCommentActivitiesBatch }
           : {}),
         ...(deps.language ? { language: deps.language } : {}),
         assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),

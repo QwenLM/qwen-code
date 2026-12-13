@@ -64,6 +64,10 @@ function ltr(value: string): string {
 }
 
 export function formatDiskBytes(bytes: number): string {
+  // One compact alert formatter shared by the sidebar strip, diagnostic card,
+  // Runtime disk row, and copied text (1 decimal GB, rounded MB). Its precision
+  // intentionally differs from DaemonStatusDialog's chart-oriented
+  // `formatBytes` (2 decimal GB, 1 decimal MB) used for memory figures.
   const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
   if (safe >= 1024 ** 4) return `${(safe / 1024 ** 4).toFixed(1)} TB`;
   if (safe >= 1024 ** 3) return `${(safe / 1024 ** 3).toFixed(1)} GB`;
@@ -487,7 +491,9 @@ export function formatDiskRuntimeValue(
       : '0 B';
     return copy.runtimeLow(free, extraCount);
   }
-  if (snapshot.mounts.length === 0) return copy.runtimeSampling;
+  if (snapshot.sampledAtMs === 0 || snapshot.mounts.length === 0) {
+    return copy.runtimeSampling;
+  }
   const minBytes = Math.min(...snapshot.mounts.map((m) => m.freeBytes));
   return copy.runtimeHealthy(formatDiskBytes(minBytes));
 }
@@ -495,11 +501,21 @@ export function formatDiskRuntimeValue(
 export function formatDiskDiagnosticsText(
   snapshot: DaemonDiskSpaceSnapshot,
 ): string {
+  const newestReading = Math.max(
+    snapshot.sampledAtMs,
+    ...snapshot.mounts.map((m) => m.sampledAtMs ?? 0),
+  );
+  const sampledAtLine =
+    snapshot.sampledAtMs > 0 && newestReading > snapshot.sampledAtMs
+      ? `Sampled at: ${new Date(newestReading).toISOString()} (last complete: ${new Date(snapshot.sampledAtMs).toISOString()})`
+      : snapshot.sampledAtMs > 0
+        ? `Sampled at: ${new Date(snapshot.sampledAtMs).toISOString()}`
+        : newestReading > 0
+          ? `Sampled at: ${new Date(newestReading).toISOString()} (partial sample)`
+          : 'Sampled at: pending';
   const lines = [
     `Daemon disk space diagnostics (${snapshot.level})`,
-    snapshot.sampledAtMs > 0
-      ? `Sampled at: ${new Date(snapshot.sampledAtMs).toISOString()}`
-      : 'Sampled at: pending',
+    sampledAtLine,
   ];
   for (const mount of snapshot.mounts) {
     const bytesLine = `${formatDiskBytes(mount.freeBytes)} / ${formatDiskBytes(mount.totalBytes)} (${formatPercent(mount.freeRatio)})`;
@@ -510,8 +526,12 @@ export function formatDiskDiagnosticsText(
         ? `, inodes ${mount.freeInodes} / ${mount.totalInodes} (${formatPercent(mount.freeInodeRatio)})`
         : '';
     const roles = mount.roles.join(', ');
+    const readingAge =
+      mount.sampledAtMs !== undefined && mount.sampledAtMs < newestReading
+        ? ` [last real reading: ${new Date(mount.sampledAtMs).toISOString()}]`
+        : '';
     lines.push(
-      `- [${mount.level}${mount.reason ? `:${mount.reason}` : ''}] ${mount.probePath} (${roles}): ${bytesLine}${inodeLine}`,
+      `- [${mount.level}${mount.reason ? `:${mount.reason}` : ''}] ${mount.probePath}${readingAge} (${roles}): ${bytesLine}${inodeLine}`,
     );
     if (mount.paths.length > 0) {
       lines.push(`  paths: ${mount.paths.join(', ')}`);

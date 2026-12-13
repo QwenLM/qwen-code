@@ -9,6 +9,11 @@ import {
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { AGENT_LOOP_EXPERIMENTAL_SETTINGS } from './settings-schema-agent-loop.js';
+import {
+  DISABLE_ALL_HOOKS_SETTING,
+  DISABLED_HOOKS_SETTING,
+} from './hook-settings.js';
+import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -19,26 +24,24 @@ import type {
   ModelProvidersConfig,
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from '@qwen-code/qwen-code-core/config/clearContextDefaults.js';
 import {
-  ApprovalMode,
-  DEFAULT_MAX_SUBAGENT_DEPTH,
-  GOAL_MAX_ACTIVE_MINUTES_CAP,
-  GOAL_MAX_TURNS_CAP,
-  DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
-  DEFAULT_WEB_SEARCH_TIMEOUT_MS,
-  MAX_WEB_SEARCH_MAX_PER_SESSION,
-  MAX_WEB_SEARCH_TIMEOUT_MS,
-  DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
-  DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES,
-  DEFAULT_STOP_HOOK_BLOCK_CAP,
   DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
-  DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
-  OutputFormat,
-  REASONING_EFFORT_TIERS,
-  SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/config-constants.js';
+import {
+  GOAL_MAX_ACTIVE_MINUTES_CAP,
+  GOAL_MAX_TURNS_CAP,
+} from '@qwen-code/qwen-code-core/config/goal-limits.js';
+import { DEFAULT_MAX_SUBAGENT_DEPTH } from '@qwen-code/qwen-code-core/config/subagent-limits.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { DEFAULT_STOP_HOOK_BLOCK_CAP } from '@qwen-code/qwen-code-core/hooks/stopHookCap.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import * as telemetryLimits from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import * as webSearchLimits from '@qwen-code/qwen-code-core/tools/web-search-constants.js';
+import { DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES } from '@qwen-code/qwen-code-core/utils/qwenIgnoreParser.js';
 import type { CustomTheme } from './custom-theme.js';
 import type { ModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { getLanguageSettingsOptions } from '../i18n/languages.js';
@@ -46,8 +49,8 @@ import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
-
-export const DEFAULT_OPENAI_LOG_RETENTION_DAYS = 7;
+import { DEFAULT_OPENAI_LOG_RETENTION_DAYS } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
+export { DEFAULT_OPENAI_LOG_RETENTION_DAYS };
 
 export type SettingsType =
   | 'boolean'
@@ -272,6 +275,7 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             type: 'string',
             description: 'An optional description of what the hook does.',
           },
+          enabled: { type: 'boolean' },
           timeout: {
             type: 'number',
             description:
@@ -390,7 +394,7 @@ const SETTINGS_SCHEMA = {
         label: 'Max Sessions',
         category: 'Advanced',
         requiresRestart: true,
-        default: 32,
+        default: 128,
         minimum: 0,
         description:
           'Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.',
@@ -1712,8 +1716,8 @@ const SETTINGS_SCHEMA = {
             'Maximum JavaScript string length for each sensitive native OTel span attribute content payload. Default: 1048576 (1 MiB). Maximum: 104857600 (100 MiB). Set lower if your collector or backend rejects large span attributes.',
           type: 'integer',
           minimum: 1,
-          maximum: SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
-          default: DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
+          maximum: telemetryLimits.SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
+          default: telemetryLimits.DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
         },
         resourceAttributes: {
           description:
@@ -2830,23 +2834,7 @@ const SETTINGS_SCHEMA = {
       'the model.',
     showInDialog: false,
     properties: {
-      disabledLevels: {
-        type: 'array',
-        label: 'Disabled Skill Levels',
-        category: 'Advanced',
-        requiresRestart: true,
-        default: undefined as string[] | undefined,
-        description:
-          'Skill discovery levels to skip entirely. Supported levels are ' +
-          'project, user, extension, and bundled. UNION-merged across settings ' +
-          'scopes.',
-        showInDialog: false,
-        mergeStrategy: MergeStrategy.UNION,
-        items: {
-          type: 'string',
-          enum: ['project', 'user', 'extension', 'bundled'],
-        },
-      },
+      ...SKILL_SETTINGS_PROPERTIES,
       disabled: {
         type: 'array',
         label: 'Disabled Skills',
@@ -3273,8 +3261,8 @@ const SETTINGS_SCHEMA = {
             requiresRestart: true,
             default: undefined as number | undefined,
             minimum: 1,
-            maximum: MAX_WEB_SEARCH_TIMEOUT_MS,
-            description: `Total time budget for one web_search call, in milliseconds (default ${DEFAULT_WEB_SEARCH_TIMEOUT_MS}, max ${MAX_WEB_SEARCH_TIMEOUT_MS}; other values fall back to the default). The search agent runs several queries and may open result pages; a search that exceeds the budget returns whatever arrived as a partial result once at least one search call has completed — if the budget expires before the first search call finishes, the tool reports a timeout error instead, because narration with no executed search is not auditable evidence. A per-tool execution cap (QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS) below this budget fires first and discards the partial result; keep it above timeoutMs. Env override: WEB_SEARCH_TIMEOUT_MS.`,
+            maximum: webSearchLimits.MAX_WEB_SEARCH_TIMEOUT_MS,
+            description: `Total time budget for one web_search call, in milliseconds (default ${webSearchLimits.DEFAULT_WEB_SEARCH_TIMEOUT_MS}, max ${webSearchLimits.MAX_WEB_SEARCH_TIMEOUT_MS}; other values fall back to the default). The search agent runs several queries and may open result pages; a search that exceeds the budget returns whatever arrived as a partial result once at least one search call has completed — if the budget expires before the first search call finishes, the tool reports a timeout error instead, because narration with no executed search is not auditable evidence. A per-tool execution cap (QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS) below this budget fires first and discards the partial result; keep it above timeoutMs. Env override: WEB_SEARCH_TIMEOUT_MS.`,
             showInDialog: true,
           },
           maxPerSession: {
@@ -3284,8 +3272,8 @@ const SETTINGS_SCHEMA = {
             requiresRestart: true,
             default: undefined as number | undefined,
             minimum: 1,
-            maximum: MAX_WEB_SEARCH_MAX_PER_SESSION,
-            description: `Maximum web_search calls in one session (default ${DEFAULT_WEB_SEARCH_MAX_PER_SESSION}, max ${MAX_WEB_SEARCH_MAX_PER_SESSION}; other values fall back to the default). The count is shared with subagents and resets when the session changes (/clear, /resume, branching). Once it is reached, further searches are skipped and the model is told to continue with what it has gathered. Env override: WEB_SEARCH_MAX_PER_SESSION.`,
+            maximum: webSearchLimits.MAX_WEB_SEARCH_MAX_PER_SESSION,
+            description: `Maximum web_search calls in one session (default ${webSearchLimits.DEFAULT_WEB_SEARCH_MAX_PER_SESSION}, max ${webSearchLimits.MAX_WEB_SEARCH_MAX_PER_SESSION}; other values fall back to the default). The count is shared with subagents and resets when the session changes (/clear, /resume, branching). Once it is reached, further searches are skipped and the model is told to continue with what it has gathered. Env override: WEB_SEARCH_MAX_PER_SESSION.`,
             showInDialog: true,
           },
           allowedHosts: {
@@ -3327,7 +3315,7 @@ const SETTINGS_SCHEMA = {
             requiresRestart: true,
             default: 0,
             description:
-              'Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback; and daemon ACP late registration, which explicitly reveals and pins create_sub_session.',
+              'Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback. Daemon ACP late registration leaves sub-session tools deferred.',
             showInDialog: true,
             // A percentage of the context window: values above 100 would set a
             // budget larger than the window and unconditionally preload every
@@ -4251,16 +4239,7 @@ const SETTINGS_SCHEMA = {
     },
   },
 
-  disableAllHooks: {
-    type: 'boolean',
-    label: 'Disable All Hooks',
-    category: 'Advanced',
-    requiresRestart: true, // Future enhancement: consider supporting mid-session toggle for better UX
-    default: false,
-    description:
-      'Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled).',
-    showInDialog: false,
-  },
+  disableAllHooks: DISABLE_ALL_HOOKS_SETTING,
 
   enableDelegatedPromptHooks: {
     type: 'boolean',
@@ -4301,6 +4280,7 @@ const SETTINGS_SCHEMA = {
       'Hook event configurations for extending CLI behavior at various lifecycle points.',
     showInDialog: false,
     properties: {
+      disabled: DISABLED_HOOKS_SETTING,
       UserPromptSubmit: {
         type: 'array',
         label: 'Before Agent Hooks',
