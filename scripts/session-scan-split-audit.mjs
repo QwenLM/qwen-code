@@ -1030,7 +1030,10 @@ function useNames(lines, keepAlias = false) {
       if (target) {
         const name = target === 'self' ? prefix.slice(0, -2) : prefix + target;
         const alias =
-          keepAlias && aliasMatch && aliasMatch[1] !== name.split('::').at(-1)
+          keepAlias &&
+          aliasMatch &&
+          aliasMatch[1].replace(/^r#/, '') !==
+            name.split('::').at(-1).replace(/^r#/, '')
             ? aliasMatch[1]
             : null;
         names.add(alias ? `${name} as ${alias}` : name);

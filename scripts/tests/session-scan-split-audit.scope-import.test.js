@@ -105,6 +105,29 @@ describe('session-scan split audit scopes and imports', () => {
       expect(findings(anonymous, named, filename)).toEqual([
         `attribute-stack: item use ${visibility}std::fmt::Debug as _ absent`,
       ]);
+      expect(
+        findings(
+          `${visibility}use std::fs as r#fs;`,
+          `${visibility}use std::fs;`,
+          filename,
+        ),
+      ).toEqual([]);
+      expect(
+        findings(
+          `${visibility}use std::fs;`,
+          `${visibility}use std::fs as r#fs;`,
+          filename,
+        ),
+      ).toEqual([]);
+      expect(
+        findings(
+          `${visibility}use std::fs as r#renamed;`,
+          `${visibility}use std::fs;`,
+          filename,
+        ),
+      ).toEqual([
+        `attribute-stack: item use ${visibility}std::fs as r#renamed absent`,
+      ]);
     }
   });
 
