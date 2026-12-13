@@ -974,10 +974,11 @@ function SingleToolSummary({
   );
 }
 
-function formatCompletedToolSummary(
+export function formatCompletedToolSummary(
   tools: ACPToolCall[],
   t: ReturnType<typeof useI18n>['t'],
   summarizeAgents: boolean,
+  compact = false,
 ): string {
   const agents = summarizeAgents ? tools.filter(isSubAgentToolCall).length : 0;
   if (agents > 0) {
@@ -997,10 +998,13 @@ function formatCompletedToolSummary(
   let todos = 0;
   let askedQuestions = 0;
   let other = 0;
+  let agentCalls = 0;
 
   for (const tool of tools) {
     const name = tool.toolName.toLowerCase();
-    if (isShellToolName(name)) {
+    if (compact && isSubAgentToolCall(tool)) {
+      agentCalls++;
+    } else if (isShellToolName(name)) {
       commands++;
     } else if (
       name === 'edit' ||
@@ -1030,19 +1034,21 @@ function formatCompletedToolSummary(
     }
   }
 
-  const parts = [
-    edited ? t('toolGroup.summary.editedFiles', { count: edited }) : '',
-    commands ? t('toolGroup.summary.ranCommands', { count: commands }) : '',
-    read ? t('toolGroup.summary.readFiles', { count: read }) : '',
-    searched ? t('toolGroup.summary.searched', { count: searched }) : '',
-    todos ? t('toolGroup.summary.updatedTodos', { count: todos }) : '',
-    askedQuestions
-      ? t('toolGroup.summary.askedQuestions', { count: askedQuestions })
-      : '',
-    other ? t('toolGroup.summary.otherTools', { count: other }) : '',
-  ].filter(Boolean);
-
-  return parts.join(' ');
+  const part = (key: string, count: number) =>
+    count &&
+    t(`toolGroup.summary.${key}`, compact ? { count, compact: 1 } : { count });
+  return [
+    part('editedFiles', edited),
+    part('ranCommands', commands),
+    part('readFiles', read),
+    part('searched', searched),
+    part('ranAgents', agentCalls),
+    part('updatedTodos', todos),
+    part('askedQuestions', askedQuestions),
+    part('otherTools', other),
+  ]
+    .filter(Boolean)
+    .join(compact ? ' · ' : ' ');
 }
 
 function getAskUserQuestionCount(tool: ACPToolCall): number {

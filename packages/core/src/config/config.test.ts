@@ -333,7 +333,8 @@ vi.mock('../memory/memoryDiscovery.js', () => ({
   }),
 }));
 
-vi.mock('../memory/store.js', () => ({
+vi.mock('../memory/store.js', async (importActual) => ({
+  ...(await importActual<typeof import('../memory/store.js')>()),
   readAutoMemoryIndexWithStats: vi.fn().mockResolvedValue(null),
   readUserAutoMemoryIndexWithStats: vi.fn().mockResolvedValue(null),
 }));
@@ -10250,6 +10251,32 @@ describe('Server Config (config.ts)', () => {
     expect(config.getAutoMemoryContext()).toBe(emptyCatalog);
   });
 
+  it('surfaces legacy project memory notices through getWarnings and clears resolved divergence', async () => {
+    const config = makeConfig();
+    loadProjectRules();
+    const diverged = {
+      kind: 'diverged' as const,
+      legacyRoot: '/legacy/memory',
+      currentRoot: '/current/memory',
+      message: 'Legacy project memory diverged.',
+    };
+    const readWithNotice = (notice: typeof diverged | null) =>
+      vi
+        .mocked(readAutoMemoryIndexWithStats)
+        .mockImplementationOnce(async (_root, _owner, options) => {
+          options?.onLegacyNotice?.(notice);
+          return null;
+        });
+
+    readWithNotice(diverged);
+    await config.refreshHierarchicalMemory();
+    expect(config.getWarnings()).toContain(diverged.message);
+
+    readWithNotice(null);
+    await config.refreshHierarchicalMemory();
+    expect(config.getWarnings()).not.toContain(diverged.message);
+  });
+
   /**
    * A temp project whose auto-memory base dir is redirected under it, with the
    * managed index directory created; `cleanup` restores env and removes it.
@@ -11263,6 +11290,7 @@ describe('Server Config (config.ts)', () => {
       '.branch.json',
       '.artifacts.json',
       '.goal.json',
+      '.attribution.json',
     ]);
     mockProcessCwd(NEW_DIR);
     existingPaths(...from);

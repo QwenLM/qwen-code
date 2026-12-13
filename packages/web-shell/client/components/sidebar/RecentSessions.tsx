@@ -21,6 +21,8 @@ import {
   readWorkspaceExpanded,
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
+import { SessionList } from './SessionList';
+import type { SessionSort } from './SessionSortMenu';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
@@ -37,7 +39,7 @@ export interface RecentSessionEntry {
 
 export function sortRecentSessions(
   entries: RecentSessionEntry[],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionSort,
 ) {
   const unique = new Map<string, RecentSessionEntry>();
   for (const entry of entries) {
@@ -59,8 +61,8 @@ export function sortRecentSessions(
       ? Number.isFinite(Date.parse(session.lastUserPromptAt ?? ''))
         ? Date.parse(session.lastUserPromptAt!)
         : Number.MIN_SAFE_INTEGER
-      : sortBy === 'recencyAt'
-        ? Date.parse(session.recencyAt ?? session.createdAt ?? '') || 0
+      : sortBy === 'recencyAt' || sortBy === 'createdAt'
+        ? Date.parse(session[sortBy] ?? session.createdAt ?? '') || 0
         : Math.max(
             Date.parse(session.updatedAt ?? '') || 0,
             Date.parse(session.createdAt ?? '') || 0,
@@ -69,6 +71,8 @@ export function sortRecentSessions(
     .sort(
       (a, b) =>
         activity(b.session) - activity(a.session) ||
+        (sortBy === 'createdAt' &&
+          a.session.sessionId.localeCompare(b.session.sessionId)) ||
         JSON.stringify([a.workspaceCwd, a.session.sessionId]).localeCompare(
           JSON.stringify([b.workspaceCwd, b.session.sessionId]),
         ),
@@ -79,7 +83,7 @@ export function sortRecentSessions(
 async function readRecentPage(
   load: (cursor?: string) => Promise<DaemonSessionListPage>,
   workspaceCwd?: string,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionSort,
   isDisposed?: () => boolean,
 ): Promise<RecentSessionEntry[]> {
   let cursor: string | undefined;
@@ -99,7 +103,27 @@ async function readRecentPage(
       cursor = undefined;
     }
   } while (cursor && sortRecentSessions(entries, sortBy).length < LIMIT);
-  return sortRecentSessions(entries, sortBy);
+  return entries;
+}
+
+function collectAmbiguousScopes(
+  entries: readonly RecentSessionEntry[],
+): ReadonlyMap<string, ReadonlySet<string | undefined>> {
+  const scopesById = new Map<string, Set<string | undefined>>();
+  for (const entry of entries) {
+    const id = entry.session.sessionId;
+    let scopes = scopesById.get(id);
+    if (!scopes) {
+      scopes = new Set();
+      scopesById.set(id, scopes);
+    }
+    scopes.add(entry.workspaceCwd);
+  }
+  const ambiguous = new Map<string, ReadonlySet<string | undefined>>();
+  for (const [id, scopes] of scopesById) {
+    if (scopes.size >= 2) ambiguous.set(id, scopes);
+  }
+  return ambiguous;
 }
 
 function isBatchCatalogUnsupportedError(error: unknown): boolean {
@@ -180,7 +204,7 @@ async function readBatchedWorkspacePages(
   client: DaemonClient,
   cwds: readonly string[],
   workspaceOptions: Omit<DaemonSessionListPageOptions, 'cursor' | 'liveOnly'>,
-  sortBy: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | undefined,
+  sortBy: SessionSort | undefined,
   pageCache: BatchCatalogPageCache,
   onBatchUnsupported: () => void,
   readSingleWorkspace: (cwd: string) => Promise<RecentSessionEntry[]>,
@@ -371,7 +395,6 @@ async function readBatchedWorkspacePages(
             state.seenCursors.has(nextCursor) ||
             sorted.length >= LIMIT
           ) {
-            state.entries = sorted;
             state.done = true;
           } else {
             state.seenCursors.add(nextCursor);
@@ -398,7 +421,7 @@ async function readBatchedWorkspacePages(
 }
 
 interface RecentSessionsProps {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionSort;
   client: DaemonClient;
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
@@ -419,7 +442,7 @@ interface RecentSessionsProps {
   refreshPaused?: boolean;
   onNewSession: () => void;
   newSessionDisabled: boolean;
-  renderSession: (entry: RecentSessionEntry) => ReactNode;
+  renderSession: (entry: RecentSessionEntry, ambiguousId: boolean) => ReactNode;
   onVisibleRowsChange?: (keys: string) => void;
 }
 
@@ -451,6 +474,9 @@ export function RecentSessions({
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
   const [entries, setEntries] = useState<RecentSessionEntry[]>([]);
+  const [ambiguousScopes, setAmbiguousScopes] = useState<
+    ReadonlyMap<string, ReadonlySet<string | undefined>>
+  >(() => new Map());
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -474,6 +500,7 @@ export function RecentSessions({
   useEffect(() => {
     batchPageCacheRef.current.clear();
     setEntries([]);
+    setAmbiguousScopes(new Map());
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
   }, [
@@ -646,6 +673,7 @@ export function RecentSessions({
           anyFailed = results.some((result) => result.status === 'rejected');
         }
         if (disposed) return;
+        setAmbiguousScopes(collectAmbiguousScopes(allEntries));
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
         setLoading(false);
@@ -729,6 +757,18 @@ export function RecentSessions({
       ? includeStandalone
       : workspaceCwds.has(entry.workspaceCwd),
   );
+  const isAmbiguousEntry = (entry: RecentSessionEntry): boolean => {
+    const scopes = ambiguousScopes.get(entry.session.sessionId);
+    if (!scopes) return false;
+    let activeScopes = 0;
+    for (const cwd of scopes) {
+      if (cwd === undefined ? includeStandalone : workspaceCwds.has(cwd)) {
+        activeScopes += 1;
+        if (activeScopes >= 2) return true;
+      }
+    }
+    return false;
+  };
   // Count renderable rows, not raw entries: renderSession returns null for
   // entries this list does not draw (e.g. an optimistically pinned session),
   // and the expand label must promise only rows the click actually reveals.
@@ -736,7 +776,7 @@ export function RecentSessions({
     ? scopedEntries
         .map((entry) => ({
           key: JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
-          node: renderSession(entry),
+          node: renderSession(entry, isAmbiguousEntry(entry)),
         }))
         .filter((row) => row.node !== null)
     : [];
@@ -789,7 +829,7 @@ export function RecentSessions({
         </div>
       </div>
       {expanded && (
-        <div className={styles.pinnedSessionList}>
+        <SessionList className={styles.pinnedSessionList} scope={sortBy}>
           {failed && (
             <button
               className={styles.retry}
@@ -831,7 +871,7 @@ export function RecentSessions({
               })}
             </button>
           )}
-        </div>
+        </SessionList>
       )}
     </section>
   );
