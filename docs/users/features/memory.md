@@ -161,6 +161,15 @@ is opted out (matched case-insensitively); nested directories such as
 `archive/`, so background maintenance will not overwrite, edit, or delete
 archived files.
 
+Moving files into or out of `archive/` by hand does not rewrite the generated
+`MEMORY.md`; the index is regenerated the next time Qwen writes memory in that
+scope (automatic extraction, `/remember`, `/forget`, or a `/dream` run that
+changed something). `/forget` does not scan `archive/` — to delete an archived
+memory permanently, remove the file itself, and to restore one, move it back
+out. Archiving is not a tombstone either: automatic extraction and `/remember`
+do not consult archived files, so a fact still under discussion may be saved
+again as a new active topic.
+
 If a large `MEMORY.md` catalog is triggering the always-on context warning, you
 can also enable [structured recall](#structured-recall-opt-in)
 (`memory.enableStructuredRecall: true`) so the flat catalog is no longer loaded
