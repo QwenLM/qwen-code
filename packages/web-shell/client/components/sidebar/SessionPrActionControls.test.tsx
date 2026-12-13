@@ -552,4 +552,113 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
       expectedHeadSha: 'a'.repeat(40),
     });
   });
+
+  it('finishes multi-review dismissal even when the first dismissal refreshes parent pr and prActions props', async () => {
+    const initialPr = makePr();
+    const container = document.createElement('div');
+    const portalRoot = document.createElement('div');
+    document.body.append(container, portalRoot);
+    const root = createRoot(container);
+    roots.push(root);
+
+    const dismissedIds: string[] = [];
+    const listBlockingReviews = vi.fn(async () => ({
+      state: 'open' as const,
+      headSha: 'b'.repeat(40),
+      reviews: [
+        { id: '201', author: 'bot-a', submittedAt: '2026-12-13T10:00:00Z' },
+        { id: '202', author: 'human-b', submittedAt: '2026-12-13T11:00:00Z' },
+      ],
+    }));
+
+    const renderWithProps = (
+      currentPr: DaemonSessionPrInfo,
+      handlers: SessionPrActionHandlers,
+    ) => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <SessionDetailsTooltip
+              session={makeSession(currentPr)}
+              label="Fix PR follow-ups"
+              time="just now"
+              completedUnread={false}
+              openOnClick
+              prActions={handlers}
+            >
+              <button type="button" data-test-trigger="">
+                Open PR details
+              </button>
+            </SessionDetailsTooltip>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    };
+
+    const makeFreshHandlers = (): SessionPrActionHandlers => ({
+      updateBranch: vi.fn(async () => ({ updated: true, message: 'ok' })),
+      listBlockingReviews,
+      dismissReview: vi.fn(async (_pr, reviewId) => {
+        dismissedIds.push(reviewId);
+        // Simulate catalog refresh replacing both `pr` and `prActions` object identities mid-batch.
+        const nextPr = makePr({
+          activity: {
+            observedAt: `2026-12-13T11:4${dismissedIds.length}:00Z`,
+            headSha: 'b'.repeat(40),
+            mergeStateStatus: 'clean',
+            reviewDecision:
+              dismissedIds.length >= 2 ? 'approved' : 'changes_requested',
+          },
+        });
+        renderWithProps(nextPr, makeFreshHandlers());
+        return { dismissed: true, reviewId, pr: nextPr };
+      }),
+    });
+
+    act(() => renderWithProps(initialPr, makeFreshHandlers()));
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-dismiss-review="${initialPr.url}"]`,
+        )!
+        .click();
+    });
+
+    const checkboxes = portalRoot.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-blocking-review] [role="checkbox"]',
+    );
+    act(() => {
+      checkboxes[0]!.click();
+      checkboxes[1]!.click();
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-dismiss-reason-preset="sidebar.sessionPrDismissReviewPresetAddressed"]',
+        )!
+        .click();
+    });
+
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-dismiss-review-submit]',
+        )!
+        .click();
+    });
+
+    expect(dismissedIds).toEqual(['201', '202']);
+    expect(listBlockingReviews).toHaveBeenCalledTimes(1);
+    expect(
+      portalRoot.querySelector('[data-web-shell-dismiss-review-dialog="42"]'),
+    ).toBeNull();
+    expect(
+      portalRoot.querySelector(
+        '[data-web-shell-session-pr-action-feedback="success"]',
+      )?.textContent,
+    ).toContain('Dismissed 2 reviews.');
+  });
 });

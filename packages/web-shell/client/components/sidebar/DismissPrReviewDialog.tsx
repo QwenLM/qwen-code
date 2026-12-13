@@ -68,17 +68,27 @@ export function DismissPrReviewDialog({
   const [reviewErrors, setReviewErrors] = useState<
     Readonly<Record<string, string>>
   >({});
+  const sessionEpochRef = useRef(0);
   const loadGenRef = useRef(0);
+  const prRef = useRef(pr);
+  const prActionsRef = useRef(prActions);
+  prRef.current = pr;
+  prActionsRef.current = prActions;
 
   const loadReviews = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     const gen = ++loadGenRef.current;
     setLoading(true);
     setLoadError(undefined);
     setSubmitSummaryError(undefined);
     setReviewErrors({});
     try {
-      const result = await prActions.listBlockingReviews(pr);
-      if (loadGenRef.current !== gen) return;
+      const result = await prActionsRef.current.listBlockingReviews(
+        prRef.current,
+      );
+      if (sessionEpochRef.current !== epoch || loadGenRef.current !== gen) {
+        return;
+      }
       setData(result);
       setReviews(result.reviews);
       setSelectedIds(
@@ -87,29 +97,40 @@ export function DismissPrReviewDialog({
           : new Set(),
       );
     } catch (error) {
-      if (loadGenRef.current !== gen) return;
+      if (sessionEpochRef.current !== epoch || loadGenRef.current !== gen) {
+        return;
+      }
       setLoadError(extractPrActionErrorMessage(error));
     } finally {
-      if (loadGenRef.current === gen) {
+      if (sessionEpochRef.current === epoch && loadGenRef.current === gen) {
         setLoading(false);
       }
     }
-  }, [pr, prActions]);
+  }, []);
 
   useEffect(() => {
+    const nextEpoch = ++sessionEpochRef.current;
     if (!open) {
-      loadGenRef.current += 1;
       setSubmitting(false);
       setSubmitSummaryError(undefined);
       setReviewErrors({});
-      return;
+      return () => {
+        if (sessionEpochRef.current === nextEpoch) {
+          sessionEpochRef.current += 1;
+        }
+      };
     }
     setReason('');
     setData(undefined);
     setReviews([]);
     setSelectedIds(new Set());
     void loadReviews();
-  }, [open, loadReviews]);
+    return () => {
+      if (sessionEpochRef.current === nextEpoch) {
+        sessionEpochRef.current += 1;
+      }
+    };
+  }, [open, pr.url, loadReviews]);
 
   const toggleReview = (reviewId: string, checked: boolean) => {
     setSelectedIds((current) => {
@@ -133,7 +154,7 @@ export function DismissPrReviewDialog({
     const targets = reviews.filter((review) => selectedIds.has(review.id));
     if (targets.length === 0) return;
 
-    const gen = loadGenRef.current;
+    const epoch = sessionEpochRef.current;
     setSubmitting(true);
     setSubmitSummaryError(undefined);
     setReviewErrors({});
@@ -144,17 +165,21 @@ export function DismissPrReviewDialog({
 
     for (const target of targets) {
       try {
-        const res = await prActions.dismissReview(pr, target.id, trimmedReason);
-        if (loadGenRef.current !== gen) return;
+        const res = await prActionsRef.current.dismissReview(
+          prRef.current,
+          target.id,
+          trimmedReason,
+        );
+        if (sessionEpochRef.current !== epoch) return;
         dismissedIds.add(target.id);
         if (res.pr) latestPr = res.pr;
       } catch (error) {
-        if (loadGenRef.current !== gen) return;
+        if (sessionEpochRef.current !== epoch) return;
         nextErrors[target.id] = extractPrActionErrorMessage(error);
       }
     }
 
-    if (loadGenRef.current !== gen) return;
+    if (sessionEpochRef.current !== epoch) return;
     setSubmitting(false);
 
     if (dismissedIds.size > 0) {

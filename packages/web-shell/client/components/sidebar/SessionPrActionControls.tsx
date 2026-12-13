@@ -6,7 +6,7 @@ import {
   ShieldCheckIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import type { PrAttention } from '../../utils/prAttention';
+import type { PrAttentionState } from '../../utils/prAttention';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -34,7 +34,7 @@ export interface SessionPrRowActionsProps {
   sessionId: string;
   catalogPr: DaemonSessionPrInfo;
   pr: DaemonSessionPrInfo;
-  attention: PrAttention;
+  attention: PrAttentionState;
   prActions?: SessionPrActionHandlers;
   readOnly?: boolean;
   actionTabIndex?: number;
