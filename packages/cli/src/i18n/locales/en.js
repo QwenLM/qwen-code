@@ -286,6 +286,8 @@ export default {
   'toolDisplayName.AutofixPr': 'toolDisplayName.AutofixPr',
   'toolDisplayName.LoopWakeup': 'toolDisplayName.LoopWakeup',
   'toolDisplayName.CreateSubSession': 'toolDisplayName.CreateSubSession',
+  'toolDisplayName.ListSubSessions': 'toolDisplayName.ListSubSessions',
+  'toolDisplayName.WaitSubSessions': 'toolDisplayName.WaitSubSessions',
   'toolDisplayName.ListAgents': 'toolDisplayName.ListAgents',
   'toolDisplayName.TaskCreate': 'toolDisplayName.TaskCreate',
   'toolDisplayName.TaskUpdate': 'toolDisplayName.TaskUpdate',
@@ -2858,6 +2860,8 @@ export default {
     'Unable to check for updates: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Update successful! The new version will be used on your next run.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'An update is already in progress. Restart Qwen Code when it finishes.',
   'Update downloaded. It will be applied after you exit this session.':
     'Update downloaded. It will be applied after you exit this session.',
   'Update failed: {{error}}': 'Update failed: {{error}}',

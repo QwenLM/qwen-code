@@ -6,9 +6,11 @@
 
 import { defineConfig } from 'vitest/config';
 import path from 'node:path';
+import { linuxUnitSequence } from '../../scripts/ci/linux-unit-sequencer.js';
 
 export default defineConfig({
   test: {
+    sequence: linuxUnitSequence,
     // Raise the per-test ceiling above vitest's 5s default: the self-hosted
     // CI runners are heavily oversubscribed, and I/O-
     // or WASM-load-bound tests (e.g. the web-tree-sitter lazy runtime, tar
