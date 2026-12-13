@@ -549,7 +549,19 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
     fs.writeFileSync(path.join(dir, 'custom.keep'), 'hello');
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '32');
 
-    const execSpy = vi.fn();
+    // Must invoke the callback: a bare vi.fn() leaves the exec promise pending
+    // and the boundary capture below would hang instead of falling back.
+    const execSpy = vi.fn(
+      (
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(new Error('helper unavailable'), '', '');
+        return {};
+      },
+    );
     setSessionScannerExecFileForTesting(
       execSpy as unknown as SessionScannerExecFile,
     );
@@ -562,6 +574,21 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
     );
     expect(small.kind).toBe('fingerprinted');
     expect(execSpy).not.toHaveBeenCalled();
+
+    // Exactly at the threshold must offload. Without this a `>` comparison
+    // survives every other case: the below-threshold arm stays on JS either
+    // way and the parity arm sits well above the boundary.
+    const relevant =
+      small.kind === 'fingerprinted' ? small.fingerprint.relevantFiles.size : 0;
+    expect(relevant).toBeGreaterThan(0);
+    vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', String(relevant));
+    await captureCatalogDirStateAsync(
+      dir,
+      isSessionCatalogRelevantFilename,
+      50,
+    );
+    expect(execSpy).toHaveBeenCalledTimes(1);
+    execSpy.mockClear();
 
     // Above threshold (0), but custom predicate: must stay on JS track.
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
