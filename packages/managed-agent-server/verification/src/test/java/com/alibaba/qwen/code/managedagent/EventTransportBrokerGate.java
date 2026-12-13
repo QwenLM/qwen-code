@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Att
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.event.CompositeCommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.event.EventTransportConsumer;
+import com.alibaba.qwen.code.managedagent.event.MaterializePassTrigger;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
 import com.alibaba.qwen.code.managedagent.event.TransportWakeActivator;
 import com.alibaba.qwen.code.managedagent.event.TransportWakeActivator.Outcome;
@@ -48,6 +49,7 @@ import org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
@@ -509,7 +511,8 @@ class EventTransportBrokerGate {
         String session = session("ACTIVE");
         SessionEventHub flagOffHub = new SessionEventHub();
         CompositeCommittedEventPublisher flagOff =
-                new CompositeCommittedEventPublisher(flagOffHub, List.of());
+                new CompositeCommittedEventPublisher(flagOffHub,
+                        unstartedTrigger(), List.of());
         List<Long> onPublish = new ArrayList<>();
         List<Long> offPublish = new ArrayList<>();
         List<Long> onDelivery = new ArrayList<>();
@@ -592,7 +595,8 @@ class EventTransportBrokerGate {
         String session = session("ACTIVE");
         SessionEventHub flagOffHub = new SessionEventHub();
         CompositeCommittedEventPublisher flagOff =
-                new CompositeCommittedEventPublisher(flagOffHub, List.of());
+                new CompositeCommittedEventPublisher(flagOffHub,
+                        unstartedTrigger(), List.of());
         int rounds = 300;
         List<Long> onPublish = new ArrayList<>();
         List<Long> offPublish = new ArrayList<>();
@@ -1127,5 +1131,12 @@ class EventTransportBrokerGate {
                 + " ma_event_stream WHERE tenant_id = ? AND session_id = ? AND"
                 + " stream_kind = 'SESSION' AND stream_id = ''",
                 Long.class, TENANT, session);
+    }
+
+    // Never started, so it only records commits: this gate drives
+    // materialization itself.
+    private static MaterializePassTrigger unstartedTrigger() {
+        return new MaterializePassTrigger(new ThreadPoolTaskScheduler(),
+                Duration.ofMillis(100), Duration.ZERO);
     }
 }

@@ -2161,7 +2161,8 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
     });
 
     await expect(workspace).toBeVisible({ timeout: 10_000 });
-    const idleEditingHeight = (await editingKeys.boundingBox())!.height;
+    const idleEditingHeight = (await editingKeys.boundingBox())?.height;
+    if (width < 460) await expect(editingKeys).toBeHidden();
 
     const workspaceBeforeTap = (await workspace.boundingBox())!;
     expect(workspaceBeforeTap.height).toBeGreaterThanOrEqual(44);
@@ -2242,9 +2243,13 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
     await textarea.tap();
     await expect(keyboard).toBeVisible();
     const focusedEditingHeight = (await editingKeys.boundingBox())!.height;
-    expect(
-      Math.abs(focusedEditingHeight - idleEditingHeight),
-    ).toBeLessThanOrEqual(1);
+    if (width >= 460) {
+      expect(
+        Math.abs(focusedEditingHeight - idleEditingHeight!),
+      ).toBeLessThanOrEqual(1);
+    } else {
+      expect(focusedEditingHeight).toBeGreaterThan(0);
+    }
 
     await expectInlineEditingKeysUsable(actions, editingKeys, width);
 
