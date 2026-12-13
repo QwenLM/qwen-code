@@ -199,6 +199,67 @@ describe('session-attribution-sidecar recording', () => {
       ).toBe(false);
     });
 
+    it('retries an identical managed snapshot after a synchronous append failure', async () => {
+      const config = makeConfig();
+      const recorder = new ChatRecordingService(config, undefined, true);
+      const written: ChatRecord[] = [];
+      const sink: ManagedSessionRecordWriter = {
+        canCarry: () => true,
+        write: vi.fn(async (record: ChatRecord) => {
+          written.push(record);
+        }),
+        project: vi.fn(async () => []),
+        stopAdvancing: vi.fn(async () => {}),
+        logSize: () => 0,
+        commitProof: () =>
+          ({
+            kind: 'managed',
+            logSize: 0,
+            lastCommittedSeq: 0,
+            activationEpoch: 1,
+            headSha256: '0'.repeat(64),
+          }) as unknown as ReturnType<
+            ManagedSessionRecordWriter['commitProof']
+          >,
+      };
+      const fakeLease = {
+        sessionId: SESSION_ID,
+        ownerId: 'owner-1',
+        transcriptPath: path.join(chatsDir, `${SESSION_ID}.jsonl`),
+        isReleased: false,
+        appendJsonLine: vi.fn(async () => {}),
+        assertOwnedAndUnchanged: vi.fn(async () => {}),
+        release: vi.fn(async () => {}),
+        sealForHandoff: vi.fn(async () => {}),
+      } as unknown as SessionWriterLease;
+      recorder.bindManagedSink(sink);
+      recorder.activate(fakeLease);
+
+      const append = vi
+        .spyOn(
+          recorder as unknown as { appendRecord: (r: ChatRecord) => unknown },
+          'appendRecord',
+        )
+        .mockImplementationOnce(() => {
+          throw new Error('sync append failure');
+        });
+      try {
+        recorder.recordAttributionSnapshot(makeSnapshot(7));
+        await recorder.flush();
+        expect(written).toHaveLength(0);
+
+        // Same bytes: the dedup key must not have been committed by the
+        // attempt that threw before the record was appended.
+        recorder.recordAttributionSnapshot(makeSnapshot(7));
+        await recorder.flush();
+      } finally {
+        append.mockRestore();
+        await recorder.close();
+      }
+      expect(written.map((r) => r.subtype)).toEqual(['attribution_snapshot']);
+      expect(written[0].systemPayload).toEqual({ snapshot: makeSnapshot(7) });
+    });
+
     it('drops the sidecar on rewind so resume cannot restore the pre-rewind state', async () => {
       const recorder = new ChatRecordingService(makeConfig(), undefined, false);
       const sidecarPath = sessionAttributionSidecarPath(chatsDir, SESSION_ID);
