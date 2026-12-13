@@ -29,7 +29,7 @@ import type { Config, MCPServerConfig } from '../config/config.js';
 import { BUNDLED_GENERATED_UI_URI } from '../config/generated-ui.js';
 import { truncateToolOutput } from './truncation.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { improveMcpNonJsonRpcError } from './mcp-client.js';
+import { improveMcpNonJsonRpcError } from './mcp-non-jsonrpc-capture.js';
 import {
   clampInlineMediaPart,
   getMaxInlineMediaBytes,
