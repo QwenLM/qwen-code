@@ -45,10 +45,14 @@ import {
   collectResidentMemoryBodies,
   formatMicrocompactionLog,
   microcompactHistory,
-  type MicrocompactMeta,
   type MicrocompactOptions,
-  type ModelPruneRejection,
 } from '../services/microcompaction/microcompact.js';
+import {
+  applyMicrocompactionResult,
+  disarmFileReadCacheAfterEviction,
+  pruneModelToolResult,
+  type ModelPruneOutcome,
+} from './microcompaction-apply.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
 import {
   EXTRACT_TAIL_ENTRIES,
@@ -251,7 +255,6 @@ import {
   runUserPromptSubmit,
   type UserPromptSubmitDecision,
 } from '../hooks/user-prompt-submit.js';
-import fsPromises from 'node:fs/promises';
 import { MessageDisplayDispatcher } from './message-display-dispatcher.js';
 
 // IDE integration
@@ -3827,32 +3830,6 @@ export class LlmClient {
     }
   }
 
-  private async applyMicrocompactionResult(
-    targetChat: LlmChat,
-    historyBefore: Content[],
-    historyAfter: Content[],
-    meta: MicrocompactMeta,
-    logTag: string,
-    recordToTranscript: boolean,
-  ): Promise<void> {
-    if (recordToTranscript) {
-      this.config
-        .getChatRecordingService()
-        ?.recordMicrocompaction(historyBefore, historyAfter);
-    }
-    // setHistory conservatively clears loaded-skill tracking.
-    targetChat.setHistory(historyAfter, targetChat.getCompletedToolCallIds());
-    await this.disarmFileReadCacheAfterEviction(meta, logTag);
-    const memoryManager = this.config.getMemoryManager();
-    if (meta.unresolvedEvictedMemoryBodies > 0) {
-      memoryManager.markAllMemoryBodiesEvictedFromHistory();
-    } else {
-      memoryManager.markMemoryBodiesEvictedFromHistory(
-        meta.evictedMemoryBodies ?? [],
-      );
-    }
-  }
-
   private async microcompactHistoryBeforeSend(
     lastCompletionTimestamp: number | null,
     opts?: MicrocompactOptions,
@@ -3879,7 +3856,8 @@ export class LlmClient {
       const m = mcResult.meta;
       const changed = m.tokensSaved > 0;
       if (changed) {
-        await this.applyMicrocompactionResult(
+        await applyMicrocompactionResult(
+          this.config,
           this.getChat(),
           history,
           mcResult.history,
@@ -3899,82 +3877,21 @@ export class LlmClient {
   }
 
   /**
-   * Model-initiated single-call microcompaction: replaces one current-turn
-   * tool result with a concise one-line summary via the shared reclamation
-   * path so transcript recording, file-read cache disarming, and memory-body
-   * eviction tracking stay consistent with automatic microcompaction.
+   * Model-initiated single-call microcompaction; the reclamation sequence it
+   * shares with automatic microcompaction lives in microcompaction-apply.ts.
    */
-  async pruneToolResult(
+  pruneToolResult(
     callId: string,
     summary: string,
     opts?: { chat?: LlmChat },
-  ): Promise<{
-    pruned: boolean;
-    callId: string;
-    replacementText?: string;
-    tokensSaved?: number;
-    rejection?: ModelPruneRejection;
-  }> {
-    const trimmedCallId = callId.trim();
-    const mainChat = this.isInitialized() ? this.getChat() : undefined;
-    const targetChat = opts?.chat ?? mainChat;
-    if (!targetChat) {
-      return {
-        pruned: false,
-        callId: trimmedCallId,
-        rejection: {
-          reason: 'not_found',
-          message: 'No active conversation history is available to prune.',
-        },
-      };
-    }
-
-    const projectRoot = this.config.getProjectRoot();
-    const targetDir = this.config.getTargetDir?.() ?? projectRoot;
-    const owner = this.config.getProjectMemoryOwner?.();
-    const history = targetChat.getHistoryShallow?.() ?? targetChat.getHistory();
-    const mcResult = microcompactHistory(
-      history,
-      null,
-      this.config.getClearContextOnIdle(),
-      {
-        modelPrune: {
-          callId: trimmedCallId,
-          summary,
-        },
-        preserveReadFileResult: (filePath) =>
-          isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
-      },
+  ): Promise<ModelPruneOutcome> {
+    return pruneModelToolResult(
+      this.config,
+      () => (this.isInitialized() ? this.getChat() : undefined),
+      callId,
+      summary,
+      opts,
     );
-    // `meta` is absent only when the plan rejected the target; a prune that
-    // applied but estimated zero savings is still a prune.
-    if (!mcResult.meta) {
-      return {
-        pruned: false,
-        callId: trimmedCallId,
-        rejection: mcResult.pruneRejection ?? {
-          reason: 'not_found',
-          message: `Tool result "${trimmedCallId}" could not be pruned.`,
-        },
-      };
-    }
-
-    const isMainChat = mainChat !== undefined && targetChat === mainChat;
-    await this.applyMicrocompactionResult(
-      targetChat,
-      history,
-      mcResult.history,
-      mcResult.meta,
-      'model-prune',
-      isMainChat,
-    );
-    debugLogger.info(formatMicrocompactionLog(mcResult.meta));
-    return {
-      pruned: true,
-      callId: mcResult.meta.prunedCallId ?? trimmedCallId,
-      replacementText: mcResult.meta.replacementText,
-      tokensSaved: mcResult.meta.tokensSaved,
-    };
   }
 
   private restoreMemoryBodyStateFromHistory(): void {
@@ -6891,73 +6808,6 @@ export class LlmClient {
   }
 
   /**
-   * Surgically disarm FileReadCache entries for files evicted by
-   * microcompaction. Falls back to a blanket clear() when a blanked read has
-   * no path or worker invalidation fails. Local path-resolution failures target
-   * only that path so one ghost file does not wipe unrelated cache entries.
-   *
-   * Shared by pre-send microcompaction and /compress-fast.
-   */
-  private async disarmFileReadCacheAfterEviction(
-    meta: MicrocompactMeta,
-    logTag: string,
-  ): Promise<void> {
-    const fileReadCache = this.config.getFileReadCache();
-    if (meta.unresolvedEvictedReads > 0) {
-      debugLogger.debug(
-        `[FILE_READ_CACHE] clear after ${logTag} ` +
-          `(${meta.unresolvedEvictedReads} unresolved blanked read(s))`,
-      );
-      fileReadCache.clear();
-      return;
-    }
-    if (meta.evictedReadPaths.length === 0) {
-      return;
-    }
-    const executionEnvironment = this.config.getExecutionEnvironment();
-    if (executionEnvironment) {
-      try {
-        await executionEnvironment.invalidateReadCache(meta.evictedReadPaths);
-      } catch (error) {
-        fileReadCache.clear();
-        debugLogger.warn(
-          'Execution cache invalidation after compression failed',
-          error,
-        );
-      }
-      return;
-    }
-    const statResults = await Promise.all(
-      meta.evictedReadPaths.map((p) =>
-        fsPromises.stat(p).catch(() => undefined),
-      ),
-    );
-    let usedPathFallback = false;
-    for (let i = 0; i < meta.evictedReadPaths.length; i++) {
-      const stats = statResults[i];
-      if (stats && fileReadCache.markReadEvictedFromHistory(stats)) {
-        continue;
-      }
-      const evictedPath = meta.evictedReadPaths[i];
-      if (evictedPath) {
-        fileReadCache.invalidateByPath(evictedPath);
-        usedPathFallback = true;
-      }
-    }
-    if (usedPathFallback) {
-      debugLogger.debug(
-        `[FILE_READ_CACHE] disarmed fast-path by path for ` +
-          `${meta.evictedReadPaths.length} file(s) after ${logTag}`,
-      );
-    } else {
-      debugLogger.debug(
-        `[FILE_READ_CACHE] disarmed fast-path for ` +
-          `${meta.evictedReadPaths.length} file(s) after ${logTag}`,
-      );
-    }
-  }
-
-  /**
    * Fast, rule-based compression without any LLM side-query.
    * Delegates to {@link LlmChat.compressFast} and handles post-compression
    * FileReadCache disarming.
@@ -6971,7 +6821,8 @@ export class LlmClient {
 
     this.config.getCodeModeSession?.()?.markCompacted();
     if (microcompactMeta) {
-      await this.disarmFileReadCacheAfterEviction(
+      await disarmFileReadCacheAfterEviction(
+        this.config,
         microcompactMeta,
         'compress-fast',
       );
