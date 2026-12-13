@@ -29,8 +29,20 @@ const coreMocks = vi.hoisted(() => ({
 // the test stays a pure unit on the `recordRequest` seam.
 // `withDaemonRequestSpan` just runs the wrapped fn (which registers the res
 // listeners and calls next()).
-vi.mock('@qwen-code/qwen-code-core', () => ({
-  ...coreMocks,
+vi.mock('@qwen-code/qwen-code-core/telemetry/daemon-metrics.js', () => ({
+  recordDaemonHttpRequest: coreMocks.recordDaemonHttpRequest,
+}));
+vi.mock('@qwen-code/qwen-code-core/telemetry/daemon-tracing.js', () => ({
+  emitDaemonLog: coreMocks.emitDaemonLog,
+  extractDaemonHttpTraceContext: coreMocks.extractDaemonHttpTraceContext,
+  extractInboundTraceId: coreMocks.extractInboundTraceId,
+  hashDaemonWorkspace: coreMocks.hashDaemonWorkspace,
+  recordDaemonError: coreMocks.recordDaemonError,
+  recordDaemonHttpResponse: coreMocks.recordDaemonHttpResponse,
+  withDaemonRequestSpan: coreMocks.withDaemonRequestSpan,
+}));
+vi.mock('@qwen-code/qwen-code-core/telemetry/sdk.js', () => ({
+  isTelemetrySdkInitialized: coreMocks.isTelemetrySdkInitialized,
 }));
 
 import {
@@ -1311,19 +1323,19 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
 describe('legacy session telemetry route catalog', () => {
   // MCP App calls, attachment uploads, the batch live-state snapshot, Mod rows,
   // restart recovery snapshots, shell runtime, worktree, message group,
-  // title suggestion, and Generated UI state and retirement routes resolve
-  // ownership in the handler, preserving the two pre-resolved routes.
-  it('contains 101 unique routes with the audited 99/2 attribution split', () => {
+  // streaming search, title suggestion, and Generated UI state and retirement
+  // routes resolve ownership in the handler, preserving two pre-resolved routes.
+  it('contains 102 unique routes with the audited 100/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(101);
-    expect(new Set(keys).size).toBe(101);
+    expect(keys).toHaveLength(102);
+    expect(new Set(keys).size).toBe(102);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(99);
+    ).toHaveLength(100);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',

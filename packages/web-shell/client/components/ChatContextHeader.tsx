@@ -2,17 +2,25 @@ import type { ReactNode } from 'react';
 import {
   CalendarClockIcon,
   CornerUpLeftIcon,
+  EllipsisIcon,
   FolderClosedIcon,
   GaugeIcon,
   LayoutListIcon,
   LayersIcon,
   PackageIcon,
   PanelRightIcon,
+  SquarePenIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { formatCountdown } from './dialogs/scheduledTasksSchedule';
 import styles from './ChatContextHeader.module.css';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from './ui/dropdown-menu';
 import {
   Tooltip,
   TooltipContent,
@@ -124,6 +132,9 @@ interface ChatContextHeaderProps {
   scheduledTaskNextRunAt?: number | null;
   /** Opens the environment panel's scheduled-tasks section; hidden when omitted. */
   onOpenScheduledTasks?: () => void;
+  /** Starts a new session directly from the header (mobile session view). */
+  onNewSession?: () => void;
+  compactActions?: boolean;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
 }
@@ -153,9 +164,26 @@ export function ChatContextHeader({
   scheduledTaskActiveCount,
   scheduledTaskNextRunAt,
   onOpenScheduledTasks,
+  onNewSession,
+  compactActions,
   renderLeadingAction,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
+  const panels = [
+    {
+      icon: LayersIcon,
+      label: t('contextUsage.title'),
+      open: onOpenContextUsage,
+    },
+    { icon: GaugeIcon, label: t('tokenUsage.open'), open: onOpenTokenUsage },
+    {
+      icon: PanelRightIcon,
+      label: t('chatHeader.toggleRightPanel'),
+      open: rightPanelAvailable ? onToggleRightPanel : undefined,
+      pressed: rightPanelOpen,
+      className: 'rtl:-scale-x-100',
+    },
+  ].filter((panel) => panel.open);
   const hasActiveScheduledCountdown =
     Boolean(onOpenScheduledTasks) &&
     (scheduledTaskCount ?? 0) > 0 &&
@@ -292,6 +320,18 @@ export function ChatContextHeader({
       )}
       <div className={styles.actions}>
         {renderLeadingAction?.(styles.action)}
+        {onNewSession && (
+          <button
+            type="button"
+            className={styles.action}
+            data-testid="chat-header-new-session"
+            aria-label={t('sidebar.newChat')}
+            title={t('sidebar.newChat')}
+            onClick={onNewSession}
+          >
+            <SquarePenIcon />
+          </button>
+        )}
         {environmentAvailable && (
           <button
             type="button"
@@ -312,39 +352,46 @@ export function ChatContextHeader({
             )}
           </button>
         )}
-        {onOpenContextUsage && (
-          <button
-            type="button"
-            className={styles.action}
-            aria-label={t('contextUsage.title')}
-            title={t('contextUsage.title')}
-            onClick={onOpenContextUsage}
-          >
-            <LayersIcon />
-          </button>
-        )}
-        {onOpenTokenUsage && (
-          <button
-            type="button"
-            className={styles.action}
-            aria-label={t('tokenUsage.open')}
-            title={t('tokenUsage.open')}
-            onClick={onOpenTokenUsage}
-          >
-            <GaugeIcon />
-          </button>
-        )}
-        {rightPanelAvailable && (
-          <button
-            type="button"
-            className={styles.action}
-            aria-label={t('chatHeader.toggleRightPanel')}
-            aria-pressed={rightPanelOpen}
-            title={t('chatHeader.toggleRightPanel')}
-            onClick={onToggleRightPanel}
-          >
-            <PanelRightIcon className="rtl:-scale-x-100" />
-          </button>
+        {compactActions && panels.length > 1 ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              className={styles.action}
+              aria-label={t('sidebar.moreActions')}
+              title={t('sidebar.moreActions')}
+            >
+              <EllipsisIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              collisionPadding={8}
+              className="w-max max-w-[90vw]"
+            >
+              {panels.map(({ icon: Icon, label, open, className }) => (
+                <DropdownMenuItem
+                  key={label}
+                  className="min-h-11 gap-2 px-3"
+                  onSelect={open}
+                >
+                  <Icon className={className} />
+                  {label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          panels.map(({ icon: Icon, label, open, pressed, className }) => (
+            <button
+              key={label}
+              type="button"
+              className={styles.action}
+              aria-label={label}
+              aria-pressed={pressed}
+              title={label}
+              onClick={open}
+            >
+              <Icon className={className} />
+            </button>
+          ))
         )}
         {onOpenScheduledTasks &&
           scheduledTaskCount != null &&

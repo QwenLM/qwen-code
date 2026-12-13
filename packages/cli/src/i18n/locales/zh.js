@@ -278,6 +278,8 @@ export default {
   'toolDisplayName.AutofixPr': 'PR 自动修复',
   'toolDisplayName.LoopWakeup': '循环唤醒',
   'toolDisplayName.CreateSubSession': '创建子会话',
+  'toolDisplayName.ListSubSessions': '列出子会话',
+  'toolDisplayName.WaitSubSessions': '等待子会话',
   'toolDisplayName.ListAgents': '列出 Agent',
   'toolDisplayName.TaskCreate': '创建任务',
   'toolDisplayName.TaskUpdate': '更新任务',
@@ -2735,6 +2737,8 @@ export default {
   'Unable to check for updates: {{reason}}': '无法检查更新：{{reason}}',
   'Update successful! The new version will be used on your next run.':
     '更新成功！新版本将在下次运行时生效。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新正在进行中。请在更新完成后重新启动 Qwen Code。',
   'Update downloaded. It will be applied after you exit this session.':
     '更新已下载。将在退出当前会话后应用。',
   'Update failed: {{error}}': '更新失败：{{error}}',

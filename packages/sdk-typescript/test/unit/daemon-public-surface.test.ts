@@ -745,6 +745,12 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       cursor?: string;
       etag?: string;
     }>();
+    expectTypeOf<Public.DaemonSessionListPageOptions['sortBy']>().toEqualTypeOf<
+      'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt' | undefined
+    >();
+    expectTypeOf<DaemonStandaloneSessionListOptions['sortBy']>().toEqualTypeOf<
+      Public.DaemonSessionListPageOptions['sortBy']
+    >();
     expectTypeOf<DaemonSessionCatalogRequest>().toEqualTypeOf<{
       workspaces: 'all' | DaemonSessionCatalogWorkspace[];
       options?: Omit<
@@ -913,6 +919,15 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       | 'rejected'
       | 'error'
     >();
+    expectTypeOf<DaemonRestartRecoveryContinueResult['reason']>().toEqualTypeOf<
+      'restore_in_progress' | 'awaiting_abandoned_cleanup' | undefined
+    >();
+    expectTypeOf<
+      DaemonRestartRecoveryContinueResult['retryable']
+    >().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<
+      DaemonRestartRecoveryContinueResult['retryAfterSeconds']
+    >().toEqualTypeOf<number | undefined>();
     expectTypeOf<DaemonClient['getRestartRecoveries']>().toEqualTypeOf<
       (
         request: DaemonRestartRecoveryBatchRequest,
@@ -1180,6 +1195,9 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
   >().toEqualTypeOf<DaemonDiskSpaceLevel>();
   expectTypeOf<DaemonDiskSpaceSnapshot['mounts']>().toEqualTypeOf<
     readonly DaemonDiskSpaceMountSnapshot[]
+  >();
+  expectTypeOf<DaemonDiskSpaceMountSnapshot['sampledAtMs']>().toEqualTypeOf<
+    number | undefined
   >();
 });
 

@@ -27,6 +27,7 @@ import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { openNoFollowWithParentIdentity } from '../utils/no-follow-open.js';
 import {
   isWorkflowSourceRef,
   type WorkflowSourceRef,
@@ -222,22 +223,58 @@ export async function removeWorkflowCheckpoint(
   }
 }
 
+/** Whether a checkpoint read found nothing, could not verify, or loaded one. */
+export type WorkflowCheckpointRead =
+  | { kind: 'missing' }
+  | { kind: 'unreadable' }
+  | { kind: 'loaded'; checkpoint: WorkflowCheckpoint };
+
 /** A run's checkpoint, or `undefined` when there is none or it is not one. */
 export async function readWorkflowCheckpoint(
   config: Config,
   runId: string,
 ): Promise<WorkflowCheckpoint | undefined> {
+  const read = await readWorkflowCheckpointDetailed(config, runId);
+  return read.kind === 'loaded' ? read.checkpoint : undefined;
+}
+
+/** Like {@link readWorkflowCheckpoint}, but keeps missing apart from refusal. */
+export async function readWorkflowCheckpointDetailed(
+  config: Config,
+  runId: string,
+): Promise<WorkflowCheckpointRead> {
   const file = checkpointPath(config, runId);
-  if (!file) return undefined;
+  if (!file) return { kind: 'missing' };
   try {
-    if (await isRunDirSymlinked(config, file)) return undefined;
-    if ((await fs.lstat(file)).isSymbolicLink()) return undefined;
-    const parsed: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
-    return isWorkflowCheckpoint(parsed) && parsed.runId === runId
-      ? parsed
-      : undefined;
-  } catch {
-    return undefined;
+    if (await isRunDirSymlinked(config, file)) {
+      debugLogger.warn(`${runId} checkpoint directory is symlinked`);
+      return { kind: 'unreadable' };
+    }
+    const handle = await openNoFollowWithParentIdentity(file, {
+      nonBlocking: true,
+    });
+    try {
+      if (!(await handle.stat()).isFile()) {
+        debugLogger.warn(`${runId} checkpoint is not a regular file`);
+        return { kind: 'unreadable' };
+      }
+      const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
+      return isWorkflowCheckpoint(parsed) && parsed.runId === runId
+        ? { kind: 'loaded', checkpoint: parsed }
+        : { kind: 'unreadable' };
+    } finally {
+      try {
+        await handle.close();
+      } catch (closeError) {
+        debugLogger.warn(`closing checkpoint ${runId} failed: ${closeError}`);
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { kind: 'missing' };
+    }
+    debugLogger.warn(`readWorkflowCheckpoint ${runId} failed: ${error}`);
+    return { kind: 'unreadable' };
   }
 }
 

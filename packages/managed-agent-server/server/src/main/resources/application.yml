@@ -68,6 +68,9 @@ qwen:
     side-queries-enabled: '${QWEN_MANAGED_AGENT_SIDE_QUERIES_ENABLED:false}'
     wake-dispatch:
       enabled: '${QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED:false}'
+    action-parking:
+      enabled: '${QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED:false}'
+      idle-delay: '${QWEN_MANAGED_AGENT_ACTION_PARKING_IDLE_DELAY:60s}'
     definition-models: '${QWEN_MANAGED_AGENT_DEFINITION_MODELS:}'
     definition-tool-profiles: '${QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:hosted-workspace-files/1}'
     trusted-actor-header: '${QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER:}'
@@ -136,7 +139,9 @@ qwen:
       # A takeover load may settle parked Runtime executions and can take
       # far longer than a steady-state call.
       load-timeout: '${QWEN_MANAGED_AGENT_HARNESS_LOAD_TIMEOUT:120s}'
-      heartbeat-interval: '30s'
+      # Each heartbeat is a holder-channel exchange, and an attachment whose
+      # placement is released or moves is already dropped by placement epoch.
+      heartbeat-interval: '0s'
       turn-deadline: '${QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE:30m}'
       claim-deadline: '${QWEN_MANAGED_AGENT_HARNESS_CLAIM_DEADLINE:120s}'
     artifacts:

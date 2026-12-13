@@ -630,6 +630,30 @@ describe('serve fast path argument parsing', () => {
     });
   });
 
+  it('parses the daemon OpenAI log directory on the fast path', () => {
+    expect(
+      parseServeFastPathArgs([
+        'serve',
+        '--openai-logging-dir',
+        '/tmp/daemon-openai-logs',
+      ]),
+    ).toMatchObject({
+      kind: 'serve',
+      options: { openaiLoggingDir: '/tmp/daemon-openai-logs' },
+    });
+    const cleared = parseServeFastPathArgs([
+      'serve',
+      '--openai-logging-dir',
+      '/tmp/daemon-openai-logs',
+      '--openai-logging-dir',
+      '',
+    ]);
+    expect(cleared.kind).toBe('serve');
+    if (cleared.kind === 'serve') {
+      expect(cleared.options.openaiLoggingDir).toBeUndefined();
+    }
+  });
+
   it('parses valid memory project scopes and falls back for invalid values', () => {
     expect(
       parseServeFastPathArgs(['serve', '--memory-project-scope', 'workspace']),
@@ -815,6 +839,10 @@ describe('serve fast path argument parsing', () => {
         ['--conversations-dir', '/persistent/conversations'],
       ],
       ['memory-project-scope', ['--memory-project-scope', 'workspace']],
+      [
+        'openai-logging-dir',
+        ['--openai-logging-dir', '/tmp/daemon-openai-logs'],
+      ],
       ['require-auth', ['--require-auth']],
       ['enable-session-shell', ['--enable-session-shell']],
       ['tls-cert', ['--tls-cert', '/tmp/cert.pem']],

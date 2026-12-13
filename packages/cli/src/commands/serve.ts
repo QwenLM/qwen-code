@@ -297,6 +297,7 @@ interface ServeArgs {
   'hosted-harness-capability-digest'?: string;
   'hosted-harness-require-loopback': 'true' | 'false';
   token?: string;
+  'openai-logging-dir'?: string | string[];
   'max-sessions'?: number;
   'max-total-sessions'?: number;
   'load-admission': boolean;
@@ -432,6 +433,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         description:
           'Bearer token for every request. Falls back to QWEN_SERVER_TOKEN. The default profile generates an ephemeral token for a non-loopback bind when neither is supplied. Hosted Harness requires one of these token sources.',
+      })
+      .option('openai-logging-dir', {
+        type: 'string',
+        description:
+          'Directory of OpenAI API logs managed by daemon background housekeeping. Defaults to model.openAILoggingDir or <workspace>/logs/openai.',
       })
       .option('max-sessions', {
         type: 'number',
@@ -1301,6 +1307,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     const openWithAuth = argv['open-with-auth'];
     const open = argv.open || openWithAuth;
 
+    const rawOpenAILoggingDir = argv['openai-logging-dir'];
+    const lastOpenAILoggingDir = Array.isArray(rawOpenAILoggingDir)
+      ? rawOpenAILoggingDir.at(-1)
+      : rawOpenAILoggingDir;
+
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
     const { runQwenServe } = await import('../serve/run-qwen-serve.js');
@@ -1314,6 +1325,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         managedRuntimeBrokerRequireTls:
           argv['managed-runtime-broker-require-tls'] !== 'false',
         token: argv.token,
+        openaiLoggingDir:
+          typeof lastOpenAILoggingDir === 'string' &&
+          lastOpenAILoggingDir.length > 0
+            ? lastOpenAILoggingDir
+            : undefined,
         mode: 'http-bridge',
         maxSessions: argv['max-sessions'],
         ...(argv['max-total-sessions'] !== undefined

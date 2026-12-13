@@ -313,6 +313,8 @@ export interface HttpManagedSessionStores {
   /** Whether this control plane lets a background Session suspend behind the pull. */
   supportsRuntimeObservation(): boolean;
   supportsActionParking(): boolean;
+  /** Optional shorter idle delay (ms) advertised for Action parking. */
+  actionParkIdleMs?(): number | undefined;
   /** Whether a park certificate may share its seal with a background hold. */
   supportsBackgroundActionParking(): boolean;
   /** Whether a wake-started Turn's approval wait may park. */
@@ -579,6 +581,7 @@ export function createHttpManagedSessionStores(
     supportsWakeDispatch: () => client.supportsWakeDispatch(),
     supportsRuntimeObservation: () => client.supportsRuntimeObservation(),
     supportsActionParking: () => client.supportsActionParking(),
+    actionParkIdleMs: () => client.actionParkIdleMs(),
     supportsBackgroundActionParking: () =>
       client.supportsBackgroundActionParking(),
     supportsWakeActionParking: () => client.supportsWakeActionParking(),
@@ -1285,6 +1288,10 @@ class ManagedSessionStoreHttpClient {
 
   supportsActionParking(): boolean {
     return this.grant?.actionParking === true;
+  }
+
+  actionParkIdleMs(): number | undefined {
+    return this.grant?.actionParkIdleMs;
   }
 
   supportsBackgroundActionParking(): boolean {
@@ -3977,6 +3984,7 @@ class ManagedSessionStoreHttpClient {
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
+        actionParkIdleMs: renewed.actionParkIdleMs,
       };
       this.scheduleRenewal();
     })();

@@ -1482,6 +1482,18 @@ export interface DaemonTranscriptStore {
       attachmentId?: string;
     }>,
   ): void;
+  updateLocalUserMessage?(
+    blockId: string,
+    patch: {
+      files?: Array<{
+        name: string;
+        mimeType: string;
+        data?: Blob;
+        text?: string;
+        attachmentId?: string;
+      }>;
+    },
+  ): void;
   reset(seed?: Partial<DaemonTranscriptState>): void;
   /**
    * Clear the `awaitingResync` latch that gets set when the daemon emits
