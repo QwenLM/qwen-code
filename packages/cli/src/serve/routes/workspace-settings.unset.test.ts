@@ -345,8 +345,8 @@ describe('DELETE /workspace/settings', () => {
 
   it('serializes DELETE mcpServers with concurrent same-scope POST writes', async () => {
     // Deterministic arrival signal: resolves once the POST has passed the
-    // mutate middleware and is therefore queued on the lock DELETE holds,
-    // instead of hoping a fixed delay was long enough on a loaded runner.
+    // mutate middleware, instead of hoping a fixed delay was long enough on a
+    // loaded runner. Arrival alone does not prove the POST reached the lock.
     let postArrived!: () => void;
     const postQueued = new Promise<void>((resolve) => {
       postArrived = resolve;
@@ -387,9 +387,10 @@ describe('DELETE /workspace/settings', () => {
       .then((r) => r);
     await postQueued;
     // POST reaches its own lock call through `previous.catch().then(operation)`,
-    // so arrival alone does not prove it has tried to enter the critical
-    // section. Yield one macrotask to drain that microtask chain before
-    // asserting — a deterministic event-loop flush, not a wall-clock guess.
+    // so drain that microtask chain with one macrotask before asserting: the
+    // call count then means "POST tried to enter and was blocked", not "POST
+    // has not run yet". Dropping this flush keeps the assertion green, so it
+    // buys that distinction rather than the pass itself.
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(persistSetting).toHaveBeenCalledTimes(1);
     expect(persistSetting).toHaveBeenCalledWith(
@@ -424,6 +425,23 @@ describe('DELETE /workspace/settings', () => {
     expect(onArrive).toHaveBeenCalledTimes(1);
     expect(onArrive).toHaveBeenCalledWith('POST', '/workspace/settings');
     expect(strictMutateHits).toEqual(['POST /workspace/settings']);
+  });
+
+  it('answers 500 when a caller-supplied mutate middleware rejects', async () => {
+    const { app, persistSetting } = makeApp({
+      mutate: () => async () => {
+        throw new Error('gate down');
+      },
+    });
+
+    // Bounded so a wrapper that drops the handler promise fails here instead
+    // of hanging until the suite timeout.
+    const res = await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'user', key: 'ui.theme', value: 'Qwen Dark' })
+      .timeout(2000);
+    expect(res.status).toBe(500);
+    expect(persistSetting).not.toHaveBeenCalled();
   });
 
   it('reloads live Generated UI on unset and reflects restart status', async () => {

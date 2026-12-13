@@ -117,7 +117,9 @@ export function makeApp(
       next: express.NextFunction,
     ) => {
       overrides.onArrive?.(req.method, req.path);
-      inner(req, res, next);
+      // Express 5 forwards a rejected handler promise to next(err), so the
+      // wrapper has to hand the inner handler's return value back to the router.
+      return inner(req, res, next);
     };
   });
 
