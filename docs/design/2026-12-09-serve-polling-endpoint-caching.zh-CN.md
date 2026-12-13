@@ -7,7 +7,7 @@
 - **跟踪 Issue：** [#19597](https://github.com/QwenLM/qwen-code/issues/19597)
 - **相关路由 / 模块：**
   - `POST /workspaces/:workspace/git/check-ignore` — `packages/cli/src/serve/server/git-ignored.ts`
-  - `GET /session/:id/stats` — `packages/acp-bridge/src/session-stats-cache.ts`, `packages/acp-bridge/src/session-control-plane.ts`
+  - `GET /session/:id/stats` — `packages/acp-bridge/src/session-status-read-cache.ts`, `packages/acp-bridge/src/session-control-plane.ts`（下方第 2 节已被取代）
   - `GET /autofix-pr/watches`, `POST /autofix-pr/watches` — `packages/cli/src/commands/autofix-pr/{state,fix,status}.ts`, `packages/cli/src/serve/routes/autofix-pr-watches.ts`
 
 ## 问题背景
@@ -44,17 +44,14 @@
   - **TTL 与内存上限**：`GIT_IGNORED_CACHE_TTL_MS = 10_000`（兜底不触发 `.gitignore` 与 `<gitDir>/index` 变化的罕见拓扑变更，如目录转为软链/子模块或新建同名目录），最多缓存 64 个仓库桶（LRU）、每桶最多 1,024 条路径（LRU）。
   - **不完整结果绝不写入缓存**：请求被中止、非 Git 目录（`resolveGitDirsAsync` 返回 `null`）或二分排查触及 32 次探测上限时，均不写入缓存。
 
-### 2. 活跃会话统计快照缓存（`packages/acp-bridge/src/session-stats-cache.ts`、`session-control-plane.ts`）
+### 2. 活跃会话统计快照缓存 —— 已被取代
 
-- **缓存作用域与生命周期**：每个 control-plane 实例独享一个 `SessionStatsCache`，通过 `WeakMap<object, SessionStatsCacheState>` 绑定到活跃 `SessionEntry` 对象身份；会话关闭或重建后旧状态自动失效并可被 GC 回收。
-- **先验活再读缓存**：`getSessionStatsStatus(sessionId)` 在查缓存 _之前_ 执行与原先完全一致的 `byId.get(sessionId)` 与 `!info || info.harness.isDying` 校验，已关闭或正在退出的会话仍立即抛出 `SessionNotFoundError`。
-- **短 TTL 与卡死子进程暴露上限**：
-  - `SESSION_STATS_CACHE_TTL_MS = 2_000`——等于 `TokenUsagePanel` 的 `POLL_INTERVAL_MS`（2,000 ms），且严格小于 `ComposerUsageStats` 的 `RUNNING_POLL_MS`（5,000 ms）。
-  - 因此真正卡死的 agent 子进程 **绝不会被缓存掩盖超过客户端最短轮询间隔（2,000 ms）**：2 s 后的下一次轮询会直接探测子进程并如实抛出 `BridgeTimeoutError` 或传输错误，且错误绝不缓存。
-- **单飞合并与代际失效**：
-  - 同一 `generation` 下的并发 `getSessionStatsStatus` 调用合并共享一次在途 `qwen/status/session/stats` RPC。
-  - 在所有工作结清边界调用 `sessionStatsCache.invalidate(entry)` 递增 `generation` 并清除 `snapshot` 与可合入的 `inFlight` 引用：prompt 槽位释放（`releasePromptSlot`）、旁路请求结束（`beginSideRequest`）、自动/目标回合结清、`child_idle` 活跃工作归零转换、以及两条 rewind 结清路径。
-  - 这确保回合结束后的读方（如 `packages/cli/src/serve/session-agents/adapters/qwen-acp.ts` 的 `tokensAfter` 与回合结束后的 `/stats` 命令）绝不会读到回合前缓存或合入回合前发起的陈旧在途 RPC。
+**已被 [Daemon 会话状态只读缓存](bridge-session-status-read-cache.zh-CN.md)（[English](bridge-session-status-read-cache.md)）取代。** 本节原先描述的 stats 专用 `SessionStatsCache` 模块已不存在；现在由 `packages/acp-bridge/src/session-status-read-cache.ts` 统一承载 `context`、`stats`、`sources` 三类缓存，并以会话事件总线为键。当前契约请阅读该设计文档。其中两项行为发生实质变化：
+
+- **卡死子进程暴露上限**：下文的 2,000 ms 保证不再成立。`SESSION_STATS_CACHE_TTL_MS = 2_000` 仍然约束*新鲜度*，但当子进程存在活跃 prompt 且读取超时时，bridge 可以返回最近一次干净快照，最长不超过 `SESSION_STATUS_STALE_MAX_AGE_MS = 30_000`，而不是直接失败。写操作、回合边界与不安全通道状态会撤销该快照；空闲卡死的子进程仍然失败关闭。
+- **失效机制**：代际计数器已移除。写操作直接摘除整个槽位，因此写前发起的在途 RPC 既不能回填，也不能被后续读者合入。
+
+本文档其余轮询端点（第 1、3、4 节）不受影响。
 
 ### 3. Autofix PR 监视列表异步 I/O 与指纹缓存
 
@@ -104,12 +101,12 @@
 - **连 stat 都失败的兄弟会拒绝每一次写入**：位于他人私有 home 下的 worktree、不可搜索的祖先目录、或返回 `ESTALE` 的 NFS 挂载，会让 `readdir` 与 `stat` 双双失败，扫描不可观测因而永不入缓存——实测每次轮询持续 1 次 `git` 子进程。列表仍正确，损失的只是缓存收益。这是既有且未变的行为：目录签名版本的 `statSigAsync` 在同样路径上抛错并以同样方式拒存。它是多用户 clone 上缓存的覆盖缺口，不是回归；此处有意保持 fail-closed 而不塌缩为「无名字」，因为既有的不可观测目录用例正钉住该拒绝。
 - **git 层失败对命中校验不可见**：命中不跑任何 git 命令，因此让 git 自身拒绝该仓的变化——对 `.git` 做 `chown` 触发 dubious-ownership、git 二进制被移除或损坏——不改动任何已记录签名，会继续端出缓存列表直到上限，而冷扫描会答 `available: false`。既有类别，由上限兜底；300 s 上限把它从 10 s 放宽。
 - **瞬时读取失败被当作持久的 `unreadable` 条目入缓存**：`recordSig` 已成功 lstat 状态文件，随后真正的读取可能瞬时失败（fd 压力下的 `EMFILE`/`ENFILE`、`EIO`、NFS `ESTALE`）。`readStateAsync` 把所有读取错误吞成同一句「不是普通文件」，读取器的 catch 只写 `unreadable` 而不改 `cacheable`，于是快照照常入缓存。压力消退后该文件的 inode、大小、mtime、ctime 全程未动，此后每次命中都校验通过并继续端出这条虚假 `unreadable`——把该 watch 隐藏并给出破坏性的 cleanup 提示——最长一个上限。这与粗粒度时间戳盲区不同：那里是内容变了而签名没变，这里是签名正确地没变而**观测**是瞬时的。既有形态，窗口由 10 s 放宽。要闭合需让 `readStateAsync`/`cursorOfAsync` 区分「文件形态拒绝」与「瞬时 I/O errno」并只把后者标记为不可缓存；把全部 `unreadable` 都标记不可缓存反而会让一个真正损坏的状态文件永久禁用该 clone 的缓存。
-- **TS 文件行数棘轮**：`packages/acp-bridge/src/session-control-plane.ts` 上限钉死在 18,364 行；将统计缓存实现独立放在 `packages/acp-bridge/src/session-stats-cache.ts` 将 control-plane 净增控制在 +21 行（18,307 / 18,364）。
+- **TS 文件行数棘轮**：`packages/acp-bridge/src/session-control-plane.ts` 受棘轮钉死；状态读取缓存实现放在 `packages/acp-bridge/src/session-status-read-cache.ts`，使 control-plane 净增保持最小。当前上限与行数见取代它的设计文档。
 
 ## 验证计划与验收标准
 
 1. **单元测试**：
-   - `packages/acp-bridge/src/session-stats-cache.test.ts`（含单元测试与真实 `createAcpSessionBridge` 集成用例）：验证 TTL 命中与过期、2 s 后卡死子进程错误暴露、单飞合并、错误不缓存、prompt/旁路请求/rewind 结束时的代际失效（不合入陈旧在途 RPC）、已关闭/退出中会话立即抛 `SessionNotFoundError`。
+   - `packages/acp-bridge/src/session-status-read-cache.test.ts`、`session-status-read-cache.stats.test.ts` 与 `session-status-read-cache-bridge.test.ts`（含单元测试与真实 `createAcpSessionBridge` 集成用例）——当前验收清单见取代它的设计文档。
    - `packages/cli/src/serve/routes/workspace-git-ignored.test.ts`：验证缓存命中零 `execFile`、部分批次命中/未命中、根 `.gitignore` / 嵌套 `.gitignore` / `git add -f`（`<gitDir>/index`）/ `.git/info/exclude` / `.git/info/sparse-checkout` / `core.excludesFile` / `[include]` 目标 / worktree `config.worktree` 的即时失效、`HOME` 环境隔离、中断与截断批次不入缓存、TTL 过期重扫。
    - `packages/cli/src/serve/routes/autofix-pr-watches.test.ts` 及 `packages/cli/src/commands/autofix-pr/status.test.ts`：验证 `runStatusAsync` 与 `runStatus` 行为一致（含 FIFO/软链拒绝与不可读条目）、daemon 路径零 `fs.*Sync` 调用、连续轮询命中缓存零 `git worktree list` 与零 `vouchedScanRootsAsync`、新建/修改/删除监视文件与 `git worktree add/remove` 及 `worktreePath` 增删时的即时失效、缓存命中时 `now`/`checkedRecently`/`fix.fresh` 动态更新、TTL 过期、以及缓存命中路径上的代际关闭拦截。第 4 节新增：兄弟 worktree `.qwen/tmp` 中的无关临时写入不击穿缓存，而同一目录中监视状态文件的出现与消失仍立即失效；可 `stat` 但不可列出的兄弟目录仍允许入缓存；被选中读取却在读取中途变为不可列出或消失的兄弟会拒绝入缓存，并在下一次轮询被列出；对只持有临时文件的兄弟做 `git worktree move` 会失效，且新路径起的监视会被列出；只持有被读取侧过滤掉的状态文件名的兄弟仍允许入缓存；`.qwen/tmp` 是普通文件的兄弟仍允许入缓存；主根目录在读取中途消失、单个状态文件在读取中途消失、兄弟目录中两个状态文件消失其一、以及扫描前状态文件在磁盘仍在时被本次 `readdir` 遗漏，各自以 `missing` 签名入缓存并在下一次轮询失效、随即被列出；目录列举顺序被反转后仍命中；二十个兄弟（超过一个 `WORKTREE_SCAN_CONCURRENCY` 批次）的 clone 忽略中间兄弟的无关写入、且仍能看到最后一个兄弟中的监视；镜像的客户端周期与上限关系会对照从源码读出的 hook 导出字面量校验；两种 Web Shell 周期（15 s 与 60 s）各以固定间隔跨满一个上限窗口重放，全程只有一次冷扫描，并在绝对上限时刻（而非命中刷新后的时刻）过期。
 2. **静态门禁**：
