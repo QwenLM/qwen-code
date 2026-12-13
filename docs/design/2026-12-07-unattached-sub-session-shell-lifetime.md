@@ -17,10 +17,10 @@ Tearing down background shells immediately on turn settle would break both patte
 
 ## Design
 
-Unattached spawned sub-sessions (`parentSessionId !== undefined && attachCount === 0`) keep their background shells alive across turns and idle timeouts while the parent session remains open.
+Spawned sub-sessions keep their background shells alive across turns and idle timeouts while the parent session remains open. A child is unattended when it has no active attaches and its only possible registration is the launcher's original reference. A client that restores a session still protects it, even when `attachCount` is zero. Sessions sent by a person via `workspace_send` are exempt.
 
 1. **Parent-session lifetime bound**:
-   - When a parent session closes (`closeSessionImpl`, `killSession`, or channel exit), `recordClosedParentSession` records the parent id in a bounded FIFO set (`closedParentSessionIds`, max 1024; cleared if the parent session is later re-registered) and cascades a conditional close (`onlyIfUnheld: true`, `allowShellOnlyHolds: true`, `reason: 'parent_session_closed'`) to every unattached live child (`attachCount === 0`).
+   - When a parent session closes (`closeSessionImpl`, `killSession`, or channel exit), `recordClosedParentSession` records the parent id even if a child is still starting. The FIFO set holds up to 1024 ids and drops an id when its session reopens. The bridge requests conditional close (`onlyIfUnheld: true`, `allowShellOnlyHolds: true`, `reason: 'parent_session_closed'`) for each unattended live child. Children that register later use the same record during idle cleanup.
    - If the child is mid-turn, has an active SSE subscriber, or holds non-shell work (agents, workflows, scheduled tasks, or queued/active shell completion notifications), the close is deferred until that work settles (`maybeCloseIdleSession` / `applyActiveWorkSnapshot`).
    - Interactively attached children (`attachCount > 0`) are unaffected while attached; if their last attached client later detaches after the parent has already closed, `maybeCloseIdleSession` applies the same bounded close.
 

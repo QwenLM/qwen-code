@@ -14,6 +14,7 @@ import org.springframework.stereotype.Repository;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -252,7 +253,32 @@ public class JdbcManagedToolDetailsStore
             }
             input = allowed;
         }
-        return input.toString().getBytes(StandardCharsets.UTF_8).length <= 4096 ? input : null;
+        return fits(input) ? input : null;
+    }
+
+    private boolean fits(JsonNode input) {
+        var counter = new OutputStream() {
+            private int bytes;
+
+            @Override
+            public void write(int value) throws IOException {
+                write(new byte[] {(byte) value}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] buffer, int offset, int length) throws IOException {
+                bytes += length;
+                if (bytes > 4096) {
+                    throw new IOException("Tool input exceeds the display limit");
+                }
+            }
+        };
+        try {
+            json.writeValue(counter, input);
+            return true;
+        } catch (IOException error) {
+            return false;
+        }
     }
 
     private static String text(JsonNode response) {

@@ -36,12 +36,19 @@ export interface SubSessionLineageEntry {
   readonly sourceType?: string;
   readonly attachCount: number;
   readonly clientIds: ReadonlyMap<string, number>;
+  readonly modelSpawnClientId?: string;
 }
 
-export function isUnattachedSubSession(
-  entry: Pick<SubSessionLineageEntry, 'attachCount' | 'clientIds'>,
-): boolean {
-  return entry.attachCount === 0 && entry.clientIds.size === 0;
+export function isUnattachedSubSession(entry: SubSessionLineageEntry): boolean {
+  if (entry.attachCount !== 0) return false;
+  const { clientIds, modelSpawnClientId } = entry;
+  // The launcher keeps its original registration even after the turn ends.
+  return (
+    clientIds.size === 0 ||
+    (clientIds.size === 1 &&
+      modelSpawnClientId !== undefined &&
+      clientIds.get(modelSpawnClientId) === 1)
+  );
 }
 
 export function isCascadeEligibleChildSubSession(
@@ -109,17 +116,14 @@ export function parseRefusedCloseHolds(
 }
 
 /**
- * Records a closed parent session id (bounded FIFO) when any live session
- * references it as `parentSessionId`, and returns all currently unattached
- * live children (`attachCount === 0 && clientIds.size === 0`) so the caller
- * can cascade conditional close (`allowShellOnlyHolds: true`).
+ * Keep the bounded record even when a child is still spawning and has not
+ * entered `byId` yet. Already registered children can be closed immediately.
  */
 export function recordClosedParentSession<T extends SubSessionLineageEntry>(
   closedParentIds: Set<string>,
   byId: ReadonlyMap<string, T>,
   parentSessionId: string,
 ): T[] {
-  let hasAnyLiveChild = false;
   const unattachedChildren: T[] = [];
   for (const child of byId.values()) {
     if (
@@ -128,12 +132,10 @@ export function recordClosedParentSession<T extends SubSessionLineageEntry>(
     ) {
       continue;
     }
-    hasAnyLiveChild = true;
     if (isUnattachedSubSession(child)) {
       unattachedChildren.push(child);
     }
   }
-  if (!hasAnyLiveChild) return unattachedChildren;
 
   closedParentIds.delete(parentSessionId);
   closedParentIds.add(parentSessionId);

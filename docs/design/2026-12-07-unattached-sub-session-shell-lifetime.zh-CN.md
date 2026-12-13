@@ -17,10 +17,10 @@
 
 ## 设计方案
 
-未附着子会话（`parentSessionId !== undefined && attachCount === 0`）在父会话存活期间允许后台 Shell 跨轮次运行，超过空闲超时也会继续运行。
+父会话存活期间，子会话的后台 Shell 可以跨轮次运行，超过空闲超时也会继续运行。只有在没有客户端附着，且最多只剩启动器最初注册的一次引用时，子会话才算无人值守。即使 `attachCount` 为零，发起会话恢复的客户端也能阻止回收。用户通过 `workspace_send` 发送的会话不参与级联回收。
 
 1. **绑定父会话生命周期**：
-   - 当父会话关闭（`closeSessionImpl`、`killSession` 或通道退出）时，`recordClosedParentSession` 将父会话 ID 记入有界 FIFO 集合（`closedParentSessionIds`，上限 1024；父会话重新注册时清除），并对所有当前未附着的子会话（`attachCount === 0`）级联发起条件关闭（`onlyIfUnheld: true`、`allowShellOnlyHolds: true`、`reason: 'parent_session_closed'`）。
+   - 当父会话关闭（`closeSessionImpl`、`killSession` 或通道退出）时，即使子会话仍在启动，`recordClosedParentSession` 也会记下父会话 ID。FIFO 集合最多保留 1024 个 ID，父会话重新注册时清除对应记录。桥接层对当前无人值守的子会话发起条件关闭（`onlyIfUnheld: true`、`allowShellOnlyHolds: true`、`reason: 'parent_session_closed'`）。稍后才注册的子会话在空闲回收时也会使用这条记录。
    - 若子会话正处于轮次执行中、仍有活跃 SSE 订阅者、或持有非 Shell 工作（后台 Agent、Workflow、定时任务，以及已入队或正在投递的 Shell 完成通知），则延迟到相关工作结束后的 `maybeCloseIdleSession` / `applyActiveWorkSnapshot` 再关闭。
    - 已有交互客户端附着（`attachCount > 0`）的子会话在附着期间不受影响；若父会话已关闭后最后一个客户端也断开附着，`maybeCloseIdleSession` 会按同样规则回收仅剩后台 Shell 的子会话。
 
