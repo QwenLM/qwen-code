@@ -12,6 +12,8 @@ In `WebShellSidebar`, use the host width (viewport fallback). For open rail draw
 
 Use a non-modal `Drawer` for labeled navigation so the scroll lock does not block portaled update instructions. Reuse rail entries, status, settings and footer controls. Close on navigation or layout change. Do not change stored width on resize.
 
+The flat sheet makes users scroll past unrelated actions. Use a grid icon to distinguish the module switcher from the sidebar toggle. Group work and integrations in `SidebarRail`, with thin separators and no additional titles. Fit two buttons across when both labels fit. Allow full rows for long labels and small widths. Keep system actions single-column. Move the existing theme toggle to the sheet header and show the version beside Settings. `SidebarFooter` still owns updates and shows the version if Settings is absent. Preserve host visibility, badges and touch targets of at least 44px.
+
 ## Acceptance
 
 At 390px recover 56px without an extra row. Check dismissal, custom actions, and switching to a wide host with the sheet open. Verify the wide rail remains accessible. No open questions.
