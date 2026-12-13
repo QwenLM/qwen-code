@@ -14,7 +14,7 @@
 
 Broker 按 Session 解析出的可信请求读取当前 binding。候选采用共享的 external-workspace profile，要求保留 seed、受支持的 handle、处于 `RECOVERY_BLOCKED`、没有 lease 且 `attestationGeneration == 0`。正在 drain/retirement 或有未结执行时拒绝。复用恢复路径的进程内占用、SQL operation claim、版本化 CAS、provider 观测与 Worker attestation。claim 后重新验证候选，attestation 完成并续约后，在返回的 CAS 快照上重新检查 seed、handle、首次 lease 和 drain。SQL CAS 在原有租户 placement 锁下检查 storage fence，保证已开始的迁移或退役能够阻止写入。`GONE`、`UNKNOWN`、错位身份或已失效的 claim 均不能发布 lease。该路径只观测既有 handle，lease 为空时 provider 的 reattach 入口不可达。每次请求最多一次 provider 观测和一次 attestation，使用已有分步 deadline 与占用清理。HTTP 异步等待最多 25 秒，超时的请求返回 `503`，已准入的 Broker 操作仍受其原有 deadline 和 claim 围栏约束。
 
-同一路径返回 `204` 表示已有可用的持久化 readiness，或本次已在原 binding 写入首个 lease。读到已 `READY` 的有效同 scope binding 时直接成功，表示持久化快照，无额外网络校验。已知不满足条件或身份校验失败时返回可处理的 `409`，短时冲突和超时以 `503` 表示。响应不携带 Broker lease、token、seed、handle 或 endpoint。运行时恢复不会创建 Turn、binding 或新 generation。老的版本化已获 lease 的恢复路径继续服务原有消费者。
+同一路径返回 `204` 表示已有可用的持久化 readiness，或本次已在原 binding 写入首个 lease。读到已 `READY` 的有效同 scope binding 时直接成功，表示持久化快照，无额外网络校验。已知不满足条件或身份校验失败时返回可处理的 `409`，短时冲突、存储维护和超时以 `503` 表示。并发请求先写入同一 binding 的首个 lease 时，本次请求可以根据该持久化就绪记录返回 `204`。响应不携带 Broker lease、token、seed、handle 或 endpoint。运行时恢复不会创建 Turn、binding 或新 generation。老的版本化已获 lease 的恢复路径继续服务原有消费者。
 
 ## 前后对比
 
@@ -25,7 +25,7 @@ flowchart TD
     C --> D[基线状态读取仍是 RECOVERY_BLOCKED]
     C --> E[预期由已授权用户请求 runtime retry]
     E --> F[声明原 binding 并重新校验 Worker]
-    F -->|匹配且提交未被围栏拒绝| G[原 generation READY]
+    F -->|身份匹配、claim 有效且存储允许写入| G[原 generation READY]
     F -->|无有效证据或占用失效| H[拒绝本次请求]
 ```
 

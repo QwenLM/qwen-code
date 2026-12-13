@@ -79,6 +79,11 @@ class ManagedAgentRuntimeRetryApiTest {
         jdbc.update("UPDATE ma_workspace_access SET role = 'OPERATOR' WHERE tenant_id = ? AND workspace_id = 'ws-retry'",
                 tenant);
 
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", tenant, sessionId);
+        mvc.perform(post(path).header(TENANT, tenant).principal(actor(tenant))).andExpect(status().isConflict());
+        verify(runtimeWarmer, never()).retryInitialWorkspaceRuntime(anyString(), anyString());
+        jdbc.update("UPDATE ma_session SET status = 'ACTIVE' WHERE tenant_id = ? AND session_id = ?", tenant, sessionId);
+
         var pending = new CompletableFuture<Void>();
         doReturn(pending).when(runtimeWarmer).retryInitialWorkspaceRuntime(tenant, sessionId);
         var request = mvc.perform(post(path).header(TENANT, tenant).principal(actor(tenant))).andReturn();
@@ -97,6 +102,32 @@ class ManagedAgentRuntimeRetryApiTest {
                 .andReturn().getResponse().getContentAsString();
         assertThat(mapper.readTree(unavailable).at("/error/code").asText()).isEqualTo("runtime_retry_pending");
         assertThat(unavailable).doesNotContain("Backend detail");
+
+        doReturn(CompletableFuture.failedFuture(new RuntimeBrokerException(409,
+                "runtime_broker_attestation_conflict", "Wrong Worker", false)))
+                .when(runtimeWarmer).retryInitialWorkspaceRuntime(tenant, sessionId);
+        var rejected = mvc.perform(post(path).header(TENANT, tenant).principal(actor(tenant))).andReturn();
+        var conflict = mvc.perform(asyncDispatch(rejected)).andExpect(status().isConflict())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(mapper.readTree(conflict).at("/error/code").asText()).isEqualTo("runtime_retry_unavailable");
+
+        doReturn(CompletableFuture.failedFuture(new RuntimeBrokerException(409,
+                "workspace_migrating", "Storage is under maintenance.", false)))
+                .when(runtimeWarmer).retryInitialWorkspaceRuntime(tenant, sessionId);
+        var fenced = mvc.perform(post(path).header(TENANT, tenant).principal(actor(tenant))).andReturn();
+        var maintenance = mvc.perform(asyncDispatch(fenced)).andExpect(status().isServiceUnavailable())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(mapper.readTree(maintenance).at("/error/code").asText()).isEqualTo("runtime_retry_pending");
+
+        var held = new CompletableFuture<Void>();
+        doReturn(held).when(runtimeWarmer).retryInitialWorkspaceRuntime(tenant, sessionId);
+        var timed = mvc.perform(post(path).header(TENANT, tenant).principal(actor(tenant))).andReturn();
+        timed.getAsyncResult(30_000);
+        var timeout = mvc.perform(asyncDispatch(timed)).andExpect(status().isServiceUnavailable())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(mapper.readTree(timeout).at("/error/code").asText()).isEqualTo("runtime_retry_pending");
+        assertThat(held).isNotDone();
+        held.complete(null);
     }
 
     private static AuthenticatedTenantActor actor(String tenant) {

@@ -78,25 +78,41 @@ final class RuntimeBindingRecovery {
 
     private CompletionStage<Void> retryFirstLease(RuntimeBindingRecord binding) {
         if (binding == null || binding.isDrainRequested() || binding.getProvisionSeed() == null
-                || !provisioner.supportsStartupRecovery(binding.getResourceHandle())
-                || retirementOwns(bindingRepository, binding)) {
+                || !provisioner.supportsStartupRecovery(binding.getResourceHandle())) {
             return failed(firstLeaseUnavailable());
         }
-        if (binding.getState() == RuntimeBindingRecord.State.READY && binding.getLease() != null
-                && binding.getAttestationGeneration() > 0 && binding.getProvisionSeed().matches(binding.getLease())) {
+        if (firstLeaseReady(binding)) {
             return CompletableFuture.completedFuture(null);
-        }
-        if (!isBlockedBeforeFirstLease(binding) || executionRepository.hasActiveByBinding(
-                binding.getBindingId(), binding.getGeneration())) {
-            return failed(firstLeaseUnavailable());
         }
         return recoverBinding(binding.getBindingId(), binding.getGeneration(), true, null, binding)
                 .thenApply(ignored -> null);
     }
 
+    private boolean firstLeaseAlreadyPublished(RuntimeBindingRecord current, RuntimeBindingRecord target) {
+        if (!samePlacementWithoutDrain(current, target)) {
+            throw firstLeaseUnavailable();
+        }
+        return firstLeaseReady(current);
+    }
+
+    private boolean firstLeaseReady(RuntimeBindingRecord binding) {
+        boolean ready = binding.getState() == RuntimeBindingRecord.State.READY && binding.getLease() != null
+                && binding.getAttestationGeneration() > 0 && binding.getProvisionSeed().matches(binding.getLease());
+        if (!ready && !isBlockedBeforeFirstLease(binding)) {
+            throw firstLeaseUnavailable();
+        }
+        if (retirementOwns(bindingRepository, binding)) {
+            throw conflict("workspace_migrating", "Storage is under maintenance.");
+        }
+        return ready;
+    }
+
     static boolean matchesFirstLeaseTarget(RuntimeBindingRecord current, RuntimeBindingRecord target) {
-        return current.sameIdentity(target) && isBlockedBeforeFirstLease(current)
-                && target.getProvisionSeed().equals(current.getProvisionSeed())
+        return samePlacementWithoutDrain(current, target) && isBlockedBeforeFirstLease(current);
+    }
+
+    private static boolean samePlacementWithoutDrain(RuntimeBindingRecord current, RuntimeBindingRecord target) {
+        return current.sameIdentity(target) && !current.isDrainRequested()
                 && target.getResourceHandle().equals(current.getResourceHandle());
     }
 
@@ -138,8 +154,8 @@ final class RuntimeBindingRecovery {
                 || !provisioner.supportsKind(record.getRequest().getProvisionerKind())) {
             return failed(conflict("runtime_broker_recovery_blocked", "Saved Runtime recovery is unavailable"));
         }
-        if (firstLeaseTarget != null && !matchesFirstLeaseTarget(record, firstLeaseTarget)) {
-            return failed(firstLeaseUnavailable());
+        if (firstLeaseTarget != null && firstLeaseAlreadyPublished(record, firstLeaseTarget)) {
+            return CompletableFuture.completedFuture(record);
         }
         if (expectedVersion != null
                 && (expectedVersion < 0 || record.getVersion() != expectedVersion
@@ -175,9 +191,8 @@ final class RuntimeBindingRecovery {
             }
             // claimOperation 的原子版本递增必须紧接快照；恢复期间若有变更，
             // 不能把这个绑定重新放回 READY。
-            if (firstLeaseTarget != null && (!matchesFirstLeaseTarget(claimed, firstLeaseTarget)
-                    || retirementOwns(bindingRepository, claimed))) {
-                return failed(firstLeaseUnavailable());
+            if (firstLeaseTarget != null && firstLeaseAlreadyPublished(claimed, firstLeaseTarget)) {
+                return CompletableFuture.completedFuture(claimed);
             }
             if (expectedVersion != null
                     && (claimed.getVersion() != expectedVersion + 1
@@ -285,5 +300,4 @@ final class RuntimeBindingRecovery {
                     }
                 });
     }
-
 }

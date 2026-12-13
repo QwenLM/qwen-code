@@ -14,7 +14,7 @@ Give Workspace `OPERATOR`s a recovery action they can request without sending a 
 
 The Broker reads the binding for the trusted request derived from the Session. The candidate uses a shared external-workspace profile, retains a seed and a supported handle, and is `RECOVERY_BLOCKED` with no lease and `attestationGeneration == 0`. Drain, retirement and unsettled execution make a binding ineligible. Reuse the existing recovery reservation, SQL operation claim, versioned CAS, provider observation, and Worker attestation. Recheck eligibility after claiming the binding. Once attestation succeeds, verify the original seed, handle, first-lease eligibility and drain state on the renewed CAS snapshot. The SQL CAS checks the storage fence under its existing tenant placement lock, so a migration or retirement that obtained the fence first prevents publication. `GONE`, `UNKNOWN`, mismatched identity, and expired claims cannot publish a lease. This path observes the saved handle. A null lease makes the provider's reattach path unreachable. An invocation makes at most one provider observation and one attestation, with existing per-step deadlines and claim cleanup. HTTP waits asynchronously for at most 25 seconds and returns `503` on timeout. An already admitted Broker attempt remains subject to its own deadline and claim fences.
 
-The route returns `204` for persisted readiness or after writing the first lease to the original binding. Reading an already `READY` valid binding for the same scope succeeds immediately using the durable snapshot, with no extra network check. Known ineligibility and identity conflicts return an actionable `409`. Temporary contention and timeout return `503`. Responses expose no Broker lease, token, seed, handle or endpoint. Runtime recovery creates no Turn, binding, or new generation. The existing versioned recovery with a prior lease continues to serve its current callers.
+The route returns `204` for persisted readiness or after writing the first lease to the original binding. Reading an already `READY` valid binding for the same scope succeeds immediately using the durable snapshot, with no extra network check. Known ineligibility and identity conflicts return an actionable `409`. Temporary contention, storage maintenance, and timeout return `503`. When a concurrent request publishes readiness on the same binding first, a later read of that binding can return `204`. Responses expose no Broker lease, token, seed, handle or endpoint. Runtime recovery creates no Turn, binding, or new generation. The existing versioned recovery with a prior lease continues to serve its current callers.
 
 ## Before and after
 
@@ -25,7 +25,7 @@ flowchart TD
     C --> D[Baseline status still reads RECOVERY_BLOCKED]
     C --> E[An authorized user requests runtime retry]
     E --> F[Claim the original binding and verify the Worker]
-    F -->|Identity matches and the claim is current| G[Original generation READY]
+    F -->|Identity matches, claim is current and storage admits the write| G[Original generation READY]
     F -->|Evidence is insufficient or the claim expired| H[Refuse this request]
 ```
 

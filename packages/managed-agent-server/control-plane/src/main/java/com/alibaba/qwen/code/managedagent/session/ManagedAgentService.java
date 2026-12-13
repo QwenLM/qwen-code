@@ -2162,7 +2162,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                         cause = cause.getCause();
                     }
                     if (cause instanceof TimeoutException
-                            || cause instanceof RuntimeBrokerException broker && broker.isRetryable()) {
+                            || cause instanceof RuntimeBrokerException broker
+                                    && (broker.isRetryable() || "workspace_migrating".equals(broker.getCode()))) {
                         throw new ManagedAgentException(503, "runtime_retry_pending",
                                 "The original Workspace Runtime is not ready yet. Retry later.", cause);
                     }
