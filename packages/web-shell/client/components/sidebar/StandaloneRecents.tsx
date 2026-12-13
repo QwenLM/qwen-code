@@ -15,6 +15,7 @@ import {
 import {
   STANDALONE_SESSIONS_CAPABILITY,
   type DaemonSessionArchiveState,
+  type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -65,8 +66,8 @@ interface StandaloneRecentsProps {
   renderSession: (
     session: DaemonStandaloneSessionSummary,
     options: {
-      active: boolean;
       busy: boolean;
+      actionsBusy: boolean;
       isArchived: boolean;
       onOpen: () => void;
       onRename: () => void;
@@ -76,6 +77,8 @@ interface StandaloneRecentsProps {
       onDelete: () => void;
     },
   ) => ReactNode;
+  renderRecent?: (adapter?: StandaloneAdapter) => ReactNode;
+  onSessionIdsChange?: (sessionIds: ReadonlySet<string>) => void;
   onLoadSession: (
     sessionId: string,
     displayName?: string,
@@ -93,8 +96,12 @@ interface StandaloneRecentsProps {
   onNotice: (message: string) => void;
 }
 
+type StandaloneAdapter = (
+  session: DaemonSessionSummary,
+) => Parameters<StandaloneRecentsProps['renderSession']>[1];
+
 const PAGE_SIZE = 50;
-function sessionLabel(session: DaemonStandaloneSessionSummary): string {
+function sessionLabel(session: DaemonSessionSummary): string {
   return session.displayName?.trim() || session.sessionId.slice(0, 8);
 }
 
@@ -148,9 +155,11 @@ export function StandaloneRecents({
   onNewSession,
   newSessionDisabled = false,
   renderSession,
+  renderRecent,
   onLoadSession,
   onRenameSession,
   onMutated,
+  onSessionIdsChange,
   onStatusChange,
   onError,
   onNotice,
@@ -193,10 +202,10 @@ export function StandaloneRecents({
     retry: () => void;
   }>();
   const [renameCandidate, setRenameCandidate] =
-    useState<DaemonStandaloneSessionSummary>();
+    useState<DaemonSessionSummary>();
   const [renameValue, setRenameValue] = useState('');
   const [deleteCandidate, setDeleteCandidate] =
-    useState<DaemonStandaloneSessionSummary>();
+    useState<DaemonSessionSummary>();
   const supported =
     workspace.capabilities?.features?.includes(
       STANDALONE_SESSIONS_CAPABILITY,
@@ -396,14 +405,20 @@ export function StandaloneRecents({
           setDeleteCandidate((current) =>
             current?.sessionId === sessionId ? undefined : current,
           );
-          setSessionError({
-            sessionId,
-            kind: 'action',
-            messageKey: 'session.writerBlocked',
-            retry: () => {
-              void run(sessionId, action);
-            },
-          });
+          if (
+            sessionsRef.current.some((entry) => entry.sessionId === sessionId)
+          ) {
+            setSessionError({
+              sessionId,
+              kind: 'action',
+              messageKey: 'session.writerBlocked',
+              retry: () => {
+                void run(sessionId, action);
+              },
+            });
+          } else {
+            onError(error, t('session.writerBlocked'));
+          }
         } else {
           onError(error, t('sidebar.standaloneActionFailed'));
         }
@@ -427,7 +442,7 @@ export function StandaloneRecents({
   );
 
   const archiveSession = useCallback(
-    async (session: DaemonStandaloneSessionSummary) => {
+    async (session: DaemonSessionSummary) => {
       await run(session.sessionId, async () => {
         const result = await workspace.client.archiveStandaloneSessions([
           session.sessionId,
@@ -453,7 +468,7 @@ export function StandaloneRecents({
   );
 
   const unarchiveSession = useCallback(
-    async (session: DaemonStandaloneSessionSummary) => {
+    async (session: DaemonSessionSummary) => {
       await run(session.sessionId, async () => {
         const result = await workspace.client.unarchiveStandaloneSessions([
           session.sessionId,
@@ -479,7 +494,7 @@ export function StandaloneRecents({
   );
 
   const deleteSession = useCallback(
-    async (session: DaemonStandaloneSessionSummary): Promise<boolean> => {
+    async (session: DaemonSessionSummary): Promise<boolean> => {
       const succeeded = await run(session.sessionId, async () => {
         const result = await workspace.client.deleteStandaloneSessions([
           session.sessionId,
@@ -507,7 +522,8 @@ export function StandaloneRecents({
   );
 
   const openSession = useCallback(
-    async (sessionId: string) => {
+    async (session: DaemonSessionSummary) => {
+      const { sessionId } = session;
       const generation = ++openGenerationRef.current;
       openingSessionIdRef.current = sessionId;
       setSessionError(undefined);
@@ -515,46 +531,69 @@ export function StandaloneRecents({
         await onLoadSession(
           sessionId,
           sessionsRef.current.find((session) => session.sessionId === sessionId)
-            ?.displayName,
+            ?.displayName ?? session.displayName,
         );
       } catch (error) {
         if (generation !== openGenerationRef.current) return;
         if (isSessionWriterBlockedCode(getDaemonErrorCode(error))) return;
         console.warn('[web-shell] standalone session load failed:', error);
-        setSessionError({
-          sessionId,
-          kind: 'open',
-          messageKey: 'session.loadFailed',
-          retry: () => {
-            void openSession(sessionId);
-          },
-        });
+        if (
+          sessionsRef.current.some((entry) => entry.sessionId === sessionId)
+        ) {
+          setSessionError({
+            sessionId,
+            kind: 'open',
+            messageKey: 'session.loadFailed',
+            retry: () => {
+              void openSession(session);
+            },
+          });
+        } else {
+          onError(error, t('session.loadFailed'));
+        }
       }
     },
-    [onLoadSession],
+    [onError, onLoadSession, t],
   );
 
-  if (!supported) return null;
-  if (
+  const lastEmittedSessionIdsRef = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (!onSessionIdsChange) return;
+    const next: ReadonlySet<string> = supported
+      ? new Set(sessions.map((entry) => entry.sessionId))
+      : new Set();
+    const prev = lastEmittedSessionIdsRef.current;
+    if (
+      prev &&
+      prev.size === next.size &&
+      Array.from(next).every((id) => prev.has(id))
+    )
+      return;
+    lastEmittedSessionIdsRef.current = next;
+    onSessionIdsChange(next);
+  }, [onSessionIdsChange, sessions, supported]);
+
+  useEffect(() => {
+    if (!onSessionIdsChange) return;
+    return () => {
+      lastEmittedSessionIdsRef.current = null;
+      onSessionIdsChange(new Set());
+    };
+  }, [onSessionIdsChange]);
+
+  if (!supported) return renderRecent?.(undefined) ?? null;
+  const groupSessionError =
+    sessionError &&
+    sessions.some((entry) => entry.sessionId === sessionError.sessionId)
+      ? sessionError
+      : undefined;
+  const hideGroup =
     !loadError &&
-    !sessionError &&
-    !loading &&
-    sessions.length === 0 &&
-    !cursor
-  ) {
-    return null;
-  }
-  if (
-    hideWhenSearchEmpty &&
-    Boolean(query) &&
-    !loadError &&
-    !sessionError &&
+    !groupSessionError &&
     !loading &&
     !hasMore &&
-    visibleSessions.length === 0
-  ) {
-    return null;
-  }
+    (sessions.length === 0 ||
+      (hideWhenSearchEmpty && Boolean(query) && visibleSessions.length === 0));
   const sessionsLimited =
     archiveState === 'active' &&
     !query &&
@@ -563,42 +602,42 @@ export function StandaloneRecents({
     ? visibleSessions.slice(0, visibleCount)
     : visibleSessions;
 
-  const renderRows = () =>
-    displayedSessions.map((session) => {
-      const isCurrent = session.sessionId === currentSessionId;
-      return renderSession(session, {
-        active: isCurrent,
-        busy: busySessionId === session.sessionId,
-        isArchived: archiveState === 'archived',
-        onOpen: () => void openSession(session.sessionId),
-        onRename: () => {
-          setRenameCandidate(session);
-          setRenameValue(sessionLabel(session));
-        },
-        onExport: () => {
-          void run(session.sessionId, async () => {
-            downloadExport(
-              await workspace.client.exportStandaloneSession(
-                session.sessionId,
-                { format: 'html' },
-              ),
-            );
-          });
-        },
-        onArchive:
-          archiveState === 'active'
-            ? () => void archiveSession(session)
-            : undefined,
-        onUnarchive:
-          archiveState === 'archived'
-            ? () => void unarchiveSession(session)
-            : undefined,
-        onDelete: () => setDeleteCandidate(session),
+  const adapter: StandaloneAdapter = (session) => ({
+    busy: busySessionId === session.sessionId,
+    actionsBusy: busySessionId !== undefined,
+    isArchived: archiveState === 'archived',
+    onOpen: () => void openSession(session),
+    onRename: () => {
+      setRenameCandidate(session);
+      setRenameValue(sessionLabel(session));
+    },
+    onExport: () => {
+      void run(session.sessionId, async () => {
+        downloadExport(
+          await workspace.client.exportStandaloneSession(session.sessionId, {
+            format: 'html',
+          }),
+        );
       });
-    });
+    },
+    onArchive:
+      archiveState === 'active'
+        ? () => void archiveSession(session)
+        : undefined,
+    onUnarchive:
+      archiveState === 'archived'
+        ? () => void unarchiveSession(session)
+        : undefined,
+    onDelete: () => setDeleteCandidate(session),
+  });
+  const renderRows = () =>
+    displayedSessions.map((session) =>
+      renderSession(session, adapter(session)),
+    );
 
-  return (
-    <>
+  function renderGroup() {
+    if (hideGroup) return null;
+    return (
       <section
         className={
           archiveState === 'active'
@@ -684,16 +723,17 @@ export function StandaloneRecents({
             </div>
           )}
         </div>
-        {sessionError && (
+        {groupSessionError && (
           <div role="alert" className="px-2 py-1 text-xs text-muted-foreground">
             <span>
-              {sessionError.sessionId.slice(0, 8)}: {t(sessionError.messageKey)}
+              {groupSessionError.sessionId.slice(0, 8)}:{' '}
+              {t(groupSessionError.messageKey)}
             </span>
             <Button
               variant="ghost"
               size="sm"
               disabled={!!busySessionId}
-              onClick={sessionError.retry}
+              onClick={groupSessionError.retry}
             >
               {t('common.retry')}
             </Button>
@@ -777,6 +817,13 @@ export function StandaloneRecents({
           </SessionList>
         )}
       </section>
+    );
+  }
+
+  return (
+    <>
+      {renderGroup()}
+      {renderRecent?.(adapter)}
       {renameCandidate && (
         <SessionRenameDialog
           value={renameValue}
@@ -806,6 +853,7 @@ export function StandaloneRecents({
                 ),
               );
               onRenameSession?.(renameCandidate.sessionId, displayName);
+              onMutated?.();
             }).then((succeeded) => {
               if (succeeded) setRenameCandidate(undefined);
             });

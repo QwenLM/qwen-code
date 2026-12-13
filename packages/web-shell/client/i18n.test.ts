@@ -179,6 +179,25 @@ const OUTBOUND_CHANNEL_KEYS = [
 ].map((suffix) => `channels.${suffix}`);
 
 describe('web-shell i18n catalog', () => {
+  it('counts operations in compact summaries without changing expanded labels', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    const two = { count: 2, compact: 1 };
+    expect(en('toolGroup.summary.readFiles', two)).toBe('2 file reads');
+    expect(en('toolGroup.summary.readFiles', { count: 2 })).toBe(
+      'Read files 2 times',
+    );
+    expect(en('toolGroup.summary.ranCommands', two)).toBe('2 commands');
+    expect(en('toolGroup.summary.ranAgents', two)).toBe('2 agents');
+    expect(en('toolGroup.summary.searched', two)).toBe('2 searches');
+    expect(en('turn.failedCalls', two)).toBe('2 failed calls');
+    expect(zh('toolGroup.summary.readFiles', two)).toBe('读取文件 2 次');
+    expect(zh('toolGroup.summary.editedFiles', two)).toBe('编辑文件 2 次');
+    expect(zh('toolGroup.summary.ranCommands', two)).toBe('执行命令 2 次');
+    expect(zh('toolGroup.summary.searched', two)).toBe('搜索 2 次');
+    expect(zh('turn.failedCalls', two)).toBe('失败 2 次');
+  });
+
   it('pluralises search progress totals in Russian and Arabic', () => {
     const cases = [
       [RU_PART3['sidebar.searchWorkspaceProgress'], 1, '1/1 рабочая область'],
@@ -1687,8 +1706,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 17 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(17);
+    // Non-vacuity floor: all 20 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(20);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );
@@ -1703,6 +1722,26 @@ describe('PR attention catalog parity', () => {
         count: 5,
       }),
     ).toBe('5+ unresolved review threads');
+  });
+
+  it('keeps the new-session and in-session start hints distinct in every locale', () => {
+    const sessionPhrases = {
+      en: ['in a new session', 'in this session'],
+      'zh-CN': ['在新会话中', '在本会话中'],
+      'zh-TW': ['在新會話中', '在本會話中'],
+      ru: ['в новой сессии', 'в этой сессии'],
+      ar: ['في جلسة جديدة', 'في هذه الجلسة'],
+    } as const;
+    for (const [language, [newSession, inSession]] of Object.entries(
+      sessionPhrases,
+    )) {
+      const t = getTranslator(language as keyof typeof sessionPhrases);
+      const newHint = t('autofixPr.action.startHint', { number: 42 });
+      const inHint = t('autofixPr.action.startInSessionHint', { number: 42 });
+      expect(newHint).toContain(newSession);
+      expect(inHint).toContain(inSession);
+      expect(newHint).not.toBe(inHint);
+    }
   });
 
   it('pins exact pending-checks wording and cross-surface dialog alignment across all five locales (R2-1, R1-1)', () => {
@@ -2414,6 +2453,22 @@ describe('settings validation and scope-policy catalog parity', () => {
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
+      }
+    }
+  });
+
+  it('localizes managed.result.downloadTooLarge across every supported language', () => {
+    const key = 'managed.result.downloadTooLarge';
+    const en = getTranslator('en')(key, { limit: '16 MiB' });
+    expect(en).not.toBe(key);
+    expect(en).toContain('16 MiB');
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const translated = getTranslator(language)(key, { limit: '16 MiB' });
+      expect(translated).not.toBe(key);
+      expect(translated).not.toBe(en);
+      expect(translated).toContain('16 MiB');
+      if (language === 'zh-TW') {
+        expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
       }
     }
   });

@@ -8,6 +8,7 @@ import {
 } from './artifactUtils';
 import styles from './CodeReviewArtifactDetail.module.css';
 import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
+import { WorkspaceDownloadButton } from './WorkspaceFileDownloadBar';
 
 // Hand-duplicated from the CLI's canonical lists in
 // packages/cli/src/commands/review/findings.ts. The parser below fails closed
@@ -333,6 +334,7 @@ export function CodeReviewArtifactDetail({
   const [reportContent, setReportContent] = useState<string | null>(null);
   const [reportError, setReportError] = useState<string | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | undefined>();
   const reportRequest = useRef(0);
 
   // `t` is deliberately NOT a dependency: i18n memoizes it per language, and
@@ -411,19 +413,36 @@ export function CodeReviewArtifactDetail({
   if (reportContent !== null || reportError) {
     return (
       <div className={styles.report}>
-        <button
-          type="button"
-          className={styles.secondaryButton}
-          onClick={() => {
-            reportRequest.current += 1;
-            setReportPath(null);
-            setReportContent(null);
-            setReportError(null);
-            setReportLoading(false);
-          }}
-        >
-          {t('codeReview.back')}
-        </button>
+        <div className={styles.actionRow}>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => {
+              reportRequest.current += 1;
+              setReportPath(null);
+              setReportContent(null);
+              setReportError(null);
+              setReportLoading(false);
+              setDownloadError(undefined);
+            }}
+          >
+            {t('codeReview.back')}
+          </button>
+          {reportPath && (
+            <WorkspaceDownloadButton
+              workspacePath={reportPath}
+              workspaceActions={workspaceActions}
+              mimeType="text/markdown"
+              variant="outline"
+              onError={setDownloadError}
+            />
+          )}
+        </div>
+        {downloadError && (
+          <div className={styles.error} role="alert">
+            {downloadError}
+          </div>
+        )}
         <div className={styles.path}>{reportPath}</div>
         {reportError ? (
           <div className={styles.error} role="alert">
@@ -453,17 +472,31 @@ export function CodeReviewArtifactDetail({
           <strong>{t('codeReview.loadErrorTitle')}</strong>
           <span>{loadFailure ?? parsed?.error}</span>
         </div>
-        {fallbackReport && (
-          <button
-            type="button"
-            className={styles.secondaryButton}
-            onClick={() => openReport(fallbackReport)}
-            disabled={reportLoading}
-          >
-            {reportLoading
-              ? t('codeReview.loadingReport')
-              : t('codeReview.openReport')}
-          </button>
+        <div className={styles.actionRow}>
+          {fallbackReport && (
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => openReport(fallbackReport)}
+              disabled={reportLoading}
+            >
+              {reportLoading
+                ? t('codeReview.loadingReport')
+                : t('codeReview.openReport')}
+            </button>
+          )}
+          <WorkspaceDownloadButton
+            workspacePath={workspacePath}
+            workspaceActions={workspaceActions}
+            mimeType="application/json"
+            variant="outline"
+            onError={setDownloadError}
+          />
+        </div>
+        {downloadError && (
+          <div className={styles.error} role="alert">
+            {downloadError}
+          </div>
         )}
       </div>
     );
@@ -496,17 +529,31 @@ export function CodeReviewArtifactDetail({
             })}
           </div>
         </div>
-        <button
-          type="button"
-          className={styles.primaryButton}
-          onClick={() => openReport(reviewDocument.markdownReportPath)}
-          disabled={reportLoading}
-        >
-          {reportLoading
-            ? t('codeReview.loadingReport')
-            : t('codeReview.openReport')}
-        </button>
+        <div className={styles.actionRow}>
+          <button
+            type="button"
+            className={styles.primaryButton}
+            onClick={() => openReport(reviewDocument.markdownReportPath)}
+            disabled={reportLoading}
+          >
+            {reportLoading
+              ? t('codeReview.loadingReport')
+              : t('codeReview.openReport')}
+          </button>
+          <WorkspaceDownloadButton
+            workspacePath={workspacePath}
+            workspaceActions={workspaceActions}
+            mimeType="application/json"
+            variant="outline"
+            onError={setDownloadError}
+          />
+        </div>
       </section>
+      {downloadError && (
+        <div className={styles.error} role="alert">
+          {downloadError}
+        </div>
+      )}
 
       <section
         className={styles.metrics}
