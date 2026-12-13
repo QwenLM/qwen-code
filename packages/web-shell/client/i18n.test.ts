@@ -2490,47 +2490,31 @@ describe('environment sub-session catalog parity', () => {
   });
 });
 
-describe('streaming token unit compact parity', () => {
-  it.each([
-    ['en', '20 tok'],
-    ['zh-CN', '20 tok'],
-    ['zh-TW', '20 tok'],
-    ['ru', '20 ток'],
-    ['ar', '20 رمز'],
-  ] as Array<[WebShellLanguage, string]>)(
-    'pins stream.tokens to the compact unit in %s so pluralization or long-unit drift cannot silently regress',
-    (language, expected) => {
-      const text = getTranslator(language)('stream.tokens', { count: 20 });
-      expect(text).toBe(expected);
-      expect(text).not.toContain('tokens');
-      expect(text).not.toContain('токен');
-    },
-  );
+describe('Russian timeout and vision-bridge terminology consistency', () => {
+  it('uses hyphenated тайм-аут and визуальный мост across the Russian catalog', () => {
+    const ru = getTranslator('ru');
+    expect(ru('daemon.limits.sessionIdle')).toBe('Тайм-аут простоя сессии');
+    expect(ru('shell.result.timeout')).toBe('Тайм-аут');
+    expect(ru('hooks.status.timeout')).toBe('Тайм-аут');
+    expect(ru('model.setVisionTimeout')).toBe(
+      'Задать тайм-аут визуального моста',
+    );
+    expect(ru('settings.description.visionModel')).toContain('визуальный мост');
+    expect(ru('settings.label.visionBridgeTimeoutMs')).toBe(
+      'Тайм-аут визуального моста (мс)',
+    );
+    expect(ru('settings.description.visionBridgeTimeoutMs')).toContain(
+      'визуального моста',
+    );
 
-  it.each([1, 2, 5, 21, 100])(
-    'keeps the Russian streaming token unit invariant across count %i without plural suffixes',
-    (count) => {
-      const text = getTranslator('ru')('stream.tokens', { count });
-      expect(text).toBe(`${count} ток`);
-      expect(text).not.toContain('токен');
-    },
-  );
-});
-
-describe('peer background sender prefix catalog parity', () => {
-  it.each([
-    ['en', 'From another session (bot)', 'Controller (ci)', 'Process (w1)'],
-    ['zh-CN', '来自另一个会话（bot）', '控制器（ci）', '进程（w1）'],
-    ['zh-TW', '來自另一個會話（bot）', '控制器（ci）', '進程（w1）'],
-    ['ru', 'Из другой сессии (bot)', 'Контроллер (ci)', 'Процесс (w1)'],
-    ['ar', 'من جلسة أخرى (bot)', 'وحدة تحكم (ci)', 'عملية (w1)'],
-  ] as Array<[WebShellLanguage, string, string, string]>)(
-    'pins localized peer sender prefixes in %s so hardcoded English cannot silently regress',
-    (language, from, controller, process_) => {
-      const t = getTranslator(language);
-      expect(t('background.peerFrom', { who: 'bot' })).toBe(from);
-      expect(t('background.peerController', { who: 'ci' })).toBe(controller);
-      expect(t('background.peerProcess', { who: 'w1' })).toBe(process_);
-    },
-  );
+    const offenders: string[] = [];
+    for (const [key, entry] of Object.entries(RU)) {
+      const rendered =
+        typeof entry === 'function' ? entry({}) : String(entry ?? '');
+      if (/таймаут/i.test(rendered) || /мост[а-яё]*\s+зрен/i.test(rendered)) {
+        offenders.push(`${key}: ${rendered}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
 });

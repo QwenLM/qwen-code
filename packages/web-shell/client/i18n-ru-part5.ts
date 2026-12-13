@@ -238,7 +238,7 @@ export const RU_PART5: Record<
   'model.useMain': 'Использовать основную модель',
   'model.disabled': 'Отключено',
   'model.setVision': 'Задать модель зрения',
-  'model.setVisionTimeout': 'Задать тайм-аут моста зрения',
+  'model.setVisionTimeout': 'Задать тайм-аут визуального моста',
   'model.invalidOption': (v) =>
     `Недопустимый параметр /model «${v?.option ?? ''}».`,
   'model.invalidVisionTimeout': (v) =>

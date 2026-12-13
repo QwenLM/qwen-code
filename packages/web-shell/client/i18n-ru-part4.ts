@@ -338,7 +338,7 @@ export const RU_PART4: Record<
   'shell.result.copy': 'Копировать команду',
   'shell.result.details': 'Сведения о выполнении',
   'shell.result.directory': 'Каталог',
-  'shell.result.timeout': 'Таймаут',
+  'shell.result.timeout': 'Тайм-аут',
   'shell.result.timeoutMs': (v) => `${v?.milliseconds} мс`,
   'shell.result.defaultTimeout': 'Использовать значение по умолчанию',
   'shell.result.exitCode': 'Код выхода',

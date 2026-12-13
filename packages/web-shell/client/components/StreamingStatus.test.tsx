@@ -552,9 +552,9 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
         'From another session (a trusted controller (voice bridge)): open the diff',
     },
     {
-      name: 'body containing a closing-paren-colon sequence must not extend the sender capture (pins non-greedy)',
-      label: 'Message from another session (qwen-code-9f): status): details',
-      expectedText: 'From another session (qwen-code-9f): status): details',
+      name: 'trailing colon in body pins non-greedy capture (greedy would absorb it into who and drop the body separator)',
+      label: 'Message from another session (a): b):',
+      expectedText: 'From another session (a): b):',
     },
     {
       name: 'empty peer body',
