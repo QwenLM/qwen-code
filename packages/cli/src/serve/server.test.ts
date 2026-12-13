@@ -34135,7 +34135,37 @@ describe('createServeApp', () => {
         expect(duplicate.body.code).toBe('worktree_create_failed');
         expect(daemonLog.warn).toHaveBeenCalledWith(
           'worktree creation failed',
-          expect.objectContaining({ cause: 'Worktree path already exists' }),
+          {
+            route: 'POST /session/:id/branch',
+            workspaceCwd: repo,
+            slug,
+            error: 'Failed to create worktree',
+            cause: 'Worktree path already exists',
+          },
+        );
+        const impl = mockWt.impl;
+        mockWt.impl = () => ({
+          ...impl(),
+          getUserWorktreePath: () =>
+            path.join(repo, '.qwen', 'worktrees', 'err-cause'),
+          createUserWorktree: async () => {
+            throw Object.assign(new Error('boom'), { syscall: 'mkdir' });
+          },
+        });
+        const errCause = await request(app)
+          .post('/session/source-session/branch')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'err-cause' } });
+        expect(errCause.status).toBe(500);
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree creation failed',
+          {
+            route: 'POST /session/:id/branch',
+            workspaceCwd: repo,
+            slug: 'err-cause',
+            error: 'Failed to prepare worktree branch',
+            cause: 'boom',
+          },
         );
         expect(
           await fsp.readFile(path.join(worktreePath, '.qwen-session'), 'utf8'),
