@@ -936,7 +936,10 @@ export function TrajectoryPanel({
       if (inspectorOpen && trajectory && loadPage) {
         setInspectorSelection({ of: trajectory, loader: loadPage, key });
       }
-      if (focus) scrollRef.current?.focus({ preventScroll: true });
+      // In drill-in the grid is replaced by the inspector, so scrollRef is
+      // unmounted; fall back to the panel so focus never strands on body.
+      if (focus)
+        (scrollRef.current ?? panelRef.current)?.focus({ preventScroll: true });
     },
     [inspectorOpen, trajectory, loadPage, pauseFollowing],
   );
@@ -1667,7 +1670,12 @@ export function TrajectoryPanel({
   ) : undefined;
 
   return (
-    <div ref={panelRef} className={styles.panel} data-testid="trajectory-panel">
+    <div
+      ref={panelRef}
+      tabIndex={-1}
+      className={styles.panel}
+      data-testid="trajectory-panel"
+    >
       {missingTarget && navigation && !selectedKey && (
         <div role="status">{t('trajectory.link.missing')}</div>
       )}
@@ -2117,9 +2125,12 @@ function RecordRow({
   const { t } = useI18n();
   const label = labelOf(row, t);
   const metrics = metricsOf(row, t);
+  // Keep in step with metricsOf: the usage metric is omitted when neither
+  // side was reported, so only subtract it when it is actually rendered.
+  const hasUsageMetric =
+    row.kind === 'request' && !!row.usage && row.missingUsage !== 'both';
   const timingCount =
-    (row.kind === 'request' && row.usage) ||
-    (row.kind === 'tool' && row.subagentSummary)
+    hasUsageMetric || (row.kind === 'tool' && row.subagentSummary)
       ? metrics.length - 1
       : metrics.length;
   const toolTitle = row.kind === 'tool' ? row.block.title : undefined;

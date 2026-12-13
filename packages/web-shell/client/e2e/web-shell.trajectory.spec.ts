@@ -20,15 +20,12 @@ import {
   mountedRows,
   openTrajectory,
   overviewSpans,
-  recordMeta,
   resizePanel,
   RIGHT_PANEL_HANDLE,
   ROWS_PER_TURN,
-  sessionUpdate,
   SESSION_START,
   transcriptEvents,
   TURNS,
-  turnStart,
 } from './utils/trajectoryFixture';
 
 test.describe('trajectory panel', () => {

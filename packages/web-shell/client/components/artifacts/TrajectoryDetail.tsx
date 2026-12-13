@@ -859,39 +859,47 @@ export function TrajectoryDetail({
         </div>
       </div>
       <div className={styles.body}>
-        {row && !stale && (
-          <div className={styles.callout}>
-            {onLocateChat &&
-            (row.kind === 'tool' ||
-              row.kind === 'message' ||
-              row.kind === 'user') ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const version = ++locateVersion.current;
-                    void Promise.resolve()
-                      .then(() => onLocateChat(row))
-                      .catch(() => false)
-                      .then((found) => {
-                        // An earlier response cannot overwrite a newer jump or
-                        // a record the reader selected after this click.
-                        if (alive.current && version === locateVersion.current)
-                          setMissing(found ? undefined : row);
-                      });
-                  }}
-                >
-                  {t('trajectory.link.chat')}
-                </button>
-                {missing === row && (
-                  <span role="status"> {t('trajectory.link.missing')}</span>
-                )}
-              </>
-            ) : (
-              t('trajectory.link.missing')
-            )}
-          </div>
-        )}
+        {row &&
+          !stale &&
+          (row.kind === 'tool' ||
+            row.kind === 'message' ||
+            row.kind === 'user' ||
+            missing === row) && (
+            <div className={styles.callout}>
+              {onLocateChat &&
+              (row.kind === 'tool' ||
+                row.kind === 'message' ||
+                row.kind === 'user') ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const version = ++locateVersion.current;
+                      void Promise.resolve()
+                        .then(() => onLocateChat(row))
+                        .catch(() => false)
+                        .then((found) => {
+                          // An earlier response cannot overwrite a newer jump or
+                          // a record the reader selected after this click.
+                          if (
+                            alive.current &&
+                            version === locateVersion.current
+                          )
+                            setMissing(found ? undefined : row);
+                        });
+                    }}
+                  >
+                    {t('trajectory.link.chat')}
+                  </button>
+                  {missing === row && (
+                    <span role="status"> {t('trajectory.link.missing')}</span>
+                  )}
+                </>
+              ) : (
+                <span role="status">{t('trajectory.link.missing')}</span>
+              )}
+            </div>
+          )}
         {hiddenByFilter && row && (
           <p className={styles.callout}>
             {t('trajectory.filter.hidden')}{' '}

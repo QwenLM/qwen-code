@@ -10,7 +10,6 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { TrajectoryPanel } from './TrajectoryPanel';
-import { createTrajectoryPageLoader } from '../../trajectory/transcriptPageLoader';
 import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import { mounted, page, text, toolCall } from './trajectory-panel-test-helpers';
 
@@ -109,15 +108,35 @@ describe('chat jump landing', () => {
     );
   });
 
-  it('clears the execution selection when the target matches nothing', async () => {
+  it('clears the selection when a later target matches nothing', async () => {
     const loadPage = async () =>
       page([toolCall('call_1', 'read_file', 'Read note', 'r1')]);
-    const container = await mountPanel(loadPage, {
-      sessionId: 's',
-      target: { callId: 'absent' },
-      consume: () => {},
-      locate: () => true,
-    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const draw = (target: { callId: string }) =>
+      act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <TrajectoryPanel
+              loadPage={loadPage}
+              navigation={{
+                sessionId: 's',
+                loader: loadPage,
+                target,
+                consume: () => {},
+                locate: () => true,
+              }}
+            />
+          </I18nProvider>,
+        ),
+      );
+    // First establish a real selection, so the clearing assertion observes
+    // a transition rather than an initially-empty state.
+    await draw({ callId: 'call_1' });
+    expect(container.querySelector('[data-selected="true"]')).not.toBeNull();
+    await draw({ callId: 'absent' });
     expect(container.textContent).toContain('No unique match');
     expect(container.querySelector('[data-selected="true"]')).toBeNull();
     // The table must stay operable: a stale selection would keep it inert.

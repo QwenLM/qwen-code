@@ -128,6 +128,8 @@ it('does not present unreported input or output as zero', async () => {
       ...SUMMARY,
       tokens: {
         ...SUMMARY.tokens!,
+        input: 0,
+        output: 0,
         reports: 1,
         inputReports: 0,
         outputReports: 0,
