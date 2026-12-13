@@ -1159,4 +1159,115 @@ describe('removed workspace retention claims', () => {
       spy.mockRestore();
     }
   }, 60_000);
+
+  it('refuses a pointer to a directory holding only a regular HEAD (R9-6)', async () => {
+    const base = makeRetentionRepo(root, 'head-only-file-arm');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'head-only-file-arm',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // A regular HEAD alone is not a repository: git also requires objects/ and
+    // refs/, so a HEAD-only directory must stay on the git fallback.
+    const bogus = path.join(root, 'head-only');
+    fs.mkdirSync(bogus);
+    fs.writeFileSync(path.join(bogus, 'HEAD'), 'ref: refs/heads/main\n');
+    const dotGit = path.join(retained.worktreePath, '.git');
+    const original = fs.readFileSync(dotGit, 'utf8');
+    fs.writeFileSync(dotGit, `gitdir: ${bogus}\n`);
+    try {
+      expect(() =>
+        execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ),
+      ).toThrow();
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(fs.existsSync(path.join(bogus, REMOVED_WORKSPACE_CLAIM_DIR))).toBe(
+        false,
+      );
+    } finally {
+      fs.writeFileSync(dotGit, original);
+    }
+  }, 60_000);
+
+  it('refuses a .git directory holding only a regular HEAD (R9-7)', async () => {
+    const base = makeRetentionRepo(root, 'head-only-dir-arm');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'head-only-dir-arm',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const dotGit = path.join(retained.worktreePath, '.git');
+    const original = fs.readFileSync(dotGit, 'utf8');
+    fs.rmSync(dotGit);
+    fs.mkdirSync(dotGit);
+    fs.writeFileSync(path.join(dotGit, 'HEAD'), 'ref: refs/heads/main\n');
+    try {
+      let gitAnswer: string | undefined;
+      try {
+        gitAnswer = execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ).trim();
+      } catch {
+        gitAnswer = undefined;
+      }
+      expect(
+        gitAnswer === undefined ||
+          fs.realpathSync(gitAnswer) !== fs.realpathSync(dotGit),
+      ).toBe(true);
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(
+        fs.existsSync(path.join(dotGit, REMOVED_WORKSPACE_CLAIM_DIR)),
+      ).toBe(false);
+    } finally {
+      fs.rmSync(dotGit, { recursive: true, force: true });
+      fs.writeFileSync(dotGit, original);
+    }
+  }, 60_000);
+
+  it('refuses a gitdir whose HEAD payload is not a ref or object id (R9-8)', async () => {
+    const base = makeRetentionRepo(root, 'invalid-head-payload');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'invalid-head-payload',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // objects/ and refs/ are present, so only the HEAD payload validation
+    // separates this shape from a real repository.
+    const bogus = path.join(root, 'invalid-head');
+    fs.mkdirSync(path.join(bogus, 'objects'), { recursive: true });
+    fs.mkdirSync(path.join(bogus, 'refs'), { recursive: true });
+    fs.writeFileSync(path.join(bogus, 'HEAD'), 'not-a-ref-or-object-id\n');
+    const dotGit = path.join(retained.worktreePath, '.git');
+    const original = fs.readFileSync(dotGit, 'utf8');
+    fs.writeFileSync(dotGit, `gitdir: ${bogus}\n`);
+    try {
+      expect(() =>
+        execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ),
+      ).toThrow();
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(fs.existsSync(path.join(bogus, REMOVED_WORKSPACE_CLAIM_DIR))).toBe(
+        false,
+      );
+    } finally {
+      fs.writeFileSync(dotGit, original);
+    }
+  }, 60_000);
 });

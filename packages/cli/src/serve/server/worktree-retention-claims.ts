@@ -64,14 +64,42 @@ function isClaim(value: unknown): value is RemovedWorkspaceClaim {
   );
 }
 
-async function hasGitHead(gitDir: string): Promise<boolean> {
-  // git accepts a gitdir only when HEAD is a regular file there, or a symlink
-  // whose target is a relative `refs/...` path. A pointer left behind by a moved
-  // or deleted repository otherwise resolves to an unrelated directory, and
-  // publishing claims there protects nothing. lstat leaves every symlink shape
-  // to the git fallback rather than guessing which ones git would accept.
+async function isProvableGitDir(gitDir: string): Promise<boolean> {
+  // A conservative subset of git's own acceptance rule, never a superset: a
+  // regular-file HEAD carrying a ref or an object id, plus objects/ and refs/
+  // directories in the common gitdir. Whatever this cannot prove falls back to
+  // git, which stays authoritative — over-refusal costs two `rev-parse` spawns,
+  // while a wrong acceptance would publish claims into a non-repository. lstat
+  // leaves every symlinked HEAD shape to git instead of guessing which ones it
+  // accepts (it takes a symlink only when the target is a relative `refs/...`).
   try {
-    return (await fs.lstat(path.join(gitDir, 'HEAD'))).isFile();
+    const head = await fs.lstat(path.join(gitDir, 'HEAD'));
+    if (!head.isFile()) return false;
+    const raw = (await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8')).trim();
+    if (
+      !/^ref: refs\//.test(raw) &&
+      !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(raw)
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  let common = gitDir;
+  try {
+    const commondir = (
+      await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')
+    ).trim();
+    if (commondir) common = path.resolve(gitDir, commondir);
+  } catch {
+    // A main repository's gitdir has no commondir file.
+  }
+  try {
+    const [objects, refs] = await Promise.all([
+      fs.lstat(path.join(common, 'objects')),
+      fs.lstat(path.join(common, 'refs')),
+    ]);
+    return objects.isDirectory() && refs.isDirectory();
   } catch {
     return false;
   }
@@ -82,9 +110,10 @@ async function resolveCheckoutGitDir(worktreePath: string): Promise<string> {
   // spawning two `git rev-parse` processes per checkout per sweep is the cost
   // the sidecar index exists to keep off this path. A linked worktree's `.git`
   // is a regular file whose first line is `gitdir: <path>`, and a main
-  // repository's `.git` is a directory; with a regular-file HEAD either proves
-  // the checkout is a worktree root. Anything else falls back to git, which
-  // still refuses a path that is not the root. The fast path does not replicate
+  // repository's `.git` is a directory; `isProvableGitDir` then proves the
+  // repository structure git itself requires before the checkout is treated as
+  // a worktree root. Anything else falls back to git, which still refuses a path
+  // that is not the root. The fast path does not replicate
   // git config overrides: a per-worktree `core.worktree` naming another
   // directory makes git's toplevel differ from this one, and only the fallback
   // catches that.
@@ -97,12 +126,12 @@ async function resolveCheckoutGitDir(worktreePath: string): Promise<string> {
       const gitDir = firstLine.slice(prefix.length).trim();
       if (gitDir) {
         const resolved = await fs.realpath(path.resolve(worktreePath, gitDir));
-        if (await hasGitHead(resolved)) return resolved;
+        if (await isProvableGitDir(resolved)) return resolved;
       }
     }
   } else if (dotGitStat?.isDirectory()) {
     const resolved = await fs.realpath(dotGit);
-    if (await hasGitHead(resolved)) return resolved;
+    if (await isProvableGitDir(resolved)) return resolved;
   }
   const [topLevel, gitDir] = await Promise.all([
     runGit(worktreePath, [...NO_EXEC_CONFIG, 'rev-parse', '--show-toplevel']),
