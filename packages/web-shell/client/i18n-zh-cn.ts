@@ -5449,6 +5449,7 @@ export const ZH: Messages = {
   'localControl.openSettings': '打开设置',
   'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
+  'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
   'welcome.titlePrefix': '欢迎使用',
