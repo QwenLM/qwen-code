@@ -194,7 +194,7 @@ describeGuards('session-transcript-native-select admission and guards', () => {
     );
   });
 
-  it('skips anchored turn expansion when the expansion byte budget is exceeded', async () => {
+  it('bounds anchored turn expansion by the expansion byte budget', async () => {
     const sessionId = '77777777-7777-4777-8777-000000000005';
     const records = chain(sessionId, 8, 8192);
     // r4 must be a realtime navigation record, not a replay page start: a
@@ -238,6 +238,34 @@ describeGuards('session-transcript-native-select admission and guards', () => {
       'r5',
     ]);
     expect(anchored.value.targetRecordId).toBe('r4');
+
+    // Accept path: with the default budget the same anchor expands to the
+    // preceding assistant turn, and the legacy track selects the same page.
+    resetSessionTranscriptIndexCacheForTest();
+    const expanded = await observe(() =>
+      reader.readPage(sessionId, {
+        atRecordId: 'r4',
+        snapshot,
+        limit: 2,
+      }),
+    );
+    expect(expanded.events.map((event) => event.mode)).toEqual(['rust']);
+    expect(expanded.value.records.map((record) => record.uuid)).toEqual([
+      'r3',
+      'r4',
+      'r5',
+    ]);
+
+    resetSessionTranscriptIndexCacheForTest();
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+    const legacy = await reader.readPage(sessionId, {
+      atRecordId: 'r4',
+      snapshot,
+      limit: 2,
+    });
+    expect(legacy.records.map((record) => record.uuid)).toEqual(
+      expanded.value.records.map((record) => record.uuid),
+    );
   });
 
   it('falls back when the helper payload version is not 1', async () => {
@@ -360,5 +388,47 @@ describeGuards('session-transcript-native-select admission and guards', () => {
       trusted.readPage(sessionId, { limit: 5 }).catch(() => undefined),
     );
     expect(events).toEqual([]);
+  });
+
+  it('bounds concurrent preads by bytes as well as by count', async () => {
+    const sessionId = '77777777-7777-4777-8777-00000000000c';
+    // 12 records of 4 MiB: the count bound alone would keep all 12 in flight,
+    // while the 32 MiB byte bound admits only 8 at a time.
+    const filePath = await writeRecords(
+      sessionId,
+      chain(sessionId, 12, 4 * 1024 * 1024),
+    );
+    const probe = await fs.open(filePath, 'r');
+    const handleProto = Object.getPrototypeOf(probe) as {
+      read: (...args: unknown[]) => Promise<unknown>;
+    };
+    await probe.close();
+    const originalRead = handleProto.read;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const spy = vi
+      .spyOn(handleProto, 'read')
+      .mockImplementation(async function (this: unknown, ...args: unknown[]) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        try {
+          return await originalRead.apply(this, args);
+        } finally {
+          inFlight -= 1;
+        }
+      });
+    try {
+      const { events } = await observe(() =>
+        reader.readRestoreProjection(sessionId, {
+          replay: { kind: 'recent', limit: 50, hideInheritedHistory: false },
+        }),
+      );
+      expect(events.map((event) => event.mode)).toEqual(['rust']);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(8);
   });
 });

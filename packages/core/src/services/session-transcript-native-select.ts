@@ -243,6 +243,9 @@ const MAX_MIN_BYTES_ENV = 1024 * 1024 * 1024;
 const MAX_NATIVE_SELECT_STDOUT_BYTES = 32 * 1024 * 1024;
 const MAX_NATIVE_SELECT_STDERR_BYTES = 64 * 1024;
 const PARALLEL_PREAD_BATCH_SIZE = 16;
+// Each in-flight record allocates its own buffer, so a count-only bound would
+// let 16 maximum-size lines hold 512 MiB at once.
+const PARALLEL_PREAD_BYTE_BUDGET = 32 * 1024 * 1024;
 const YIELD_BYTE_BUDGET = 1024 * 1024;
 const YIELD_TIME_BUDGET_MS = 8;
 
@@ -979,29 +982,39 @@ async function forEachSelectedRecordBatched(params: {
     return;
   }
 
-  for (
-    let start = 0;
-    start < uuids.length;
-    start += PARALLEL_PREAD_BATCH_SIZE
-  ) {
+  let next = 0;
+  while (next < uuids.length) {
     signal?.throwIfAborted();
-    const end = Math.min(uuids.length, start + PARALLEL_PREAD_BATCH_SIZE);
     const batchPromises: Array<Promise<ChatRecord | undefined>> = [];
     let batchBytes = 0;
-    for (let i = start; i < end; i++) {
-      const uuid = uuids[i]!;
+    while (
+      next < uuids.length &&
+      batchPromises.length < PARALLEL_PREAD_BATCH_SIZE
+    ) {
+      const uuid = uuids[next]!;
       const preloaded = preloadedRecords?.get(uuid);
+      const segments = preloaded ? undefined : segmentsByUuid.get(uuid);
+      let recordBytes = 0;
+      if (segments) {
+        for (const [, len] of segments) recordBytes += len;
+      }
+      if (
+        batchPromises.length > 0 &&
+        batchBytes + recordBytes > PARALLEL_PREAD_BYTE_BUDGET
+      ) {
+        break;
+      }
+      next++;
+      batchBytes += recordBytes;
       if (preloaded) {
         preloadedRecords?.delete(uuid);
         batchPromises.push(Promise.resolve(preloaded));
         continue;
       }
-      const segments = segmentsByUuid.get(uuid);
       if (!segments || segments.length === 0) {
         batchPromises.push(Promise.resolve(undefined));
         continue;
       }
-      for (const [, len] of segments) batchBytes += len;
       batchPromises.push(
         readAggregatedRecordFromTupleSegments(
           handle,
