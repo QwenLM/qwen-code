@@ -10,11 +10,16 @@ import { PassThrough } from 'node:stream';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   MAX_EMPTY_STDOUT_LINES,
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
   isRustSessionScanDisabled,
   recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
+import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from './session-scanner-worker.js';
 import type { TokenUsageRecord } from './tokenUsageService.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
 
@@ -1668,6 +1673,32 @@ export async function aggregateTokenUsageMonthWithRust(
   const args = ['aggregate-token-ledger', filePath];
   if (sinceLocalDate.length > 0) {
     args.push('--since', sinceLocalDate);
+  }
+
+  if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'aggregate-token-ledger',
+      args: args.slice(1),
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      maxOutputBytes: MAX_LEDGER_STDOUT_BYTES,
+    });
+    if (workerResult.kind === 'ok') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return parseRustTokenLedgerResponse(workerResult.stdout);
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retireUsageBinary(binary, `exit code 2: ${workerResult.message}`);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
   }
 
   return new Promise<RustTokenLedgerResult | null>((resolve) => {

@@ -579,6 +579,10 @@ interface RegisterWorkspaceExtensionRoutesDeps {
   // Enables V2 workspace projection and targeted reconciliation routes.
   workspaceRegistry?: WorkspaceRegistry;
   conversationRuntimeActivity?: ConversationRuntimeActivityGate;
+  /** Run one reconciliation pass immediately (used when the 30s lazy timer triggers first load). */
+  runInitialReconcile?: boolean;
+  /** Register the reconciler stop hook (and optional manual trigger) with the caller instead of overwriting `app.locals`. */
+  onReconcilerStop?: (stop: () => void, reconcileNow: () => void) => void;
 }
 
 /**
@@ -879,8 +883,9 @@ export function registerWorkspaceExtensionRoutes(
   if (workspaceRegistry) {
     let observedGeneration: number | undefined;
     let reconciling = false;
+    let stopped = false;
     const reconcileExternalGeneration = async (): Promise<void> => {
-      if (reconciling) return;
+      if (stopped || reconciling) return;
       reconciling = true;
       try {
         const manager = primaryController.createExtensionManager(
@@ -968,9 +973,22 @@ export function registerWorkspaceExtensionRoutes(
       30_000,
     );
     generationPoller.unref();
-    (
-      app.locals as { stopExtensionGenerationReconciler?: () => void }
-    ).stopExtensionGenerationReconciler = () => clearInterval(generationPoller);
+    const stopReconciler = () => {
+      stopped = true;
+      clearInterval(generationPoller);
+    };
+    if (deps.onReconcilerStop) {
+      deps.onReconcilerStop(stopReconciler, () => {
+        void reconcileExternalGeneration();
+      });
+    } else {
+      (
+        app.locals as { stopExtensionGenerationReconciler?: () => void }
+      ).stopExtensionGenerationReconciler = stopReconciler;
+    }
+    if (deps.runInitialReconcile) {
+      void reconcileExternalGeneration();
+    }
   }
 
   const registerFor = (base: string, resolve: ResolveController) => {
