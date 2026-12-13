@@ -99,6 +99,11 @@ interface PendingControlledPaneAdoption {
   resolve: (accepted: boolean) => void;
 }
 
+interface PendingPanePreparation {
+  cancel: () => void;
+  cancelIfInadmissible: () => void;
+}
+
 // A deterministic 409 that is not the not-found answer: the daemon knows the
 // id but refuses to serve it as a standalone session (a session-id case
 // conflict, or a stored/live shape mismatch). The pane is kept on this
@@ -192,7 +197,10 @@ export interface SplitViewProps {
   /** Count requested panes, including external ids awaiting classification. */
   pendingPaneCount?: number;
   /** Current intent even when the host has not applied or acknowledged it yet. */
-  pendingIntentIdsRef?: { readonly current: readonly string[] | undefined };
+  pendingIntentIdsRef?: {
+    readonly current: readonly string[] | undefined;
+    readonly subscribe?: (listener: () => void) => () => void;
+  };
   /** Externally acknowledged ids, rather than just unacknowledged proposals. */
   externallyAcceptedPaneIds?: readonly string[];
   /** Report the resolved owners of mounted panes without changing poll wiring. */
@@ -654,6 +662,10 @@ export function SplitView({
   } = useSplitLayout(paneIds, getContainerWidth, renderedPaneWidths);
   const [creatingPane, setCreatingPane] = useState(false);
   const creatingPaneRef = useRef(false);
+  const pendingPanePreparationRef = useRef<PendingPanePreparation | null>(null);
+  const cancelPendingPanePreparation = useCallback(() => {
+    pendingPanePreparationRef.current?.cancel();
+  }, []);
   const createSeqRef = useRef(0);
   const paneInteractionEpochRef = useRef(0);
   const pendingPaneFocusEpochsRef = useRef(new Map<string, number>());
@@ -688,7 +700,20 @@ export function SplitView({
     pending.hostAccepted = true;
     window.clearTimeout(pending.timeoutId);
   }, []);
-  useEffect(() => () => settleControlledPane(false), [settleControlledPane]);
+  useEffect(
+    () => () => {
+      cancelPendingPanePreparation();
+      settleControlledPane(false);
+    },
+    [cancelPendingPanePreparation, settleControlledPane],
+  );
+  useEffect(
+    () =>
+      pendingIntentIdsRef?.subscribe?.(() => {
+        pendingPanePreparationRef.current?.cancelIfInadmissible();
+      }),
+    [pendingIntentIdsRef],
+  );
   // Newly created pane metadata: preserve the create-time clientId (so the
   // newly mounted provider reuses the same attachment without a cold restart),
   // workspaceCwd (for frame-1 multi-workspace key stability), and temporary
@@ -1024,8 +1049,10 @@ export function SplitView({
   const readOnlyPaneListRef = useRef(readOnlyPaneList);
   readOnlyPaneListRef.current = readOnlyPaneList;
   useEffect(() => {
-    if (readOnlyPaneList) settleControlledPane(false);
-  }, [readOnlyPaneList, settleControlledPane]);
+    if (!readOnlyPaneList) return;
+    cancelPendingPanePreparation();
+    settleControlledPane(false);
+  }, [readOnlyPaneList, cancelPendingPanePreparation, settleControlledPane]);
 
   const createNewPaneSession = useCallback(
     (requestedWorkspaceCwd?: string) => {
@@ -1095,9 +1122,24 @@ export function SplitView({
               detachCreated();
               return false;
             }
+            const abortController = new AbortController();
+            const preparation: PendingPanePreparation = {
+              cancel: () => {
+                if (pendingPanePreparationRef.current === preparation) {
+                  pendingPanePreparationRef.current = null;
+                }
+                abortController.abort();
+                detachCreated();
+              },
+              cancelIfInadmissible: () => {
+                if (!newPaneIsStillAdmissible()) preparation.cancel();
+              },
+            };
+            pendingPanePreparationRef.current = preparation;
             try {
-              await runSessionCreatedCallback(() =>
-                onSessionCreated?.(created.sessionId),
+              await runSessionCreatedCallback(
+                () => onSessionCreated?.(created.sessionId),
+                abortController.signal,
               );
             } catch (error) {
               detachCreated();
@@ -1105,10 +1147,14 @@ export function SplitView({
                 onError?.(error, t('splitView.newSessionFailed'));
               }
               return false;
+            } finally {
+              if (pendingPanePreparationRef.current === preparation) {
+                pendingPanePreparationRef.current = null;
+              }
             }
             // The host callback is asynchronous and must not strand a pane if
             // it removed this action or another proposal used the capacity.
-            if (!newPaneIsStillAdmissible()) {
+            if (abortController.signal.aborted || !newPaneIsStillAdmissible()) {
               detachCreated();
               return false;
             }

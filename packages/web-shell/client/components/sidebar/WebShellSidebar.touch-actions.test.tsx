@@ -1378,16 +1378,24 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
         ).find((button) => button.textContent === 'Deferred A')!;
         act(() => click(deferredA));
         act(() => reopenB());
+        expect(actionA).toHaveBeenCalledTimes(1);
+        const reopenedTimeline =
+          result === false
+            ? ['reopen:B', 'action:A', 'focus:A']
+            : ['reopen:B', 'action:A'];
+
+        // A's FocusScope timer runs before B closes; it must not consume B's
+        // focus anchor while B is open. B's own close still restores it once.
+        expect(actionSheet().textContent).toContain('Deferred B');
+        act(() => vi.advanceTimersToNextTimer());
+        expect(actionSheet()).toHaveProperty('dataset.state', 'open');
+        expect(timeline).toEqual(reopenedTimeline);
+
         act(() => closeB());
         act(() => vi.runAllTimers());
 
         expect(actionA).toHaveBeenCalledTimes(1);
-        // Keep the full sequence so a regression proves which close ran A.
-        expect(timeline).toEqual(
-          result === false
-            ? ['reopen:B', 'action:A', 'focus:A', 'close:B', 'focus:B']
-            : ['reopen:B', 'action:A', 'close:B', 'focus:B'],
-        );
+        expect(timeline).toEqual([...reopenedTimeline, 'close:B', 'focus:B']);
       } finally {
         anchorA.remove();
         anchorB.remove();

@@ -18,21 +18,26 @@ const SESSION_CREATED_CALLBACK_TIMEOUT_MS = 30_000;
 /** Apply the same host lifecycle deadline to both creation entry points. */
 export async function runSessionCreatedCallback(
   callback?: () => Promise<void> | void,
+  signal?: AbortSignal,
 ): Promise<void> {
-  if (!callback) return;
+  if (!callback || signal?.aborted) return;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = resolve;
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+  const timedOut = new Promise<never>((_, reject) => {
+    timeout = setTimeout(
+      () => reject(new Error('onSessionCreated timed out')),
+      SESSION_CREATED_CALLBACK_TIMEOUT_MS,
+    );
+  });
   try {
-    await Promise.race([
-      callback(),
-      new Promise<never>((_, reject) => {
-        timeout = setTimeout(
-          () => reject(new Error('onSessionCreated timed out')),
-          SESSION_CREATED_CALLBACK_TIMEOUT_MS,
-        );
-      }),
-    ]);
+    await Promise.race([aborted, timedOut, callback()]);
   } finally {
     clearTimeout(timeout);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
   }
 }
 

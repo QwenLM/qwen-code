@@ -261,6 +261,49 @@ describe('useSplitViewBridge', () => {
     expect(latest().paneProps.pendingIntentIdsRef?.current).toEqual(['a']);
   });
 
+  it('notifies one subscription at every external intent ref update', () => {
+    const { latest, rerender } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b'],
+      splitSessionIdsRef: { current: ['a', 'b'] },
+    });
+    const listener = vi.fn();
+    const intentRef = latest().paneProps.pendingIntentIdsRef;
+    const unsubscribe = intentRef?.subscribe?.(listener);
+    expect(unsubscribe).toBeTypeOf('function');
+
+    rerender({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b', 'host'],
+      splitSessionIdsRef: { current: ['a', 'b'] },
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(intentRef?.current).toEqual(['a', 'b', 'host']);
+    expect(latest().paneProps.pendingIntentIdsRef).toBe(intentRef);
+
+    act(() => latest().onPanesChange(['a', 'b', 'host', 'picker']));
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(intentRef?.current).toEqual(['a', 'b', 'host', 'picker']);
+
+    act(() => {
+      params.reconcileExternalSplitIntentRef.current?.(
+        ['a', 'b', 'host', 'picker'],
+        ['a', 'b', 'host'],
+      );
+    });
+    expect(listener).toHaveBeenCalledTimes(3);
+    expect(intentRef?.current).toEqual(['a', 'b', 'host']);
+
+    act(() => latest().paneProps.onPaneCreationAbandoned('host'));
+    expect(listener).toHaveBeenCalledTimes(4);
+    expect(intentRef?.current).toEqual(['a', 'b']);
+
+    unsubscribe?.();
+    act(() => latest().onPanesChange(['a', 'b', 'later']));
+    expect(listener).toHaveBeenCalledTimes(4);
+    expect(intentRef?.current).toEqual(['a', 'b', 'later']);
+  });
+
   it('rejects an append that would overflow pending intent without dropping ids', () => {
     const initial = ['a', 'b'];
     const { latest, rerender } = mount({

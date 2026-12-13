@@ -71,6 +71,7 @@ export function SidebarActionSheet({
   const [activeSubpageId, setActiveSubpageId] = useState<string | null>(null);
   const [loadingSubpageId, setLoadingSubpageId] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const openRef = useRef(open);
   const pendingCloseActionRef = useRef<(() => boolean | void) | null>(null);
   const returnFocusOnCloseRef = useRef(true);
   const lastReturnFocusElRef = useRef<HTMLElement | null>(null);
@@ -97,6 +98,7 @@ export function SidebarActionSheet({
   }, []);
 
   useEffect(() => {
+    openRef.current = open;
     if (open) {
       // Finish the previous close before replacing its action's focus anchor.
       if (pendingCloseActionRef.current) finishClose();
@@ -280,7 +282,8 @@ export function SidebarActionSheet({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          finishClose();
+          // Ignore a previous sheet's delayed unmount event after a reopen.
+          if (!openRef.current) finishClose();
         }}
       >
         <div className="flex items-start gap-2 px-3 pt-1 pb-1.5">

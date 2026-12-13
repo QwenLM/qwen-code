@@ -381,6 +381,89 @@ describe('buildShareableSplitUrl', () => {
     expect(invalidUrl.searchParams.has('next')).toBe(false);
   });
 
+  it.each([
+    {
+      name: 'absolute',
+      nested:
+        'https://daemon.example/callback%3Ftoken%3DENCODED_SECRET_42%26lang%3Dzh_CN#token=PLAIN_SECRET_42',
+      encodedSecret: 'ENCODED_SECRET_42',
+      plainSecret: 'PLAIN_SECRET_42',
+    },
+    {
+      name: 'relative',
+      nested:
+        'session/callback%3Ftoken%3DENCODED_RELATIVE_SECRET%26lang%3Dzh_CN#token=PLAIN_RELATIVE_SECRET',
+      encodedSecret: 'ENCODED_RELATIVE_SECRET',
+      plainSecret: 'PLAIN_RELATIVE_SECRET',
+    },
+    {
+      name: 'protocol-relative',
+      nested:
+        '//daemon.example/callback%3Ftoken%3DENCODED_PROTOCOL_SECRET%26lang%3Dzh_CN#token=PLAIN_PROTOCOL_SECRET',
+      encodedSecret: 'ENCODED_PROTOCOL_SECRET',
+      plainSecret: 'PLAIN_PROTOCOL_SECRET',
+    },
+  ])(
+    'continues bounded decoding after direct cleanup: $name',
+    ({ name, nested, encodedSecret, plainSecret }) => {
+      const href =
+        `https://host/session/s1?keep=${name}-marker&next=` +
+        encodeURIComponent(nested);
+      const shared = new URL(buildShareableSplitUrl(['s1'], href));
+      const controlled = new URL(
+        buildSplitUrl(['s1'], href, 'CONTROLLED_TOKEN'),
+      );
+      for (const url of [shared, controlled]) {
+        expect(url.searchParams.get('keep')).toBe(`${name}-marker`);
+        expect(url.searchParams.has('next')).toBe(false);
+        expect(url.toString()).not.toContain(encodedSecret);
+        expect(url.toString()).not.toContain(plainSecret);
+      }
+      expect(shared.hash).toBe('');
+      expect(controlled.hash).toBe('#token=CONTROLLED_TOKEN');
+    },
+  );
+
+  it.each([
+    [
+      'https://daemon.example/a%20b?token=secret&lang=zh_CN#section-1',
+      'https://daemon.example/a%20b?lang=zh_CN#section-1',
+    ],
+    [
+      'session/a%20b?token=secret&lang=zh_CN#section-1',
+      'session/a%20b?lang=zh_CN#section-1',
+    ],
+    [
+      '//daemon.example/a%20b?token=secret&lang=zh_CN#section-1',
+      '//daemon.example/a%20b?lang=zh_CN#section-1',
+    ],
+    [
+      'https://daemon.example/raw%ZZtext?token=secret&lang=zh_CN#section-1',
+      'https://daemon.example/raw%ZZtext?lang=zh_CN#section-1',
+    ],
+  ])(
+    'preserves safe escapes, markers, and fragments after direct cleanup',
+    (nested, expected) => {
+      const url = new URL(
+        buildShareableSplitUrl(
+          ['s1'],
+          `https://host/session/s1?next=${encodeURIComponent(nested)}`,
+        ),
+      );
+      expect(url.searchParams.get('next')).toBe(expected);
+    },
+  );
+
+  it('bounds fragment recursion instead of overflowing the stack', () => {
+    const href =
+      'https://host/session/s1#' + '#'.repeat(20000) + 'token=secret&view=grid';
+    expect(buildShareableSplitUrl(['s1'], href)).toBe('https://host/?split=s1');
+    expect(buildSplitUrl(['s1'], href)).toBe('https://host/?split=s1');
+    expect(buildSplitUrl(['s1'], href, 'CONTROLLED_TOKEN')).toBe(
+      'https://host/?split=s1#token=CONTROLLED_TOKEN',
+    );
+  });
+
   it('keeps repeated non-token values and benign token substrings', () => {
     const nested =
       'https://daemon.example/callback?view=one&view=two&token=secret&opaque=tokenized';

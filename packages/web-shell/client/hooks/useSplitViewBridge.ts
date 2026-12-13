@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
 
 export interface SplitPaneFocusRequest {
@@ -65,8 +65,37 @@ export function useSplitViewBridge({
   const [focusPaneRequest, setFocusPaneRequest] =
     useState<SplitPaneFocusRequest | null>(null);
   const [, setAcceptedPaneRevision] = useState(0);
-  const externalIntentIdsRef = useRef(
-    externalSplitRequestedIds ? [...externalSplitRequestedIds] : undefined,
+  const externalIntentListenersRef = useRef(new Set<() => void>());
+  const subscribeToExternalIntent = useCallback((listener: () => void) => {
+    const listeners = externalIntentListenersRef.current;
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }, []);
+  useEffect(
+    () => () => {
+      externalIntentListenersRef.current.clear();
+    },
+    [],
+  );
+  const externalIntentIdsRef = Object.assign(
+    useRef<string[] | undefined>(
+      externalSplitRequestedIds ? [...externalSplitRequestedIds] : undefined,
+    ),
+    { subscribe: subscribeToExternalIntent },
+  );
+  const notifyExternalIntentListeners = useCallback(() => {
+    for (const listener of [...externalIntentListenersRef.current]) {
+      listener();
+    }
+  }, []);
+  const updateExternalIntentIds = useCallback(
+    (next: string[] | undefined) => {
+      externalIntentIdsRef.current = next;
+      notifyExternalIntentListeners();
+    },
+    [externalIntentIdsRef, notifyExternalIntentListeners],
   );
   const externalIntentChangesRef = useRef(new Map<string, boolean>());
   const externalIntentSignatureRef = useRef(
@@ -92,6 +121,9 @@ export function useSplitViewBridge({
       ? [...externalSplitRequestedIds]
       : undefined;
   }
+  useEffect(() => {
+    notifyExternalIntentListeners();
+  }, [externalIntentSignature, notifyExternalIntentListeners]);
   for (const [id, present] of externalIntentChangesRef.current) {
     if (
       !present &&
@@ -118,7 +150,7 @@ export function useSplitViewBridge({
       externalIntentChangesRef.current.delete(id);
       if (!next.includes(id)) externalIntentChangesRef.current.set(id, false);
     }
-    externalIntentIdsRef.current = next;
+    updateExternalIntentIds(next);
     // A host may ignore the correction. Re-publish the acceptance projection
     // locally so a rejected in-flight creation still terminates and detaches.
     setAcceptedPaneRevision((previous) => previous + 1);
@@ -183,7 +215,7 @@ export function useSplitViewBridge({
       if (next.length > MAX_SPLIT_PANES) return;
       for (const id of removed) externalIntentChangesRef.current.set(id, false);
       for (const id of added) externalIntentChangesRef.current.set(id, true);
-      externalIntentIdsRef.current = next;
+      updateExternalIntentIds(next);
       onSplitSessionIdsChangeRef.current?.(next);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the ref wrapper is deliberately not an input; invoke its current function at call time instead of re-publishing the pane list on identity changes
@@ -192,6 +224,7 @@ export function useSplitViewBridge({
       splitSessionIdsRef,
       setSplitSessionIds,
       onSplitSessionIdsChangeRef,
+      updateExternalIntentIds,
     ],
   );
 
@@ -199,12 +232,18 @@ export function useSplitViewBridge({
     (sessionId: string) => {
       const intent = externalIntentIdsRef.current;
       if (!externalSplitControlled || !intent?.includes(sessionId)) return;
-      externalIntentIdsRef.current = intent.filter((id) => id !== sessionId);
+      const next = intent.filter((id) => id !== sessionId);
+      updateExternalIntentIds(next);
       externalIntentChangesRef.current.delete(sessionId);
       setAcceptedPaneRevision((previous) => previous + 1);
-      onSplitSessionIdsChangeRef.current?.(externalIntentIdsRef.current);
+      onSplitSessionIdsChangeRef.current?.(next);
     },
-    [externalSplitControlled, onSplitSessionIdsChangeRef],
+    [
+      externalSplitControlled,
+      externalIntentIdsRef,
+      onSplitSessionIdsChangeRef,
+      updateExternalIntentIds,
+    ],
   );
 
   const onPendingPanesChange = useCallback(

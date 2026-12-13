@@ -760,7 +760,6 @@ import { ManagedMcpManagerPage } from './components/managed/ManagedMcpManagerPag
 import { BtwMessage } from './components/messages/BtwMessage';
 import {
   createAndAttachSessionForPrompt,
-  runSessionCreatedCallback,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
 import {
@@ -13704,8 +13703,7 @@ export function App({
   const onSessionCreatedRef = useRef(onSessionCreated);
   onSessionCreatedRef.current = onSessionCreated;
   const onSplitSessionCreated = useCallback(
-    (sessionId: string) =>
-      runSessionCreatedCallback(() => onSessionCreatedRef.current?.(sessionId)),
+    (sessionId: string) => onSessionCreatedRef.current?.(sessionId),
     [],
   );
   /**

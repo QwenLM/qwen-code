@@ -133,6 +133,7 @@ function ControlledSplitHarness({
   actualPaneIdsRef,
   reconcileExternalSplitIntentRef,
   onSplitSessionIdsChange,
+  onSessionCreated,
   onError,
   onExit,
 }: {
@@ -140,6 +141,7 @@ function ControlledSplitHarness({
   actualPaneIdsRef?: { current: string[] };
   reconcileExternalSplitIntentRef?: SplitViewBridgeParams['reconcileExternalSplitIntentRef'];
   onSplitSessionIdsChange: (sessionIds: string[]) => void;
+  onSessionCreated?: SplitViewProps['onSessionCreated'];
   onError?: SplitViewProps['onError'];
   onExit?: SplitViewProps['onExit'];
 }) {
@@ -172,6 +174,7 @@ function ControlledSplitHarness({
     <SplitView
       sessionIds={splitSessionIdsRef.current}
       onPanesChange={bridge.onPanesChange}
+      onSessionCreated={onSessionCreated}
       onError={onError}
       onExit={onExit}
       {...bridge.paneProps}
@@ -190,6 +193,16 @@ function makeSession(
     workspaceCwd,
     updatedAt: '2026-12-10T10:00:00Z',
   };
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 describe('SplitView slice 2 in-split new-session creation and trust boundaries', () => {
@@ -412,6 +425,329 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
         ?.getAttribute('data-clientid'),
     ).toBe('prepared-client');
     expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+  });
+
+  it('detaches immediately without an error when a deferred host callback becomes read-only', async () => {
+    vi.useFakeTimers();
+    const host = createDeferred<void>();
+    const onSessionCreated = vi.fn(() => host.promise);
+    const onPanesChange = vi.fn();
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-deferred-readonly',
+      clientId: 'deferred-readonly-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const props = {
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      onSessionCreated,
+      onError,
+      canAcceptNewPanes: true,
+    };
+    renderSplit(props);
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith(
+      's-deferred-readonly',
+    );
+    act(() => {
+      trigger.disabled = false;
+      trigger.click();
+    });
+    expect(workspaceClient.createOrAttachSession).toHaveBeenCalledOnce();
+
+    renderSplit({ ...props, canAcceptNewPanes: false });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-deferred-readonly',
+      'deferred-readonly-client',
+    );
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
+    expect(
+      container.querySelector('[data-provider-session="s-deferred-readonly"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      host.resolve();
+      vi.advanceTimersByTime(30_001);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledOnce();
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('detaches immediately on unmount and ignores a late deferred host rejection', async () => {
+    vi.useFakeTimers();
+    const host = createDeferred<void>();
+    const onPanesChange = vi.fn();
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-deferred-unmount',
+      clientId: 'deferred-unmount-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const lateFailure = new Error('late host failure');
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      onSessionCreated: () => host.promise,
+      onError,
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    act(() => root.unmount());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-deferred-unmount',
+      'deferred-unmount-client',
+    );
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-provider-session="s-deferred-unmount"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      host.reject(lateFailure);
+      vi.advanceTimersByTime(30_001);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledOnce();
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    root = createRoot(container);
+  });
+
+  it('cancels a deferred create when the picker synchronously fills capacity without host apply', async () => {
+    vi.useFakeTimers();
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const host = createDeferred<void>();
+    const onSplitSessionIdsChange = vi.fn();
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-deferred-capacity',
+      clientId: 'deferred-capacity-client',
+      workspaceCwd: '/repo/primary',
+    });
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={paneIds}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+          onSessionCreated={() => host.promise}
+          onError={onError}
+        />,
+      ),
+    );
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!
+        .click();
+    });
+    act(() =>
+      container
+        .querySelector<HTMLElement>('[role="option"][aria-label="Six"]')!
+        .click(),
+    );
+    expect(onSplitSessionIdsChange).toHaveBeenCalledExactlyOnceWith([
+      ...paneIds,
+      's6',
+    ]);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-deferred-capacity',
+      'deferred-capacity-client',
+    );
+    expect(onError).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(paneIds);
+    expect(
+      container.querySelector('[data-provider-session="s-deferred-capacity"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      host.resolve();
+      vi.advanceTimersByTime(30_001);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledOnce();
+    expect(onSplitSessionIdsChange).toHaveBeenCalledExactlyOnceWith([
+      ...paneIds,
+      's6',
+    ]);
+    expect(onError).not.toHaveBeenCalled();
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="split-new-session"]',
+      )?.disabled,
+    ).toBe(true);
+  });
+
+  it('defers host-props capacity cancellation until after commit in StrictMode', async () => {
+    vi.useFakeTimers();
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const host = createDeferred<void>();
+    const onSplitSessionIdsChange = vi.fn();
+    const onError = vi.fn();
+    const events: string[] = [];
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-deferred-props-capacity',
+      clientId: 'deferred-props-capacity-client',
+      workspaceCwd: '/repo/primary',
+    });
+    workspaceClient.detachSession.mockImplementation(async () => {
+      events.push('detach');
+    });
+
+    function CommitBoundary({ children }: { children: React.ReactNode }) {
+      React.useLayoutEffect(() => {
+        events.push('commit');
+      });
+      return children;
+    }
+    const renderHost = (requestedPaneIds: readonly string[]) => {
+      act(() =>
+        root.render(
+          <React.StrictMode>
+            <CommitBoundary>
+              <ControlledSplitHarness
+                requestedPaneIds={requestedPaneIds}
+                onSplitSessionIdsChange={onSplitSessionIdsChange}
+                onSessionCreated={() => host.promise}
+                onError={onError}
+              />
+            </CommitBoundary>
+          </React.StrictMode>,
+        ),
+      );
+    };
+
+    renderHost(paneIds);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    events.length = 0;
+
+    renderHost([...paneIds, 's6']);
+    expect(events.indexOf('commit')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('detach')).toBeGreaterThan(events.indexOf('commit'));
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-deferred-props-capacity',
+      'deferred-props-capacity-client',
+    );
+    expect(onError).not.toHaveBeenCalled();
+
+    await act(async () => {
+      host.resolve();
+      vi.advanceTimersByTime(30_001);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSplitSessionIdsChange).not.toHaveBeenCalled();
+  });
+
+  it('admits a legitimate deferred sixth pane with its original clientId', async () => {
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const actualPaneIdsRef = { current: [...paneIds] };
+    const host = createDeferred<void>();
+    const onSplitSessionIdsChange = vi.fn();
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's6',
+      clientId: 'deferred-sixth-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const onSessionCreated = () => host.promise;
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={paneIds}
+          actualPaneIdsRef={actualPaneIdsRef}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+          onSessionCreated={onSessionCreated}
+          onError={onError}
+        />,
+      ),
+    );
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      host.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSplitSessionIdsChange).toHaveBeenCalledExactlyOnceWith([
+      ...paneIds,
+      's6',
+    ]);
+
+    actualPaneIdsRef.current = [...paneIds, 's6'];
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={actualPaneIdsRef.current}
+          actualPaneIdsRef={actualPaneIdsRef}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+          onSessionCreated={onSessionCreated}
+          onError={onError}
+        />,
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-provider-session="s6"]')
+        ?.getAttribute('data-clientid'),
+    ).toBe('deferred-sixth-client');
+    expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('detaches a new pane attachment when the host session-created lifecycle fails', async () => {

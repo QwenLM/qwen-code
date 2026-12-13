@@ -63,6 +63,7 @@ function sanitizeParams(params: URLSearchParams, depth: number): boolean {
 }
 
 function sanitizeFragment(raw: string, depth: number): string {
+  if (depth >= MAX_NESTED_PARSE_DEPTH) return '';
   if (raw.startsWith('//') || (raw.startsWith('/') && raw.includes('#'))) {
     return sanitizeUrlReference(raw, depth) ?? '';
   }
@@ -138,18 +139,18 @@ function sanitizeNestedValue(value: string, depth: number): string | null {
     const params = new URLSearchParams(value);
     direct = sanitizeParams(params, depth + 1) ? params.toString() : value;
   }
-  if (direct === null || direct !== value) return direct;
+  if (direct === null) return null;
 
-  if (!/%[\da-f]{2}/i.test(value)) return value;
+  if (!/%[\da-f]{2}/i.test(direct)) return direct;
   let decoded: string;
   try {
-    decoded = decodeURIComponent(value);
+    decoded = decodeURIComponent(direct);
   } catch {
     return null;
   }
   const cleaned = sanitizeNestedValue(decoded, depth + 1);
   if (cleaned === null) return null;
-  if (cleaned === decoded) return value;
+  if (cleaned === decoded) return direct;
   // A partially structured value with ambiguous encoding is safer to drop;
   // wholly encoded values retain their original number of encoding layers.
   return directlyStructured ? null : encodeURIComponent(cleaned);

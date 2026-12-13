@@ -240,6 +240,7 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 
 - 选中的触摸 Focus 在 ActionSheet 延迟关闭之后、实际执行之前，依据点击时行解析出的 cwd，复核最新窗格 ID 成员关系与实际 pane cwd。归属未知或已改变、pane 离开列表、Focus handler 被移除时，取消该动作并沿用正常关闭和触发按钮焦点恢复流程，不应用已经过期的授权。其它 deferred action 维持既有行为。被替换的新有效 handler 只执行最新一次。
 - sheet 下一次关闭任务尚未执行时立即重开，会先用旧动作自己的焦点锚点恰好完成一次旧动作，再设置新 sheet 的焦点状态，不能把旧动作留到之后无关的关闭中。取消的 Focus 恢复仍连接在文档中的原触发按钮；普通 void 动作仍不强制恢复焦点。
+- 上一次 sheet 延迟的 FocusScope 回调在最新提交的 sheet 仍打开时必须无效，不能清除新锚点或过早聚焦其触发按钮；真正关闭时仍恰好恢复当前 sheet 的触发按钮一次。仅在事件闭包里读取 `open` 不足以防卫，因为旧任务会调用最新的 handler。
 
 ### 3.24 有界的嵌套 URL 凭据清理
 
@@ -247,18 +248,21 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - 对可识别的绝对、相对、协议相对及 slash-routed URL/query 做有限递归处理，覆盖额外 percent-encoding、大小写与编码后的 token key。非敏感部分不会为了规范化而重新序列化，非敏感 anchor 保持原样。凭据按 key 识别，不按 token 子串删除普通值或合法 session ID。参数名的额外编码层也只在相同深度预算内解码；无法确定或超出支持的编码按不安全参数拒绝，而不是未检查就输出。
 - 协议相对 URI 与包含内嵌 fragment 的相对 URI 先按 URI reference 处理，不直接落到 slash-router 快捷分支；裸 fragment 先做参数清理，再做通用 URL 解释。即使 token 值中含 `?` 或 `#`，也不会被误判成路径内容而原样保留。两种语法解释都使 fragment 发生变化时，通用 URI 的结果也必须通过一次裸参数检查，否则拒绝整个 fragment。清掉后续 token 不能再触发早退而保留嵌套 URI 中的第一个 token。安全的 slash-router 前缀及其他非敏感值保持原样。
 
+- 发生变化的直接 URL/fragment 结果也会进入有界百分号解码，直接清理不等于豁免下一层检查。二次处理没有新的变化时保留原本的安全转义；如果部分结构化解释解码后仍继续变化，则删除所在参数，不让隐藏的编码 token 泄漏。fragment 自递归——包括不经过 `sanitizeNestedValue`、由普通 `#` 组成的长链——也消耗同一深度预算，超限后按不安全内容删除，不能依赖捕获栈溢出代替预算。
 - 嵌套解析有明确上限。超出深度、编码畸形或无法确定的结构化值，删除所在的不安全参数，而不是原样输出。这里的 fail-closed 处理适用于可识别的 URI/query 嵌套，不声称能够绝对判定任意不透明字符串或所有自定义编码。
 
 ### 3.25 创建之前的即时意图 Admission
 
 - bridge 现在内部提供同一个即时意图列表 `pendingIntentIdsRef`。Admission 读取当前意图快照，而不是等待父级应用宿主回调；选择第六个待处理 pane 后，即使 props 仍显示五格，也会同步禁止继续创建，不允许在这个窗口里产出第七个 daemon attachment。
+- 同一个原始 ref 提供内部订阅，不新增第二份 ID 或计数来源。已提交的 imperative intent 变更即时通知，宿主 props/signature 变化只在 commit 后通知。因此容量被占满时可以即时取消当前等待而不依赖宿主 apply，同时 React render 本身绝不发出 detach。操作结束或卸载时按 owner 退订，旧生命周期不能消费新操作的取消。
 - 新返回的 attachment 此时尚未发布自己的 intent。如果它的 ID 已在 pending 集合中，该 ID 属于更早的提案。只立即释放这次返回的重复 attachment，不能撤销旧 intent、替换它的 clientId 或转移其归属。在这道碰撞检查后，再按其他 pending 计数判断是否超限，所以新的合法第六个创建仍可正常接纳。没有共享 ref 的直接组件调用仍回退到 `pendingPaneCount`。
 - 放弃、回滚、分类剔除与 tombstone 收敛的删除依旧更新同一个 intent，不引入第二份可能漂移的计数。writer handler 撤销仍是独立的只读禁止条件。发生溢出时不能通过丢弃重排或无关 pending pane 名额外放行，必须由本次创建或待接纳值承担拒绝与清理。
 
 ### 3.26 共享宿主创建生命周期
 
-- 原生窗格创建接收 App 现有的公开 `onSessionCreated` 回调，与首条 prompt 创建路径使用同一个 30 秒封装。回调成功之前不能通过 `onPanesChange` 提议新 ID，也不能挂载 provider、接受 prompt。不新增宿主协议或独立的超时设置。
-- 回调拒绝或超时时通过既有本地化错误通路报错并只释放这次返回的 attachment，不发布 pane 提案。异步回调前后都重新校验准入，所以宿主准备过程中发生卸载、只读切换、容量变化或 ID 碰撞，也不会把 attachment 泄漏到后续接纳。不支持的自定义 sessionAdapter 仍禁止原生 daemon 创建。
+- App 通过稳定 ref 转发现有的公开 `onSessionCreated` 回调。原生窗格创建与首条 prompt 路径使用同一个 30 秒封装，所以这条路径只有一个截止时间，不叠加两层计时器。回调成功之前不能通过 `onPanesChange` 提议新 ID，也不能挂载 provider、接受 prompt。不新增宿主协议或独立的超时设置。
+- 宿主回调开始前，为当前创建操作登记独立 preparation owner。卸载、只读切换或当前不可接纳的 intent 集合会结束本地等待，只将这次返回的 attachment 恰好释放一次，不发布 pane 提案，也不因取消产生 timeout 错误。迟到的宿主 resolve/reject 不得重新接纳 pane 或重复释放；宿主 Promise 的外部工作仍由宿主负责，因为公开回调没有取消协议。本地 `AbortSignal` 只改变共享封装的等待，不改变公开回调签名。
+- 未被取消的回调拒绝或超时时通过既有本地化错误通路报错并只释放本次 attachment。异步回调前后都重新校验准入，所以迟到的容量变化或 ID 碰撞也不会把 attachment 泄漏到后续接纳。preparation 与 controlled adoption 是独立的归属阶段；不支持的自定义 sessionAdapter 仍禁止原生 daemon 创建。
 
 ## 4. 无障碍、i18n 与 CSS 规范
 
