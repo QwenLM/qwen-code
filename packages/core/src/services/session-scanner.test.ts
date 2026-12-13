@@ -237,6 +237,19 @@ describe('session-scanner helper resolution', () => {
     );
   });
 
+  it('declares the annotated catalog cap as a literal, not the read-window alias', () => {
+    const rsPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../vendor/session-scan/src/catalog.rs',
+    );
+    const source = fs.readFileSync(rsPath, 'utf8');
+    // Behavioural tests cannot separate the two forms while the window equals
+    // the cap, so pin the declaration shape: a numeric initializer only.
+    expect(source).toMatch(
+      /^const MAX_ANNOTATED_PROMPT_BYTES: usize = [0-9][0-9_ *]*;$/m,
+    );
+  });
+
   it.skipIf(!hasLocalScanner)(
     'stamps the local helper binary with the exact sha256 of the session-scan Cargo source tree',
     () => {
