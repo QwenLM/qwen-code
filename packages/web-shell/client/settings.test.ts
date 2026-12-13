@@ -267,6 +267,7 @@ describe('settings presentation aliases', () => {
       'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:fast-model': 'fastModel',
+      'setting:compaction-model': 'compactionModel',
       'setting:advisor-model': 'advisorModel',
       'setting:advisor-session-call-limit': 'advisorMaxUses',
       'setting:vision-model': 'visionModel',

@@ -188,6 +188,7 @@ export interface SettingsMessageSettingsState {
 
 const SUB_DIALOG_KEYS = new Set([
   'advisorModel',
+  'compactionModel',
   'imageModel',
   'fastModel',
   'visionModel',
@@ -275,7 +276,10 @@ function formatValue(
 ): string {
   const effective = resolveValue(setting, scope);
   if (effective === undefined || effective === null) return '';
-  if (setting.key === 'advisorModel' && effective === '')
+  if (
+    (setting.key === 'advisorModel' || setting.key === 'compactionModel') &&
+    effective === ''
+  )
     return t('model.useMain');
   if (setting.key === 'imageModel' && effective === '')
     return t('model.disabled');

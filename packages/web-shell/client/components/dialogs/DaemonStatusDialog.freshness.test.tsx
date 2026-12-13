@@ -5,89 +5,33 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Freshness arbitration for disk-space AND load-admission, split out of
-// DaemonStatusDialog.test.tsx so that file stays under the diff-scoped
-// test-size gate. Each pair of arms asks the same question: is this snapshot
-// recovery evidence? A monitor that has not completed its first tick
-// (sampledAtMs 0) must never clear a retained critical/overload row, while a
-// completed sample — or an explicitly disabled monitor — must clear it. All
-// fixtures keep the issue and its runtime snapshot reachable from one daemon
-// payload; no arm invents a shape the producer cannot emit.
+// Freshness arbitration for disk-space AND load-admission. Fixtures live in
+// daemon-status-freshness-fixtures.ts; clipboard/card arms live in the sibling
+// DaemonStatusDialog.freshness.export.test.tsx.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type {
-  DaemonDiskSpaceMountSnapshot,
-  DaemonDiskSpaceSnapshot,
-  DaemonStatusReport,
-} from '@qwen-code/web-shell';
 import { I18nProvider } from '../../i18n';
+import { topBadgeText } from './daemon-status-test-fixtures';
 import {
-  makeDaemonStatusReport,
-  topBadgeText,
-} from './daemon-status-test-fixtures';
+  baseReport,
+  criticalDiskIssue,
+  DISK_ISSUE_MESSAGE,
+  fullWithCriticalDisk,
+  fullWithLowDisk,
+  GIB,
+  healthyMount,
+  healthyInodeMount,
+  LOW_DISK_ISSUE_MESSAGE,
+  lowMount,
+  OVERLOAD_ISSUE_MESSAGE,
+  overloadIssue,
+  summaryWithDisk,
+  type HookState,
+} from './daemon-status-freshness-fixtures';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const baseReport = makeDaemonStatusReport();
-
-const GIB = 1024 ** 3;
-const DISK_ISSUE_MESSAGE =
-  'Disk space critically low on /home/dev (420 MB free).';
-const OVERLOAD_ISSUE_MESSAGE =
-  'System overloaded: host load ratio 2.5, event loop p99 400 ms.';
-const overloadIssue = {
-  code: 'system_overloaded',
-  severity: 'warning',
-  message: OVERLOAD_ISSUE_MESSAGE,
-};
-
-// The only error in these fixtures is the disk reading itself, so the toolbar
-// badge tracks disk freshness alone (no unrelated full-only issue to mask it).
-const criticalDiskIssue = {
-  code: 'daemon_disk_critical',
-  severity: 'error',
-  message: DISK_ISSUE_MESSAGE,
-};
-
-const criticalMount: DaemonDiskSpaceMountSnapshot = {
-  deviceKey: 'dev:1',
-  probePath: '/home/dev',
-  paths: ['/home/dev/.qwen'],
-  roles: ['qwen_home'],
-  level: 'critical',
-  reason: 'bytes',
-  freeBytes: 420 * 1024 ** 2,
-  totalBytes: 200 * GIB,
-  freeRatio: (420 * 1024 ** 2) / (200 * GIB),
-  freeInodes: null,
-  totalInodes: null,
-  freeInodeRatio: null,
-  warnEnterBytes: 5 * GIB,
-  warnExitBytes: 6 * GIB,
-  critEnterBytes: 1 * GIB,
-  critExitBytes: 1.5 * GIB,
-  warnEnterInodes: null,
-  warnExitInodes: null,
-  critEnterInodes: null,
-  critExitInodes: null,
-};
-
-// Post-recovery reading above warnExitBytes (6 GiB) on the same 200 GiB mount,
-// matching what the real disk-space monitor emits once free space recovers.
-const healthyMount: DaemonDiskSpaceMountSnapshot = {
-  ...criticalMount,
-  level: 'ok',
-  reason: null,
-  freeBytes: 20 * GIB,
-  freeRatio: (20 * GIB) / (200 * GIB),
-};
-
-type HookState = {
-  report: DaemonStatusReport | undefined;
-  loading: boolean;
-  error: Error | undefined;
-};
 
 let summaryState: HookState;
 let fullState: HookState;
@@ -148,47 +92,6 @@ function mountDialog(): void {
 function badge(): string | undefined {
   return topBadgeText(container!);
 }
-
-function fullWithCriticalDisk(generatedAt: string) {
-  return {
-    ...baseReport,
-    detail: 'full',
-    generatedAt,
-    status: 'error',
-    issues: [criticalDiskIssue],
-    runtime: {
-      ...baseReport.runtime,
-      diskSpace: {
-        enabled: true,
-        level: 'critical',
-        sampledAtMs: Date.parse('2026-12-11T08:00:00.000Z'),
-        mounts: [criticalMount],
-      },
-    },
-  };
-}
-
-function summaryWithDisk(
-  generatedAt: string,
-  diskSpace: DaemonDiskSpaceSnapshot,
-) {
-  for (const mount of diskSpace.mounts) {
-    if (mount.level === 'ok') {
-      // Pin fixture fidelity: a producer-emitted `ok` reading after recovery
-      // must clear the byte (and measured inode) hysteresis exit thresholds.
-      expect(mount.freeBytes).toBeGreaterThanOrEqual(mount.warnExitBytes);
-      if (mount.freeInodes !== null && mount.warnExitInodes !== null) {
-        expect(mount.freeInodes).toBeGreaterThanOrEqual(mount.warnExitInodes);
-      }
-    }
-  }
-  return {
-    ...baseReport,
-    generatedAt,
-    runtime: { ...baseReport.runtime, diskSpace },
-  };
-}
-
 beforeEach(() => {
   summaryState = { report: undefined, loading: false, error: undefined };
   fullState = { report: undefined, loading: false, error: undefined };
@@ -202,7 +105,6 @@ afterEach(() => {
   container?.remove();
   container = null;
 });
-
 describe('DaemonStatusDialog disk-space freshness arbitration', () => {
   it('keeps the critical row and Error badge while the fresher summary has never sampled', () => {
     fullState = {
@@ -286,7 +188,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     expect(badge()).toBe('Error');
   });
 
-  it('still clears a stale disk row when disk monitoring is disabled', async () => {
+  it('still clears a stale disk row when the daemon reports no disk monitor', async () => {
     const writeText = vi.fn(async () => undefined);
     const originalClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', {
@@ -299,13 +201,18 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
         loading: false,
         error: undefined,
       };
+      // A daemon without a disk monitor omits `runtime.diskSpace` entirely; a
+      // live monitor always reports `enabled: true`. This is the shape the
+      // producer actually emits, so treating "absent" as retain would red here.
+      const runtimeWithoutDisk = { ...baseReport.runtime };
+      delete runtimeWithoutDisk.diskSpace;
+      expect('diskSpace' in runtimeWithoutDisk).toBe(false);
       summaryState = {
-        report: summaryWithDisk('2026-12-11T08:04:00.000Z', {
-          enabled: false,
-          level: 'ok',
-          sampledAtMs: 0,
-          mounts: [],
-        }),
+        report: {
+          ...baseReport,
+          generatedAt: '2026-12-11T08:04:00.000Z',
+          runtime: runtimeWithoutDisk,
+        },
         loading: false,
         error: undefined,
       };
@@ -483,131 +390,348 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     expect(badge()).toBe('OK');
   });
 
-  it('retains unsampled disk and overload alerts in clipboard diagnostics export too', async () => {
-    const writeText = vi.fn(async () => undefined);
-    const originalClipboard = navigator.clipboard;
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    });
-    try {
-      fullState = {
-        report: {
-          ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
-          issues: [criticalDiskIssue, overloadIssue],
-          runtime: {
-            ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z').runtime,
-            loadAdmission: {
-              enabled: true,
-              overloaded: true,
-              reason: 'cpu_load',
-              loadRatio: 2.5,
-              eventLoopLagP99Ms: 400,
-              sampledAtMs: Date.parse('2026-12-11T07:59:00.000Z'),
-            },
+  it('keeps a cached critical row when an incomplete tick only resolves a warning', () => {
+    // A fresher, less-severe reading of the SAME mount cannot displace the
+    // cached critical row until a complete sample lands.
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryWithDisk('2026-12-11T08:01:00.000Z', {
+          enabled: true,
+          level: 'warning',
+          sampledAtMs: 0,
+          mounts: [lowMount],
+        }),
+        status: 'warning',
+        issues: [
+          {
+            code: 'daemon_disk_low',
+            severity: 'warning',
+            message: LOW_DISK_ISSUE_MESSAGE,
           },
-        },
-        loading: false,
-        error: undefined,
-      };
-      const unsampledSummary = summaryWithDisk('2026-12-11T08:01:00.000Z', {
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('Error');
+  });
+
+  it('does not duplicate a cached non-disk row that the fresher summary re-derives', () => {
+    // Only disk rows survive an unsampled disk snapshot; every other
+    // summary-rederived row must still be replaced, not kept alongside its
+    // fresher counterpart.
+    const stalePermissions = {
+      code: 'pending_permissions',
+      severity: 'warning',
+      message: '9 permission requests waiting',
+    };
+    const freshPermissions = {
+      code: 'pending_permissions',
+      severity: 'warning',
+      message: '1 permission request waiting',
+    };
+    fullState = {
+      report: {
+        ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+        issues: [criticalDiskIssue, stalePermissions],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryWithDisk('2026-12-11T08:01:00.000Z', {
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          mounts: [],
+        }),
+        issues: [freshPermissions],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    const text = container!.textContent ?? '';
+    expect(text).toContain(DISK_ISSUE_MESSAGE);
+    expect(text).toContain(freshPermissions.message);
+    expect(text).not.toContain(stalePermissions.message);
+  });
+
+  it('suppresses the cached warning row when an incomplete tick resolves the same severity', () => {
+    // Equality side of the severity boundary: the localized warning card already
+    // reports this filesystem, so the raw English row must not sit beside it.
+    fullState = {
+      report: fullWithLowDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryWithDisk('2026-12-11T08:01:00.000Z', {
+          enabled: true,
+          level: 'warning',
+          sampledAtMs: 0,
+          mounts: [lowMount],
+        }),
+        status: 'warning',
+        issues: [
+          {
+            code: 'daemon_disk_low',
+            severity: 'warning',
+            message: LOW_DISK_ISSUE_MESSAGE,
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).not.toContain(LOW_DISK_ISSUE_MESSAGE);
+    expect(container!.querySelector('[data-daemon-disk-card]')).not.toBeNull();
+  });
+
+  it('keeps the cached critical row when a later tick carried every device', () => {
+    // sampledAtMs is a lifetime sentinel: a completed sample long ago must not
+    // make THIS carried tick count as re-verification.
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryWithDisk('2026-12-11T08:05:00.000Z', {
+          enabled: true,
+          level: 'warning',
+          sampledAtMs: Date.parse('2026-12-11T08:00:00.000Z'),
+          tickSampledAtMs: Date.parse('2026-12-11T08:05:00.000Z'),
+          mounts: [lowMount],
+        }),
+        status: 'warning',
+        issues: [
+          {
+            code: 'daemon_disk_low',
+            severity: 'warning',
+            message: LOW_DISK_ISSUE_MESSAGE,
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('Error');
+  });
+
+  it('still clears the cached row when a genuine complete warning tick lands', () => {
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    const completeAt = Date.parse('2026-12-11T08:06:00.000Z');
+    summaryState = {
+      report: {
+        ...summaryWithDisk('2026-12-11T08:06:00.000Z', {
+          enabled: true,
+          level: 'warning',
+          sampledAtMs: completeAt,
+          tickSampledAtMs: completeAt,
+          mounts: [{ ...lowMount, sampledAtMs: completeAt }],
+        }),
+        status: 'warning',
+        issues: [
+          {
+            code: 'daemon_disk_low',
+            severity: 'warning',
+            message: LOW_DISK_ISSUE_MESSAGE,
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
+  });
+
+  it('keeps the cached critical row when an ok tick carried every mount', () => {
+    // R1-8's guard: a completed sample once happened, but THIS tick carried.
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T08:02:00.000Z', {
         enabled: true,
         level: 'ok',
-        sampledAtMs: 0,
-        mounts: [],
-      });
-      summaryState = {
-        report: {
-          ...unsampledSummary,
-          runtime: {
-            ...unsampledSummary.runtime,
-            loadAdmission: {
-              enabled: true,
-              overloaded: false,
-              reason: null,
-              loadRatio: 0,
-              eventLoopLagP99Ms: 0,
-              sampledAtMs: 0,
-            },
+        sampledAtMs: t0,
+        tickSampledAtMs: t0 + 60_000,
+        mounts: [{ ...healthyMount, sampledAtMs: t0 }],
+      }),
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('Error');
+  });
+
+  it('clears the cached row when every mount was re-read even if the sentinel is frozen', () => {
+    // One target can never resolve, so the aggregate sentinel never advances;
+    // the alerting device itself was re-read healthy on this tick.
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    const tick = t0 + 60_000;
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        tickSampledAtMs: tick,
+        mounts: [{ ...healthyMount, sampledAtMs: tick }],
+      }),
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('OK');
+  });
+
+  it('keeps the cached critical row when a bytes-only re-read carried the inode figures', () => {
+    // `carryInodes` emits exactly this shape: bytes re-read this tick, inode
+    // figures retained from t0 with their own older stamp, and an unresolved
+    // sibling freezing the aggregate sentinel. Only the inode half of the
+    // tick-fresh conjunct stands between this and clearing an inode alert
+    // nothing re-verified.
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    const tick = t0 + 60_000;
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'warning',
+        sampledAtMs: t0,
+        tickSampledAtMs: tick,
+        mounts: [
+          {
+            ...healthyInodeMount,
+            level: 'warning',
+            reason: 'inodes',
+            freeInodes: 20_000,
+            freeInodeRatio: 20_000 / 2_000_000,
+            sampledAtMs: tick,
+            inodesSampledAtMs: t0,
           },
-        },
-        loading: false,
-        error: undefined,
-      };
+        ],
+      }),
+      loading: false,
+      error: undefined,
+    };
 
-      mountDialog();
-      await act(async () => {
-        container!
-          .querySelector<HTMLButtonElement>('[data-daemon-copy-diagnostics]')!
-          .click();
-        await Promise.resolve();
-      });
-      const copied = (writeText.mock.calls[0] as unknown as [string])[0];
-      expect(copied).toContain(DISK_ISSUE_MESSAGE);
-      expect(copied).toContain(OVERLOAD_ISSUE_MESSAGE);
+    mountDialog();
 
-      // When the partial-tick summary already carries a live disk alert
-      // (sampledAtMs 0, level critical), do not also keep an older full-report
-      // warning row with a different disk code.
-      act(() => root!.unmount());
-      root = null;
-      container?.remove();
-      container = null;
-      writeText.mockClear();
+    expect(container!.textContent).toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('Error');
+  });
 
-      const oldWarnMessage = 'Disk space low on /home/dev (2.1 GB free).';
-      const partialCritMessage =
-        'Disk space critically low on /home/dev (420 MB free).';
-      fullState = {
-        report: {
-          ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
-          status: 'warning',
-          issues: [
-            {
-              code: 'daemon_disk_low',
-              severity: 'warning',
-              message: oldWarnMessage,
-            },
-          ],
-        },
-        loading: false,
-        error: undefined,
-      };
-      summaryState = {
-        report: {
-          ...summaryWithDisk('2026-12-11T08:01:00.000Z', {
-            enabled: true,
-            level: 'critical',
-            sampledAtMs: 0,
-            mounts: [criticalMount],
-          }),
-          status: 'error',
-          issues: [
-            {
-              code: 'daemon_disk_critical',
-              severity: 'error',
-              message: partialCritMessage,
-            },
-          ],
-        },
-        loading: false,
-        error: undefined,
-      };
-      mountDialog();
-      await act(async () => {
-        container!
-          .querySelector<HTMLButtonElement>('[data-daemon-copy-diagnostics]')!
-          .click();
-        await Promise.resolve();
-      });
-      const partialCopied = (writeText.mock.calls[0] as unknown as [string])[0];
-      expect(partialCopied).toContain(partialCritMessage);
-      expect(partialCopied).not.toContain(oldWarnMessage);
-    } finally {
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: originalClipboard,
-      });
-    }
+  it('clears the cached row once the carried inode figures are genuinely re-read', () => {
+    // Same shape as above with the inode stamp moved onto this tick: now every
+    // figure was re-read, so the tick is re-verification and the row clears.
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    const tick = t0 + 60_000;
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        tickSampledAtMs: tick,
+        mounts: [
+          {
+            ...healthyInodeMount,
+            sampledAtMs: tick,
+            inodesSampledAtMs: tick,
+          },
+        ],
+      }),
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('OK');
+  });
+
+  it('accepts a producer-emittable ok reading between the entry and exit thresholds', () => {
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    const betweenBands = { ...healthyMount, freeBytes: 5.5 * GIB };
+    // The producer returns ok once freeBytes clears warnEnter (5 GiB).
+    expect(() =>
+      summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        mounts: [betweenBands],
+      }),
+    ).not.toThrow();
+    // Below the entry threshold the guard must still reject the fixture.
+    expect(() =>
+      summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        mounts: [{ ...healthyMount, freeBytes: 4 * GIB }],
+      }),
+    ).toThrow();
+    // The inode half is reachable with an inode-reporting healthy mount.
+    expect(() =>
+      summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        mounts: [healthyInodeMount],
+      }),
+    ).not.toThrow();
   });
 });
