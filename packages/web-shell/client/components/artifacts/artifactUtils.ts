@@ -890,13 +890,16 @@ export function fileExtensionLabel(value: string): string {
 }
 
 export function createProviderArtifactDownloader(
-  readContent: WebShellArtifactsProvider['readArtifactContent'],
+  provider: WebShellArtifactsProvider | undefined,
   fallbackSessionId?: string,
 ): ((artifact: WebShellSessionArtifact) => Promise<void>) | undefined {
-  if (!readContent) return undefined;
+  const readContent = provider?.readArtifactContent;
+  if (!provider || !readContent) return undefined;
   return async (artifact: WebShellSessionArtifact) => {
     if (isArtifactContentReadBlocked(artifact)) return;
-    const blob = await readContent(artifact, {
+    // Keep the receiver: a host may implement the provider as a class whose
+    // `readArtifactContent` reads `this`, which a detached method loses.
+    const blob = await readContent.call(provider, artifact, {
       sessionId: artifact.sessionId ?? fallbackSessionId,
     });
     downloadBlobFile(blob, artifactDisplayName(artifact));

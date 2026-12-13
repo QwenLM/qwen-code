@@ -548,10 +548,7 @@ export function ChatPane({
   const { artifacts, hydrated, refresh } = useSessionArtifacts();
   const handleProviderArtifactDownload = useMemo(
     () =>
-      createProviderArtifactDownloader(
-        artifactsProvider?.readArtifactContent,
-        connection.sessionId,
-      ),
+      createProviderArtifactDownloader(artifactsProvider, connection.sessionId),
     [artifactsProvider, connection.sessionId],
   );
   const openSubagentDetails = useCallback(

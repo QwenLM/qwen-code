@@ -5605,10 +5605,7 @@ export function App({
   } = useSessionArtifacts({ artifactsProvider });
   const handleProviderArtifactDownload = useMemo(
     () =>
-      createProviderArtifactDownloader(
-        artifactsProvider?.readArtifactContent,
-        connection.sessionId,
-      ),
+      createProviderArtifactDownloader(artifactsProvider, connection.sessionId),
     [artifactsProvider, connection.sessionId],
   );
   const sourcesState = useSessionSources();
