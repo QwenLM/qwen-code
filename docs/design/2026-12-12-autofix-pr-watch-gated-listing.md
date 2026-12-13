@@ -283,10 +283,9 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   gate by level instead of by name, deleting the cron arm of
   `hasAutofixPrWatch()`, dropping the state-file arm's session equality,
   dropping either arm's task equality, dropping either arm's task-less
-  relaxation, dropping the `pr`
-  filter of the `status` sweep, mirroring `targetDir` scoping onto the
-  recorded-task arm, and deleting the `knownSkills` shadow spread — each
-  reddens its own named test. A rotation that deletes durable watch tasks
+  relaxation, dropping the `pr` filter of the `status` sweep, mirroring
+  `targetDir` scoping onto the recorded-task arm, and deleting the
+  `knownSkills` shadow spread — each reddens its own named test. A rotation that deletes durable watch tasks
   reddens the `/clear` case; removing the loop's `durable` skip alone cannot,
   because `cancelSessionCron` refuses durable jobs itself, so that skip is not
   carried as a separate guard.
