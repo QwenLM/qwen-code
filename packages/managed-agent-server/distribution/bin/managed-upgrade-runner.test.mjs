@@ -359,6 +359,9 @@ test(
 );
 
 test('check report over 1MiB is rejected', async (t) => {
+  // The fixture pid is hard-coded; without this mock the abort would send a
+  // real SIGKILL to whatever process group 12345 is on the host.
+  const kill = t.mock.method(process, 'kill', () => true);
   const { events, onPhase, journal } = fixture(t, {
     report: report + 'x'.repeat(1024 * 1024 + 1 - report.length),
   });
@@ -369,6 +372,10 @@ test('check report over 1MiB is rejected', async (t) => {
     [`${hooks}/preflight`, version],
     [command, 'check'],
   ]);
+  assert.deepEqual(
+    kill.mock.calls.map((call) => call.arguments),
+    [[-12345, 'SIGKILL']],
+  );
   assert.deepEqual(
     journal.mock.calls.map((call) => call.arguments),
     [['Managed upgrade CLI check: check report too large']],
