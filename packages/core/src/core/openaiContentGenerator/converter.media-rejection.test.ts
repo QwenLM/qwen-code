@@ -23,12 +23,8 @@ function convertUserTurn(
   overrides: Partial<RequestContext>,
 ): WirePart[] {
   const context: RequestContext = {
-    userPromptId: 'test-prompt',
     model: 'test-model',
-    authType: 'openai',
     startTime: Date.now(),
-    duration: 0,
-    isStreaming: false,
     modalities: { image: true, pdf: true, video: true, audio: true },
     ...overrides,
   };
