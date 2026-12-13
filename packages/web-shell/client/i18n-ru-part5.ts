@@ -513,6 +513,8 @@ export const RU_PART5: Record<
   'trajectory.turnPartial': (v) => `Ход ${v?.index ?? 0} (продолжение)`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} ${ruPlural(v?.requests, 'запрос', 'запроса', 'запросов')} · ${v?.tools ?? 0} ${ruPlural(v?.tools, 'инструмент', 'инструмента', 'инструментов')} · основная модель всего ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} ${ruPlural(v?.tools, 'инструмент', 'инструмента', 'инструментов')} · основная модель всего ${v?.duration ?? ''}`,
   'trajectory.request': 'Запрос модели',
   'trajectory.requestFailed': 'Запрос не выполнен',
   'trajectory.toolFailed': 'Инструмент не выполнен',

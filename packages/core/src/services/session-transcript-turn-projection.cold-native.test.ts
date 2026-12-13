@@ -28,6 +28,7 @@ import {
   SessionTranscriptTooLargeError,
   setSessionTranscriptAvailableHeapBudgetForTest,
   setSessionTranscriptIndexBuildCompleteHookForTest,
+  setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptTurnProjectionModeHookForTest,
   type TurnProjectionModeEvent,
 } from './session-transcript-reader.js';
@@ -472,9 +473,26 @@ describe('session-transcript-turn-projection cold native construction', () => {
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
   });
 
-  it.skipIf(!resolveSessionScanner())(
-    'aborts the native helper immediately when cold construction fails closed on an early batch',
-    async () => {
+  it.skipIf(!resolveSessionScanner()).each([
+    { version: 1, status: 'fallback' },
+    {
+      version: 1,
+      status: 'ok',
+      startTimeCandidates: [],
+      baseLeaf: 'dup-u1',
+      anchorLeaf: null,
+      anchorDepth: 0,
+      baseReplayLength: 0,
+      replayLength: 0,
+      physicalRecordCount: 3,
+      deltaPhysicalCount: 3,
+      events: [],
+      hooks: [],
+      bloom: null,
+    },
+  ])(
+    'aborts the native helper immediately on a rejected cold frame ($status)',
+    async (frame) => {
       const rootLine = makeRecord({
         uuid: 'dup-u1',
         parentUuid: null,
@@ -502,6 +520,7 @@ describe('session-transcript-turn-projection cold native construction', () => {
       vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
 
       const killSignals: string[] = [];
+      const killBeforeClose: boolean[] = [];
       let spawnCount = 0;
       setSessionScannerSpawnForTesting(((
         _bin: string,
@@ -519,8 +538,13 @@ describe('session-transcript-turn-projection cold native construction', () => {
         child.stdout = new PassThrough();
         child.stderr = new PassThrough();
         child.unref = () => undefined;
+        let closed = false;
+        child.once('close', () => {
+          closed = true;
+        });
         child.kill = (sig = 'SIGTERM') => {
           killSignals.push(sig);
+          if (isCompact) killBeforeClose.push(!closed);
           child.stdout.end();
           child.stderr.end();
           queueMicrotask(() => child.emit('close', null, sig));
@@ -531,11 +555,13 @@ describe('session-transcript-turn-projection cold native construction', () => {
             child.stdout.write(
               `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(payload), endsWithNewline: true, projection: 'compact-turn-v2' })}\n`,
             );
-            // Emit the fail-closed frame and intentionally leave stdout open to
-            // prove fail-closed aborts the child instead of waiting for EOF.
-            child.stdout.write(
-              `#proj\t${JSON.stringify({ version: 1, status: 'fallback' })}\n`,
-            );
+            child.stdout.write(`#proj\t${JSON.stringify(frame)}\n`);
+            setImmediate(() => {
+              if (child.stdout.writableEnded) return;
+              child.stdout.end();
+              child.stderr.end();
+              child.emit('close', 0, null);
+            });
           });
         } else {
           queueMicrotask(() => {
@@ -554,6 +580,10 @@ describe('session-transcript-turn-projection cold native construction', () => {
       const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
       expect(spawnCount).toBeGreaterThanOrEqual(1);
       expect(killSignals).toContain('SIGTERM');
+      // The rejected frame must be aborted while stdout is still open; a
+      // drain-to-EOF implementation would only signal after 'close'.
+      expect(killBeforeClose.length).toBeGreaterThan(0);
+      expect(killBeforeClose.every(Boolean)).toBe(true);
       expect(events.map((event) => event.mode)).toEqual(['fallback']);
       await forceDenseOracle();
       expect(page).toEqual(
@@ -576,15 +606,59 @@ describe('session-transcript-turn-projection cold native construction', () => {
         'utf8',
       );
       vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
-      setSessionTranscriptAvailableHeapBudgetForTest(128);
+      // The budget must clear the real frame (~22 KB) so the in-frame heap
+      // sample, not the pre-parse byte gate, is what rejects. Heap occupancy
+      // rises when the native scan starts, and only the in-frame sample aborts
+      // the helper, so the kill is what distinguishes it from the final sample.
+      const growth = 1024 * 1024;
+      let heapUsed = 1_000_000;
+      const memorySpy = vi.spyOn(process, 'memoryUsage').mockImplementation(
+        () =>
+          ({
+            rss: 0,
+            heapTotal: 0,
+            heapUsed,
+            external: 0,
+            arrayBuffers: 0,
+          }) as NodeJS.MemoryUsage,
+      );
+      const kills: string[] = [];
+      setSessionScannerSpawnForTesting(((
+        bin: string,
+        args?: readonly string[],
+        opts?: Parameters<typeof spawn>[2],
+      ) => {
+        if (args?.includes('--compact-turn-projection')) heapUsed += growth;
+        const child = spawn(bin, args ?? [], opts ?? {});
+        const kill = child.kill.bind(child);
+        child.kill = ((sig?: NodeJS.Signals) => {
+          kills.push(String(sig));
+          return kill(sig);
+        }) as typeof child.kill;
+        return child;
+      }) as unknown as SessionScannerSpawn);
+      setSessionTranscriptAvailableHeapBudgetForTest(64 * 1024);
       const events: TurnProjectionModeEvent[] = [];
       setSessionTranscriptTurnProjectionModeHookForTest((event) =>
         events.push(event),
       );
-      await expect(
-        newTrustedReader().readTurnIndexPage(SESSION_ID),
-      ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
-      expect(events).toEqual([]);
+      try {
+        const error = await newTrustedReader()
+          .readTurnIndexPage(SESSION_ID)
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(SessionTranscriptTooLargeError);
+        expect((error as SessionTranscriptTooLargeError).measuredBytes).toBe(
+          growth,
+        );
+        expect((error as SessionTranscriptTooLargeError).maxBytes).toBe(
+          64 * 1024,
+        );
+        expect(kills).toContain('SIGTERM');
+        expect(events).toEqual([]);
+      } finally {
+        memorySpy.mockRestore();
+        setSessionScannerSpawnForTesting(undefined);
+      }
     },
   );
 
@@ -820,12 +894,23 @@ describe('session-transcript-turn-projection cold native construction', () => {
         arrayBuffers: 0,
       });
       try {
-        setSessionTranscriptAvailableHeapBudgetForTest(1024);
-        await expect(
-          newTrustedReader().readTurnIndexPage(SESSION_ID),
-        ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
+        // Both ceilings derive from the injected heap budget, so lowering that
+        // alone would let the pre-parse byte gate reject the ~22 KB frame first.
+        // Clear the frame with the heap budget and lower the separate estimate
+        // ceiling instead, keeping heap growth at zero.
+        setSessionTranscriptAvailableHeapBudgetForTest(1024 * 1024);
+        setSessionTranscriptMaxIndexEstimateBytesForTest(1024);
+        const error = await newTrustedReader()
+          .readTurnIndexPage(SESSION_ID)
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(SessionTranscriptTooLargeError);
+        expect((error as SessionTranscriptTooLargeError).maxBytes).toBe(1024);
+        expect(
+          (error as SessionTranscriptTooLargeError).measuredBytes,
+        ).toBeGreaterThan(1024);
       } finally {
         memorySpy.mockRestore();
+        setSessionTranscriptMaxIndexEstimateBytesForTest(undefined);
       }
     },
   );

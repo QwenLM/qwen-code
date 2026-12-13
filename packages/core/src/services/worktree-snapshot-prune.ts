@@ -9,6 +9,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit } from '../utils/git-branches.js';
+import { readWorktreeSession } from './worktreeSessionService.js';
 
 export const WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX = '.worktree-snapshot.tar.gz';
 export const WORKTREE_SNAPSHOT_META_SUFFIX = '.worktree-snapshot.json';
@@ -85,6 +86,41 @@ export function removeWorktreeSnapshotsForSessionSync(
     }
   }
   return removed;
+}
+
+/**
+ * Removes a session's worktree sidecars and the snapshot pairs beside them,
+ * for every supplied archive-state path. Missing sidecars stay silent; other
+ * unlink failures are reported through `warn` without aborting the cleanup.
+ */
+export function removeWorktreeSidecarsAndSnapshotsSync(
+  sidecarPaths: readonly string[],
+  sessionId: string,
+  warn: (message: string) => void,
+): void {
+  for (const sidecar of sidecarPaths) {
+    let present = false;
+    try {
+      present =
+        fsSync.lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      present = false;
+    }
+    if (present) {
+      try {
+        fsSync.unlinkSync(sidecar);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          warn(
+            `worktree sidecar not removed: ${sidecar}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+    }
+    removeWorktreeSnapshotsForSessionSync(path.dirname(sidecar), sessionId);
+  }
 }
 
 function snapshotRefName(sessionId: string): string | undefined {
@@ -187,6 +223,53 @@ interface SnapshotGroup {
  *   `maxTotalBytes` (default 1 GiB), evicting unreferenced orphans first, then
  *   archived sessions, then oldest active sessions by `mtimeMs`.
  */
+async function readCurrentReferencedArchiveKeys(
+  directories: PruneWorktreeSnapshotsOptions['directories'],
+): Promise<Set<string>> {
+  const keys = new Set<string>();
+  for (const { dir } of directories) {
+    let entries: string[];
+    try {
+      entries = await fs.readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith('.worktree.json')) continue;
+      const sidecarPath = path.join(dir, entry);
+      let invalid = false;
+      let session;
+      try {
+        // Use the lenient reader so benign link-then-unlink crash residues
+        // (nlink === 2) and concurrent disappearances do not disable pruning
+        // permanently while still capturing any live archiveKey reference.
+        session = await readWorktreeSession(sidecarPath, {
+          onInvalid: () => {
+            invalid = true;
+          },
+        });
+      } catch (error) {
+        throw new Error(
+          `unreadable worktree record during prune (${sidecarPath}): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          { cause: error },
+        );
+      }
+      if (invalid) {
+        throw new Error(
+          `unreadable worktree record during prune (${sidecarPath}): invalid sidecar`,
+        );
+      }
+      if (!session) continue;
+      const archiveKey = session.worktreeRemoved?.archiveKey;
+      if (archiveKey !== undefined) keys.add(archiveKey);
+    }
+  }
+  return keys;
+}
+
 export async function pruneWorktreeSnapshots(
   options: PruneWorktreeSnapshotsOptions,
 ): Promise<PruneWorktreeSnapshotsReport> {
@@ -196,7 +279,12 @@ export async function pruneWorktreeSnapshots(
     options.maxTotalBytes ?? DEFAULT_SNAPSHOT_MAX_TOTAL_BYTES;
   const graceWindowMs =
     options.graceWindowMs ?? DEFAULT_SNAPSHOT_PRUNE_GRACE_MS;
-  const referencedKeys = options.referencedArchiveKeys ?? new Set<string>();
+  const referencedKeys = new Set(options.referencedArchiveKeys);
+  for (const key of await readCurrentReferencedArchiveKeys(
+    options.directories,
+  )) {
+    referencedKeys.add(key);
+  }
 
   const groups: SnapshotGroup[] = [];
   for (const { dir, archiveState } of options.directories) {
