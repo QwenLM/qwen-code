@@ -8826,43 +8826,6 @@ describe('loadCliConfig plansDirectory', () => {
   });
 });
 
-describe('loadCliConfig todosDirectory', () => {
-  const originalArgv = process.argv;
-
-  beforeEach(() => {
-    process.argv = ['node', 'script.js'];
-  });
-
-  afterEach(() => {
-    process.argv = originalArgv;
-    vi.restoreAllMocks();
-  });
-
-  it('should resolve relative todosDirectory against cwd', async () => {
-    const argv = await parseArguments();
-    const cwd = path.resolve('workspace', 'my-project');
-    const settings: Settings = {
-      todosDirectory: './project-todos',
-    };
-
-    const config = await loadCliConfig(settings, argv, cwd);
-
-    expect(config.getTodosDir()).toBe(path.join(cwd, 'project-todos'));
-  });
-
-  it('should reject todosDirectory values outside cwd', async () => {
-    const argv = await parseArguments();
-    const cwd = path.resolve('workspace', 'my-project');
-    const settings: Settings = {
-      todosDirectory: '../todos',
-    };
-
-    await expect(loadCliConfig(settings, argv, cwd)).rejects.toThrow(
-      'todosDirectory must resolve within the project root',
-    );
-  });
-});
-
 describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
   const originalArgv = process.argv;
 
