@@ -6,7 +6,7 @@
 
 import { useMemo } from 'react';
 import type { DaemonToolTranscriptBlock } from '@qwen-code/sdk/daemon';
-import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
+import { isShellResultDisplay } from '../../utils/shell-result-display';
 import type { ACPToolCall } from '../../adapters/types';
 import {
   capEscapedText,

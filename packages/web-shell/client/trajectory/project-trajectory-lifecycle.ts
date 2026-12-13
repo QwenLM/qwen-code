@@ -11,9 +11,11 @@ import {
   extractToolLifecycle,
   reduceExecutionLifecycle,
   reduceToolLifecycle,
-  type DaemonEvent,
-  type ExecutionLifecycleEntry,
-  type ToolLifecycleEntry,
+} from '@qwen-code/sdk-protocol';
+import type {
+  DaemonEvent,
+  ExecutionLifecycleEntry,
+  ToolLifecycleEntry,
 } from '@qwen-code/sdk/daemon';
 import type { Trajectory } from './types';
 import type { TrajectoryLiveSnapshot } from './trajectory-live-store';
