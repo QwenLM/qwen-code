@@ -35,7 +35,7 @@ function isWrappedText(text: string, open: string, close: string): boolean {
  * notification drain merges envelope parts into a GENUINE user message, and
  * that mixed entry must keep its rewind ordinal.
  */
-function isDeliveredNotificationTurn(content: Content): boolean {
+export function isDeliveredNotificationTurn(content: Content): boolean {
   let sawEnvelope = false;
   for (const part of content.parts ?? []) {
     if (part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true) continue;

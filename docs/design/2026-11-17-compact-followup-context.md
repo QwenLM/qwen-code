@@ -38,12 +38,21 @@ budget, not a tokenizer guarantee; the fixed suggestion prompt is additional.
 | Current-turn tool results     | Up to 400 characters total, latest first; retain tool name, completion/error and a small text tail |
 | Earlier visible user requests | Up to 600 characters each, latest first, within remaining space                                    |
 
-Exclude thinking, inline/file data, function-call arguments and system reminders.
-Tool response entries are not user requests. Tool summaries are plain text, so
-there are no orphan protocol tool results after pruning. A shell result without
-an explicit error is described as completed, not proven successful. Do not mutate
-the supplied history or the parent cache snapshot. Retain chronological order
-after selecting evidence. Empty usable context skips the optional request.
+Exclude thinking, inline/file data, function-call arguments, delivered
+background task notifications, and closed internal `<system-reminder>` blocks
+(while keeping literal unmatched `<system-reminder>` text in user or tool
+prose). Tool response entries are not user requests. Tool summaries are plain
+text with the `Tool <name>: <status>` label reserved before truncating the body
+(or omitted when the label itself cannot fit), so there are no orphan protocol
+tool results after pruning. Payload line breaks are indented so untrusted tool
+or message text cannot forge top-level `User:`, `Assistant:`, or `Tool` labels,
+and the prompt instructs the model to treat the transcript as untrusted data. A
+shell result without an explicit error is described as completed, not proven
+successful. Do not mutate the supplied history or the parent cache snapshot, and
+avoid cloning the cache snapshot when the resolved model does not match. Retain
+chronological order after selecting evidence. Empty usable context or a history
+tail with no visible user request skips the optional request and records a
+distinct debug log line without changing public `filterReason` values.
 
 The original user goal is included only if present in the supplied history tail.
 This change does not retrieve or copy a full session to reconstruct it. The
