@@ -17,7 +17,6 @@ import {
   fetchRemoteWebUrl,
   type GitHubPullRequestView,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
-import { scheduledTask } from '../../commands/autofix-pr/schedule.js';
 import {
   autofixPrPaths,
   isRegularFile,
@@ -25,6 +24,8 @@ import {
   readRegularFile,
   readState,
   vouchedScanRootsAsync,
+  type AutofixPrState,
+  type AutofixPrWatchOptions,
 } from '../../commands/autofix-pr/state.js';
 import type {
   WorkspaceRegistry,
@@ -36,6 +37,34 @@ import { parseVerifyPrWatchGate, shellWords } from './session-pr-watches.js';
 type Task = DurableCronTask;
 type Link = NonNullable<Task['prLink']>;
 type ResolveOwner = WorkspaceRegistry['resolveLiveSessionOwner'];
+
+const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Expected `gate` and `prompt` for an `/autofix-pr` watch task. Mirrors
+ * `scheduledTask()` on the CLI side without importing across the serve
+ * boundary (#19476); parity is pinned in `commands/autofix-pr/schedule.test.ts`.
+ */
+export function expectedAutofixTask(
+  state: AutofixPrState,
+  watch: AutofixPrWatchOptions,
+): { gate: string; prompt: string } | undefined {
+  if (!SESSION_ID_RE.test(state.sessionId)) return undefined;
+  const repo = `${state.owner}/${state.repo}`;
+  return {
+    gate:
+      `"\${QWEN_CODE_CLI:-qwen}" autofix-pr snapshot ${state.prNumber} --gate ` +
+      `--repo ${repo} --host ${state.host} --session ${state.sessionId}` +
+      (watch.task ? ` --task ${watch.task}` : ''),
+    prompt:
+      `Run /autofix-pr tick ${repo}#${state.prNumber}` +
+      (watch.task ? ` --task ${watch.task}` : '') +
+      (state.inPlace ? ' --in-place' : '') +
+      (watch.reply ? '' : ' --no-reply') +
+      (watch.resolve === false ? ' --no-resolve' : '') +
+      (watch.instructions ? ` -- ${watch.instructions}` : ''),
+  };
+}
 
 function digest(...values: unknown[]): string {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
@@ -205,8 +234,12 @@ function authority(
         state.sessionId !== task.sessionId
       )
         return;
-      const expected = scheduledTask(state, state.watch, true);
-      if (expected.gate !== task.gate || expected.prompt !== task.prompt)
+      const expected = expectedAutofixTask(state, state.watch);
+      if (
+        !expected ||
+        expected.gate !== task.gate ||
+        expected.prompt !== task.prompt
+      )
         return;
       host = state.host;
       token = state.watch.task;

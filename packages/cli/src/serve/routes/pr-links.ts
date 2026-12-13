@@ -12,7 +12,6 @@ import {
   autofixPrPaths,
   readGateCursorAsync,
 } from '../../commands/autofix-pr/state.js';
-import { normalizeGhHostForUrl } from '../../commands/review/lib/gh.js';
 import {
   cloneWorktreesOf,
   listAutofixPrWatches,
@@ -72,7 +71,12 @@ async function sameRealPath(left: string, right: string): Promise<boolean> {
 }
 
 function normalizeHost(host: string): string {
-  return normalizeGhHostForUrl(host.replace(/\.(?=:)/, ''));
+  return host
+    .replace(/\.(?=:)/, '')
+    .toLowerCase()
+    .replace(/:0*443$/, '')
+    .replace(/\.$/, '')
+    .replace(/^www\.github\.com$/, 'github.com');
 }
 
 export async function readVerifyLinks(runtime: WorkspaceRuntime) {
