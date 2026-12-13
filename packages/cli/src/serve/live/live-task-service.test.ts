@@ -39,68 +39,76 @@ const removeSessionMock = vi.hoisted(() =>
 const removeSessionRuntimeBaseDirs = vi.hoisted(() => new Array<string>());
 const listWorkspaceSessionsForResponse = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    SessionService: class {
-      constructor(private readonly cwd: string) {}
+vi.mock(
+  '@qwen-code/qwen-code-core/services/sessionService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/sessionService.js')
+      >();
+    const { Storage } = await import(
+      '@qwen-code/qwen-code-core/config/storage.js'
+    );
+    return {
+      ...actual,
+      SessionService: class {
+        constructor(private readonly cwd: string) {}
 
-      async loadSession(sessionId: string) {
-        const delay = persistedSessionLoadDelays.get(sessionId) ?? 0;
-        if (delay > 0) {
-          await new Promise((resolve) => setTimeout(resolve, delay));
+        async loadSession(sessionId: string) {
+          const delay = persistedSessionLoadDelays.get(sessionId) ?? 0;
+          if (delay > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+          }
+          return persistedSessions.get(sessionId);
         }
-        return persistedSessions.get(sessionId);
-      }
 
-      async findSessionIdIgnoringCase(sessionId: string) {
-        return [...persistedSessions.keys()].find(
-          (candidate) => candidate.toLowerCase() === sessionId.toLowerCase(),
-        );
-      }
+        async findSessionIdIgnoringCase(sessionId: string) {
+          return [...persistedSessions.keys()].find(
+            (candidate) => candidate.toLowerCase() === sessionId.toLowerCase(),
+          );
+        }
 
-      sessionExists(sessionId: string) {
-        return Promise.resolve(
-          persistedSessions.has(sessionId) &&
-            persistedSessionOwners.get(sessionId) === this.cwd,
-        );
-      }
+        sessionExists(sessionId: string) {
+          return Promise.resolve(
+            persistedSessions.has(sessionId) &&
+              persistedSessionOwners.get(sessionId) === this.cwd,
+          );
+        }
 
-      async getSessionLocation(sessionId: string) {
-        return (await this.sessionExists(sessionId)) ? 'active' : undefined;
-      }
+        async getSessionLocation(sessionId: string) {
+          return (await this.sessionExists(sessionId)) ? 'active' : undefined;
+        }
 
-      readParentSessionId(sessionId: string) {
-        return Promise.resolve(parentSessions.get(sessionId));
-      }
+        readParentSessionId(sessionId: string) {
+          return Promise.resolve(parentSessions.get(sessionId));
+        }
 
-      readCreationMetadata(sessionId: string) {
-        return Promise.resolve(
-          sessionSources.get(sessionId) ?? {
-            ...(parentSessions.has(sessionId)
-              ? { parentSessionId: parentSessions.get(sessionId) }
-              : {}),
-          },
-        );
-      }
+        readCreationMetadata(sessionId: string) {
+          return Promise.resolve(
+            sessionSources.get(sessionId) ?? {
+              ...(parentSessions.has(sessionId)
+                ? { parentSessionId: parentSessions.get(sessionId) }
+                : {}),
+            },
+          );
+        }
 
-      async readCreationMetadataIfReadable(
-        sessionId: string,
-        _state: 'active' | 'archived',
-      ) {
-        if (!(await this.sessionExists(sessionId))) return undefined;
-        return this.readCreationMetadata(sessionId);
-      }
+        async readCreationMetadataIfReadable(
+          sessionId: string,
+          _state: 'active' | 'archived',
+        ) {
+          if (!(await this.sessionExists(sessionId))) return undefined;
+          return this.readCreationMetadata(sessionId);
+        }
 
-      removeSession(sessionId: string) {
-        removeSessionRuntimeBaseDirs.push(actual.Storage.getRuntimeBaseDir());
-        return removeSessionMock(sessionId);
-      }
-    },
-  };
-});
+        removeSession(sessionId: string) {
+          removeSessionRuntimeBaseDirs.push(Storage.getRuntimeBaseDir());
+          return removeSessionMock(sessionId);
+        }
+      },
+    };
+  },
+);
 
 vi.mock('../server/session-list.js', () => ({
   listWorkspaceSessionsForResponse,

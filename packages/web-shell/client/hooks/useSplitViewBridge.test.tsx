@@ -146,24 +146,44 @@ describe('useSplitViewBridge', () => {
 
   it('drops classified-away choices without dropping newer unclassified panes', () => {
     const initialRequested = ['a', 'b', 'c', 'picker-session'];
-    const { latest } = mount({
+    const classified = [...initialRequested, 'created-session'];
+    const { latest, rerender } = mount({
       externalSplitControlled: true,
       externalSplitRequestedIds: initialRequested,
     });
-    act(() => latest().onPanesChange([...initialRequested, 'created-session']));
+    act(() => latest().onPanesChange(classified));
+    rerender({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: classified,
+    });
 
     const reconcile = params.reconcileExternalSplitIntentRef.current;
     expect(reconcile).toBeTypeOf('function');
-    act(() => reconcile?.(initialRequested, ['a', 'b', 'c']));
+    expect(reconcile?.(classified, ['a', 'b', 'c'])).toEqual(['a', 'b', 'c']);
     act(() => latest().onPanesChange(['a', 'b', 'c', 'new-created-session']));
 
     expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
       'a',
       'b',
       'c',
-      'created-session',
       'new-created-session',
     ]);
+  });
+
+  it('keeps a host-accepted proposal through successful classification', () => {
+    const accepted = ['a', 'b', 'new-session'];
+    const { latest, rerender } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b'],
+    });
+    act(() => latest().onPanesChange(accepted));
+    rerender({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: accepted,
+    });
+    expect(
+      params.reconcileExternalSplitIntentRef.current?.(accepted, accepted),
+    ).toEqual(accepted);
   });
 
   it('preserves unrelated pending panes during a pure close', () => {
@@ -223,13 +243,52 @@ describe('useSplitViewBridge', () => {
       });
     }
     expect(latest().paneProps.pendingPaneCount).toBe(6);
-    expect(latest().paneProps.canAcceptNewPanes).toBe(false);
+    expect(latest().paneProps.canAcceptNewPanes).toBe(true);
     expect(latest().paneProps.externallyAcceptedPaneIds).toEqual(initial);
     onSplitSessionIdsChange.mockClear();
 
     act(() => latest().onPanesChange(['a', 'b', 'created-too-late']));
     expect(onSplitSessionIdsChange).not.toHaveBeenCalled();
     expect(latest().paneProps.pendingPaneCount).toBe(6);
+  });
+
+  it('removes an abandoned creation intent without reviving it on a later close', () => {
+    const { latest, rerender } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b'],
+      splitSessionIdsRef: { current: ['a', 'b'] },
+    });
+    act(() => latest().onPanesChange(['a', 'b', 'new-session']));
+    act(() => latest().paneProps.onPaneCreationAbandoned?.('new-session'));
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith(['a', 'b']);
+
+    act(() => latest().onPanesChange(['a']));
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith(['a']);
+    rerender({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a'],
+    });
+    expect(latest().paneProps.pendingPaneCount).toBe(1);
+  });
+
+  it('does not revive a host-removed pane during a pending-classification reorder or append', () => {
+    const { latest, rerender } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b'],
+      splitSessionIdsRef: { current: ['a', 'b'] },
+    });
+    rerender({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a'],
+    });
+    act(() => latest().onPanesChange(['b', 'a']));
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith(['a']);
+
+    act(() => latest().onPanesChange(['a', 'new-session']));
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+      'a',
+      'new-session',
+    ]);
   });
 
   it('keeps onPanesChange stable so SplitView reporting cannot loop', () => {

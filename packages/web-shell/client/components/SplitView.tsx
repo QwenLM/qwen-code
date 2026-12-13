@@ -92,7 +92,9 @@ const CONTROLLED_PANE_ADOPTION_TIMEOUT_MS = 30_000;
 interface PendingControlledPaneAdoption {
   sessionId: string;
   timeoutId: number;
+  hostAccepted: boolean;
   abandon: () => void;
+  onAbandon: () => void;
   resolve: (accepted: boolean) => void;
 }
 
@@ -182,6 +184,8 @@ export interface SplitViewProps {
   onPanesChange?: (sessionIds: string[]) => void;
   /** Whether an externally controlled host can accept newly created panes. */
   canAcceptNewPanes?: boolean;
+  /** Revoke one created pane's intent without discarding other pending ids. */
+  onPaneCreationAbandoned?: (sessionId: string) => void;
   /** Count requested panes, including external ids awaiting classification. */
   pendingPaneCount?: number;
   /** Externally acknowledged ids, rather than just unacknowledged proposals. */
@@ -263,6 +267,7 @@ export function SplitView({
   showSessionDetails = true,
   onPanesChange,
   canAcceptNewPanes = true,
+  onPaneCreationAbandoned,
   pendingPaneCount,
   externallyAcceptedPaneIds,
   onPaneWorkspacesChange,
@@ -652,8 +657,22 @@ export function SplitView({
     window.clearTimeout(pending.timeoutId);
     pendingControlledPaneAdoptionRef.current = null;
     setPendingControlledPaneId(null);
-    if (!accepted) pending.abandon();
-    pending.resolve(accepted);
+    if (accepted) {
+      pending.resolve(true);
+      return;
+    }
+    pending.abandon();
+    try {
+      pending.onAbandon();
+    } finally {
+      pending.resolve(false);
+    }
+  }, []);
+  const acknowledgeControlledPane = useCallback(() => {
+    const pending = pendingControlledPaneAdoptionRef.current;
+    if (!pending || pending.hostAccepted) return;
+    pending.hostAccepted = true;
+    window.clearTimeout(pending.timeoutId);
   }, []);
   useEffect(() => () => settleControlledPane(false), [settleControlledPane]);
   // Newly created pane metadata: preserve the create-time clientId (so the
@@ -671,17 +690,21 @@ export function SplitView({
   paneIdsRef.current = paneIds;
 
   useEffect(() => {
-    if (
-      pendingControlledPaneId &&
-      (paneIds.includes(pendingControlledPaneId) ||
-        externallyAcceptedPaneIds?.includes(pendingControlledPaneId))
-    ) {
+    if (!pendingControlledPaneId) return;
+    if (paneIds.includes(pendingControlledPaneId)) {
       settleControlledPane(true);
+    } else if (externallyAcceptedPaneIds?.includes(pendingControlledPaneId)) {
+      // Host inclusion only stops abandonment. The classified provider must
+      // mount before this creation's attachment can change ownership.
+      acknowledgeControlledPane();
+    } else if (pendingControlledPaneAdoptionRef.current?.hostAccepted) {
+      settleControlledPane(false);
     }
   }, [
     paneIds,
     pendingControlledPaneId,
     externallyAcceptedPaneIds,
+    acknowledgeControlledPane,
     settleControlledPane,
   ]);
 
@@ -1070,7 +1093,9 @@ export function SplitView({
                 pendingControlledPaneAdoptionRef.current = {
                   sessionId: created.sessionId,
                   timeoutId,
+                  hostAccepted: false,
                   abandon: detachCreated,
+                  onAbandon: () => onPaneCreationAbandoned?.(created.sessionId),
                   resolve,
                 };
                 setPendingControlledPaneId(created.sessionId);
@@ -1133,6 +1158,7 @@ export function SplitView({
       instanceId,
       onError,
       onPanesChange,
+      onPaneCreationAbandoned,
       overloadPaused,
       reload,
       reloadOther,

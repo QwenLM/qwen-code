@@ -3,6 +3,8 @@ import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
 } from './vision-timeout-command.js';
+import { UsageNavigation } from './components/artifacts/UsageHistory';
+import { useUsageNavigation } from './components/artifacts/useUsageNavigation';
 import { useWorkspaceFileChanges } from './components/artifacts/useWorkspaceFileChanges';
 import {
   filterWorkspaceFileChanges,
@@ -248,6 +250,7 @@ import {
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
+import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
@@ -420,6 +423,10 @@ import {
   type ImageTabSource,
   type SideTaskListItem,
 } from './components/artifacts/ArtifactPanel';
+import {
+  RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
+  RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
+} from './components/right-panel/RightPanelShell';
 import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
@@ -13851,11 +13858,16 @@ export function App({
       workspacesRef.current.find((entry) => entry.primary)?.cwd
     );
   }, []);
+  type PreparationOwner = {
+    retainOnNavigation: boolean;
+    retainAttachedSession: boolean;
+    showInSidebar?: (title?: string) => void;
+  };
   const sessionPreparationOwnersRef = useRef(
-    new WeakMap<
-      object,
-      { retainOnNavigation: boolean; retainAttachedSession: boolean }
-    >(),
+    new WeakMap<object, PreparationOwner>(),
+  );
+  const { begin: beginSidebarCreation, creations } = useSidebarCreations(
+    workspace.client,
   );
   const ensureSessionForPrompt = useCallback(
     (
@@ -13881,6 +13893,7 @@ export function App({
           if (owner && retainOnNavigation) owner.retainOnNavigation = true;
           if (owner && options?.retainAttachedSession) {
             owner.retainAttachedSession = true;
+            owner.showInSidebar?.(initialTitle);
           }
           return createSessionPromiseRef.current;
         }
@@ -13902,7 +13915,7 @@ export function App({
         return Promise.resolve(undefined);
       }
       const pendingManualTitle = pendingManualTitleRef.current;
-      const preparationOwner = {
+      const preparationOwner: PreparationOwner = {
         retainOnNavigation,
         retainAttachedSession: options?.retainAttachedSession ?? false,
       };
@@ -13985,6 +13998,28 @@ export function App({
           creationSessionContext?.kind === 'workspace'
             ? creationSessionContext.cwd
             : undefined;
+        let sidebarCreation:
+          | ReturnType<typeof beginSidebarCreation>
+          | undefined;
+        if (catalogWorkspaceCwd && !managedModeRef.current) {
+          const source = sessionSourceTypeRef.current;
+          preparationOwner.showInSidebar = (title) => {
+            if (sidebarCreation) return;
+            sidebarCreation = beginSidebarCreation(
+              catalogWorkspaceCwd,
+              source,
+              pendingManualTitle?.displayName ||
+                title ||
+                t('sidebar.untitledSession'),
+            );
+            if (allocatedSessionId) {
+              sidebarCreation.allocated(allocatedSessionId);
+            }
+          };
+          if (options?.retainAttachedSession) {
+            preparationOwner.showInSidebar(initialTitle);
+          }
+        }
         const draftProviders = connectionRef.current.providers;
         // Reapplying the effective workspace default would save it again,
         // potentially overwriting a different default in user settings.
@@ -14098,6 +14133,7 @@ export function App({
                   );
                 }
               }
+              sidebarCreation?.allocated(sessionId);
               notify?.(sessionId);
               preparingSessionIdRef.current = sessionId;
               allocatedSessionId = sessionId;
@@ -14138,6 +14174,7 @@ export function App({
             return result;
           });
         } catch (error) {
+          sidebarCreation?.cancel();
           finishPreparation();
           if (allocatedSessionId && catalogWorkspaceCwd) {
             sessionCatalogController.invalidateWorkspace(catalogWorkspaceCwd);
@@ -14187,6 +14224,7 @@ export function App({
       return promise;
     },
     [
+      beginSidebarCreation,
       getComposerWorkspaceCwd,
       lockedWorkspaceCwd,
       pushToast,
@@ -27231,6 +27269,14 @@ export function App({
   });
   const headerPrLabel = sessionDisplayName ?? t('session.new');
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
+  const resolveUsageNavigation = useUsageNavigation(
+    blocks,
+    messages,
+    connection,
+    messageListRef,
+    artifactPanelFullscreen || useFloatingArtifactPanel,
+    closeArtifactPanel,
+  );
 
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
@@ -27259,6 +27305,7 @@ export function App({
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
           >
@@ -27808,6 +27855,7 @@ export function App({
                   aria-hidden="true"
                 />
                 <WebShellSidebar
+                  creations={creations}
                   sessionHeader={
                     <RestartRecoveryPanel
                       client={workspace.client}
@@ -31145,8 +31193,8 @@ export function App({
                   }}
                   className={`${
                     artifactPanelFullscreen
-                      ? 'data-[vaul-drawer-direction=right]:w-full data-[vaul-drawer-direction=right]:sm:max-w-none data-[vaul-drawer-direction=right]:rounded-none data-[vaul-drawer-direction=right]:border-0 data-[vaul-drawer-direction=right]:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=right]:pr-[env(safe-area-inset-right)] data-[vaul-drawer-direction=right]:pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=right]:pl-[env(safe-area-inset-left)] data-[vaul-drawer-direction=left]:w-full data-[vaul-drawer-direction=left]:sm:max-w-none data-[vaul-drawer-direction=left]:rounded-none data-[vaul-drawer-direction=left]:border-0 data-[vaul-drawer-direction=left]:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=left]:pr-[env(safe-area-inset-right)] data-[vaul-drawer-direction=left]:pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=left]:pl-[env(safe-area-inset-left)]'
-                      : 'shadow-2xl data-[vaul-drawer-direction=right]:w-[min(520px,calc(100vw-16px))] data-[vaul-drawer-direction=right]:sm:max-w-[520px] data-[vaul-drawer-direction=left]:w-[min(520px,calc(100vw-16px))] data-[vaul-drawer-direction=left]:sm:max-w-[520px]'
+                      ? RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES
+                      : RIGHT_PANEL_DRAWER_WIDTH_CLASSES
                   } ${
                     suppressArtifactDockOpenAnimation
                       ? '!duration-0 !transition-none data-[state=open]:!animate-none'
@@ -31296,6 +31344,7 @@ export function App({
         </div>
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
+        </UsageNavigation.Provider>
         </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>

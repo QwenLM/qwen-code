@@ -69,17 +69,48 @@ export function useSplitViewBridge({
   const externalIntentSignature = externalSplitRequestedIds?.join('\0');
   if (externalIntentSignatureRef.current !== externalIntentSignature) {
     externalIntentSignatureRef.current = externalIntentSignature;
-    externalIntentIdsRef.current = externalSplitRequestedIds;
-    // A changed external list is authoritative. An unchanged signature keeps
-    // the latest proposal while the host applies or classifies it.
-    externalIntentChangesRef.current.clear();
+    const accepted = new Set(externalSplitRequestedIds ?? []);
+    for (const [id, present] of externalIntentChangesRef.current) {
+      if (accepted.has(id)) {
+        externalIntentChangesRef.current.delete(id);
+      } else if (present) {
+        externalIntentChangesRef.current.set(id, false);
+      }
+    }
+    for (const id of splitSessionIdsRef.current) {
+      if (!accepted.has(id)) externalIntentChangesRef.current.set(id, false);
+    }
+    // Actual panes can still contain the previous classification. Keep their
+    // removals as tombstones until the classified list catches up.
+    externalIntentIdsRef.current = externalSplitRequestedIds
+      ? [...externalSplitRequestedIds]
+      : undefined;
   }
-  reconcileExternalSplitIntentRef.current = (_classified, kept) => {
+  for (const [id, present] of externalIntentChangesRef.current) {
+    if (
+      !present &&
+      !splitSessionIdsRef.current.includes(id) &&
+      !externalIntentIdsRef.current?.includes(id)
+    ) {
+      externalIntentChangesRef.current.delete(id);
+    }
+  }
+  reconcileExternalSplitIntentRef.current = (classified, kept) => {
     const next = kept.filter(
       (id) => externalIntentChangesRef.current.get(id) !== false,
     );
-    for (const [id, present] of externalIntentChangesRef.current) {
-      if (present && !next.includes(id)) next.push(id);
+    for (const id of externalIntentIdsRef.current ?? []) {
+      if (
+        !classified.includes(id) &&
+        externalIntentChangesRef.current.get(id) !== false &&
+        !next.includes(id)
+      ) {
+        next.push(id);
+      }
+    }
+    for (const id of classified) {
+      externalIntentChangesRef.current.delete(id);
+      if (!next.includes(id)) externalIntentChangesRef.current.set(id, false);
     }
     externalIntentIdsRef.current = next;
     return next;
@@ -106,16 +137,18 @@ export function useSplitViewBridge({
       }
       const actual = splitSessionIdsRef.current;
       const intent = externalIntentIdsRef.current ?? actual;
-      const removed = actual.filter((id) => !sessionIds.includes(id));
-      const added = sessionIds.filter((id) => !intent.includes(id));
-      let next = sessionIds;
+      const proposed = sessionIds.filter(
+        (id) => externalIntentChangesRef.current.get(id) !== false,
+      );
+      const removed = actual.filter(
+        (id) => !intent.includes(id) || !proposed.includes(id),
+      );
+      const added = proposed.filter((id) => !intent.includes(id));
+      let next = proposed;
       if (removed.length > 0 || added.length > 0) {
         const removedIds = new Set(removed);
         next = Array.from(
-          new Set([
-            ...intent.filter((id) => !removedIds.has(id)),
-            ...sessionIds,
-          ]),
+          new Set([...intent.filter((id) => !removedIds.has(id)), ...proposed]),
         );
       }
       if (
@@ -125,7 +158,7 @@ export function useSplitViewBridge({
       ) {
         next = Array.from(
           new Set([
-            ...sessionIds,
+            ...proposed,
             ...intent.filter((id) => !actual.includes(id)),
           ]),
         );
@@ -145,6 +178,17 @@ export function useSplitViewBridge({
       setSplitSessionIds,
       onSplitSessionIdsChangeRef,
     ],
+  );
+
+  const onPaneCreationAbandoned = useCallback(
+    (sessionId: string) => {
+      const intent = externalIntentIdsRef.current;
+      if (!externalSplitControlled || !intent?.includes(sessionId)) return;
+      externalIntentIdsRef.current = intent.filter((id) => id !== sessionId);
+      externalIntentChangesRef.current.delete(sessionId);
+      onSplitSessionIdsChangeRef.current?.(externalIntentIdsRef.current);
+    },
+    [externalSplitControlled, onSplitSessionIdsChangeRef],
   );
 
   const onPendingPanesChange = useCallback(
@@ -169,9 +213,8 @@ export function useSplitViewBridge({
         : undefined,
       canAcceptNewPanes:
         !externalSplitControlled ||
-        (onSplitSessionIdsChangeRef.current !== undefined &&
-          (externalIntentIdsRef.current ?? splitSessionIdsRef.current).length <
-            MAX_SPLIT_PANES),
+        onSplitSessionIdsChangeRef.current !== undefined,
+      onPaneCreationAbandoned,
     },
   };
 }

@@ -8,14 +8,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { homedir } from 'node:os';
 import process from 'node:process';
+import { isValidAdvisorMaxUses } from '@qwen-code/qwen-code-core/config/config-constants.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   FatalConfigError,
   getErrorMessage,
-  isValidAdvisorMaxUses,
-  Storage,
-  createDebugLogger,
-  stripRuntimeSnapshotPrefix,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/errors.js';
+import { stripRuntimeSnapshotPrefix } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
 import type {
   MCPServerConfig,
   McpServerScope,

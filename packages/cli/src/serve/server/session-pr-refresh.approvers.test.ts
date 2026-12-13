@@ -27,10 +27,15 @@ import {
 const githubMocks = vi.hoisted(() => ({
   fetchGitHubPullRequestIssues: vi.fn(),
 }));
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  fetchGitHubPullRequestIssues: githubMocks.fetchGitHubPullRequestIssues,
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-pr-issues.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-pr-issues.js')
+    >()),
+    fetchGitHubPullRequestIssues: githubMocks.fetchGitHubPullRequestIssues,
+  }),
+);
 
 // Synthetic on purpose: a fixture must never name a session that exists on
 // the developer's machine, should a runtime-dir override ever defeat the

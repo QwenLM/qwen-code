@@ -10,8 +10,8 @@ import {
   OutputFormat,
   FatalInputError,
   ToolErrorType,
-  parseAndFormatApiError,
 } from '@qwen-code/qwen-code-core';
+import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 import {
   AlreadyReportedError,
   _resetExitLatchForTest,
@@ -33,39 +33,46 @@ const debugLoggerSpy = vi.hoisted(() => ({
 }));
 
 // Mock the core modules
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    debug: debugLoggerSpy.debug,
+    info: debugLoggerSpy.info,
+    warn: debugLoggerSpy.warn,
+    error: debugLoggerSpy.error,
+  }),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/errorParsing.js', () => ({
+  parseAndFormatApiError: vi.fn((error: unknown) => {
+    if (error instanceof Error) {
+      return `API Error: ${error.message}`;
+    }
+    return `API Error: ${String(error)}`;
+  }),
+}));
+vi.mock('@qwen-code/qwen-code-core/output/json-formatter.js', () => ({
+  JsonFormatter: vi.fn().mockImplementation(() => ({
+    formatError: vi.fn((error: Error, code?: string | number) =>
+      JSON.stringify(
+        {
+          error: {
+            type: error.constructor.name,
+            message: error.message,
+            ...(code && { code }),
+          },
+        },
+        null,
+        2,
+      ),
+    ),
+  })),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/errors.js', async (importOriginal) => {
   const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-
+    await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/errors.js')
+    >();
   return {
     ...original,
-    createDebugLogger: () => ({
-      debug: debugLoggerSpy.debug,
-      info: debugLoggerSpy.info,
-      warn: debugLoggerSpy.warn,
-      error: debugLoggerSpy.error,
-    }),
-    parseAndFormatApiError: vi.fn((error: unknown) => {
-      if (error instanceof Error) {
-        return `API Error: ${error.message}`;
-      }
-      return `API Error: ${String(error)}`;
-    }),
-    JsonFormatter: vi.fn().mockImplementation(() => ({
-      formatError: vi.fn((error: Error, code?: string | number) =>
-        JSON.stringify(
-          {
-            error: {
-              type: error.constructor.name,
-              message: error.message,
-              ...(code && { code }),
-            },
-          },
-          null,
-          2,
-        ),
-      ),
-    })),
     FatalToolExecutionError: class extends Error {
       constructor(message: string) {
         super(message);

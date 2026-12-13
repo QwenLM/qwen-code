@@ -123,6 +123,7 @@ vi.mock('./ChatPane', () => ({
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 import { SplitView, type SplitViewProps } from './SplitView';
+import { useSplitViewBridge } from '../hooks/useSplitViewBridge';
 
 function makeSession(
   id: string,
@@ -879,6 +880,101 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
         ?.getAttribute('data-clientid'),
     ).toBe('created-before-classification');
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('keeps a sixth in-flight creation writable through parent capacity rerenders', async () => {
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const onSplitSessionIdsChange = vi.fn();
+    const onError = vi.fn();
+    function Harness() {
+      const splitSessionIdsRef = React.useRef(paneIds);
+      const bridge = useSplitViewBridge({
+        mainView: 'split',
+        overloadPaused: false,
+        sessionId: 's1',
+        closeUsageTabsRef: { current: vi.fn() },
+        splitSessionIdsRef,
+        externalSplitControlled: true,
+        externalSplitRequestedIds: paneIds,
+        setSplitSessionIds: vi.fn(),
+        setOuterSplitPanePending: vi.fn(),
+        reconcileExternalSplitIntentRef: { current: undefined },
+        onSplitSessionIdsChangeRef: { current: onSplitSessionIdsChange },
+      });
+      return (
+        <SplitView
+          sessionIds={paneIds}
+          onPanesChange={bridge.onPanesChange}
+          onError={onError}
+          {...bridge.paneProps}
+        />
+      );
+    }
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-sixth',
+      clientId: 'sixth-client',
+      workspaceCwd: '/repo/primary',
+    });
+    act(() => root.render(<Harness />));
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+      ...paneIds,
+      's-sixth',
+    ]);
+
+    act(() => root.render(<Harness />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+  });
+
+  it('detaches a host-accepted creation withdrawn before its actual pane appears', async () => {
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-withdrawn',
+      clientId: 'withdrawn-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const props = {
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      onError,
+    };
+    renderSplit(props);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    renderSplit({
+      ...props,
+      externallyAcceptedPaneIds: ['s1', 's2', 's-withdrawn'],
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+
+    renderSplit({ ...props, externallyAcceptedPaneIds: ['s1', 's2'] });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-withdrawn',
+      'withdrawn-client',
+    );
   });
 
   it('detaches a controlled creation that is never accepted and on unmount', async () => {

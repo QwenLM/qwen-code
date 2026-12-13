@@ -5105,7 +5105,11 @@ describe('WebShellSidebar non-primary archive', () => {
     });
     const archiveItem = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent === 'Archive');
+    ).find((item) => item.textContent?.startsWith('Archive'));
+    expect(
+      archiveItem?.querySelector('[data-web-shell-action-disabled-reason]')
+        ?.textContent,
+    ).toBe(archiveItem?.title);
     expect(archiveItem).toBeDefined();
     expect(archiveItem?.getAttribute('data-disabled')).not.toBeNull();
     expect(archiveItem?.title).toBe(
@@ -8426,6 +8430,7 @@ describe('WebShellSidebar standalone grouping', () => {
     connection.capabilities = standaloneCapabilities;
     workspace.capabilities = standaloneCapabilities;
     connection.sessionId = 'standalone-active';
+    connection.sessionContext = { kind: 'standalone' };
     listStandaloneSessionsPage.mockResolvedValue({
       sessions: [
         {
@@ -8472,6 +8477,7 @@ describe('WebShellSidebar standalone grouping', () => {
     connection.capabilities = standaloneCapabilities;
     workspace.capabilities = standaloneCapabilities;
     connection.sessionId = 'standalone-current';
+    connection.sessionContext = { kind: 'standalone' };
     listStandaloneSessionsPage.mockImplementation(
       async ({ archiveState }: { archiveState: string }) => ({
         sessions:
