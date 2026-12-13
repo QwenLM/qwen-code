@@ -18,14 +18,25 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const CLI_ENTRY = path.join(REPO_ROOT, 'packages/cli/dist/index.js');
+// Resolve the helper for the host instead of pinning one target, so the
+// committed arm64-linux and arm64-darwin helpers get the same live coverage.
+const SCANNER_TARGET =
+  process.platform === 'linux' && process.arch === 'x64'
+    ? 'x64-linux'
+    : process.platform === 'linux' && process.arch === 'arm64'
+      ? 'arm64-linux'
+      : process.platform === 'darwin' && process.arch === 'arm64'
+        ? 'arm64-darwin'
+        : undefined;
 const SCANNER = path.join(
   REPO_ROOT,
-  'packages/core/vendor/session-scan/x64-linux/qwen-session-scan',
+  'packages/core/vendor/session-scan',
+  SCANNER_TARGET ?? 'unsupported-host',
+  'qwen-session-scan',
 );
 const SESSION_ID = '44444444-4444-4444-8444-000000000001';
 const SKIP =
-  process.platform !== 'linux' ||
-  process.arch !== 'x64' ||
+  SCANNER_TARGET === undefined ||
   !existsSync(CLI_ENTRY) ||
   !existsSync(SCANNER);
 

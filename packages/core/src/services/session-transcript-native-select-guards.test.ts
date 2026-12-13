@@ -15,6 +15,7 @@ import {
   SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES,
   SessionTranscriptReader,
   setSessionTranscriptExpandedPageBytesForTest,
+  setSessionTranscriptMaxLineBytesForTest,
 } from './session-transcript-reader.js';
 import {
   isRustTranscriptSelectDisabled,
@@ -23,6 +24,10 @@ import {
   type NativeTranscriptSelectModeEvent,
 } from './session-transcript-native-select.js';
 import { resolveSessionScanner } from './session-scanner.js';
+import {
+  sessionAttributionSidecarPath,
+  writeSessionAttributionSidecarAsync,
+} from './session-attribution-sidecar.js';
 import { persistedTranscriptIndexCachePath } from './session-transcript-index-cache.js';
 
 // Admission, precedence and defensive branches of the native selector. The
@@ -435,4 +440,150 @@ describeGuards('session-transcript-native-select admission and guards', () => {
     expect(maxInFlight).toBeGreaterThan(1);
     expect(maxInFlight).toBeLessThanOrEqual(8);
   });
+
+  it('bounds concurrent preads by count when the records are small', async () => {
+    const sessionId = '77777777-7777-4777-8777-00000000000d';
+    // 40 records of 64 KiB stay far below the 32 MiB byte bound, so only the
+    // count bound can bind here; the byte-bound case above cannot observe it.
+    const filePath = await writeRecords(
+      sessionId,
+      chain(sessionId, 40, 64 * 1024),
+    );
+    const probe = await fs.open(filePath, 'r');
+    const handleProto = Object.getPrototypeOf(probe) as {
+      read: (...args: unknown[]) => Promise<unknown>;
+    };
+    await probe.close();
+    const originalRead = handleProto.read;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const spy = vi
+      .spyOn(handleProto, 'read')
+      .mockImplementation(async function (this: unknown, ...args: unknown[]) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        try {
+          return await originalRead.apply(this, args);
+        } finally {
+          inFlight -= 1;
+        }
+      });
+    try {
+      const { events } = await observe(() =>
+        reader.readRestoreProjection(sessionId, {
+          replay: { kind: 'recent', limit: 50, hideInheritedHistory: false },
+        }),
+      );
+      expect(events.map((event) => event.mode)).toEqual(['rust']);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(maxInFlight).toBe(16);
+  });
+
+  it('prefers the attribution sidecar on the native restore path', async () => {
+    const sidecarSnapshot = {
+      type: 'attribution-snapshot' as const,
+      surface: 'cli',
+      fileStates: {},
+      promptCount: 7,
+      promptCountAtLastCommit: 3,
+    };
+    const staleJsonlSnapshot = { ...sidecarSnapshot, promptCount: 9 };
+    const opts = {
+      replay: {
+        kind: 'recent' as const,
+        limit: 5,
+        hideInheritedHistory: false,
+      },
+    };
+
+    for (const withJsonlRecord of [false, true]) {
+      const sessionId = withJsonlRecord
+        ? '77777777-7777-4777-8777-00000000000e'
+        : '77777777-7777-4777-8777-00000000000f';
+      const records = chain(sessionId, 60, 40000);
+      if (withJsonlRecord) {
+        records.push({
+          uuid: 'attr-jsonl',
+          parentUuid: 'r59',
+          sessionId,
+          timestamp: '2026-06-01T00:00:00.000Z',
+          type: 'system',
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: staleJsonlSnapshot },
+        });
+      }
+      const filePath = await writeRecords(sessionId, records);
+      await writeSessionAttributionSidecarAsync(
+        sessionAttributionSidecarPath(path.dirname(filePath), sessionId),
+        sidecarSnapshot,
+      );
+
+      resetSessionTranscriptIndexCacheForTest();
+      const native = await observe(() =>
+        reader.readRestoreProjection(sessionId, opts),
+      );
+      expect(native.events.map((event) => event.mode)).toEqual(['rust']);
+      expect(native.value?.runtime.attributionSnapshot).toEqual(
+        sidecarSnapshot,
+      );
+
+      resetSessionTranscriptIndexCacheForTest();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+      const legacy = await reader.readRestoreProjection(sessionId, opts);
+      expect(legacy?.runtime.attributionSnapshot).toEqual(sidecarSnapshot);
+      vi.unstubAllEnvs();
+    }
+  });
+
+  const boundsCells: Array<[string, unknown]> = [
+    ['offset-past-snapshot', [['r3', [[10_000_000, 16]]]]],
+    ['length-over-max-line', [['r3', [[0, 8192]]]]],
+    ['empty-segment-list', [['r3', []]]],
+  ];
+  for (const [name, segments] of boundsCells) {
+    it(`falls back when helper segments are ${name}`, async () => {
+      const sessionId = '77777777-7777-4777-8777-000000000010';
+      await writeRecords(sessionId, chain(sessionId, 4, 1024));
+      vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+      setSessionTranscriptMaxLineBytesForTest(4096);
+      setNativeTranscriptSelectSpawnForTest(
+        asSpawn(() => {
+          const child = fakeChild();
+          queueMicrotask(() => {
+            child.stdout.emit(
+              'data',
+              Buffer.from(
+                JSON.stringify({
+                  version: 1,
+                  status: 'ok',
+                  leafUuid: 'r3',
+                  startTime: null,
+                  gaps: [],
+                  replayCount: 0,
+                  pageStartPosition: 0,
+                  nextPosition: 0,
+                  hasMore: false,
+                  pageUuids: ['r3'],
+                  goalStateBeforeUuid: null,
+                  branchPoints: [],
+                  segments,
+                }),
+              ),
+            );
+            child.emit('close', 0);
+          });
+          return child;
+        }),
+      );
+      const { events, value } = await observe(() =>
+        reader.readPage(sessionId, { limit: 5 }),
+      );
+      expect(events[0]?.mode).toBe('fallback');
+      expect(events[0]?.reason).toBe('invalid_page_payload');
+      expect(value.records.length).toBeGreaterThan(0);
+    });
+  }
 });

@@ -17,6 +17,10 @@ import {
   validateTranscriptRecord,
 } from '../utils/transcript-records.js';
 import { readSessionTitleInfoFromFileSync } from '../utils/sessionStorageUtils.js';
+import {
+  readSessionAttributionSidecarAsync,
+  sessionAttributionSidecarPath,
+} from './session-attribution-sidecar.js';
 import { addDaemonRequestAttribute } from '../telemetry/daemon-tracing.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
@@ -472,6 +476,35 @@ function isValidSegmentEntryTuple(value: unknown): value is SegmentEntryTuple {
   );
 }
 
+// The helper's stdout is a trust boundary: bounds are checked here, before any
+// Buffer.allocUnsafe, and an empty segment list is rejected rather than letting
+// a selected UUID silently vanish from the projection.
+function segmentsWithinBounds(
+  raw: object,
+  snapshotSize: number,
+  maxLineBytes: number,
+): boolean {
+  const fields = raw as Record<string, unknown>;
+  for (const key of ['runtimeSelected', 'extraSegments', 'segments']) {
+    const list = fields[key];
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (!Array.isArray(entry) || entry.length < 2) return false;
+      const segments = entry[entry.length - 1];
+      if (!Array.isArray(segments) || segments.length === 0) return false;
+      for (const segment of segments) {
+        if (!isValidSegmentTuple(segment)) return false;
+        const [offset, length] = segment;
+        if (length > maxLineBytes) return false;
+        if (offset > snapshotSize || length > snapshotSize - offset) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 function isValidRuntimeSelectedTuple(
   value: unknown,
 ): value is RuntimeSelectedTuple {
@@ -654,8 +687,11 @@ async function runNativeSelectCommand<TOk extends { status: 'ok' }>(
     const response = await spawnSelector<TOk>(args, signal);
     signal?.throwIfAborted();
     return response;
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    debugLogger.warn(
+      `native transcript select fell back to the legacy reader (${args[0]}): ${error}`,
+    );
     return { kind: 'fallback', reason: 'spawn_error' } as const;
   } finally {
     release();
@@ -1227,7 +1263,10 @@ export async function tryReadRestoreProjectionWithRustSelect(
       raw.measuredBytes,
     );
   }
-  if (!validateSelectRestoreOk(raw)) {
+  if (
+    !validateSelectRestoreOk(raw) ||
+    !segmentsWithinBounds(raw, snapshotSize, maxLineBytes)
+  ) {
     modeHookForTest?.({
       op: 'restore',
       filePath,
@@ -1658,6 +1697,15 @@ export async function tryReadRestoreProjectionWithRustSelect(
     throw createSnapshotUnavailableError(sessionId);
   }
 
+  // Mirror the legacy precedence: a sidecar snapshot outranks any JSONL one,
+  // and the selector only ever sees the JSONL.
+  const sidecarAttribution = await readSessionAttributionSidecarAsync(
+    sessionAttributionSidecarPath(path.dirname(filePath), sessionId),
+  );
+  if (sidecarAttribution) {
+    runtime.attributionSnapshot = sidecarAttribution.snapshot;
+  }
+
   return {
     kind: 'ok',
     projection: {
@@ -1866,7 +1914,10 @@ export async function tryReadPageWithRustSelect(
     });
     throw createInvalidTurnAnchorError();
   }
-  if (!validateSelectPageOk(raw)) {
+  if (
+    !validateSelectPageOk(raw) ||
+    !segmentsWithinBounds(raw, snapshotSize, maxLineBytes)
+  ) {
     modeHookForTest?.({
       op: 'page',
       filePath,
