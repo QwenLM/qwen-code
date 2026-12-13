@@ -16,6 +16,10 @@ export function createUpgradeServer({ inspect, upgrade, origin, file }) {
   try {
     state = JSON.parse(readFileSync(file, 'utf8'));
     if (!['failed', 'succeeded'].includes(state.phase)) {
+      console.error(
+        'Managed upgrade interrupted at %s; marking failed',
+        state.phase,
+      );
       save({ ...state, phase: 'failed' });
     }
   } catch (error) {
@@ -93,6 +97,11 @@ export function createUpgradeServer({ inspect, upgrade, origin, file }) {
       reply(202);
       void run(version).catch(() => process.exit(1));
     } catch {
+      console.error(
+        'Managed upgrade request failed: %s %s',
+        req.method,
+        req.url,
+      );
       if (!res.headersSent) reply(503);
     }
   });

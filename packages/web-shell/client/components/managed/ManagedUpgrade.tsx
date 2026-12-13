@@ -131,7 +131,11 @@ async function readStatus(
     : null;
 }
 
-export function ManagedUpgrade() {
+export function ManagedUpgrade({
+  actionsEnabled = true,
+}: {
+  actionsEnabled?: boolean;
+}) {
   const { language, t } = useI18n();
   const text = messages[language];
   const [status, setStatus] = useState<Status | null>(null);
@@ -258,7 +262,7 @@ export function ManagedUpgrade() {
           {!pending && (
             <Button
               variant="outline"
-              disabled={checking}
+              disabled={checking || !actionsEnabled}
               onClick={() => {
                 setChecking(true);
                 setRevision((value) => value + 1);
@@ -270,7 +274,7 @@ export function ManagedUpgrade() {
           {offer && (
             <Button
               variant="destructive"
-              disabled={checking}
+              disabled={checking || !actionsEnabled}
               onClick={() => void apply(offer)}
             >
               {text.apply}

@@ -298,9 +298,7 @@ export function ManagedSessionsPage({
         onSelectWorkspace={onSelectWorkspace}
         onSessionWorkspaceChange={onSessionWorkspaceChange}
         provider={managedAgentProvider}
-        showUpgrade={
-          enableDeploymentUpgrade === true && interactive && !hostSessionOnly
-        }
+        showUpgrade={enableDeploymentUpgrade === true && !hostSessionOnly}
         hostSessionOnly={hostSessionOnly}
         cancellationEnabled={managedAgentProvider.canCancel}
         navigationTarget={navigationTarget}
@@ -2636,7 +2634,7 @@ function ManagedSessionsContent({
       )}
       {(home || gateway) && (
         <div className="flex flex-wrap justify-end">
-          {showUpgrade && <ManagedUpgrade />}
+          {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
@@ -2646,7 +2644,7 @@ function ManagedSessionsContent({
             {t('managed.new')}
           </Button>
           <div className="flex flex-wrap items-center gap-2">
-            {showUpgrade && <ManagedUpgrade />}
+            {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
             <ManagedSurfaceDecisionsDialog />
             <Button variant="ghost" onClick={refresh}>
               {t('managed.refresh')}

@@ -22,11 +22,15 @@ PASS   unit-files     unchanged
 
 const migration = report.replace('PASS   harness-env', 'WARN   harness-env');
 
-for (const row of ['FAIL   harness-env', 'WARN   unit-files']) {
-  test(`${row} blocks drain`, async (t) => {
-    const { events, onPhase } = fixture(t, {
-      report: report.replace(`PASS${row.slice(4)}`, row),
-    });
+for (const [name, blocked] of [
+  ['missing harness-env line', report.replace(/^PASS +harness-env.*\n/m, '')],
+  [
+    'WARN   unit-files',
+    report.replace('PASS   unit-files', 'WARN   unit-files'),
+  ],
+]) {
+  test(`${name} blocks drain`, async (t) => {
+    const { events, onPhase } = fixture(t, { report: blocked });
     await assert.rejects(upgrade(version, onPhase), /Manual upgrade/);
     assert.deepEqual(events, [
       [`${hooks}/preflight`, version],
@@ -46,8 +50,18 @@ function fixture(t, options = {}) {
     hooks,
   ];
   t.mock.method(fs, 'lstat', async (file) => ({
-    uid: file === command ? (options.owner ?? 0) : 0,
-    mode: file === options.writable ? 0o777 : 0o755,
+    uid:
+      file === options.untrusted
+        ? 1000
+        : file === command
+          ? (options.owner ?? 0)
+          : 0,
+    mode:
+      file === options.writable
+        ? 0o777
+        : file === command
+          ? (options.mode ?? 0o755)
+          : 0o755,
     isFile: () => !directories.includes(file),
     isDirectory: () => directories.includes(file) && options.link !== file,
   }));
@@ -57,6 +71,10 @@ function fixture(t, options = {}) {
   });
   t.mock.method(fs, 'readdir', async (dir) => {
     assert.equal(dir, candidates);
+    if (options.readdirError)
+      throw Object.assign(new Error(options.readdirError), {
+        code: options.readdirError,
+      });
     return options.entries ?? [version, '1.9.1', '1.10.0-beta', '2.0.0.old'];
   });
   let active = options.current ?? '1.9.0';
@@ -77,6 +95,11 @@ function fixture(t, options = {}) {
   t.mock.method(childProcess, 'spawn', (file, args, config) => {
     assert.equal(config.shell, false);
     assert.equal(config.detached, true);
+    assert.deepEqual(config.stdio, [
+      'ignore',
+      !file.startsWith(`${hooks}/`) && args[0] === 'check' ? 'pipe' : 'ignore',
+      'pipe',
+    ]);
     events.push([file, ...args]);
     const index = events.filter(Array.isArray).length;
     const child = Object.assign(new EventEmitter(), {
@@ -86,9 +109,18 @@ function fixture(t, options = {}) {
     });
     queueMicrotask(() => {
       if (index === options.hang) return options.started(child);
+      if (index === options.spawnError) {
+        try {
+          child.emit('error', new Error('spawn ENOENT'));
+        } catch {
+          // An unhandled 'error' event throws in EventEmitter; without the
+          // production listener the upgrade promise simply never settles.
+        }
+        return;
+      }
       if (index === options.fail) {
         child.stderr.end(options.stderr ?? 'private output');
-        child.emit('close', 1, null);
+        child.emit('close', ...(options.closeWith ?? [1, null]));
         return;
       }
       if (args[0] === 'install' && !options.stale) active = version;
@@ -156,7 +188,17 @@ for (const options of [
   { manifest: '2.0.0' },
   { link: root },
   { writable: command },
+  { mode: 0o775 },
+  { mode: 0o757 },
+  { disabled: command },
+  { disabled: `${hooks}/preflight` },
   { disabled: `${hooks}/resume` },
+  { untrusted: candidates },
+  { untrusted: root },
+  { untrusted: `${root}/bin` },
+  { untrusted: `${command}.mjs` },
+  { untrusted: '/etc/qwen-managed-agent' },
+  { untrusted: hooks },
 ]) {
   test(`blocks before any command: ${JSON.stringify(options)}`, async (t) => {
     const { events, onPhase } = fixture(t, options);
@@ -279,3 +321,231 @@ for (let fail = 1; fail <= 11; fail++) {
     assert.ok(Array.isArray(events.at(-1)));
   });
 }
+
+test(
+  'spawn error fails the command and journals once',
+  { timeout: 3000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { events, onPhase, journal } = fixture(t, { spawnError: 1 });
+    await assert.rejects(upgrade(version, onPhase), {
+      message: 'Upgrade command failed',
+    });
+    assert.equal(events.filter(Array.isArray).length, 1);
+    assert.deepEqual(
+      journal.mock.calls.map((call) => call.arguments),
+      [['Managed upgrade hook preflight: could not execute']],
+    );
+  },
+);
+
+test('check report over 1MiB is rejected', async (t) => {
+  const { events, onPhase, journal } = fixture(t, {
+    report: report + 'x'.repeat(1024 * 1024 + 1 - report.length),
+  });
+  await assert.rejects(upgrade(version, onPhase), {
+    message: 'Upgrade command failed',
+  });
+  assert.deepEqual(events, [
+    [`${hooks}/preflight`, version],
+    [command, 'check'],
+  ]);
+  assert.deepEqual(
+    journal.mock.calls.map((call) => call.arguments),
+    [['Managed upgrade CLI check: check report too large']],
+  );
+});
+
+test('check report of exactly 1MiB is accepted', async (t) => {
+  const { events, onPhase } = fixture(t, {
+    report: report + 'x'.repeat(1024 * 1024 - report.length),
+  });
+  await upgrade(version, onPhase);
+  assert.deepEqual(events.at(-1), [`${hooks}/resume`, version]);
+});
+
+for (const [stderr, classification] of [
+  [
+    'start refused: secret sets QWEN_HOSTED_HARNESS_BROKER_ARGS, which this release no longer reads',
+    'obsolete QWEN_HOSTED_HARNESS_BROKER_ARGS',
+  ],
+  [
+    'start refused: cannot set the Broker token, which this release refuses',
+    'conflicting Broker token settings',
+  ],
+  ['start refused: operator policy', 'refused'],
+  ['private output', 'failed'],
+]) {
+  test(`journal classifies failure as ${classification}`, async (t) => {
+    const { onPhase, journal } = fixture(t, { fail: 8, stderr });
+    await assert.rejects(upgrade(version, onPhase), {
+      message: 'Upgrade command failed',
+    });
+    assert.deepEqual(
+      journal.mock.calls.map((call) => call.arguments),
+      [[`Managed upgrade CLI start: ${classification} (exit 1)`]],
+    );
+  });
+}
+
+test('close after timeout does not journal a second failure', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(process, 'kill', () => true);
+  const started = Promise.withResolvers();
+  const { events, onPhase, journal } = fixture(t, {
+    hang: 2,
+    started: started.resolve,
+  });
+  const pending = upgrade(version, onPhase);
+  const child = await started.promise;
+  t.mock.timers.tick(30 * 60 * 1000);
+  await assert.rejects(pending, /Upgrade command failed/);
+  child.emit('close', 1, null);
+  assert.equal(events.filter(Array.isArray).length, 2);
+  assert.deepEqual(
+    journal.mock.calls.map((call) => call.arguments),
+    [['Managed upgrade CLI check: timed out']],
+  );
+});
+
+test('happy path leaves no armed timeout behind', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const kill = t.mock.method(process, 'kill', () => true);
+  const { onPhase, journal } = fixture(t);
+  await upgrade(version, onPhase);
+  t.mock.timers.tick(30 * 60 * 1000 + 1);
+  assert.equal(kill.mock.callCount(), 0);
+  assert.equal(journal.mock.callCount(), 0);
+});
+
+for (const [edge, stderr, classification] of [
+  [
+    'tail',
+    `${'x'.repeat(5000)} sets QWEN_HOSTED_HARNESS_BROKER_ARGS,`,
+    'obsolete QWEN_HOSTED_HARNESS_BROKER_ARGS',
+  ],
+  [
+    'head',
+    ` sets QWEN_HOSTED_HARNESS_BROKER_ARGS,${'x'.repeat(5000)}`,
+    'failed',
+  ],
+]) {
+  test(`stderr window keeps a phrase at the ${edge}`, async (t) => {
+    const { onPhase, journal } = fixture(t, { fail: 8, stderr });
+    await assert.rejects(upgrade(version, onPhase), {
+      message: 'Upgrade command failed',
+    });
+    assert.deepEqual(
+      journal.mock.calls.map((call) => call.arguments),
+      [[`Managed upgrade CLI start: ${classification} (exit 1)`]],
+    );
+  });
+}
+
+for (const code of ['ESRCH', 'EPERM']) {
+  test(`timeout survives a ${code} group kill`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(process, 'kill', () => {
+      throw Object.assign(new Error(code), { code });
+    });
+    const started = Promise.withResolvers();
+    const { onPhase, journal } = fixture(t, {
+      hang: 3,
+      started: started.resolve,
+    });
+    const pending = upgrade(version, onPhase);
+    await started.promise;
+    t.mock.timers.tick(30 * 60 * 1000);
+    await assert.rejects(pending, { message: 'Upgrade command failed' });
+    assert.deepEqual(
+      journal.mock.calls.map((call) => call.arguments),
+      code === 'ESRCH'
+        ? [['Managed upgrade hook drain: timed out']]
+        : [
+            ['Upgrade group kill failed'],
+            ['Managed upgrade hook drain: timed out'],
+          ],
+    );
+  });
+}
+
+for (const [fail, name] of [
+  [1, 'preflight'],
+  [3, 'drain'],
+  [7, 'harness'],
+  [10, 'verify'],
+  [11, 'resume'],
+]) {
+  test(`hook ${name} failure journals the hook label`, async (t) => {
+    const { events, onPhase, journal } = fixture(t, { fail });
+    await assert.rejects(upgrade(version, onPhase), {
+      message: 'Upgrade command failed',
+    });
+    assert.equal(events.filter(Array.isArray).length, fail);
+    assert.deepEqual(
+      journal.mock.calls.map((call) => call.arguments),
+      [[`Managed upgrade hook ${name}: failed (exit 1)`]],
+    );
+  });
+}
+
+test('signal death journals the signal', async (t) => {
+  const { onPhase, journal } = fixture(t, {
+    fail: 2,
+    closeWith: [null, 'SIGKILL'],
+  });
+  await assert.rejects(upgrade(version, onPhase), {
+    message: 'Upgrade command failed',
+  });
+  assert.deepEqual(
+    journal.mock.calls.map((call) => call.arguments),
+    [['Managed upgrade CLI check: failed (SIGKILL)']],
+  );
+});
+
+for (const [name, blocked] of [
+  ['wrong current version', report.replace('1.9.0 ->', '1.9.1 ->')],
+  ['missing header', report.split('\n').slice(1).join('\n')],
+]) {
+  test(`blocks check with ${name}`, async (t) => {
+    const { events, onPhase } = fixture(t, { report: blocked });
+    await assert.rejects(upgrade(version, onPhase), /does not match/);
+    assert.deepEqual(events, [
+      [`${hooks}/preflight`, version],
+      [command, 'check'],
+    ]);
+  });
+}
+
+test('accepts a bare deployment path', async (t) => {
+  const { events, onPhase } = fixture(t, {
+    report: report.replace(`${installed} -> /opt/releases/1.9.0`, installed),
+  });
+  await upgrade(version, onPhase);
+  assert.deepEqual(events.at(-1), [`${hooks}/resume`, version]);
+});
+
+test('blocks a check without a deployment line', async (t) => {
+  const { events, onPhase } = fixture(t, {
+    report: report.replace(/^PASS +deployment.*\n/m, ''),
+  });
+  await assert.rejects(upgrade(version, onPhase), /does not match/);
+  assert.deepEqual(events, [
+    [`${hooks}/preflight`, version],
+    [command, 'check'],
+  ]);
+});
+
+test('missing candidates directory keeps the installed version', async (t) => {
+  fixture(t, { readdirError: 'ENOENT' });
+  assert.deepEqual(await inspect(), { current: '1.9.0', available: null });
+  await assert.rejects(
+    upgrade(version, async () => {}),
+    /unavailable/,
+  );
+});
+
+test('a non-ENOENT candidates failure is not swallowed', async (t) => {
+  fixture(t, { readdirError: 'EACCES' });
+  await assert.rejects(inspect(), /EACCES/);
+});
