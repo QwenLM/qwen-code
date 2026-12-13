@@ -43,8 +43,12 @@ import {
   loadPersistedUsageHistoryCached,
   readPersistedUsageSummaryCache,
   resetPersistedUsageHistoryCacheForTesting,
+  usageFileStampMatches,
   writePersistedUsageSummaryCache,
+  REPLAY_STAMP_POLICY,
+  RUST_CHECKPOINT_STAMP_POLICY,
   type PersistedUsageSummaryCacheEntry,
+  type UsageFileStamp,
 } from './usage-summary-cache.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
@@ -1283,15 +1287,35 @@ function statsDevIno(stats: CandidateFileStats): {
   return { dev: stats.nativeDev, ino: stats.nativeIno };
 }
 
-function replayEntryIdentityMatches(
+function candidateFileStamp(stats: CandidateFileStats): UsageFileStamp {
+  return {
+    size: stats.size,
+    dev: stats.nativeDev,
+    ino: stats.nativeIno,
+    mtimeSecs: stats.nativeMtimeSecs,
+    mtimeNanos: stats.nativeMtimeNanos,
+    mtimeMs: stats.mtimeMs,
+    ctimeNs: stats.nativeCtimeNs,
+  };
+}
+
+function replayEntryStampMatches(
   cached: ReplayCacheEntry,
   stats: CandidateFileStats,
 ): boolean {
-  if (cached.ctime !== stats.nativeCtimeNs) return false;
-  if (cached.dev === undefined || cached.ino === undefined) return true;
-  const current = statsDevIno(stats);
-  if (current.dev === undefined || current.ino === undefined) return true;
-  return cached.dev === current.dev && cached.ino === current.ino;
+  return usageFileStampMatches(
+    {
+      size: cached.size,
+      dev: cached.dev,
+      ino: cached.ino,
+      mtimeSecs: cached.nativeMtimeSecs,
+      mtimeNanos: cached.nativeMtimeNanos,
+      mtimeMs: cached.mtimeMs,
+      ctimeNs: cached.ctime,
+    },
+    candidateFileStamp(stats),
+    REPLAY_STAMP_POLICY,
+  );
 }
 
 function sanitizeRawRustDataForStats(
@@ -1313,21 +1337,19 @@ function sanitizeRawRustDataForStats(
     data.fpMtimeSecs !== undefined &&
     data.fpMtimeNanos !== undefined
   ) {
-    const sizeMatch = data.fpSize === stats.size;
-    const idMatch =
-      statsId.dev === undefined ||
-      statsId.ino === undefined ||
-      (data.fpDev === statsId.dev && data.fpIno === statsId.ino);
-    const mtimeMatch =
-      stats.nativeMtimeSecs !== undefined &&
-      stats.nativeMtimeNanos !== undefined
-        ? data.fpMtimeSecs === stats.nativeMtimeSecs &&
-          data.fpMtimeNanos === stats.nativeMtimeNanos
-        : Math.abs(
-            stats.mtimeMs -
-              (data.fpMtimeSecs * 1000 + data.fpMtimeNanos / 1_000_000),
-          ) < 1;
-    if (sizeMatch && idMatch && mtimeMatch) {
+    if (
+      usageFileStampMatches(
+        {
+          size: data.fpSize,
+          dev: data.fpDev,
+          ino: data.fpIno,
+          mtimeSecs: data.fpMtimeSecs,
+          mtimeNanos: data.fpMtimeNanos,
+        },
+        candidateFileStamp(stats),
+        RUST_CHECKPOINT_STAMP_POLICY,
+      )
+    ) {
       return {
         rawRustData: data,
         dev: data.fpDev,
@@ -1386,24 +1408,6 @@ function replayEntryFingerprintChanged(
   );
 }
 
-function replayEntryMtimeMatches(
-  cached: ReplayCacheEntry,
-  stats: CandidateFileStats,
-): boolean {
-  if (
-    stats.nativeMtimeSecs !== undefined &&
-    stats.nativeMtimeNanos !== undefined &&
-    cached.nativeMtimeSecs !== undefined &&
-    cached.nativeMtimeNanos !== undefined
-  ) {
-    return (
-      cached.nativeMtimeSecs === stats.nativeMtimeSecs &&
-      cached.nativeMtimeNanos === stats.nativeMtimeNanos
-    );
-  }
-  return cached.mtimeMs === stats.mtimeMs;
-}
-
 /**
  * In-process + disk-backed per-transcript replay cache for read-only live
  * merges. On cold start, hydrates persisted summaries from
@@ -1417,6 +1421,30 @@ const lastPersistedSnapshotByRoot = new Map<
   string,
   Map<string, ReplayCacheEntry>
 >();
+/**
+ * Snapshot reads are async, so two concurrent cold reads would otherwise both
+ * hydrate and the later one would replace the map with older disk content,
+ * dropping entries the first caller already refreshed.
+ */
+const replayHydrationsByRoot = new Map<string, Promise<void>>();
+function hydrateReplayCacheFromDisk(root: string): Promise<void> {
+  const inFlight = replayHydrationsByRoot.get(root);
+  if (inFlight) return inFlight;
+  const task = (async () => {
+    const hydrated = await readPersistedUsageSummaryCache(root);
+    if (hydrated.size === 0) return;
+    const hydratedMap = new Map<string, ReplayCacheEntry>();
+    for (const [filePath, entry] of hydrated) {
+      hydratedMap.set(filePath, entry as ReplayCacheEntry);
+    }
+    setReplayCacheForRoot(root, hydratedMap);
+    lastPersistedSnapshotByRoot.set(root, new Map(hydratedMap));
+  })().finally(() => {
+    replayHydrationsByRoot.delete(root);
+  });
+  replayHydrationsByRoot.set(root, task);
+  return task;
+}
 
 /** Bound retained runtime roots without deleting reconstructible evidence. */
 function getReplayCacheForRoot(
@@ -1514,6 +1542,7 @@ function scopedProjectChatsDirs(
 export function _resetReplayCacheForTest(): void {
   replayCachesByRoot.clear();
   lastPersistedSnapshotByRoot.clear();
+  replayHydrationsByRoot.clear();
   resetPersistedUsageHistoryCacheForTesting();
 }
 
@@ -1609,17 +1638,7 @@ async function rebuildFromSessionJsonl(
     qwenHomeDir ?? Storage.getGlobalQwenDir(),
   );
   const coldReplay = useCache && !replayCachesByRoot.has(replayCacheRoot);
-  if (coldReplay) {
-    const hydrated = readPersistedUsageSummaryCache(replayCacheRoot);
-    if (hydrated.size > 0) {
-      const hydratedMap = new Map<string, ReplayCacheEntry>();
-      for (const [filePath, entry] of hydrated) {
-        hydratedMap.set(filePath, entry as ReplayCacheEntry);
-      }
-      setReplayCacheForRoot(replayCacheRoot, hydratedMap);
-      lastPersistedSnapshotByRoot.set(replayCacheRoot, new Map(hydratedMap));
-    }
-  }
+  if (coldReplay) await hydrateReplayCacheFromDisk(replayCacheRoot);
   const nextCache = useCache ? new Map<string, ReplayCacheEntry>() : null;
   const cachedReplayFile = (
     filePath: string,
@@ -2300,9 +2319,7 @@ async function rebuildFromSessionJsonl(
       if (
         authorizedKey !== undefined &&
         cached?.projectKey === authorizedKey &&
-        replayEntryMtimeMatches(cached, stats) &&
-        replayEntryIdentityMatches(cached, stats) &&
-        cached.size === stats.size &&
+        replayEntryStampMatches(cached, stats) &&
         cached.beforeMs === undefined &&
         cached.afterMs === undefined &&
         cached.excludedRequestIdsKey === undefined &&
@@ -2355,9 +2372,7 @@ async function rebuildFromSessionJsonl(
     Boolean(
       cached &&
         cached.projectKey === projectKey &&
-        replayEntryMtimeMatches(cached, stats) &&
-        replayEntryIdentityMatches(cached, stats) &&
-        cached.size === stats.size &&
+        replayEntryStampMatches(cached, stats) &&
         cached.afterMs === afterMs &&
         cached.excludedRequestIdsKey === excludedRequestIdsKey &&
         cached.futureOwnedRequestIdsKey ===
@@ -2932,7 +2947,7 @@ async function rebuildFromSessionJsonl(
       }
     }
     if (diskDirty && (mergedDisk.size > 0 || prevDisk !== undefined)) {
-      const wrote = writePersistedUsageSummaryCache(
+      const wrote = await writePersistedUsageSummaryCache(
         replayCacheRoot,
         mergedDisk as ReadonlyMap<string, PersistedUsageSummaryCacheEntry>,
         { hasRustScanned: hasRustScannedInRun },

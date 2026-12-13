@@ -21,9 +21,14 @@ import {
   getUsageSummaryCacheDir,
   getUsageSummaryCachePath,
   readPersistedUsageSummaryCache,
+  usageFileStampMatches,
   writePersistedUsageSummaryCache,
   setUsageSummaryCacheLimitsForTest,
+  DISK_HYDRATION_STAMP_POLICY,
+  REPLAY_STAMP_POLICY,
+  RUST_CHECKPOINT_STAMP_POLICY,
   type PersistedUsageSummaryCacheEntry,
+  type UsageFileStamp,
 } from './usage-summary-cache.js';
 import {
   _resetReplayCacheForTest,
@@ -141,7 +146,7 @@ describe.skipIf(!native)('native usage checkpoints', () => {
     expect(fs.statSync(cache).ino).toBe(before.ino);
     fs.unlinkSync(file);
     expect(await load()).toEqual([]);
-    expect(readPersistedUsageSummaryCache(root).size).toBe(0);
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
   });
   it.each([
     ['0', false],
@@ -302,7 +307,7 @@ describe.skipIf(!native)('native usage checkpoints', () => {
         .readFileSync(cache, 'utf8')
         .replace('"inputTokens":10', '"inputTokens":99'),
     );
-    expect(readPersistedUsageSummaryCache(root).size).toBe(0);
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
     expect(fs.existsSync(cache)).toBe(false);
     vi.stubEnv('QWEN_DISABLE_USAGE_SUMMARY_CACHE', '1');
     _resetReplayCacheForTest();
@@ -354,30 +359,30 @@ it('keeps blank timestamps and drops IDs only above 10,000 distinct IDs', () => 
 });
 it.skipIf(process.platform === 'win32')(
   'rejects symlinks, FIFO and directories without altering targets',
-  () => {
+  async () => {
     const dir = getUsageSummaryCacheDir(root);
     fs.mkdirSync(dir, { recursive: true });
     const victim = path.join(root, 'victim');
     fs.writeFileSync(victim, 'untouched');
-    const refuse = () => {
-      expect(readPersistedUsageSummaryCache(root).size).toBe(0);
+    const refuse = async () => {
+      expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
       expect(
-        writePersistedUsageSummaryCache(root, new Map(), { force: true }),
+        await writePersistedUsageSummaryCache(root, new Map(), { force: true }),
       ).toBe(false);
     };
     fs.symlinkSync(victim, cache);
-    refuse();
+    await refuse();
     expect(fs.readFileSync(victim, 'utf8')).toBe('untouched');
     fs.unlinkSync(cache);
     fs.mkdirSync(cache);
-    refuse();
+    await refuse();
     fs.rmdirSync(cache);
     expect(spawnSync('mkfifo', [cache]).status).toBe(0);
-    refuse();
+    await refuse();
     fs.unlinkSync(cache);
     fs.rmdirSync(dir);
     fs.symlinkSync(root, dir);
-    refuse();
+    await refuse();
     expect(fs.existsSync(path.join(root, path.basename(cache)))).toBe(false);
   },
 );
@@ -392,17 +397,17 @@ it.skipIf(process.platform === 'win32')(
     const alias = path.join(root, 'alias.json');
     fs.linkSync(cache, alias);
     expect(fs.statSync(cache).nlink).toBe(2);
-    expect(readPersistedUsageSummaryCache(root).size).toBe(0);
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
     fs.unlinkSync(alias);
-    expect(readPersistedUsageSummaryCache(root).size).toBe(1);
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(1);
     // Group/other write or read access means the snapshot is no longer private.
     for (const mode of [0o644, 0o666, 0o606]) {
       fs.chmodSync(cache, mode);
-      expect(readPersistedUsageSummaryCache(root).size).toBe(0);
+      expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
     }
     fs.writeFileSync(cache, payload);
     fs.chmodSync(cache, 0o600);
-    expect(readPersistedUsageSummaryCache(root).size).toBe(1);
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(1);
   },
 );
 it('ignores checkpoint keys outside this runtime root', async () => {
@@ -421,7 +426,7 @@ it('ignores checkpoint keys outside this runtime root', async () => {
     `${createHash('sha256').update(payload).digest('hex')}\n${payload}`,
     { mode: 0o600 },
   );
-  const loaded = readPersistedUsageSummaryCache(root);
+  const loaded = await readPersistedUsageSummaryCache(root);
   expect([...loaded.keys()]).toEqual([goodKey]);
 });
 it('keeps wide-window checkpoints when a narrower window is queried', async () => {
@@ -435,17 +440,17 @@ it('keeps wide-window checkpoints when a narrower window is queried', async () =
   const past = new Date(Date.now() - 40 * 86_400_000);
   fs.utimesSync(other, past, past);
   const wide = await load();
-  expect(readPersistedUsageSummaryCache(root).size).toBe(2);
+  expect((await readPersistedUsageSummaryCache(root)).size).toBe(2);
   _resetReplayCacheForTest();
   await loadUsageHistoryWithLive({
     qwenHomeDir: root,
     sinceMs: Date.now() - 86_400_000,
   });
-  expect(readPersistedUsageSummaryCache(root).size).toBe(2);
+  expect((await readPersistedUsageSummaryCache(root)).size).toBe(2);
   _resetReplayCacheForTest();
   expect(await load()).toEqual(wide);
 });
-it('bounds the serialized cache and rejects unsafe siblings', () => {
+it('bounds the serialized cache and rejects unsafe siblings', async () => {
   setUsageSummaryCacheLimitsForTest({ maxEntries: 3, maxEntryBytes: 1024 });
   const entries = new Map<string, PersistedUsageSummaryCacheEntry>();
   for (let i = 0; i < 5; i++)
@@ -464,11 +469,11 @@ it('bounds the serialized cache and rejects unsafe siblings', () => {
     summarized: null,
     projectKey: 'x'.repeat(2000),
   });
-  expect(writePersistedUsageSummaryCache(root, entries, { force: true })).toBe(
-    true,
-  );
+  expect(
+    await writePersistedUsageSummaryCache(root, entries, { force: true }),
+  ).toBe(true);
   setUsageSummaryCacheLimitsForTest();
-  expect([...readPersistedUsageSummaryCache(root).keys()]).toEqual([
+  expect([...(await readPersistedUsageSummaryCache(root)).keys()]).toEqual([
     file + '4',
     file + '3',
     file + '2',
@@ -499,10 +504,18 @@ it('reuses parsed history until mutation, recovers glued lines and retries open 
   const ids = async () =>
     (await loadPersistedUsageHistory(root)).map((r) => r.sessionId);
   const first = await loadPersistedUsageHistory(root);
-  first[0]!.sessionId = 'mutated cold result';
+  expect(Object.isFrozen(first)).toBe(true);
+  expect(Object.isFrozen(first[0])).toBe(true);
+  expect(() => {
+    first[0]!.sessionId = 'mutated cold result';
+  }).toThrow(TypeError);
   expect(await ids()).toEqual(['one', 'two']);
   const second = await loadPersistedUsageHistory(root);
-  second[0]!.sessionId = 'mutated warm result';
+  // Warm reads share the frozen rows instead of paying an O(rows) deep clone.
+  expect(second).toBe(first);
+  expect(() => {
+    second[0]!.sessionId = 'mutated warm result';
+  }).toThrow(TypeError);
   expect(await ids()).toEqual(['one', 'two']);
   expect(reads).toBe(1);
   fs.appendFileSync(history, record('three') + '\n');
@@ -512,4 +525,290 @@ it('reuses parsed history until mutation, recovers glued lines and retries open 
   expect(await ids()).toEqual([]);
   expect(await ids()).toEqual(['one', 'two', 'three']);
   expect(reads).toBe(3);
+});
+
+it('keeps each stamp gate tolerance separate while sharing one field rule', () => {
+  const base: UsageFileStamp = {
+    size: 10,
+    dev: '7',
+    ino: '9',
+    mtimeSecs: 5,
+    mtimeNanos: 123_456_789,
+    mtimeMs: 5123.456789,
+    ctimeNs: '5123456789',
+  };
+  const policies = [
+    DISK_HYDRATION_STAMP_POLICY,
+    RUST_CHECKPOINT_STAMP_POLICY,
+    REPLAY_STAMP_POLICY,
+  ];
+  const matches = (
+    stored: UsageFileStamp,
+    current: UsageFileStamp,
+  ): boolean[] =>
+    policies.map((policy) => usageFileStampMatches(stored, current, policy));
+  expect(matches(base, { ...base })).toEqual([true, true, true]);
+  // Size is a content-version stamp for every gate.
+  expect(matches(base, { ...base, size: 11 })).toEqual([false, false, false]);
+  // A nanosecond difference is a real change, never rounding.
+  expect(matches(base, { ...base, mtimeNanos: 123_456_790 })).toEqual([
+    false,
+    false,
+    false,
+  ]);
+  expect(matches(base, { ...base, dev: '8' })).toEqual([false, false, false]);
+  expect(matches(base, { ...base, ino: '8' })).toEqual([false, false, false]);
+  // Unreported identity: only disk hydration insists on it.
+  for (const side of ['stored', 'current'] as const) {
+    const stored = side === 'stored' ? { ...base, dev: undefined } : base;
+    const current = side === 'current' ? { ...base, ino: undefined } : base;
+    expect(matches(stored, current)).toEqual([false, true, true]);
+  }
+  // ctime is compared by replay even when just one side carries it.
+  expect(matches(base, { ...base, ctimeNs: undefined })).toEqual([
+    true,
+    true,
+    false,
+  ]);
+  expect(matches(base, { ...base, ctimeNs: '5123456790' })).toEqual([
+    true,
+    true,
+    false,
+  ]);
+  // Missing native mtime: disk refuses, replay wants exact ms, the Rust
+  // checkpoint tolerates only the rounding of a derived stamp.
+  const msOnly = { ...base, mtimeSecs: undefined, mtimeNanos: undefined };
+  expect(matches(base, msOnly)).toEqual([false, true, true]);
+  expect(matches(base, { ...msOnly, mtimeMs: base.mtimeMs! + 0.5 })).toEqual([
+    false,
+    true,
+    false,
+  ]);
+  expect(matches(base, { ...msOnly, mtimeMs: base.mtimeMs! + 1 })).toEqual([
+    false,
+    false,
+    false,
+  ]);
+  expect(matches(msOnly, { ...msOnly, mtimeMs: base.mtimeMs! + 0.5 })).toEqual([
+    false,
+    true,
+    false,
+  ]);
+  // The real Rust-checkpoint shape: integer parts only, no measured ms. Replay
+  // never sees it, so only the checkpoint gate can use the rounding tolerance.
+  const checkpoint: UsageFileStamp = {
+    size: base.size,
+    dev: base.dev,
+    ino: base.ino,
+    mtimeSecs: base.mtimeSecs,
+    mtimeNanos: base.mtimeNanos,
+  };
+  expect(matches(checkpoint, msOnly)).toEqual([false, true, false]);
+  expect(
+    matches(checkpoint, { ...msOnly, mtimeMs: base.mtimeMs! + 0.5 }),
+  ).toEqual([false, true, false]);
+  expect(
+    matches(checkpoint, { ...msOnly, mtimeMs: base.mtimeMs! + 1 }),
+  ).toEqual([false, false, false]);
+});
+
+/** One entry whose serialized line spans many streaming chunks. */
+function wideEntry(pad: string): Map<string, PersistedUsageSummaryCacheEntry> {
+  return new Map([
+    [
+      file,
+      {
+        size: 1,
+        dev: '1',
+        ino: '2',
+        mtimeMs: 1,
+        summarized: null,
+        projectKey: pad + '日'.repeat(360_000),
+      },
+    ],
+  ]);
+}
+
+it('streams a multi-chunk snapshot without splitting characters or blocking timers', async () => {
+  // Three paddings guarantee that at least one run of 3-byte characters
+  // straddles the chunk boundary, which a per-chunk decode would corrupt.
+  for (const pad of ['', 'x', 'xx']) {
+    const entries = wideEntry(pad);
+    expect(
+      await writePersistedUsageSummaryCache(root, entries, { force: true }),
+    ).toBe(true);
+    expect(fs.statSync(cache).size).toBeGreaterThan(1024 * 1024);
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks++;
+    }, 1);
+    const loaded = await readPersistedUsageSummaryCache(root);
+    clearInterval(timer);
+    expect([...loaded.keys()]).toEqual([file]);
+    expect(loaded.get(file)?.projectKey).toBe(pad + '日'.repeat(360_000));
+    // A synchronous read + hash + validate pass could not let a timer run.
+    expect(ticks).toBeGreaterThan(0);
+  }
+});
+
+it('discards a streamed snapshot whose trailing checksum no longer matches', async () => {
+  expect(
+    await writePersistedUsageSummaryCache(root, wideEntry(''), { force: true }),
+  ).toBe(true);
+  const fd = fs.openSync(cache, 'r+');
+  fs.writeSync(fd, Buffer.from('z'), 0, 1, 700_000);
+  fs.closeSync(fd);
+  expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
+  expect(fs.existsSync(cache)).toBe(false);
+});
+
+it('keeps a snapshot truncated under it mid-read rather than deleting it', async () => {
+  expect(
+    await writePersistedUsageSummaryCache(root, wideEntry(''), { force: true }),
+  ).toBe(true);
+  const open = fs.promises.open;
+  vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (String(args[0]).endsWith('usage-summary.v2.json')) {
+      const read = handle.read.bind(handle);
+      let truncated = false;
+      handle.read = (async (...readArgs: Parameters<typeof read>) => {
+        const result = await read(...readArgs);
+        if (!truncated) {
+          truncated = true;
+          // A concurrent writer replaced the snapshot with a shorter one after
+          // the size was sampled, so the next read runs past the new end.
+          fs.truncateSync(cache, 75);
+        }
+        return result;
+      }) as typeof handle.read;
+    }
+    return handle;
+  });
+  expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
+  expect(fs.statSync(cache).size).toBe(75);
+});
+
+it('shares one cold hydration between concurrent readers', async () => {
+  fs.writeFileSync(file, header + row('a', 10));
+  const entries = new Map<string, PersistedUsageSummaryCacheEntry>([
+    [
+      file,
+      {
+        size: fs.statSync(file).size,
+        dev: '1',
+        ino: '2',
+        mtimeMs: 1,
+        summarized: null,
+      },
+    ],
+  ]);
+  expect(
+    await writePersistedUsageSummaryCache(root, entries, { force: true }),
+  ).toBe(true);
+  const open = fs.promises.open;
+  let cacheOpens = 0;
+  vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+    if (String(args[0]).endsWith('usage-summary.v2.json')) {
+      cacheOpens++;
+      // Hold the first hydration open so the second reader must overlap it.
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return open(...args);
+  });
+  const [first, second] = await Promise.all([load(), load()]);
+  expect(cacheOpens).toBe(1);
+  expect(first).toEqual(second);
+});
+
+it('still verifies the whole payload after the entry cap is reached', async () => {
+  const entries = new Map<string, PersistedUsageSummaryCacheEntry>();
+  for (let i = 0; i < 8; i++) {
+    entries.set(file + i, {
+      size: 1,
+      dev: '1',
+      ino: '2',
+      mtimeMs: i,
+      summarized: null,
+      projectKey: '日'.repeat(120_000),
+    });
+  }
+  expect(
+    await writePersistedUsageSummaryCache(root, entries, { force: true }),
+  ).toBe(true);
+  // Several chunks, so the cap is reached before the final one: stopping
+  // there would leave the tail unhashed.
+  expect(fs.statSync(cache).size).toBeGreaterThan(2 * 1024 * 1024);
+  setUsageSummaryCacheLimitsForTest({ maxEntries: 2 });
+  // Stopping the read at the cap would leave the trailing checksum unverified.
+  expect((await readPersistedUsageSummaryCache(root)).size).toBe(2);
+  expect(fs.existsSync(cache)).toBe(true);
+});
+
+it('round-trips a header-only snapshot without treating it as corrupt', async () => {
+  expect(
+    await writePersistedUsageSummaryCache(root, new Map(), { force: true }),
+  ).toBe(true);
+  const size = fs.statSync(cache).size;
+  expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
+  expect(fs.statSync(cache).size).toBe(size);
+});
+
+it('does not delete a replacement snapshot when corruption is detected', async () => {
+  expect(
+    await writePersistedUsageSummaryCache(root, wideEntry(''), { force: true }),
+  ).toBe(true);
+  const open = fs.promises.open;
+  vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (String(args[0]).endsWith('usage-summary.v2.json')) {
+      const read = handle.read.bind(handle);
+      let swapped = false;
+      handle.read = (async (...readArgs: Parameters<typeof read>) => {
+        const result = await read(...readArgs);
+        if (!swapped) {
+          swapped = true;
+          // Another process published a fresh snapshot under a new inode while
+          // this reader held the old descriptor, whose tail is now damaged.
+          const stale = fs.openSync(cache, 'r+');
+          fs.unlinkSync(cache);
+          fs.writeFileSync(cache, 'replacement', { mode: 0o600 });
+          fs.writeSync(
+            stale,
+            Buffer.from('z'),
+            0,
+            1,
+            fs.fstatSync(stale).size - 100,
+          );
+          fs.closeSync(stale);
+        }
+        return result;
+      }) as typeof handle.read;
+    }
+    return handle;
+  });
+  expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
+  expect(fs.readFileSync(cache, 'utf8')).toBe('replacement');
+});
+
+it('removes the temporary file when a streamed write fails', async () => {
+  const open = fs.promises.open;
+  vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (String(args[0]).includes('usage-summary.v2.tmp.')) {
+      handle.write = (async () => {
+        throw new Error('disk full');
+      }) as typeof handle.write;
+    }
+    return handle;
+  });
+  expect(
+    await writePersistedUsageSummaryCache(root, wideEntry(''), { force: true }),
+  ).toBe(false);
+  expect(fs.existsSync(cache)).toBe(false);
+  expect(
+    fs
+      .readdirSync(getUsageSummaryCacheDir(root))
+      .filter((name) => name.includes('.tmp.')),
+  ).toEqual([]);
 });

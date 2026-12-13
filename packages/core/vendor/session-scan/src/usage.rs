@@ -1432,6 +1432,19 @@ struct IncrementalUsageBase {
     seen_exec_id_events: usize,
 }
 
+/// Per-file scan mode and optional inputs. Named fields keep the two adjacent
+/// exec-id booleans and the readline flag from being swapped positionally, which
+/// would compile cleanly and silently change scan semantics.
+struct UsageScanRequest<'a> {
+    after_ms: Option<i64>,
+    omit_exec_ids_default: bool,
+    force_keep_exec_ids: bool,
+    keep_exec_id_sessions: Option<&'a HashSet<String>>,
+    expected_meta: Option<&'a UsageFileMeta>,
+    incremental_base: Option<&'a IncrementalUsageBase>,
+    readline_unicode_separators: bool,
+}
+
 enum UsageFileResult {
     Ok {
         idx: usize,
@@ -2388,7 +2401,9 @@ fn hash_usage_through(file: &File, mut hash: Sha256, end: u64) -> Option<Sha256>
 
 #[cfg(unix)]
 fn usage_prefix_fingerprint_unix(file: &File, prefix_size: u64) -> Option<String> {
-    Some(hex_encode(&hash_usage_through(file, Sha256::new(), prefix_size)?.finalize()))
+    Some(hex_encode(
+        &hash_usage_through(file, Sha256::new(), prefix_size)?.finalize(),
+    ))
 }
 
 #[cfg(unix)]
@@ -2520,10 +2535,7 @@ fn try_scan_usage_file_incremental_unix(
         return None;
     };
 
-    if omit_exec_ids != effective_omit
-        || !accum.merge_is_exact()
-        || !accum.all_counters_finite()
-    {
+    if omit_exec_ids != effective_omit || !accum.merge_is_exact() || !accum.all_counters_finite() {
         return None;
     }
     let combined_float_abs = inc.float_input_abs + accum.float_input_abs;
@@ -2543,7 +2555,9 @@ fn try_scan_usage_file_incremental_unix(
     if !same_file_snapshot(fmeta_before, &fmeta_after) {
         return None;
     }
-    let new_fp = Some(hex_encode(&hash_usage_through(file, prefix, end_size)?.finalize()));
+    let new_fp = Some(hex_encode(
+        &hash_usage_through(file, prefix, end_size)?.finalize(),
+    ));
     let fmeta_final = file.metadata().ok()?;
     if !same_file_snapshot(fmeta_before, &fmeta_final) {
         return None;
@@ -2568,21 +2582,23 @@ fn try_scan_usage_file_incremental_unix(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan_one_usage_file_with_base(
     idx: usize,
     path_str: &str,
-    after_ms: Option<i64>,
-    omit_exec_ids_default: bool,
-    force_keep_exec_ids: bool,
-    keep_exec_id_sessions: Option<&HashSet<String>>,
-    expected_meta: Option<&UsageFileMeta>,
-    incremental_base: Option<&IncrementalUsageBase>,
+    request: &UsageScanRequest<'_>,
     stop: &AtomicBool,
     scratch: &mut UsageWorkerScratch,
-    readline_unicode_separators: bool,
     partition_slots: &AtomicUsize,
 ) -> UsageFileResult {
+    let &UsageScanRequest {
+        after_ms,
+        omit_exec_ids_default,
+        force_keep_exec_ids,
+        keep_exec_id_sessions,
+        expected_meta,
+        incremental_base,
+        readline_unicode_separators,
+    } = request;
     let (file, fmeta_before) = match open_regular_nofollow(Path::new(path_str)) {
         SafeOpen::Opened(f, m) => (f, m),
         SafeOpen::Skip => return UsageFileResult::Skip { idx },
@@ -3577,7 +3593,9 @@ fn cmd_summarize_usage_projects_dir(
                                 (Some(d), Some(i)) => meta.dev == Some(d) && meta.ino == Some(i),
                                 _ => true,
                             };
-                            if fp.size == meta.size && mtime_match && id_match
+                            if fp.size == meta.size
+                                && mtime_match
+                                && id_match
                                 && (fp.ctime_ns.is_none() || fp.ctime_ns == meta.ctime_ns)
                             {
                                 write!(guard, "{{\"type\":\"disc\",\"idx\":{}", idx)?;
@@ -3638,15 +3656,17 @@ fn cmd_summarize_usage_projects_dir(
                 let res = scan_one_usage_file_with_base(
                     task.idx,
                     &task.meta.path,
-                    task.after_ms,
-                    omit_execution_ids,
-                    task.force_keep_exec_ids,
-                    Some(keep_ref),
-                    Some(&task.meta),
-                    inc_ref.get(&task.meta.path),
+                    &UsageScanRequest {
+                        after_ms: task.after_ms,
+                        omit_exec_ids_default: omit_execution_ids,
+                        force_keep_exec_ids: task.force_keep_exec_ids,
+                        keep_exec_id_sessions: Some(keep_ref),
+                        expected_meta: Some(&task.meta),
+                        incremental_base: inc_ref.get(&task.meta.path),
+                        readline_unicode_separators,
+                    },
                     stop_ref,
                     &mut scratch,
-                    readline_unicode_separators,
                     partition_slots,
                 );
                 if stop_ref.load(Ordering::Relaxed) {
@@ -3824,15 +3844,17 @@ pub(crate) fn cmd_summarize_usage(
             let res = scan_one_usage_file_with_base(
                 idx,
                 path_str,
-                after_ms,
-                omit_execution_ids,
-                force_keep_ids,
-                None,
-                None,
-                inc_base.as_ref(),
+                &UsageScanRequest {
+                    after_ms,
+                    omit_exec_ids_default: omit_execution_ids,
+                    force_keep_exec_ids: force_keep_ids,
+                    keep_exec_id_sessions: None,
+                    expected_meta: None,
+                    incremental_base: inc_base.as_ref(),
+                    readline_unicode_separators,
+                },
                 stop_ref,
                 &mut scratch,
-                readline_unicode_separators,
                 partition_slots,
             );
             if stop_ref.load(Ordering::Relaxed) {
@@ -3889,15 +3911,17 @@ mod tests {
         scan_one_usage_file_with_base(
             idx,
             path_str,
-            after_ms,
-            omit_exec_ids_default,
-            force_keep_exec_ids,
-            keep_exec_id_sessions,
-            None,
-            None,
+            &UsageScanRequest {
+                after_ms,
+                omit_exec_ids_default,
+                force_keep_exec_ids,
+                keep_exec_id_sessions,
+                expected_meta: None,
+                incremental_base: None,
+                readline_unicode_separators,
+            },
             stop,
             scratch,
-            readline_unicode_separators,
             partition_slots,
         )
     }
@@ -5101,6 +5125,171 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn non_finite_counters_fail_closed_in_sequential_merge_and_delta_paths() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!(
+            "qwen-usage-nonfinite-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let stop = AtomicBool::new(false);
+        let slots = AtomicUsize::new(1);
+        let mut scratch = UsageWorkerScratch::new();
+
+        let head = "{\"sessionId\":\"sess-nf\",\"cwd\":\"/proj\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}\n";
+        let response = |tokens: &str, id: &str| {
+            format!(
+                "{{\"sessionId\":\"sess-nf\",\"cwd\":\"/proj\",\"timestamp\":\"2026-12-01T10:00:05.000Z\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"2026-12-01T10:00:05.000Z\",\"execution_id\":\"{id}\",\"model\":\"qwen-a\",\"duration_ms\":100,\"input_token_count\":{tokens},\"output_token_count\":20,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":20}}}}}}\n"
+            )
+        };
+        macro_rules! scan {
+            ($path:expr) => {
+                scan_one_usage_file(
+                    0,
+                    $path.to_str().unwrap(),
+                    None,
+                    false,
+                    false,
+                    None,
+                    &stop,
+                    &mut scratch,
+                    false,
+                    &slots,
+                )
+            };
+        }
+
+        // 1. Sequential scan: each counter is finite on its own, only their sum
+        // overflows, so the finiteness guard is what refuses the file. The JSON
+        // parser already rejects a literal that parses to infinity.
+        let inf_path = dir.join("seq-inf.jsonl");
+        fs::write(
+            &inf_path,
+            format!(
+                "{head}{}{}",
+                response("1e308", "req-1"),
+                response("1e308", "req-2")
+            ),
+        )
+        .unwrap();
+        assert!(matches!(
+            scan!(inf_path),
+            UsageFileResult::Fallback { idx: 0 }
+        ));
+        // Control: the identical shape with small counters is accepted, so the
+        // refusal above comes from the sum, not the fixture.
+        let ok_path = dir.join("seq-finite.jsonl");
+        fs::write(
+            &ok_path,
+            format!(
+                "{head}{}{}",
+                response("120", "req-1"),
+                response("120", "req-2")
+            ),
+        )
+        .unwrap();
+        assert!(matches!(scan!(ok_path), UsageFileResult::Ok { .. }));
+
+        // 2. Partition merge: every partition is individually finite, only the
+        // combined sum overflows, so the merge-side guard is the one that fires.
+        let part = |calls: f64| UsageFileResult::Ok {
+            idx: 0,
+            header: UsageHeader {
+                session_id: "sess-nf".to_string(),
+                cwd: "/proj".to_string(),
+                timestamp: Some("2026-12-01T10:00:00.000Z".to_string()),
+            },
+            end_timestamp: Some("2026-12-01T10:00:01.000Z".to_string()),
+            last_ts_fallback: None,
+            has_rows: true,
+            accum: FileUsageAccum {
+                tool_total_calls: calls,
+                ..FileUsageAccum::default()
+            },
+            omit_exec_ids: true,
+            resume_meta: None,
+        };
+        let counters_finite = |r: UsageFileResult| match r {
+            UsageFileResult::Ok { accum, .. } => accum.all_counters_finite(),
+            _ => false,
+        };
+        assert!(counters_finite(part(1e308)));
+        assert!(matches!(
+            merge_usage_partitions(0, vec![Some(part(1e308))], false),
+            UsageFileResult::Ok { .. }
+        ));
+        assert!(matches!(
+            merge_usage_partitions(0, vec![Some(part(1e308)), Some(part(1.0))], false),
+            UsageFileResult::Ok { .. }
+        ));
+        assert!(matches!(
+            merge_usage_partitions(0, vec![Some(part(1e308)), Some(part(1e308))], false),
+            UsageFileResult::Fallback { idx: 0 }
+        ));
+
+        // 3. Delta eligibility: a non-finite tail must never be reported as a
+        // Delta. The ranged tail scan enforces finiteness first, so the delta
+        // guard is a second belt; either way the caller gets the full-scan answer.
+        let inc_path = dir.join("inc.jsonl");
+        fs::write(&inc_path, format!("{head}{}", response("120", "req-1"))).unwrap();
+        let UsageFileResult::Ok {
+            resume_meta: Some(base_resume),
+            ..
+        } = scan!(inc_path)
+        else {
+            panic!("clean prefix must produce a resume checkpoint");
+        };
+        let inc_base = IncrementalUsageBase {
+            cached_size: base_resume.scanned_size,
+            dev: base_resume.dev,
+            ino: base_resume.ino,
+            prefix_fingerprint: base_resume.prefix_fingerprint.clone().unwrap(),
+            omit_exec_ids: false,
+            float_input_abs: base_resume.float_input_abs as f64,
+            seen_exec_id_events: 0,
+        };
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&inc_path).unwrap();
+            f.write_all(
+                format!(
+                    "{}{}",
+                    response("1e308", "req-2"),
+                    response("1e308", "req-3")
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        }
+        let with_base = scan_one_usage_file_with_base(
+            0,
+            inc_path.to_str().unwrap(),
+            &UsageScanRequest {
+                after_ms: None,
+                omit_exec_ids_default: false,
+                force_keep_exec_ids: false,
+                keep_exec_id_sessions: None,
+                expected_meta: None,
+                incremental_base: Some(&inc_base),
+                readline_unicode_separators: false,
+            },
+            &stop,
+            &mut scratch,
+            &slots,
+        );
+        assert!(!matches!(with_base, UsageFileResult::Delta { .. }));
+        assert_eq!(
+            usage_result_bytes(&with_base),
+            usage_result_bytes(&scan!(inc_path))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn usage_worker_pool_drains_inline_on_total_and_partial_refusal() {
         use std::time::{Duration, Instant};
 
@@ -5274,14 +5463,22 @@ mod tests {
         assert!(usage_prefix_fingerprint_unix(&f_no_nl, 20_000).is_none());
 
         // Single-byte mutation in head, middle, or tail changes the digest.
-        for (label, pos) in [("head", 10usize), ("gap", 6000usize), ("middle", 10_000usize), ("tail", 19_990usize)] {
+        for (label, pos) in [
+            ("head", 10usize),
+            ("gap", 6000usize),
+            ("middle", 10_000usize),
+            ("tail", 19_990usize),
+        ] {
             let p = dir.join(format!("mut-{label}.jsonl"));
             let mut mutated = content.clone();
             mutated[pos] = b'z';
             fs::write(&p, &mut mutated).unwrap();
             let fm = File::open(&p).unwrap();
             let fp = usage_prefix_fingerprint_unix(&fm, 20_000).unwrap();
-            assert_ne!(fp, base_fp, "{label} mutation must change prefix fingerprint");
+            assert_ne!(
+                fp, base_fp,
+                "{label} mutation must change prefix fingerprint"
+            );
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5355,21 +5552,26 @@ mod tests {
             "{\"sessionId\":\"sess-inc\",\"cwd\":\"/proj\",\"timestamp\":\"2026-12-01T10:01:09.000Z\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{\"uiEvent\":{\"event.name\":\"qwen-code.tool_call\",\"event.timestamp\":\"2026-12-01T10:01:09.000Z\",\"function_name\":\"edit\",\"duration_ms\":30,\"success\":false,\"metadata\":{\"model_added_lines\":7,\"model_removed_lines\":2}}}}\n"
         );
         {
-            let mut f = fs::OpenOptions::new().append(true).open(&file_path).unwrap();
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&file_path)
+                .unwrap();
             f.write_all(tail.as_bytes()).unwrap();
         }
         let inc_res = scan_one_usage_file_with_base(
             0,
             path_str,
-            None,
-            false,
-            false,
-            None,
-            None,
-            Some(&inc_base),
+            &UsageScanRequest {
+                after_ms: None,
+                omit_exec_ids_default: false,
+                force_keep_exec_ids: false,
+                keep_exec_id_sessions: None,
+                expected_meta: None,
+                incremental_base: Some(&inc_base),
+                readline_unicode_separators: false,
+            },
             &stop,
             &mut scratch,
-            false,
             &slots,
         );
         let UsageFileResult::Delta {
@@ -5411,7 +5613,10 @@ mod tests {
             false,
             &slots,
         );
-        assert_eq!(usage_result_bytes(&merged_res), usage_result_bytes(&full_res));
+        assert_eq!(
+            usage_result_bytes(&merged_res),
+            usage_result_bytes(&full_res)
+        );
 
         // 2. Fail-closed on top-level forkedFrom appended in tail -> full Ok scan.
         let forked_tail = "{\"sessionId\":\"sess-inc\",\"cwd\":\"/proj\",\"forkedFrom\":\"other\",\"timestamp\":\"2026-12-01T10:02:00.000Z\",\"type\":\"user\"}\n";
@@ -5425,21 +5630,26 @@ mod tests {
             seen_exec_id_events: 0,
         };
         {
-            let mut f = fs::OpenOptions::new().append(true).open(&file_path).unwrap();
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&file_path)
+                .unwrap();
             f.write_all(forked_tail.as_bytes()).unwrap();
         }
         let after_fork = scan_one_usage_file_with_base(
             0,
             path_str,
-            None,
-            false,
-            false,
-            None,
-            None,
-            Some(&inc_base2),
+            &UsageScanRequest {
+                after_ms: None,
+                omit_exec_ids_default: false,
+                force_keep_exec_ids: false,
+                keep_exec_id_sessions: None,
+                expected_meta: None,
+                incremental_base: Some(&inc_base2),
+                readline_unicode_separators: false,
+            },
             &stop,
             &mut scratch,
-            false,
             &slots,
         );
         assert!(matches!(after_fork, UsageFileResult::Ok { .. }));
@@ -5491,21 +5701,26 @@ mod tests {
             seen_exec_id_events: 0,
         };
         {
-            let mut f = fs::OpenOptions::new().append(true).open(&frac_path).unwrap();
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&frac_path)
+                .unwrap();
             f.write_all(b"{\"sessionId\":\"sess-inc\",\"cwd\":\"/proj\",\"timestamp\":\"2026-12-01T10:03:00.000Z\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{\"uiEvent\":{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"2026-12-01T10:03:00.000Z\",\"execution_id\":\"req-f\",\"model\":\"qwen-a\",\"duration_ms\":0.1,\"input_token_count\":1,\"output_token_count\":1,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":2}}}\n").unwrap();
         }
         let frac_res = scan_one_usage_file_with_base(
             0,
             frac_path.to_str().unwrap(),
-            None,
-            false,
-            false,
-            None,
-            None,
-            Some(&frac_base),
+            &UsageScanRequest {
+                after_ms: None,
+                omit_exec_ids_default: false,
+                force_keep_exec_ids: false,
+                keep_exec_id_sessions: None,
+                expected_meta: None,
+                incremental_base: Some(&frac_base),
+                readline_unicode_separators: false,
+            },
             &stop,
             &mut scratch,
-            false,
             &slots,
         );
         assert!(matches!(frac_res, UsageFileResult::Ok { .. }));
@@ -5547,22 +5762,25 @@ mod tests {
                 .truncate(true)
                 .open(&rewrite_path)
                 .unwrap();
-            let modified_prefix = prefix.replace("\"input_token_count\":50", "\"input_token_count\":99");
+            let modified_prefix =
+                prefix.replace("\"input_token_count\":50", "\"input_token_count\":99");
             f.write_all(modified_prefix.as_bytes()).unwrap();
             f.write_all(tail.as_bytes()).unwrap();
         }
         let rw_res = scan_one_usage_file_with_base(
             0,
             rewrite_path.to_str().unwrap(),
-            None,
-            false,
-            false,
-            None,
-            None,
-            Some(&rw_base),
+            &UsageScanRequest {
+                after_ms: None,
+                omit_exec_ids_default: false,
+                force_keep_exec_ids: false,
+                keep_exec_id_sessions: None,
+                expected_meta: None,
+                incremental_base: Some(&rw_base),
+                readline_unicode_separators: false,
+            },
             &stop,
             &mut scratch,
-            false,
             &slots,
         );
         assert!(matches!(rw_res, UsageFileResult::Ok { .. }));
@@ -5587,8 +5805,20 @@ mod tests {
         };
         assert!(matches!(
             scan_one_usage_file_with_base(
-                0, path_str, None, false, false, None, None, Some(&wrong_ino),
-                &stop, &mut scratch, false, &slots,
+                0,
+                path_str,
+                &UsageScanRequest {
+                    after_ms: None,
+                    omit_exec_ids_default: false,
+                    force_keep_exec_ids: false,
+                    keep_exec_id_sessions: None,
+                    expected_meta: None,
+                    incremental_base: Some(&wrong_ino),
+                    readline_unicode_separators: false,
+                },
+                &stop,
+                &mut scratch,
+                &slots,
             ),
             UsageFileResult::Ok { .. }
         ));
@@ -5598,15 +5828,39 @@ mod tests {
         };
         assert!(matches!(
             scan_one_usage_file_with_base(
-                0, path_str, None, false, false, None, None, Some(&shrunk_base),
-                &stop, &mut scratch, false, &slots,
+                0,
+                path_str,
+                &UsageScanRequest {
+                    after_ms: None,
+                    omit_exec_ids_default: false,
+                    force_keep_exec_ids: false,
+                    keep_exec_id_sessions: None,
+                    expected_meta: None,
+                    incremental_base: Some(&shrunk_base),
+                    readline_unicode_separators: false,
+                },
+                &stop,
+                &mut scratch,
+                &slots,
             ),
             UsageFileResult::Ok { .. }
         ));
         assert!(matches!(
             scan_one_usage_file_with_base(
-                0, path_str, Some(0), false, false, None, None, Some(&inc_base),
-                &stop, &mut scratch, false, &slots,
+                0,
+                path_str,
+                &UsageScanRequest {
+                    after_ms: Some(0),
+                    omit_exec_ids_default: false,
+                    force_keep_exec_ids: false,
+                    keep_exec_id_sessions: None,
+                    expected_meta: None,
+                    incremental_base: Some(&inc_base),
+                    readline_unicode_separators: false,
+                },
+                &stop,
+                &mut scratch,
+                &slots,
             ),
             UsageFileResult::Ok { .. }
         ));
@@ -5616,8 +5870,20 @@ mod tests {
         };
         assert!(matches!(
             scan_one_usage_file_with_base(
-                0, path_str, None, false, false, None, None, Some(&mode_mismatch),
-                &stop, &mut scratch, false, &slots,
+                0,
+                path_str,
+                &UsageScanRequest {
+                    after_ms: None,
+                    omit_exec_ids_default: false,
+                    force_keep_exec_ids: false,
+                    keep_exec_id_sessions: None,
+                    expected_meta: None,
+                    incremental_base: Some(&mode_mismatch),
+                    readline_unicode_separators: false,
+                },
+                &stop,
+                &mut scratch,
+                &slots,
             ),
             UsageFileResult::Ok { .. }
         ));
@@ -5643,7 +5909,10 @@ mod tests {
             panic!("expected Ok");
         };
         {
-            let mut f = fs::OpenOptions::new().append(true).open(&omit_path).unwrap();
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&omit_path)
+                .unwrap();
             f.write_all(tail.as_bytes()).unwrap();
         }
         let overflow_seen_base = IncrementalUsageBase {
@@ -5659,15 +5928,17 @@ mod tests {
             scan_one_usage_file_with_base(
                 0,
                 omit_path.to_str().unwrap(),
-                None,
-                true,
-                false,
-                None,
-                None,
-                Some(&overflow_seen_base),
+                &UsageScanRequest {
+                    after_ms: None,
+                    omit_exec_ids_default: true,
+                    force_keep_exec_ids: false,
+                    keep_exec_id_sessions: None,
+                    expected_meta: None,
+                    incremental_base: Some(&overflow_seen_base),
+                    readline_unicode_separators: false,
+                },
                 &stop,
                 &mut scratch,
-                false,
                 &slots,
             ),
             UsageFileResult::Ok { .. }
@@ -5680,8 +5951,20 @@ mod tests {
         };
         assert!(matches!(
             scan_one_usage_file_with_base(
-                0, path_str, None, false, false, None, None, Some(&huge_float_base),
-                &stop, &mut scratch, false, &slots,
+                0,
+                path_str,
+                &UsageScanRequest {
+                    after_ms: None,
+                    omit_exec_ids_default: false,
+                    force_keep_exec_ids: false,
+                    keep_exec_id_sessions: None,
+                    expected_meta: None,
+                    incremental_base: Some(&huge_float_base),
+                    readline_unicode_separators: false,
+                },
+                &stop,
+                &mut scratch,
+                &slots,
             ),
             UsageFileResult::Ok { .. }
         ));

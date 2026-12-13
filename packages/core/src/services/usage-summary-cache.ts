@@ -10,11 +10,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { z } from 'zod';
 import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
-import {
-  openNoFollow,
-  openSyncNoFollow,
-  openSyncNoFollowWrite,
-} from '../utils/no-follow-open.js';
+import { openNoFollow, openNoFollowWrite } from '../utils/no-follow-open.js';
 import {
   buildTranscriptSummaryFromRustData,
   usesReadlineUnicodeSeparators,
@@ -172,6 +168,94 @@ export type PersistedUsageSummaryCacheEntry = Omit<
   rawRustData?: import('./usage-scanner.js').RustUsageTranscriptData;
 };
 
+/** Normalized file stamps, so every gate compares the same fields. */
+export interface UsageFileStamp {
+  size: number;
+  dev?: string;
+  ino?: string;
+  mtimeSecs?: number;
+  mtimeNanos?: number;
+  mtimeMs?: number;
+  ctimeNs?: string;
+}
+export interface UsageStampPolicy {
+  /** `required` refuses stamps a platform did not report; `when-reported` skips them. */
+  identity: 'required' | 'when-reported';
+  /** `equal` compares ctime even when only one side carries it. */
+  ctime: 'equal' | 'ignore';
+  /** Fallback when either side lacks nanosecond mtime. `rounded-ms` tolerates
+   * only the sub-millisecond rounding of a stamp derived from integer parts. */
+  mtime: 'native-only' | 'exact-ms' | 'rounded-ms';
+}
+/** Disk hydration trusts a checkpoint only with full native identity. */
+export const DISK_HYDRATION_STAMP_POLICY: UsageStampPolicy = {
+  identity: 'required',
+  ctime: 'ignore',
+  mtime: 'native-only',
+};
+/** A Rust checkpoint carries no ctime, and JS discovery may lack native mtime. */
+export const RUST_CHECKPOINT_STAMP_POLICY: UsageStampPolicy = {
+  identity: 'when-reported',
+  ctime: 'ignore',
+  mtime: 'rounded-ms',
+};
+/** In-process replay compares two measured stamps, so no rounding is allowed. */
+export const REPLAY_STAMP_POLICY: UsageStampPolicy = {
+  identity: 'when-reported',
+  ctime: 'equal',
+  mtime: 'exact-ms',
+};
+/**
+ * The single fingerprint↔file-identity rule. Adding a stamp field here reaches
+ * every gate at once; the policies above name each gate's tolerance explicitly.
+ */
+export function usageFileStampMatches(
+  stored: UsageFileStamp,
+  current: UsageFileStamp,
+  policy: UsageStampPolicy,
+): boolean {
+  if (stored.size !== current.size) return false;
+  if (policy.ctime === 'equal' && stored.ctimeNs !== current.ctimeNs)
+    return false;
+  const identityReported =
+    stored.dev !== undefined &&
+    stored.ino !== undefined &&
+    current.dev !== undefined &&
+    current.ino !== undefined;
+  if (identityReported) {
+    if (stored.dev !== current.dev || stored.ino !== current.ino) return false;
+  } else if (policy.identity === 'required') {
+    return false;
+  }
+  if (
+    stored.mtimeSecs !== undefined &&
+    stored.mtimeNanos !== undefined &&
+    current.mtimeSecs !== undefined &&
+    current.mtimeNanos !== undefined
+  ) {
+    return (
+      stored.mtimeSecs === current.mtimeSecs &&
+      stored.mtimeNanos === current.mtimeNanos
+    );
+  }
+  if (policy.mtime === 'native-only') return false;
+  if (policy.mtime === 'exact-ms')
+    return stored.mtimeMs !== undefined && stored.mtimeMs === current.mtimeMs;
+  // A Rust checkpoint carries integer parts but no measured milliseconds, so
+  // each side contributes whichever representation it actually has.
+  const msOf = (stamp: UsageFileStamp): number | undefined =>
+    stamp.mtimeSecs !== undefined && stamp.mtimeNanos !== undefined
+      ? stamp.mtimeSecs * 1000 + stamp.mtimeNanos / 1_000_000
+      : stamp.mtimeMs;
+  const storedMs = msOf(stored);
+  const currentMs = msOf(current);
+  return (
+    storedMs !== undefined &&
+    currentMs !== undefined &&
+    Math.abs(storedMs - currentMs) < 1
+  );
+}
+
 export function getUsageSummaryCacheDir(root: string): string {
   return path.resolve(root, 'cache', 'usage-summary');
 }
@@ -200,9 +284,6 @@ function disabled(): boolean {
     process.env['QWEN_DISABLE_USAGE_SUMMARY_CACHE']?.trim() ?? '',
   );
 }
-function checksum(text: string): string {
-  return createHash('sha256').update(text).digest('hex');
-}
 function header(): string {
   return JSON.stringify([
     version,
@@ -210,16 +291,32 @@ function header(): string {
     Intl.DateTimeFormat().resolvedOptions().timeZone,
   ]);
 }
-export function readPersistedUsageSummaryCache(
+// Small enough that one chunk's synchronous validation burst stays short; the
+// per-entry summary rebuild, not the I/O, is what costs CPU inside a chunk.
+const ioChunkBytes = 256 * 1024;
+/** Let queued I/O and timers run between batches of synchronous validation. */
+const yieldToLoop = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
+/**
+ * Streamed so a multi-MB snapshot never blocks the daemon event loop for the
+ * whole read + hash + validate pass. Entries are committed only after the
+ * trailing checksum matches, so a corrupt snapshot still yields nothing.
+ */
+export async function readPersistedUsageSummaryCache(
   root: string,
-): Map<string, PersistedUsageSummaryCacheEntry> {
+): Promise<Map<string, PersistedUsageSummaryCacheEntry>> {
   const entries = new Map<string, PersistedUsageSummaryCacheEntry>();
   if (disabled()) return entries;
-  let fd: number | undefined;
+  let handle: fs.promises.FileHandle | undefined;
+  let target: string | undefined;
+  let stat: fs.BigIntStats | undefined;
   try {
-    const target = path.join(safeDir(root, false), filename);
-    fd = openSyncNoFollow(target, { nonBlocking: true });
-    const stat = fs.fstatSync(fd, { bigint: true });
+    target = path.join(safeDir(root, false), filename);
+    handle = await openNoFollow(target, { nonBlocking: true });
+    stat = await handle.stat({ bigint: true });
     if (
       !stat.isFile() ||
       stat.nlink !== 1n ||
@@ -228,43 +325,52 @@ export function readPersistedUsageSummaryCache(
     )
       return entries;
     const size = Number(stat.size);
-    let data = '';
-    if (size > 0 && size <= maxBytes) {
-      const buf = Buffer.allocUnsafe(size);
-      let pos = 0;
-      while (pos < size) {
-        const n = fs.readSync(fd, buf, pos, size - pos, pos);
-        if (!n) return entries;
-        pos += n;
-      }
-      data = buf.toString('utf8');
-    }
-    const payload = data.slice(65);
-    if (data[64] !== '\n' || checksum(payload) !== data.slice(0, 64)) {
-      const current = fs.lstatSync(target, { bigint: true });
-      if (
-        current.dev === stat.dev &&
-        current.ino === stat.ino &&
-        current.isFile()
-      )
-        fs.unlinkSync(target);
+    if (size < 65 || size > maxBytes) {
+      await discardCorruptSnapshot(target, stat);
       return entries;
     }
-    const lines = payload.split('\n');
-    if (lines.shift() !== header()) return entries;
-    for (const line of lines) {
-      if (entries.size >= limits.maxEntries) break;
-      if (!line || Buffer.byteLength(line) > limits.maxEntryBytes) continue;
+    const preamble = Buffer.alloc(65);
+    let got = 0;
+    while (got < preamble.length) {
+      const { bytesRead } = await handle.read(
+        preamble,
+        got,
+        preamble.length - got,
+        got,
+      );
+      if (!bytesRead) break;
+      got += bytesRead;
+    }
+    if (got !== preamble.length || preamble[64] !== 0x0a) {
+      await discardCorruptSnapshot(target, stat);
+      return entries;
+    }
+    const expected = preamble.subarray(0, 64).toString('ascii');
+    const hash = createHash('sha256');
+    const projectsPrefix = path.resolve(root, 'projects') + path.sep;
+    let carry: Buffer = Buffer.alloc(0);
+    let headerChecked = false;
+    let headerOk = false;
+    let pos = preamble.length;
+    let truncated = false;
+    const takeLine = (line: string): void => {
+      if (!headerChecked) {
+        headerChecked = true;
+        headerOk = line === header();
+        return;
+      }
+      if (!headerOk || entries.size >= limits.maxEntries) return;
+      if (!line || Buffer.byteLength(line) > limits.maxEntryBytes) return;
       const [key, value]: [string, z.infer<typeof diskEntry>] =
         JSON.parse(line);
       if (
         typeof key !== 'string' ||
-        !key.startsWith(path.resolve(root, 'projects') + path.sep) ||
+        !key.startsWith(projectsPrefix) ||
         path.resolve(key) !== key
       )
-        continue;
+        return;
       const parsed = diskEntry.safeParse(value);
-      if (!parsed.success) continue;
+      if (!parsed.success) return;
       // Validation reconstructs objects in schema order, not replay wire order.
       const entry = value;
       const r = entry.rawRustData;
@@ -278,16 +384,29 @@ export function readPersistedUsageSummaryCache(
           entry.futureOwnedRequestIdsKey !== undefined ||
           entry.executionIdsOmitted !== r.executionIdsOmitted
         )
-          continue;
+          return;
         if (
           r.prefixFingerprint &&
-          (r.fpSize !== entry.size ||
-            r.fpDev !== entry.dev ||
-            r.fpIno !== entry.ino ||
-            r.fpMtimeSecs !== entry.nativeMtimeSecs ||
-            r.fpMtimeNanos !== entry.nativeMtimeNanos)
+          (r.fpSize === undefined ||
+            !usageFileStampMatches(
+              {
+                size: r.fpSize,
+                dev: r.fpDev,
+                ino: r.fpIno,
+                mtimeSecs: r.fpMtimeSecs,
+                mtimeNanos: r.fpMtimeNanos,
+              },
+              {
+                size: entry.size,
+                dev: entry.dev,
+                ino: entry.ino,
+                mtimeSecs: entry.nativeMtimeSecs,
+                mtimeNanos: entry.nativeMtimeNanos,
+              },
+              DISK_HYDRATION_STAMP_POLICY,
+            ))
         )
-          continue;
+          return;
         entries.set(key, {
           ...entry,
           summarized: buildTranscriptSummaryFromRustData(r, entry.projectKey),
@@ -295,26 +414,70 @@ export function readPersistedUsageSummaryCache(
       } else if (entry.summarized !== undefined) {
         entries.set(key, { ...entry, summarized: entry.summarized });
       }
+    };
+    const buf = Buffer.allocUnsafe(Math.min(ioChunkBytes, size));
+    while (pos < size) {
+      const { bytesRead } = await handle.read(
+        buf,
+        0,
+        Math.min(buf.length, size - pos),
+        pos,
+      );
+      if (!bytesRead) {
+        truncated = true;
+        break;
+      }
+      const slice = buf.subarray(0, bytesRead);
+      hash.update(slice);
+      pos += bytesRead;
+      // 0x0a never occurs inside a multi-byte UTF-8 sequence, so byte splitting
+      // keeps every decoded line identical to a whole-payload split.
+      let start = 0;
+      for (let i = 0; i < slice.length; i++) {
+        if (slice[i] !== 0x0a) continue;
+        const part = slice.subarray(start, i);
+        takeLine(
+          carry.length
+            ? Buffer.concat([carry, part]).toString('utf8')
+            : part.toString('utf8'),
+        );
+        carry = Buffer.alloc(0);
+        start = i + 1;
+      }
+      if (start < slice.length)
+        carry = Buffer.concat([carry, slice.subarray(start)]);
     }
+    if (truncated || hash.digest('hex') !== expected) {
+      entries.clear();
+      if (!truncated) await discardCorruptSnapshot(target, stat);
+      return entries;
+    }
+    if (carry.length) takeLine(carry.toString('utf8'));
+    if (!headerOk) entries.clear();
   } catch {
     entries.clear();
   } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        /* best effort */
-      }
-    }
+    await handle?.close().catch(() => {
+      /* best effort */
+    });
   }
   return entries;
 }
 
-export function writePersistedUsageSummaryCache(
+async function discardCorruptSnapshot(
+  target: string,
+  stat: fs.BigIntStats,
+): Promise<void> {
+  const current = await fs.promises.lstat(target, { bigint: true });
+  if (current.dev === stat.dev && current.ino === stat.ino && current.isFile())
+    await fs.promises.unlink(target);
+}
+
+export async function writePersistedUsageSummaryCache(
   root: string,
   entries: ReadonlyMap<string, PersistedUsageSummaryCacheEntry>,
   options?: { hasRustScanned?: boolean; force?: boolean },
-): boolean {
+): Promise<boolean> {
   if (disabled()) return false;
   let tmp: string | undefined;
   try {
@@ -362,13 +525,14 @@ export function writePersistedUsageSummaryCache(
         continue;
       lines.push(line);
       bytes += length + 1;
+      if (lines.length % 256 === 0) await yieldToLoop();
     }
-    const payload = lines.join('\n');
+    const hash = createHash('sha256');
     const candidate = path.join(
       dir,
       `usage-summary.v${version}.tmp.${randomUUID()}`,
     );
-    const fd = openSyncNoFollowWrite(candidate, {
+    const handle = await openNoFollowWrite(candidate, {
       access: 'write',
       createExclusive: true,
       mode: 0o600,
@@ -376,33 +540,46 @@ export function writePersistedUsageSummaryCache(
     });
     tmp = candidate;
     try {
-      fs.writeFileSync(fd, `${checksum(payload)}\n${payload}`);
+      // Reserve the preamble, then stream the payload so neither the joined
+      // string nor a second full copy is materialized. The digest covers the
+      // payload only, so it is written back over the placeholder at the end.
+      await handle.write(`${'0'.repeat(64)}\n`);
+      let pending = '';
+      for (const [index, line] of lines.entries()) {
+        const text = index === 0 ? line : `\n${line}`;
+        hash.update(text);
+        pending += text;
+        if (pending.length >= ioChunkBytes || index === lines.length - 1) {
+          await handle.write(pending);
+          pending = '';
+          await yieldToLoop();
+        }
+      }
+      await handle.write(hash.digest('hex'), 0, 'utf8');
     } finally {
-      fs.closeSync(fd);
+      await handle.close();
     }
-    fs.renameSync(tmp, target);
+    await fs.promises.rename(tmp, target);
     tmp = undefined;
-    for (const item of fs.readdirSync(dir)) {
+    for (const item of await fs.promises.readdir(dir)) {
       const match = /^usage-summary\.v(\d+)\.(json|tmp\.[a-f0-9-]{36})$/.exec(
         item,
       );
       if (!match || Number(match[1]) > version || item === filename) continue;
       const file = path.join(dir, item);
-      const st = fs.lstatSync(file);
+      const st = await fs.promises.lstat(file);
       if (
         st.isFile() &&
         (match[2] === 'json' || Date.now() - st.mtimeMs > 300000)
       )
-        fs.unlinkSync(file);
+        await fs.promises.unlink(file);
     }
     return true;
   } catch {
     if (tmp) {
-      try {
-        fs.unlinkSync(tmp);
-      } catch {
+      await fs.promises.unlink(tmp).catch(() => {
         /* best effort */
-      }
+      });
     }
     return false;
   }
@@ -418,6 +595,18 @@ export function resetPersistedUsageHistoryCacheForTesting(): void {
 function stamp(st: fs.BigIntStats): string {
   return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
 }
+/**
+ * Freeze once at insert so every later hit can share the parsed rows. Cloning
+ * per call would cost O(rows) of synchronous CPU on each dashboard read, which
+ * dominates the cached-read budget at corpus size.
+ */
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const nested of Object.values(value)) deepFreeze(nested);
+  }
+  return value;
+}
 export async function loadPersistedUsageHistoryCached(
   file: string,
   filter: (record: UsageSummaryRecord) => boolean,
@@ -430,8 +619,7 @@ export async function loadPersistedUsageHistoryCached(
     if (!before.isFile()) return [];
     const signature = stamp(before);
     const cached = history.get(key);
-    if (cached && cached.stamp === signature)
-      return structuredClone(cached.records);
+    if (cached && cached.stamp === signature) return cached.records;
     history.delete(key);
     const records: UsageSummaryRecord[] = [];
     const stream = handle.createReadStream({ autoClose: false });
@@ -454,9 +642,9 @@ export async function loadPersistedUsageHistoryCached(
       signature === stamp(await handle.stat({ bigint: true }))
     ) {
       if (history.size >= 16) history.delete(history.keys().next().value!);
-      history.set(key, { stamp: signature, records });
+      history.set(key, { stamp: signature, records: deepFreeze(records) });
     }
-    return structuredClone(records);
+    return records;
   } catch {
     history.delete(key);
     return [];
