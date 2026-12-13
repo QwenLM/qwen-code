@@ -113,16 +113,36 @@ export function isBundledAutofixPr(
 // Anchored to the exact gate `packages/cli/src/commands/autofix-pr/schedule.ts`
 // prints, so an arbitrary command whose argument mentions the words cannot pass.
 const AUTOFIX_PR_WATCH_GATE_RE =
-  /^"\$\{QWEN_CODE_CLI:-qwen\}" autofix-pr snapshot [1-9]\d* --gate --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+ --host [A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)? --session [A-Za-z0-9][A-Za-z0-9._-]*(?: --task [A-Za-z0-9][A-Za-z0-9._-]*)?$/;
+  /^"\$\{QWEN_CODE_CLI:-qwen\}" autofix-pr snapshot [1-9]\d* --gate --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+ --host [A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)? --session ([A-Za-z0-9][A-Za-z0-9._-]*)(?: --task [A-Za-z0-9][A-Za-z0-9._-]*)?$/;
 
 /** Whether `gate` is a watch probe printed by `qwen autofix-pr schedule`. */
 export function isAutofixPrWatchGate(gate: string | undefined): boolean {
-  return typeof gate === 'string' && AUTOFIX_PR_WATCH_GATE_RE.test(gate);
+  return autofixPrWatchGateSession(gate) !== undefined;
 }
 
-/** Whether this session confirmed any watch, whatever its root. */
-export function hasConfirmedWatch(sessionId: string): boolean {
-  return (confirmed.get(sessionId)?.size ?? 0) > 0;
+/**
+ * The session a watch probe names, or undefined when `gate` is not one. The
+ * probe carries its owner, so a task a departed session left in the scheduler
+ * (`/clear` keeps the Config and its jobs) is not its successor's watch.
+ */
+export function autofixPrWatchGateSession(
+  gate: string | undefined,
+): string | undefined {
+  if (typeof gate !== 'string') return undefined;
+  return AUTOFIX_PR_WATCH_GATE_RE.exec(gate)?.[1];
+}
+
+/**
+ * Whether this session confirmed a watch from `targetDir`. Scoped to the
+ * directory it was confirmed in: after `/cd` to another clone the entry no
+ * longer offers the skill there, while a scheduled round of that watch still
+ * reaches it through its task's gate.
+ */
+export function hasConfirmedWatch(
+  sessionId: string,
+  targetDir: string,
+): boolean {
+  return confirmedPrsForTargetDir(sessionId, targetDir).length > 0;
 }
 
 /** PR numbers of watches this session confirmed from `targetDir`. */

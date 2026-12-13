@@ -60,8 +60,8 @@ import {
 } from '../hooks/types.js';
 import { hasInvalidCommandHookArgs } from '../hooks/hookRegistry.js';
 import {
+  autofixPrWatchGateSession,
   hasConfirmedWatch,
-  isAutofixPrWatchGate,
   isBundledAutofixPr,
 } from '../tools/autofix-pr-grants.js';
 
@@ -619,27 +619,24 @@ export class SkillManager {
 
   /**
    * Whether this session holds an `/autofix-pr` watch: one its own `prepare`
-   * confirmed, or a scheduled task of this session whose gate probes one. The
-   * task outlives a restart, so a rehydrated round still finds the skill; the
-   * confirmed watch covers a start before its task exists, and one rooted
-   * outside this session's directory (a terminal session in a linked worktree
-   * watches from the clone's main worktree). Tasks bound to another session
-   * are excluded even though the shared project task file loads them into
-   * every session's scheduler.
+   * confirmed from this directory, or a scheduled task whose gate names this
+   * session. The task outlives a restart, so a rehydrated round still finds
+   * the skill; the confirmed watch covers a start before its task exists, and
+   * one rooted outside this session's directory (a terminal session in a
+   * linked worktree watches from the clone's main worktree). Ownership is read
+   * from the gate rather than from `boundSessionId`: a session-only task has
+   * no binding, and `/clear` keeps this Config and its scheduler jobs, so the
+   * gate's session is what keeps a departed session's task from offering the
+   * skill to its successor — or to a sibling sharing the project task file.
    */
   private hasAutofixPrWatch(): boolean {
     const sessionId = this.config.getSessionId();
-    if (hasConfirmedWatch(sessionId)) return true;
+    if (hasConfirmedWatch(sessionId, this.config.getTargetDir())) return true;
     if (!this.config.isCronEnabled()) return false;
     return this.config
       .getCronScheduler()
       .list()
-      .some(
-        (job) =>
-          isAutofixPrWatchGate(job.gate) &&
-          (job.boundSessionId === undefined ||
-            job.boundSessionId === sessionId),
-      );
+      .some((job) => autofixPrWatchGateSession(job.gate) === sessionId);
   }
 
   /**

@@ -94,11 +94,12 @@ const SKILL_RESTORE_BLOCK_REASONS = {
 
 /**
  * What the model is told when it names the bundled /autofix-pr skill while
- * this session holds no watch. Both validation paths — the pinned-turn
- * snapshot and the live listing — answer with this, so the way in is named
- * the same way whichever path a turn takes. When cron is off in the session,
- * `/autofix-pr` is not registered by BundledSkillLoader either, so say that
- * cron is the blocker instead of pointing at an unregistered command.
+ * this session holds no watch here. Both validation paths — the pinned-turn
+ * snapshot and the live listing — answer through `autofixPrInactiveHint`, so
+ * the way in is named the same way whichever path a turn takes. Where the
+ * skill cannot run at all (a shell sandbox, or cron off) `BundledSkillLoader`
+ * does not register `/autofix-pr` either, so name that blocker instead of
+ * pointing at an unregistered command.
  */
 const AUTOFIX_PR_NO_WATCH_HINT =
   'Skill "autofix-pr" is offered only while this session holds an ' +
@@ -109,7 +110,14 @@ const AUTOFIX_PR_CRON_DISABLED_HINT =
   'Skill "autofix-pr" is unavailable while cron is disabled in this ' +
   'session. Re-enable cron to use /autofix-pr.';
 
+// A shell sandbox turns cron off too, and neither lifts from inside the
+// session: naming cron there sends the model after a setting it cannot change.
+const AUTOFIX_PR_SANDBOX_HINT =
+  'Skill "autofix-pr" is unavailable in a session with ' +
+  'tools.executionSandbox enabled. Run /autofix-pr in a session without it.';
+
 function autofixPrInactiveHint(config: Config): string {
+  if (config.getShellExecutionSandbox()) return AUTOFIX_PR_SANDBOX_HINT;
   return config.isCronEnabled()
     ? AUTOFIX_PR_NO_WATCH_HINT
     : AUTOFIX_PR_CRON_DISABLED_HINT;

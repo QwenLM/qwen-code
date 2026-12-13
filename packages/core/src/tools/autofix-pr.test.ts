@@ -1098,16 +1098,55 @@ describe('running a helper', () => {
     await invocation({ command: 'status', pr: 12 }).execute(signal());
     expect(confirmedWatch('session-a', 12)).toBeDefined();
 
-    // `pr_closed` keeps the grant so cleanup can still run confirmed;
-    // `watched_elsewhere` forgets it.
+    // A bare `status` (no `pr`) sweeps every confirmed watch of this root.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+    await invocation({ command: 'status' }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // An ended watch is dropped even while it still lists as this session's.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      status({ ended: { at: new Date().toISOString(), reason: 'merged' } }),
+    );
+    const endedReport = JSON.parse(
+      String(
+        (await invocation({ command: 'status', pr: 12 }).execute(signal()))
+          .llmContent,
+      ),
+    );
+    expect(endedReport.watches[0].preparedHere).toBe(false);
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // `pr_closed` keeps the grant so cleanup can still run confirmed; every
+    // watch-loss code forgets it.
+    vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+    await prepare();
     vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
     vi.stubEnv('FAKE_REFUSE_CODE', 'pr_closed');
     await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
     expect(confirmedWatch('session-a', 12)).toBeDefined();
 
-    vi.stubEnv('FAKE_REFUSE_CODE', 'watched_elsewhere');
-    await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
-    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+    for (const code of [
+      'not_prepared',
+      'watch_stopped',
+      'watched_elsewhere',
+    ] as const) {
+      vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+      await prepare();
+      vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
+      vi.stubEnv('FAKE_REFUSE_CODE', code);
+      await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
+      expect(confirmedWatch('session-a', 12)).toBeUndefined();
+    }
   });
 
   it('marks in status the watches this session prepared here', async () => {

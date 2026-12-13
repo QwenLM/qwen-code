@@ -4,13 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Content } from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Config } from '../config/config.js';
 import { addCronTask } from '../services/cronTasksFile.js';
 import {
+  autofixPrWatchGateSession,
   forgetConfirmedWatch,
   isAutofixPrWatchGate,
   recordConfirmedWatch,
@@ -18,6 +26,7 @@ import {
 } from '../tools/autofix-pr-grants.js';
 import type { SkillTool } from '../tools/skill.js';
 import {
+  buildSkillLlmContent,
   clearCollectedSkillEntriesCache,
   collectAvailableSkillEntries,
 } from '../tools/skill-utils.js';
@@ -32,6 +41,10 @@ const WATCH_GATE =
   '"${QWEN_CODE_CLI:-qwen}" autofix-pr snapshot 7 --gate --repo o/r ' +
   '--host github.com --session sess --task feedc0ffee12';
 
+/** The gate `schedule.ts` prints for `sessionId`'s own watch. */
+const gateFor = (sessionId: string): string =>
+  WATCH_GATE.replace('--session sess', `--session ${sessionId}`);
+
 const NO_WATCH_HINT =
   'Skill "autofix-pr" is offered only while this session holds an ' +
   '/autofix-pr watch. Start one with /autofix-pr <pr>, or resume one with ' +
@@ -40,6 +53,10 @@ const NO_WATCH_HINT =
 const CRON_DISABLED_HINT =
   'Skill "autofix-pr" is unavailable while cron is disabled in this ' +
   'session. Re-enable cron to use /autofix-pr.';
+
+const SANDBOX_HINT =
+  'Skill "autofix-pr" is unavailable in a session with ' +
+  'tools.executionSandbox enabled. Run /autofix-pr in a session without it.';
 
 describe('bundled autofix-pr skill listing gate', () => {
   let directory: string;
@@ -81,6 +98,43 @@ describe('bundled autofix-pr skill listing gate', () => {
     activeConfigs.push(config);
     await config.initialize();
     return config;
+  }
+
+  /** A transcript that invoked the bundled skill and got its body back. */
+  function resumedHistory(config: Config): Content[] {
+    const skill = bundledAutofix(config);
+    const output = buildSkillLlmContent(
+      path.dirname(skill.filePath),
+      skill.body,
+      skill,
+      config,
+    );
+    return [
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id: 'call-1',
+              name: ToolNames.SKILL,
+              args: { skill: 'autofix-pr' },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: ToolNames.SKILL,
+              response: { output },
+            },
+          },
+        ],
+      },
+    ];
   }
 
   async function listedNames(config: Config): Promise<string[]> {
@@ -175,7 +229,7 @@ describe('bundled autofix-pr skill listing gate', () => {
       recurring: true,
       createdAt: Date.now(),
       lastFiredAt: null,
-      gate: WATCH_GATE,
+      gate: gateFor('session-owner'),
       sessionId: 'session-owner',
     });
 
@@ -215,7 +269,12 @@ describe('bundled autofix-pr skill listing gate', () => {
     const config = await setupSession();
     config
       .getCronScheduler()
-      .create('*/2 * * * *', 'Run /autofix-pr tick o/r#7', true, WATCH_GATE);
+      .create(
+        '*/2 * * * *',
+        'Run /autofix-pr tick o/r#7',
+        true,
+        gateFor(config.getSessionId()),
+      );
 
     expect(await listedNames(config)).toContain('autofix-pr');
   });
@@ -242,6 +301,14 @@ describe('bundled autofix-pr skill listing gate', () => {
       false,
     );
     expect(isAutofixPrWatchGate(`${WATCH_GATE}; echo pwn`)).toBe(false);
+    expect(autofixPrWatchGateSession(WATCH_GATE)).toBe('sess');
+    expect(
+      autofixPrWatchGateSession('echo autofix-pr snapshot 7 --gate'),
+    ).toBeUndefined();
+    expect(
+      autofixPrWatchGateSession(`${WATCH_GATE}; echo pwn`),
+    ).toBeUndefined();
+    expect(autofixPrWatchGateSession(undefined)).toBeUndefined();
     expect(await listedNames(config)).not.toContain('autofix-pr');
   });
 
@@ -263,7 +330,121 @@ describe('bundled autofix-pr skill listing gate', () => {
     expect(await listedNames(config)).toContain('autofix-pr');
   });
 
+  it("does not offer a departed session's session-only task to its successor", async () => {
+    const config = await setupSession('sess-before-clear');
+    // A terminal watch is session-only: `schedule.ts` prints durable/sessionMode
+    // only under QWEN_CODE_SERVE, so the job carries no boundSessionId.
+    config
+      .getCronScheduler()
+      .create(
+        '*/2 * * * *',
+        'Run /autofix-pr tick o/r#7',
+        true,
+        gateFor('sess-before-clear'),
+      );
+    expect(await listedNames(config)).toContain('autofix-pr');
+
+    // `/clear` keeps this Config and its scheduler jobs.
+    config.startNewSession('sess-after-clear');
+    expect(
+      config
+        .getCronScheduler()
+        .list()
+        .some((job) => isAutofixPrWatchGate(job.gate)),
+    ).toBe(true);
+    expect(await listedNames(config)).not.toContain('autofix-pr');
+    expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(
+      NO_WATCH_HINT,
+    );
+  });
+
+  it('stops offering a confirmed watch after the session moves to another clone', async () => {
+    const config = await setupSession('sess-relocating');
+    confirmWatch(config);
+    expect(await listedNames(config)).toContain('autofix-pr');
+
+    const other = realpathSync(
+      mkdtempSync(path.join(os.tmpdir(), 'autofix-pr-other-')),
+    );
+    try {
+      await config.relocateWorkingDirectory(other, other, {
+        skipProcessChdir: true,
+        skipArtifactMigration: true,
+      });
+      expect(config.getTargetDir()).toBe(other);
+      expect(await listedNames(config)).not.toContain('autofix-pr');
+      expect(
+        skillTool(config).validateToolParams({ skill: 'autofix-pr' }),
+      ).toBe(NO_WATCH_HINT);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('re-arms the skill on resume only while a bound durable watch is loaded', async () => {
+    await addCronTask(directory, {
+      id: 'resumewatch',
+      cron: '*/2 * * * *',
+      prompt: 'Run /autofix-pr tick o/r#7 --task feedc0ffee12',
+      recurring: true,
+      createdAt: Date.now(),
+      lastFiredAt: null,
+      gate: gateFor('sess-resume'),
+      sessionId: 'sess-resume',
+    });
+
+    const owner = await setupSession('sess-resume');
+    await owner.getCronScheduler().enableDurable('sess-resume');
+    await skillTool(owner).restoreLoadedSkillsFromHistory(
+      resumedHistory(owner),
+    );
+    expect(
+      owner.getToolRegistry()!.getTool(ToolNames.AUTOFIX_PR),
+    ).toBeDefined();
+
+    const stranger = await setupSession('sess-no-watch');
+    await stranger.getCronScheduler().enableDurable('sess-no-watch');
+    await skillTool(stranger).restoreLoadedSkillsFromHistory(
+      resumedHistory(stranger),
+    );
+    expect(
+      stranger.getToolRegistry()!.getTool(ToolNames.AUTOFIX_PR),
+    ).toBeUndefined();
+  });
+
   describe('Skill tool validation', () => {
+    it('names the sandbox, not cron, when a shell sandbox blocks the skill', async () => {
+      // A real sandbox admission probes for Linux, so drive the two accessors
+      // the hint reads: a sandbox also turns cron off, and the sandbox is what
+      // the model must be told about.
+      const config = await setupSession('sess-sandbox');
+      vi.spyOn(config, 'getShellExecutionSandbox').mockReturnValue({
+        workspace: directory,
+        installation: path.resolve('/installation'),
+        state: path.resolve('/sandbox-state'),
+        filesystem: 'workspace-write',
+        network: 'closed',
+      });
+      vi.spyOn(config, 'isCronEnabled').mockReturnValue(false);
+
+      expect(await listedNames(config)).not.toContain('autofix-pr');
+      const tool = skillTool(config);
+      expect(tool.validateToolParams({ skill: 'autofix-pr' })).toBe(
+        SANDBOX_HINT,
+      );
+
+      const lease = await prepareTurnSkillSnapshot([bundledAutofix(config)], {
+        baseDirectory: path.join(directory, 'snapshots-sandbox'),
+        skillManager: config.getSkillManager()!,
+      });
+      leases.push(lease);
+      expect(
+        runWithTurnSkillSnapshot(lease.snapshot, () =>
+          tool.validateToolParams({ skill: 'autofix-pr' }),
+        ),
+      ).toBe(SANDBOX_HINT);
+    });
+
     it('names the way in when this session holds no watch', async () => {
       const config = await setupSession();
 
