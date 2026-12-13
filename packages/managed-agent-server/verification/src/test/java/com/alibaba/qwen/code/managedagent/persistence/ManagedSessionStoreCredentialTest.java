@@ -20,21 +20,21 @@ import static org.mockito.Mockito.when;
 
 /**
  * The tool-publication surface funnels every writer-credential check through
- * {@code ManagedSessionStore.lockPublicationWriter}; with a bound policy a
+ * {@code JdbcManagedSessionStore.lockPublicationWriter}; with a bound policy a
  * self-minted token is refused before any state lookup.
  */
 class ManagedSessionStoreCredentialTest {
     private static final String KEY = "0123456789abcdef0123456789abcdef";
 
     @ParameterizedTest
-    @CsvSource({"ordinary", "lifecycle", "acquire", "renew", "seal", "commit"})
+    @CsvSource({"ordinary", "ordinary-read-only", "approval", "lifecycle", "acquire", "renew", "seal", "commit"})
     void lifecycleWriterPathsRefuseForeignCredentialsBeforeStateLookup(String route) {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         when(jdbc.getDataSource()).thenReturn(new JdbcDataSource());
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getSessionStore().setBindingKey(KEY);
         WriterCredentialPolicy policy = new WriterCredentialPolicy(properties);
-        ManagedSessionStore store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc, policy);
+        JdbcManagedSessionStore store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc, policy);
         reset(jdbc);
 
         for (String token : new String[]{null, "self-minted-token-self-minted-token-0",
@@ -50,10 +50,14 @@ class ManagedSessionStoreCredentialTest {
         }
     }
 
-    private static void invokeWriterPath(ManagedSessionStore store, String route, String token) {
+    private static void invokeWriterPath(JdbcManagedSessionStore store, String route, String token) {
         var authority = new com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority("operation", 1);
         switch (route) {
             case "ordinary" -> store.authorizeOrdinary("tenant", "session", token,
+                    new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1));
+            case "ordinary-read-only" -> store.authorizeOrdinaryReadOnly("tenant", "session", token,
+                    new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1));
+            case "approval" -> store.approvalSelection("tenant", "session", token,
                     new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1));
             case "lifecycle" -> store.authorizeLifecycle("tenant", "session", token,
                     new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1), authority);
@@ -77,7 +81,7 @@ class ManagedSessionStoreCredentialTest {
         dataSource.setURL("jdbc:h2:mem:credential-check;MODE=MySQL");
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getSessionStore().setBindingKey(KEY);
-        ManagedSessionStore store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(
+        JdbcManagedSessionStore store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(
                 new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(dataSource),
                 new WriterCredentialPolicy(properties));
 
@@ -101,7 +105,7 @@ class ManagedSessionStoreCredentialTest {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getSessionStore().setBindingKey(KEY);
         WriterCredentialPolicy policy = new WriterCredentialPolicy(properties);
-        ManagedSessionStore store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(
+        JdbcManagedSessionStore store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(
                 new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(dataSource), policy);
 
         // Any outcome other than the credential refusal means the issued

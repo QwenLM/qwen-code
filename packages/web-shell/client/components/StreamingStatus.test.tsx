@@ -3,16 +3,11 @@ import { act, type ReactNode } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
 import {
   WebShellCustomizationProvider,
-  type LoadingPhrasesResolver,
   type WebShellCustomization,
 } from '../customization';
-import {
-  getLoadingPhrases,
-  PHRASE_CHANGE_INTERVAL_MS,
-} from '../constants/loadingPhrases';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -44,19 +39,21 @@ function render(
   customization: WebShellCustomization = {},
   props: {
     showResponseTokensPerSecond?: boolean;
-    showPhrase?: boolean;
     hasActivePrompt?: boolean;
     startedAt?: number;
     backgroundLabel?: string;
     trailing?: ReactNode;
+    onCancel?: () => void;
+    cancelArmed?: boolean;
   } = {},
+  language: WebShellLanguage = 'en',
 ): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <WebShellCustomizationProvider value={customization}>
           <StreamingStatus {...props} />
         </WebShellCustomizationProvider>
@@ -67,203 +64,65 @@ function render(
   return container;
 }
 
-// Math.random()=0 makes pickPhrase() deterministically choose index 0, so the
-// rendered phrase is always phrases[0].
-function pinPhraseSelection(): void {
-  vi.spyOn(Math, 'random').mockReturnValue(0);
-}
-
 function labelText(container: HTMLElement): string | undefined {
   const status = container.firstElementChild;
-  // spinner span, optional label span, meta span — the label is the middle one.
-  const spans = status?.querySelectorAll('span') ?? [];
+  // Direct children only: spinner span, optional background label span, meta
+  // span — the label is the middle one. The token-estimate span nests inside
+  // meta.
+  const spans = status?.querySelectorAll(':scope > span') ?? [];
   return spans.length === 3 ? (spans[1]?.textContent ?? '') : undefined;
 }
 
-describe('StreamingStatus loading phrases', () => {
-  it('shows a built-in default phrase when no resolver is provided', () => {
-    pinPhraseSelection();
-    const container = render({});
-    expect(labelText(container)).toBe(getLoadingPhrases('en')[0]);
+function cancelButton(container: HTMLElement): HTMLButtonElement {
+  const button = container.querySelector<HTMLButtonElement>(
+    'button[data-web-shell-streaming-cancel]',
+  );
+  if (!button) throw new Error('cancel hint button not rendered');
+  return button;
+}
+
+describe('StreamingStatus status line', () => {
+  it('renders spinner and metadata without any rotating loading phrase', () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    try {
+      const container = render({});
+      expect(labelText(container)).toBeUndefined();
+      const spans =
+        container.firstElementChild?.querySelectorAll(':scope > span') ?? [];
+      expect(spans.length).toBe(2);
+      expect(spans[0]?.textContent).not.toBe('');
+      expect(container.textContent).toContain('esc to cancel');
+      expect(container.textContent).toMatch(/\ds/);
+      // Only the loading-metrics poll (100ms), elapsed clock (1s), and spinner
+      // (250ms) intervals are armed — no 15s rotating-phrase timer.
+      expect(setIntervalSpy.mock.calls.map(([, delay]) => delay)).toEqual([
+        100, 1000, 250,
+      ]);
+      act(() => {
+        vi.advanceTimersByTime(16_000);
+      });
+      expect(labelText(container)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('overrides the built-in defaults with host-provided phrases', () => {
-    pinPhraseSelection();
-    const sentinel = 'Custom loading sentinel';
-    const container = render({ loadingPhrases: () => [sentinel] });
-    expect(labelText(container)).toBe(sentinel);
-    expect(container.textContent).not.toContain(getLoadingPhrases('en')[0]);
-  });
-
-  it('hides the phrase when the resolver returns an empty array', () => {
-    pinPhraseSelection();
-    const container = render({ loadingPhrases: () => [] });
-    // No label span — only spinner + meta remain.
-    expect(labelText(container)).toBeUndefined();
-    expect(container.firstElementChild?.querySelectorAll('span').length).toBe(
-      2,
-    );
-  });
-
-  it('hides the phrase but keeps the dynamic status when showPhrase is false', () => {
-    pinPhraseSelection();
-    // A resolver that would otherwise supply a phrase must still be suppressed.
-    const container = render(
-      { loadingPhrases: () => ['should not appear'] },
-      {
-        showPhrase: false,
-      },
-    );
-    // The witty phrase (the "废话文学") is gone: no label span.
+  it('ignores deprecated host loadingPhrases resolvers', () => {
+    const resolver = vi.fn(() => ['should not appear']);
+    const container = render({ loadingPhrases: resolver });
+    expect(resolver).not.toHaveBeenCalled();
     expect(labelText(container)).toBeUndefined();
     expect(container.textContent).not.toContain('should not appear');
-    // But the dynamic status stays: spinner + meta (elapsed time + cancel hint).
-    const spans = container.firstElementChild?.querySelectorAll('span') ?? [];
-    expect(spans.length).toBe(2);
-    expect(spans[0]?.textContent).not.toBe(''); // spinner frame
-    expect(container.textContent).toContain('esc to cancel'); // meta/cancel hint
-    expect(container.textContent).toMatch(/\ds/); // elapsed time, e.g. "0s"
-  });
-
-  it('falls back to the built-in defaults when the resolver returns undefined', () => {
-    pinPhraseSelection();
-    const container = render({ loadingPhrases: () => undefined });
-    expect(labelText(container)).toBe(getLoadingPhrases('en')[0]);
-  });
-
-  it('passes the resolved UI language to the resolver', () => {
-    pinPhraseSelection();
-    const resolver = vi.fn(() => ['x']);
-    render({ loadingPhrases: resolver });
-    expect(resolver).toHaveBeenCalledWith('en');
-  });
-
-  // Regression: a host passing an inline `loadingPhrases` arrow hands a fresh
-  // reference on every render. During streaming App re-renders on every
-  // transcript delta; if the rotation effect depended on the resolver identity
-  // it would tear down its interval and re-pick a phrase every render, flickering
-  // many times per second instead of every 15s. The ref-based resolver keeps the
-  // effect deps stable, so a re-render with a new resolver must NOT reset the
-  // currently shown phrase (the new output is only picked up on the next tick).
-  it('does not reset the phrase when the resolver identity changes mid-stream', () => {
-    const rand = vi.spyOn(Math, 'random').mockReturnValue(0); // selects index 0
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const tree = (resolver: LoadingPhrasesResolver) => (
-      <I18nProvider language="en">
-        <WebShellCustomizationProvider value={{ loadingPhrases: resolver }}>
-          <StreamingStatus />
-        </WebShellCustomizationProvider>
-      </I18nProvider>
-    );
-
-    act(() => root.render(tree(() => ['AAA', 'BBB'])));
-    mounted.push({ root, container });
-    expect(labelText(container)).toBe('AAA');
-
-    // New resolver reference (as an inline arrow produces each render) plus a
-    // random value that WOULD pick a different phrase if the effect re-ran.
-    rand.mockReturnValue(0.99); // floor(0.99 * 2) === 1
-    act(() => root.render(tree(() => ['CCC', 'DDD'])));
-
-    // Stable deps → effect did not re-run → phrase unchanged (not 'DDD'/'BBB').
-    expect(labelText(container)).toBe('AAA');
-  });
-
-  // Companion to the test above: the effect does not re-run on a resolver swap,
-  // but pickPhrase re-resolves on each tick, so the NEW resolver's output must
-  // appear on the next rotation tick (honoring the "picked up on the next tick"
-  // contract without flickering on every render).
-  it('picks up the new resolver output on the next rotation tick', () => {
-    vi.useFakeTimers();
-    try {
-      vi.spyOn(Math, 'random').mockReturnValue(0); // index 0
-      const container = document.createElement('div');
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      const tree = (resolver: LoadingPhrasesResolver) => (
-        <I18nProvider language="en">
-          <WebShellCustomizationProvider value={{ loadingPhrases: resolver }}>
-            <StreamingStatus />
-          </WebShellCustomizationProvider>
-        </I18nProvider>
-      );
-
-      act(() => root.render(tree(() => ['AAA', 'BBB'])));
-      mounted.push({ root, container });
-      expect(labelText(container)).toBe('AAA');
-
-      // Swap the resolver's content (new reference, same language/state): the
-      // effect does not re-run, so the phrase is unchanged until the next tick.
-      act(() => root.render(tree(() => ['CCC', 'DDD'])));
-      expect(labelText(container)).toBe('AAA');
-
-      // Advance one rotation interval — pickPhrase re-resolves and now reads the
-      // swapped resolver, so the displayed phrase comes from the new array.
-      act(() => {
-        vi.advanceTimersByTime(PHRASE_CHANGE_INTERVAL_MS);
-      });
-      expect(labelText(container)).toBe('CCC');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  // The PR drops the old `phrases.length === 0` early-return: an empty result no
-  // longer skips the interval, so a resolver that flips from [] (hidden) to a
-  // non-empty set is re-shown on the next tick. Guards against a refactor
-  // re-introducing the early return.
-  it('re-shows the phrase when the resolver switches from empty to non-empty on the next tick', () => {
-    vi.useFakeTimers();
-    try {
-      vi.spyOn(Math, 'random').mockReturnValue(0);
-      const container = document.createElement('div');
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      let phrases: readonly string[] = [];
-      const tree = () => (
-        <I18nProvider language="en">
-          <WebShellCustomizationProvider
-            value={{ loadingPhrases: () => phrases }}
-          >
-            <StreamingStatus />
-          </WebShellCustomizationProvider>
-        </I18nProvider>
-      );
-
-      act(() => root.render(tree()));
-      mounted.push({ root, container });
-      expect(labelText(container)).toBeUndefined();
-
-      phrases = ['Now visible'];
-      act(() => {
-        vi.advanceTimersByTime(PHRASE_CHANGE_INTERVAL_MS);
-      });
-      expect(labelText(container)).toBe('Now visible');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('falls back to the built-in defaults when the resolver throws', () => {
-    pinPhraseSelection();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const container = render({
-      loadingPhrases: () => {
-        throw new Error('boom');
-      },
-    });
-    expect(labelText(container)).toBe(getLoadingPhrases('en')[0]);
-    expect(warn).toHaveBeenCalled();
+    expect(
+      container.firstElementChild?.querySelectorAll(':scope > span').length,
+    ).toBe(2);
   });
 
   it('stays visible when hasActivePrompt is true even if streamingState is idle (#9487)', () => {
     mocks.streamingState = 'idle';
     try {
       const container = render({}, { hasActivePrompt: true });
-      // When streamingState is idle the component normally returns null.
-      // With hasActivePrompt, it should render the status element.
       expect(container.firstElementChild).not.toBeNull();
     } finally {
       mocks.streamingState = 'responding';
@@ -278,7 +137,7 @@ describe('StreamingStatus daemon keep-alive (#9487)', () => {
 
   it('stays visible while idle when the daemon reports an active prompt', () => {
     mocks.streamingState = 'idle';
-    const container = render({}, { hasActivePrompt: true, showPhrase: false });
+    const container = render({}, { hasActivePrompt: true });
     expect(container.firstElementChild).not.toBeNull();
     // The hint stays honest: the cancel gates include the daemon signal.
     expect(container.textContent).toContain('esc to cancel');
@@ -304,7 +163,7 @@ describe('StreamingStatus daemon keep-alive (#9487)', () => {
       }) => (
         <I18nProvider language="en">
           <WebShellCustomizationProvider value={{}}>
-            <StreamingStatus showPhrase={false} {...props} />
+            <StreamingStatus {...props} />
           </WebShellCustomizationProvider>
         </I18nProvider>
       );
@@ -340,10 +199,7 @@ describe('StreamingStatus daemon keep-alive (#9487)', () => {
     vi.useFakeTimers();
     try {
       mocks.streamingState = 'idle';
-      const container = render(
-        {},
-        { hasActivePrompt: true, showPhrase: false },
-      );
+      const container = render({}, { hasActivePrompt: true });
       const spinner = container.firstElementChild!.querySelector('span')!;
       const firstFrame = spinner.textContent;
       expect(firstFrame).not.toBe('');
@@ -367,7 +223,6 @@ it('restores background execution time and label during a silent tool call', () 
       hasActivePrompt: true,
       startedAt: now - 42_000,
       backgroundLabel: 'Explore',
-      showPhrase: false,
     },
   );
   expect(container.textContent).toContain('Processing Explore results');
@@ -434,12 +289,200 @@ describe('StreamingStatus response speed', () => {
 
 describe('StreamingStatus trailing slot', () => {
   it('renders the trailing control after the status metadata', () => {
-    pinPhraseSelection();
     const container = render(
       {},
       { trailing: <button type="button">game</button> },
     );
     const status = container.firstElementChild;
     expect(status?.lastElementChild?.textContent).toBe('game');
+  });
+});
+
+describe('StreamingStatus elapsed time localization', () => {
+  it.each([
+    ['en', 0, '0s'],
+    ['en', 52, '52s'],
+    ['en', 65, '1m 5s'],
+    ['en', 3723, '1h 2m 3s'],
+    ['zh-CN', 0, '0秒'],
+    ['zh-CN', 52, '52秒'],
+    ['zh-CN', 65, '1分5秒'],
+    ['zh-CN', 3723, '1小时2分3秒'],
+    ['zh-TW', 65, '1分5秒'],
+    ['zh-TW', 3723, '1小時2分3秒'],
+    ['ru', 65, '1 мин 5 с'],
+    ['ru', 3723, '1 ч 2 мин 3 с'],
+  ] as Array<[WebShellLanguage, number, string]>)(
+    'renders %s elapsed %is as %s',
+    (language, seconds, expected) => {
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const container = render(
+        {},
+        { startedAt: now - seconds * 1000 },
+        language,
+      );
+      expect(container.textContent).toContain(expected);
+    },
+  );
+
+  it('keeps the zh duration free of English unit suffixes', () => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const container = render({}, { startedAt: now - 65_000 }, 'zh-CN');
+    expect(container.textContent).toContain('1分5秒');
+    expect(container.textContent).not.toContain('1m');
+  });
+});
+
+describe('StreamingStatus token estimate', () => {
+  function stream(text: string): void {
+    mocks.blocks = [
+      {
+        id: 'reply',
+        kind: 'assistant',
+        text,
+        streaming: true,
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+    ];
+  }
+
+  it('explains the estimate derivation on hover without a visible marker', () => {
+    vi.useFakeTimers();
+    try {
+      stream('x'.repeat(80));
+      const container = render();
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(container.textContent).toContain('↓ 20 tokens');
+      expect(container.textContent).not.toContain('~');
+      const tokenSpan = container.querySelector('span[title]');
+      expect(tokenSpan?.textContent).toContain('20 tokens');
+      expect(tokenSpan?.getAttribute('title')).toBe(
+        'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('localizes the estimate tooltip', () => {
+    vi.useFakeTimers();
+    try {
+      stream('x'.repeat(80));
+      const container = render({}, {}, 'zh-CN');
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(
+        container.querySelector('span[title]')?.getAttribute('title'),
+      ).toBe('估算的输出 token，按流式字符折算，含工具参数与子代理用量。');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('exposes the estimate explanation to assistive tech outside the visible line', () => {
+    vi.useFakeTimers();
+    try {
+      stream('x'.repeat(80));
+      const container = render();
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      const tokenSpan = container.querySelector('span[title]');
+      const describedBy = tokenSpan?.getAttribute('aria-describedby');
+      expect(describedBy).toBeTruthy();
+      const description = document.getElementById(describedBy!);
+      expect(description?.textContent).toBe(
+        'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
+      );
+      // The description must not inflate the visible status line's text.
+      expect(container.firstElementChild?.contains(description)).toBe(false);
+      expect(container.firstElementChild?.textContent).not.toContain(
+        'Estimated output tokens',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('StreamingStatus cancel affordance', () => {
+  // The hint copy is pointer-independent by design (a coarse-pointer device
+  // may still have a hardware Esc), so these tests need no matchMedia stub.
+  it('renders the hint as a stop button that cancels on click', () => {
+    const onCancel = vi.fn();
+    const container = render({}, { onCancel });
+    const button = cancelButton(container);
+    expect(button.textContent).toBe('esc to cancel');
+    expect(button.disabled).toBe(false);
+    act(() => {
+      button.click();
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables the hint when no cancel callback is wired', () => {
+    const container = render();
+    expect(cancelButton(container).disabled).toBe(true);
+  });
+
+  it('switches to the confirm copy while the two-press cancel is armed', () => {
+    const container = render({}, { onCancel: vi.fn(), cancelArmed: true });
+    expect(cancelButton(container).textContent).toBe('Press Esc again to stop');
+  });
+
+  it('localizes the armed confirm copy', () => {
+    const container = render(
+      {},
+      { onCancel: vi.fn(), cancelArmed: true },
+      'zh-CN',
+    );
+    expect(cancelButton(container).textContent).toBe('再按一次 Esc 停止');
+  });
+
+  it('uses the explicit press-verb copy in Chinese', () => {
+    const container = render({}, { onCancel: vi.fn() }, 'zh-CN');
+    expect(cancelButton(container).textContent).toBe('按 Esc 取消');
+  });
+
+  it('keeps the armed confirm copy tappable (pointer-independent)', () => {
+    const onCancel = vi.fn();
+    const container = render({}, { onCancel, cancelArmed: true });
+    const button = cancelButton(container);
+    expect(button.textContent).toBe('Press Esc again to stop');
+    act(() => {
+      button.click();
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses the compatibility mousedown only for touch presses', () => {
+    const container = render({}, { onCancel: vi.fn() });
+    const button = cancelButton(container);
+    const touchPointer = new Event('pointerdown', { bubbles: true });
+    Object.defineProperty(touchPointer, 'pointerType', { value: 'touch' });
+    button.dispatchEvent(touchPointer);
+    const touchMouse = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(touchMouse);
+    expect(touchMouse.defaultPrevented).toBe(true);
+
+    const mousePointer = new Event('pointerdown', { bubbles: true });
+    Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });
+    button.dispatchEvent(mousePointer);
+    const realMouse = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(realMouse);
+    expect(realMouse.defaultPrevented).toBe(false);
   });
 });

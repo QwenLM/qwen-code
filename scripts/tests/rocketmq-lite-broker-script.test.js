@@ -68,13 +68,15 @@ if [ -n "\${FAKE_ADMIN_REFUSE:-}" ] && [[ " $* " == *" \${FAKE_ADMIN_REFUSE} "* 
   exit 0
 fi
 topic=""
+group=""
 previous=""
 for arg in "$@"; do
   [ "\${previous}" != "-t" ] || topic="\${arg}"
+  [ "\${previous}" != "-g" ] || group="\${arg}"
   previous="\${arg}"
 done
 echo "create success."
-echo "topicName=\${topic} $*"
+echo "topicName=\${topic} groupName=\${group} $*"
 `;
 
 async function freePorts(count) {
@@ -278,8 +280,26 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
     expect(result.stderr).toContain(
       'stopping what it started: proxy broker namesrv',
     );
-    for (const port of ports) expect(await isFree(port)).toBe(true);
+    // A bind probe races the just-killed listener's socket release on a
+    // shared host; check the listener the way the script does.
+    for (const port of ports) {
+      expect(await waitForNoListener(port)).toBe(true);
+    }
     expect(pidFiles()).toEqual([]);
+  }, 200_000);
+
+  it('provisions the configured GC delay topic and ordinary group', () => {
+    const result = run('start', {
+      RMQ_DELAY_TOPIC: 'qwen-gc-fixture-delay',
+      RMQ_DELAY_GROUP: 'qwen-gc-fixture-workers',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(
+      'created DELAY topic qwen-gc-fixture-delay',
+    );
+    expect(result.stderr).toContain(
+      'created ordinary group qwen-gc-fixture-workers',
+    );
   }, 200_000);
 
   it('leaves a running cluster alone when a second start fails, and stop stops it', async () => {
@@ -303,7 +323,10 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
       RMQ_PROXY_GRPC_PORT: '1',
     });
     expect(stopped.status).toBe(0);
-    for (const port of ports) expect(await isFree(port)).toBe(true);
+    // As above, wait for the listener instead of probing with a fresh bind.
+    for (const port of ports) {
+      expect(await waitForNoListener(port)).toBe(true);
+    }
     expect(pidFiles()).toEqual([]);
   }, 200_000);
 
@@ -311,6 +334,20 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
     const chosen = choosePorts();
     const parked = parkedPorts(chosen);
     expect(existsSync(chosen.RMQ_HOLDER_DIR)).toBe(true);
+
+    const linuxPortRange = '/proc/sys/net/ipv4/ip_local_port_range';
+    if (process.platform === 'linux' && existsSync(linuxPortRange)) {
+      const [first, last] = readFileSync(linuxPortRange, 'utf8')
+        .trim()
+        .split(/\s+/)
+        .map(Number);
+      if (first - 2 - 1026 >= 5 || 65534 - (last + 3) >= 5) {
+        const broker = Number(chosen.RMQ_BROKER_PORT);
+        for (const port of [...parked, broker - 2, broker + 1]) {
+          expect(port < first || port > last).toBe(true);
+        }
+      }
+    }
 
     // start consumes the chooser's holder records exactly as the workflow
     // lane does; a record its `read` cannot parse aborts the start here.

@@ -12,6 +12,30 @@ on:
     branches:
       - 'main'
       - 'feat/e2e/**'
+    # Both push branches share the filter. Keep Markdown outside known
+    # documentation paths eligible because builds and tests read it as input.
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!*.md'
+      - '!packages/*/README.md'
+      - '!packages/managed-agent-server/**'
+      - '!packages/sdk-java/**'
+      - '!packages/sdk-python/**'
+      - '!packages/mobile-shell/**'
+      - '!packages/mobile-mcp/**'
+      - '!packages/cua-driver/**'
+      - '!packages/desktop/**'
+      - '!packages/vscode-ide-companion/**'
+      # Web Shell calls this during the E2E build.
+      - 'packages/vscode-ide-companion/scripts/generate-notices.js'
+      - '!packages/chrome-extension/**'
+      - '!packages/live-host/**'
+      - '!scripts/tests/**'
+      - '!.github/ISSUE_TEMPLATE/**'
+      - '!.github/CODEOWNERS'
+      - '!.github/dependabot.yml'
+      - '!.github/pull_request_template.md'
   schedule:
     - cron: '0 4 * * *' # nightly full regression (~04:00 UTC), guaranteed signal
   workflow_dispatch:
@@ -33,12 +57,12 @@ jobs:
   # rebuilding one commit than testing it. The outputs are platform-
   # independent JavaScript (native modules come from each leg's own
   # `npm ci`), so one job builds once and every leg downloads the result.
-  # The build shares the legs' pool-first routing: hosted ubuntu jobs sat
-  # queued for hours while the pool idled (2026-10-28), and one build per
-  # push adds no measurable pool load. The OpenTUI interactive leg is still
-  # hosted-pinned, so a run can still wait on hosted capacity for that leg —
-  # pool routing takes the wait off the critical first step, it does not
-  # remove every hosted dependency. See .github/scripts/e2e-build-pack.sh.
+  # The build and the Linux legs (including e2e-interactive-opentui) share the
+  # pool-first ecs-qwen routing: hosted ubuntu jobs sat queued for hours while
+  # the pool idled (2026-10-28), and every trigger in this workflow is a
+  # trusted repo context (push, schedule, dispatch). Only macOS and nightly
+  # hosted-only legs still wait on hosted capacity. See
+  # .github/scripts/e2e-build-pack.sh.
   build:
     name: 'Build for E2E'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
@@ -64,6 +88,20 @@ jobs:
             fi
           fi
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+
+      # The heal above fixes permissions, not index state. A previous pool job
+      # can leave a sparse index behind, and checkout's clean/reset skip the
+      # sparse-excluded paths (they keep the skip-worktree bit). The
+      # `sparse-checkout disable` that follows then aborts on those leftovers
+      # with "not uptodate; will not remove from working tree" and leaves the
+      # tree half populated: run 43010833061 lost the sandbox:docker leg that
+      # way, with no .github/actions/self-hosted-node on disk. Dropping .git
+      # forces a fresh clone — the same reset ci.yml runs before every pool
+      # checkout.
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
 
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -205,7 +243,7 @@ jobs:
           echo "::warning::Upload build artifact failed its first attempt and the retry absorbed it — count this toward the #11364 upload-stall recurrence threshold."
 
   e2e-test-linux:
-    name: "E2E Test (Linux) - ${{ matrix.sandbox }} - shard ${{ matrix.shard }}${{ matrix.agent-loop == 'unified' && ' - unified agent loop' || '' }}"
+    name: "E2E Test (Linux) - ${{ matrix.sandbox }} - shard ${{ matrix.shard }}${{ matrix.agent-loop == 'unified' && ' - unified agent loop' || matrix.agent-loop == 'kernel' && ' - event-bus kernel' || '' }}"
     # Persistent ECS pool with hosted fallback: every trigger here is a
     # trusted context (push to in-repo branches, the nightly schedule, and
     # manual dispatch — no pull_request trigger), and the six-shard matrix
@@ -240,15 +278,18 @@ jobs:
           - '1/1'
         node-version:
           - '22.x'
-        # The nightly and on-demand runs add a sandbox:none leg with
-        # experimental.unifiedAgentLoop on, the scheduled signal each surface
-        # needs before its default changes (#15327). Pushes keep one leg per
+        # The nightly and on-demand runs add sandbox:none legs with the loop
+        # switches on, the scheduled signals each surface needs before its
+        # defaults change: `unified` (experimental.unifiedAgentLoop, #15327)
+        # and `kernel` (both switches, #17045). Pushes keep one leg per
         # sandbox.
         agent-loop: >-
-          ${{ fromJSON(github.event_name == 'push' && '["current"]' || '["current","unified"]') }}
+          ${{ fromJSON(github.event_name == 'push' && '["current"]' || '["current","unified","kernel"]') }}
         exclude:
           - sandbox: 'sandbox:docker'
             agent-loop: 'unified'
+          - sandbox: 'sandbox:docker'
+            agent-loop: 'kernel'
     steps:
       # The sandbox:none retry gate below budgets against the whole 60-minute
       # job, not just the test step — setup spent ~29 of those minutes on two
@@ -291,6 +332,15 @@ jobs:
             fi
           fi
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+
+      # Same reason as the build job above: a leftover sparse index makes
+      # checkout's clean/reset skip the excluded paths, and the
+      # `sparse-checkout disable` that follows aborts on them and leaves the
+      # tree without .github/, so every local action below fails to resolve.
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
 
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -436,9 +486,14 @@ jobs:
           # commands below override its one-fork default for this job.
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
           QWEN_SANDBOX: "${{ matrix.sandbox == 'sandbox:docker' && 'docker' || 'false' }}"
-          # Read by Config.isUnifiedAgentLoopEnabled in every CLI the tests
-          # spawn; the parity suites still set it per run themselves.
-          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: "${{ matrix.agent-loop == 'unified' && '1' || '' }}"
+          # Read by Config.isUnifiedAgentLoopEnabled and
+          # Config.isEventBusAgentLoopEnabled in every CLI the tests spawn;
+          # both override in either direction, so each leg pins its arm with a
+          # concrete value instead of relying on the experimental default.
+          # InteractiveSession forwards these into inheritEnv:false children,
+          # so the parity suites pin both arms explicitly to override them.
+          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: "${{ matrix.agent-loop != 'current' && '1' || '0' }}"
+          QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: "${{ matrix.agent-loop == 'kernel' && '1' || '0' }}"
           BUILD_SANDBOX_FLAGS: '--label org.qwen-code.ci.sandbox=true'
           SANDBOX_FLAGS: '--label org.qwen-code.ci.owner=${E2E_CONTAINER_OWNER}'
         run: |-
@@ -592,8 +647,10 @@ jobs:
         run: 'npx cross-env QWEN_E2E_RENDERER=ink VERBOSE=true KEEP_OUTPUT=true QWEN_SANDBOX=false vitest run --root ./integration-tests --exclude "**/interactive/cron-interactive.test.ts" --exclude "**/channel-plugin.test.ts" --exclude "**/chat-transcript-document.test.ts" --shard="${{ matrix.shard }}"'
 
   e2e-interactive-opentui:
-    name: 'E2E Interactive - OpenTUI renderer (bun)'
-    runs-on: 'ubuntu-latest'
+    name: "E2E Interactive - OpenTUI renderer (bun)${{ matrix.agent-loop == 'unified' && ' - unified agent loop' || matrix.agent-loop == 'kernel' && ' - event-bus kernel' || '' }}"
+    # Shares build / e2e-test-linux's pool-first routing: every trigger is a
+    # trusted repo context (push, schedule, dispatch) and fork PRs are skipped.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # Same rationale as e2e-test-linux: a wedged run must free the runner.
     timeout-minutes: 60
     # Skip on fork PRs (no secrets) — see e2e-test-linux above.
@@ -601,11 +658,43 @@ jobs:
       - 'build'
     if: |-
       ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    strategy:
+      # One failing loop arm must not cancel the others (#17045).
+      fail-fast: false
+      matrix:
+        # Same loop arms as e2e-test-linux: pushes keep the current loop
+        # only; nightly and on-demand runs add the shared-loop and kernel
+        # legs. The renderer stays pinned to opentui by the run command.
+        agent-loop: >-
+          ${{ fromJSON(github.event_name == 'push' && '["current"]' || '["current","unified","kernel"]') }}
     steps:
+      - name: 'Restore workspace ownership'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          set -uo pipefail
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+          if [ "$RUNNER_UID" != "0" ]; then
+            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
+            # The docker leg's host-side locks live in the runner's home: a
+            # root-owned leftover under ~/.cache/qwen-code-ci fails every
+            # `exec 9>` against them with EACCES before a test runs (#11990).
+            if [ -d "${HOME}/.cache/qwen-code-ci" ]; then
+              chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" || echo "::warning::could not restore CI cache ownership; docker sandbox locks may stay unreadable"
+            fi
+          fi
+          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
+
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
 
-      - name: 'Set up Node.js'
+      - name: 'Set up Node.js (hosted)'
+        if: "${{ runner.environment == 'github-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version-file: '.nvmrc'
@@ -615,6 +704,19 @@ jobs:
       - name: 'Cache pnpm store (hosted)'
         if: "${{ runner.environment == 'github-hosted' }}"
         uses: './.github/actions/pnpm-store-cache'
+
+      - name: 'Use pre-installed Node.js (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        uses: './.github/actions/self-hosted-node'
+
+      - name: 'Configure persistent npm cache (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          cache_dir="${HOME}/.cache/qwen-code/npm"
+          mkdir -p "${cache_dir}"
+          echo "NPM_CONFIG_CACHE=${cache_dir}" >> "${GITHUB_ENV}"
+          echo "Using persistent npm cache at ${cache_dir}"
+          du -sh "${cache_dir}" 2>/dev/null || true
 
       # The opentui renderer leg runs the CLI bundle under bun: the locked
       # @opentui/core loads its native renderer through bun:ffi, and the CI
@@ -636,6 +738,10 @@ jobs:
           npm config set fetch-retry-maxtimeout 120000
           npm config set fetch-retries 5
           npm config set fetch-timeout 300000
+
+      - name: 'Disk floor gate (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
 
       - name: 'Install dependencies'
         env:
@@ -709,6 +815,11 @@ jobs:
           OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
           KEEP_OUTPUT: 'true'
           VERBOSE: 'true'
+          # Same mapping as e2e-test-linux: InteractiveSession forwards these
+          # into inheritEnv:false children, so the parity suites pin both arms
+          # explicitly to override them.
+          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: "${{ matrix.agent-loop != 'current' && '1' || '0' }}"
+          QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: "${{ matrix.agent-loop == 'kernel' && '1' || '0' }}"
         run: |-
           npx cross-env QWEN_E2E_RENDERER=opentui QWEN_SANDBOX=false vitest run --root ./integration-tests interactive --exclude '**/interactive/cron-interactive.test.ts' --exclude '**/channel-plugin.test.ts'
 

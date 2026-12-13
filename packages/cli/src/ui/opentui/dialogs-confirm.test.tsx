@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => {
           {
             ...(key === undefined ? null : { key }),
             ...(bg === undefined ? null : { 'data-bg': bg }),
+            'data-id': (config as { id?: string } | null)?.id,
           },
           children,
         );
@@ -112,6 +113,7 @@ import {
   OpenTuiProjectHooksApprovalDialog,
   OpenTuiToolConfirmation,
 } from './dialogs-confirm.js';
+import { setLanguageAsync } from '../../i18n/index.js';
 import {
   layoutProjectHooksLines,
   PROJECT_HOOKS_DIALOG_DESCRIPTION,
@@ -139,7 +141,11 @@ const execDetails = (
 });
 
 const askDetails = (
-  options?: Array<{ label: string; description: string }>,
+  options?: Array<{
+    label: string;
+    description: string;
+    recommended?: boolean;
+  }>,
   onConfirm: (
     outcome: ToolConfirmationOutcome,
     payload?: ToolConfirmationPayload,
@@ -463,6 +469,137 @@ describe('OpenTuiToolConfirmation', () => {
         />,
       ).container;
     }
+
+    it('provides selected state and decorative markers from actual question chips', () => {
+      const details = multiAskDetails(async () => {});
+      if (details.type === 'ask_user_question')
+        details.questions[0].header = '▸ Deploy';
+      const container = mount(details);
+      const first = container.querySelector(
+        '[data-id="screen-reader-selected-question-tab"]',
+      );
+      expect(first?.textContent).toContain('▸ ▸ Deploy');
+      press({ name: 'right', sequence: '' });
+      expect(first?.getAttribute('data-id')).toBe(
+        'screen-reader-unselected-question-tab',
+      );
+      expect(first?.textContent?.trim()).toBe('▸ Deploy');
+      expect(
+        container.querySelector(
+          '[data-id="screen-reader-selected-question-tab"]',
+        )?.textContent,
+      ).toContain('▸ Region');
+      press({ name: 'right', sequence: '' });
+      press({ name: 'right', sequence: '' });
+      const submit = container.querySelector(
+        '[data-id="screen-reader-selected-submit-tab"]',
+      );
+      expect(submit?.textContent).toBe('▸ Submit');
+      press({ name: 'left', sequence: '' });
+      expect(submit?.getAttribute('data-id')).toBe(
+        'screen-reader-unselected-submit-tab',
+      );
+      expect(submit?.textContent?.trim()).toBe('Submit');
+    });
+
+    it('renders one localized marker on the option row and keeps the raw answer', async () => {
+      await setLanguageAsync('zh');
+      try {
+        const answers: ToolConfirmationPayload[] = [];
+        const details = askDetails(
+          [
+            {
+              label: 'PostgreSQL (Recommended)',
+              description: 'relational',
+              recommended: true,
+            },
+            { label: 'SQLite', description: 'embedded' },
+          ],
+          async (_outcome, payload) => {
+            if (payload) answers.push(payload);
+          },
+        );
+        const container = mount(details);
+        const text = container.textContent ?? '';
+        expect(text).toContain('PostgreSQL（推荐）');
+        expect(text).not.toContain('(Recommended)');
+
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {});
+        expect(answers).toEqual([
+          { answers: { 0: 'PostgreSQL (Recommended)' } },
+        ]);
+      } finally {
+        await setLanguageAsync('en');
+      }
+    });
+
+    it('decorates comma-bearing recommended options and leaves coinciding custom text undecorated in the review tab', async () => {
+      await setLanguageAsync('zh');
+      vi.useFakeTimers();
+      try {
+        const answers: ToolConfirmationPayload[] = [];
+        const details: ToolCallConfirmationDetails = {
+          type: 'ask_user_question',
+          title: 'Please answer the following questions:',
+          questions: [
+            {
+              header: 'API',
+              question: 'Pick protocol',
+              multiSelect: true,
+              options: [
+                {
+                  label: 'API, v2',
+                  description: 'v2 API',
+                  recommended: true,
+                },
+                { label: 'gRPC', description: 'gRPC' },
+              ],
+            },
+            {
+              header: 'Policy',
+              question: 'Pick policy',
+              multiSelect: false,
+              options: [
+                { label: 'A', description: 'default', recommended: true },
+                { label: 'B', description: 'alt' },
+              ],
+            },
+          ],
+          onConfirm: async (_outcome, payload) => {
+            if (payload) answers.push(payload);
+          },
+        };
+        const container = mount(details);
+        // Q1 multi-select: select "API, v2" + "gRPC"
+        press({ name: 'space', sequence: ' ' });
+        press({ name: 'down', sequence: '' });
+        press({ name: 'space', sequence: ' ' });
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {
+          vi.advanceTimersByTime(200);
+        });
+        // Q2 single-select: move to custom row and type "A" (exact match to recommended option 1)
+        press({ name: 'down', sequence: '' });
+        press({ name: 'down', sequence: '' });
+        typeChars('A');
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {
+          vi.advanceTimersByTime(200);
+        });
+        const reviewText = container.textContent ?? '';
+        expect(reviewText).toContain('API: API, v2（推荐）, gRPC');
+        expect(reviewText).toContain('Policy: A');
+        expect(reviewText).not.toContain('Policy: A（推荐）');
+
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {});
+        expect(answers).toEqual([{ answers: { 0: 'API, v2, gRPC', 1: 'A' } }]);
+      } finally {
+        vi.useRealTimers();
+        await setLanguageAsync('en');
+      }
+    });
 
     function typeChars(text: string) {
       for (const char of text) press({ name: char, sequence: char });

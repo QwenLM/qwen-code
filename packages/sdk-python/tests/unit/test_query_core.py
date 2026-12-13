@@ -835,23 +835,69 @@ def test_fork_session_generates_new_session_id() -> None:
     )
 
 
-def test_fork_session_uses_explicit_session_id() -> None:
-    """fork_session=True with session_id should use the explicit ID."""
+def test_fork_session_rejects_explicit_session_id() -> None:
+    """fork_session=True must reject an explicit destination session_id."""
+    from qwen_code_sdk.errors import ValidationError
     from qwen_code_sdk.query import query as query_factory
 
     resume_id = VALID_UUID
     fork_id = "234e5678-e89b-12d3-a456-426614174001"
-    q = query_factory(
-        prompt="hello",
+    with pytest.raises(
+        ValidationError, match="Cannot use session_id with fork_session"
+    ):
+        query_factory(
+            prompt="hello",
+            options=QueryOptions(
+                fork_session=True,
+                resume=resume_id,
+                session_id=fork_id,
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_fork_session_updates_session_id_from_cli_message() -> None:
+    """fork_session=True adopts the CLI-assigned forked session ID on first message."""
+    transport = FakeTransport()
+    cli_fork_id = "345e6789-e89b-12d3-a456-426614174002"
+    q = Query(
+        transport=transport,  # type: ignore[arg-type]
         options=QueryOptions(
             fork_session=True,
-            resume=resume_id,
-            session_id=fork_id,
+            resume=VALID_UUID,
+            timeout=TimeoutOptions(
+                can_use_tool=0.05,
+                control_request=0.05,
+                stream_close=0.05,
+            ),
         ),
+        prompt="hello",
+        session_id="234e5678-e89b-12d3-a456-426614174001",
     )
-
-    assert q.get_session_id() == fork_id
-    assert q.get_session_id() != resume_id
+    await q._ensure_started()
+    init_request = await _wait_for_request(transport, "initialize")
+    transport.push(
+        {
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": init_request["request_id"],
+                "response": {},
+            },
+        }
+    )
+    transport.push(
+        {
+            "type": "system",
+            "subtype": "init",
+            "uuid": cli_fork_id,
+            "session_id": cli_fork_id,
+        }
+    )
+    msg = await asyncio.wait_for(anext(q), timeout=1.0)
+    assert msg["session_id"] == cli_fork_id
+    assert q.get_session_id() == cli_fork_id
+    await q.close()
 
 
 def test_fork_session_unlocks_session_id() -> None:

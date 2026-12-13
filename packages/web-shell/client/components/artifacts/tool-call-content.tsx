@@ -9,9 +9,13 @@ import type { DaemonToolTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall } from '../../adapters/types';
 import {
+  capEscapedText,
   extractText,
+  getExecSource,
   isShellToolName,
+  MAX_TOOL_PAYLOAD_LENGTH,
   sanitizeControlChars,
+  stringifyValue,
   truncateText,
 } from '../messages/toolFormatting';
 import { extractDiff, fencedCodeBlock } from '../messages/ToolGroup';
@@ -20,44 +24,39 @@ import { parseShellLiveOutput } from '../messages/tools/shellLiveOutput';
 import styles from './tool-call-content.module.css';
 
 /** The longest stretch of one argument or result put in the DOM by default. */
-export const MAX_DETAIL_LENGTH = 4000;
+export const MAX_DETAIL_LENGTH = MAX_TOOL_PAYLOAD_LENGTH;
+
+export { stringifyValue };
 
 const EDIT_TOOL = /^(edit|editfile|write|write_file|writefile)$/;
 
-export function stringifyValue(value: unknown): string {
-  if (value === undefined || value === null) return '';
-  const text = typeof value === 'string' ? value : safeJson(value);
-  return text.trim();
-}
-
-function safeJson(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-/** Valid JSON renders as a code block; anything else stays plain text. */
+/**
+ * Valid JSON renders as a code block, an explicit language renders as that
+ * code; anything else stays plain text.
+ */
 export function ToolCallDetail({
   text,
   limit = MAX_DETAIL_LENGTH,
+  language,
 }: {
   text: string;
   limit?: number;
+  language?: string;
 }) {
   const json = useMemo(() => {
+    if (language !== undefined) return undefined;
     try {
       JSON.parse(text);
       return text;
     } catch {
       return undefined;
     }
-  }, [text]);
-  const displayed = truncateText(json ?? text, limit);
-  return json !== undefined ? (
+  }, [text, language]);
+  const displayed = capEscapedText(json ?? text, limit);
+  const fenceLanguage = language ?? (json !== undefined ? 'json' : undefined);
+  return fenceLanguage !== undefined ? (
     <div className={styles.json}>
-      <Markdown content={fencedCodeBlock('json', displayed)} />
+      <Markdown content={fencedCodeBlock(fenceLanguage, displayed)} />
     </div>
   ) : (
     <pre className={styles.detailBody}>{displayed}</pre>
@@ -118,7 +117,8 @@ export function shellDetails(tool: ACPToolCall) {
 
 /**
  * What a tool call's arguments and result read as: a shell call as its command
- * and output, an edit or write as its diff, anything else as recorded.
+ * and output, an edit or write as its diff, an exec call as its JavaScript
+ * source, anything else as recorded.
  */
 export function toolCallContent(
   tool: ACPToolCall,
@@ -128,10 +128,13 @@ export function toolCallContent(
     ? extractDiff(tool)
     : '';
   const shell = isShellToolName(tool.toolName) ? shellDetails(tool) : undefined;
+  const execSource = getExecSource(tool);
   return {
     diff,
     shell,
-    argumentsText: shell ? shell.command : stringifyValue(block.rawInput),
+    argumentsText:
+      execSource ?? (shell ? shell.command : stringifyValue(block.rawInput)),
+    argumentsLanguage: execSource !== undefined ? 'javascript' : undefined,
     resultText: diff
       ? ''
       : shell

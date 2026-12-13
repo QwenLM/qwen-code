@@ -1,4 +1,5 @@
 .content {
+  unicode-bidi: plaintext;
   font-size: 14px;
   line-height: 1.6;
   color: var(--foreground);
@@ -27,7 +28,7 @@
 .content strong,
 .content b {
   color: var(--foreground);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .content h1,
@@ -38,30 +39,27 @@
 .content h6 {
   margin-bottom: 0.75rem;
   color: var(--foreground);
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.35;
 }
 
 .content h1 {
   margin-top: 1.5rem;
-  font-size: 18px;
 }
 
 .content h2 {
   margin-top: 1.25rem;
-  font-size: 16px;
 }
 
 .content h3 {
   margin-top: 1rem;
-  font-size: 15px;
 }
 
 .content h4,
 .content h5,
 .content h6 {
   margin-top: 0.75rem;
-  font-size: 14px;
 }
 
 .content h5,
@@ -76,7 +74,7 @@
 .content ul,
 .content ol {
   margin: 0.5rem 0 1rem;
-  padding-left: 1.5rem;
+  padding-inline-start: 1.5rem;
   list-style-position: outside;
 }
 
@@ -85,12 +83,16 @@
 }
 
 .content ol {
-  padding-left: 2.25rem;
+  padding-inline-start: 2.25rem;
   list-style-type: decimal;
 }
 
 .content li {
   margin-bottom: 0.5rem;
+}
+
+.content li:last-child {
+  margin-bottom: 0;
 }
 
 .content li > p:first-child {
@@ -107,11 +109,11 @@
 .content li > ol {
   margin-top: 0.25rem;
   margin-bottom: 0.25rem;
-  padding-left: 1rem;
+  padding-inline-start: 1rem;
 }
 
 .content li > ol {
-  padding-left: 1.75rem;
+  padding-inline-start: 1.75rem;
 }
 
 .content li::marker {
@@ -120,8 +122,8 @@
 
 .content blockquote {
   margin: 1.5rem 0;
-  padding-left: 0.5rem;
-  border-left: 2px solid var(--border);
+  padding-inline-start: 0.5rem;
+  border-inline-start: 2px solid var(--border);
   color: var(--muted-foreground);
   font-style: normal;
 }
@@ -133,6 +135,7 @@
 }
 
 .inlineCode {
+  unicode-bidi: isolate;
   font-family: var(--font-mono);
   font-size: 0.9em;
   font-weight: 500;
@@ -174,7 +177,7 @@
 .table td {
   border: 1px solid var(--border);
   padding: 0.6rem 0.5rem;
-  text-align: left;
+  text-align: start;
   vertical-align: top;
 }
 
@@ -190,6 +193,23 @@
   border-radius: 4px;
   margin: 1.5rem 0;
   display: block;
+}
+
+.imageFallback {
+  display: inline-block;
+  max-width: 100%;
+  margin: 1.5rem 0;
+  padding: 4px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+  user-select: text;
+  unicode-bidi: plaintext;
 }
 
 .codeBlock {
@@ -242,6 +262,7 @@
 }
 
 .codeBlockContent {
+  unicode-bidi: plaintext;
   max-width: 100%;
   max-height: none;
   padding: 8px 12px;
@@ -254,6 +275,7 @@
 }
 
 .codeBlockContent pre {
+  unicode-bidi: plaintext;
   margin: 0;
 }
 
@@ -274,6 +296,7 @@
 }
 
 .codeBlockContent :global(.shiki) code {
+  unicode-bidi: plaintext;
   display: block;
   white-space: pre-wrap;
   word-break: break-word;

@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import type {
   JavaAgentEvent,
   JavaAgentSession,
@@ -243,6 +243,38 @@ async function expectScrollableTranscript(page: Page) {
     });
 }
 
+test('Managed transcript matches composer edges across viewport widths @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  const fixture = await installManagedScenario(page, testInfo);
+  const pane = page.getByRole('region', { name: 'Managed conversation' });
+  const message = pane
+    .locator('[data-web-shell-message-row]')
+    .filter({ hasText: 'Paragraph 0:' });
+  const composer = pane.locator('[data-web-shell-composer]');
+  await expect(message).toBeVisible();
+  await expect(composer).toBeVisible();
+
+  for (const width of [1000, 1116, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect
+      .poll(async () => {
+        const messageBox = await message.boundingBox();
+        const composerBox = await composer.boundingBox();
+        if (!messageBox || !composerBox) return Infinity;
+        return Math.max(
+          Math.abs(messageBox.x - composerBox.x),
+          Math.abs(
+            messageBox.x + messageBox.width - composerBox.x - composerBox.width,
+          ),
+        );
+      })
+      .toBeLessThanOrEqual(1);
+  }
+  expect(fixture.errors).toEqual([]);
+});
+
 test('Managed progress stays visible through a long transcript and live thought/tool events @smoke', async ({
   page,
 }, testInfo) => {
@@ -270,8 +302,13 @@ test('Managed progress stays visible through a long transcript and live thought/
   await expect(
     page
       .getByRole('region', { name: 'Managed conversation' })
-      .getByRole('button', { name: 'esc to cancel', exact: true }),
+      .locator('[data-web-shell-composer-submit]'),
   ).toBeEnabled();
+  await expect(
+    page
+      .getByRole('region', { name: 'Managed conversation' })
+      .locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   await expect(page.locator('[data-managed-progress]')).toContainText(
     /[1-9]\d*s elapsed/,
   );
@@ -324,12 +361,20 @@ test('Managed tool details load only after expansion and remain readable after r
     input: { file_path: '/tmp/example.diff' },
     output:
       'Hosted file tools require file_path relative to the saved Session working directory.',
+    inputStatus: 'available',
+    error: null,
     truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
   });
   fixture.toolDetails.set('item-saved-shell', {
     input: { command: "printf 'saved shell output'", directory: 'src' },
     output: 'saved shell output\nExit Code: 0',
+    inputStatus: 'available',
+    error: null,
     truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
   });
   await fixture.emit('item.tool_call.updated', {
     itemId: 'item-saved-read',
@@ -413,7 +458,11 @@ for (const scenario of [
     fixture.toolDetails.set('item-structured-shell', {
       input: { command: 'synthetic command' },
       output: 'legacy display text',
+      inputStatus: 'available',
+      error: null,
       truncated: false,
+      resultStatus: 'available',
+      mediaOmitted: false,
       shellResult: {
         type: 'shell_result',
         version: 1,
@@ -489,7 +538,11 @@ test('Managed details distinguish saved empty output from unavailable output @sm
   fixture.toolDetails.set('item-empty-shell', {
     input: { command: 'true' },
     output: '',
+    inputStatus: 'available',
+    error: null,
     truncated: false,
+    resultStatus: 'available',
+    mediaOmitted: false,
   });
   await fixture.emit('item.tool_call.updated', {
     itemId: 'item-empty-shell',
@@ -595,7 +648,7 @@ test('Managed cancellation waits for settlement before continuing the same sessi
   await fixture.waitForCurrentStream();
   await page
     .getByRole('region', { name: 'Managed conversation' })
-    .getByRole('button', { name: 'esc to cancel', exact: true })
+    .locator('[data-web-shell-composer-submit]')
     .click();
   await fixture.waitForCurrentStream();
   // waitForCurrentStream can pass on the still-running turn's stale cursor
@@ -664,17 +717,19 @@ test('a permanently failing pending create exposes a discard path @smoke', async
     .click();
 
   await expect(
-    page.getByText('The previous message was not confirmed as submitted', {
-      exact: false,
-    }),
+    page
+      .locator('[data-web-shell-message-list] pre')
+      .filter({ hasText: 'permanent failure' }),
   ).toBeVisible();
   await expect(composer).toHaveAttribute('contenteditable', 'false');
 
+  // Retry alone cannot resolve a permanent failure, so the conversation also
+  // offers Discard: it is the only way back to the single copy of the draft.
   await page.getByRole('button', { name: 'Discard this request' }).click();
   await expect(
-    page.getByText('The previous message was not confirmed as submitted', {
-      exact: false,
-    }),
+    page
+      .locator('[data-web-shell-message-list] pre')
+      .filter({ hasText: 'permanent failure' }),
   ).toBeHidden();
   await expect(composer).toHaveAttribute('contenteditable', 'true');
   await expect(composer).toHaveText('Fragile draft');

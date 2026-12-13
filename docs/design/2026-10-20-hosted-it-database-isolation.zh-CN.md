@@ -4,8 +4,8 @@
 
 ## 问题
 
-`hosted-harness-mysql` profile 在一个 Failsafe fork 中顺序运行 `Hosted*IT`
-类，共用一个临时 MySQL schema。测试类虽然关闭了自己的 Spring context，持久化行却仍然存在。
+`hosted-harness-mysql` profile 在每个 Failsafe fork 内顺序运行 `Hosted*IT` 类。
+每个 fork 使用一个临时 MySQL schema。测试类虽然关闭了自己的 Spring context，持久化行却仍然存在。
 下一个类的恢复协调器因此会发现之前测试类的 operation 和 Turn。它们的 Runtime 凭据与
 Workspace 挂载属于另一个 fixture，恢复无法完成。见 [#14850](https://github.com/QwenLM/qwen-code/issues/14850)。
 
@@ -32,8 +32,23 @@ context 和子进程。extension 跳过嵌套类 context，且不会在测试方
 行都会删除，包括 Session、Turn、operation、Broker 和自动化状态。无关表保持原样。
 
 统一的类初始化入口避免了每个 fixture 都要手动调用清理，也避免了为每个类创建新 catalog
-并重复执行 schema 迁移。此方案依赖顺序执行和现有资源 teardown。不支持其他测试进程共用该数据库。
-如果将来需要类级并行，必须改为使用独立 catalog。
+并重复执行 schema 迁移。此方案依赖顺序执行和现有资源 teardown。每个并行 job 需要独立的数据库和进程资源。
+
+## CI 分片
+
+SDK Java 工作流将 Hosted MySQL 分为 Workspace、Runtime 与 Session Relay、Workflow 与 Extensions
+三个 job。将最初清单中 35 个类的[成功基线](https://github.com/QwenLM/qwen-code/actions/runs/47022279235)
+记录用于回放，估算这三组的 Failsafe 执行时间分别约为 41、38 和 43 分钟。估算未计入 job 初始化、排队和附加门禁。
+
+每个 job 都校验分片清单将每个 Hosted IT 源文件恰好分配一次。报告检查脚本先生成精确到类的
+选择器，再校验 Failsafe XML 中记录了同一个选择器且完整执行当前分片，并拒绝其他选择器和测试失败。
+三个 job 均成功时，可复用工作流才成功。对于早于分片清单的不可变发布 ref，Workspace job
+运行原有完整套件。
+
+每片使用自己的 MySQL 容器、宿主机端口和 cgroup。Workspace job 检查延迟报告并运行 O4 门禁，
+Runtime 与 Session Relay job 运行 Broker 故障门禁，Workflow 与 Extensions job 运行 Hosted
+准入门禁。准备步骤成功时，Hosted 验证失败后附加门禁仍会运行。各 job 在附加 Maven clean
+清除 Hosted 报告前上传这些报告。
 
 ## 验证与验收
 
@@ -41,4 +56,5 @@ context 和子进程。extension 跳过嵌套类 context，且不会在测试方
   重复运行时，每个恢复扫描都必须只返回当前类的租户。
 - 回归覆盖必须检查 operation 和 Turn 的清理、Flyway 历史及 schema 校验的保留，以及类内状态的保留。
 - 验证 profile 会自动启用 extension 并保持顺序执行。运行模块验证和 CI profile 契约测试。
+- 在同一源码版本上，将汇总后的 Failsafe 类、用例和跳过项与未分片套件逐项对比，并检查每个附加门禁各运行一次。
 - 完整 Linux/cgroup Hosted 故障测试仍需由 CI 验证；macOS 上的 MySQL 回归不能证明这些进程恢复保证。
