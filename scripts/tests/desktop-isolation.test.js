@@ -749,4 +749,15 @@ fi`,
       }
     },
   );
+
+  it('uses a blobless checkout in prepare so self-hosted ECS runners do not time out fetching historical blobs', () => {
+    const checkout = release.jobs.prepare.steps.find((step) =>
+      String(step.uses ?? '').startsWith('actions/checkout@'),
+    );
+    expect(checkout).toBeDefined();
+    expect(checkout.with).toMatchObject({
+      'fetch-depth': 0,
+      filter: 'blob:none',
+    });
+  });
 });
