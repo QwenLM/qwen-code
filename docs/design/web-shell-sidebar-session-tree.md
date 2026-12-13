@@ -397,9 +397,11 @@ without offering navigation.
   both surfaces resolve the same primary navigation target after
   normalization.
 - While the optional current-summary argument is unavailable but a valid
-  cached child carries lineage, its connection cwd is preserved for uncached
-  parent navigation. SDK child summaries still carry a required `workspaceCwd`;
-  this does not mean omitting that field from their records.
-- The real sidebar `Session details` dialog similarly resolves an empty child
-  cwd to the current primary target without inserting a fabricated parent
-  summary.
+  cached child carries lineage, the mounted production hook forwards its
+  `connection.workspaceCwd` to the resolver, preserving it for uncached parent
+  navigation. SDK child summaries still carry a required `workspaceCwd`; this
+  does not mean omitting that field from their records.
+- The actual row-hover details tooltip renders an empty child cwd as the current
+  primary after normalization. The real sidebar `Session details` dialog also
+  navigates the uncached parent to that primary, without inserting a fabricated
+  parent summary.

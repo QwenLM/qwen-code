@@ -1,9 +1,13 @@
+// @vitest-environment jsdom
+
+import type { PropsWithChildren } from 'react';
+import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
-import { getTranslator } from '../../i18n';
+import { I18nProvider } from '../../i18n';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { makeSidebarSession as makeSession } from '../../test/sidebarHarness';
-import { resolveHeaderParentSession } from './SessionTreeControls';
+import { useHeaderParentSession } from './SessionTreeControls';
 
 it('keeps connection cwd for an uncached parent when the current summary is unavailable', async () => {
   const child = makeSession('child-a', {
@@ -22,24 +26,34 @@ it('keeps connection cwd for an uncached parent when the current summary is unav
     { fresh: true },
   );
   const onOpen = vi.fn();
-  const result = resolveHeaderParentSession({
-    enabled: true,
-    sessionId: child.sessionId,
-    sessionContextKind: undefined,
-    currentSessionSummary: undefined,
-    client,
-    workspaces: [{ id: '/ws-a', cwd: '/ws-a', primary: false, trusted: true }],
-    workspaceCatalogAdvertised: true,
-    primaryWorkspaceCwd: '/ws-a',
-    lockedWorkspaceCwd: undefined,
-    workspaceCwd: child.workspaceCwd,
-    onOpen,
-    t: getTranslator('en'),
-  });
+  const { result, unmount } = renderHook(
+    () =>
+      useHeaderParentSession({
+        enabled: true,
+        connection: {
+          sessionId: child.sessionId,
+          workspaceCwd: child.workspaceCwd,
+        },
+        currentSessionSummary: undefined,
+        client,
+        workspaces: [
+          { id: '/ws-a', cwd: '/ws-a', primary: false, trusted: true },
+        ],
+        workspaceCatalogAdvertised: true,
+        primaryWorkspaceCwd: '/ws-a',
+        lockedWorkspaceCwd: undefined,
+        onOpen,
+      }),
+    {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <I18nProvider language="en">{children}</I18nProvider>
+      ),
+    },
+  );
 
-  expect(result?.hasResolvedName).toBe(false);
-  expect(result?.label).toBe('Parent session');
-  result?.onOpen?.();
+  expect(result.current?.hasResolvedName).toBe(false);
+  expect(result.current?.label).toBe('Parent session');
+  act(() => result.current?.onOpen?.());
   await Promise.resolve();
   expect(onOpen).toHaveBeenCalledTimes(1);
   expect(onOpen).toHaveBeenCalledWith(
@@ -47,4 +61,5 @@ it('keeps connection cwd for an uncached parent when the current summary is unav
     '/child-cwd',
     undefined,
   );
+  unmount();
 });
