@@ -392,7 +392,7 @@ class ManagedArtifactApiIntegrationTest {
         response.putObject("manifestRef").put("resourceId", "private-manifest");
         var media = JSON.createArrayNode();
         media.addObject().putObject("inlineData").put("mimeType", "image/png").put("data", "iVBORw0KGgo=");
-        savedDetails("web_fetch", JSON.createObjectNode().put("url", "https://example.com/" + "x".repeat(5000)),
+        savedDetails("web_fetch", JSON.createObjectNode().put("url", "https://example.com/" + "界".repeat(1500)),
                 response, null, null, media);
         String body = mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.input").value(org.hamcrest.Matchers.nullValue()))
@@ -445,6 +445,46 @@ class ManagedArtifactApiIntegrationTest {
                 .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.resultStatus").value("unavailable"))
                 .andExpect(jsonPath("$.truncated").value(false))
+                .andExpect(response -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        response.getResponse().getContentAsString()));
+    }
+
+    @Test
+    void readsACallAndItsResultFromSeparateTransactions() throws Exception {
+        savedDetails("glob", JSON.createObjectNode().put("pattern", "**/*.md"),
+                JSON.createObjectNode().put("output", "README.md"));
+        long last = fixture.jdbc().queryForObject("SELECT MAX(journal_revision) FROM ma_session_journal_tx", Long.class);
+        String[] lines = new String(fixture.jdbc().queryForObject("SELECT record_bytes FROM ma_session_journal_tx"
+                + " WHERE journal_revision = ?", byte[].class, last), StandardCharsets.UTF_8).split("\n");
+        journal(lines[0], "journal_revision < ?", last);
+        journal(lines[1], "journal_revision = ?", last);
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input.pattern").value("**/*.md"))
+                .andExpect(jsonPath("$.inputStatus").value("available"))
+                .andExpect(jsonPath("$.output").value("README.md"))
+                .andExpect(jsonPath("$.resultStatus").value("available"));
+        journal(lines[1], "journal_revision < ?", last);
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.inputStatus").value("unavailable"))
+                .andExpect(jsonPath("$.output").value("README.md"))
+                .andExpect(jsonPath("$.resultStatus").value("available"))
+                .andExpect(response -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        response.getResponse().getContentAsString()));
+    }
+
+    @Test
+    void reportsUpstreamTruncationAndFileMediaOfAResultWithoutText() throws Exception {
+        var media = JSON.createArrayNode();
+        media.addObject().putObject("fileData").put("mimeType", "application/pdf").put("fileUri", "files/report.pdf");
+        savedDetails("read_file", JSON.createObjectNode().put("file_path", "report.pdf"),
+                JSON.createObjectNode().put("previewTruncated", true), null, null, media);
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.output").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andExpect(jsonPath("$.resultStatus").value("available"))
+                .andExpect(jsonPath("$.mediaOmitted").value(true))
                 .andExpect(response -> contract("getWebShellToolDetails", "WebShellToolDetails",
                         response.getResponse().getContentAsString()));
     }
@@ -527,6 +567,13 @@ class ManagedArtifactApiIntegrationTest {
     private MockHttpServletRequestBuilder toolDetails() {
         return post("/api/agent/web-shell/v1/tool-details/get").contentType(MediaType.APPLICATION_JSON)
                 .content(JSON.createObjectNode().put("sessionId", "session-1").put("itemId", itemId).toString());
+    }
+
+    private void journal(String line, String where, long revision) {
+        byte[] bytes = line.getBytes(StandardCharsets.UTF_8);
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                + " WHERE " + where, bytes, bytes.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes), revision);
     }
 
     private void savedDetails(String tool, String field, String output) throws Exception {

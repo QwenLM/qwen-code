@@ -55,6 +55,15 @@ export type MessageValue =
 
 export type Messages = Record<string, MessageValue>;
 
+function actionCount(noun: string, verb = '', unit = noun): MessageValue {
+  return (v) => {
+    const count = v?.count ?? 0;
+    const label = v?.compact ? noun : unit;
+    const suffix = count === 1 ? '' : label === 'search' ? 'es' : 's';
+    return `${v?.compact ? '' : verb}${count} ${label}${suffix}`;
+  };
+}
+
 const EN: Messages = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
@@ -1038,6 +1047,8 @@ const EN: Messages = {
     `${v?.count ?? 0} parallel agent${v?.count === 1 ? '' : 's'}`,
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
+  'timeline.outline': 'Conversation outline',
+  'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
   'timeline.currentTurn': 'Current turn',
   'timeline.kind.thought': 'thinking',
@@ -1372,11 +1383,13 @@ const EN: Messages = {
     'This view can only send to and open sessions in its workspace.',
   'send.remoteSessionUnavailable': (v) =>
     `This sub-session runs on the linked daemon "${v?.['name'] ?? ''}". Connect this browser to that daemon to open it.`,
-  'send.missingMessage':
-    'Add the message after the options: /send [--workspace <name>] [--session-id <id>] <message>',
+  'send.daemonUnavailable':
+    'To use /send --daemon, update Web Shell, the SDK and the sending daemon.',
+  'send.missingMessage': 'Enter a message for /send.',
   'send.missingValue': (v) => `${v?.option ?? ''} needs a value`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} is given twice`,
-  'send.option.workspace': 'Workspace to send to (default: this one)',
+  'send.option.daemon': 'Daemon link (needs --workspace)',
+  'send.option.workspace': 'Target workspace',
   'send.option.sessionId': 'Session to send to (default: a new one)',
   'at.category.mcpResources': 'MCP resources',
   'at.category.mcpResources.description': 'Reference MCP server resources',
@@ -2671,6 +2684,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turnOutputs.closeFileTree': 'Close file tree',
   'turnOutputs.artifactMissing': 'File not found in the workspace',
   'turnOutputs.artifactChanged': 'Modified since recorded',
+  'turnOutputs.artifactReference': 'Reference',
+  'turnOutputs.artifactOversized': 'Oversized',
+  'turnOutputs.artifactContentUnavailable': 'Unavailable',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `File not found in the workspace · ${v.path}`
@@ -2706,6 +2722,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.pinnedSessions': 'Pinned',
   'sidebar.sessionSort': 'Sort sessions',
   'sidebar.sessionDisplay': 'Display options',
+  'sidebar.rowLayout': 'Session layout',
+  'sidebar.compactRows': 'Compact',
+  'sidebar.detailedRows': 'Detailed',
   'sidebar.groupBy': 'Group by',
   'sidebar.groupWorkspace': 'Workspace',
   'sidebar.groupActivityDate': 'Activity date',
@@ -2729,6 +2748,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.copySessionId': 'Copy session ID',
   'sidebar.copySessionIdFailed': 'Failed to copy session ID',
   'sidebar.sessionIdCopied': 'Session ID copied',
+  'sidebar.copySessionLink': 'Copy session link',
+  'sidebar.sessionLinkCopied': 'Session link copied',
+  'sidebar.sessionLinkCopyFailed': 'Failed to copy session link',
+  'sidebar.actionBusy': 'Action in progress',
   'sidebar.workspaceUntrusted': 'untrusted',
   'sidebar.manageWorkspaces': 'Manage workspaces…',
   'sidebar.collapseAllWorkspaces': 'Collapse all workspaces',
@@ -4706,6 +4729,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'environment.history': 'Commit history',
   'environment.agents': 'Subagents',
   'environment.unnamedAgent': (v) => `Agent (${v?.index ?? 0})`,
+  'environment.subSessions': 'Sub-sessions',
   'workflow.open': 'Open agent workflow',
   'workflow.mainAgent': 'Main agent',
   'workflow.empty': 'No subagents in this workflow',
@@ -4972,25 +4996,29 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tool.collapseHint': 'Collapse',
   'tool.status.failed': 'Failed',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
-  'toolGroup.summary': (v) =>
-    `Ran ${v?.count ?? 0} tool${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.ranAgents': (v) =>
-    `Ran ${v?.count ?? 0} agent${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.editedFiles': (v) =>
-    `Edited files ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.ranCommands': (v) =>
-    `Ran ${v?.count ?? 0} command${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.readFiles': (v) =>
-    `Read files ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.searched': (v) =>
-    `Searched ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
+  'toolGroup.summary': actionCount('tool', 'Ran '),
+  'toolGroup.summary.ranAgents': actionCount('agent', 'Ran '),
+  'toolGroup.summary.editedFiles': actionCount(
+    'file edit',
+    'Edited files ',
+    'time',
+  ),
+  'toolGroup.summary.ranCommands': actionCount('command', 'Ran '),
+  'toolGroup.summary.readFiles': actionCount(
+    'file read',
+    'Read files ',
+    'time',
+  ),
+  'toolGroup.summary.searched': actionCount('search', 'Searched ', 'time'),
   'toolGroup.summary.updatedTodos': (v) =>
     `Updated task list${v?.count === 1 ? '' : ` ${v?.count ?? 0} times`}`,
   'toolGroup.summary.provideInformation': 'Provide information',
-  'toolGroup.summary.askedQuestions': (v) =>
-    `Asked ${v?.count ?? 0} question${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.otherTools': (v) =>
-    `Called ${v?.count ?? 0} other tool${v?.count === 1 ? '' : 's'}`,
+  'toolGroup.summary.askedQuestions': actionCount('question', 'Asked '),
+  'toolGroup.summary.otherTools': actionCount(
+    'other call',
+    'Called ',
+    'other tool',
+  ),
   'toolGroup.running': (v) =>
     Number(v?.count ?? 0) > 1
       ? `Running ${v?.count ?? 0} tools: ${v?.name ?? 'tool'}`
@@ -5757,6 +5785,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.defaultModel': 'unknown model',
   'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
   'welcome.modeHint': 'Shift+Tab or /approval-mode',
+  'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
   'welcome.titlePrefix': 'Welcome to',

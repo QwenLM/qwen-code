@@ -32,6 +32,7 @@ import type {
 export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
+import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 import type { DaemonHookEntry } from './hook-status-types.js';
 export type {
@@ -1900,7 +1901,9 @@ export interface DaemonForkSessionResult {
  */
 export interface SendToSubSessionRequest {
   prompt: string;
-  /** Registered workspace path or id; absent means the session's own. */
+  /** Configured link name on the caller's daemon. Requires `workspace`. */
+  daemon?: string;
+  /** Workspace path or id on the target daemon. Defaults to the caller's only for local sends. */
   workspace?: string;
   /** Any other active session, to send to instead of starting one. */
   targetSessionId?: string;
@@ -1910,8 +1913,12 @@ export interface DaemonSubSessionSendResult {
   sessionId: string;
   /** Set when the target runs in another workspace. */
   workspaceCwd?: string;
-  /** The completion's task id, set for a follow-up. */
+  /** The completion's task id, set for a follow-up or linked launch. */
   taskId?: string;
+  /** Linked targets are identified on that daemon, even when paths match. */
+  daemonLink?: string;
+  workspaceId?: string;
+  workspaceGeneration?: string;
 }
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */
@@ -2376,6 +2383,21 @@ export interface DaemonRestartRecoveryContinueResult {
     | 'degraded_history';
   interruption?: 'none' | 'interrupted_prompt' | 'interrupted_turn';
   code?: string;
+  /**
+   * Discriminator for `restore_in_progress`: `restore_in_progress` for an
+   * ordinary in-flight restore, `awaiting_abandoned_cleanup` when an abandoned
+   * registration's cleanup has not settled. Matches the single-session REST and
+   * ACP mappers.
+   */
+  reason?: 'restore_in_progress' | 'awaiting_abandoned_cleanup';
+  /**
+   * Set only on `restore_in_progress` results. `daemon_draining` and
+   * `session_archiving` are retryable in nature but carry no flag, matching the
+   * single-session mappers, so do not gate a retry loop on this field alone.
+   */
+  retryable?: boolean;
+  /** Retry hint for `restore_in_progress`; the REST 409 carries it as a header. */
+  retryAfterSeconds?: number;
   promptId?: string;
   lastEventId?: number;
   eventEpoch?: string;
@@ -3030,25 +3052,7 @@ export interface DaemonWorkspaceProviderCurrent {
   visionModelId?: string;
 }
 
-export interface DaemonWorkspaceProviderModel {
-  configurationKey?: string;
-  modelId: string;
-  baseModelId: string;
-  name: string;
-  description?: string | null;
-  contextLimit?: number;
-  modalities?: {
-    image?: boolean;
-    pdf?: boolean;
-    audio?: boolean;
-    video?: boolean;
-  };
-  baseUrl?: string;
-  envKey?: string;
-  isCurrent: boolean;
-  isRuntime: boolean;
-  configOptions?: unknown[];
-}
+export type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 
 export interface DaemonWorkspaceProviderStatus extends DaemonStatusCell {
   kind: 'model_provider';
@@ -4396,6 +4400,42 @@ export interface DaemonSessionStatsSource {
 
 /** Returned from `GET /session/:id/stats`. */
 export interface DaemonSessionStatsStatus {
+  /** Live session only. Occupied UTC minutes, ordered by completion time. */
+  usageHistory?: {
+    truncated: boolean;
+    minutes: ReadonlyArray<{
+      startMs: number;
+      requests: number;
+      errors: number;
+      durationMs: number;
+      cacheInput: number;
+      cached: number;
+      contextTokens?: number;
+      retry: number;
+      compression: number;
+      modelChange: number;
+    }>;
+    turns: ReadonlyArray<{
+      turnId: string;
+      daemonPromptId?: string;
+      startMs: number;
+      requests: number;
+      errors: number;
+      tools: number;
+      slowestMs: number;
+    }>;
+  };
+  /** Last 200 reported intervals in Unix ms. May overlap: tools include approval waits. */
+  executionSpans?: ReadonlyArray<{
+    id: string;
+    kind: 'model' | 'tool' | 'agent' | 'wait';
+    startMs: number;
+    endMs: number;
+    agentId?: string;
+    label?: string;
+    turnId?: string;
+  }>;
+  executionSpansTruncated?: boolean;
   v: 1;
   sessionId: string;
   workspaceCwd: string;
@@ -4822,6 +4862,8 @@ export interface DaemonModelPreference {
 export interface DaemonModelPreferenceRow {
   key: string;
   modelId: string;
+  providerModelId?: string;
+  registryRouteKey?: string;
   authType: string;
   name: string;
   provider?: string;

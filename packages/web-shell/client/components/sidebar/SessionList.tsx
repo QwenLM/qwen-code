@@ -41,16 +41,20 @@ export function SessionList({
   const key = scope === undefined ? parent : scope;
   const ref = useRef<HTMLDivElement>(null);
   const previous = useRef<Positions>(new Map());
-  const animations = useRef<Animation[]>([]);
+  const cleanups = useRef<Array<() => void>>([]);
   const preference = useRef<MediaQueryList | undefined>(undefined);
+
+  const cancelAll = () => {
+    for (const cleanup of cleanups.current) cleanup();
+    cleanups.current = [];
+  };
 
   useLayoutEffect(() => {
     if (key === null || typeof ref.current?.animate !== 'function') return;
     const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     preference.current = motion;
     const reset = () => {
-      animations.current.forEach((animation) => animation.cancel());
-      animations.current = [];
+      cancelAll();
       previous.current.clear();
     };
     motion?.addEventListener?.('change', reset);
@@ -82,35 +86,50 @@ export function SessionList({
     )
       return;
 
-    animations.current.forEach((animation) => animation.cancel());
-    animations.current = [];
-    const origin = list.getBoundingClientRect().top;
+    cancelAll();
+    const listRect = list.getBoundingClientRect();
+    if (rows.length > 0 && listRect.height === 0) {
+      previous.current.clear();
+      return;
+    }
+    const origin = listRect.top;
     const after: Positions = new Map();
     for (const row of rows)
       after.set(row, row.getBoundingClientRect().top - origin);
     previous.current = after;
     for (const { row, delta, promoted } of sessionMoves(before, after)) {
-      if (Math.abs(delta) <= 320) {
-        animations.current.push(
-          row.animate(
-            [{ transform: `translateY(${delta}px)` }, { transform: 'none' }],
-            { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
-          ),
-        );
-      }
+      const offset = Math.sign(delta) * Math.min(Math.abs(delta), 320);
+      row.dataset.sessionReorder = promoted ? 'promoted' : 'moving';
+      const glide = row.animate(
+        [{ transform: `translateY(${offset}px)` }, { transform: 'none' }],
+        { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+      );
+      let active = true;
+      const clear = () => {
+        if (!active) return;
+        active = false;
+        delete row.dataset.sessionReorder;
+      };
+      glide.onfinish = clear;
+      glide.oncancel = clear;
+      cleanups.current.push(() => {
+        glide.onfinish = null;
+        glide.oncancel = null;
+        glide.cancel();
+        clear();
+      });
       if (promoted && !Number(row.dataset.sessionTreeDepth)) {
-        animations.current.push(
-          row.animate(
-            [
-              {
-                boxShadow:
-                  'inset 0 0 0 1px color-mix(in srgb, var(--primary) 30%, transparent)',
-              },
-              { boxShadow: 'none' },
-            ],
-            { duration: 700, easing: 'ease-out' },
-          ),
+        const animation = row.animate(
+          [
+            {
+              boxShadow:
+                'inset 0 0 0 999px color-mix(in srgb, var(--primary) 10%, transparent)',
+            },
+            { boxShadow: 'inset 0 0 0 999px transparent' },
+          ],
+          { duration: 700, easing: 'ease-out' },
         );
+        cleanups.current.push(() => animation.cancel());
       }
     }
   });
