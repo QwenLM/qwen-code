@@ -24,7 +24,10 @@ import {
   SYSTEM_REMINDER_CLOSE,
   SYSTEM_REMINDER_OPEN,
 } from '../core/environmentContext.js';
-import { isDeliveredNotificationTurn } from '../services/api-user-prompt.js';
+import {
+  isDeliveredNotificationTurn,
+  isTaskNotificationEnvelope,
+} from '../services/api-user-prompt.js';
 
 const debugLogger = createDebugLogger('FOLLOWUP');
 
@@ -151,6 +154,11 @@ const MIN_ASSISTANT_TURNS = 2;
 const MAX_CONTEXT_CHARS = 4_000;
 const CONTEXT_SEPARATOR = '\n\n';
 const TRUNCATION_MARKER = ' [...truncated...] ';
+/**
+ * Below this body budget the 0.3 head ratio keeps fewer than three opening
+ * characters, so the bare label says more than the marker plus a tail fragment.
+ */
+const MIN_TRUNCATED_BODY_CHARS = TRUNCATION_MARKER.length + 10;
 
 function truncateContext(
   text: string,
@@ -205,7 +213,8 @@ function compactConversation(history: readonly Content[]): string {
       .filter(
         (part) =>
           !part.thought &&
-          part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true,
+          part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true &&
+          !isTaskNotificationEnvelope(part.text ?? ''),
       )
       .map((part) => stripClosedSystemReminderBlocks(part.text ?? ''))
       .join('\n')
@@ -256,18 +265,8 @@ function compactConversation(history: readonly Content[]): string {
       const result = parts[partIndex].functionResponse;
       if (!result) continue;
       const toolSeparator = toolChars ? CONTEXT_SEPARATOR.length : 0;
-      const selectedSeparator = selected.length ? CONTEXT_SEPARATOR.length : 0;
-      const available = Math.min(
-        200,
-        400 - toolChars - toolSeparator,
-        MAX_CONTEXT_CHARS - used - selectedSeparator,
-      );
+      const available = Math.min(200, 400 - toolChars - toolSeparator);
       const error = result.response?.['error'];
-      const output = error ?? result.response?.['output'];
-      const text =
-        typeof output === 'string'
-          ? stripClosedSystemReminderBlocks(output).trim()
-          : '';
       const status = error !== undefined ? 'error' : 'completed';
       const toolName = (result.name ?? 'unknown').replace(
         /[\r\n\u2028\u2029]+/g,
@@ -275,11 +274,16 @@ function compactConversation(history: readonly Content[]): string {
       );
       const label = `Tool ${toolName}: ${status}`;
       if (available < label.length) continue;
+      const output = error ?? result.response?.['output'];
+      const text =
+        typeof output === 'string'
+          ? stripClosedSystemReminderBlocks(output).trim()
+          : '';
       const body = text ? escapePayloadLines(text) : '';
       const bodyBudget = available - label.length - 2;
       const summary =
         body &&
-        (body.length <= bodyBudget || bodyBudget > TRUNCATION_MARKER.length)
+        (body.length <= bodyBudget || bodyBudget >= MIN_TRUNCATED_BODY_CHARS)
           ? `${label}; ${truncateContext(body, bodyBudget, 0.3)}`
           : label;
       const written = add(index, summary, available, 0.3, partIndex);

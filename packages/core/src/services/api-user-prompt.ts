@@ -21,6 +21,15 @@ function isWrappedText(text: string, open: string, close: string): boolean {
 }
 
 /**
+ * Whether `text` is a whole delivered `<task-notification>` envelope. A
+ * mid-turn drain merges such a part into a genuine user message, so callers
+ * that must keep the entry still need to recognize the envelope part itself.
+ */
+export function isTaskNotificationEnvelope(text: string): boolean {
+  return isWrappedText(text, TASK_NOTIFICATION_OPEN, TASK_NOTIFICATION_CLOSE);
+}
+
+/**
  * Whether `content` is a delivered automatic notification turn: every text
  * part is a per-turn `<system-reminder>` or a `<task-notification>` envelope,
  * and at least one part is an envelope.
@@ -40,9 +49,7 @@ export function isDeliveredNotificationTurn(content: Content): boolean {
   for (const part of content.parts ?? []) {
     if (part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true) continue;
     if (!('text' in part) || typeof part.text !== 'string') return false;
-    if (
-      isWrappedText(part.text, TASK_NOTIFICATION_OPEN, TASK_NOTIFICATION_CLOSE)
-    ) {
+    if (isTaskNotificationEnvelope(part.text)) {
       sawEnvelope = true;
     } else if (
       !isWrappedText(part.text, SYSTEM_REMINDER_OPEN, SYSTEM_REMINDER_CLOSE)
