@@ -3531,8 +3531,8 @@ jobs:
         timeout-minutes: 1
         with:
           path: 'node_modules/.cache/ci-integration.tsbuildinfo'
-          key: "integration-ts-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-${{ github.event.pull_request.head.sha }}"
-          restore-keys: "integration-ts-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-"
+          key: "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-${{ github.event.pull_request.head.sha }}"
+          restore-keys: "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-"
 
       - name: 'Run required no-AK integration gate'
         if: "${{ needs.test_build.result == 'success' && steps.ci_profile.outputs.ci_profile == 'full' }}"

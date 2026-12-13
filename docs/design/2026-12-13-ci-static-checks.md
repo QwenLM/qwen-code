@@ -11,14 +11,14 @@ The first no-AK shard also checks the integration project on each revision. It e
 ## Execution and cache scope
 
 - Run the serve check alongside desktop followed by TUI. Run ShellCheck alongside yamllint after tool setup. Each group waits for both paths and fails on any error. ESLint, Prettier and the helper test pool retain their own steps to limit peak concurrency.
-- Only shard 1 of a full same-repository pull request with a successful build uses the remote cache. The cache holds only `node_modules/.cache/ci-integration.tsbuildinfo`. Keys separate OS, architecture, PR number, dependency lockfile, root manifest and both TypeScript configurations. The head SHA distinguishes immutable entries. A matching prefix lets a newer revision reuse earlier metadata.
+- Only shard 1 of a full same-repository pull request with a successful build uses the remote cache. The cache holds only `node_modules/.cache/ci-integration.tsbuildinfo`. Keys separate OS, PR number, dependency lockfile, root manifest and both TypeScript configurations (omitting `runner.arch` because the compiler metadata is architecture-independent and the self-hosted pool mixes x64 and ARM64 hosts). The head SHA distinguishes immutable entries. A matching prefix lets a newer revision reuse earlier metadata.
 - Always run the typecheck with `--noEmit --incremental`, including on an exact hit. TypeScript checks changed inputs. A cache miss or service failure leaves the gate enabled. Forks and merge groups still run their applicable checks without this remote cache. Emitting package builds retain their clean-build rules.
 
 In [a later static job](https://github.com/QwenLM/qwen-code/actions/runs/49014799786/job/150770485345), isolated home cleanup spent 67 seconds finding no leftover processes. The same scan also ran in a 105-second helper test. The scan now reads NUL-delimited environment and command-line records directly in Bash. It scans the environment once, giving the helper marker priority even when it follows a matching home. It still checks exact paths and descendants, excludes ancestors and checks the working directory if needed. Signal handling and removal are unchanged.
 
 ## Lint gate freshness
 
-After the squash merge of [#20178](https://github.com/QwenLM/qwen-code/pull/20178), [an older run](https://github.com/QwenLM/qwen-code/actions/runs/49009065360/job/150745148005) flagged an identical core barrel allowlist as stale. For the two ESLint legacy allowlists only, an ancestry mismatch now triggers a comparison of root tree entries at the base change and PR head. Both must be regular files with mode `100644` and the same blob SHA. A differing, missing or unreadable entry keeps the stale verdict.
+After the squash merge of [#20178](https://github.com/QwenLM/qwen-code/pull/20178), [an older run](https://github.com/QwenLM/qwen-code/actions/runs/49009065360/job/150745148005) flagged an identical core barrel allowlist as stale. For every gate file, an ancestry mismatch that is not already cleared by a file-specific semantic narrower now falls back to comparing recursive tree entries at the base change and PR head. Both must be regular files with matching mode (`100644` or `100755`) and the same blob SHA. A differing, missing, truncated or unreadable entry keeps the stale verdict.
 
 ## Verification and rollback
 

@@ -670,16 +670,18 @@ describe('no-AK integration CI wiring', () => {
     );
     const cache = getWorkflowStep(gateJob, 'Cache integration typecheck state');
     const state = 'node_modules/.cache/ci-integration.tsbuildinfo';
+    expect(cache).toContain('continue-on-error: true');
     expect(cache).toContain(
       "needs.test_build.result == 'success' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository",
     );
     expect(cache).toContain(`path: '${state}'`);
     const prefix =
-      "integration-ts-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-";
+      "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-";
     expect(cache).toContain(`restore-keys: "${prefix}"`);
     expect(cache).toContain(
       `key: "${prefix}\${{ github.event.pull_request.head.sha }}"`,
     );
+    expect(cache).not.toContain('runner.arch');
     expect(gateJob.indexOf(cache)).toBeLessThan(gateJob.indexOf(gateStep));
     expect(gateStep).toContain(
       `--noEmit --incremental --tsBuildInfoFile ${state}`,
