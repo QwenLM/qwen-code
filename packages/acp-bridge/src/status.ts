@@ -6,7 +6,7 @@
 
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
-import { SkillError } from '@qwen-code/qwen-code-core';
+import { SkillError } from '@qwen-code/qwen-code-core/skills/types.js';
 import type { HookHealthStatus } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
@@ -679,6 +679,12 @@ export interface ServeWorkspaceProviderCurrent {
 
 export interface ServeWorkspaceProviderModel {
   configurationKey?: string;
+  /** Key of this route in the workspace model-preferences catalog. */
+  preferenceKey?: string;
+  /** Model route identity using the registered endpoint. */
+  registryRouteKey?: string;
+  /** Effective endpoint host, including any inherited endpoint setting. */
+  endpointHost?: string;
   modelId: string;
   baseModelId: string;
   name: string;
