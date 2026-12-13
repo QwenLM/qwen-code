@@ -11,18 +11,8 @@
   },
   {
     "kind": "line",
-    "key": "use crate::platform::open_nonblock_following_symlinks;",
-    "reason": "Import moved with the helper it names; the module graph re-sinks shared platform helpers."
-  },
-  {
-    "kind": "line",
     "key": "const USAGE_READ_BUF_SIZE: usize = 256 * 1024;",
     "reason": "De-duplicated: the constant is declared once as pub(crate) in platform.rs instead of once per capability module."
-  },
-  {
-    "kind": "line",
-    "key": "use crate::platform::{file_stamp, open_regular_nofollow, FileStamp, SafeOpen};",
-    "reason": "Import list regrouped when the shared platform helpers were re-sunk."
   },
   {
     "kind": "item",

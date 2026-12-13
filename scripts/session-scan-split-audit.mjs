@@ -122,9 +122,6 @@ const FN_ALONE_RE = new RegExp(`^\\s*${VIS_RE}${MOD_RE}fn\\s*$`);
 const USE_RE = new RegExp(`^\\s*${VIS_RE}use\\s+([^;]+)`);
 const MACRO_CALL_RE =
   /^\s*((?:r#)?[A-Za-z0-9_]+(?:::(?:r#)?[A-Za-z0-9_]+)*)\s*!\s*[[({]/;
-const STD_IMPORT_RE = new RegExp(
-  `^\\s*${VIS_RE}use\\s+(?:\\{|(?:::)?(?:std|core)::)`,
-);
 const FIELD_RE = new RegExp(`^\\s*${VIS_RE}((?:r#)?[A-Za-z0-9_]+)\\s*:(?!:)`);
 const VARIANT_RE = /^\s*((?:r#)?[A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
 const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
@@ -147,7 +144,8 @@ function maskComments(lines) {
       depth === 0 &&
       !inStr &&
       rawHashes < 0 &&
-      line.trimStart().startsWith('///')
+      line.trimStart().startsWith('///') &&
+      !line.trimStart().startsWith('////')
     )
       return line;
     const out = line.split('');
@@ -541,7 +539,7 @@ function items(lines) {
       l = cur.trim();
     }
     if (!curCode.trim()) continue;
-    if (l.startsWith('///')) {
+    if (l.startsWith('///') && !l.startsWith('////')) {
       stack.push(l);
       continue;
     }
@@ -601,7 +599,7 @@ function items(lines) {
       if (scanCodeLine(statement).top.semi === null)
         throw new Error(`use statement at line ${i + 1} has no terminator`);
       const visibility = curDecl.match(/^\s*(pub(?:\([^)]*\))?)\s+use\b/)?.[1];
-      for (const name of useNames(statement.split('\n'))) {
+      for (const name of useNames(statement.split('\n'), true)) {
         const key = `use ${visibility ? `${visibility} ` : ''}${name}`;
         const arr = out.get(key) ?? [];
         arr.push({ attrs, line: i + 1, indent: '', ordinal: undefined });
@@ -746,21 +744,22 @@ function items(lines) {
           ? curDecl.match(/\bstatic\s+mut\s+((?:r#)?[A-Za-z0-9_]+)/)[1]
           : m[3];
       const scalar = ['const', 'static', 'type'].includes(m[2]);
+      const scoped = ['impl', 'trait', 'mod'].includes(m[2]);
       const span =
-        scalar || m[2] === 'impl'
+        scalar || scoped
           ? declarationSpan(
               lines,
               code,
               i,
               curCode,
               cur,
-              scalar ? 'scalar' : 'impl',
+              scalar ? 'scalar' : m[2] === 'mod' ? 'macro' : 'impl',
             )
           : null;
       record(`${m[2]} ${name}`, i + 1, m[1], {
         value: scalar ? span.text : undefined,
-        end: m[2] === 'impl' ? span.end : undefined,
-        scope: m[2] === 'impl' ? span.scope : undefined,
+        end: scoped ? span.end : undefined,
+        scope: scoped ? span.scope : undefined,
       });
       if (m[2] === 'struct' || m[2] === 'enum' || m[2] === 'union') {
         // Scan only what follows the item name: parentheses in a `pub(...)`
@@ -948,17 +947,17 @@ function fnBodies(lines, itemIndex = items(lines)) {
         .filter((entry) => entry.line <= bodyStart + 1)
         .at(-1);
       const attrs = item?.attrs ?? [];
-      const scope =
-        [...itemIndex.values()]
-          .flat()
-          .filter(
-            (entry) =>
-              typeof entry.scope === 'string' &&
-              entry.line <= bodyStart + 1 &&
-              entry.end >= j - 1,
-          )
-          .sort((a, b) => a.line - b.line)
-          .at(-1)?.scope ?? '';
+      const scope = [...itemIndex.values()]
+        .flat()
+        .filter(
+          (entry) =>
+            typeof entry.scope === 'string' &&
+            entry.line <= bodyStart + 1 &&
+            entry.end >= j - 1,
+        )
+        .sort((a, b) => a.line - b.line)
+        .map((entry) => entry.scope)
+        .join(' > ');
       const arr = out.get(m[2]) ?? [];
       arr.push({
         body,
@@ -1014,19 +1013,34 @@ function sequenceEntries(lines, itemIndex = items(lines)) {
   return entries;
 }
 
-function useNames(lines) {
+function useNames(lines, keepAlias = false) {
   const names = new Set();
   const append = (text, prefix) => {
     const open = text.indexOf('{');
     if (open === -1) {
-      const target = text
-        .replace(/\s+as\s+(?:(?:r#)?[A-Za-z0-9_]+|_)\s*$/, '')
+      const pathText = text.trimStart().startsWith('::')
+        ? text.trimStart().slice(2)
+        : text;
+      const aliasMatch = pathText.match(/\s+as\s+((?:r#)?[A-Za-z0-9_]+|_)\s*$/);
+      const target = (
+        aliasMatch ? pathText.slice(0, aliasMatch.index) : pathText
+      )
+        .trim()
         .replace(/\s+/g, '');
-      if (target)
-        names.add(target === 'self' ? prefix.slice(0, -2) : prefix + target);
+      if (target) {
+        const name = target === 'self' ? prefix.slice(0, -2) : prefix + target;
+        const alias =
+          keepAlias && aliasMatch && aliasMatch[1] !== name.split('::').at(-1)
+            ? aliasMatch[1]
+            : null;
+        names.add(alias ? `${name} as ${alias}` : name);
+      }
       return;
     }
-    const nextPrefix = text.slice(0, open).replace(/\s+/g, '');
+    const nextPrefix = text
+      .slice(0, open)
+      .replace(/^\s*::/, '')
+      .replace(/\s+/g, '');
     let depth = 1;
     let part = '';
     for (let i = open + 1; i < text.length; i++) {
@@ -1044,7 +1058,7 @@ function useNames(lines) {
   };
   const text = lexicalMasks(lines).code.join('\n');
   const re = new RegExp(
-    `(?:^|\\n)\\s*${VIS_RE}use\\s+((?:(?:::)?(?:r#)?[A-Za-z0-9_]+::)?[\\s\\S]*?);`,
+    `(?:^|\\n)\\s*${VIS_RE}use\\s+((?:(?:::)?(?:r#)?[A-Za-z0-9_]+(?:::(?:r#)?[A-Za-z0-9_]+)*::)?[\\s\\S]*?);`,
     'g',
   );
   let m;
@@ -1058,9 +1072,9 @@ function stdNames(lines) {
   );
 }
 
-// Import blocks are covered by import-name and use-tree declarations; their
-// wrapping (including a nested `};`) must not constrain redistribution.
-function withoutStdImports(lines) {
+// The expanded use-tree declaration comparison owns imports, including aliases,
+// visibility and cfg. Equivalent regrouping and wrapping don't fake code drift.
+function withoutImportBlocks(lines) {
   const { code } = lexicalMasks(lines);
   const out = [];
   let inImport = false;
@@ -1069,7 +1083,7 @@ function withoutStdImports(lines) {
       if (scanCodeLine(code[i]).top.semi !== null) inImport = false;
       continue;
     }
-    if (STD_IMPORT_RE.test(stripLeadingAttributes(code[i]))) {
+    if (USE_RE.test(stripLeadingAttributes(code[i]))) {
       if (scanCodeLine(code[i]).top.semi === null) inImport = true;
       continue;
     }
@@ -1108,7 +1122,7 @@ function orderBearing(lines) {
         if (scanCodeLine(line).top.semi !== null) inImport = false;
         continue;
       }
-      if (/^use\b/.test(l)) {
+      if (USE_RE.test(l)) {
         if (scanCodeLine(line).top.semi === null) inImport = true;
         continue;
       }
@@ -1227,9 +1241,9 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
     findings.push(msg);
     records.push({ kind, key, file: file ?? null, ...extra });
   };
-  const up = tally(withoutStdImports(monolithLines));
+  const up = tally(withoutImportBlocks(monolithLines));
   const ourLines = [...moduleMap.values()].flat();
-  const our = tally(withoutStdImports(ourLines));
+  const our = tally(withoutImportBlocks(ourLines));
   for (const [k, n] of up) {
     const have = our.get(k) ?? 0;
     // Import statements are redistributed across modules by design.
@@ -1407,15 +1421,14 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
           )
           .sort();
       if (
-        mine.some((e) => e.attrs.length > 0) &&
         entries
           .map((e) => e.attrs.slice().sort().join('|'))
           .sort()
           .join('\n') ===
-          mine
-            .map((e) => e.attrs.slice().sort().join('|'))
-            .sort()
-            .join('\n')
+        mine
+          .map((e) => e.attrs.slice().sort().join('|'))
+          .sort()
+          .join('\n')
       ) {
         const expected = new Set(bindings(entries));
         for (const e of mine) {
@@ -1425,7 +1438,7 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
               'fn-body',
               name,
               e.file,
-              `fn-body: ${name} @ ${e.file}:${e.line} binds the body to a different attribute stack`,
+              `fn-body: ${name} @ ${e.file}:${e.line} binds the body to a different attribute stack or enclosing scope`,
               { body: sha256Hex(binding) },
             );
         }
