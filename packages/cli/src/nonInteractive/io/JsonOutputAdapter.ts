@@ -12,7 +12,10 @@ import {
   type ResultOptions,
 } from './BaseJsonOutputAdapter.js';
 import { observeHeadlessJsonToolResultWire } from '../tool-result-boundary-diagnostics.js';
-import { recordUsageStatisticsNoticeShown } from '../usage-statistics-notice.js';
+import {
+  recordUsageStatisticsNoticeShown,
+  USAGE_STATISTICS_NOTICE_SUBTYPE,
+} from '../usage-statistics-notice.js';
 
 /**
  * JSON output adapter that collects all messages and emits them
@@ -133,8 +136,17 @@ export class JsonOutputAdapter
       const frame = `${json}\n`;
       observeHeadlessJsonToolResultWire(this.messages, frame);
       process.stdout.write(frame);
-      // A usage-statistics notice in this document has now been delivered.
-      recordUsageStatisticsNoticeShown();
+      // An early error can flush a result before the notice was queued.
+      // Leave it pending for the exit fallback unless this document carried it.
+      if (
+        this.messages.some(
+          (message) =>
+            message.type === 'system' &&
+            message.subtype === USAGE_STATISTICS_NOTICE_SUBTYPE,
+        )
+      ) {
+        recordUsageStatisticsNoticeShown();
+      }
     }
   }
 
