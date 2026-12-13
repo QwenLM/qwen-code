@@ -60,18 +60,29 @@ import {
   type DaemonTurnCompleteData,
   type DaemonUiEvent,
   type DaemonUnrecognizedDiagnostic,
-  type RestoreStandaloneSessionRequest,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
 import {
+  AdapterSessionMismatch,
+  requireWorkspaceSession,
+} from './session-adapter.js';
+import {
+  buildDetachedSessionCreateRequest,
+  type DetachedCreateSessionOverrides,
+} from './session-create-requests.js';
+import {
+  bindSessionEventStream,
   clearSessionEventStream,
   createInFlightSessionGuard,
   createSessionEventStreamControls,
+  DaemonSessionEventStreamSuspensionProvider,
   detachDaemonSessionBestEffort,
   isReconnectSuperseded,
+  useSessionEventStreamSuspension,
   useSessionPageHideTeardown,
   waitForSessionEventStreamReconnect,
   type SessionEventStreamHandle,
+  type SessionEventStreamSuspension,
 } from './session-event-stream.js';
 import {
   advanceSessionRecoveryGeneration,
@@ -103,8 +114,12 @@ import {
 import { getStableClientId, persistStableClientId } from './clientLifecycle.js';
 import {
   extractHttpStatus,
-  isRecord,
+  getRestoreInProgressRetryDelayMs,
   isAcpChildCapacityError,
+  isClosingSessionLoadError,
+  isRecord,
+  isRestoreInProgressLoadError,
+  isRetryablePayloadTooLargeHttpError,
   isSessionArchivedHttpError,
   isWorkspaceChangedHttpError,
 } from './httpErrors.js';
@@ -214,7 +229,10 @@ import {
   useTurnNotificationBinding,
 } from './turn-notification-context.js';
 import { SESSION_TURN_NAVIGATION_FEATURE } from '../../constants/sessions.js';
-import { isGeneratedUiPolicyEvent } from './generated-ui-policy.js';
+import {
+  isGeneratedUiCurrent,
+  isGeneratedUiPolicyEvent,
+} from './generated-ui-policy.js';
 import { resolveStandaloneApprovalMode } from './standalone-approval-mode.js';
 import {
   createDaemonTurnNavigationStore,
@@ -299,10 +317,6 @@ const WORKSPACE_ACP_PREHEAT_FEATURE = 'workspace_acp_preheat';
 const WORKSPACE_ACP_STATUS_FEATURE = 'workspace_acp_status';
 const WORKSPACE_SKILLS_CONFIG_RUNTIME_FEATURE =
   'workspace_skills_config_runtime';
-// Cap the daemon-advertised restore retry delay: an unbounded value overflows
-// setTimeout's 2^31-1 ms limit (firing instantly, retry storm) or leaves the
-// UI stuck connecting for hours.
-const RESTORE_IN_PROGRESS_RETRY_MAX_MS = 60_000;
 
 const RECORD_UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -1062,6 +1076,36 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           }))
     );
   }, [resolvedBaseUrl, resolvedToken]);
+  const createWorkspaceSession = useCallback(
+    async (
+      client: DaemonClient,
+      request: CreateSessionRequest,
+      requestClientId?: string,
+    ) => {
+      const adapter = sessionAdapterRef.current;
+      if (!adapter?.supportsWorkspace) {
+        return DaemonSessionClient.createOrAttach(
+          client,
+          request,
+          requestClientId,
+        );
+      }
+      const { workspaceCwd } = request;
+      if (!workspaceCwd) {
+        throw new AdapterSessionMismatch('Missing adapter workspace');
+      }
+      const owner = await adapter.create(
+        client,
+        { ...request, workspaceCwd },
+        DaemonSessionClient,
+        requestClientId,
+      );
+      requireWorkspaceSession(owner, workspaceCwd, request.sessionId);
+      adapterOwnedSessionsRef.current.add(owner);
+      return owner;
+    },
+    [],
+  );
   const sessionContextResolution = useMemo(() => {
     try {
       return {
@@ -1405,6 +1449,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   );
   const eventStreamRef = useRef<SessionEventStreamHandle | undefined>(
     undefined,
+  );
+  const eventStreamSuspensionRef = useRef<
+    SessionEventStreamSuspension | undefined
+  >(undefined);
+  const setEventStreamContextSuspended = useSessionEventStreamSuspension(
+    eventStreamRef,
+    eventStreamSuspensionRef,
   );
   const acceptedPermissions = useMemo(createAcceptedPermissionTracker, []);
   const lastSessionIdRef = useRef<string | undefined>(undefined);
@@ -2148,31 +2199,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         if (disposed) return;
       }
       const client = resolveSessionClient();
-      const restoreStandaloneSession = async (
-        id: string,
-        request: RestoreStandaloneSessionRequest,
-        requestClientId: string | undefined,
-        resume = false,
-      ) => {
-        const adapter = sessionAdapterRef.current;
-        if (!adapter) {
-          const restore = resume
-            ? DaemonSessionClient.resumeStandalone
-            : DaemonSessionClient.loadStandalone;
-          return restore(client, id, request, requestClientId);
-        }
-        const loaded = await adapter.load(
-          client,
-          id,
-          request,
-          requestClientId,
-          DaemonSessionClient,
-        );
-        adapterOwnedSessions.add(loaded);
-        inFlight.set(loaded);
-        await loaded.hydrateReplaySnapshot(abort.signal);
-        return loaded;
-      };
       let session: DaemonSessionClient | undefined;
       let capabilities:
         | Awaited<ReturnType<DaemonClient['capabilities']>>
@@ -2729,54 +2755,69 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 };
               }
             }
-            if (restoreSessionId) {
-              if (effectSessionContext?.kind === 'standalone') {
-                nextSession = await restoreStandaloneSession(
-                  restoreSessionId,
+            const workspaceAdapter =
+              effectSessionContext?.kind === 'workspace' &&
+              sessionAdapterRef.current?.supportsWorkspace
+                ? sessionAdapterRef.current
+                : undefined;
+            if (suppliedSession) {
+              nextSession = suppliedSession;
+            } else if (targetSessionId) {
+              const standalone = effectSessionContext?.kind === 'standalone';
+              const standaloneAdapter = standalone
+                ? sessionAdapterRef.current
+                : undefined;
+              if (workspaceAdapter && effectWorkspaceCwd) {
+                nextSession = await workspaceAdapter.load(
+                  client,
+                  targetSessionId,
+                  {
+                    ...restoreRequest,
+                    workspaceCwd: effectWorkspaceCwd,
+                    signal: abort.signal,
+                    ...(shouldResumeRequestedSession ? { resume: true } : {}),
+                  },
+                  requestClientId,
+                  DaemonSessionClient,
+                );
+                requireWorkspaceSession(
+                  nextSession,
+                  effectWorkspaceCwd,
+                  targetSessionId,
+                );
+              } else if (standaloneAdapter) {
+                nextSession = await standaloneAdapter.load(
+                  client,
+                  targetSessionId,
                   restoreRequest,
                   requestClientId,
-                  shouldResumeRequestedSession,
+                  DaemonSessionClient,
                 );
-              } else if (shouldResumeRequestedSession) {
-                nextSession = await DaemonSessionClient.resume(
-                  client,
-                  restoreSessionId,
-                  {
-                    ...restoreRequest,
-                    workspaceCwd: effectWorkspaceCwd,
-                  },
-                  requestClientId,
-                );
-              } else if (suppliedSession) {
-                nextSession = suppliedSession;
               } else {
-                nextSession = await DaemonSessionClient.load(
+                const method = standalone
+                  ? shouldResumeRequestedSession
+                    ? 'resumeStandalone'
+                    : 'loadStandalone'
+                  : shouldResumeRequestedSession
+                    ? 'resume'
+                    : 'load';
+                nextSession = await DaemonSessionClient[method](
                   client,
-                  restoreSessionId,
-                  {
-                    ...restoreRequest,
-                    workspaceCwd: effectWorkspaceCwd,
-                  },
+                  targetSessionId,
+                  standalone
+                    ? restoreRequest
+                    : { ...restoreRequest, workspaceCwd: effectWorkspaceCwd },
                   requestClientId,
                 );
               }
-            } else if (reconnectSessionId) {
-              nextSession =
-                effectSessionContext?.kind === 'standalone'
-                  ? await restoreStandaloneSession(
-                      reconnectSessionId,
-                      restoreRequest,
-                      requestClientId,
-                    )
-                  : await DaemonSessionClient.load(
-                      client,
-                      reconnectSessionId,
-                      {
-                        ...restoreRequest,
-                        workspaceCwd: effectWorkspaceCwd,
-                      },
-                      requestClientId,
-                    );
+              if (
+                standaloneAdapter ||
+                (workspaceAdapter && effectWorkspaceCwd)
+              ) {
+                adapterOwnedSessions.add(nextSession);
+                inFlight.set(nextSession);
+                await nextSession.hydrateReplaySnapshot(abort.signal);
+              }
             } else if (effectSessionContext?.kind === 'standalone') {
               standaloneCreateAttempted = true;
               const createOptions: CreateStandaloneSessionOptions = {
@@ -2807,9 +2848,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 productContextFailure = true;
                 throw new Error('Live session context does not support create');
               }
-              nextSession = await DaemonSessionClient.createOrAttach(
+              // Reconnecting must not repeat an adapter write whose outcome is unknown.
+              productContextFailure = Boolean(workspaceAdapter);
+              nextSession = await createWorkspaceSession(
                 client,
                 {
+                  ...(workspaceAdapter
+                    ? createSessionRequestRef.current
+                    : undefined),
                   ...(modelServiceId !== undefined ? { modelServiceId } : {}),
                   ...(shouldCreateFreshSession
                     ? { sessionScope: 'thread' as const }
@@ -2820,6 +2866,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 },
                 requestClientId,
               );
+              productContextFailure = false;
             }
             loadingRequestedSession = false;
             inFlight.set(nextSession);
@@ -4161,13 +4208,25 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               ),
             }));
           };
-          const eventStreamController = new AbortController();
-          eventStream = {
-            sessionId: activeSession.sessionId,
-            controller: eventStreamController,
-            restartRequested: false,
-          };
-          eventStreamRef.current = eventStream;
+          if (eventStreamSuspensionRef.current?.isSuspended()) {
+            await eventStreamSuspensionRef.current.waitWhileSuspended(
+              abort.signal,
+            );
+          }
+          if (
+            disposed ||
+            abort.signal.aborted ||
+            sessionRef.current !== activeSession
+          )
+            return;
+          const boundStream = bindSessionEventStream(
+            activeSession.sessionId,
+            abort.signal,
+            eventStreamRef,
+          );
+          eventStream = boundStream.eventStream;
+          const eventStreamController = eventStream.controller;
+          removeProviderAbortListener = boundStream.removeProviderAbortListener;
           configStreamOwner = activeSession;
           const configState = getSessionConfigSync(
             sessionConfigGenerationRef.current,
@@ -4229,13 +4288,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             initialConfigReadRequested = true;
             refreshConfig();
           };
-          const abortEventStream = () =>
-            eventStreamController.abort(abort.signal.reason);
-          abort.signal.addEventListener('abort', abortEventStream, {
-            once: true,
-          });
-          removeProviderAbortListener = () =>
-            abort.signal.removeEventListener('abort', abortEventStream);
           const sseConnectReason = nextSseConnectReason;
           nextSseConnectReason = undefined;
           const recoveryEventCursor = activeSession.lastEventId ?? 0;
@@ -4949,7 +5001,20 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           // complete transcript without waiting for the scheduled flush.
           flushTranscriptSync();
           const restartRequested = eventStream.restartRequested;
+          const streamSuspended =
+            eventStream.suspended === true ||
+            eventStreamSuspensionRef.current?.isSuspended() === true;
           clearEventStream();
+          if (streamSuspended && !disposed && !abort.signal.aborted) {
+            await eventStreamSuspensionRef.current?.waitWhileSuspended(
+              abort.signal,
+            );
+            if (disposed || abort.signal.aborted) return;
+            nextSseConnectReason = 'resume';
+            reconnectAttempt = 0;
+            skipMetadataRefresh = true;
+            continue;
+          }
           if (workspaceRuntimeStopped) {
             runtimeStoppedOwnerRef.current = runtimeStopOwner;
             dispatchTranscriptNow({
@@ -5063,10 +5128,22 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (runnerSession)
             trajectoryLiveStore.invalidate(runnerSession, 'stream_error');
           const restartRequested = eventStream?.restartRequested === true;
+          const streamSuspended = eventStream?.suspended === true;
           clearEventStream();
           if (session && sessionRef.current !== session) {
             clearPendingTranscriptEvents();
             return;
+          }
+          if (streamSuspended && !disposed && !abort.signal.aborted) {
+            flushTranscriptSync();
+            await eventStreamSuspensionRef.current?.waitWhileSuspended(
+              abort.signal,
+            );
+            if (disposed || abort.signal.aborted) return;
+            nextSseConnectReason = 'resume';
+            reconnectAttempt = 0;
+            skipMetadataRefresh = true;
+            continue;
           }
           if (restartRequested && !disposed && !abort.signal.aborted) {
             flushTranscriptSync();
@@ -5248,6 +5325,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeSessionContextRef.current?.kind === 'standalone' &&
               isSessionWriterBlockedCode(getDaemonErrorCode(error))) ||
             productContextFailure ||
+            error instanceof AdapterSessionMismatch ||
             error instanceof DaemonCapabilityMissingError ||
             (session === undefined &&
               activeSessionContextRef.current?.kind !== 'workspace' &&
@@ -5581,6 +5659,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     resolvedBaseUrl,
     resolvedToken,
     resolveSessionClient,
+    createWorkspaceSession,
     resolveGeneratedUiScope,
     sessionEffectContext,
     hasSessionAdapter,
@@ -5852,57 +5931,27 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         }),
         createDetachedSession: (
           workspaceCwd?: string,
-          overrides?: Pick<
-            CreateSessionRequest,
-            | 'approvalMode'
-            | 'sourceType'
-            | 'worktree'
-            | 'branch'
-            | 'startupConfig'
-          >,
+          overrides?: DetachedCreateSessionOverrides,
         ) => {
-          const client =
-            workspaceClientRef.current ??
-            createDaemonClient({
-              baseUrl: resolvedBaseUrl!,
-              token: resolvedToken,
-            });
-          const request = {
-            ...createSessionRequestRef.current,
-            sessionScope: 'thread' as const,
-            workspaceCwd:
-              workspaceCwd ??
+          const client = resolveSessionClient();
+          const request = buildDetachedSessionCreateRequest(
+            createSessionRequestRef.current,
+            workspaceCwd ??
               activeWorkspaceCwdRef.current ??
               sessionRef.current?.workspaceCwd,
-            ...(overrides?.approvalMode !== undefined
-              ? { approvalMode: overrides.approvalMode }
-              : {}),
-            ...(overrides?.sourceType !== undefined
-              ? { sourceType: overrides.sourceType }
-              : {}),
-            ...(overrides?.worktree !== undefined
-              ? { worktree: overrides.worktree }
-              : {}),
-            ...(overrides?.branch !== undefined
-              ? { branch: overrides.branch }
-              : {}),
-            ...(overrides?.startupConfig
-              ? { startupConfig: overrides.startupConfig }
-              : {}),
-          };
+            overrides,
+          );
           const requestClientId = clientId
             ? clientIdRef.current
             : getStableClientId(undefined);
-          return DaemonSessionClient.createOrAttach(
-            client,
-            request,
-            requestClientId,
-          ).then((owner) => {
-            const ownerContext = daemonClientSessionContext(owner);
-            return ownerContext
-              ? turnNotifications.remember(owner, ownerContext)
-              : owner;
-          });
+          return createWorkspaceSession(client, request, requestClientId).then(
+            (owner) => {
+              const ownerContext = daemonClientSessionContext(owner);
+              return ownerContext
+                ? turnNotifications.remember(owner, ownerContext)
+                : owner;
+            },
+          );
         },
         createDetachedStandaloneSession: (overrides) => {
           const adapter = sessionAdapterRef.current;
@@ -6059,6 +6108,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       publishPromptSettlement,
       resolvedToken,
       resolveSessionClient,
+      createWorkspaceSession,
       restartEventStreamOnPrompt,
       settleAdmittedPrompt,
       turnNotifications,
@@ -6544,12 +6594,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       eventEpoch: generatedUiEventEpoch,
       captureOwner() {
         const owner = ownerGuardValue.capture({ includeRecovery: true });
+        const rev = generatedUiRevocations.current.get(appSession);
         return {
           isCurrent: () =>
-            // owner.isCurrent() already rejects a recovery that started after
-            // this capture. Comparing with the generation seen at render as
-            // well rejected every attach during a turn: sending a prompt
-            // advances the generation without changing the capability receipt.
+            // Owner rejects later recovery; rev rejects ABA policy flips.
             owner.isCurrent() &&
             !manualSessionClearRef.current &&
             generatedUiScopeRef.current === generatedUiScope &&
@@ -6558,9 +6606,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             appSession.eventEpoch === generatedUiEventEpoch &&
             connectionRef.current.status === 'connected' &&
             connectionRef.current.sessionId === appSession.sessionId &&
-            appSession.session.generatedUi === generatedUi &&
-            generatedUi?.version === 1 &&
-            generatedUi.enabled === true,
+            generatedUiRevocations.current.get(appSession) === rev &&
+            isGeneratedUiCurrent(generatedUi, appSession.session.generatedUi),
         };
       },
     };
@@ -6711,7 +6758,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                                       <LocalOnlyApprovalClientContext.Provider
                                         value={appSession?.client}
                                       >
-                                        {children}
+                                        <DaemonSessionEventStreamSuspensionProvider
+                                          value={setEventStreamContextSuspended}
+                                        >
+                                          {children}
+                                        </DaemonSessionEventStreamSuspensionProvider>
                                       </LocalOnlyApprovalClientContext.Provider>
                                     </ModRowAskerContext.Provider>
                                   </HookStatisticsContext.Provider>
@@ -7578,16 +7629,6 @@ function bumpSessionEventSignals(
   });
 }
 
-function isRetryablePayloadTooLargeHttpError(error: unknown): boolean {
-  const status = extractHttpStatus(error);
-  return (
-    status === 413 &&
-    error instanceof DaemonHttpError &&
-    isRecord(error.body) &&
-    error.body['retryable'] === true
-  );
-}
-
 function isTerminalSessionHttpError(error: unknown): boolean {
   if (isSessionArchivedHttpError(error) || isWorkspaceChangedHttpError(error)) {
     return true;
@@ -7600,48 +7641,4 @@ function isTerminalSessionHttpError(error: unknown): boolean {
 function isAuthFailureHttpError(error: unknown): boolean {
   const status = extractHttpStatus(error);
   return status !== undefined && AUTH_FAILURE_HTTP_STATUSES.has(status);
-}
-
-function isClosingSessionLoadError(
-  error: unknown,
-  allowLegacyMessage = false,
-): boolean {
-  if (!(error instanceof DaemonHttpError) || error.status !== 404) return false;
-  const body = isRecord(error.body) ? error.body : undefined;
-  return (
-    body?.['code'] === 'session_closing' ||
-    (allowLegacyMessage &&
-      typeof body?.['error'] === 'string' &&
-      body['error'].endsWith(
-        'The session is closing; retry after close completes',
-      ))
-  );
-}
-
-function isRestoreInProgressLoadError(
-  error: unknown,
-): error is DaemonHttpError {
-  if (!(error instanceof DaemonHttpError) || error.status !== 409) return false;
-  const body = isRecord(error.body) ? error.body : undefined;
-  return body?.['code'] === 'restore_in_progress';
-}
-
-function getRestoreInProgressRetryDelayMs(error: unknown): number | undefined {
-  if (!isRestoreInProgressLoadError(error)) return undefined;
-  const body = isRecord(error.body) ? error.body : undefined;
-  if (
-    body?.['retryable'] !== true ||
-    body['reason'] === 'awaiting_abandoned_cleanup'
-  ) {
-    return undefined;
-  }
-  const retryAfterSeconds = body['retryAfterSeconds'];
-  return typeof retryAfterSeconds === 'number' &&
-    Number.isFinite(retryAfterSeconds) &&
-    retryAfterSeconds > 0
-    ? Math.min(
-        Math.ceil(retryAfterSeconds * 1000),
-        RESTORE_IN_PROGRESS_RETRY_MAX_MS,
-      )
-    : 5000;
 }

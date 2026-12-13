@@ -17,6 +17,7 @@ import {
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
+import { MAX_SUB_SESSION_WORKSPACE_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
@@ -24,9 +25,43 @@ import {
 import {
   isReservedLiveSessionSource,
   isReservedStandaloneSessionSource,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import type { ParsedSessionRestoreFields } from './restore-request-fields.js';
+import { DAEMON_LINK_LABEL } from '../daemon-link-grants.js';
 import { parseClientIdHeader } from '../server/request-helpers.js';
+
+export function parseSubSessionWorkspace(
+  body: Record<string, unknown>,
+  res: Response,
+): { daemon?: string; workspace?: string } | null {
+  const daemon = body['daemon'];
+  if (
+    daemon !== undefined &&
+    (typeof daemon !== 'string' || !DAEMON_LINK_LABEL.test(daemon))
+  ) {
+    res.status(400).json({
+      code: 'invalid_sub_session_daemon',
+      error: '`daemon` must be a daemon link name',
+    });
+    return null;
+  }
+  const workspace = body['workspace'];
+  if (daemon === undefined && workspace === undefined) return {};
+  if (
+    typeof workspace !== 'string' ||
+    workspace.trim().length === 0 ||
+    workspace.length > MAX_SUB_SESSION_WORKSPACE_CHARS ||
+    // eslint-disable-next-line no-control-regex -- rejecting C0 control chars
+    /[\x00-\x1f\x7f]/.test(workspace)
+  ) {
+    res.status(400).json({
+      code: 'invalid_sub_session_workspace',
+      error: `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters`,
+    });
+    return null;
+  }
+  return daemon === undefined ? { workspace } : { daemon, workspace };
+}
 
 function parseHistoryPageSize(
   body: Record<string, unknown>,
@@ -91,6 +126,43 @@ export function parseOptionalApprovalMode(
     return null;
   }
   return rawApprovalMode as ApprovalMode;
+}
+
+export function parseOptionalPlanMode(
+  body: Record<string, unknown>,
+  approvalMode: ApprovalMode | undefined,
+  sessionScope: 'single' | 'thread' | undefined,
+  res: Response,
+): boolean | undefined | null {
+  const rawPlanMode = body['planMode'];
+  if (rawPlanMode === undefined) {
+    return undefined;
+  }
+  if (typeof rawPlanMode !== 'boolean') {
+    res.status(400).json({
+      error: '`planMode` must be a boolean with a non-plan execution mode',
+      code: 'invalid_plan_mode',
+    });
+    return null;
+  }
+  if (!rawPlanMode) {
+    return false;
+  }
+  if (!approvalMode || approvalMode === 'plan') {
+    res.status(400).json({
+      error: '`planMode` must be a boolean with a non-plan execution mode',
+      code: 'invalid_plan_mode',
+    });
+    return null;
+  }
+  if (sessionScope === 'single') {
+    res.status(400).json({
+      error: '`planMode` cannot be combined with sessionScope "single"',
+      code: 'invalid_plan_mode',
+    });
+    return null;
+  }
+  return true;
 }
 
 export function parseRequestedSessionSource(

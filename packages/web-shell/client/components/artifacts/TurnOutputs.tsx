@@ -3,30 +3,17 @@ import type {
   DaemonBackgroundTurn,
   DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
-import {
-  isArtifactContentReadBlocked,
-  type WebShellSessionArtifact,
-} from './session-artifact-contract';
+import type { WebShellSessionArtifact } from './session-artifact-contract';
 import type { ACPToolCall } from '../../adapters/types';
 import { DownloadIcon, EyeIcon, SquareArrowOutUpRightIcon } from 'lucide-react';
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
-import { extractErrorDetail } from '../../utils/errorDetail';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
 import { describeCron } from '../dialogs/scheduledTasksSchedule';
 import {
   artifactDisplayName,
   formatArtifactSize,
-  downloadWorkspaceFile,
   getArtifactImageMimeType,
   getArtifactTypeLabel,
   getImageMimeTypeFromPath,
@@ -34,6 +21,7 @@ import {
   normalizeArtifactMimeType,
   stripWorkspacePath,
 } from './artifactUtils';
+import { useArtifactCardDownload } from './turn-output-snapshot-download';
 import { LineStats, sumLineStats } from './LineStats';
 import { ArtifactIcon } from './ArtifactIcon';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
@@ -506,28 +494,21 @@ const ArtifactCard = memo(function ArtifactCard({
     [artifact, resolveMeta, sourceSessionId, turnId],
   );
   const openExternalLink = useExternalLinkOpener();
-  const [downloading, setDownloading] = useState(false);
-  const downloadingRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    // StrictMode replays setup -> cleanup -> setup without re-running useRef's
-    // initializer, so restore the flag or every download looks cancelled.
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const { downloadable, downloading, handleDownload } = useArtifactCardDownload(
+    {
+      artifact,
+      sourceSessionId,
+      workspaceCwd,
+      workspaceActions,
+      onDownloadArtifact,
+      t,
+      onError,
+    },
+  );
   const size = formatArtifactSize(artifact.sizeBytes);
   const blockedReason = getWorkspaceArtifactOpenBlockReason(artifact, t);
   const displayName =
     resolvedMeta?.title?.trim() || artifactDisplayName(artifact);
-  const canCustomDownload =
-    Boolean(onDownloadArtifact) &&
-    artifact.canReadContent === true &&
-    !isArtifactContentReadBlocked(artifact);
-  const downloadable =
-    canCustomDownload ||
-    (canDownloadArtifact(artifact) && Boolean(workspaceActions));
   const hostClickable = resolvedMeta?.clickable;
   const canOpenInternal =
     hostClickable !== false &&
@@ -536,48 +517,6 @@ const ArtifactCard = memo(function ArtifactCard({
     canOpenWorkspaceArtifact(artifact);
   const canOpen =
     hostClickable !== false && (Boolean(externalUrl) || canOpenInternal);
-  const handleDownload = useCallback(async () => {
-    if (downloadingRef.current || !downloadable) {
-      return;
-    }
-    downloadingRef.current = true;
-    setDownloading(true);
-    try {
-      if (canCustomDownload && onDownloadArtifact) {
-        await onDownloadArtifact(artifact);
-      } else if (workspaceActions && canDownloadArtifact(artifact)) {
-        await downloadWorkspaceFile(
-          workspaceActions,
-          artifact.workspacePath,
-          artifact.mimeType,
-          () => !mountedRef.current,
-        );
-      }
-    } catch (error) {
-      if (!mountedRef.current) return;
-      const message = t('common.downloadFailed', {
-        message: extractErrorDetail(error),
-      });
-      if (onError) {
-        onError(new Error(message, { cause: error }), message);
-      } else {
-        console.error(message, error);
-      }
-    } finally {
-      downloadingRef.current = false;
-      if (mountedRef.current) {
-        setDownloading(false);
-      }
-    }
-  }, [
-    artifact,
-    canCustomDownload,
-    downloadable,
-    onDownloadArtifact,
-    onError,
-    t,
-    workspaceActions,
-  ]);
   const handleOpen = useCallback(() => {
     if (hostClickable === false) return;
     if (onHostArtifactClick?.(artifact, { turnId, sourceSessionId }) === true) {
@@ -926,19 +865,6 @@ export function isRenderedFilePath(value: string) {
 
 export function isDownloadableReviewFilePath(value: string) {
   return /\.(?:html?|md|markdown)$/i.test(value);
-}
-
-function canDownloadArtifact(
-  artifact: WebShellSessionArtifact,
-): artifact is WebShellSessionArtifact & { workspacePath: string } {
-  if (isArtifactContentReadBlocked(artifact)) {
-    return false;
-  }
-  return (
-    artifact.storage === 'workspace' &&
-    (artifact.status === 'available' || artifact.status === 'changed') &&
-    Boolean(artifact.workspacePath)
-  );
 }
 
 export function canOpenWorkspaceArtifact(

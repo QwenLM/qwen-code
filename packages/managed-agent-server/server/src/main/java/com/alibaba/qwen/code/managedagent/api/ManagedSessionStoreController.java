@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
@@ -60,6 +61,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -91,8 +93,12 @@ public class ManagedSessionStoreController {
     }
     @Value("${qwen.managed-agent.wake-dispatch.enabled:false}")
     private boolean wakeDispatch;
-    @Value("${qwen.managed-agent.action-parking.enabled:false}")
-    private boolean actionParking;
+    private volatile ManagedAgentProperties properties = new ManagedAgentProperties();
+
+    @Autowired(required = false)
+    public void configureProperties(ManagedAgentProperties value) {
+        this.properties = value == null ? new ManagedAgentProperties() : value;
+    }
 
     @Value(
             "${qwen.managed-agent.runtime-observation.enabled:false}")
@@ -260,7 +266,12 @@ public class ManagedSessionStoreController {
                 ? advertised.withWakeDispatch().withSuspensionPlacementRelease()
                 : advertised;
         advertised = runtimeObservation ? advertised.withRuntimeObservation() : advertised;
-        return actionParking ? advertised.withActionParking() : advertised;
+        ManagedAgentProperties.ActionParking parking = properties.getActionParking();
+        Duration idleDelay = parking.getIdleDelay();
+        return parking.isEnabled()
+                ? advertised.withActionParking(
+                        idleDelay != null && idleDelay.toMillis() > 0 ? idleDelay.toMillis() : null)
+                : advertised;
     }
 
     @PostMapping("/writers:seal")

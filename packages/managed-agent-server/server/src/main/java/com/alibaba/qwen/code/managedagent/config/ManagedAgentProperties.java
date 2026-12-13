@@ -93,6 +93,7 @@ public class ManagedAgentProperties
     private final Schema schema = new Schema();
     private final Telemetry telemetry = new Telemetry();
     private boolean enabled;
+    private final ActionParking actionParking = new ActionParking();
     private String agentRevision = "1";
     private boolean sideQueriesEnabled;
     // The tool profiles a stored AgentDefinition may select (D8c-1).
@@ -115,6 +116,23 @@ public class ManagedAgentProperties
     // Null on a plain `new`; the sweep then falls back to magnitude bands.
     @Getter(AccessLevel.NONE)
     private Environment environment;
+
+    @Getter
+    @Setter
+    public static class ActionParking {
+        private boolean enabled;
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration idleDelay = Duration.ofSeconds(60);
+
+        void validate() {
+            if (idleDelay == null || idleDelay.toMillis() < 1000
+                    || idleDelay.compareTo(Duration.ofMinutes(10)) > 0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.action-parking.idle-delay must be between 1s and 10m;"
+                                + " a suffix-less number binds as seconds, so write 60s rather than 60000");
+            }
+        }
+    }
 
     @Getter
     @Setter
@@ -407,9 +425,14 @@ public class ManagedAgentProperties
         applySessionStoreDefaults();
         applyClientFilesDefaults();
         applyHarnessCredentialsFile();
-        if (environment != null
-                && environment.getProperty("qwen.managed-agent.action-parking.enabled", Boolean.class, false)
-                && !environment.getProperty("qwen.managed-agent.wake-dispatch.enabled", Boolean.class, false)) {
+        boolean actionParkingEnabled = actionParking.isEnabled()
+                || (environment != null
+                        && environment.getProperty(
+                                "qwen.managed-agent.action-parking.enabled", Boolean.class, false));
+        if (actionParkingEnabled
+                && (environment == null
+                        || !environment.getProperty(
+                                "qwen.managed-agent.wake-dispatch.enabled", Boolean.class, false))) {
             throw new IllegalStateException(
                     "qwen.managed-agent.action-parking.enabled requires qwen.managed-agent.wake-dispatch.enabled");
         }
@@ -418,6 +441,7 @@ public class ManagedAgentProperties
         // boot, and the refusal message itself names the convention.
         warnOnSecondScaleOverrides();
         warnOnRetiredRetentionToggle();
+        actionParking.validate();
         if (runtimeBroker.getSsh().isEnabled() && (!harness.isWorkspaceFilesEnabled()
                 || runtimeBroker.getSsh().getNodes().isEmpty())) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
@@ -785,7 +809,7 @@ public class ManagedAgentProperties
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration loadTimeout = Duration.ofSeconds(120);
         @DurationUnit(ChronoUnit.SECONDS)
-        private Duration heartbeatInterval = Duration.ofSeconds(30);
+        private Duration heartbeatInterval = Duration.ZERO;
         /**
          * Turn-level deadline passed to the Harness at prompt admission. An
          * admitted Turn outliving it is settled by the Harness as a

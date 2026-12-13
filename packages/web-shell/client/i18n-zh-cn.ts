@@ -824,6 +824,8 @@ export const ZH: Messages = {
   'toolName.team_plan_approval': '团队计划审批',
   'toolName.loop_wakeup': '循环唤醒',
   'toolName.create_sub_session': '创建子会话',
+  'toolName.list_sub_sessions': '列出子会话',
+  'toolName.wait_sub_sessions': '等待子会话',
   'toolName.read_mcp_resource': '读取 MCP 资源',
   'toolName.artifact': '制品',
   'toolName.record_artifact': '记录制品',
@@ -1080,6 +1082,8 @@ export const ZH: Messages = {
   'timeline.parallelAgentsDetail': (v) => `${v?.count ?? 0} 个并行智能体`,
   'timeline.noActivity': '无活动',
   'timeline.sessionTimeline': '会话时间线',
+  'timeline.outline': '会话目录',
+  'turn.failedCalls': (v) => `失败 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 轮`,
   'timeline.currentTurn': '当前轮次',
   'timeline.kind.thought': '思考',
@@ -1394,11 +1398,13 @@ export const ZH: Messages = {
   'send.workspaceLocked': '此视图只能向当前工作区发送消息并打开其中的会话。',
   'send.remoteSessionUnavailable': (v) =>
     `这个子会话运行在关联的 daemon「${v?.['name'] ?? ''}」上。请先把这个浏览器连接到该 daemon，再打开它。`,
-  'send.missingMessage':
-    '请在选项后写上消息：/send [--workspace <名称>] [--session-id <id>] <消息>',
+  'send.daemonUnavailable':
+    '请先升级 Web Shell、SDK 和发起端 daemon，再使用 /send --daemon。',
+  'send.missingMessage': '请输入 /send 消息。',
   'send.missingValue': (v) => `${v?.option ?? ''} 缺少值`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} 重复了`,
-  'send.option.workspace': '发送到哪个 workspace（默认当前）',
+  'send.option.daemon': '连接名（需填 --workspace）',
+  'send.option.workspace': '目标工作区',
   'send.option.sessionId': '发送到哪个会话（默认新建）',
   'at.category.mcpResources': 'MCP 资源',
   'at.category.mcpResources.description': '引用 MCP server 资源',
@@ -2296,6 +2302,28 @@ export const ZH: Messages = {
   'scheduledTasks.gate.hint':
     '每次定时触发前在模型之外、从项目目录运行。退出码 0 且有输出时唤醒会话，并把输出作为数据附上；退出码 0 且 stdout 为空则跳过本次触发、不产生回合；非零退出只报告其 stderr，且只在闸门开始失败时报告。只有在会话本身不经询问就会运行这条命令时(已保存的 Monitor(…) 或 Bash(…) 规则、只读命令，或 auto/yolo 模式)才会无人值守运行，否则每次触发都会被阻止。',
   'scheduledTasks.gate.cardPrefix': '闸门：',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'watchManagement.all': '全部',
+        'watchManagement.attention': '需关注',
+        'watchManagement.fixing': '修复中',
+        'watchManagement.normal': '正常监视',
+        'watchManagement.ended': '已结束',
+        'watchManagement.search': '搜索编号、仓库或会话标题',
+        'watchManagement.noResults': '没有匹配的监视',
+        'watchManagement.here': '本会话',
+        'watchManagement.other': '其他会话',
+        'watchManagement.interval': (v) => `每 ${v?.minutes} 分钟`,
+        'watchManagement.inPlace': '原地修复',
+        'watchManagement.worktree': '独立工作树',
+        'watchManagement.reply': '回复评论',
+        'watchManagement.resolve': '解决评审线程',
+        'watchManagement.on': '开',
+        'watchManagement.off': '关',
+        'watchManagement.passing': 'CI 通过',
+        'watchManagement.none': '无检查',
+      } satisfies Messages)),
   'autofixPrWatches.title': 'PR 监视',
   'autofixPrWatches.description':
     '各工作区的 /autofix-pr 监视：每一轮做了什么，哪些事在等你决定。',
@@ -2346,11 +2374,6 @@ export const ZH: Messages = {
     `在新会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以停止该监视`,
   'autofixPrWatches.resumeFailed': '恢复监视失败',
   'autofixPrWatches.startFailed': '启动 /autofix-pr 失败',
-  'autofixPr.action.start': '自动修复',
-  'autofixPr.action.startHint': (v) =>
-    `在新会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `在本会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
   'autofixPr.action.resume': '恢复监视',
   'autofixPr.action.resumeHint': (v) =>
     `恢复对 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
@@ -2383,7 +2406,6 @@ export const ZH: Messages = {
   'autofixPr.dialog.openWatch': '查看监视',
   'autofixPr.dialog.alreadyWatched': '该拉取请求已有正在运行的监视。',
   'autofixPr.error.workspaceUnavailable': '所选工作区不可用或未受信任。',
-  'autofixPr.menu.start': (v) => `在本会话中自动修复 PR #${v?.number ?? ''}`,
   'autofixPr.menu.resume': (v) => `恢复监视 PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `查看 PR #${v?.number ?? ''} 监视（${v?.status ?? ''}）`,
@@ -2611,6 +2633,9 @@ export const ZH: Messages = {
   'sidebar.pinnedSessions': '置顶',
   'sidebar.sessionSort': '会话排序',
   'sidebar.sessionDisplay': '显示选项',
+  'sidebar.rowLayout': '会话布局',
+  'sidebar.compactRows': '紧凑',
+  'sidebar.detailedRows': '详细（双行）',
   'sidebar.groupBy': '分组方式',
   'sidebar.groupWorkspace': '工作区',
   'sidebar.groupActivityDate': '活动日期',
@@ -2633,6 +2658,10 @@ export const ZH: Messages = {
   'sidebar.copySessionId': '复制会话 ID',
   'sidebar.copySessionIdFailed': '复制会话 ID 失败',
   'sidebar.sessionIdCopied': '会话 ID 已复制',
+  'sidebar.copySessionLink': '复制会话链接',
+  'sidebar.sessionLinkCopied': '会话链接已复制',
+  'sidebar.sessionLinkCopyFailed': '复制会话链接失败',
+  'sidebar.actionBusy': '操作进行中',
   'sidebar.workspaceUntrusted': '未信任',
   'sidebar.manageWorkspaces': '管理工作区…',
   'sidebar.collapseAllWorkspaces': '收起所有工作区',
@@ -2850,6 +2879,18 @@ export const ZH: Messages = {
   'sidebar.searchEmptyHint': '试试其他标题或会话中的文字。',
   'sidebar.searchRecentEmpty': '最近的会话会显示在这里。',
   'sidebar.searchPartialFailure': '部分会话暂时无法搜索。',
+  'sidebar.searchStageMetadata': '正在匹配标题、分支与 PR',
+  'sidebar.searchStageContent': '正在搜索会话内容',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} 个工作区`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} 个文件`,
+  'sidebar.searchStop': '停止',
+  'sidebar.searchStopped': '搜索已停止。',
+  'sidebar.searchTimedOut': '部分工作区搜索超时，结果不完整。',
+  'sidebar.searchTruncated': '每个工作区仅搜索最近 200 个会话。',
+  'sidebar.searchScopeAll': '全部工作区',
+  'sidebar.searchScopeCurrent': '当前工作区',
   'sidebar.searchNavigate': '选择',
   'sidebar.searchOpen': '打开',
   'sidebar.rename': '重命名',
@@ -4430,6 +4471,7 @@ export const ZH: Messages = {
   'environment.history': '提交历史',
   'environment.agents': '子智能体',
   'environment.unnamedAgent': (v) => `智能体（${v?.index ?? 0}）`,
+  'environment.subSessions': '子会话',
   'workflow.open': '打开智能体工作流',
   'workflow.mainAgent': '主智能体',
   'workflow.empty': '此工作流中暂无子智能体',
@@ -4671,10 +4713,14 @@ export const ZH: Messages = {
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `调用了 ${v?.count ?? 0} 个工具`,
   'toolGroup.summary.ranAgents': (v) => `已运行 ${v?.count ?? 0} 个智能体`,
-  'toolGroup.summary.editedFiles': (v) => `已编辑文件 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.ranCommands': (v) => `已运行 ${v?.count ?? 0} 条命令`,
-  'toolGroup.summary.readFiles': (v) => `已读取文件 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.searched': (v) => `已搜索 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.editedFiles': (v) =>
+    `${v?.compact ? '' : '已'}编辑文件 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.ranCommands': (v) =>
+    v?.compact ? `执行命令 ${v.count} 次` : `已运行 ${v?.count ?? 0} 条命令`,
+  'toolGroup.summary.readFiles': (v) =>
+    `${v?.compact ? '' : '已'}读取文件 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.searched': (v) =>
+    `${v?.compact ? '' : '已'}搜索 ${v?.count ?? 0} 次`,
   'toolGroup.summary.updatedTodos': (v) =>
     Number(v?.count ?? 0) > 1
       ? `已更新任务清单 ${v?.count ?? 0} 次`
@@ -5408,6 +5454,7 @@ export const ZH: Messages = {
   'localControl.openSettings': '打开设置',
   'welcome.exitShellForSuggestion': '退出 Shell 模式后即可使用任务建议。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
+  'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
   'welcome.titlePrefix': '欢迎使用',

@@ -153,9 +153,15 @@ export function getCachedArchiveInstaller({
           [ -z "$cache_tmp" ] || rm -f "$cache_tmp"
           echo "Warning: could not persist linter archive to ${cacheArchive}" >&2
         fi
+        cache_result=miss
+      else
+        cache_result=hit
       fi
       ${extract}
       test -x "${executable}"
+      if [ "$GITHUB_JOB" = lint_and_static ]; then
+        echo "::notice title=CI linter archive::$cache_result"
+      fi
   `;
 }
 
@@ -198,6 +204,7 @@ function getPlatformArch() {
  *   check: string;
  *   installer: string;
  *   run: string;
+ *   usesArchiveCache?: boolean;
  * }}
  */
 
@@ -234,6 +241,7 @@ export function getLinters() {
     const shellcheckLocalArchive = join(TEMP_DIR, '.shellcheck.txz');
     lintersCache = {
       actionlint: {
+        usesArchiveCache: true,
         check: 'command -v actionlint',
         installer: `
       mkdir -p "${TEMP_DIR}/actionlint"
@@ -261,6 +269,7 @@ export function getLinters() {
     `,
       },
       shellcheck: {
+        usesArchiveCache: true,
         check: 'command -v shellcheck',
         installer: `
       mkdir -p "${TEMP_DIR}/shellcheck"
@@ -385,7 +394,7 @@ export function setupLinters(scope = { full: true }) {
   for (const linter in linters) {
     if (!scope.full && !scope[linter]?.length && scope[linter] !== true)
       continue;
-    const { check, installer } = linters[linter];
+    const { check, installer, usesArchiveCache } = linters[linter];
     if (!runCommand(check, 'ignore')) {
       console.log(`Installing ${linter}...`);
       if (!runCommand(installer)) {
@@ -394,6 +403,11 @@ export function setupLinters(scope = { full: true }) {
         );
         process.exit(1);
       }
+    } else if (
+      usesArchiveCache &&
+      process.env.GITHUB_JOB === 'lint_and_static'
+    ) {
+      console.log('::notice title=CI linter archive::preinstalled');
     }
   }
   console.log('All required linters are available.');

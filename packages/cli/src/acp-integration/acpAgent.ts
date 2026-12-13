@@ -252,7 +252,7 @@ import {
   DAEMON_ACP_NDJSON_LIMITS,
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
-import { createAcpOutput } from './acp-output.js';
+import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
   CHANNEL_PROMPT_META_KEY,
@@ -478,7 +478,10 @@ import {
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
   parseSessionExternalRecordParams,
 } from './session-external-record-params.js';
-import { handleSessionModelUsage } from './session-model-usage.js';
+import {
+  handleSessionLiveTranscript,
+  handleSessionModelUsage,
+} from './session-model-usage.js';
 import { ACP_ERROR_CODES } from './errorCodes.js';
 import { registerCleanup, runExitCleanup } from '../utils/cleanup.js';
 import { QWEN_CODE_SERVE_ENV } from '../config/acp-channel-fallback.js';
@@ -3364,16 +3367,8 @@ export async function runAcpAgent(
   } finally {
     endAcpBootstrapConfigProfiling();
   }
-  // The ACP path exits llm.tsx before its startup-warning printing runs,
-  // so config warnings (including initialize-time ones like the WebSearch
-  // enablement notice) would otherwise vanish. stderr lands in the client's
-  // logs without interfering with the ACP protocol on stdout.
-  // Defensive `typeof` for tests that stub Config without getWarnings.
-  const startupWarnings =
-    typeof config.getWarnings === 'function' ? config.getWarnings() : [];
-  for (const warning of startupWarnings) {
-    process.stderr.write(`${warning}\n`);
-  }
+  // Surface initialize-time config warnings to stderr (stdout carries ACP frames).
+  emitAcpConfigWarnings(config);
   const eventLoopMonitor = startEventLoopLagMonitor({
     suspendThresholdMs: ACP_EVENT_LOOP_STALL_RESTART_MS,
     onNewMaxStall: (maxMs) => {
@@ -4161,6 +4156,7 @@ async function assertManagedConversationDirectoryIdentity(
 
 class QwenAgent implements Agent {
   private readonly workspaceSettings: LoadedSettings;
+  private emittedConfigWarnings?: Set<string>;
   private readonly turnSkillLeases = new TurnSkillLeases();
   private sessions: Map<string, Session> = new Map();
   /**
@@ -10455,6 +10451,7 @@ class QwenAgent implements Agent {
       sessionStartTimeMs: createdAt,
       durationMs: now - createdAt,
       promptCount: session.getTurnCount(),
+      ...session.usageHistory?.snapshot(),
       models,
       sources,
       tools: {
@@ -11907,6 +11904,8 @@ class QwenAgent implements Agent {
         try {
           // A tightening change asks a turn that cannot be revalidated to
           // cancel, so the idle-only reload paths below reach it.
+          // A passive loop wakeup also counts as non-idle. With no turn to
+          // cancel, allSettled absorbs the rejection and the wakeup stays armed.
           if (
             params['tightening'] === true &&
             params['subscriptionSignedOut'] !== true
@@ -13364,70 +13363,14 @@ class QwenAgent implements Agent {
         return { sessionId, active };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionLiveTranscript: {
-        const sessionId = params['sessionId'];
-        const entries = params['entries'];
-        const model = params['model'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        if (
-          typeof model !== 'string' ||
-          model.length === 0 ||
-          model.length > 256
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing realtime model',
-          );
-        }
-        if (!Array.isArray(entries) || entries.length > 128) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid realtime transcript entries',
-          );
-        }
-        const transcript: Array<{
-          role: 'user' | 'assistant';
-          text: string;
-        }> = [];
-        let totalLength = 0;
-        for (const entry of entries) {
-          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-            throw RequestError.invalidParams(
-              undefined,
-              'Invalid realtime transcript entry',
-            );
-          }
-          const role = (entry as Record<string, unknown>)['role'];
-          const text = (entry as Record<string, unknown>)['text'];
-          if (
-            (role !== 'user' && role !== 'assistant') ||
-            typeof text !== 'string' ||
-            text.length === 0 ||
-            text.length > 32_768
-          ) {
-            throw RequestError.invalidParams(
-              undefined,
-              'Invalid realtime transcript entry',
-            );
-          }
-          totalLength += text.length;
-          if (totalLength > 131_072) {
-            throw RequestError.invalidParams(
-              undefined,
-              'Realtime transcript is too large',
-            );
-          }
-          transcript.push({ role, text });
-        }
-        await this.sessionOrThrow(sessionId).appendLiveConversationTranscript(
-          transcript,
-          model,
+        return handleSessionLiveTranscript(
+          params,
+          (sessionId, transcript, model) =>
+            this.sessionOrThrow(sessionId).appendLiveConversationTranscript(
+              transcript,
+              model,
+            ),
         );
-        return { sessionId, persisted: transcript.length };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
         return handleSessionModelUsage(params, this.sessionOrThrow.bind(this));
@@ -18066,6 +18009,11 @@ class QwenAgent implements Agent {
           ? undefined
           : this.buildClientMcpSender(wiredSessionId),
       });
+      this.emittedConfigWarnings = emitAcpConfigWarnings(
+        config,
+        this.emittedConfigWarnings,
+        this.config,
+      );
       // initialize() creates the definition manager. Resolve the identity
       // afterwards, but before publishing or prompting this session.
       if (sessionSource?.sourceType === AGENT_SESSION_SOURCE_TYPE) {

@@ -401,6 +401,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/managed/managed-deliverables-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/turn-output-snapshot-download.ts',
+      './client/components/artifacts/turn-output-snapshot-download.transcript-stub.ts',
+    ],
+    [
       './client/components/sidebar/archived-sessions-messages.ts',
       './client/components/sidebar/archived-sessions-messages.transcript-stub.ts',
     ],

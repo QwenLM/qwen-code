@@ -266,8 +266,7 @@ public class SessionLifecycleCoordinator {
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelayString =
             "${qwen.managed-agent.dispatch.scan-delay:1s}")
     public void recoverOperations() {
-        for (OperationTarget target : store.findDeliverableOperations(
-                clock.millis(), SCAN_LIMIT)) {
+        for (OperationTarget target : store.findDeliverableOperations(SCAN_LIMIT)) {
             dispatch(target.tenantId(), target.sessionId(),
                     target.operationId());
         }

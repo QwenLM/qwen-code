@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
@@ -9,6 +10,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,28 +25,41 @@ import java.util.Map;
 public class ManagedSessionActivityService {
     private final ManagedAgentService sessions;
     private final ManagedExtensionRecordStore records;
+    private final SessionAdmissionStore lineage;
 
     public ManagedSessionActivityService(ManagedAgentService sessions, ManagedExtensionRecordStore records) {
+        this(sessions, records, null);
+    }
+
+    @Autowired
+    public ManagedSessionActivityService(ManagedAgentService sessions, ManagedExtensionRecordStore records,
+            SessionAdmissionStore lineage) {
         this.sessions = sessions;
         this.records = records;
+        this.lineage = lineage;
     }
 
     public JsonNode statistics(String tenant, String actor, String session) {
-        return statistics(tenant, actor, null, session);
+        return statistics(tenant, actor, session, false);
+    }
+
+    public JsonNode statistics(String tenant, String actor, String session, boolean includeChildren) {
+        return statistics(tenant, actor, null, session, includeChildren);
     }
 
     public JsonNode statistics(SessionPrincipal principal, String session) {
-        return statistics(principal.tenantId(), principal.userId(),
-                principal, session);
+        return statistics(principal, session, false);
     }
 
-    private JsonNode statistics(String tenant, String actor,
-            SessionPrincipal principal, String session) {
-        if (principal == null) {
-            sessions.requireReadableSession(tenant, actor, session);
-        } else {
-            sessions.requireReadableSession(principal, session);
-        }
+    public JsonNode statistics(SessionPrincipal principal, String session, boolean includeChildren) {
+        return statistics(principal.tenantId(), principal.userId(), principal, session, includeChildren);
+    }
+
+    private JsonNode statistics(String tenant, String actor, SessionPrincipal principal,
+            String session, boolean includeChildren) {
+        var root = principal == null
+                ? sessions.requireReadableSession(tenant, actor, session)
+                : sessions.requireReadableSession(principal, session);
         JsonNode statistics = records.findActivityStatistics(tenant, session);
         ObjectNode result = envelope(tenant, session, statistics);
         if (statistics == null || !"ready".equals(statistics.path("readiness").asText())) {
@@ -64,8 +79,23 @@ public class ManagedSessionActivityService {
                     }
                 }
             }
+            for (JsonNode bucket : value.path("toolBuckets")) {
+                attributeExecutionTime(bucket.path("metrics"));
+            }
+            attributeExecutionTime(value.path("otherTools"));
+        }
+        if (includeChildren) {
+            result.set("rollup", ManagedSessionUsageRollup.activityRollup(
+                    sessions, records, lineage, tenant, actor, principal, root, statistics));
         }
         return result;
+    }
+
+    private static void attributeExecutionTime(JsonNode metrics) {
+        if (metrics.path("timing") instanceof ObjectNode timing) {
+            timing.set("attributedMs", timing.get("executionDurationMs"));
+            timing.put("overlapMs", "0");
+        }
     }
 
     public JsonNode list(String tenant, String actor, String session, String kind, String cursor, int limit) {
