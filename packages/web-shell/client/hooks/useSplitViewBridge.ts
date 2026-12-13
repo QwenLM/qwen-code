@@ -12,6 +12,11 @@ export interface SplitPaneFocusRequest {
   nonce: number;
 }
 
+export type SplitIntentReconcile = (
+  classified: readonly string[],
+  kept: readonly string[],
+) => string[];
+
 export interface SplitViewBridgeParams {
   /** Only a mounted split can honour a focus request. */
   mainView: string;
@@ -27,9 +32,7 @@ export interface SplitViewBridgeParams {
   setSplitSessionIds: (sessionIds: string[]) => void;
   setOuterSplitPanePending: (pending: boolean) => void;
   reconcileExternalSplitIntentRef: {
-    current:
-      | ((classified: readonly string[], kept: readonly string[]) => string[])
-      | undefined;
+    current: SplitIntentReconcile | undefined;
   };
   onSplitSessionIdsChangeRef: {
     current: ((sessionIds: string[]) => void) | undefined;
@@ -61,7 +64,10 @@ export function useSplitViewBridge({
 }: SplitViewBridgeParams) {
   const [focusPaneRequest, setFocusPaneRequest] =
     useState<SplitPaneFocusRequest | null>(null);
-  const externalIntentIdsRef = useRef(externalSplitRequestedIds);
+  const [, setAcceptedPaneRevision] = useState(0);
+  const externalIntentIdsRef = useRef(
+    externalSplitRequestedIds ? [...externalSplitRequestedIds] : undefined,
+  );
   const externalIntentChangesRef = useRef(new Map<string, boolean>());
   const externalIntentSignatureRef = useRef(
     externalSplitRequestedIds?.join('\0'),
@@ -113,6 +119,9 @@ export function useSplitViewBridge({
       if (!next.includes(id)) externalIntentChangesRef.current.set(id, false);
     }
     externalIntentIdsRef.current = next;
+    // A host may ignore the correction. Re-publish the acceptance projection
+    // locally so a rejected in-flight creation still terminates and detaches.
+    setAcceptedPaneRevision((previous) => previous + 1);
     return next;
   };
 
@@ -148,7 +157,13 @@ export function useSplitViewBridge({
       if (removed.length > 0 || added.length > 0) {
         const removedIds = new Set(removed);
         next = Array.from(
-          new Set([...intent.filter((id) => !removedIds.has(id)), ...proposed]),
+          new Set([
+            ...proposed.filter((id) => actual.includes(id)),
+            ...intent.filter(
+              (id) => !actual.includes(id) && !removedIds.has(id),
+            ),
+            ...added,
+          ]),
         );
       }
       if (
@@ -209,7 +224,9 @@ export function useSplitViewBridge({
         ? (externalIntentIdsRef.current ?? splitSessionIdsRef.current).length
         : undefined,
       externallyAcceptedPaneIds: externalSplitControlled
-        ? externalSplitRequestedIds
+        ? (externalSplitRequestedIds ?? []).filter((id) =>
+            externalIntentIdsRef.current?.includes(id),
+          )
         : undefined,
       canAcceptNewPanes:
         !externalSplitControlled ||

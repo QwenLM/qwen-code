@@ -977,6 +977,54 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     );
   });
 
+  it('keeps an empty classified split mounted while another pane intent is pending', () => {
+    const onExit = vi.fn();
+    renderSplit({ sessionIds: ['s1'], pendingPaneCount: 1, onExit });
+    renderSplit({ sessionIds: [], pendingPaneCount: 1, onExit });
+    expect(onExit).not.toHaveBeenCalled();
+
+    renderSplit({ sessionIds: [], pendingPaneCount: 0, onExit });
+    expect(onExit).toHaveBeenCalledOnce();
+  });
+
+  it('preserves creation error handling when the host rollback also throws', async () => {
+    const proposalError = new Error('host proposal failed');
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-host-error',
+      clientId: 'host-error-client',
+      workspaceCwd: '/repo/primary',
+    });
+    renderSplit({
+      sessionIds: ['s1'],
+      onPanesChange: () => {
+        throw proposalError;
+      },
+      onPaneCreationAbandoned: () => {
+        throw new Error('host rollback failed');
+      },
+      onError,
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(
+      proposalError,
+      'Failed to create session',
+    );
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-host-error',
+      'host-error-client',
+    );
+    expect(
+      container.querySelector('[data-pane-session-id="s1"]'),
+    ).not.toBeNull();
+  });
+
   it('detaches a controlled creation that is never accepted and on unmount', async () => {
     vi.useFakeTimers();
     const onError = vi.fn();

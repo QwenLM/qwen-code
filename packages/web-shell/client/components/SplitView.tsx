@@ -664,6 +664,9 @@ export function SplitView({
     pending.abandon();
     try {
       pending.onAbandon();
+    } catch {
+      // A failed rollback notification cannot escape a timeout, effect, or
+      // unmount cleanup and replace the original creation error handling.
     } finally {
       pending.resolve(false);
     }
@@ -922,10 +925,10 @@ export function SplitView({
   useEffect(() => {
     if (paneIds.length > 0) {
       hadPanesRef.current = true;
-    } else if (hadPanesRef.current) {
+    } else if (hadPanesRef.current && (pendingPaneCount ?? 0) === 0) {
       onExit();
     }
-  }, [paneIds, onExit]);
+  }, [paneIds, onExit, pendingPaneCount]);
 
   // Mirror the live pane set up to the parent so it outlives this component
   // unmounting when the user switches views. On re-entry the parent reseeds

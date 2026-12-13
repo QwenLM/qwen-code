@@ -29,18 +29,29 @@ export type SplitSessionClassifier = (
   sessionId: string,
 ) => Promise<SplitSessionOutcome>;
 
+export function classifyWorkspaceSession(
+  client: DaemonClient,
+  capabilities: DaemonCapabilities | undefined,
+  sessionId: string,
+): Promise<SplitSessionOutcome> {
+  if (!capabilities?.features?.includes(STANDALONE_SESSIONS_CAPABILITY)) {
+    return Promise.resolve('workspace');
+  }
+  return client.getStandaloneSession(sessionId).then(
+    () => 'standalone',
+    (error) =>
+      (isStandaloneSessionNotFoundError(error)
+        ? 'workspace'
+        : 'failed') as SplitSessionOutcome,
+  );
+}
+
 export async function keepWorkspaceSplitSessionIds(
   client: DaemonClient,
   capabilities: DaemonCapabilities | undefined,
   sessionIds: readonly string[],
   classify: SplitSessionClassifier = (sessionId) =>
-    client.getStandaloneSession(sessionId).then(
-      () => 'standalone',
-      (error) =>
-        (isStandaloneSessionNotFoundError(error)
-          ? 'workspace'
-          : 'failed') as SplitSessionOutcome,
-    ),
+    classifyWorkspaceSession(client, capabilities, sessionId),
 ): Promise<SplitSessionClassification> {
   const requested = Array.from(new Set(sessionIds.filter(Boolean)));
   if (requested.length === 0 || !capabilities) {

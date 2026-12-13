@@ -186,6 +186,25 @@ describe('useSplitViewBridge', () => {
     ).toEqual(accepted);
   });
 
+  it('removes a classification-rejected id from the host acceptance projection', () => {
+    const requested = ['a', 'b', 'new-session'];
+    const { latest } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: requested,
+      splitSessionIdsRef: { current: ['a', 'b'] },
+    });
+    act(() => latest().onPanesChange(requested));
+    let reconciled: string[] | undefined;
+    act(() => {
+      reconciled = params.reconcileExternalSplitIntentRef.current?.(requested, [
+        'a',
+        'b',
+      ]);
+    });
+    expect(reconciled).toEqual(['a', 'b']);
+    expect(latest().paneProps.externallyAcceptedPaneIds).toEqual(['a', 'b']);
+  });
+
   it('preserves unrelated pending panes during a pure close', () => {
     const actual = ['a', 'b'];
     const { latest, rerender } = mount({
@@ -202,12 +221,14 @@ describe('useSplitViewBridge', () => {
       'a',
       'pending-picker',
     ]);
-    expect(
-      params.reconcileExternalSplitIntentRef.current?.(
+    let reconciled: string[] | undefined;
+    act(() => {
+      reconciled = params.reconcileExternalSplitIntentRef.current?.(
         ['a', 'b', 'pending-picker'],
         ['a', 'b', 'pending-picker'],
-      ),
-    ).toEqual(['a', 'pending-picker']);
+      );
+    });
+    expect(reconciled).toEqual(['a', 'pending-picker']);
   });
 
   it('preserves order and unrelated pending intent through a pure reorder', () => {
@@ -274,18 +295,19 @@ describe('useSplitViewBridge', () => {
   it('does not revive a host-removed pane during a pending-classification reorder or append', () => {
     const { latest, rerender } = mount({
       externalSplitControlled: true,
-      externalSplitRequestedIds: ['a', 'b'],
-      splitSessionIdsRef: { current: ['a', 'b'] },
+      externalSplitRequestedIds: ['a', 'b', 'c'],
+      splitSessionIdsRef: { current: ['a', 'b', 'c'] },
     });
     rerender({
       externalSplitControlled: true,
-      externalSplitRequestedIds: ['a'],
+      externalSplitRequestedIds: ['a', 'c'],
     });
-    act(() => latest().onPanesChange(['b', 'a']));
-    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith(['a']);
+    act(() => latest().onPanesChange(['c', 'b', 'a']));
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith(['c', 'a']);
 
-    act(() => latest().onPanesChange(['a', 'new-session']));
+    act(() => latest().onPanesChange(['c', 'a', 'new-session']));
     expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+      'c',
       'a',
       'new-session',
     ]);

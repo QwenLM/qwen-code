@@ -163,6 +163,7 @@ import { isGoalGateBlocked as isGoalGateBlockedFor } from './utils/goalGate';
 import { cancelledTurnProducedNothing } from './utils/cancelledTurn';
 import { useDaemonPromptSettled } from './daemon/session/DaemonSessionProvider';
 import {
+  classifyWorkspaceSession,
   keepWorkspaceSplitSessionIds,
   type SplitSessionClassification,
   type SplitSessionOutcome,
@@ -262,6 +263,7 @@ import {
   useAppContextUsageRegistry,
 } from './hooks/useBackendContextUsageSync';
 import { useSplitViewBridge } from './hooks/useSplitViewBridge';
+import type { SplitIntentReconcile } from './hooks/useSplitViewBridge';
 import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
@@ -12504,20 +12506,10 @@ export function App({
       const memo = splitSessionClassificationRef.current;
       const cached = memo.get(sessionId);
       if (cached) return cached.promise;
-      if (
-        !workspace.capabilities?.features?.includes(
-          STANDALONE_SESSIONS_CAPABILITY,
-        )
-      ) {
-        // Capability-absent fast path: every id is eligible, nothing to cache.
-        return Promise.resolve('workspace');
-      }
-      const outcome = workspace.client.getStandaloneSession(sessionId).then(
-        () => 'standalone' as const,
-        (error) =>
-          (isStandaloneSessionNotFoundError(error)
-            ? 'workspace'
-            : 'failed') as SplitSessionOutcome,
+      const outcome = classifyWorkspaceSession(
+        workspace.client,
+        workspace.capabilities,
+        sessionId,
       );
       const entry = { promise: outcome, settled: false };
       outcome.then((result) => {
@@ -12701,10 +12693,7 @@ export function App({
   const externalSplitControlled = externalSplitSessionIds !== undefined;
   const onSplitSessionIdsChangeRef = useRef(onSplitSessionIdsChange);
   onSplitSessionIdsChangeRef.current = onSplitSessionIdsChange;
-  const reconcileExternalSplitIntentRef = useRef<
-    | ((classified: readonly string[], kept: readonly string[]) => string[])
-    | undefined
-  >(undefined);
+  const splitIntentRef = useRef<SplitIntentReconcile | undefined>(undefined);
   // The pane list a fresh split seeds with when the user picks no explicit
   // sessions: the current session, but only in a workspace context — a
   // standalone/live session is its own pane and must not be duplicated.
@@ -12790,8 +12779,7 @@ export function App({
         pushToast('info', t('session.splitAddFailed'));
       }
       const kept = result.kept;
-      const reconciled =
-        reconcileExternalSplitIntentRef.current?.(requested, kept) ?? kept;
+      const reconciled = splitIntentRef.current?.(requested, kept) ?? kept;
       setSplitSessionIds((previous) =>
         areSessionIdsEqual(previous, kept) ? previous : kept,
       );
@@ -12799,8 +12787,8 @@ export function App({
         onSplitSessionIdsChangeRef.current?.(reconciled);
       }
       if (reconciled.length > 0) {
-        setActivePanel((previous) => (previous === null ? previous : null));
-        setMainView((previous) => (previous === 'split' ? previous : 'split'));
+        setActivePanel(null);
+        setMainView('split');
       } else {
         setMainView((previous) => (previous === 'split' ? 'chat' : previous));
       }
@@ -12830,7 +12818,7 @@ export function App({
     externalSplitRequestedIds,
     setSplitSessionIds,
     setOuterSplitPanePending,
-    reconcileExternalSplitIntentRef,
+    reconcileExternalSplitIntentRef: splitIntentRef,
     onSplitSessionIdsChangeRef,
   });
   const { onPanesChange: splitPanesChange } = splitBridge;
