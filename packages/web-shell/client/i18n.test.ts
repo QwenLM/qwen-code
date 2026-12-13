@@ -1690,8 +1690,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 17 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(17);
+    // Non-vacuity floor: all 20 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(20);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );
@@ -1706,6 +1706,26 @@ describe('PR attention catalog parity', () => {
         count: 5,
       }),
     ).toBe('5+ unresolved review threads');
+  });
+
+  it('keeps the new-session and in-session start hints distinct in every locale', () => {
+    const sessionPhrases = {
+      en: ['in a new session', 'in this session'],
+      'zh-CN': ['在新会话中', '在本会话中'],
+      'zh-TW': ['在新會話中', '在本會話中'],
+      ru: ['в новой сессии', 'в этой сессии'],
+      ar: ['في جلسة جديدة', 'في هذه الجلسة'],
+    } as const;
+    for (const [language, [newSession, inSession]] of Object.entries(
+      sessionPhrases,
+    )) {
+      const t = getTranslator(language as keyof typeof sessionPhrases);
+      const newHint = t('autofixPr.action.startHint', { number: 42 });
+      const inHint = t('autofixPr.action.startInSessionHint', { number: 42 });
+      expect(newHint).toContain(newSession);
+      expect(inHint).toContain(inSession);
+      expect(newHint).not.toBe(inHint);
+    }
   });
 
   it('pins exact pending-checks wording and cross-surface dialog alignment across all five locales (R2-1, R1-1)', () => {
