@@ -2,13 +2,11 @@
 
 [English](web-shell-managed-trajectory-reuse.md) | [简体中文](web-shell-managed-trajectory-reuse.zh-CN.md)
 
-Status: implemented on `feat/panel-s3` (S3 of the S1–S8 Managed/Daemon
-right-panel unification), stacked on `feat/panel-s2` (the S2 Managed
-trajectory data layer, `docs/design/2026-12-12-managed-trajectory-data-layer.md`)
-and `feat/panel-s1` (the S1 shared right-panel container,
-`docs/design/shared-right-panel-shell.md`). This slice adds exactly one
-contribution entry to S1's new composition module and does not modify
-`App.tsx`, `ArtifactPanel.tsx`, or `ManagedSessionsPage.tsx`.
+Status: merged to `main` in PR #20220 (commit `270bb760acf6`, S3 of the S1–S8
+Managed/Daemon right-panel unification; S1 #20197 and S2 #20192 also landed on
+`main`). This slice adds exactly one contribution entry to S1's new composition
+module and does not modify `App.tsx`, `ArtifactPanel.tsx`, or
+`ManagedSessionsPage.tsx`.
 
 ## Problem
 
@@ -326,10 +324,12 @@ pure protocol values; the SDK keeps thin re-exports at the old paths.
   because the neutral package builds before the SDK in dependency order.
 - The two client-facing session-PR fetchers stay in the SDK; only pure guards
   move.
-- Workspace links use `link:` in `devDependencies` (not runtime
-  `dependencies`, because `@qwen-code/sdk-protocol` is `private: true` and
-  inlined at build time) — under `node-linker=hoisted`, `file:` deps are
-  copied honoring `files`, which snapshots a stale dist of a new package.
+- Workspace dependencies use `file:` in `devDependencies` (rewritten to
+  `workspace:*` by `.pnpmfile.mjs`; not runtime `dependencies`, because
+  `@qwen-code/sdk-protocol` is `private: true` and inlined at build time) so
+  pnpm links the package cleanly under `node-linker=hoisted` **and** encodes a
+  real topological DAG edge that builds `@qwen-code/sdk-protocol` once before
+  `@qwen-code/sdk` and `@qwen-code/web-shell` without a duplicate `prebuild`.
 - Each SDK shim re-exports only its matching `@qwen-code/sdk-protocol/<module>`
   subpath (no barrel pollution). The SDK build bundles `dist/index.d.ts` (with
   `@qwen-code/sdk/daemon/types` mapped to source during bundling so no type

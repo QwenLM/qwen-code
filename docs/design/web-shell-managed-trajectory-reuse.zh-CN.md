@@ -2,12 +2,10 @@
 
 [English](web-shell-managed-trajectory-reuse.md) | [简体中文](web-shell-managed-trajectory-reuse.zh-CN.md)
 
-状态：已在 `feat/panel-s3` 实现（Managed/Daemon 右栏统一工程 S1–S8 中的 S3），
-堆叠在 `feat/panel-s2`（S2 Managed 轨迹数据层，
-`docs/design/2026-12-12-managed-trajectory-data-layer.md`）与
-`feat/panel-s1`（S1 共享右栏容器，`docs/design/shared-right-panel-shell.md`）
-之上。本切片在 S1 的新组合模块中只增自己一个贡献项，不修改 `App.tsx`、
-`ArtifactPanel.tsx`、`ManagedSessionsPage.tsx`。
+状态：已通过 PR #20220 合入 `main`（合入提交 `270bb760acf6`，Managed/Daemon
+右栏统一工程 S1–S8 中的 S3；S1 #20197 与 S2 #20192 亦已落地 `main`）。本切片
+在 S1 的新组合模块中只增自己一个贡献项，不修改 `App.tsx`、`ArtifactPanel.tsx`、
+`ManagedSessionsPage.tsx`。
 
 ## 问题
 
@@ -263,10 +261,12 @@ managed-host 的 zero-daemon 棘轮（`chat-core/boundary.test.ts`）把任何�
 - 类型单源留 SDK；中性模块以 type-only 反引（运行时擦除、棘轮之外），经 tsconfig
   `paths` 解析——中性包在依赖序中先于 SDK 构建。
 - 两个面向 client 的 session-PR fetcher 留 SDK；只迁纯 guard。
-- workspace 链接以 `link:` 声明在 `devDependencies`（不进运行时
-  `dependencies`，因 `@qwen-code/sdk-protocol` 为 `private: true` 且构建期内联）
-  ——`node-linker=hoisted` 下 `file:` 依赖按 `files` 字段拷贝，会把新包的 dist
-  快照成陈旧副本。
+- workspace 依赖以 `file:` 声明在 `devDependencies`（由 `.pnpmfile.mjs` 统一
+  重写为 `workspace:*`；不进运行时 `dependencies`，因 `@qwen-code/sdk-protocol`
+  为 `private: true` 且构建期内联），既避免 `node-linker=hoisted` 下裸 `file:`
+  拷贝陈旧快照，又向 pnpm 提供真实的拓扑依赖边——在根构建与 `--cli-only` 中严格
+  先编一次 `@qwen-code/sdk-protocol` 再编 `@qwen-code/sdk` 与
+  `@qwen-code/web-shell`，无需重复的 `prebuild`。
 - SDK 各薄重导出仅按模块子路径重导出 `@qwen-code/sdk-protocol/<module>`（避免
   barrel 污染）。SDK 构建用 `--external-inlines @qwen-code/sdk-protocol` 分别打包
   `dist/index.d.ts`（打包期把 `@qwen-code/sdk/daemon/types` 映射回源码以消除重名

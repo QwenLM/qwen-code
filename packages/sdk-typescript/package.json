@@ -61,7 +61,6 @@
     "README.md"
   ],
   "scripts": {
-    "prebuild": "npm --prefix ../sdk-protocol run build",
     "build": "node scripts/build.js",
     "bundle:cli": "node scripts/bundle-cli.js",
     "test": "vitest run",
@@ -96,7 +95,7 @@
   "devDependencies": {
     "@qwen-code/acp-bridge": "file:../acp-bridge",
     "@qwen-code/qwen-code-core": "file:../core",
-    "@qwen-code/sdk-protocol": "link:../sdk-protocol",
+    "@qwen-code/sdk-protocol": "file:../sdk-protocol",
     "@types/node": "^22.0.0",
     "@typescript-eslint/eslint-plugin": "^7.13.0",
     "@typescript-eslint/parser": "^7.13.0",
