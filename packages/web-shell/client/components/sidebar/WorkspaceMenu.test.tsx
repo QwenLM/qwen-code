@@ -14,9 +14,9 @@ import { I18nProvider } from '../../i18n';
 import {
   WorkspaceMenu,
   hasWorkspaceMenuActions,
-  resolveWorkspaceManagementTargets,
   type WorkspaceMenuActions,
 } from './WorkspaceMenu';
+import { resolveWorkspaceManagementTargets } from './workspaceOverviewModel';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 if (!globalThis.PointerEvent) {

@@ -51,7 +51,12 @@ function makeRuntime(
 }
 
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-drain-record-'));
+  // The route registers the syscall-canonical cwd, so the fixture root must be
+  // resolved too: on macOS os.tmpdir() lives under the /var -> /private/var
+  // symlink and a raw mkdtemp path would never match.
+  dir = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'qws-drain-record-')),
+  );
 });
 
 afterEach(() => {

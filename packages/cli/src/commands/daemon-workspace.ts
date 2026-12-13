@@ -17,6 +17,10 @@ import {
   type DaemonDiscoveryRecord,
 } from '../serve/daemon-discovery.js';
 import {
+  listenerIdentityVerified,
+  pidResolvableHere,
+} from '../serve/daemon-identity.js';
+import {
   ignoreBrokenPipe,
   writeStderrLine,
   writeStdoutLine,
@@ -44,6 +48,7 @@ export interface DaemonWorkspaceRemovalActivity {
   memoryTasks?: number;
   channelWorkers?: number;
   voiceSessions?: number;
+  workspaceRuntime?: number;
 }
 
 export interface DaemonWorkspaceAddResponse {
@@ -97,6 +102,7 @@ export interface DaemonWorkspaceRuntimeDeps {
   isAlive?: (pid: number) => boolean;
   pidNamespace?: () => string | undefined;
   readToken?: (port: number, pid: number, dir?: string) => string | undefined;
+  identityVerified?: (record: DaemonDiscoveryRecord) => boolean;
 }
 
 export class DaemonWorkspaceCommandError extends Error {
@@ -159,9 +165,9 @@ export function selectWorkspaceDaemon(
   const aliveCheck = options.isAlive ?? isProcessAlive;
   const localNs = options.pidNamespace;
   const live = entries.filter(({ record }) => {
-    if (record.pidNamespace && localNs && record.pidNamespace !== localNs) {
-      return true;
-    }
+    // A pid from a namespace we cannot address proves neither life nor death,
+    // so keep the record instead of reading its number as a local pid.
+    if (!pidResolvableHere(record, localNs)) return true;
     return aliveCheck(record.pid);
   });
   if (live.length === 0) {
@@ -185,13 +191,20 @@ export function resolveDaemonWorkspaceToken(
     env?: Readonly<NodeJS.ProcessEnv>;
     discoveryDir?: string;
     readToken?: (port: number, pid: number, dir?: string) => string | undefined;
+    identityVerified?: (record: DaemonDiscoveryRecord) => boolean;
   } = {},
 ): string | undefined {
+  // An explicit --token is the operator's own decision and stays unconditional,
+  // matching `resolveAttachToken`. Ambient credentials are not: a stale record
+  // can name a port an unrelated process has since bound, so they are only sent
+  // to a bearer daemon whose listener identity we can actually verify.
   const explicit = options.token?.trim();
   if (explicit) return explicit;
+  if (record.auth !== 'bearer') return undefined;
+  const verified = options.identityVerified ?? listenerIdentityVerified;
+  if (!verified(record)) return undefined;
   const envToken = (options.env ?? process.env)['QWEN_SERVER_TOKEN']?.trim();
   if (envToken) return envToken;
-  if (record.auth !== 'bearer') return undefined;
   const reader = options.readToken ?? readDaemonToken;
   try {
     const stored = reader(
@@ -238,7 +251,13 @@ export function resolveWorkspaceRemoveSelector(
     );
   }
   if (trimmed.startsWith('ssh://')) {
-    return trimmed;
+    // DELETE /workspaces/:workspace accepts only an id or a portable absolute
+    // path; an ssh:// URL is never a valid selector (the daemon registers a
+    // local mirror cwd for it). Name the selectors that do work instead of
+    // forwarding a request the route must reject.
+    throw new DaemonWorkspaceCommandError(
+      'An ssh:// URL cannot select a workspace for removal. Run `qwen daemon workspace list` and pass the workspace id or its mirror directory.',
+    );
   }
   const looksLikePath =
     path.isAbsolute(trimmed) ||
@@ -281,6 +300,8 @@ function formatBusyActivity(activity: DaemonWorkspaceRemovalActivity): string {
     parts.push(`channelWorkers=${activity.channelWorkers}`);
   if (activity.voiceSessions)
     parts.push(`voiceSessions=${activity.voiceSessions}`);
+  if (activity.workspaceRuntime)
+    parts.push(`workspaceRuntime=${activity.workspaceRuntime}`);
   return parts.join(', ');
 }
 
@@ -361,6 +382,13 @@ async function requestDaemonJson<T>(
     });
   }
 
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new DaemonWorkspaceCommandError(
+      `Daemon at ${record.url} returned a non-JSON response (HTTP ${response.status}); is it still a qwen daemon?`,
+      { status: response.status },
+    );
+  }
+
   return parsed as T;
 }
 
@@ -400,6 +428,7 @@ function resolveTarget(
     env: deps.env,
     discoveryDir,
     readToken: deps.readToken,
+    identityVerified: deps.identityVerified,
   });
   return { record: entry.record, token };
 }

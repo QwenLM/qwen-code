@@ -32,7 +32,7 @@
 ### 1. 后端与发现记录同步
 
 - **将 `startup` 来源属性与 `removable` 策略解耦：**
-  - 在 `WorkspaceRuntime` 新增 `readonly startup?: boolean`，在 `WorkspaceEntry` 新增 `readonly startup: boolean`（`packages/cli/src/serve/workspace-registry.ts`），并在信任策略热重载（`replaceRuntime`）时保持透传。
+  - 在 `WorkspaceRuntime` 与 `WorkspaceEntry` 均新增 `readonly startup?: boolean`（`packages/cli/src/serve/workspace-registry.ts`）；信任策略热重载由 `workspace-trust-reconciler` 经 `activateReplacement` 调用 `buildRuntime`（`startup: entry.startup`）保持透传。
   - 在 `packages/cli/src/serve/run-qwen-serve.ts` 中，显式 `--workspace` 条目初始化为 `startup: true` 且 `removable: index > 0`（主工作区仍为 `removable: false`，次级启动工作区变为 `removable: true`）。仅来自持久化恢复的次级工作区为 `startup: false, removable: true`；内部 `live-conversation` 为 `startup: false, removable: false`。
   - 启动写入发现记录时，`startupWorkspaces` 改为依据 `workspace.startup` 过滤，而不再依据 `!workspace.removable`。
 - **运行时同步发现记录：**
@@ -43,7 +43,7 @@
   - 一旦关闭流程清空 `discoveryRecordPath`（或处于不写发现记录的 `hosted-harness` 模式），绝不重新创建发现文件。
 - **增量协议字段：**
   - 在 `CapabilitiesEnvelope.workspaces[]`（`packages/cli/src/serve/routes/capabilities.ts`、`packages/cli/src/serve/types.ts`）和 `DaemonWorkspaceCapability`（`packages/sdk-typescript/src/daemon/workspace-capability.ts`）上新增可选字段 `startup?: boolean`（仅在为 `true` 时输出），并纳入 `/capabilities` 的 ETag 缓存键。
-  - 在 `DELETE /workspaces/:workspace` 的 `200` 响应体（`packages/cli/src/serve/routes/workspace-management.ts`）及 `DaemonRemoveWorkspaceResult`（`packages/sdk-typescript/src/daemon/types.ts`）中新增 `startup?: boolean`（仅在为 `true` 时输出）。
+  - 在 `DELETE /workspaces/:workspace` 的 `200` 响应体（`packages/cli/src/serve/routes/workspace-management.ts`）及 `DaemonWorkspaceRemovalResult`（`packages/sdk-typescript/src/daemon/types.ts`）中新增 `startup?: boolean`（仅在为 `true` 时输出）。
   - `DELETE /workspace-registrations/:id` 的 `restartRequired` 调整为 `active && runtime?.removable === true && !runtime?.startup`，因为仅遗忘持久化记录并不会去掉外部显式传入的 `--workspace` 参数。
 
 ### 2. Web Shell UI
@@ -73,7 +73,7 @@
 
 ## 约束与风险
 
-- **文件行数棘轮：** `WebShellSidebar.tsx` 当前恰好位于上限（`12124` 行），`run-qwen-serve.ts` 余量仅 `44` 行。新增逻辑拆分到 `daemon-discovery.ts`、`useWorkspaceRemoval.ts`、`WorkspaceMenu.tsx` 与 `daemon-workspace.ts`。
+- **文件行数棘轮：** 本 head 实测 `WebShellSidebar.tsx` 为 11,111 行（上限 12,124），`run-qwen-serve.ts` 为 11,809 行（上限 11,878，余 69 行），后者才是紧张的一侧。新增逻辑拆分到 `daemon-discovery.ts`、`daemon-identity.ts`、`useWorkspaceRemoval.ts`、`workspaceOverviewModel.ts` 与 `daemon-workspace.ts`。
 - **外部进程管理器重启：** 若用户通过 systemd 或固定脚本持续传入 `--workspace <已移除路径>`，下次经外部管理器重启仍会重新注册该工作区；Web Shell 确认弹窗与 CLI stderr 均对此给出明确提示。
 
 ## 验证计划与验收标准

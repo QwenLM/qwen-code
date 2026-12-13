@@ -114,20 +114,6 @@ const MANAGEMENT_ENTRIES: ReadonlyArray<{
   { target: 'settings', Icon: SettingsIcon },
 ];
 
-export function resolveWorkspaceManagementTargets(
-  primary: boolean,
-  options: { splitSkillsEnabled: boolean; channelManagementEnabled: boolean },
-): WorkspaceMenuManagementTarget[] {
-  if (primary) return ['mcp', 'skills', 'extensions', 'channels', 'settings'];
-  return [
-    'mcp',
-    ...(options.splitSkillsEnabled ? (['skills'] as const) : []),
-    'extensions',
-    ...(options.channelManagementEnabled ? (['channels'] as const) : []),
-    'settings',
-  ];
-}
-
 function visibleManagementEntries(actions: WorkspaceMenuActions) {
   if (!actions.openManagement) return [];
   if (!actions.managementTargets) return MANAGEMENT_ENTRIES;

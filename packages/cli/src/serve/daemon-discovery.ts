@@ -317,12 +317,12 @@ export function updateDaemonDiscoveryWorkspaces(
 ): DaemonDiscoveryRecord {
   const nextWorkspaces =
     workspaces.length > 0 ? [...workspaces] : [record.primaryWorkspace];
-  const nextStartupWorkspaces =
-    options.removedWorkspace !== undefined && record.startupWorkspaces
-      ? record.startupWorkspaces.filter(
-          (cwd) => cwd !== options.removedWorkspace,
-        )
-      : record.startupWorkspaces;
+  // Intersect with the freshly computed membership on every sync, not just on a
+  // removal: if a previous removal's write failed, its path must not survive in
+  // `startupWorkspaces` and be replayed by `qwen daemon restart`.
+  const nextStartupWorkspaces = record.startupWorkspaces?.filter(
+    (cwd) => cwd !== options.removedWorkspace && nextWorkspaces.includes(cwd),
+  );
   const nextRecord: DaemonDiscoveryRecord = {
     ...record,
     workspaces: nextWorkspaces,

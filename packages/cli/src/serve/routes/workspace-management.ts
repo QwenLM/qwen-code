@@ -2025,7 +2025,8 @@ export function registerWorkspaceManagementRoutes(
       }
       if (runtime.removable !== true) {
         res.status(409).json({
-          error: 'Startup workspaces cannot be removed at runtime',
+          error:
+            'This workspace runtime is pinned and cannot be removed at runtime',
           code: 'static_workspace_removal_forbidden',
         });
         return;

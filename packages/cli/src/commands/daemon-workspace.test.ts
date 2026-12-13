@@ -130,6 +130,22 @@ describe('qwen daemon workspace command', () => {
       ).toThrow(/More than one running daemon.*4170, 4171/);
     });
 
+    it('keeps a foreign-namespace record when this process cannot resolve its own namespace', () => {
+      const foreign = makeEntry({
+        port: 4170,
+        pid: 999999,
+        pidNamespace: 'pid:[1]',
+      });
+      // A pid we cannot address proves neither life nor death: the record must
+      // survive selection instead of being read as a dead local pid.
+      expect(
+        selectWorkspaceDaemon([foreign], {
+          isAlive: () => false,
+          pidNamespace: undefined,
+        }).record.port,
+      ).toBe(4170);
+    });
+
     it('rejects out-of-range --port values', () => {
       expect(() =>
         selectWorkspaceDaemon([makeEntry()], { port: 70_000 }),
@@ -152,15 +168,51 @@ describe('qwen daemon workspace command', () => {
         resolveDaemonWorkspaceToken(bearer, {
           env: { QWEN_SERVER_TOKEN: 'env-token' },
           readToken,
+          identityVerified: () => true,
         }),
       ).toBe('env-token');
       expect(
         resolveDaemonWorkspaceToken(bearer, {
           env: {},
           readToken,
+          identityVerified: () => true,
         }),
       ).toBe('stored-token');
       expect(readToken).toHaveBeenCalledTimes(1);
+    });
+
+    it('withholds ambient tokens when the listener identity is unverified, and keeps --token unconditional', () => {
+      const bearer = makeRecord({ auth: 'bearer' });
+      const readToken = vi.fn(() => 'stored-token');
+      // A dead pid / mismatched start time means an unrelated process may own
+      // the recorded port; the ambient credential must not be sent to it.
+      expect(
+        resolveDaemonWorkspaceToken(bearer, {
+          env: { QWEN_SERVER_TOKEN: 'env-token' },
+          readToken,
+          identityVerified: () => false,
+        }),
+      ).toBeUndefined();
+      expect(readToken).not.toHaveBeenCalled();
+      expect(
+        resolveDaemonWorkspaceToken(bearer, {
+          token: 'explicit-token',
+          env: { QWEN_SERVER_TOKEN: 'env-token' },
+          identityVerified: () => false,
+        }),
+      ).toBe('explicit-token');
+    });
+
+    it('never sends an ambient token to an auth=none record', () => {
+      const readToken = vi.fn(() => 'stored-token');
+      expect(
+        resolveDaemonWorkspaceToken(makeRecord({ auth: 'none' }), {
+          env: { QWEN_SERVER_TOKEN: 'env-secret' },
+          readToken,
+          identityVerified: () => true,
+        }),
+      ).toBeUndefined();
+      expect(readToken).not.toHaveBeenCalled();
     });
 
     it('skips persisted token lookup for auth=none records', () => {
@@ -197,6 +249,12 @@ describe('qwen daemon workspace command', () => {
       expect(resolveWorkspaceRemoveSelector('./link-repo', tmpDir)).toBe(
         fs.realpathSync.native(realDir),
       );
+    });
+
+    it('refuses an ssh:// removal selector and names the selectors that work', () => {
+      expect(() =>
+        resolveWorkspaceRemoveSelector('ssh://host/srv/repo', tmpDir),
+      ).toThrow(/qwen daemon workspace list/);
     });
 
     it('resolves a bare existing directory name as a path, and keeps a bare non-directory as an id', () => {
@@ -260,6 +318,13 @@ describe('qwen daemon workspace command', () => {
         { discoveryDir: tmpDir, fetchImpl, env: {} },
       );
 
+      // Pin the request itself, like the sibling add/remove tests: a wrong path
+      // or method would otherwise stay green while the real CLI 404s.
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const [listUrl, listInit] = fetchImpl.mock.calls[0]!;
+      expect(String(listUrl)).toBe('http://127.0.0.1:4170/capabilities');
+      expect(listInit?.method).toBe('GET');
+
       const output = stdoutLines.join('');
       expect(output).toContain('primary-id  /tmp/primary [primary, startup]');
       expect(output).toContain(
@@ -289,6 +354,11 @@ describe('qwen daemon workspace command', () => {
         { port: 4170, json: true },
         { discoveryDir: tmpDir, fetchImpl, env: {} },
       );
+
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const [jsonUrl, jsonInit] = fetchImpl.mock.calls[0]!;
+      expect(String(jsonUrl)).toBe('http://127.0.0.1:4170/capabilities');
+      expect(jsonInit?.method).toBe('GET');
 
       const parsed = JSON.parse(stdoutLines.join('')) as {
         port: number;
@@ -432,6 +502,43 @@ describe('qwen daemon workspace command', () => {
           /sessions=2, activePrompts=1, channelWorkers=1.*--force/,
         ),
       });
+    });
+
+    it('names workspaceRuntime when it is the only busy counter', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: 'Workspace has active runtime resources',
+            code: 'workspace_busy',
+            activity: { workspaceRuntime: 1 },
+          },
+          409,
+        ),
+      );
+
+      await expect(
+        handleDaemonWorkspaceRemove(
+          { port: 4170, workspace: 'ws-mgmt' },
+          { discoveryDir: tmpDir, fetchImpl, env: {} },
+        ),
+      ).rejects.toThrow(/workspaceRuntime=1/);
+    });
+
+    it('diagnoses a non-JSON success body instead of a TypeError', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response('<html>', { status: 200 }));
+
+      await expect(
+        handleDaemonWorkspaceList(
+          { port: 4170 },
+          { discoveryDir: tmpDir, fetchImpl, env: {} },
+        ),
+      ).rejects.toThrow(
+        /returned a non-JSON response \(HTTP 200\); is it still a qwen daemon\?/,
+      );
     });
 
     it('reports authentication guidance on HTTP 401', async () => {

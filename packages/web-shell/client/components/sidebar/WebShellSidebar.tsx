@@ -156,11 +156,7 @@ import {
   useParentSessionDetails,
   useSidebarSessionTree,
 } from './SessionTreeControls';
-import {
-  resolveWorkspaceManagementTargets,
-  WorkspaceMenu,
-  type WorkspaceMenuActions,
-} from './WorkspaceMenu';
+import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
 import {
   moveWorkspace,
   orderWorkspaces,
@@ -170,6 +166,7 @@ import { useWorkspaceOrder } from './useWorkspaceOrder';
 import { WorkspaceRenameDialog } from './WorkspaceRenameDialog';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
+  resolveWorkspaceManagementTargets,
   summarizeSessions,
   type WorkspaceManagementTarget,
   type WorkspaceMenuManagementTarget,

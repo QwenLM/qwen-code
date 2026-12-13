@@ -32,7 +32,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
 ### 1. Backend & Discovery Synchronization
 
 - **Separate `startup` provenance from `removable` policy:**
-  - Add `readonly startup?: boolean` to `WorkspaceRuntime` and `readonly startup: boolean` to `WorkspaceEntry` (`packages/cli/src/serve/workspace-registry.ts`), preserved across trust hot-reload (`replaceRuntime`).
+  - Add `readonly startup?: boolean` to both `WorkspaceRuntime` and `WorkspaceEntry` (`packages/cli/src/serve/workspace-registry.ts`), preserved across a trust hot-reload by `buildRuntime` (`startup: entry.startup`), which `workspace-trust-reconciler` invokes through `activateReplacement`.
   - In `packages/cli/src/serve/run-qwen-serve.ts`, initialize explicit `--workspace` entries with `startup: true` and `removable: index > 0` (primary remains `removable: false`; secondary startup workspaces become `removable: true`). Persisted-only secondary workspaces remain `startup: false, removable: true`. Internal `live-conversation` remains `startup: false, removable: false`.
   - Compute initial `startupWorkspaces` in the daemon discovery record from `workspace.startup` rather than `!workspace.removable`.
 - **Keep discovery record synchronized at runtime:**
@@ -43,7 +43,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
   - Never rewrite the discovery file once shutdown has cleared `discoveryRecordPath` (or in `hosted-harness` mode where no discovery file is written).
 - **Additive wire metadata:**
   - Expose `startup?: boolean` (present only when `true`) on `CapabilitiesEnvelope.workspaces[]` (`packages/cli/src/serve/routes/capabilities.ts`, `packages/cli/src/serve/types.ts`) and `DaemonWorkspaceCapability` (`packages/sdk-typescript/src/daemon/workspace-capability.ts`), included in the `/capabilities` ETag cache key.
-  - Include `startup?: boolean` (present only when `true`) in the `200` response body of `DELETE /workspaces/:workspace` (`packages/cli/src/serve/routes/workspace-management.ts`) and `DaemonRemoveWorkspaceResult` (`packages/sdk-typescript/src/daemon/types.ts`).
+  - Include `startup?: boolean` (present only when `true`) in the `200` response body of `DELETE /workspaces/:workspace` (`packages/cli/src/serve/routes/workspace-management.ts`) and `DaemonWorkspaceRemovalResult` (`packages/sdk-typescript/src/daemon/types.ts`).
   - Keep `DELETE /workspace-registrations/:id` returning `restartRequired: active && runtime?.removable === true && !runtime?.startup`, because forgetting only the persisted record does not remove an explicit `--workspace` launch flag.
 
 ### 2. Web Shell UI
@@ -73,7 +73,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
 
 ## Constraints & Risks
 
-- **File-size ratchets:** `WebShellSidebar.tsx` is at its exact line ceiling (`12124`) and `run-qwen-serve.ts` has tight headroom (`44` lines). New logic is placed in `daemon-discovery.ts`, `useWorkspaceRemoval.ts`, `WorkspaceMenu.tsx`, and `daemon-workspace.ts`.
+- **File-size ratchets:** measured at this head, `WebShellSidebar.tsx` is 11,111 of its 12,124 pin and `run-qwen-serve.ts` is 11,809 of its 11,878 pin (69 free lines), so the serve file is the tight one. New logic is placed in `daemon-discovery.ts`, `daemon-identity.ts`, `useWorkspaceRemoval.ts`, `workspaceOverviewModel.ts`, and `daemon-workspace.ts`.
 - **External supervisor restart:** If an operator runs `qwen serve` under systemd or a wrapper script that still passes `--workspace <removed>`, restarting via that supervisor will re-register the workspace. Both the Web Shell confirmation dialog and CLI stderr output explicitly call this out.
 
 ## Validation Plan & Acceptance Criteria
