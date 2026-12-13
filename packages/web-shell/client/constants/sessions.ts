@@ -26,6 +26,8 @@ export const SESSION_MONITOR_TOOL_CORRELATION_FEATURE =
   'session_monitor_tool_correlation';
 export const SESSION_SIDE_TASK_FEATURE = 'session_side_task';
 export const SESSION_SUB_SESSION_SEND_FEATURE = 'session_sub_session_send';
+export const SESSION_SUB_SESSION_SEND_DAEMON_FEATURE =
+  'session_sub_session_send_daemon';
 export const WEB_SHELL_SESSION_SOURCE_TYPE = 'default';
 // The daemon's sources for workspace sub-sessions; they act like the above.
 const SUB_SESSION_SOURCE_TYPES = new Set(['sub_session', 'workspace_send']);

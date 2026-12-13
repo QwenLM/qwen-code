@@ -3898,6 +3898,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'environment.history': 'سجل الإيداعات',
   'environment.agents': 'الوكلاء الفرعيون',
   'environment.unnamedAgent': (v) => `وكيل (${v?.['index'] ?? 0})`,
+  'environment.subSessions': 'الجلسات الفرعية',
   'workflow.open': 'فتح سير عمل الوكيل',
   'workflow.mainAgent': 'الوكيل الرئيسي',
   'workflow.empty': 'لا يوجد وكلاء فرعيون في سير العمل هذا',
@@ -4758,6 +4759,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'welcome.exitShellForSuggestion':
     'اخرج من وضع سطر الأوامر لاستخدام مهمة مقترحة.',
   'welcome.modeHint': 'Shift+Tab أو /approval-mode',
+  'welcome.placeholder': 'صِف المهمة أو استخدم @ للإشارة إلى ملف',
   'welcome.prompt': 'ما الذي تود فعله؟',
   'welcome.taskSuggestions': 'اقتراحات المهام',
   'welcome.titlePrefix': 'مرحبًا بك في',

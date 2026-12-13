@@ -328,6 +328,7 @@ button.workspaceIcon {
     min-height: 44px;
   }
 
+  .action[aria-haspopup='menu'],
   .action[data-testid='chat-header-new-session'] {
     min-width: 44px;
   }
