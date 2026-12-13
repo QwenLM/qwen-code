@@ -13,6 +13,10 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
+// Transform the standalone shell's large dependency graphs during collection,
+// not inside the first timed boot. main itself must run fresh for each URL.
+import './components/sidebar/WebShellSidebar';
+import './components/StandaloneAuth';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -159,10 +163,12 @@ describe('web shell boot', () => {
       'browser-token',
     ) as React.ReactElement<{
       daemonToken: string;
-      children: (provider: ManagedAgentProvider) => React.ReactElement<{
-        daemonToken: string;
-        managedAgentProvider: ManagedAgentProvider;
-      }>;
+      children: (
+        provider: ManagedAgentProvider,
+        enableDeploymentUpgrade: boolean,
+      ) => React.ReactElement<
+        React.ComponentProps<typeof import('./main').StandaloneApp>
+      >;
     }>;
     expect(managedBoot.type).toBe(
       (await import('./ManagedStandaloneApp')).ManagedStandaloneApp,
@@ -172,7 +178,11 @@ describe('web shell boot', () => {
       baseUrl: window.location.origin,
       productScope: 'local:installation-1',
     });
-    const shell = managedBoot.props.children(provider);
+    const shell = managedBoot.props.children(provider, true);
+    expect(shell.props.enableDeploymentUpgrade).toBe(true);
+    expect(
+      managedBoot.props.children(provider, false).props.enableDeploymentUpgrade,
+    ).toBe(false);
     expect(shell.type).toBe((await import('./main')).StandaloneApp);
     expect(shell.props.daemonToken).toBe('browser-token');
     expect(shell.props.managedAgentProvider).toBe(provider);

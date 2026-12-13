@@ -1472,6 +1472,7 @@ export interface WebShellProps {
   onSessionCreated?: (sessionId: string) => Promise<void> | void;
   /** Explicit Managed Agent backend. Omit to keep the daemon provider unchanged. */
   managedAgentProvider?: ManagedAgentProvider;
+  enableDeploymentUpgrade?: boolean;
   /**
    * Optional controlled/programmatic custom sidebar item id matching an entry
    * in `sidebar.primaryNav.customItems` or `sidebar.footer.customItems` that
@@ -3802,6 +3803,7 @@ export function App({
   onModelChange,
   onSessionCreated,
   managedAgentProvider,
+  enableDeploymentUpgrade,
   theme: providedTheme,
   onThemeChange,
   onThemeResolved,
@@ -29715,6 +29717,7 @@ export function App({
                         }
                       }}
                       managedAgentProvider={managedAgentProvider}
+                      enableDeploymentUpgrade={enableDeploymentUpgrade}
                       creationSkills={managedCreationSkills}
                       interactive={managedChatVisible}
                       // sidebar:false 表示外壳由宿主提供（宿主外壳即如此）。此处传 null 而非 undefined：
