@@ -345,5 +345,30 @@ describe('Collapsed composer FAB contract', () => {
     );
     expect(floatingToggleTop).toHaveLength(1);
     expect(floatingToggleTop[0]!.get('padding-top')).toBe('56px');
+
+    // Keep the welcome composer's editing actions row visible when unfocused
+    // if the slot-6 collapse trigger is rendered (defaultMobileComposerCollapsed="always"),
+    // while still hiding it on ordinary idle welcome views.
+    expect(
+      findRules(
+        chatEditorCss,
+        ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']",
+      ),
+    ).toEqual([]);
+    const welcomeHideIdleActions: Array<Map<string, string>> = [];
+    chatEditorCss.walkRules((rule) => {
+      const normalized = rule.selectors.map((sel) =>
+        tidy(sel).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')'),
+      );
+      if (
+        normalized.includes(
+          ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']:not(:has([data-web-shell-mobile-collapse-composer]))",
+        )
+      ) {
+        welcomeHideIdleActions.push(declarations(rule));
+      }
+    });
+    expect(welcomeHideIdleActions).toHaveLength(1);
+    expect(welcomeHideIdleActions[0]!.get('display')).toBe('none');
   });
 });

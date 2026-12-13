@@ -274,8 +274,11 @@ describe('App defaultMobileComposerCollapsed', () => {
     ).toBeNull();
     expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
     const emptyRendersBeforeTyping = emptyFooter.mock.calls.length;
+    expect(testState.latestChatEditorProps?.onInputTextChange).toBeTypeOf(
+      'function',
+    );
     act(() => {
-      testState.latestChatEditorProps?.onInputTextChange?.('first prompt');
+      testState.latestChatEditorProps!.onInputTextChange!('first prompt');
     });
     await flush();
     expect(emptyFooter).toHaveBeenCalledTimes(emptyRendersBeforeTyping);
@@ -300,8 +303,11 @@ describe('App defaultMobileComposerCollapsed', () => {
       ),
     ).toBeNull();
     const simpleRendersBeforeTyping = simpleFooter.mock.calls.length;
+    expect(testState.latestChatEditorProps?.onInputTextChange).toBeTypeOf(
+      'function',
+    );
     act(() => {
-      testState.latestChatEditorProps?.onInputTextChange?.('simple typing');
+      testState.latestChatEditorProps!.onInputTextChange!('simple typing');
     });
     await flush();
     expect(simpleFooter).toHaveBeenCalledTimes(simpleRendersBeforeTyping);
@@ -333,8 +339,11 @@ describe('App defaultMobileComposerCollapsed', () => {
       ),
     ).toBeNull();
     const desktopRendersBeforeTyping = desktopFooter.mock.calls.length;
+    expect(testState.latestChatEditorProps?.onInputTextChange).toBeTypeOf(
+      'function',
+    );
     act(() => {
-      testState.latestChatEditorProps?.onInputTextChange?.('desktop typing');
+      testState.latestChatEditorProps!.onInputTextChange!('desktop typing');
     });
     await flush();
     expect(desktopFooter).toHaveBeenCalledTimes(desktopRendersBeforeTyping);
@@ -544,6 +553,31 @@ describe('App defaultMobileComposerCollapsed', () => {
     const footerEl = expandButton!.closest('div[style]') as HTMLElement | null;
     expect(footerEl).not.toBeNull();
     expect(footerEl!.className).toContain('footerCollapsedEmpty');
+    const chatViewWrapEl = welcomeView.container.querySelector<HTMLElement>(
+      '[class*="chatViewWrap"]',
+    );
+    expect(chatViewWrapEl?.className).toContain('chatViewCollapsedEmpty');
+    expect(
+      welcomeView.container.querySelector(
+        '[data-testid="always-welcome-footer"]',
+      ),
+    ).not.toBeNull();
+    const welcomeGroupEl = welcomeView.container.querySelector<HTMLElement>(
+      '[class*="mobileWelcomeGroup"]',
+    );
+    expect(welcomeGroupEl?.className).toContain('mobileWelcomeGroupCollapsed');
+    expect(
+      welcomeGroupEl?.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('56px');
+    const welcomeInnerContentEl = welcomeGroupEl?.firstElementChild as
+      | HTMLElement
+      | null
+      | undefined;
+    expect(
+      welcomeInnerContentEl?.style.getPropertyValue(
+        '--web-shell-bottom-panel-inset',
+      ),
+    ).toBe('56px');
     expect(testState.latestChatEditorProps?.onCollapseComposer).toBeDefined();
     await flush();
 
@@ -672,31 +706,60 @@ describe('App defaultMobileComposerCollapsed', () => {
     stoppedEmpty.unmount();
     mockConnection.runtimeStopped = false;
 
-    // R4-6: 56px top clearance class is only added when the floating compact
-    // sidebar toggle is actually rendered (absent when emptyStateChatHeader
-    // hosts the toggle in the header bar or showCompactToggle is false).
+    // R4-6 & R5-8: 56px top clearance class is only added when the floating
+    // compact sidebar toggle is actually rendered (absent when
+    // emptyStateChatHeader hosts the toggle in the header bar or
+    // showCompactToggle is false), and compact shells move the 56px bottom
+    // inset onto .mobileWelcomeGroup while zeroing the inner content div.
     mockConnection.sessionId = undefined;
     testState.messages = [];
-    const welcomeWithFloatingToggle = renderApp({
-      defaultMobileComposerCollapsed: 'always',
-      mobileWelcomeFooterMiddle: true,
-      renderWelcomeFooter: () => <div data-testid="floating-welcome-footer" />,
-      sidebar: { enabled: true },
-      header: undefined,
-    });
-    await flush();
-    expect(
-      welcomeWithFloatingToggle.container.querySelector(
-        'button[class*="hamburgerButtonFloating"]',
-      ),
-    ).not.toBeNull();
-    const floatingGroup = welcomeWithFloatingToggle.container.querySelector(
-      '[class*="mobileWelcomeGroup"]',
-    );
-    expect(floatingGroup?.className).toContain(
-      'mobileWelcomeGroupCollapsedWithFloatingToggle',
-    );
-    welcomeWithFloatingToggle.unmount();
+    const compactClientWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(390);
+    try {
+      const welcomeWithFloatingToggle = renderApp({
+        defaultMobileComposerCollapsed: 'always',
+        mobileWelcomeFooterMiddle: true,
+        renderWelcomeFooter: () => (
+          <div data-testid="floating-welcome-footer" />
+        ),
+        sidebar: { enabled: true },
+        header: undefined,
+      });
+      await flush();
+      expect(
+        welcomeWithFloatingToggle.container
+          .querySelector('[data-web-shell-root]')
+          ?.hasAttribute('data-compact-sidebar'),
+      ).toBe(true);
+      expect(
+        welcomeWithFloatingToggle.container.querySelector(
+          'button[class*="hamburgerButtonFloating"]',
+        ),
+      ).not.toBeNull();
+      const floatingGroup =
+        welcomeWithFloatingToggle.container.querySelector<HTMLElement>(
+          '[class*="mobileWelcomeGroup"]',
+        );
+      expect(floatingGroup?.className).toContain(
+        'mobileWelcomeGroupCollapsedWithFloatingToggle',
+      );
+      expect(
+        floatingGroup?.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+      ).toBe('56px');
+      const floatingInnerContent = floatingGroup?.firstElementChild as
+        | HTMLElement
+        | null
+        | undefined;
+      expect(
+        floatingInnerContent?.style.getPropertyValue(
+          '--web-shell-bottom-panel-inset',
+        ),
+      ).toBe('0px');
+      welcomeWithFloatingToggle.unmount();
+    } finally {
+      compactClientWidthSpy.mockRestore();
+    }
 
     const welcomeWithHeaderToggle = renderApp({
       defaultMobileComposerCollapsed: 'always',
@@ -787,8 +850,11 @@ describe('App defaultMobileComposerCollapsed', () => {
       ),
     ).toBeNull();
     const rendersBeforeTyping = desktopFooter.mock.calls.length;
+    expect(testState.latestChatEditorProps?.onInputTextChange).toBeTypeOf(
+      'function',
+    );
     act(() => {
-      testState.latestChatEditorProps?.onInputTextChange?.(
+      testState.latestChatEditorProps!.onInputTextChange!(
         'desktop welcome typing',
       );
     });

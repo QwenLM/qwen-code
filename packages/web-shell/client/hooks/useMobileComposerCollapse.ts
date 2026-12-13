@@ -17,9 +17,23 @@ import {
   useState,
 } from 'react';
 import { useCollapsedComposerVoice } from '../components/composer/CollapsedComposerBar';
-import type { DaemonConnectionState } from '../daemon/session/types';
+import type { DaemonStreamingState } from '../daemon/session/selectors';
+import type {
+  DaemonConnectionState,
+  DaemonStandaloneConnectionState,
+} from '../daemon/session/types';
 
 export type DefaultMobileComposerCollapsed = boolean | 'always';
+
+export type WebShellMainView =
+  | 'chat'
+  | 'cockpit'
+  | 'scheduledTasks'
+  | 'prWatches'
+  | 'workflows'
+  | 'goals'
+  | 'artifacts'
+  | 'split';
 
 export type CollapsedComposerExpandLabelKey =
   | 'composerMobile.expandComposer'
@@ -89,7 +103,7 @@ export interface MobileComposerCollapseControllerOptions {
   defaultMobileComposerCollapsed: DefaultMobileComposerCollapsed;
   isTouchComposer: boolean;
   compactShell: boolean;
-  mainView: string;
+  mainView: WebShellMainView;
   composerVariant: 'default' | 'simple';
   connection: DaemonConnectionState;
   materializedSessionIdRef: RefObject<string | undefined>;
@@ -97,11 +111,11 @@ export interface MobileComposerCollapseControllerOptions {
   hasCollapsibleChatContent: boolean;
   approvalOverlayActive: boolean;
   projectHooksApprovalActive: boolean;
-  streamingState: string;
+  streamingState: DaemonStreamingState;
   sessionHasActivePrompt: boolean;
   standaloneWriterBlocked: boolean;
-  standaloneCreationRecovery: unknown;
-  standaloneDirectoryErrorCode: string | undefined;
+  standaloneCreationRecovery: DaemonStandaloneConnectionState['creationRecovery'];
+  standaloneDirectoryErrorCode: DaemonStandaloneConnectionState['errorCode'];
   sessionLimitReached: boolean;
   workspaceContextActive: boolean;
   hasComposerAttachments: boolean | null;

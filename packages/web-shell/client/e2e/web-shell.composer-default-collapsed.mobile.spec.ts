@@ -416,6 +416,15 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   await collapseButton.tap();
   await expect(expandButton).toBeVisible();
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  await waitTwoFrames(page);
+  const recollapsedExpandBox = (await expandButton.boundingBox())!;
+  const recollapsedHeadingBox = (await page
+    .locator('[data-welcome-header]')
+    .boundingBox())!;
+  expect(
+    recollapsedExpandBox.y + recollapsedExpandBox.height,
+  ).toBeLessThanOrEqual(844);
+  expect(boxesOverlap(recollapsedExpandBox, recollapsedHeadingBox)).toBe(false);
 
   // 2) Embedded mobile welcome layout (mobileWelcomeFooterMiddle + customFooter
   //    + bottomStatusItems): FAB stays inside viewport right above customFooter
@@ -435,11 +444,7 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   await expect(welcomeFooter).toBeVisible();
   await expect(customFooter).toBeVisible();
   await expect(bottomStatus).toBeVisible();
-  await expect
-    .poll(() =>
-      expandButton.evaluate((el) => Number(getComputedStyle(el).opacity)),
-    )
-    .toBe(1);
+  await waitTwoFrames(page);
   const rectOf = (locator: ReturnType<typeof page.locator>) =>
     locator.evaluate((el) => {
       const r = el.getBoundingClientRect();
@@ -465,6 +470,9 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
     390,
   );
   expect(embeddedExpandBox.y).toBeGreaterThan(600);
+  expect(embeddedExpandBox.y + embeddedExpandBox.height).toBeLessThanOrEqual(
+    844,
+  );
   expect(embeddedExpandBox.y + embeddedExpandBox.height).toBeLessThanOrEqual(
     customFooterBox.y + 1,
   );
@@ -494,9 +502,19 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   const expandedComposerBox = await rectOf(
     page.locator('[data-web-shell-composer]'),
   );
+  const expandedShowcaseHeaderBox = await rectOf(welcomeHeader);
   const expandedShowcaseFooterBox = await rectOf(welcomeFooter);
   expect(expandedComposerBox.height).toBeGreaterThan(80);
+  expect(
+    expandedComposerBox.y + expandedComposerBox.height,
+  ).toBeLessThanOrEqual(844);
   expect(expandedShowcaseFooterBox.height).toBeGreaterThan(0);
+  expect(
+    boxesOverlap(expandedShowcaseHeaderBox, expandedShowcaseFooterBox),
+  ).toBe(false);
+  expect(boxesOverlap(expandedComposerBox, expandedShowcaseHeaderBox)).toBe(
+    false,
+  );
   await page.screenshot({
     path: testInfo.outputPath('default-always-welcome-cards-expanded.png'),
   });
@@ -508,11 +526,7 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
   await expect(welcomeHeader).toBeVisible();
   await expect(welcomeFooter).toBeVisible();
-  await expect
-    .poll(() =>
-      expandButton.evaluate((el) => Number(getComputedStyle(el).opacity)),
-    )
-    .toBe(1);
+  await waitTwoFrames(page);
   const showcaseHeaderBox = await rectOf(welcomeHeader);
   const showcaseFooterBox = await rectOf(welcomeFooter);
   const showcaseExpandBox = await rectOf(expandButton);
@@ -522,6 +536,10 @@ test('defaultMobileComposerCollapsed="always" starts empty/welcome views collaps
   expect(showcaseExpandBox.x).toBeGreaterThan(300);
   expect(showcaseExpandBox.x + showcaseExpandBox.width).toBeLessThanOrEqual(
     390,
+  );
+  expect(showcaseExpandBox.y).toBeGreaterThan(600);
+  expect(showcaseExpandBox.y + showcaseExpandBox.height).toBeLessThanOrEqual(
+    844,
   );
   expect(boxesOverlap(showcaseExpandBox, showcaseHeaderBox)).toBe(false);
   expect(boxesOverlap(showcaseExpandBox, showcaseFooterBox)).toBe(false);

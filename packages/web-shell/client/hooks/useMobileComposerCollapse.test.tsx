@@ -8,6 +8,7 @@
 import { act, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { DaemonStreamingState } from '../daemon/session/selectors';
 import type { DaemonConnectionState } from '../daemon/session/types';
 import {
   useMobileComposerCollapseController,
@@ -15,6 +16,7 @@ import {
   type DefaultMobileComposerCollapsed,
   type MobileComposerCollapseControllerResult,
   type MobileComposerCollapseState,
+  type WebShellMainView,
 } from './useMobileComposerCollapse';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -23,7 +25,7 @@ interface HarnessProps {
   defaultMobileComposerCollapsed?: DefaultMobileComposerCollapsed;
   isTouchComposer?: boolean;
   compactShell?: boolean;
-  mainView?: string;
+  mainView?: WebShellMainView;
   composerVariant?: 'default' | 'simple';
   connection?: DaemonConnectionState;
   materializedSessionId?: string;
@@ -31,7 +33,7 @@ interface HarnessProps {
   hasCollapsibleChatContent?: boolean;
   approvalOverlayActive?: boolean;
   projectHooksApprovalActive?: boolean;
-  streamingState?: string;
+  streamingState?: DaemonStreamingState;
   sessionHasActivePrompt?: boolean;
   standaloneWriterBlocked?: boolean;
   initialComposerText?: string;
