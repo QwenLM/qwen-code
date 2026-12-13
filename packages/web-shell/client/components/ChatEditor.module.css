@@ -3460,6 +3460,71 @@
   padding-top: 0;
 }
 
+.welcome .container {
+  border-radius: 16px;
+  --chat-editor-text-dimmed: color-mix(
+    in srgb,
+    var(--foreground) 62%,
+    var(--background)
+  );
+}
+
+.welcome:not([data-web-shell-mobile-composer]) .contextRow {
+  margin-top: 0;
+  padding-block: 6px;
+  border: none;
+  background: none;
+}
+
+.welcome .content .mobileEditingActions[data-mobile-layout='narrow'] {
+  order: 1;
+  margin-block: 4px 0;
+  padding-block: 0;
+}
+
+.welcome
+  .content:not(:focus-within)
+  .mobileEditingActions[data-mobile-layout='narrow'] {
+  display: none;
+}
+
+.welcome .toolbar:has(> .mobileControlsRow) {
+  gap: 0;
+  padding-top: 0;
+}
+
+.welcome .toolbar > .mobileControlsRow {
+  order: -1;
+  flex-basis: 100%;
+}
+
+@container (min-width: 330px) {
+  .welcome
+    .toolbar:not(
+      :has(
+        .toolbarRight button:not(.sendBtn),
+        .planControl,
+        .planChip,
+        .toolbarStart,
+        .toolbarEnd,
+        .toolbarRightCustom
+      )
+    )
+    > .mobileControlsRow {
+    order: 0;
+    flex: 1 1 0;
+
+    & .toolBtn:not(.toolBtnCompact) {
+      padding-inline: 3px;
+      gap: 2px;
+    }
+
+    & .modelToolBtn:not(.toolBtnCompact) .toolBtnModelIcon {
+      display: none;
+    }
+  }
+}
+
 .editorShell[data-web-shell-mobile-composer]
   .mobileControlsRow
   .dropdownWrapper {
