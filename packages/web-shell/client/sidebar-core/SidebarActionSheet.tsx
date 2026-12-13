@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useRef,
@@ -21,6 +22,7 @@ export interface SidebarSheetAction {
   opensDialog?: boolean;
   opensSubpage?: boolean;
   trailingLabel?: string;
+  trailingIcon?: ReactNode;
   onSelect: () => void;
 }
 
@@ -31,6 +33,8 @@ interface SidebarActionSheetProps {
   label: string;
   details?: ReactNode;
   actions: readonly SidebarSheetAction[];
+  actionGroups?: readonly (readonly SidebarSheetAction[])[];
+  disabledReasonFallback?: string;
   subpage?: {
     title: string;
     loading: boolean;
@@ -53,6 +57,8 @@ export function SidebarActionSheet({
   label,
   details,
   actions,
+  actionGroups,
+  disabledReasonFallback,
   subpage,
   returnFocusEl,
 }: SidebarActionSheetProps) {
@@ -144,31 +150,44 @@ export function SidebarActionSheet({
   const renderAction = (item: SidebarSheetAction) => {
     const isDisabled =
       item.disabled || (item.opensSubpage && (loading || subpage?.loading));
+    const reason = isDisabled
+      ? (item.disabledTitle ?? disabledReasonFallback)
+      : undefined;
     return (
       <button
         key={item.key ?? item.id}
         type="button"
         disabled={isDisabled}
-        title={item.disabledTitle}
+        title={disabledReasonFallback ? reason : item.disabledTitle}
         className={`flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-normal transition-colors disabled:pointer-events-none disabled:opacity-50 ${item.destructive ? 'text-destructive active:bg-destructive/10' : 'text-popover-foreground active:bg-accent'}`}
         onClick={() => handleActionClick(item)}
       >
         {item.icon}
         <span className="min-w-0 flex-1">
           <span className="block truncate">{item.label}</span>
-          {isDisabled && item.disabledTitle && (
+          {reason && (
             <span
               className="block whitespace-normal text-xs leading-snug text-muted-foreground"
               data-web-shell-action-disabled-reason
+              aria-hidden="true"
             >
-              {item.disabledTitle}
+              {reason}
             </span>
           )}
         </span>
-        {item.trailingLabel && (
-          <span className="max-w-28 truncate text-xs text-muted-foreground">
-            {item.trailingLabel}
+        {item.trailingIcon ? (
+          <span className="flex max-w-32 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+            {item.trailingIcon}
+            {item.trailingLabel && (
+              <span className="truncate">{item.trailingLabel}</span>
+            )}
           </span>
+        ) : (
+          item.trailingLabel && (
+            <span className="max-w-28 truncate text-xs text-muted-foreground">
+              {item.trailingLabel}
+            </span>
+          )
         )}
         {item.opensSubpage && (
           <ChevronRightIcon
@@ -249,19 +268,34 @@ export function SidebarActionSheet({
           ) : (
             <div className="flex flex-col gap-2">
               {details}
-              {standardActions.length > 0 && (
-                <div className="flex flex-col gap-0.5" role="group">
-                  {standardActions.map(renderAction)}
-                </div>
-              )}
-              {destructiveActions.length > 0 && (
+              {actionGroups ? (
+                actionGroups.map((group, index) => (
+                  <Fragment key={group[0]?.key ?? group[0]?.id ?? index}>
+                    {index > 0 && (
+                      <div className="h-px bg-border" role="separator" />
+                    )}
+                    <div className="flex flex-col gap-0.5" role="group">
+                      {group.map(renderAction)}
+                    </div>
+                  </Fragment>
+                ))
+              ) : (
                 <>
                   {standardActions.length > 0 && (
-                    <div className="my-1 h-px bg-border" role="separator" />
+                    <div className="flex flex-col gap-0.5" role="group">
+                      {standardActions.map(renderAction)}
+                    </div>
                   )}
-                  <div className="flex flex-col gap-0.5" role="group">
-                    {destructiveActions.map(renderAction)}
-                  </div>
+                  {destructiveActions.length > 0 && (
+                    <>
+                      {standardActions.length > 0 && (
+                        <div className="my-1 h-px bg-border" role="separator" />
+                      )}
+                      <div className="flex flex-col gap-0.5" role="group">
+                        {destructiveActions.map(renderAction)}
+                      </div>
+                    </>
+                  )}
                 </>
               )}
             </div>
