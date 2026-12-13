@@ -60,14 +60,16 @@ Managed 耦合 Daemon 协议，为统一工程所禁止。
 - `activeTabId`、`onSelectTab`、`onCloseTab`。
 - `menuEntries: (RightPanelMenuItem | RightPanelMenuSeparator)[]` — 添加菜单；
   仅当存在活动标签且条目非空时渲染，与现有 `showAddMenu` 规则一致。
-- `emptyActions: RightPanelEmptyAction[]` — `{ key, icon?, title, hint?,
-disabled?, busy?, testId?, onSelect?, node? }`；`node` 允许宿主用自定义标记
-  替换某一个动作（Daemon 侧任务的悬停下拉），其余动作仍共享统一按钮形态。
+- `emptyActions: RightPanelEmptyAction[]` — `{ key, icon?, title?, hint?,
+disabled?, busy?, testId?, chevronStrokeWidth?, onSelect?, node? }`；`node`
+  允许宿主用自定义标记替换某一个动作（Daemon 侧任务的悬停下拉），其余动作仍共
+  享统一按钮形态。
 - `headerLeading?`、`banner?`、`explain?` 三个 ReactNode 槽，承载宿主特有的
   头部按钮、连接横幅（与现状一致，仅全屏/抽屉时渲染）与任务解释块。
 - `variant`（`docked` | `drawer`）、`fullscreen`、`onToggleFullscreen`、
-  `panelWidth`、`onClose`、`bodyClassName`、`restoring` 与 `children`（标签
-  内容）。无标签时渲染恢复骨架屏或空态动作，与今天 `ArtifactPanel` 完全一致。
+  `tabpanelAccessibility?`、`panelWidth`、`onClose`、`bodyClassName`、
+  `restoring` 与 `children`（标签内容）。无标签时渲染恢复骨架屏或空态动作，
+  与今天 `ArtifactPanel` 完全一致。
 
 ### 2. `ArtifactPanel.tsx` 委托外壳
 
@@ -79,12 +81,17 @@ aside/头部/标签条/添加菜单/空态的 JSX 替换为 `<RightPanelShell �
 
 ### 3. `components/managed/ManagedRightPanel.tsx`（新组合模块）
 
-shell 的 Managed 消费者。Props：`reader`、`sessionId`、`clientId`、
-`initialItemId?`、`onClose`、`restoreFocus?`。
+shell 的 Managed 消费者。Props：`reader`、`provider`、`capabilities?`、
+`running`、`sessionId`、`clientId`、`initialItemId?`、`openRequestId?`、
+`onClose`、`restoreFocus?`、`floating?`、`interactive?`。
 
 - 标签状态在组合模块内，按挂载的会话键控。S1 只注册一个标签贡献：工具结果。
-  打开具体条目时打开按该条目作用域的标签；头部入口打开「全部输出」标签。关闭
-  最后一个标签后面板停留在共享空态（Daemon 语义）；头部关闭按钮关闭面板。
+  打开具体条目时打开按该条目作用域的标签（带作用域后缀以区分多个已开条目）；
+  头部入口打开「全部输出」标签。在同一布局内，每个已开标签的内容保持挂载（非
+  活动标签隐藏），切换标签不丢失分页与选中状态、不重发读取请求（停靠与抽屉变
+  体切换或抽屉 `interactive` 暂降保留标签条并重挂内容体）。关闭最后一个标签后
+  面板停留在共享空态（S1 Managed 刻意选择，方便用户直接从空态切换其它面板而
+  无需重新打开；Daemon 则关闭面板）；头部关闭按钮关闭面板并归还焦点。
 - 添加菜单与空态由已注册的贡献推导，未来切片新增贡献即自动获得菜单项与空态
   动作。
 - 布局对齐 Daemon：`useIsLargeScreen('(min-width: 1001px)')`（与 `App.tsx`
@@ -95,8 +102,10 @@ shell 的 Managed 消费者。Props：`reader`、`sessionId`、`clientId`、
   shell 已支持，留给后续切片）。`floating` prop 可在大屏强制抽屉；宽任务
   面板占用停靠位时页面会设置它，两个面板不会挤压聊天列（与 Daemon 分屏的
   选择一致）。
-- 初始标签在挂载与请求作用域变化时打开，用 ref 守卫：懒加载 i18n catalog
-  重建（改变 `t` 从而改变开标签回调）不会把用户选中的标签拽回初始标签。
+- 初始标签在挂载、请求作用域变化、或宿主递增 `openRequestId` 时打开（用户
+  切走或关掉标签后再次点击同一条目/Outputs 能重新聚焦或重开），ref 守卫按
+  `{ itemId, requestId }` 键控：懒加载 i18n catalog 重建（改变 `t` 从而改
+  变开标签回调）不会把用户选中的标签拽回。
 
 ### 4. `components/managed/ManagedToolResultsTab.tsx`（新增，首个消费者）
 
@@ -117,8 +126,11 @@ Outputs 按钮、工具调用的 `openResult(itemId)`。`outputTarget` 仍是开
 导出仍服务 `ManagedTaskPanel` 与 `ManagedArtifactLibraryPage`。宽任务面板打开
 期间页面传入 `floating`，右栏以覆盖层呈现而不加第四个 grid 列。
 
-`App.tsx` 无需改动：Daemon 接线不动，managed 模式经由 `ManagedSessionsPage`
-获得面板。
+`App.tsx` 仅导入 `RightPanelShell.tsx` 导出的两项共享抽屉类名常量
+（`RIGHT_PANEL_DRAWER_WIDTH_CLASSES` 与
+`RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES`），避免 Daemon 与 Managed 抽屉几何
+漂移；Daemon 接线、渲染类名与行为完全不变，managed 模式经由
+`ManagedSessionsPage` 获得面板。
 
 ## S3–S8 扩展契约
 
@@ -153,8 +165,9 @@ export interface ManagedRightPanelHost {
 门控输入必须加入列表 `useMemo` 的依赖。规则：
 
 - 按 capability/provider 字段门控，绝不按 `managedMode` 之类的宿主判断；不可用
-  的贡献不渲染标签、菜单项或空态动作。沿用现有惯例：可选 provider reader（如
-  `provider.toolResults`）加后端广告时的会话 capability 标志（如
+  的贡献不新增标签、菜单项或空态动作（贡献中途离开列表时退休已开标签由堆叠
+  S4 经 `visibleTabs` 承接，见「开放问题」）。沿用现有惯例：可选 provider
+  reader（如 `provider.toolResults`）加后端广告时的会话 capability 标志（如
   `capabilities.artifacts`）。
 - 标签 id 按 kind 命名空间化且会话作用域；组合模块按会话重挂载，贡献永远看不到
   别的会话的状态。
@@ -175,6 +188,13 @@ export interface ManagedRightPanelHost {
 - **Managed 保留切会话即关闭。** Daemon 跨切换携带会话级标签状态（LRU 20、
   持久化）。在 Managed 复刻会改动超出 S1 所需的行为；现有重置已保证隔离。
   携带/持久化是统一工程的后续项，不是回归。
+- **Managed 会话内保活标签上限 20（LRU）。** 每个打开的标签体都保持挂载，长会话
+  否则会在会话内无界累积产物列表与分页字节。超过 20 个打开标签时淘汰最久未使用的
+  非活动标签（打开与选中时更新最近使用序）；活动标签永不淘汰。这是 Daemon 跨会话
+  LRU 20 的会话内对应物，不引入跨会话携带。
+- **停靠 grid 在 home/gateway 下省去侧栏轨。** 侧栏 grid 子节点在 home 与 gateway
+  模式渲染 null，故停靠右栏模板在这两种模式用两轨——与 floating 分支既有规则一致。
+  三轨模板会把对话挤进 180–240px 侧栏轨（standalone gateway 入口）。
 - **按作用域一个标签，而非按产物一个标签。** S1 按作用域（`all` 或条目 id）
   开工具结果标签，对齐对话框语义；更细的按产物标签行为归 S6。
 - **空态动作加 `min-width: 0`。** grid 子项默认 `min-width: auto`，长 nowrap
@@ -197,7 +217,8 @@ export interface ManagedRightPanelHost {
 - 新标签编排与对话框相似，S6 统一前可能分叉。缓解：共享展示导出与共享 i18n
   键；对话框仍是 S6 的参照。
 - Managed 的抽屉焦点/Escape 处理是重新实现的（Daemon 包装与 daemon 状态
-  纠缠）。缓解：镜像通用部分（IME 守卫、全屏收缩、焦点归还）并在 E2E 覆盖。
+  纠缠）。缓解：镜像通用部分（IME 守卫、全屏收缩、首次抽屉打开自动聚焦、仅
+  关闭时归还焦点）并在单测与移动 E2E 覆盖。
 
 ## 验证计划
 
@@ -226,9 +247,10 @@ export interface ManagedRightPanelHost {
 
 - Daemon 右栏渲染与行为完全一致（现有测试绿、DOM 不变）。
 - 两个 Managed 入口在共享容器打开工具结果：桌面停靠带标签条、移动抽屉；关闭
-  最后一个标签后出现空态；添加菜单可重新打开。
+  最后一个标签后出现空态；空态动作可重新打开。
 - 切会话绝不展示别的会话的标签或数据。
-- `ManagedToolResultPanel.tsx`、`App.tsx`、左栏零改动。
+- `ManagedToolResultPanel.tsx` 与左栏零改动；`App.tsx` 仅导入两项共享抽屉类名
+  常量，输出完全一致。
 - 双语设计文档与 E2E 报告随 PR 提交。
 
 ## 开放问题

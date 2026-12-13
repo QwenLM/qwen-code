@@ -75,17 +75,18 @@ Inputs (all generic):
 - `menuEntries: (RightPanelMenuItem | RightPanelMenuSeparator)[]` — the add
   menu; rendered only when an active tab exists and entries are non-empty,
   matching the current `showAddMenu` rule.
-- `emptyActions: RightPanelEmptyAction[]` — `{ key, icon?, title, hint?,
-disabled?, busy?, testId?, onSelect?, node? }`; `node` lets a host replace
-  one action with custom markup (the Daemon side-task hover dropdown) while
-  keeping the shared button shape for everything else.
+- `emptyActions: RightPanelEmptyAction[]` — `{ key, icon?, title?, hint?,
+disabled?, busy?, testId?, chevronStrokeWidth?, onSelect?, node? }`; `node`
+  lets a host replace one action with custom markup (the Daemon side-task hover
+  dropdown) while keeping the shared button shape for everything else.
 - `headerLeading?`, `banner?`, `explain?` ReactNode slots for host-specific
   header buttons, the connection banner (rendered only in fullscreen/drawer,
   as today), and the task-explanation block.
 - `variant` (`docked` | `drawer`), `fullscreen`, `onToggleFullscreen`,
-  `panelWidth`, `onClose`, `bodyClassName`, `restoring`, and `children` (the
-  tab content). With no tabs it renders the restoring skeleton or the empty
-  actions, exactly as `ArtifactPanel` does today.
+  `tabpanelAccessibility?`, `panelWidth`, `onClose`, `bodyClassName`,
+  `restoring`, and `children` (the tab content). With no tabs it renders the
+  restoring skeleton or the empty actions, exactly as `ArtifactPanel` does
+  today.
 
 ### 2. `ArtifactPanel.tsx` delegates its chrome
 
@@ -99,14 +100,22 @@ DOM is unchanged.
 
 ### 3. `components/managed/ManagedRightPanel.tsx` (new composition module)
 
-The Managed consumer of the shell. Props: `reader`, `sessionId`, `clientId`,
-`initialItemId?`, `onClose`, `restoreFocus?`.
+The Managed consumer of the shell. Props: `reader`, `provider`,
+`capabilities?`, `running`, `sessionId`, `clientId`, `initialItemId?`,
+`openRequestId?`, `onClose`, `restoreFocus?`, `floating?`, `interactive?`.
 
 - Tab state lives in the composition, keyed by the mounted session. S1
   registers exactly one tab contribution: tool results. Opening a specific
-  item opens a tab scoped to that item; the header entry opens the
-  all-outputs tab. Closing the last tab leaves the panel open on the shared
-  empty state (Daemon semantics); the header close button closes the panel.
+  item opens a tab scoped to that item (labelled with its scope suffix so
+  multiple open scopes remain distinguishable); the header entry opens the
+  all-outputs tab. Within a layout, each open tab's content stays mounted
+  (hidden while inactive) so switching tabs preserves pagination and selection
+  without re-fetching (switching between docked and drawer variants or across
+  a drawer `interactive` dip preserves the tab strip while remounting the
+  shell's body). Closing the last tab leaves the panel open on the shared
+  empty state (a deliberate S1 Managed choice so the user can pick another
+  panel from the empty state without reopening; Daemon closes the panel
+  instead); the header close button closes the panel and restores focus.
 - The add menu and empty state are derived from the registered contributions,
   so a future slice adding a contribution automatically gets its menu entry
   and empty action.
@@ -121,10 +130,12 @@ The Managed consumer of the shell. Props: `reader`, `sessionId`, `clientId`,
   page sets it while the wide task panel owns the dock, so the two panels
   never squeeze the chat column (the same choice Daemon makes for split
   view).
-- The initial tab opens on mount and when the requested scope changes, guarded
-  by a ref so a lazy i18n catalog rebuild (which changes `t` and therefore the
-  tab-opening callback) cannot yank the user's active tab back to the initial
-  one.
+- The initial tab opens on mount, when the requested scope changes, or when
+  the host increments `openRequestId` (so re-clicking the same item or Outputs
+  re-focuses or reopens its tab after the user switched tabs or closed it),
+  guarded by a ref on `{ itemId, requestId }` so a lazy i18n catalog rebuild
+  (which changes `t` and therefore the tab-opening callback) cannot yank the
+  user's active tab back.
 
 ### 4. `components/managed/ManagedToolResultsTab.tsx` (new, first consumer)
 
@@ -152,8 +163,12 @@ removed from this page; the component file stays for S6 and its
 passes `floating`, so the right panel overlays instead of adding a fourth
 grid column.
 
-`App.tsx` needs no change: Daemon wiring is untouched, and managed mode gets
-the panel through `ManagedSessionsPage`.
+`App.tsx` only imports the two shared drawer class constants
+(`RIGHT_PANEL_DRAWER_WIDTH_CLASSES` and
+`RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES`) from `RightPanelShell.tsx` so Daemon
+and Managed drawer geometry cannot drift; Daemon wiring, rendered classes, and
+behavior are unchanged, and managed mode gets the panel through
+`ManagedSessionsPage`.
 
 ## Extension contract for S3–S8
 
@@ -189,10 +204,12 @@ list, e.g. `...(provider.getTranscript ? [trajectoryContribution] : [])` or
 and any gating input must join the list's `useMemo` dependencies. Rules:
 
 - Gate on capabilities/provider fields, never on `managedMode`-style host
-  checks; an unavailable contribution renders no tab, menu entry, or empty
-  action. Follow the existing convention: an optional provider reader (like
-  `provider.toolResults`) plus the session capability flag when the backend
-  advertises one (like `capabilities.artifacts`).
+  checks; an unavailable contribution adds no new tab, menu entry, or empty
+  action (retiring an already-open tab when a contribution leaves the list
+  mid-session lands in stacked S4 via `visibleTabs`, as noted under Open
+  questions). Follow the existing convention: an optional provider reader
+  (like `provider.toolResults`) plus the session capability flag when the
+  backend advertises one (like `capabilities.artifacts`).
 - Tab ids are namespaced by kind and session-scoped; the composition remounts
   per session, so contributions never see another session's state.
 - Contributions must not call daemon APIs or import daemon React SDK hooks;
@@ -220,6 +237,17 @@ and any gating input must join the list's `useMemo` dependencies. Rules:
   would change more behavior than S1 needs; the existing reset already
   guarantees isolation. Carry-over/persistence is a follow-up for the
   initiative, not a regression.
+- **Managed bounds mounted keep-alive tabs at 20 (in-session LRU).** Every open
+  tab body stays mounted, so a long session could otherwise accumulate artifact
+  lists and paged bytes without bound. Past 20 open tabs the least-recently-used
+  inactive tab is evicted (recency is touched on open and on select); the active
+  tab is never evicted. This is the in-session analogue of Daemon's
+  cross-session LRU 20 and adds no cross-session carry-over.
+- **The docked grid drops the sidebar track for home/gateway.** The sidebar grid
+  child renders null in home and gateway modes, so the docked right-panel
+  template uses two tracks there — the same rule the floating branch already
+  applies. A three-track template would crush the conversation into the
+  180–240px sidebar track in the standalone gateway entry.
 - **One tab per scope, not per artifact.** S1 opens a tool-results tab per
   scope (`all` or an item id), matching the dialog's semantics; richer
   per-artifact tab behavior belongs to S6.
@@ -249,7 +277,8 @@ and any gating input must join the list's `useMemo` dependencies. Rules:
   i18n keys; the dialog remains the reference for S6.
 - Drawer focus/Escape handling is re-implemented for Managed (the Daemon
   wrapper is entangled with daemon state). Mitigation: mirror the generic
-  parts (IME guard, fullscreen shrink, focus restore) and cover them in E2E.
+  parts (IME guard, fullscreen shrink, genuine-open autofocus, close-only
+  focus restore) and cover them in unit tests and mobile E2E.
 
 ## Validation plan
 
@@ -284,9 +313,10 @@ change):
   DOM unchanged).
 - Both Managed entries open tool results in the shared container: docked with
   a tab strip on desktop, drawer on mobile; empty state after closing the last
-  tab; add menu reopens it.
+  tab; the empty-state action reopens it.
 - Switching sessions never shows another session's tabs or data.
-- `ManagedToolResultPanel.tsx`, `App.tsx`, and the left sidebar are untouched.
+- `ManagedToolResultPanel.tsx` and the left sidebar are untouched; `App.tsx`
+  only imports the two shared drawer class constants with identical output.
 - Bilingual design doc and E2E report accompany the PR.
 
 ## Open questions

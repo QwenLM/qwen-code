@@ -79,6 +79,7 @@ import {
 
 import { CAPTURE_SCREEN_CONTEXT_TOOL_NAME } from '../live/capture-screen-context.js';
 import { SPEAK_TO_USER_TOOL_NAME } from '../live/live-speak-to-user.js';
+import { usageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import {
   collectHistoryReplayUpdates,
   createReplayCumulativeUsage,
@@ -93,11 +94,17 @@ describe('Session', () => {
       vi.mocked(mockChat.sendMessageStream).mockImplementation(async () =>
         createEmptyStream(),
       );
-      await session.prompt({
-        sessionId: 'test-session-id',
-        prompt: [{ type: 'text' as const, text: 'hello' }],
-      });
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text' as const, text: 'hello' }],
+        },
+        { version: 1, sessionId: 'test-session-id', promptId: 'dp-1' },
+      );
       expect(entrySpy).toHaveBeenCalledWith(mockConfig, 'acp');
+      const [turn] = session.usageHistory.snapshot().usageHistory.turns;
+      expect(turn).toMatchObject({ daemonPromptId: 'dp-1' });
+      expect(turn.turnId).not.toBe('dp-1');
       entrySpy.mockRestore();
     });
   });
@@ -2094,6 +2101,9 @@ describe('Session', () => {
       new AbortController().signal,
     );
 
+    expect(session.usageHistory.snapshot().executionSpans).toContainEqual(
+      expect.objectContaining({ kind: 'wait', agentId: 'agent-1' }),
+    );
     expect(mockClient.requestPermission).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'test-session-id',
@@ -2989,8 +2999,11 @@ describe('Session', () => {
       try {
         vi.mocked(mockClient.sessionUpdate).mockClear();
         owner.emit(started);
+        const beforeClearHistory = session.usageHistory;
         owner.config.getSessionId = vi.fn().mockReturnValue('rotated-session');
         session.rebindGoalRuntimeForNewSession();
+        expect(session.usageHistory).not.toBe(beforeClearHistory);
+        expect(usageHistory(owner.config)).toBe(session.usageHistory);
         const rotated = { ...started, sessionId: 'rotated-session' };
         owner.emit(rotated);
         owner.config.getSessionId = vi.fn().mockReturnValue('next-session');

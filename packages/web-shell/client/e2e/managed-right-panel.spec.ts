@@ -5,7 +5,7 @@ import {
   RP_SESSION_1,
 } from './utils/managedRightPanel';
 
-test('Managed tool results open in the shared docked right panel', async ({
+test('Managed tool results open in the shared docked right panel @smoke', async ({
   page,
 }, testInfo) => {
   await mockManagedRightPanelRoutes(page);
@@ -51,6 +51,44 @@ test('Managed tool results open in the shared docked right panel', async ({
   // Header toggle closes the panel.
   await page.locator('button[aria-label="Toggle right panel"]').click();
   await expect(aside).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('floating-to-docked hand-over keeps focus on the task toggle (StrictMode root) @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await mockManagedRightPanelRoutes(page);
+  const errors = await openManagedSession(page, RP_SESSION_1);
+  await page.getByRole('button', { name: 'Outputs', exact: true }).click();
+  const aside = page.locator('aside[aria-label="Right panel"]');
+  await expect(aside).toBeVisible();
+
+  // The wide task panel owns the dock, so the right panel hand-overs to a
+  // floating drawer and back when the task panel closes. The app root renders
+  // under StrictMode; a stale unmountedRef would let the hand-over's FocusScope
+  // unmount steal focus back to the Outputs opener while the panel stays open.
+  const tasks = page.getByRole('button', { name: 'Session tasks' });
+  await tasks.click();
+  await expect(page.locator('[role="dialog"]')).toBeVisible();
+  // The modal drawer makes the background inert, so reach the toggle via DOM.
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll('button')].find((node) =>
+      (node.getAttribute('aria-label') || node.textContent || '').includes(
+        'Session tasks',
+      ),
+    );
+    button?.focus();
+    button?.click();
+  });
+  await expect(aside).toBeVisible();
+  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+  const focused = await page.evaluate(
+    () =>
+      document.activeElement?.getAttribute('aria-label') ||
+      document.activeElement?.textContent,
+  );
+  expect(focused).toContain('Session tasks');
   expect(errors).toEqual([]);
 });
 

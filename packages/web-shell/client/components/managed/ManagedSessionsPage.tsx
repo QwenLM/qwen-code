@@ -732,19 +732,38 @@ function ManagedSessionsContent({
       summary?.sessionId === sessionId && summary?.capabilities.recap === true,
   });
   const [pendingRestoreFailed, setPendingRestoreFailed] = useState(false);
+  const outputRequestSeq = useRef(0);
+  const outputTriggerRef = useRef<HTMLElement | null>(null);
+  const captureOutputTrigger = useCallback(() => {
+    const activeEl = getShadowAwareActiveElement(pageRef.current);
+    outputTriggerRef.current =
+      activeEl instanceof HTMLElement ? activeEl : null;
+  }, []);
+  const restoreOutputFocus = useCallback(() => {
+    const trigger = outputTriggerRef.current;
+    outputTriggerRef.current = null;
+    if (trigger?.isConnected) trigger.focus();
+    else (sessionsNavRef.current ?? pageRef.current)?.focus();
+  }, []);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
+    requestId: number;
   }>();
-  useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
+  useEffect(() => {
+    setOutputTarget(undefined);
+    outputTriggerRef.current = null;
+  }, [provider, sessionId]);
   useEffect(() => {
     if (detail.summary && !detail.summary.capabilities.artifacts)
       setOutputTarget(undefined);
   }, [detail.summary]);
   const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  // Keep the right panel mounted across transient `interactive` dips (opening
+  // a side panel or view switch), mirroring ManagedTerminalPanel so opened
+  // tabs survive; `interactive` is forwarded to close any portaled drawer.
   const outputPanelVisible = Boolean(
-    interactive &&
-      outputTarget &&
+    outputTarget &&
       outputTarget.sessionId === sessionId &&
       sessionId &&
       (!summary || summary.capabilities.artifacts) &&
@@ -753,8 +772,7 @@ function ManagedSessionsContent({
   // The wide task panel owns the dock; the right panel floats over it rather
   // than squeezing the chat column, mirroring the daemon split-view choice.
   const rightPanelFloating = taskPanelOpen && wideTasks;
-  const rightPanelDocked =
-    outputPanelVisible && canDockRightPanel && !rightPanelFloating;
+  const rightPanelDocked = outputPanelVisible && canDockRightPanel;
   // The library belongs to the workspace, not the open session: it survives
   // session selection and clears only when the provider identity changes.
   const [artifactLibraryWorkspace, setArtifactLibraryWorkspace] = useState<{
@@ -781,9 +799,15 @@ function ManagedSessionsContent({
   }, [provider, sessionId, clientId, t]);
   const openResult = useCallback(
     (itemId: string) => {
-      if (sessionId) setOutputTarget({ sessionId, itemId });
+      if (!sessionId) return;
+      captureOutputTrigger();
+      setOutputTarget({
+        sessionId,
+        itemId,
+        requestId: ++outputRequestSeq.current,
+      });
     },
-    [sessionId],
+    [captureOutputTrigger, sessionId],
   );
   const pendingKey = `qwen-managed-pending:${provider.storageKey}:${clientId}${hostSessionOnly ? `:host:${sessionId ?? ''}` : ''}`;
   const [pending, setPending] = useState<PendingPrompt | undefined>(() =>
@@ -2690,7 +2714,7 @@ function ManagedSessionsContent({
       <div
         className={`grid min-h-0 flex-1 gap-4 ${home || gateway ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
-          taskPanelOpen && wideTasks
+          rightPanelFloating
             ? {
                 gridTemplateColumns:
                   home || gateway
@@ -2699,9 +2723,13 @@ function ManagedSessionsContent({
               }
             : rightPanelDocked
               ? {
-                  gridTemplateColumns: home
-                    ? 'minmax(0,1fr) minmax(320px,420px)'
-                    : 'minmax(180px,240px) minmax(0,1fr) minmax(320px,420px)',
+                  // The sidebar grid child renders null for home/gateway, so
+                  // the docked template must drop its track too (same rule as
+                  // the floating branch above).
+                  gridTemplateColumns:
+                    home || gateway
+                      ? 'minmax(0,1fr) minmax(320px,420px)'
+                      : 'minmax(180px,240px) minmax(0,1fr) minmax(320px,420px)',
                 }
               : undefined
         }
@@ -2779,11 +2807,21 @@ function ManagedSessionsContent({
                 rightPanelAvailable={Boolean(
                   summary.capabilities.artifacts && provider.toolResults,
                 )}
-                onToggleRightPanel={() =>
-                  setOutputTarget(
-                    outputTarget ? undefined : { sessionId: summary.sessionId },
-                  )
-                }
+                onToggleRightPanel={() => {
+                  if (outputTarget) {
+                    setOutputTarget(undefined);
+                    // Docked has no Radix FocusScope; drawer unmount restores
+                    // focus through ManagedRightPanel's onCloseAutoFocus hook.
+                    if (canDockRightPanel && !rightPanelFloating)
+                      restoreOutputFocus();
+                    return;
+                  }
+                  captureOutputTrigger();
+                  setOutputTarget({
+                    sessionId: summary.sessionId,
+                    requestId: ++outputRequestSeq.current,
+                  });
+                }}
               />
             </div>
           )}
@@ -2850,9 +2888,13 @@ function ManagedSessionsContent({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() =>
-                    setOutputTarget({ sessionId: summary.sessionId })
-                  }
+                  onClick={() => {
+                    captureOutputTrigger();
+                    setOutputTarget({
+                      sessionId: summary.sessionId,
+                      requestId: ++outputRequestSeq.current,
+                    });
+                  }}
                 >
                   {t('managed.result.outputs')}
                 </Button>
@@ -3834,11 +3876,9 @@ function ManagedSessionsContent({
             }}
           />
         )}
-        {interactive &&
+        {outputPanelVisible &&
           outputTarget &&
-          outputTarget.sessionId === sessionId &&
           sessionId &&
-          (!summary || summary.capabilities.artifacts) &&
           provider.toolResults && (
             <ManagedRightPanel
               key={sessionId}
@@ -3849,11 +3889,11 @@ function ManagedSessionsContent({
               sessionId={sessionId}
               clientId={clientId}
               initialItemId={outputTarget.itemId}
+              openRequestId={outputTarget.requestId}
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
-              restoreFocus={() =>
-                (sessionsNavRef.current ?? pageRef.current)?.focus()
-              }
+              interactive={interactive}
+              restoreFocus={restoreOutputFocus}
             />
           )}
         {/* Keep the panel mounted while the user has it open, independent of
