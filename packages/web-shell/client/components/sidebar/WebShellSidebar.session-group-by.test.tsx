@@ -350,6 +350,50 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar session grouping', () => {
+  it('moves branch metadata below the title and restores compact rows', async () => {
+    const key = 'web-shell:session-layout';
+    localStorage.setItem(key, 'unknown');
+    active.sessions = [
+      activityEntry('alpha', '/tmp/project', {
+        branch: { name: 'feat/sidebar', baseBranch: 'main' },
+        updatedAt: new Date(Date.now() - 180_000).toISOString(),
+      }).session,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const meta = () =>
+      container.querySelector('[data-web-shell-session-secondary-meta]');
+    expect(meta()).toBeNull();
+    await openDisplayMenu();
+    const layout = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.startsWith('Session layout'))!;
+    await act(async () => {
+      layout.focus();
+      layout.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const detailed = document.querySelector<HTMLElement>(
+      '[role="menuitemradio"][data-state="unchecked"]',
+    )!;
+    expect(detailed.textContent).toBe('Detailed');
+    await act(async () => clickSidebarElement(detailed, true));
+    await flushSidebar();
+    expect(meta()?.textContent).toContain('feat/sidebar');
+    expect(meta()?.querySelector('time')?.textContent).toBe('3 min ago');
+    expect(localStorage.getItem(key)).toBe('detailed');
+    await openDisplayMenu();
+    const reset = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'Restore defaults')!;
+    await act(async () => clickSidebarElement(reset, true));
+    await flushSidebar();
+    expect(meta()).toBeNull();
+    expect(localStorage.getItem(key)).toBe('compact');
+  });
+
   it('renders cross-workspace date groups with full rows and preserves search and outer sections', async () => {
     connection.capabilities = {
       ...capabilities,
