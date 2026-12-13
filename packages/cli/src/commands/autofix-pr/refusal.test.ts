@@ -199,6 +199,16 @@ describe('refusalOf', () => {
     expect(message).toBe('hook:\n\tfatal red evil zero\n');
   });
 
+  it('maps real gh 401/Bad credentials failures to actionable gh auth login guidance', () => {
+    const err = Object.assign(new Error('gh: Bad credentials (HTTP 401)'), {
+      stderr: 'gh: Bad credentials (HTTP 401)',
+    });
+    const res = refusalOf('snapshot', err);
+    expect(res.refused).toBe('failed');
+    expect(res.message).toContain('gh auth login');
+    expect(res.message).toContain('HTTP 401');
+  });
+
   it('drops terminal controls, and fits the message as JSON, not as text', () => {
     // A pre-push hook's output: colours and `\r` progress, six characters
     // each in JSON, and quotes, two.

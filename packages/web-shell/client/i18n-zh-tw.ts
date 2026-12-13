@@ -324,6 +324,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.unavailable': '儲存的位元組當前不可用。',
   'managed.result.downloadUnsupported':
     '此瀏覽器需要宿主接入，才能儲存流式下載。',
+  'managed.result.downloadTooLarge': (v) =>
+    `超過 ${v?.limit ?? ''} 的輸出需要支援流式下載的瀏覽器或宿主環境。`,
   'managed.result.previous': '上一頁',
   'managed.result.next': '下一頁',
   'managed.result.expired': '此輸出版本已過期。',
@@ -2521,6 +2523,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.closeFileTree': '關閉檔案樹',
   'turnOutputs.artifactMissing': '工作區中未找到該檔案',
   'turnOutputs.artifactChanged': '登記後已被修改',
+  'turnOutputs.artifactReference': '參考',
+  'turnOutputs.artifactOversized': '檔案過大',
+  'turnOutputs.artifactContentUnavailable': '內容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作區中未找到該檔案 · ${v.path}` : '工作區中未找到該檔案',
   'sidebar.label': '工作區側邊欄',
@@ -4622,6 +4627,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'environment.history': '提交歷史',
   'environment.agents': '子智慧體',
   'environment.unnamedAgent': (v) => `智慧體（${v?.index ?? 0}）`,
+  'environment.subSessions': '子會話',
   'workflow.open': '開啟智慧體工作流',
   'workflow.mainAgent': '主智慧體',
   'workflow.empty': '此工作流中暫無子智慧體',
@@ -5761,6 +5767,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.openSettings': '開啟設定',
   'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
+  'welcome.placeholder': '描述任務，或用 @ 引用檔案',
   'welcome.prompt': '你想構建什麼？',
   'welcome.taskSuggestions': '任務建議',
   'welcome.titlePrefix': '歡迎使用',
