@@ -670,6 +670,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
           ...fields,
           llmContent: `${header}\n\n[No text could be extracted from this binary content.]${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
+          persistedOutputFiles: [entry.persistedPath],
           resultFilePaths: [entry.persistedPath],
         };
       }
