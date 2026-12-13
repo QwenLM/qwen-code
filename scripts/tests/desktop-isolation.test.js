@@ -674,7 +674,12 @@ fi`,
         stub('codesign', 'echo "codesign $*" >> "$STUB_LOG"');
         stub('spctl', 'echo "spctl $*" >> "$STUB_LOG"');
 
-        const script = join(root, '.github', 'scripts', 'notarize-macos-dmg.sh');
+        const script = join(
+          root,
+          '.github',
+          'scripts',
+          'notarize-macos-dmg.sh',
+        );
         const baseEnv = {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH}`,
