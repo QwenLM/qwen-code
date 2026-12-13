@@ -97,12 +97,12 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
   }),
 );
 
-// `voiceModel`, `imageModel`, `advisorModel`, and `visionBridgeTimeoutMs` are
-// `showInDialog: false` (so not in the dialog allowlist), but the Web Shell
-// settings panel still renders their rows and needs to read + persist them
-// (`visionBridgeTimeoutMs` is also written by Web Shell's
-// `/model --vision --timeout`); for `voiceModel` the daemon `/voice/stream`
-// then reads it back via `loadSettings`.
+// `voiceModel`, `imageModel`, `advisorModel`, `compactionModel`, and
+// `visionBridgeTimeoutMs` are `showInDialog: false` (so not in the dialog
+// allowlist), but the Web Shell settings panel still renders their rows and
+// needs to read + persist them (`visionBridgeTimeoutMs` is also written by Web
+// Shell's `/model --vision --timeout`); for `voiceModel` the daemon
+// `/voice/stream` then reads it back via `loadSettings`.
 const WEB_SHELL_SETTINGS = new Set([
   'ui.allowedApprovalModes',
   'ui.compactMode',
@@ -113,6 +113,7 @@ const WEB_SHELL_SETTINGS = new Set([
   'voiceModel',
   'imageModel',
   'advisorModel',
+  'compactionModel',
   'visionBridgeTimeoutMs',
   'mcpServers',
   'worktree.defaultForNewSessions',
@@ -448,7 +449,7 @@ export function prepareSettingWrite(
   if (key !== 'mcpServers') {
     let persistedValue = value;
     if (
-      key === 'fastModel' &&
+      (key === 'fastModel' || key === 'compactionModel') &&
       typeof value === 'string' &&
       (value.startsWith(ACP_ROUTE_ID_PREFIX) ||
         parseAcpModelOption(value).authType)
@@ -467,7 +468,11 @@ export function prepareSettingWrite(
         models.getAllConfiguredModels(),
       );
       if (persistedValue === null) {
-        throw new Error('Fast model ACP route is unavailable');
+        throw new Error(
+          key === 'compactionModel'
+            ? 'Compaction model ACP route is unavailable'
+            : 'Fast model ACP route is unavailable',
+        );
       }
     }
     return {
