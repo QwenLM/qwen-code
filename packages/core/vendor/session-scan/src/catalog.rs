@@ -1560,6 +1560,26 @@ fn scan_catalog_to_writer<W: Write>(
     out.write_all(b"]}\n")
 }
 
+pub(crate) fn cmd_scan_catalog_to<W: Write>(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    cursor_mtime: Option<f64>,
+    has_cursor_name: bool,
+    sink: W,
+) -> io::Result<()> {
+    let mut out = BufWriter::with_capacity(256 * 1024, sink);
+    scan_catalog_to_writer(
+        dir,
+        threads,
+        max_files,
+        cursor_mtime,
+        has_cursor_name,
+        &mut out,
+    )?;
+    out.flush()
+}
+
 pub(crate) fn cmd_scan_catalog(
     dir: &str,
     threads: usize,
@@ -1692,12 +1712,23 @@ fn scan_one_project_id(chats_dir: &Path, name: String, buf: &mut Vec<u8>) -> Pro
 }
 
 pub(crate) fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) -> io::Result<()> {
+    let stdout = io::stdout();
+    cmd_scan_project_ids_to(dir, threads, max_files, stdout.lock())
+}
+
+pub(crate) fn cmd_scan_project_ids_to<W: Write>(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    sink: W,
+) -> io::Result<()> {
     let chats_dir = PathBuf::from(dir);
     let read_dir = match fs::read_dir(&chats_dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            println!("{{\"version\":1,\"entries\":[]}}");
-            return Ok(());
+            let mut out = sink;
+            out.write_all(b"{\"version\":1,\"entries\":[]}\n")?;
+            return out.flush();
         }
         Err(e) => return Err(e),
     };
@@ -1742,8 +1773,7 @@ pub(crate) fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) 
         }
     });
 
-    let stdout = io::stdout();
-    let mut out = BufWriter::with_capacity(128 * 1024, stdout.lock());
+    let mut out = BufWriter::with_capacity(128 * 1024, sink);
     out.write_all(b"{\"version\":1,\"entries\":[")?;
     for (idx, e) in entries.iter().enumerate() {
         if idx > 0 {

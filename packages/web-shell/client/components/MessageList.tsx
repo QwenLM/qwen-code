@@ -2923,9 +2923,10 @@ function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
 function turnMetricsText(
   collapse: TurnCollapseHead,
   t: Translate,
+  duration: string,
   includeCount = true,
 ): string {
-  const parts: string[] = [];
+  const parts: string[] = duration ? [duration] : [];
   const tokenMetric = tokenMetricText(collapse, t);
   if (tokenMetric) parts.push(tokenMetric);
   if (includeCount && collapse.toolCallCount) {
@@ -2991,12 +2992,15 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
     displayElapsedMs = undefined;
   }
 
-  const visibleMetrics = durationMetricText(displayElapsedMs, t);
-  const hiddenMetrics = turnMetricsText(turnCollapse, t);
-  const summaryMetrics = turnMetricsText(turnCollapse, t, false);
-  const statusLabel =
-    liveStartedAt !== undefined ? t('turn.processing') : t('turn.processed');
   if (!showMetadataRow) return null;
+  const duration = durationMetricText(displayElapsedMs, t);
+  const actionFirst = tools.length > 0 && liveStartedAt === undefined;
+  const summaryMetrics = turnMetricsText(
+    turnCollapse,
+    t,
+    actionFirst ? duration : '',
+    false,
+  );
   const toggleExpanded = () => {
     if (!hasToggle) return;
     const nextExpanded = turnCollapse.collapsed;
@@ -3038,35 +3042,10 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           : undefined
       }
     >
-      <span className={turnCollapseStyles.collapseLabel}>
-        <span className={turnCollapseStyles.processedLabel}>
-          {statusLabel}
-          {visibleMetrics && (
-            <span className={turnCollapseStyles.processedMeta}>
-              {' '}
-              {visibleMetrics}
-            </span>
-          )}
-        </span>
-        {(tools.length > 0 || summaryMetrics) && (
-          <span
-            className={turnCollapseStyles.summaryMetrics}
-            title={hiddenMetrics}
-          >
-            {tools.length > 0 && <TurnExecution tools={tools} />}
-            {tools.length > 0 && summaryMetrics && ' · '}
-            {summaryMetrics}
-          </span>
-        )}
-      </span>
       {hasToggle && (
         <span
           data-testid={`toggle-${turnCollapse.turnId}`}
           className={turnCollapseStyles.collapseIcon}
-          onClick={(event) => {
-            event.stopPropagation();
-            toggleExpanded();
-          }}
         >
           <span
             className={
@@ -3078,6 +3057,27 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           />
         </span>
       )}
+      <span
+        className={turnCollapseStyles.processedLabel}
+        title={turnMetricsText(turnCollapse, t, duration)}
+      >
+        {!actionFirst && (
+          <>
+            {liveStartedAt !== undefined
+              ? t('turn.processing')
+              : t('turn.processed')}
+            {duration && ` ${duration}`}
+            {tools.length > 0 && ' · '}
+          </>
+        )}
+        {tools.length > 0 && <TurnExecution tools={tools} />}
+        {summaryMetrics && (
+          <span className={turnCollapseStyles.summaryMetrics}>
+            {' '}
+            · {summaryMetrics}
+          </span>
+        )}
+      </span>
     </div>
   );
 });

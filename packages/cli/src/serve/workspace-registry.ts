@@ -298,6 +298,16 @@ export function createWorkspaceSessionOwnerIndex(): WorkspaceSessionOwnerIndex {
   };
 }
 
+export function getActiveWorkspaceRuntime(
+  entry: ReturnType<WorkspaceRegistry['listEntries']>[number],
+): WorkspaceRuntime | undefined {
+  return entry.state === 'active' &&
+    entry.current &&
+    !entry.current.guard.closed
+    ? entry.current.runtime
+    : undefined;
+}
+
 export function createWorkspaceRegistry(
   inputRuntimes: readonly WorkspaceRuntime[],
   options: WorkspaceRegistryOptions = {},

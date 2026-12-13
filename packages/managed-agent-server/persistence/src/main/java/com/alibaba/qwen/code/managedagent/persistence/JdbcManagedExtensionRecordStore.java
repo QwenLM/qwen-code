@@ -852,6 +852,15 @@ public class JdbcManagedExtensionRecordStore
                 (result, row) -> taskRow(result, tenantId, sessionId));
     }
 
+    @Override
+    public List<TaskRow> listUsageTasks(String tenantId, String sessionId, int limit) {
+        // Unlike the public task page, a rollup needs no hash ordering within timestamp ties.
+        return jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns()
+                        + " FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?"
+                        + " AND domain = 'child_run' AND task_kind IN ('child_agent', 'workflow') ORDER BY record_id LIMIT ?",
+                (result, row) -> taskRow(result, tenantId, sessionId), tenantId, sessionId, limit);
+    }
+
     public TaskPage listChildTasks(String tenantId, String sessionId,
             Long beforeCreatedAt, String beforeTaskId, int limit) {
         return ManagedExtensionQueries.tasks(jdbc, tenantId, sessionId, beforeCreatedAt, recordKey(beforeTaskId), limit, true,
