@@ -185,4 +185,39 @@ describe('benign sidecar crash residue', () => {
       index.byLockKey.get(fs.realpathSync(retained.worktreePath)),
     ).toHaveLength(1);
   });
+
+  it('keeps the post-delete refusal reason faithful to a reappeared residue (R9-3)', async () => {
+    const retained = await makeRetainedSession(base, {
+      slug: 'post-delete-residue',
+      dirty: true,
+    });
+    const plan = await preclassifyWorktreeCleanup(
+      base.service,
+      retained.id,
+      base.repo,
+    );
+    expect(plan).toBeDefined();
+    // The caller unlinked its own sidecar; a racing publish leaves a complete
+    // record at nlink === 2 behind. Both readers refuse it, but only the
+    // strict one names the unsafe shape instead of calling it a reappearance.
+    const staged = `${retained.sidecarPath}.deadbeef.tmp`;
+    fs.linkSync(retained.sidecarPath, staged);
+    fs.rmSync(retained.sidecarPath);
+    fs.linkSync(staged, retained.sidecarPath);
+    expect(fs.statSync(retained.sidecarPath).nlink).toBe(2);
+    await expect(
+      verifyWorktreeCleanupOwnership(
+        plan!,
+        () => false,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    ).resolves.toEqual({
+      ok: false,
+      reason: 'unreadable sidecar (unsafe sidecar file type)',
+    });
+    expect(fs.existsSync(retained.worktreePath)).toBe(true);
+  });
 });

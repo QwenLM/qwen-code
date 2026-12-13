@@ -1014,4 +1014,149 @@ describe('removed workspace retention claims', () => {
       spy.mockRestore();
     }
   }, 60_000);
+
+  it('refuses a gitdir pointer git itself rejects instead of inventing a claim directory (R9-1)', async () => {
+    const base = makeRetentionRepo(root, 'bogus-gitdir');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'bogus-gitdir',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // A stale or crafted pointer whose target exists but is not a repository.
+    // git refuses it, so the filesystem-only fast path must not resolve a
+    // gitdir there and publish claims into an unrelated directory.
+    const bogus = path.join(root, 'not-a-repository');
+    fs.mkdirSync(bogus);
+    const dotGit = path.join(retained.worktreePath, '.git');
+    const original = fs.readFileSync(dotGit, 'utf8');
+    fs.writeFileSync(dotGit, `gitdir: ${bogus}\n`);
+    try {
+      expect(() =>
+        execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ),
+      ).toThrow();
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(fs.existsSync(path.join(bogus, REMOVED_WORKSPACE_CLAIM_DIR))).toBe(
+        false,
+      );
+    } finally {
+      fs.writeFileSync(dotGit, original);
+    }
+  }, 60_000);
+
+  it('refuses a .git directory that is not a repository (R9-2)', async () => {
+    const base = makeRetentionRepo(root, 'bogus-gitdir-dir');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'bogus-gitdir-dir',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // The directory arm of the same fast path: an empty `.git` directory is
+    // not a repository, so git never accepts it as this checkout's gitdir and
+    // no claim may be published there.
+    const dotGit = path.join(retained.worktreePath, '.git');
+    const original = fs.readFileSync(dotGit, 'utf8');
+    fs.rmSync(dotGit);
+    fs.mkdirSync(dotGit);
+    try {
+      // git either refuses outright or walks up to a parent repository; it
+      // never names this empty directory as the checkout's gitdir.
+      let gitAnswer: string | undefined;
+      try {
+        gitAnswer = execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ).trim();
+      } catch {
+        gitAnswer = undefined;
+      }
+      expect(
+        gitAnswer === undefined ||
+          fs.realpathSync(gitAnswer) !== fs.realpathSync(dotGit),
+      ).toBe(true);
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(
+        fs.existsSync(path.join(dotGit, REMOVED_WORKSPACE_CLAIM_DIR)),
+      ).toBe(false);
+    } finally {
+      fs.rmSync(dotGit, { recursive: true, force: true });
+      fs.writeFileSync(dotGit, original);
+    }
+  }, 60_000);
+
+  it('refuses a gitdir whose HEAD is a symlink to an outside file (R9-4)', async () => {
+    const base = makeRetentionRepo(root, 'head-symlink');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'head-symlink',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // git accepts a HEAD symlink only when its target is a relative `refs/...`
+    // path; one pointing at an outside regular file is refused, so a stat that
+    // follows symlinks would accept a gitdir git rejects.
+    const gitDir = execFileSync(
+      'git',
+      ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+      { encoding: 'utf8' },
+    ).trim();
+    const headPath = path.join(gitDir, 'HEAD');
+    const original = fs.readFileSync(headPath);
+    const outside = path.join(root, 'outside-head');
+    fs.writeFileSync(outside, original);
+    fs.rmSync(headPath);
+    fs.symlinkSync(outside, headPath);
+    try {
+      expect(() =>
+        execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ),
+      ).toThrow();
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(
+        fs.existsSync(path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR)),
+      ).toBe(false);
+    } finally {
+      fs.rmSync(headPath);
+      fs.writeFileSync(headPath, original);
+    }
+  }, 60_000);
+
+  it('retires and evaluates claims without spawning git (R9-5)', async () => {
+    const base = makeRetentionRepo(root, 'no-spawn-retire');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'no-spawn-retire',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await persistRemovedWorkspaceRetentionClaims(appA.runtime);
+    expect(claimFiles(retained.worktreePath)).toHaveLength(1);
+    const spy = vi.spyOn(gitBranches, 'runGit');
+    try {
+      // Retirement runs on every re-registration and evaluation on every
+      // ownership check, so both share the filesystem-only gitdir resolution.
+      await clearRemovedWorkspaceRetentionClaimsForWorkspace(appA.runtime);
+      expect(claimFiles(retained.worktreePath)).toEqual([]);
+      expect(spy).not.toHaveBeenCalled();
+      await evaluateRemovedWorkspaceRetentionClaim(retained.worktreePath);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60_000);
 });

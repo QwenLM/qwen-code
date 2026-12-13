@@ -64,14 +64,30 @@ function isClaim(value: unknown): value is RemovedWorkspaceClaim {
   );
 }
 
+async function hasGitHead(gitDir: string): Promise<boolean> {
+  // git accepts a gitdir only when HEAD is a regular file there, or a symlink
+  // whose target is a relative `refs/...` path. A pointer left behind by a moved
+  // or deleted repository otherwise resolves to an unrelated directory, and
+  // publishing claims there protects nothing. lstat leaves every symlink shape
+  // to the git fallback rather than guessing which ones git would accept.
+  try {
+    return (await fs.lstat(path.join(gitDir, 'HEAD'))).isFile();
+  } catch {
+    return false;
+  }
+}
+
 async function resolveCheckoutGitDir(worktreePath: string): Promise<string> {
   // Filesystem-only fast path. Callers hold the cleanup and session locks, so
   // spawning two `git rev-parse` processes per checkout per sweep is the cost
   // the sidecar index exists to keep off this path. A linked worktree's `.git`
   // is a regular file whose first line is `gitdir: <path>`, and a main
-  // repository's `.git` is a directory; either proves the checkout is a
-  // worktree root. Anything else falls back to git, which still refuses a path
-  // that is not the root.
+  // repository's `.git` is a directory; with a regular-file HEAD either proves
+  // the checkout is a worktree root. Anything else falls back to git, which
+  // still refuses a path that is not the root. The fast path does not replicate
+  // git config overrides: a per-worktree `core.worktree` naming another
+  // directory makes git's toplevel differ from this one, and only the fallback
+  // catches that.
   const dotGit = path.join(worktreePath, '.git');
   const dotGitStat = await fs.lstat(dotGit).catch(() => undefined);
   if (dotGitStat?.isFile()) {
@@ -79,10 +95,14 @@ async function resolveCheckoutGitDir(worktreePath: string): Promise<string> {
     const prefix = 'gitdir: ';
     if (firstLine?.startsWith(prefix)) {
       const gitDir = firstLine.slice(prefix.length).trim();
-      if (gitDir) return fs.realpath(path.resolve(worktreePath, gitDir));
+      if (gitDir) {
+        const resolved = await fs.realpath(path.resolve(worktreePath, gitDir));
+        if (await hasGitHead(resolved)) return resolved;
+      }
     }
   } else if (dotGitStat?.isDirectory()) {
-    return fs.realpath(dotGit);
+    const resolved = await fs.realpath(dotGit);
+    if (await hasGitHead(resolved)) return resolved;
   }
   const [topLevel, gitDir] = await Promise.all([
     runGit(worktreePath, [...NO_EXEC_CONFIG, 'rev-parse', '--show-toplevel']),
