@@ -488,6 +488,16 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **净增量：** 51 个文件——原 50 个加新 helper 模块；无丢失。
 - **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **665 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig 在合并树上 **4/4 链 exit 0**；棘轮 **4301 生产文件 / 35 pin**，`routes/session.ts` **14143** 对上限 14212；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；三个改动文件 Prettier 与 ESLint 均净。
 
+### 5.18 R13 — 两条评审 Critical 闭合，并退役重复抽取（`e65155aa5011` 历史快照）
+
+第 6 轮评审提出两条 Critical，均在此以判别夹具修复；第五次 main 同步同时退役了本分支的重复抽取。
+
+- **R5-5 — disabled 分支遗留捕获窗口的快照对。** 配对在首次守卫 pass 内捕获，早于 `beforeRemoval` 赋值 `attemptSnapshot`，因此要求绑定（`attemptSnapshot !== undefined && …`）使 `cleared` 恰在最关键的窗口恒为 false；保留关闭后没有任何后续 sweep 会清理它。现把「尚未写绑定」视为已清理。未删除任何守卫：`discardPreservedAttemptSnapshot` 仍重分类、拒绝带 `worktreeRemoved` 的 sidecar、重验归属，并只删本次 attempt 的精确对。夹具 `R13-1` 在 `captureWorktreeSnapshot` 内翻转 `maxRetained`（配对已写、绑定未写），变异 `H1`（还原绑定要求）**仅**打红 R13-1，R7-S6/R7-S7 保持绿——早先夹具在绑定之后翻转，故从未覆盖该窗口。
+- **R6-1 — 保留中止重试无法收敛。** `ProcessRegistry.shutdown()` 会把 rejection 缓存到实例生命周期结束，因此当中止的失败输入是 teardown rejection 时重试永远重放它，而 `shuttingDown = false` 的重置又让强制退出分支不可达。现将「合成」的 teardown 派生错误标为独立子类 `WorktreeRetentionUncertainTeardownError`，信号处理器在该子类中止过 close 时把下次信号升级到强制路径。真实 flush 失败仍可重试，因为存储故障可修复——这正是真实 `--retry-signal` 链所演练的情形。合成本身未改，更新重启路径保留其 fail-closed 的不确定性。变异 `I1`（去掉升级条件）与 `I2`（去掉标志赋值）打红 `R13-2`；`I3`（在合成站点还原子类）打红钉住合成类型的 flush-isolation 断言。
+- **夹具忠实性更正（公开）。** `R13-2` 的两个早期版本是空转的，如实记录：发出真实 `process.emit('SIGTERM')` 会同时触发 vitest/tinypool 自身的处理器并拆掉 worker，故改为捕获处理器直接调用；而**返回**错误的 drain mock 走 `finish()`，它保持 `shuttingDown` 为 true，重复信号本就会强制退出——可重试的中止是**抛错**路径，故 mock 改为抛错。第三个版本断言 `killAllSync`，但首次 close 已释放运行时 bridges，该量不可观测；判别点改为强制路径自身的 `forcing exit` 告警。
+- **第五次 main 同步 — 退役重复抽取。** 上游把同一组 media-block 抽到 `routes/session-media-blocks.ts` 并新增 `MEDIA_CONTENT_MAX_BLOCKS`。归一化比对表明两次抽取完全相同，故本分支采用上游模块、删除自己的 `session-media-block.ts`，并保留新的块数上限。棘轮通过，**4329** 个生产文件 / **35** 个 pin。
+- **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **668 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig **4/4 链 exit 0**；棘轮 **4329 生产文件 / 35 pin**；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；四个改动生产/测试文件 ESLint 0 error / 0 warning；Prettier 净。本树变异见证：`H1` 仅打红 R13-1；`I1`/`I2` 打红 R13-2；`I3` 打红 flush-isolation 的合成断言。升级夹具采用延迟运行时，以在并行矩阵负载下保持确定性——早先急切启动版本单独跑绿但在完整矩阵中走了优雅路径，该脆性如实记录而非掩盖。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不
