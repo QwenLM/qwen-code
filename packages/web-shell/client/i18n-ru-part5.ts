@@ -638,8 +638,7 @@ export const RU_PART5: Record<
     if (seconds > 0) parts.push(`${seconds} с`);
     return parts.length > 0 ? parts.join(' ') : '0 с';
   },
-  'stream.tokens': (v) =>
-    `${v?.count ?? 0} ${ruPlural(v?.count, 'токен', 'токена', 'токенов')}`,
+  'stream.tokens': (v) => `${v?.count ?? 0} ток`,
   'stream.tokensEstimate':
     'Приблизительная оценка выходных токенов по символам потока; включает аргументы инструментов и расход субагентов.',
   'waitingGame.title': 'Juust Relax',

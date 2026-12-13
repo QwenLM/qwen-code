@@ -30530,6 +30530,7 @@ export function App({
                                   connection.backgroundTurn?.label ??
                                   connection.backgroundTurn?.kind
                                 }
+                                backgroundKind={connection.backgroundTurn?.kind}
                                 trailing={
                                   <WaitingMinigameButton
                                     open={waitingMinigameOpen}

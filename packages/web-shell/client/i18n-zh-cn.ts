@@ -4326,7 +4326,7 @@ export const ZH: Messages = {
   'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
   'waitingGame.mute': '关闭游戏音效',
   'waitingGame.unmute': '开启游戏音效',
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `当前：${v?.theme ?? ''}`,
   'theme.auto': '自动',
   'theme.dark': '暗色',

@@ -1183,6 +1183,7 @@
    Firefox 146+), newer than `:has()` (Chrome 105+, Safari 15.4+, Firefox 121+).
    See docs/design/web-shell/web-shell-native-at-scope.md. */
 .composerStatusRow {
+  container-type: inline-size;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1196,8 +1197,36 @@
 }
 
 .composerStatusRow > [data-web-shell-streaming-status] {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
+}
+
+/* Let a background-turn status line grow into the free space beside chips so
+   its capped-width `.label` can expand up to its natural width or ellipsize on
+   one line instead of kicking chips onto a second line. */
+.composerStatusRow
+  > [data-web-shell-streaming-status][data-has-background-label] {
+  flex: 1 1 auto;
+}
+
+@supports (container-type: inline-size) {
+  /* Query the enclosing .chatViewWrap / .chatPane container to tighten the
+     row's own gap when the composer row itself narrows (<= 480px). */
+  @container (max-width: 520px) {
+    .composerStatusRow {
+      column-gap: 8px;
+    }
+  }
+
+  /* Once the background label hides inside a narrow row, return the status
+     line to its intrinsic width so chips wrap cleanly when space runs out. */
+  @container (max-width: 480px) {
+    .composerStatusRow
+      > [data-web-shell-streaming-status][data-has-background-label] {
+      flex: 0 1 auto;
+    }
+  }
 }
 
 /* Both idle children keep `flex-shrink: 0` for their block-level uses, so as

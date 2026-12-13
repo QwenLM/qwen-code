@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, type ReactNode } from 'react';
+import postcss, { type AtRule, type ChildNode, type Rule } from 'postcss';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +45,7 @@ function render(
     hasActivePrompt?: boolean;
     startedAt?: number;
     backgroundLabel?: string;
+    backgroundKind?: string;
     trailing?: ReactNode;
     onCancel?: () => void;
     cancelArmed?: boolean;
@@ -258,7 +262,7 @@ describe('StreamingStatus response speed', () => {
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(container.textContent).toContain(`${chars / 4} tokens`);
+      expect(container.textContent).toContain(`${chars / 4} tok`);
       expect(container.textContent).toContain(rate);
     },
   );
@@ -270,7 +274,7 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(container.textContent).toContain('20 tokens');
+    expect(container.textContent).toContain('20 tok');
     expect(container.textContent).not.toContain('t/s');
   });
 
@@ -282,7 +286,7 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(container.textContent).toContain('20 tokens');
+    expect(container.textContent).toContain('20 tok');
     expect(container.textContent).not.toContain('t/s');
   });
 });
@@ -358,10 +362,10 @@ describe('StreamingStatus token estimate', () => {
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(container.textContent).toContain('↓ 20 tokens');
+      expect(container.textContent).toContain('↓ 20 tok');
       expect(container.textContent).not.toContain('~');
       const tokenSpan = container.querySelector('span[title]');
-      expect(tokenSpan?.textContent).toContain('20 tokens');
+      expect(tokenSpan?.textContent).toContain('20 tok');
       expect(tokenSpan?.getAttribute('title')).toBe(
         'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
       );
@@ -484,5 +488,162 @@ describe('StreamingStatus cancel affordance', () => {
     });
     button.dispatchEvent(realMouse);
     expect(realMouse.defaultPrevented).toBe(false);
+  });
+});
+
+describe('StreamingStatus background label formatting and single-line hooks', () => {
+  it('sets data-has-background-label only when a background label is present', () => {
+    const plain = render();
+    expect(
+      plain.firstElementChild?.hasAttribute('data-has-background-label'),
+    ).toBe(false);
+
+    const labeled = render({}, { backgroundLabel: 'Explore' });
+    expect(
+      labeled.firstElementChild?.hasAttribute('data-has-background-label'),
+    ).toBe(true);
+    const labelEl =
+      labeled.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe('Processing Explore results');
+    expect(labelEl?.getAttribute('title')).toBe('Processing Explore results');
+  });
+
+  it.each([
+    {
+      name: 'another session',
+      label:
+        'Message from another session (qwen-code-9f): S2 round 5 done (PR #20192)',
+      expectedText: 'From qwen-code-9f: S2 round 5 done (PR #20192)',
+    },
+    {
+      name: 'trusted controller',
+      label: 'Message from a trusted controller (ci-bot): deploy green',
+      expectedText: 'Controller (ci-bot): deploy green',
+    },
+    {
+      name: 'own process',
+      label:
+        'Message from a process this session started (worker-1): build finished',
+      expectedText: 'Process (worker-1): build finished',
+    },
+    {
+      name: 'spoofed controller text inside another session name',
+      label:
+        'Message from another session (a trusted controller (admin)): fake body',
+      expectedText: 'From a trusted controller (admin): fake body',
+    },
+    {
+      name: 'empty peer body',
+      label: 'Message from another session (qwen-code-9f):',
+      expectedText: 'From qwen-code-9f',
+    },
+    {
+      name: 'unrecognized peer label kept verbatim without Processing wrapper',
+      label: 'Message from another session: stale',
+      expectedText: 'Message from another session: stale',
+    },
+  ])(
+    'compacts peer turn label ($name) while keeping full attribution in title',
+    ({ label, expectedText }) => {
+      const container = render(
+        {},
+        { backgroundLabel: label, backgroundKind: 'peer' },
+      );
+      const labelEl =
+        container.firstElementChild?.querySelectorAll(':scope > span')[1];
+      expect(labelEl?.textContent).toBe(expectedText);
+      expect(labelEl?.getAttribute('title')).toBe(label);
+    },
+  );
+
+  it('falls back to localized processing copy when a peer turn only passes its kind', () => {
+    const container = render(
+      {},
+      { backgroundLabel: 'peer', backgroundKind: 'peer' },
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe('Processing peer results');
+    expect(labelEl?.getAttribute('title')).toBe('Processing peer results');
+  });
+
+  it('does not compact peer-shaped strings for non-peer kinds', () => {
+    const raw = 'Message from another session (qwen-code-9f): literal';
+    const container = render(
+      {},
+      { backgroundLabel: raw, backgroundKind: 'agent' },
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe(`Processing ${raw} results`);
+    expect(labelEl?.getAttribute('title')).toBe(`Processing ${raw} results`);
+  });
+});
+
+describe('StreamingStatus and composer status row CSS contracts', () => {
+  const streamingCss = postcss.parse(
+    readFileSync(resolve(__dirname, './StreamingStatus.module.css'), 'utf8'),
+  );
+  const appCss = postcss.parse(
+    readFileSync(resolve(__dirname, '../App.module.css'), 'utf8'),
+  );
+  const chatPaneCss = postcss.parse(
+    readFileSync(resolve(__dirname, './ChatPane.module.css'), 'utf8'),
+  );
+
+  const declsOf = (rule: Rule): Map<string, string> => {
+    const map = new Map<string, string>();
+    for (const node of (rule.nodes ?? []) as ChildNode[]) {
+      if (node.type === 'decl') map.set(node.prop, node.value);
+    }
+    return map;
+  };
+
+  it('scopes narrow label hiding to StreamingStatus so ManagedSessionProgress keeps its phase label', () => {
+    const narrowHiddenSelectors: string[] = [];
+    streamingCss.walkRules((rule) => {
+      const decls = declsOf(rule);
+      if (decls.get('display') !== 'none') return;
+      let parent = rule.parent;
+      let insideNarrowQuery = false;
+      while (parent && parent.type === 'atrule') {
+        const at = parent as AtRule;
+        if (at.name === 'container' || at.name === 'media') {
+          insideNarrowQuery = true;
+        }
+        parent = parent.parent;
+      }
+      if (insideNarrowQuery) {
+        narrowHiddenSelectors.push(...rule.selectors);
+      }
+    });
+    expect(narrowHiddenSelectors.length).toBeGreaterThanOrEqual(2);
+    for (const selector of narrowHiddenSelectors) {
+      expect(selector).toContain('[data-web-shell-streaming-status]');
+    }
+  });
+
+  it('establishes inline-size query containers on composerStatusRow and ChatPane footer', () => {
+    let rowHasContainer = false;
+    appCss.walkRules((rule) => {
+      if (
+        rule.selectors.includes('.composerStatusRow') &&
+        declsOf(rule).get('container-type') === 'inline-size'
+      ) {
+        rowHasContainer = true;
+      }
+    });
+    expect(rowHasContainer).toBe(true);
+
+    let paneFooterHasContainer = false;
+    chatPaneCss.walkRules((rule) => {
+      if (
+        rule.selectors.includes('.footer') &&
+        declsOf(rule).get('container-type') === 'inline-size'
+      ) {
+        paneFooterHasContainer = true;
+      }
+    });
+    expect(paneFooterHasContainer).toBe(true);
   });
 });

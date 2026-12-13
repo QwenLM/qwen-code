@@ -4481,7 +4481,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
   'waitingGame.mute': '關閉遊戲音效',
   'waitingGame.unmute': '開啟遊戲音效',
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `當前：${v?.theme ?? ''}`,
   'theme.auto': '自動',
   'theme.dark': '暗色',

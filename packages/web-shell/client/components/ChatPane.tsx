@@ -2831,6 +2831,7 @@ export function ChatPane({
                             connection.backgroundTurn?.label ??
                             connection.backgroundTurn?.kind
                           }
+                          backgroundKind={connection.backgroundTurn?.kind}
                         />
                         {showComposerStatus && (
                           <ComposerStatusStack
