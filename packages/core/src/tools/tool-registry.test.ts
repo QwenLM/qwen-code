@@ -1190,6 +1190,55 @@ describe('ToolRegistry', () => {
           expect.arrayContaining([alwaysLoadedTool.name, deferredTool.name]),
         );
       });
+
+      it.each(['create_sub_session', 'list_sub_sessions', 'wait_sub_sessions'])(
+        'counts an already-revealed %s schema toward the budget',
+        (name) => {
+          const subSession = deferred(name);
+          const ordinary = deferred('ordinary');
+          register(toolRegistry, subSession, ordinary);
+          toolRegistry.revealDeferredTool(name);
+
+          // Budget covers the ordinary tool alone; the revealed sub-session
+          // schema is declared this session, so it must keep the ordinary
+          // tool deferred rather than being declared-but-uncounted.
+          const revealed = toolRegistry.preloadDeferredToolsWithinBudget(
+            tokensFor(ordinary),
+          );
+
+          expect(revealed).toBe(0);
+          expect(toolRegistry.isDeferredToolRevealed('ordinary')).toBe(false);
+        },
+      );
+
+      it('does not ratchet past the budget across repeated calls with a revealed sub-session tool', () => {
+        const subSession = deferred('create_sub_session');
+        const ordinary = deferred('ordinary');
+        register(toolRegistry, subSession, ordinary);
+        toolRegistry.revealDeferredTool(subSession.name);
+
+        const budget = tokensFor(ordinary);
+        expect(toolRegistry.preloadDeferredToolsWithinBudget(budget)).toBe(0);
+        expect(toolRegistry.preloadDeferredToolsWithinBudget(budget)).toBe(0);
+        expect(toolRegistry.isDeferredToolRevealed('ordinary')).toBe(false);
+        expect(toolRegistry.isDeferredToolRevealed(subSession.name)).toBe(true);
+      });
+
+      it('does not count unrevealed sub-session schemas against the budget', () => {
+        const ordinary = deferred('ordinary');
+        register(
+          toolRegistry,
+          deferred('create_sub_session'),
+          deferred('list_sub_sessions'),
+          deferred('wait_sub_sessions'),
+          ordinary,
+        );
+
+        expect(
+          toolRegistry.preloadDeferredToolsWithinBudget(tokensFor(ordinary)),
+        ).toBe(1);
+        expect(toolRegistry.isDeferredToolRevealed('ordinary')).toBe(true);
+      });
     });
 
     const cronList = () =>

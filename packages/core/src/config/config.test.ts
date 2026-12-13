@@ -12396,8 +12396,16 @@ describe('Server Config (config.ts)', () => {
     it('registers sub-session queries only with a daemon querier', async () => {
       const config = await initConfig();
       const names = [ToolNames.LIST_SUB_SESSIONS, ToolNames.WAIT_SUB_SESSIONS];
-      for (const name of names)
+      // Both entry points: a regression re-adding the tools eagerly via
+      // `registry.registerTool(new ListSubSessionsTool(this))` never touches
+      // `registerFactory`.
+      const eagerToolNames = vi
+        .mocked(ToolRegistry.prototype.registerTool)
+        .mock.calls.map(([tool]) => tool?.name);
+      for (const name of names) {
         expect(registeredToolNames()).not.toContain(name);
+        expect(eagerToolNames).not.toContain(name);
+      }
 
       config.setSubSessionQuerier(async () => ({}));
       registerFactory().mockClear();

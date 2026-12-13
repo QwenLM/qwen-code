@@ -5,6 +5,12 @@
 
 import type { Config } from '../config/config.js';
 import { SchemaValidator } from '../utils/schemaValidator.js';
+import {
+  DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
+  MAX_SUB_SESSION_QUERY_TASK_IDS,
+  MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
+  MAX_SUB_SESSION_TASK_ID_CHARS,
+} from './sub-session-constants.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import {
@@ -104,12 +110,20 @@ export class WaitSubSessionsTool extends BaseDeclarativeTool<
           taskIds: {
             type: 'array',
             minItems: 1,
-            maxItems: 20,
+            maxItems: MAX_SUB_SESSION_QUERY_TASK_IDS,
             uniqueItems: true,
-            items: { type: 'string', pattern: '^\\S+$', maxLength: 256 },
+            items: {
+              type: 'string',
+              pattern: '^\\S+$',
+              maxLength: MAX_SUB_SESSION_TASK_ID_CHARS,
+            },
           },
           mode: { type: 'string', enum: ['all', 'any'] },
-          timeoutMs: { type: 'integer', minimum: 0, maximum: 300000 },
+          timeoutMs: {
+            type: 'integer',
+            minimum: 0,
+            maximum: MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
+          },
         },
         required: ['taskIds'],
         additionalProperties: false,
@@ -130,7 +144,7 @@ export class WaitSubSessionsTool extends BaseDeclarativeTool<
   protected createInvocation({
     taskIds,
     mode = 'all',
-    timeoutMs = 30000,
+    timeoutMs = DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
   }: WaitParams) {
     return new QueryInvocation<WaitParams>(this.config, {
       taskIds,

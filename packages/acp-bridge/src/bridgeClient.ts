@@ -29,6 +29,12 @@ import {
   SESSION_PR_URL_MAX_LENGTH,
 } from '@qwen-code/qwen-code-core';
 import {
+  MAX_CONCURRENT_SUB_SESSION_QUERIES,
+  MAX_SUB_SESSION_QUERY_TASK_IDS,
+  MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
+  MAX_SUB_SESSION_TASK_ID_CHARS,
+} from '@qwen-code/qwen-code-core/subSessionConstants';
+import {
   hasOwnMetaKey,
   readAndUnlinkStagedPayload,
   STAGED_WRITE_MAX_BYTES,
@@ -2707,7 +2713,7 @@ export class BridgeClient implements Client {
     const { requestId, taskIds, mode, timeoutMs } = params;
     if (
       typeof requestId !== 'string' ||
-      requestId.length > 256 ||
+      requestId.length > MAX_SUB_SESSION_TASK_ID_CHARS ||
       !requestId.trim()
     ) {
       throw RequestError.invalidParams(undefined, 'Invalid query requestId');
@@ -2720,39 +2726,47 @@ export class BridgeClient implements Client {
     if (this.subSessionQueries.has(key)) {
       throw RequestError.invalidParams(undefined, 'Duplicate query requestId');
     }
-    const controller = new AbortController();
-    if (
-      taskIds === undefined &&
-      mode === undefined &&
-      timeoutMs === undefined
-    ) {
-      return this.onQuerySubSessions({ callerSessionId }, controller.signal);
-    }
-    if (
-      !Array.isArray(taskIds) ||
-      taskIds.length < 1 ||
-      taskIds.length > 20 ||
-      !taskIds.every(
-        (id): id is string =>
-          typeof id === 'string' && id.length <= 256 && /^\S+$/.test(id),
-      ) ||
-      new Set(taskIds).size !== taskIds.length ||
-      (mode !== 'all' && mode !== 'any') ||
-      typeof timeoutMs !== 'number' ||
-      !Number.isInteger(timeoutMs) ||
-      timeoutMs < 0 ||
-      timeoutMs > 300_000
-    ) {
-      throw RequestError.invalidParams(undefined, 'Invalid sub-session query');
-    }
-    if (this.subSessionQueries.size >= 32) {
+    if (this.subSessionQueries.size >= MAX_CONCURRENT_SUB_SESSION_QUERIES) {
       throw RequestError.invalidParams(
         undefined,
         'Too many concurrent sub-session queries',
       );
     }
+    const controller = new AbortController();
     this.subSessionQueries.set(key, controller);
     try {
+      if (
+        taskIds === undefined &&
+        mode === undefined &&
+        timeoutMs === undefined
+      ) {
+        return await this.onQuerySubSessions(
+          { callerSessionId },
+          controller.signal,
+        );
+      }
+      if (
+        !Array.isArray(taskIds) ||
+        taskIds.length < 1 ||
+        taskIds.length > MAX_SUB_SESSION_QUERY_TASK_IDS ||
+        !taskIds.every(
+          (id): id is string =>
+            typeof id === 'string' &&
+            id.length <= MAX_SUB_SESSION_TASK_ID_CHARS &&
+            /^\S+$/.test(id),
+        ) ||
+        new Set(taskIds).size !== taskIds.length ||
+        (mode !== 'all' && mode !== 'any') ||
+        typeof timeoutMs !== 'number' ||
+        !Number.isInteger(timeoutMs) ||
+        timeoutMs < 0 ||
+        timeoutMs > MAX_SUB_SESSION_QUERY_TIMEOUT_MS
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid sub-session query',
+        );
+      }
       return await this.onQuerySubSessions(
         { callerSessionId, taskIds, mode, timeoutMs },
         controller.signal,

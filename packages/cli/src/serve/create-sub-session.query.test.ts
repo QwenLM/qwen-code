@@ -55,6 +55,11 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
   }
 
   function twoWorkspaces(opts?: { callerTrusted?: boolean }) {
+    // Trust can be revoked after a launch: the record outlives the approval.
+    let trusted = opts?.callerTrusted ?? true;
+    const setTrusted = (value: boolean) => {
+      trusted = value;
+    };
     const archiveCoordinator = new SessionArchiveCoordinator();
     const a = makeFakeBridge({
       approvalModes: { caller: 'default' },
@@ -74,7 +79,7 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       getBridge: () => a.bridge,
       getArchiveCoordinator: () => archiveCoordinator,
       boundWorkspace: WS_A,
-      isTrusted: () => opts?.callerTrusted ?? true,
+      isTrusted: () => trusted,
       resolveWorkspace: (selector) =>
         selector === WS_B
           ? {
@@ -91,10 +96,14 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
               reason: 'not found',
             },
     });
-    return { a, b, launcherA, launcherB };
+    return { a, b, launcherA, launcherB, setTrusted };
   }
 
-  function linkedCaller(url: string) {
+  function linkedCaller(url: string, opts?: { callerTrusted?: boolean }) {
+    let trusted = opts?.callerTrusted ?? true;
+    const setTrusted = (value: boolean) => {
+      trusted = value;
+    };
     const a = makeFakeBridge({
       approvalModes: { caller: 'default' },
       titles: { caller: 'Fix CI' },
@@ -109,10 +118,10 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       getBridge: () => a.bridge,
       getArchiveCoordinator: () => new SessionArchiveCoordinator(),
       boundWorkspace: WS_A,
-      isTrusted: () => true,
+      isTrusted: () => trusted,
       readDaemonLinks: () => [link],
     });
-    return { a, launcherA };
+    return { a, launcherA, setTrusted };
   }
 
   async function linkedTarget(opts: Parameters<typeof makeFakeBridge>[0] = {}) {
@@ -187,6 +196,18 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     daemon: 'devbox',
     callerSessionId: 'caller',
   });
+
+  /** A held stream's completion, followed by the settled event that ends it. */
+  const completionTail = (result: string) =>
+    `event: completion\ndata: ${JSON.stringify({
+      notification: {
+        displayText: 'x',
+        modelText: `<task-notification><task-id>t</task-id><status>completed</status><summary>s</summary><result>${result}</result></task-notification>`,
+        taskId: 't',
+        status: 'completed',
+        kind: 'agent',
+      },
+    })}\n\nevent: settled\ndata: {"status":"completed"}\n\n`;
 
   it('hides person-initiated cross-workspace launches from model queries', async () => {
     const { launcherA } = twoWorkspaces();
@@ -407,5 +428,243 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
         { status: 'completed', result: 'done 0' },
       ],
     });
+  });
+
+  it('delivers a linked completion once even when the stream ends right after it', async () => {
+    const { url, streams } = await heldTarget();
+    const { a, launcherA } = linkedCaller(url);
+    await launcherA.launch(launchInfo('sent'));
+    streams[0]!.end(completionTail('done'));
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+    );
+    // Let the ended stream's own delivery attempt run before counting.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(a.notifications).toHaveLength(1);
+    expect(a.notifications[0]!.notification).toMatchObject({
+      taskId: 'child-1',
+      status: 'completed',
+    });
+    expect(a.notifications[0]!.notification.modelText).toContain(
+      '<result>done</result>',
+    );
+    await expect(
+      launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: ['child-1'] },
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: 'child-1', status: 'completed', result: 'done' }],
+    });
+    launcherA.stop();
+  });
+
+  it('keeps an any wait parked until a settleable task settles', async () => {
+    const { url, streams } = await heldTarget();
+    const { launcherA } = linkedCaller(url);
+    await launcherA.launch(launchInfo('sent'));
+    await launcherA.launch(launchInfo('sent'));
+    const signal = new AbortController().signal;
+    const allRunning = {
+      callerSessionId: 'caller',
+      taskIds: ['child-1', 'child-2'],
+      mode: 'any' as const,
+    };
+    await expect(
+      launcherA.queryOutgoing({ ...allRunning, timeoutMs: 20 }, signal),
+    ).resolves.toMatchObject({
+      timedOut: true,
+      tasks: [{ status: 'running' }, { status: 'running' }],
+    });
+    // An unavailable id is terminal, but it never settles the wait.
+    const mixed = {
+      callerSessionId: 'caller',
+      taskIds: ['child-1', 'ghost'],
+      mode: 'any' as const,
+    };
+    await expect(
+      launcherA.queryOutgoing({ ...mixed, timeoutMs: 20 }, signal),
+    ).resolves.toMatchObject({
+      timedOut: true,
+      tasks: [
+        { status: 'running' },
+        { taskId: 'ghost', status: 'unavailable' },
+      ],
+    });
+    const any = launcherA.queryOutgoing(mixed, signal);
+    streams[0]!.end(completionTail('done 0'));
+    await expect(any).resolves.toMatchObject({
+      timedOut: false,
+      tasks: [
+        { status: 'completed', result: 'done 0' },
+        { taskId: 'ghost', status: 'unavailable' },
+      ],
+    });
+    launcherA.stop();
+  });
+
+  it('returns an any snapshot at once when no named task can settle', async () => {
+    const { launcherA, launcherB } = twoWorkspaces();
+    const query = launcherA.queryOutgoing(
+      {
+        callerSessionId: 'caller',
+        taskIds: ['ghost-1', 'ghost-2'],
+        mode: 'any',
+        timeoutMs: 60_000,
+      },
+      new AbortController().signal,
+    );
+    void query.catch(() => {});
+    const snapshot = await Promise.race([
+      query,
+      new Promise((resolve) => setTimeout(() => resolve('parked'), 100)),
+    ]);
+    expect(snapshot).toEqual({
+      tasks: [
+        { taskId: 'ghost-1', status: 'unavailable' },
+        { taskId: 'ghost-2', status: 'unavailable' },
+      ],
+      timedOut: false,
+    });
+    launcherA.stop();
+    launcherB.stop();
+  });
+
+  it('returns a filterless list at once while a task is still running', async () => {
+    const { url } = await heldTarget();
+    const { launcherA } = linkedCaller(url);
+    await launcherA.launch(launchInfo('sent'));
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]?.status).toBe('running'),
+    );
+    const query = launcherA.queryOutgoing(
+      { callerSessionId: 'caller', timeoutMs: 60_000 },
+      new AbortController().signal,
+    );
+    void query.catch(() => {});
+    const snapshot = await Promise.race([
+      query,
+      new Promise((resolve) => setTimeout(() => resolve('parked'), 100)),
+    ]);
+    expect(snapshot).toMatchObject({
+      timedOut: false,
+      tasks: [{ taskId: 'child-1', status: 'running' }],
+    });
+    launcherA.stop();
+  });
+
+  it.each([true, false])(
+    'gates a cross-workspace record on caller trust (trusted=%s)',
+    async (trusted) => {
+      const { launcherA, launcherB, setTrusted } = twoWorkspaces();
+      const binding = await launcherA.resolveDestination('caller', WS_B);
+      await launcherA.launch({
+        prompt: 'read QWEN.md',
+        completion: 'first-turn',
+        workspace: WS_B,
+        workspaceGeneration: binding.workspaceGeneration,
+        callerSessionId: 'caller',
+      });
+      await vi.waitFor(() =>
+        expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+      );
+      setTrusted(trusted);
+      const signal = new AbortController().signal;
+      const list = await launcherA.queryOutgoing(
+        { callerSessionId: 'caller' },
+        signal,
+      );
+      const wait = await launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: ['sub-1'], timeoutMs: 0 },
+        signal,
+      );
+      if (trusted) {
+        expect(list).toMatchObject({
+          timedOut: false,
+          tasks: [{ taskId: 'sub-1', workspaceCwd: WS_B }],
+        });
+        expect(wait).toMatchObject({
+          tasks: [{ taskId: 'sub-1', status: 'completed', result: 'from b' }],
+        });
+      } else {
+        expect(list).toEqual({ tasks: [], timedOut: false });
+        expect(wait).toEqual({
+          tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
+          timedOut: false,
+        });
+      }
+      launcherA.stop();
+      launcherB.stop();
+    },
+  );
+
+  it.each([true, false])(
+    'gates a linked record on caller trust (trusted=%s)',
+    async (trusted) => {
+      const { url } = await heldTarget();
+      const { launcherA, setTrusted } = linkedCaller(url);
+      await launcherA.launch(launchInfo('sent'));
+      await vi.waitFor(() =>
+        expect(launcherA.listOutgoing('caller')).toHaveLength(1),
+      );
+      setTrusted(trusted);
+      const signal = new AbortController().signal;
+      const list = await launcherA.queryOutgoing(
+        { callerSessionId: 'caller' },
+        signal,
+      );
+      const wait = await launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: ['child-1'], timeoutMs: 0 },
+        signal,
+      );
+      if (trusted) {
+        expect(list).toMatchObject({
+          timedOut: false,
+          tasks: [
+            { taskId: 'child-1', daemonLink: 'devbox', status: 'running' },
+          ],
+        });
+        expect(wait).toMatchObject({
+          timedOut: true,
+          tasks: [{ taskId: 'child-1', status: 'running' }],
+        });
+      } else {
+        expect(list).toEqual({ tasks: [], timedOut: false });
+        expect(wait).toEqual({
+          tasks: [{ taskId: 'child-1', status: 'unavailable' }],
+          timedOut: false,
+        });
+      }
+      launcherA.stop();
+    },
+  );
+
+  it('keeps its own workspace record visible to an untrusted caller', async () => {
+    const { launcherA, launcherB } = twoWorkspaces({ callerTrusted: false });
+    await launcherA.launch({
+      callerSessionId: 'caller',
+      prompt: 'local',
+      completion: 'sent',
+    });
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+    );
+    const signal = new AbortController().signal;
+    await expect(
+      launcherA.queryOutgoing({ callerSessionId: 'caller' }, signal),
+    ).resolves.toMatchObject({
+      timedOut: false,
+      tasks: [{ taskId: 'sub-1', workspaceCwd: WS_A }],
+    });
+    await expect(
+      launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: ['sub-1'], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: 'sub-1', status: 'completed', result: 'from a' }],
+    });
+    launcherA.stop();
+    launcherB.stop();
   });
 });

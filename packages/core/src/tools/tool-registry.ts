@@ -1403,13 +1403,20 @@ export class ToolRegistry {
       // via ToolSearch + ToolCall.
       if (this.permissionDeferred.has(tool.name)) continue;
       if (this.config.getVisibleTools().has(tool.name)) continue;
-      // Daemon sub-session schemas stay on demand even after /clear.
+      // Daemon sub-session schemas stay on demand even after /clear. One
+      // already revealed this session still counts toward the budget (it is
+      // declared, just never a new candidate), so repeated calls cannot
+      // ratchet past it.
       if (
         tool.name === ToolNames.CREATE_SUB_SESSION ||
         tool.name === ToolNames.LIST_SUB_SESSIONS ||
         tool.name === ToolNames.WAIT_SUB_SESSIONS
-      )
+      ) {
+        if (this.revealedDeferred.has(tool.name)) {
+          totalChars += JSON.stringify(tool.schema).length;
+        }
         continue;
+      }
       candidates.push(tool.name);
       totalChars += JSON.stringify(tool.schema).length;
     }

@@ -5,6 +5,12 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import {
+  MAX_CONCURRENT_SUB_SESSION_QUERIES,
+  MAX_SUB_SESSION_QUERY_TASK_IDS,
+  MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
+  MAX_SUB_SESSION_TASK_ID_CHARS,
+} from '@qwen-code/qwen-code-core/subSessionConstants';
 import { BridgeClient } from './bridgeClient.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 
@@ -12,25 +18,25 @@ const noFlow = async () => {
   throw new Error('not expected');
 };
 
+function makeQueryClient(
+  query: ConstructorParameters<typeof BridgeClient>[31],
+) {
+  const args: ConstructorParameters<typeof BridgeClient> = [
+    () => undefined,
+    noFlow as never,
+    { request: noFlow } as never,
+    0,
+    Infinity,
+  ];
+  args[9] = (id) => id === 'a' || id === 'b';
+  args[31] = query;
+  return new BridgeClient(...args);
+}
+
 describe('BridgeClient — query and cancel sub-session waits', () => {
   const { querySubSessions, cancelSubSessionQuery } = SERVE_CONTROL_EXT_METHODS;
   const caller = { callerSessionId: 'a', requestId: 'r' };
   const wait = { ...caller, taskIds: ['t'], mode: 'any', timeoutMs: 0 };
-
-  function makeQueryClient(
-    query: ConstructorParameters<typeof BridgeClient>[31],
-  ) {
-    const args: ConstructorParameters<typeof BridgeClient> = [
-      () => undefined,
-      noFlow as never,
-      { request: noFlow } as never,
-      0,
-      Infinity,
-    ];
-    args[9] = (id) => id === 'a' || id === 'b';
-    args[31] = query;
-    return new BridgeClient(...args);
-  }
 
   it('passes only owned caller and query fields to the launcher', async () => {
     const query = vi.fn().mockResolvedValue({ tasks: [] });
@@ -139,5 +145,215 @@ describe('BridgeClient — query and cancel sub-session waits', () => {
     });
     bridge.abortSubSessionQueries();
     await expect(afterCleanup).resolves.toEqual({ cancelled: true });
+  });
+
+  it('frees the slot of a rejected query, so invalid params cannot exhaust the cap', async () => {
+    const query = vi.fn().mockResolvedValue({ tasks: [] });
+    const bridge = makeQueryClient(query);
+    for (let i = 0; i < MAX_CONCURRENT_SUB_SESSION_QUERIES * 2; i++) {
+      await expect(
+        bridge.extMethod(querySubSessions, {
+          ...wait,
+          requestId: `bad-${i}`,
+          taskIds: [],
+        }),
+      ).rejects.toMatchObject({ code: -32602 });
+    }
+    expect(query).not.toHaveBeenCalled();
+    await expect(
+      bridge.extMethod(querySubSessions, { ...wait, requestId: 'still-free' }),
+    ).resolves.toEqual({ tasks: [] });
+  });
+
+  it('still cancels a parked wait while the cap is full', async () => {
+    const bridge = makeQueryClient(parkingQuery());
+    const inflight = Array.from(
+      { length: MAX_CONCURRENT_SUB_SESSION_QUERIES },
+      (_, i) =>
+        bridge.extMethod(querySubSessions, { ...wait, requestId: `r-${i}` }),
+    );
+    await expect(
+      bridge.extMethod(querySubSessions, { ...wait, requestId: 'overflow' }),
+    ).rejects.toMatchObject({ code: -32602 });
+    await expect(
+      bridge.extMethod(cancelSubSessionQuery, {
+        callerSessionId: 'a',
+        requestId: 'r-0',
+      }),
+    ).resolves.toEqual({});
+    await expect(inflight[0]).resolves.toEqual({ cancelled: true });
+    // The freed slot admits one more wait even though the rest still park.
+    const admitted = bridge.extMethod(querySubSessions, {
+      ...wait,
+      requestId: 'overflow',
+    });
+    await expect(
+      bridge.extMethod(cancelSubSessionQuery, {
+        callerSessionId: 'a',
+        requestId: 'overflow',
+      }),
+    ).resolves.toEqual({});
+    await expect(admitted).resolves.toEqual({ cancelled: true });
+    bridge.abortSubSessionQueries();
+    await Promise.all(inflight);
+  });
+});
+
+// Parks until aborted; the fallback timer keeps a missed abort from hanging
+// the suite and discriminates it ({ timedOut } instead of { cancelled }).
+function parkingQuery() {
+  return vi.fn(
+    (_info: unknown, signal: AbortSignal) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const timer = setTimeout(() => resolve({ timedOut: true }), 250);
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          resolve({ cancelled: true });
+        });
+      }),
+  );
+}
+
+describe('BridgeClient — filterless list queries share the registration path', () => {
+  const { querySubSessions, cancelSubSessionQuery } = SERVE_CONTROL_EXT_METHODS;
+  const caller = { callerSessionId: 'a', requestId: 'r' };
+  const wait = { ...caller, taskIds: ['t'], mode: 'any', timeoutMs: 0 };
+
+  it('rejects a filterless list once blocking waits fill the cap', async () => {
+    const query = parkingQuery();
+    const bridge = makeQueryClient(query);
+    const inflight = Array.from(
+      { length: MAX_CONCURRENT_SUB_SESSION_QUERIES },
+      (_, i) =>
+        bridge.extMethod(querySubSessions, { ...wait, requestId: `r-${i}` }),
+    );
+    await expect(
+      bridge.extMethod(querySubSessions, { ...caller, requestId: 'list' }),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(query).toHaveBeenCalledTimes(MAX_CONCURRENT_SUB_SESSION_QUERIES);
+    bridge.abortSubSessionQueries();
+    await Promise.all(inflight);
+    const afterCleanup = bridge.extMethod(querySubSessions, {
+      ...caller,
+      requestId: 'list',
+    });
+    bridge.abortSubSessionQueries();
+    await expect(afterCleanup).resolves.toEqual({ cancelled: true });
+  });
+
+  it('cancels a filterless list by requestId and frees its id on settlement', async () => {
+    const query = parkingQuery();
+    const bridge = makeQueryClient(query);
+    const first = bridge.extMethod(querySubSessions, caller);
+    await bridge.extMethod(cancelSubSessionQuery, caller);
+    await expect(first).resolves.toEqual({ cancelled: true });
+    const second = bridge.extMethod(querySubSessions, caller);
+    bridge.abortSubSessionQueries();
+    await expect(second).resolves.toEqual({ cancelled: true });
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts an in-flight filterless list on connection teardown', async () => {
+    const query = parkingQuery();
+    const bridge = makeQueryClient(query);
+    const inflight = bridge.extMethod(querySubSessions, caller);
+    bridge.abortSubSessionQueries();
+    await expect(inflight).resolves.toEqual({ cancelled: true });
+  });
+
+  it('still rejects a duplicate requestId while a filterless list is in flight', async () => {
+    const query = parkingQuery();
+    const bridge = makeQueryClient(query);
+    const first = bridge.extMethod(querySubSessions, caller);
+    await expect(
+      bridge.extMethod(querySubSessions, caller),
+    ).rejects.toMatchObject({ code: -32602 });
+    bridge.abortSubSessionQueries();
+    await expect(first).resolves.toEqual({ cancelled: true });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('BridgeClient — query boundaries track the shared core constants', () => {
+  const { querySubSessions } = SERVE_CONTROL_EXT_METHODS;
+  const caller = { callerSessionId: 'a', requestId: 'r' };
+
+  it('accepts every boundary at its shared maximum', async () => {
+    const query = vi.fn().mockResolvedValue({ tasks: [] });
+    const bridge = makeQueryClient(query);
+    const maxIds = Array.from(
+      { length: MAX_SUB_SESSION_QUERY_TASK_IDS },
+      (_, i) => `${i}`.padStart(MAX_SUB_SESSION_TASK_ID_CHARS, 't'),
+    );
+    await expect(
+      bridge.extMethod(querySubSessions, {
+        callerSessionId: 'a',
+        requestId: 'x'.repeat(MAX_SUB_SESSION_TASK_ID_CHARS),
+        taskIds: maxIds,
+        mode: 'all',
+        timeoutMs: MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
+      }),
+    ).resolves.toEqual({ tasks: [] });
+    expect(query).toHaveBeenCalledWith(
+      {
+        callerSessionId: 'a',
+        taskIds: maxIds,
+        mode: 'all',
+        timeoutMs: MAX_SUB_SESSION_QUERY_TIMEOUT_MS,
+      },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it.each([
+    { requestId: 'x'.repeat(MAX_SUB_SESSION_TASK_ID_CHARS + 1) },
+    {
+      taskIds: Array.from(
+        { length: MAX_SUB_SESSION_QUERY_TASK_IDS + 1 },
+        (_, i) => String(i),
+      ),
+    },
+    { taskIds: ['t'.repeat(MAX_SUB_SESSION_TASK_ID_CHARS + 1)] },
+    { timeoutMs: MAX_SUB_SESSION_QUERY_TIMEOUT_MS + 1 },
+  ])('rejects one past the shared maximum %j', async (invalid) => {
+    const query = vi.fn();
+    const bridge = makeQueryClient(query);
+    await expect(
+      bridge.extMethod(querySubSessions, {
+        ...caller,
+        taskIds: ['t'],
+        mode: 'any',
+        timeoutMs: 0,
+        ...invalid,
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('caps blocking waits at the shared concurrency maximum', async () => {
+    const query = parkingQuery();
+    const bridge = makeQueryClient(query);
+    const inflight = Array.from(
+      { length: MAX_CONCURRENT_SUB_SESSION_QUERIES },
+      (_, i) =>
+        bridge.extMethod(querySubSessions, {
+          ...caller,
+          taskIds: ['t'],
+          mode: 'any',
+          timeoutMs: 0,
+          requestId: `r-${i}`,
+        }),
+    );
+    await expect(
+      bridge.extMethod(querySubSessions, {
+        ...caller,
+        taskIds: ['t'],
+        mode: 'any',
+        timeoutMs: 0,
+        requestId: 'overflow',
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+    bridge.abortSubSessionQueries();
+    await Promise.all(inflight);
   });
 });

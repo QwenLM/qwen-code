@@ -71,6 +71,7 @@ import {
   resolveBranchWorktreeBaseCheckout,
 } from './branch-worktree-preparation.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
+import { DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -2904,7 +2905,12 @@ export function createSubSessionLauncher(
     };
   };
   const queryOutgoing: SubSessionLauncher['queryOutgoing'] = async (
-    { callerSessionId, taskIds, mode, timeoutMs = 30_000 },
+    {
+      callerSessionId,
+      taskIds,
+      mode,
+      timeoutMs = DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
+    },
     signal,
   ) => {
     const key = normalizeSessionIdForLookup(callerSessionId);
@@ -2939,8 +2945,14 @@ export function createSubSessionLauncher(
         };
       });
       const running = tasks.filter((task) => task.status === 'running').length;
+      // An unavailable id is terminal but never settles, so `any` counts only
+      // the tasks that can still report a result.
+      const settleable = tasks.filter(
+        (task) => task.status !== 'unavailable',
+      ).length;
       const timedOut =
-        !!taskIds && (mode === 'any' ? running === tasks.length : running > 0);
+        !!taskIds &&
+        (mode === 'any' ? running > 0 && running === settleable : running > 0);
       return { tasks, timedOut };
     };
     const initial = snapshot();
@@ -3332,6 +3344,11 @@ export function createSubSessionLauncher(
               const timedOut: CreateSubSessionResult = {
                 sessionId,
                 workspaceCwd,
+                // A fresh launch's task id is its session id; only a
+                // follow-up has a distinct per-prompt id to hand back.
+                ...(taskId !== undefined && taskId !== sessionId
+                  ? { taskId }
+                  : {}),
                 result: '',
                 stopReason: 'timeout',
               };
@@ -3356,6 +3373,9 @@ export function createSubSessionLauncher(
               answer({
                 sessionId,
                 workspaceCwd,
+                ...(taskId !== undefined && taskId !== sessionId
+                  ? { taskId }
+                  : {}),
                 result: truncateUtf16(event.result, MAX_RESULT_CHARS),
                 stopReason: event.stopReason,
               });
