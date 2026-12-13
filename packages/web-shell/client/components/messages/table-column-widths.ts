@@ -160,16 +160,19 @@ function nearestRankPercentile(
   return sortedAscending[index]!;
 }
 
+export interface AdaptiveColumnTextMeasurement {
+  headerWidth: number;
+  bodyP90: number;
+}
+
 /**
- * Computes content-driven header floors, base widths, unfulfilled demand (for
- * leftover space distribution), and double-click auto-fit widths per column.
+ * Measures density-independent text widths (header width and body P90 width)
+ * for each column so density changes only recompute cheap profile arithmetic.
  */
-export function computeAdaptiveColumnMetrics(
+export function measureAdaptiveColumnText(
   columns: readonly AdaptiveTableColumnInput[],
-  density: AdaptiveTableDensity,
   shell?: HTMLElement | null,
-): AdaptiveColumnMetric[] {
-  const profile = DENSITY_PROFILES[density];
+): AdaptiveColumnTextMeasurement[] {
   // Only settled tables with text-presentation symbols need font metrics.
   const widths = new Map<string, number>();
   let context: CanvasRenderingContext2D | null | undefined;
@@ -192,9 +195,7 @@ export function computeAdaptiveColumnMetrics(
     return width;
   };
   return columns.map((column) => {
-    const headerTarget =
-      estimateTextWidthPx(column.headerText, measureSymbol) +
-      profile.headerChromePx;
+    const headerWidth = estimateTextWidthPx(column.headerText, measureSymbol);
 
     const nonEmptyWidths: number[] = [];
     for (const cellText of column.cellTexts) {
@@ -203,7 +204,23 @@ export function computeAdaptiveColumnMetrics(
     }
     nonEmptyWidths.sort((left, right) => left - right);
 
-    const bodyP90 = nearestRankPercentile(nonEmptyWidths, 0.9);
+    return {
+      headerWidth,
+      bodyP90: nearestRankPercentile(nonEmptyWidths, 0.9),
+    };
+  });
+}
+
+/**
+ * Applies a density profile to pre-measured column text widths.
+ */
+export function computeAdaptiveColumnMetricsFromMeasurements(
+  measurements: readonly AdaptiveColumnTextMeasurement[],
+  density: AdaptiveTableDensity,
+): AdaptiveColumnMetric[] {
+  const profile = DENSITY_PROFILES[density];
+  return measurements.map(({ headerWidth, bodyP90 }) => {
+    const headerTarget = headerWidth + profile.headerChromePx;
     const rawBodyTarget = bodyP90 > 0 ? bodyP90 + profile.cellPaddingPx : 0;
 
     const scaledBodyWidth =
@@ -244,6 +261,21 @@ export function computeAdaptiveColumnMetrics(
       autoFitWidth,
     };
   });
+}
+
+/**
+ * Computes content-driven header floors, base widths, unfulfilled demand (for
+ * leftover space distribution), and double-click auto-fit widths per column.
+ */
+export function computeAdaptiveColumnMetrics(
+  columns: readonly AdaptiveTableColumnInput[],
+  density: AdaptiveTableDensity,
+  shell?: HTMLElement | null,
+): AdaptiveColumnMetric[] {
+  return computeAdaptiveColumnMetricsFromMeasurements(
+    measureAdaptiveColumnText(columns, shell),
+    density,
+  );
 }
 
 function formatShare(share: number): string {

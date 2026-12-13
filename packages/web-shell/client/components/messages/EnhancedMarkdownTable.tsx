@@ -93,8 +93,9 @@ import {
 } from './table-pointer-suppression';
 import {
   buildAdaptiveFlexibleWidths,
-  computeAdaptiveColumnMetrics,
+  computeAdaptiveColumnMetricsFromMeasurements,
   MAX_RESIZED_COLUMN_WIDTH,
+  measureAdaptiveColumnText,
   MIN_RESIZED_COLUMN_WIDTH,
 } from './table-column-widths';
 import {
@@ -263,6 +264,13 @@ function autoScrollStep(distanceIntoEdge: number): number {
 }
 
 const FROZEN_RESERVED_WIDTH = ACTION_COLUMN_WIDTH + MIN_COLUMN_WIDTH;
+
+function frozenResizeLimit(pane: number): number {
+  return Math.min(
+    MAX_COLUMN_WIDTH,
+    Math.max(MIN_COLUMN_WIDTH, pane - FROZEN_RESERVED_WIDTH),
+  );
+}
 
 function clampColumnWidth(
   start: number,
@@ -2880,19 +2888,26 @@ export function EnhancedTable({
   const frozenColumnIndex = freezeFirstColumn
     ? orderedVisibleColumnIndexes[0]
     : undefined;
-  const adaptiveColumnMetrics = useMemo(
+  const adaptiveColumnTextMeasurements = useMemo(
     () =>
-      computeAdaptiveColumnMetrics(
+      measureAdaptiveColumnText(
         table.headers.map((header, columnIndex) => ({
           headerText: header.text,
           cellTexts: table.rows.map((row) =>
             cellReadableText(row.cells[columnIndex]!),
           ),
         })),
-        density,
         shell,
       ),
-    [density, shell, table.headers, table.rows],
+    [shell, table.headers, table.rows],
+  );
+  const adaptiveColumnMetrics = useMemo(
+    () =>
+      computeAdaptiveColumnMetricsFromMeasurements(
+        adaptiveColumnTextMeasurements,
+        density,
+      ),
+    [adaptiveColumnTextMeasurements, density],
   );
   const adaptiveFlexibleWidths = useMemo(
     () =>
@@ -3322,51 +3337,64 @@ export function EnhancedTable({
     shell,
   ]);
 
-  const frozenResizeLimit = (pane: number) =>
-    Math.min(
-      MAX_COLUMN_WIDTH,
-      Math.max(MIN_COLUMN_WIDTH, pane - FROZEN_RESERVED_WIDTH),
-    );
+  const syncSeparatorAria = useCallback(
+    (header: HTMLTableCellElement | null, scroller: HTMLDivElement) => {
+      const handle = header?.querySelector('[role="separator"]');
+      const width = header?.offsetWidth;
+      if (!handle || !width) return;
+      handle.setAttribute('aria-valuenow', String(width));
+      handle.setAttribute(
+        'aria-valuemax',
+        String(
+          Math.max(
+            cappedColumn !== undefined && header === frozenHeaderCellRef.current
+              ? frozenResizeLimit(scroller.clientWidth)
+              : MAX_COLUMN_WIDTH,
+            width,
+          ),
+        ),
+      );
+    },
+    [cappedColumn],
+  );
 
   useLayoutEffect(() => {
     const scroller = containerRef.current;
     if (!scroller || typeof ResizeObserver === 'undefined') return;
     // CSS distributes spare width without a React render. Mirror the actual
     // untransformed border box for assistive technology, not the base estimate.
+    // Key the subscription on structural changes only so per-frame drag commits
+    // do not tear down and re-observe every header.
     const observer = new ResizeObserver((entries) => {
       for (const { target } of entries) {
         const header =
           target === scroller
             ? frozenHeaderCellRef.current
             : (target as HTMLTableCellElement);
-        const handle = header?.querySelector('[role="separator"]');
-        const width = header?.offsetWidth;
-        if (!handle || !width) continue;
-        handle.setAttribute('aria-valuenow', String(width));
-        handle.setAttribute(
-          'aria-valuemax',
-          String(
-            Math.max(
-              cappedColumn !== undefined &&
-                header === frozenHeaderCellRef.current
-                ? frozenResizeLimit(scroller.clientWidth)
-                : MAX_COLUMN_WIDTH,
-              width,
-            ),
-          ),
-        );
+        syncSeparatorAria(header, scroller);
       }
     });
     if (cappedColumn !== undefined) observer.observe(scroller);
     for (const th of scroller.querySelectorAll('thead th[aria-sort]'))
       observer.observe(th);
     return () => observer.disconnect();
+  }, [shell, orderedVisibleColumnIndexes, cappedColumn, syncSeparatorAria]);
+
+  useLayoutEffect(() => {
+    if (resizingColumn !== null) return;
+    const scroller = containerRef.current;
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+    for (const th of scroller.querySelectorAll<HTMLTableCellElement>(
+      'thead th[aria-sort]',
+    )) {
+      syncSeparatorAria(th, scroller);
+    }
   }, [
-    shell,
-    orderedVisibleColumnIndexes,
     adaptiveColumnMetrics,
     columnWidths,
-    cappedColumn,
+    resizingColumn,
+    shell,
+    syncSeparatorAria,
   ]);
 
   const resizeBounds = (handle: HTMLButtonElement, columnIndex: number) => {

@@ -1081,6 +1081,231 @@ describe('mobile portrait fullscreen landscape stage', () => {
     }
   });
 
+  it('keeps ResizeObserver subscribed across resize drag frames and reconciles capped aria-valuenow after auto-fit', () => {
+    vi.useFakeTimers();
+    let constructs = 0;
+    let disconnects = 0;
+    let observes = 0;
+    const observedTargets: Element[] = [];
+    class CountingResizeObserver {
+      constructor(_callback: ResizeObserverCallback) {
+        constructs += 1;
+      }
+      observe(target: Element) {
+        observes += 1;
+        observedTargets.push(target);
+      }
+      unobserve(_target: Element) {}
+      disconnect() {
+        disconnects += 1;
+      }
+    }
+
+    vi.stubGlobal('ResizeObserver', CountingResizeObserver);
+    setViewport(1280, 800, false);
+    const wideFirstColMarkdown = [
+      '| Detailed project label with long header | Notes |',
+      '| :--- | :--- |',
+      `| ${'Long frozen-column content value '.repeat(8)} | Short note |`,
+    ].join('\n');
+    try {
+      const { container } = renderInShell(
+        <Markdown
+          content={wideFirstColMarkdown}
+          tableMode="advanced"
+          isStreaming={false}
+        />,
+      );
+      const scroller = container.querySelector<HTMLElement>('[tabindex="0"]')!;
+      const firstHeader = container.querySelector<HTMLElement>(
+        'thead th[aria-sort]',
+      )!;
+      const firstHandle =
+        firstHeader.querySelector<HTMLButtonElement>('[role="separator"]')!;
+      const firstCol = () =>
+        container.querySelectorAll<HTMLElement>('colgroup col')[1]!;
+
+      Object.defineProperty(scroller, 'clientWidth', {
+        configurable: true,
+        value: 320,
+      });
+      Object.defineProperty(firstHeader, 'offsetWidth', {
+        configurable: true,
+        value: 200,
+      });
+      vi.spyOn(firstHeader, 'getBoundingClientRect').mockReturnValue({
+        width: 200,
+      } as DOMRect);
+
+      const baselineConstructs = constructs;
+      const baselineDisconnects = disconnects;
+      const baselineObserves = observes;
+      expect(baselineConstructs).toBeGreaterThan(0);
+      expect(baselineObserves).toBeGreaterThan(0);
+
+      // Multi-frame resize drag commits columnWidths per rAF without tearing
+      // down or re-observing the ResizeObserver.
+      act(() => {
+        firstHandle.dispatchEvent(
+          new MouseEvent('mousedown', {
+            bubbles: true,
+            button: 0,
+            clientX: 100,
+          }),
+        );
+      });
+      act(() => {
+        window.dispatchEvent(
+          new MouseEvent('mousemove', { bubbles: true, clientX: 130 }),
+        );
+        vi.advanceTimersByTime(20);
+      });
+      expect(firstCol().style.width).toBe('230px');
+      expect(constructs).toBe(baselineConstructs);
+      expect(disconnects).toBe(baselineDisconnects);
+      expect(observes).toBe(baselineObserves);
+
+      act(() => {
+        window.dispatchEvent(
+          new MouseEvent('mousemove', { bubbles: true, clientX: 170 }),
+        );
+        vi.advanceTimersByTime(20);
+      });
+      expect(firstCol().style.width).toBe('270px');
+      expect(constructs).toBe(baselineConstructs);
+      expect(disconnects).toBe(baselineDisconnects);
+      expect(observes).toBe(baselineObserves);
+
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+      expect(constructs).toBe(baselineConstructs);
+      expect(disconnects).toBe(baselineDisconnects);
+      expect(observes).toBe(baselineObserves);
+
+      // Freeze first column so CSS caps it at 200px in a 320px pane.
+      act(() => {
+        firstHeader.dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            clientX: 100,
+            clientY: 80,
+          }),
+        );
+      });
+      const freezeItem = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes('Freeze first column'))!;
+      act(() => {
+        freezeItem.click();
+      });
+
+      const scrollerObservesAfterFreeze = observedTargets.filter(
+        (target) => target === scroller,
+      ).length;
+      expect(scrollerObservesAfterFreeze).toBe(1);
+      expect(firstHandle.getAttribute('aria-valuenow')).toBe('200');
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('200');
+
+      // Double-click resets manual width back to adaptive baseWidth (> 200px),
+      // and a second double-click auto-fits even wider (> 200px), while the
+      // rendered offsetWidth remains capped at 200px and no RO entry fires.
+      // Reconciliation keeps aria-valuenow at 200 without re-subscribing.
+      const widthBeforeDblClick = firstCol().style.width;
+      act(() => {
+        firstHandle.dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true }),
+        );
+      });
+      expect(firstCol().style.width).not.toBe(widthBeforeDblClick);
+      expect(firstHandle.getAttribute('aria-valuenow')).toBe('200');
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('200');
+
+      const widthAfterReset = firstCol().style.width;
+      act(() => {
+        firstHandle.dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true }),
+        );
+      });
+      expect(firstCol().style.width).not.toBe(widthAfterReset);
+      expect(firstHandle.getAttribute('aria-valuenow')).toBe('200');
+      expect(firstHandle.getAttribute('aria-valuemax')).toBe('200');
+      expect(
+        observedTargets.filter((target) => target === scroller).length,
+      ).toBe(scrollerObservesAfterFreeze);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reuses density-independent column text measurements when switching density', () => {
+    vi.stubGlobal('CanvasRenderingContext2D', class {});
+    const measureText = vi.fn(() => ({ width: 10 }));
+    const context = { font: '', measureText };
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    setViewport(1280, 800, false);
+
+    const symbolMarkdown = [
+      '| ¢ | Notes |',
+      '| :--- | :--- |',
+      `| ${'¢'.repeat(12)} | Long descriptive cell text |`,
+    ].join('\n');
+
+    try {
+      const { container } = renderInShell(
+        <Markdown
+          content={symbolMarkdown}
+          tableMode="advanced"
+          isStreaming={false}
+        />,
+      );
+      const colWidths = () =>
+        Array.from(container.querySelectorAll<HTMLElement>('colgroup col')).map(
+          (col) => col.style.width,
+        );
+
+      expect(measureText).toHaveBeenCalledTimes(1);
+      expect(measureText).toHaveBeenCalledWith('¢');
+      const standardWidths = colWidths();
+
+      const pickDensity = (value: 'compact' | 'comfortable') => {
+        const trigger = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Table density"]',
+        )!;
+        act(() => {
+          trigger.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+          );
+          trigger.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+          trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        });
+        const option = document.querySelector<HTMLElement>(
+          `[role="menuitemradio"][data-value="${value}"]`,
+        )!;
+        act(() => {
+          option.click();
+        });
+      };
+
+      pickDensity('compact');
+      const compactWidths = colWidths();
+      expect(compactWidths).not.toEqual(standardWidths);
+      expect(measureText).toHaveBeenCalledTimes(1);
+
+      pickDensity('comfortable');
+      const comfortableWidths = colWidths();
+      expect(comfortableWidths).not.toEqual(standardWidths);
+      expect(comfortableWidths).not.toEqual(compactWidths);
+      expect(measureText).toHaveBeenCalledTimes(1);
+    } finally {
+      getContext.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('suppresses stationary-pointer overflow tooltips after clicking Fullscreen until the pointer moves, but never for keyboard activation', () => {
     vi.useFakeTimers();
     setViewport(1280, 800, false);
