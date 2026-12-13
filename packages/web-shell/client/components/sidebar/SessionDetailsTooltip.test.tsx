@@ -2317,7 +2317,7 @@ describe('SessionDetailsTooltip', () => {
     );
     expect(actions).toHaveLength(2);
     expect(actions[0]?.textContent).toBe('Watching');
-    expect(actions[1]?.textContent).toBe('Autofix');
+    expect(actions[1]?.textContent).toBe('Watch and fix');
 
     await act(async () => {
       actions[1]!.click();

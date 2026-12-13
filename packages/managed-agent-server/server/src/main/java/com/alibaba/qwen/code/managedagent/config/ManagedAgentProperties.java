@@ -787,7 +787,7 @@ public class ManagedAgentProperties
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration loadTimeout = Duration.ofSeconds(120);
         @DurationUnit(ChronoUnit.SECONDS)
-        private Duration heartbeatInterval = Duration.ofSeconds(30);
+        private Duration heartbeatInterval = Duration.ZERO;
         /**
          * Turn-level deadline passed to the Harness at prompt admission. An
          * admitted Turn outliving it is settled by the Harness as a
