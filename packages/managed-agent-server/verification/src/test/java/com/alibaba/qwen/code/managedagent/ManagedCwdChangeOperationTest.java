@@ -774,7 +774,7 @@ class ManagedCwdChangeOperationTest {
         OperationRecord failed = fixture.store.findOperation(TENANT,
                 sessionId, operationId).orElseThrow();
         assertThat(failed.attemptCount()).isZero();
-        assertThat(fixture.store.findDeliverableOperations(System.currentTimeMillis(), 10)).isEmpty();
+        assertThat(fixture.store.findDeliverableOperations(10)).isEmpty();
     }
 
     // A warmer with no Workspace Runtime cannot answer the probe: the
@@ -808,7 +808,7 @@ class ManagedCwdChangeOperationTest {
         assertThat(settled.state()).isEqualTo("FAILED");
         assertThat(settled.failureCode()).isEqualTo("workspace_unavailable");
         assertThat(settled.attemptCount()).isEqualTo(0);
-        assertThat(fixture.store.findDeliverableOperations(System.currentTimeMillis(), 10))
+        assertThat(fixture.store.findDeliverableOperations(10))
                 .isEmpty();
         assertThat(fixture.store.requireSession(TENANT, sessionId)
                 .workspace().getContextRevision()).isEqualTo(1);
@@ -841,7 +841,7 @@ class ManagedCwdChangeOperationTest {
         assertThat(failed.attemptCount()).isEqualTo(0);
         assertThat(fixture.store.requireSession(TENANT, secondId)
                 .workspace().getContextRevision()).isEqualTo(1);
-        assertThat(fixture.store.findDeliverableOperations(System.currentTimeMillis(), 10))
+        assertThat(fixture.store.findDeliverableOperations(10))
                 .isEmpty();
 
         warmer.refuse(new IllegalStateException("transient"));
@@ -937,8 +937,7 @@ class ManagedCwdChangeOperationTest {
         // The 8th attempt exhausts the budget and writes the terminal row
         // instead of scheduling retry number 8 — attempts stay at 7.
         assertThat(failed.attemptCount()).isEqualTo(7);
-        assertThat(fixture.store.findDeliverableOperations(
-                System.currentTimeMillis(), 10)).isEmpty();
+        assertThat(fixture.store.findDeliverableOperations(10)).isEmpty();
         // The Session row itself never moved.
         assertThat(fixture.store.requireSession(TENANT, sessionId)
                 .workspace().getContextRevision()).isEqualTo(1);
@@ -1027,7 +1026,7 @@ class ManagedCwdChangeOperationTest {
         assertThat(settled.state()).isEqualTo("COMPLETED");
         assertThat(settled.resultContextRevision()).isEqualTo(2);
         // A later scan sees nothing and the event was appended once.
-        assertThat(fixture.store.findDeliverableOperations(System.currentTimeMillis(), 10))
+        assertThat(fixture.store.findDeliverableOperations(10))
                 .isEmpty();
         coordinator.dispatch(TENANT, sessionId, operationId);
         OperationRecord after = fixture.store.findOperation(TENANT,

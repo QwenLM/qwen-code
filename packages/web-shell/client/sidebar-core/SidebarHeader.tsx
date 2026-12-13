@@ -84,6 +84,7 @@ function BrandLogoImage({
 }
 
 export interface SidebarHeaderProps {
+  leading?: ReactNode;
   /** Host-provided replacement for the whole brand row content. */
   brandingRender?: () => ReactNode;
   theme: WebShellTheme;
@@ -98,6 +99,7 @@ export interface SidebarHeaderProps {
  * append its own actions.
  */
 export function SidebarHeader({
+  leading,
   brandingRender,
   theme,
   showBrandName,
@@ -107,6 +109,7 @@ export function SidebarHeader({
   const brandName = useBrandName();
   return (
     <div className={styles.topRow}>
+      {leading}
       {brandingRender ? (
         brandingRender()
       ) : (

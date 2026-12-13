@@ -823,6 +823,8 @@ export const ZH: Messages = {
   'toolName.team_plan_approval': '团队计划审批',
   'toolName.loop_wakeup': '循环唤醒',
   'toolName.create_sub_session': '创建子会话',
+  'toolName.list_sub_sessions': '列出子会话',
+  'toolName.wait_sub_sessions': '等待子会话',
   'toolName.read_mcp_resource': '读取 MCP 资源',
   'toolName.artifact': '制品',
   'toolName.record_artifact': '记录制品',
@@ -1079,6 +1081,8 @@ export const ZH: Messages = {
   'timeline.parallelAgentsDetail': (v) => `${v?.count ?? 0} 个并行智能体`,
   'timeline.noActivity': '无活动',
   'timeline.sessionTimeline': '会话时间线',
+  'timeline.outline': '会话目录',
+  'turn.failedCalls': (v) => `失败 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 轮`,
   'timeline.currentTurn': '当前轮次',
   'timeline.kind.thought': '思考',
@@ -2623,6 +2627,9 @@ export const ZH: Messages = {
   'sidebar.pinnedSessions': '置顶',
   'sidebar.sessionSort': '会话排序',
   'sidebar.sessionDisplay': '显示选项',
+  'sidebar.rowLayout': '会话布局',
+  'sidebar.compactRows': '紧凑',
+  'sidebar.detailedRows': '详细（双行）',
   'sidebar.groupBy': '分组方式',
   'sidebar.groupWorkspace': '工作区',
   'sidebar.groupActivityDate': '活动日期',
@@ -2645,6 +2652,10 @@ export const ZH: Messages = {
   'sidebar.copySessionId': '复制会话 ID',
   'sidebar.copySessionIdFailed': '复制会话 ID 失败',
   'sidebar.sessionIdCopied': '会话 ID 已复制',
+  'sidebar.copySessionLink': '复制会话链接',
+  'sidebar.sessionLinkCopied': '会话链接已复制',
+  'sidebar.sessionLinkCopyFailed': '复制会话链接失败',
+  'sidebar.actionBusy': '操作进行中',
   'sidebar.workspaceUntrusted': '未信任',
   'sidebar.manageWorkspaces': '管理工作区…',
   'sidebar.collapseAllWorkspaces': '收起所有工作区',
@@ -4695,10 +4706,14 @@ export const ZH: Messages = {
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `调用了 ${v?.count ?? 0} 个工具`,
   'toolGroup.summary.ranAgents': (v) => `已运行 ${v?.count ?? 0} 个智能体`,
-  'toolGroup.summary.editedFiles': (v) => `已编辑文件 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.ranCommands': (v) => `已运行 ${v?.count ?? 0} 条命令`,
-  'toolGroup.summary.readFiles': (v) => `已读取文件 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.searched': (v) => `已搜索 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.editedFiles': (v) =>
+    `${v?.compact ? '' : '已'}编辑文件 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.ranCommands': (v) =>
+    v?.compact ? `执行命令 ${v.count} 次` : `已运行 ${v?.count ?? 0} 条命令`,
+  'toolGroup.summary.readFiles': (v) =>
+    `${v?.compact ? '' : '已'}读取文件 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.searched': (v) =>
+    `${v?.compact ? '' : '已'}搜索 ${v?.count ?? 0} 次`,
   'toolGroup.summary.updatedTodos': (v) =>
     Number(v?.count ?? 0) > 1
       ? `已更新任务清单 ${v?.count ?? 0} 次`

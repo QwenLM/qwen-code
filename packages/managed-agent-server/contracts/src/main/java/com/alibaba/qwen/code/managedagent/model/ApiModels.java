@@ -1041,6 +1041,15 @@ public final class ApiModels {
         }
     }
 
+    public record WebShellDiagnosticStatsRequest(@NotBlank String sessionId,
+            Boolean includeChildren) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown diagnostic statistics request field: " + name);
+        }
+    }
+
     public record WebShellTaskGetRequest(@NotBlank String sessionId,
             @NotBlank String taskId) {
     }
