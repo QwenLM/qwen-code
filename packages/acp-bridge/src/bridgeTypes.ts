@@ -411,6 +411,8 @@ export interface BridgeSpawnRequest {
     branch: string;
     baseCommit?: string;
     baseBranch?: string;
+    /** Read-only stack metadata persisted with the worktree binding. */
+    dependsOnSessionIds?: readonly string[];
   };
   /**
    * Optional initial working directory when a fresh session starts directly in
@@ -583,6 +585,8 @@ export interface BridgeSession {
     branch: string;
     baseCommit?: string;
     baseBranch?: string;
+    /** Read-only stack metadata persisted with the worktree binding. */
+    dependsOnSessionIds?: readonly string[];
   };
   /** Set by the daemon route after durable worktree ownership is verified. */
   worktreeState?: 'persisted-v1';
@@ -1379,9 +1383,16 @@ export interface BridgeSessionSummary {
     branch: string;
     baseCommit?: string;
     baseBranch?: string;
+    dependsOnSessionIds?: readonly string[];
     worktreeRemoved?: { archiveKey: string };
     canRestore?: boolean;
   };
+  /**
+   * Read-only stack metadata: the sessions this one builds on, lifted from
+   * the worktree binding so a list surface does not have to reach into it.
+   * Absent when the session declares no dependencies. Never orders execution.
+   */
+  dependsOnSessionIds?: readonly string[];
   /** Present when the session was created with a new branch. */
   branch?: { name: string; baseBranch: string; baseCommit?: string };
   /**

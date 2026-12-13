@@ -287,6 +287,9 @@ async function reconcileRestoredSessionWorktree({
         baseCommit:
           sidecar.worktreeBase || sidecar.originalHeadCommit || undefined,
         baseBranch: sidecar.originalBranch || undefined,
+        ...(sidecar.dependsOnSessionIds
+          ? { dependsOnSessionIds: sidecar.dependsOnSessionIds }
+          : {}),
       };
       try {
         if (!session.hasActivePrompt) {
@@ -446,6 +449,9 @@ async function reconcileRestoredSessionWorktree({
         baseCommit:
           sidecar.worktreeBase || sidecar.originalHeadCommit || undefined,
         baseBranch: sidecar.originalBranch || undefined,
+        ...(sidecar.dependsOnSessionIds
+          ? { dependsOnSessionIds: sidecar.dependsOnSessionIds }
+          : {}),
       };
       // A parked deferred restore prompt reads inactive here by
       // design (the bridge's restore response excludes it), so the
