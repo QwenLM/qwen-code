@@ -850,6 +850,7 @@ describe('McpClientManager', () => {
   it('returns instructions from connected clients', async () => {
     stubClients((name) =>
       mkClient({
+        getStatus: vi.fn().mockReturnValue(MCPServerStatus.CONNECTED),
         getInstructions: vi
           .fn()
           .mockReturnValue(
