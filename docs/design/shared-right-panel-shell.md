@@ -2,7 +2,8 @@
 
 [English](shared-right-panel-shell.md) | [简体中文](shared-right-panel-shell.zh-CN.md)
 
-Status: implemented in this PR (S1 of the Managed/Daemon UI unification initiative).
+Status: landed in `main` via #20197 (squash `24ca329d1ad3`, 2026-12-13). S1 of the
+Managed/Daemon UI unification initiative; stacked slices rebase onto `main`.
 
 ## Problem statement and current state
 
@@ -199,7 +200,7 @@ export interface ManagedRightPanelHost {
 ```
 
 Gating is expressed by conditionally including the entry in the contributions
-list, e.g. `...(provider.trajectory ? [trajectoryContribution] : [])` or
+list, e.g. `...(provider.getTranscript ? [trajectoryContribution] : [])` or
 `...(capabilities?.diagnostics && provider.diagnostics ? [usageContribution] : [])`,
 and any gating input must join the list's `useMemo` dependencies. Rules:
 
@@ -240,9 +241,13 @@ and any gating input must join the list's `useMemo` dependencies. Rules:
 - **Managed bounds mounted keep-alive tabs at 20 (in-session LRU).** Every open
   tab body stays mounted, so a long session could otherwise accumulate artifact
   lists and paged bytes without bound. Past 20 open tabs the least-recently-used
-  inactive tab is evicted (recency is touched on open and on select); the active
-  tab is never evicted. This is the in-session analogue of Daemon's
-  cross-session LRU 20 and adds no cross-session carry-over.
+  inactive tab is evicted; the active tab is never evicted. Recency is touched
+  on open (including a host re-open of an already-open tab), on select, and when
+  closing the active tab activates a neighbour. Recency lives in a
+  `setBoundedMapEntry` map whose insertion order is recency order, and eviction
+  happens outside the state updater so the updater stays pure. This is the
+  in-session analogue of Daemon's cross-session LRU 20 and adds no cross-session
+  carry-over.
 - **The docked grid drops the sidebar track for home/gateway.** The sidebar grid
   child renders null in home and gateway modes, so the docked right-panel
   template uses two tracks there — the same rule the floating branch already
