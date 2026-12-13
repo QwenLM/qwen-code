@@ -26,20 +26,22 @@ Side-record reads (`readSessionSources`, `readGeneratedUiStates`) still need the
 
 Require full output equality, no fallback on supported samples, no full index retention, and matching vendored binaries. Exercise forks, compression, fragment aggregation, metadata, signed cursors, anchors and fallback in dual-track tests. Compare single-thread and parallel outputs with an independently rebuilt helper. Run Rust tests and cross-target checks, build, typecheck, reader suites and size gates before merge.
 
-Linux x64, Node 26.12.1, cold ABBA (two runs per arm, median milliseconds; maximum observed heap growth in MiB across both runs, 2 ms sampling plus completion, not RSS). Disk caching disabled, index reset and GC before each call. The second copy uses the first 83,490 LF-delimited records (193,615,301 bytes). Each run checked the actual helper command, counted stdout bytes and compared the full result to the first baseline. Shared-host timings are illustrative, not HTTP latency guarantees.
+Linux x64, Node 26.12.1, head `80ae732173b0`. Cold ABBA, two runs per arm, mean milliseconds; maximum observed heap growth in MiB across both runs, sampled every 2 ms and at completion, not RSS. Disk caching disabled, index reset and GC before each call. The second copy uses the first 83,490 LF-delimited records. Each run checked the actual helper command and compared the full result to the other track. The legacy arm's helper output is the pruned index; the byte column is the native manifest only. Shared-host timings are illustrative, not HTTP latency guarantees.
 
-| MiB    | Request     | ms before → after | Bytes before → after | Heap MiB before → after |
-| ------ | ----------- | ----------------- | -------------------- | ----------------------- |
-| 526.73 | recent 50   | 8486.5 → 2232.5   | 22512119 → 400727    | 63.2 → 36.6             |
-| 526.73 | backward 50 | 6637.7 → 1168.8   | 22512119 → 5245      | 54.5 → 6.4              |
-| 184.65 | recent 50   | 10259.1 → 2713.3  | 43954490 → 1037096   | 111.7 → 46.1            |
-| 184.65 | backward 50 | 7778.8 → 1127.7   | 43954490 → 6001      | 90.2 → 3.7              |
+| MiB    | Request           | ms A → B        | Selector stdout B | Heap MiB A → B |
+| ------ | ----------------- | --------------- | ----------------- | -------------- |
+| 524.97 | restore recent 50 | 6377.5 → 1559.1 | 400574            | 67.4 → 36.5    |
+| 524.97 | backward 50       | 4538.8 → 479.3  | 5245              | 53.6 → 6.5     |
+| 180.90 | restore recent 50 | 6205.2 → 1238.7 | 1035816           | 114.5 → 50.2   |
+| 180.90 | backward 50       | 3220.9 → 342.4  | 6000              | 89.7 → 3.9     |
 
-Live `qwen serve` over loopback, isolated home and workspace, transcript copied in after the runtime became ready so the first read is cold. Both arms returned 200 with byte-identical replay events for the first page and the cursor page. A counting wrapper proved the native arm ran `select-transcript-page` while the kill-switch arm ran `prune-transcript`.
+Live `qwen serve` over loopback, isolated home and workspace, transcript copied in after the runtime became ready and the persisted disk index disabled so every run is cold. Both arms returned 200 with byte-identical replay events for the first page and the cursor page. A counting wrapper proved the native arm ran `select-transcript-page` twice while the kill-switch arm ran `prune-transcript`. Mean of two runs per arm.
 
-| Corpus MiB | Cold page ms before → after | Cursor page ms before → after |
-| ---------- | --------------------------- | ----------------------------- |
-| 525.12     | 4476.4 → 289.2              | 92.6 → 242.6                  |
-| 181.22     | 3642.7 → 299.0              | 58.5 → 268.3                  |
+| Corpus MiB | Cold page ms A → B | Cursor page ms A → B |
+| ---------- | ------------------ | -------------------- |
+| 524.97     | 3617.2 → 452.5     | 40.9 → 375.6         |
+| 180.90     | 6940.9 → 960.6     | 111.1 → 709.1        |
 
-Measured at head `1878440891d2`. The cursor page is the cost of not retaining an index: the legacy arm reuses its warm index while the native arm rescans the prefix. Two pages still favour native overall; browsing many pages of one huge transcript can favour the legacy track. Sizes differ from the reader table because the fixture rewrites each record's workspace field.
+The cursor page is the cost of not retaining an index: the legacy arm reuses its warm index while the native arm rescans the prefix. Two pages still favour native overall; browsing many pages of one huge transcript can favour the legacy track. Sizes differ from the reader table because the fixture rewrites each record's workspace field.
+
+Fail-closed is cheap on Managed prefixes: on a 38.3 MiB fixture the helper returns `fallback` in 7–14 ms when the first record is a Managed header, versus 25–31 ms for a full scan and selection, so the fallback does not rescan the whole file.
