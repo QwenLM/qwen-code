@@ -2482,3 +2482,19 @@ describe('settings validation and scope-policy catalog parity', () => {
     }
   });
 });
+
+describe('environment sub-session catalog parity', () => {
+  it('carries the sub-session section title in every shipped catalog', () => {
+    const key = 'environment.subSessions';
+    const en = getTranslator('en')(key);
+    expect(en).not.toBe(key);
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const translated = getTranslator(language)(key);
+      expect(translated).not.toBe(key);
+      expect(translated).not.toBe(en);
+      if (language === 'zh-TW') {
+        expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+      }
+    }
+  });
+});
