@@ -11,7 +11,12 @@ import type {
   DaemonSettingUpdateResult,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import type {
+  ModelDialogMode,
+  ModelDialogModel,
+} from '../components/dialogs/ModelDialog';
 import {
+  extractBareModelId,
   resolveFastModelForPicker,
   resolveVisionModelForPicker,
 } from '../utils/modelEncoding';
@@ -76,6 +81,8 @@ export function readCurrentModelSettings(params: {
   currentVoiceModel: string | undefined;
   currentVisionModel: string | undefined;
   currentFastModel: string | undefined;
+  currentCompactionModel: string | undefined;
+  compactionUserScopeSet: boolean;
   currentAdvisorModel: unknown;
   currentImageModel: unknown;
   currentModelFallbacks: string[];
@@ -133,6 +140,24 @@ export function readCurrentModelSettings(params: {
       ? resolveFastModelForPicker(fastRaw.trim(), pickerModels)
       : undefined;
 
+  const compactionRaw = readScopedModelSetting(
+    baseSource,
+    scope,
+    'compactionModel',
+  );
+  const currentCompactionModel =
+    typeof compactionRaw === 'string' && compactionRaw.trim()
+      ? resolveFastModelForPicker(compactionRaw.trim(), pickerModels)
+      : undefined;
+  const compactionUserRaw = readScopedModelSetting(
+    baseSource,
+    'user',
+    'compactionModel',
+  );
+  const compactionUserScopeSet =
+    typeof compactionUserRaw === 'string' &&
+    compactionUserRaw.trim().length > 0;
+
   const currentAdvisorModel = readScopedModelSetting(
     baseSource,
     scope,
@@ -162,10 +187,286 @@ export function readCurrentModelSettings(params: {
     currentVoiceModel,
     currentVisionModel,
     currentFastModel,
+    currentCompactionModel,
+    compactionUserScopeSet,
     currentAdvisorModel,
     currentImageModel,
     currentModelFallbacks,
   };
+}
+
+export interface CatalogProviderModel {
+  modelId: string;
+  baseModelId?: string;
+  name?: string;
+  baseUrl?: string;
+  envKey?: string;
+  contextLimit?: number;
+  modalities?: ModelDialogModel['modalities'];
+  isRuntime?: boolean;
+  configurationKey?: string;
+}
+
+export interface CatalogProvider {
+  authType: string;
+  models: readonly CatalogProviderModel[];
+}
+
+export function buildModelDialogCatalogs(params: {
+  scopedCatalogActive: boolean;
+  scopedCatalogReady: boolean;
+  pickerProviders: readonly CatalogProvider[];
+  connectionModels: readonly ModelDialogModel[];
+  currentFastModel: string | undefined;
+  currentCompactionModel: string | undefined;
+  currentVisionModel: string | undefined;
+  compactionCanUseMain: boolean;
+  useMainLabel: string;
+  roleModelsReady: boolean;
+  providers: readonly CatalogProvider[];
+  providersReady: boolean;
+  modelConfigurations: ReadonlyArray<{
+    key: string;
+    advisorModel?: string;
+  }>;
+  isVisibleModel: (model: { id: string }) => boolean;
+}): {
+  scopedWorkspaceCatalog: ModelDialogModel[];
+  fastPickerModels: ModelDialogModel[];
+  compactionPickerModels: ModelDialogModel[];
+  visionPickerModels: ModelDialogModel[];
+  advisorModels: ModelDialogModel[];
+} {
+  const {
+    scopedCatalogActive,
+    scopedCatalogReady,
+    pickerProviders,
+    connectionModels,
+    currentFastModel,
+    currentCompactionModel,
+    currentVisionModel,
+    compactionCanUseMain,
+    useMainLabel,
+    roleModelsReady,
+    providers,
+    providersReady,
+    modelConfigurations,
+    isVisibleModel,
+  } = params;
+  const mapProviderCatalog = (
+    source: readonly CatalogProvider[],
+  ): ModelDialogModel[] =>
+    source.flatMap((provider) =>
+      provider.models
+        .filter(
+          (model) => !model.isRuntime && isVisibleModel({ id: model.modelId }),
+        )
+        .map((model) => ({
+          id: model.modelId,
+          baseModelId: model.baseModelId,
+          label: model.name,
+          authType: provider.authType,
+          baseUrl: model.baseUrl,
+          envKey: model.envKey,
+          contextWindow: model.contextLimit,
+          modalities: model.modalities,
+        })),
+    );
+  const scopedWorkspaceCatalog: ModelDialogModel[] = scopedCatalogReady
+    ? mapProviderCatalog(pickerProviders)
+    : [];
+  const withStoredValue = (current: string | undefined): ModelDialogModel[] => {
+    if (!scopedCatalogReady) return [];
+    if (
+      typeof current !== 'string' ||
+      !current ||
+      scopedWorkspaceCatalog.some((model) => model.id === current)
+    ) {
+      return scopedWorkspaceCatalog;
+    }
+    return [
+      ...scopedWorkspaceCatalog,
+      {
+        id: current,
+        baseModelId: extractBareModelId(current),
+        label: current.split('\0')[0],
+        disabled: true,
+      },
+    ];
+  };
+  const fastPickerModels = withStoredValue(currentFastModel);
+  const visionPickerModels = withStoredValue(currentVisionModel);
+  const sessionCompactionModels = connectionModels.filter(
+    (model) => !model.isRuntime && isVisibleModel(model),
+  );
+  const compactionBaseModels = scopedCatalogActive
+    ? scopedWorkspaceCatalog
+    : sessionCompactionModels.length > 0
+      ? sessionCompactionModels
+      : providersReady
+        ? mapProviderCatalog(providers)
+        : [];
+  const compactionCatalogReady = scopedCatalogActive
+    ? scopedCatalogReady
+    : sessionCompactionModels.length > 0 || providersReady;
+  const compactionPickerModels = buildCompactionPickerModels({
+    baseModels: compactionBaseModels,
+    currentCompactionModel,
+    canUseMain: compactionCanUseMain,
+    useMainLabel,
+    catalogReady: compactionCatalogReady,
+  });
+  const advisorModels: ModelDialogModel[] =
+    roleModelsReady && providersReady
+      ? [
+          { id: '', label: useMainLabel },
+          ...providers.flatMap((provider) =>
+            provider.models.flatMap((model) => {
+              if (model.isRuntime || !isVisibleModel({ id: model.modelId })) {
+                return [];
+              }
+              const configuration = modelConfigurations.find(
+                (entry) => entry.key === model.configurationKey,
+              );
+              const id =
+                configuration?.advisorModel ??
+                (provider.authType === 'qwen-oauth'
+                  ? `${provider.authType}:${model.baseModelId}`
+                  : undefined);
+              return id
+                ? [
+                    {
+                      id,
+                      baseModelId: model.baseModelId,
+                      label: model.name,
+                      authType: provider.authType,
+                      baseUrl: model.baseUrl,
+                      envKey: model.envKey,
+                      contextWindow: model.contextLimit,
+                      modalities: model.modalities,
+                    },
+                  ]
+                : [];
+            }),
+          ),
+        ]
+      : [];
+  return {
+    scopedWorkspaceCatalog,
+    fastPickerModels,
+    compactionPickerModels,
+    visionPickerModels,
+    advisorModels,
+  };
+}
+
+export function settingsKeyToModelDialogMode(
+  key: string,
+): ModelDialogMode | null {
+  switch (key) {
+    case 'fastModel':
+      return 'fast';
+    case 'compactionModel':
+      return 'compaction';
+    case 'visionModel':
+      return 'vision';
+    case 'advisorModel':
+      return 'advisor';
+    case 'imageModel':
+      return 'image';
+    case 'voiceModel':
+      return 'voice';
+    default:
+      return null;
+  }
+}
+
+export function buildCompactionPickerModels(params: {
+  baseModels: readonly ModelDialogModel[];
+  currentCompactionModel: string | undefined;
+  canUseMain: boolean;
+  useMainLabel: string;
+  catalogReady: boolean;
+}): ModelDialogModel[] {
+  const {
+    baseModels,
+    currentCompactionModel,
+    canUseMain,
+    useMainLabel,
+    catalogReady,
+  } = params;
+  if (!catalogReady) return [];
+  const rows: ModelDialogModel[] = canUseMain
+    ? [{ id: '', label: useMainLabel }, ...baseModels]
+    : [...baseModels];
+  if (
+    typeof currentCompactionModel === 'string' &&
+    currentCompactionModel &&
+    !rows.some((model) => model.id === currentCompactionModel)
+  ) {
+    rows.push({
+      id: currentCompactionModel,
+      baseModelId: extractBareModelId(currentCompactionModel),
+      label: currentCompactionModel.split('\0')[0],
+      disabled: true,
+    });
+  }
+  return rows;
+}
+
+export type AuxSlashModelAction =
+  | {
+      kind: 'open-picker';
+      mode: 'fast' | 'compaction';
+      settingKey: 'fastModel' | 'compactionModel';
+    }
+  | { kind: 'submit-prompt'; mode: 'fast' | 'compaction' };
+
+export function matchAuxSlashModelCommand(
+  modelArg: string,
+): AuxSlashModelAction | null {
+  if (modelArg === '--fast') {
+    return { kind: 'open-picker', mode: 'fast', settingKey: 'fastModel' };
+  }
+  if (modelArg === '--compaction') {
+    return {
+      kind: 'open-picker',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+    };
+  }
+  if (
+    /^--fast\s/.test(modelArg) ||
+    /^(?:--global|--project)\s+--fast(?:\s|$)/.test(modelArg)
+  ) {
+    return { kind: 'submit-prompt', mode: 'fast' };
+  }
+  if (
+    /^--compaction\s/.test(modelArg) ||
+    /^(?:--global|--project)\s+--compaction(?:\s|$)/.test(modelArg)
+  ) {
+    return { kind: 'submit-prompt', mode: 'compaction' };
+  }
+  return null;
+}
+
+export function unsetModelSettingForTarget(params: {
+  client: DaemonClient;
+  scope: 'workspace' | 'user';
+  key: string;
+  targetWorkspaceCwd: string | undefined;
+  fallbackUnset: (
+    scope: 'workspace' | 'user',
+    key: string,
+  ) => Promise<DaemonSettingUpdateResult>;
+}): Promise<DaemonSettingUpdateResult> {
+  const { client, scope, key, targetWorkspaceCwd, fallbackUnset } = params;
+  if (scope === 'workspace' && targetWorkspaceCwd) {
+    return client
+      .workspaceByCwd(targetWorkspaceCwd)
+      .unsetWorkspaceSetting('workspace', key);
+  }
+  return fallbackUnset(scope, key);
 }
 
 export function writeModelSettingForTarget(params: {
