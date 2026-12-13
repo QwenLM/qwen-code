@@ -387,6 +387,7 @@ test(
   'an oversized check report is aborted mid-stream, not after buffering',
   { timeout: 3000 },
   async (t) => {
+    const kill = t.mock.method(process, 'kill', () => true);
     const half = 'x'.repeat(600 * 1024);
     const { events, onPhase, journal, children } = fixture(t, {
       chunks: [half, half],
@@ -399,6 +400,12 @@ test(
       [command, 'check'],
     ]);
     assert.ok(children.at(-1).stdout.destroyed);
+    // fail() disarms the timeout; the group kill must reap a child that
+    // stops writing but keeps computing.
+    assert.deepEqual(
+      kill.mock.calls.map((call) => call.arguments),
+      [[-12345, 'SIGKILL']],
+    );
     assert.deepEqual(
       journal.mock.calls.map((call) => call.arguments),
       [['Managed upgrade CLI check: check report too large']],

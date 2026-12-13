@@ -139,8 +139,18 @@ function run(file, args) {
       if (stdout.length > 1024 * 1024) return;
       stdout += chunk;
       // Abort while the command is still streaming, not after it buffered
-      // everything: a runaway check must not OOM the upgrade unit.
+      // everything: a runaway check must not OOM the upgrade unit. Kill the
+      // group too — fail() disarms the timeout, so a child that stops
+      // writing but keeps computing would otherwise linger detached.
       if (stdout.length > 1024 * 1024) {
+        if (child.pid) {
+          try {
+            process.kill(-child.pid, 'SIGKILL');
+          } catch (error) {
+            if (error.code !== 'ESRCH')
+              console.error('Upgrade group kill failed');
+          }
+        }
         child.stdout.destroy();
         fail('check report too large');
       }
