@@ -593,7 +593,8 @@ export function selectRejectedMediaParts(
   // (including when the named part is a fileData reference without inline bytes).
   const namedCandidates = candidates.filter(
     (candidate) =>
-      candidate.displayName && mentionsFilename(errorText, candidate.displayName),
+      candidate.displayName &&
+      mentionsFilename(errorText, candidate.displayName),
   );
   const namedDims: ImageDimensions[] = [];
   if (reportedDims.length > 0) {

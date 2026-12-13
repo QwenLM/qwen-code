@@ -580,7 +580,9 @@ describe('selectRejectedMediaParts', () => {
     const tiny = await makeImagePart(100, 100, 'png', 'tiny.png');
     const exact = await makeImagePart(512, 512, 'png', 'exact.png');
     const larger = await makeImagePart(800, 600, 'png', 'larger.png');
-    const contents: Content[] = [{ role: 'user', parts: [tiny, exact, larger] }];
+    const contents: Content[] = [
+      { role: 'user', parts: [tiny, exact, larger] },
+    ];
 
     const selected = selectRejectedMediaParts(
       contents,

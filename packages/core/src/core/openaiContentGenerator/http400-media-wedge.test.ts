@@ -169,7 +169,9 @@ beforeAll(async () => {
         ).map((url) => {
           const commaIdx = url.indexOf(',');
           return commaIdx >= 0
-            ? parseImageDimensions(Buffer.from(url.slice(commaIdx + 1), 'base64'))
+            ? parseImageDimensions(
+                Buffer.from(url.slice(commaIdx + 1), 'base64'),
+              )
             : null;
         });
         const offending = dimsList.find(
@@ -535,7 +537,9 @@ describe('issue #20115: targeted 400-media retry preserves valid images and surf
       survivingUrls.every((url) => url.startsWith('data:image/jpeg;base64,')),
     ).toBe(true);
     const survivingDims = survivingUrls.map((url) =>
-      parseImageDimensions(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')),
+      parseImageDimensions(
+        Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'),
+      ),
     );
     expect(survivingDims).toEqual([
       { width: 1512, height: 794 },
