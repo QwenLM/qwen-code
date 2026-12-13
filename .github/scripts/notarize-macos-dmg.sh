@@ -19,6 +19,7 @@ for var in APPLE_API_KEY_PATH APPLE_API_KEY APPLE_API_ISSUER; do
     exit 1
   fi
 done
+: "${APPLE_API_KEY_PATH:=}" "${APPLE_API_KEY:=}" "${APPLE_API_ISSUER:=}"
 
 if [ ! -f "$APPLE_API_KEY_PATH" ]; then
   echo "::error::Notarization key file not found: $APPLE_API_KEY_PATH" >&2
