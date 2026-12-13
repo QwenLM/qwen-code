@@ -20,6 +20,7 @@ import { ReadAloudButton as TranscriptReadAloudButton } from './ReadAloudButton.
 import * as messagesStub from './messages.transcript-stub';
 import {
   READ_ALOUD_STORAGE_KEY,
+  getReadAloudSnapshot,
   resetReadAloudControllerForTest,
   setReadAloudLocalOnly,
   setReadAloudRate,
@@ -387,6 +388,72 @@ describe('AssistantMessage ReadAloudButton', () => {
     act(() => entry.root.unmount());
     entry.container.remove();
     expect(harness.cancel).toHaveBeenCalled();
+  });
+
+  it('resets the button when the engine interrupts the current utterance itself', () => {
+    const harness = installMockSpeechSynthesis([
+      makeVoice('local-en', 'Samantha', 'en-US', true, true),
+    ]);
+    const container = render(
+      <AssistantMessage content="Long reply." showFooterActions />,
+    );
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Read aloud"]',
+    );
+    act(() => {
+      button!.click();
+    });
+    expect(button?.getAttribute('aria-pressed')).toBe('true');
+
+    // The engine ended playback on its own, so playbackToken is still current.
+    act(() => {
+      harness.utterances[0]?.onerror?.({
+        error: 'interrupted',
+      } as SpeechSynthesisErrorEvent);
+    });
+
+    expect(button?.getAttribute('aria-label')).toBe('Read aloud');
+    expect(button?.getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('[data-read-aloud-error]')).toBeNull();
+
+    // The next click starts playback again instead of only clearing stale state.
+    act(() => {
+      button!.click();
+    });
+    expect(harness.speak).toHaveBeenCalledTimes(2);
+    expect(button?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('adopts local-only restored in another tab and stops active remote playback', () => {
+    const harness = installMockSpeechSynthesis([
+      makeVoice('remote-en', 'Google US English', 'en-US', false, true),
+    ]);
+    const container = render(
+      <AssistantMessage content="Confidential answer." showFooterActions />,
+    );
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Read aloud"]',
+    );
+    act(() => {
+      setReadAloudLocalOnly(false);
+      button!.click();
+    });
+    expect(harness.utterances[0]?.voice?.voiceURI).toBe('remote-en');
+    expect(button?.getAttribute('aria-pressed')).toBe('true');
+
+    act(() => {
+      window.localStorage.setItem(
+        READ_ALOUD_STORAGE_KEY,
+        JSON.stringify({ localOnly: true, voiceURI: '', rate: 1 }),
+      );
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: READ_ALOUD_STORAGE_KEY }),
+      );
+    });
+
+    expect(harness.cancel).toHaveBeenCalled();
+    expect(button?.getAttribute('aria-pressed')).toBe('false');
+    expect(getReadAloudSnapshot().preferences.localOnly).toBe(true);
   });
 });
 

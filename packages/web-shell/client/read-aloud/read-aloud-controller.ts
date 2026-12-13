@@ -168,6 +168,7 @@ let playbackToken = 0;
 let activeVoiceIsLocal: boolean | null = null;
 let voicesListenerCleanup: (() => void) | null = null;
 let unloadListenerCleanup: (() => void) | null = null;
+let storageListenerCleanup: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
 let state: ReadAloudSnapshot = SERVER_SNAPSHOT;
@@ -181,6 +182,22 @@ function emit(): void {
 function setState(next: ReadAloudSnapshot): void {
   state = next;
   emit();
+}
+
+function applyStoredPreferences(): void {
+  const { preferences, persistent } = readStoredPreferences();
+  if (
+    preferences.localOnly &&
+    state.activeId !== null &&
+    activeVoiceIsLocal !== true
+  ) {
+    stopReadAloud();
+  }
+  setState({
+    ...state,
+    preferences,
+    persistent,
+  });
 }
 
 function attachBrowserListeners(): void {
@@ -205,6 +222,17 @@ function attachBrowserListeners(): void {
     unloadListenerCleanup = () => {
       window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
+    };
+  }
+  if (typeof window !== 'undefined' && !storageListenerCleanup) {
+    const handleStorage = (event: StorageEvent) => {
+      // A null key means storage was cleared, which also resets preferences.
+      if (event.key !== null && event.key !== READ_ALOUD_STORAGE_KEY) return;
+      applyStoredPreferences();
+    };
+    window.addEventListener('storage', handleStorage);
+    storageListenerCleanup = () => {
+      window.removeEventListener('storage', handleStorage);
     };
   }
 }
@@ -501,14 +529,16 @@ export async function toggleReadAloud(
 
       utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
         if (token !== playbackToken) return;
-        if (event?.error === 'canceled' || event?.error === 'interrupted') {
-          return;
-        }
         activeVoiceIsLocal = null;
+        // Controller-initiated stops already bumped playbackToken, so a
+        // current-token cancel/interrupt came from the engine itself and still
+        // ends this playback — reset the state instead of leaving it active.
+        const engineInterrupted =
+          event?.error === 'canceled' || event?.error === 'interrupted';
         setState({
           ...state,
           activeId: null,
-          error: { id, code: 'synthesis-failed' },
+          error: engineInterrupted ? null : { id, code: 'synthesis-failed' },
         });
       };
 
@@ -548,6 +578,8 @@ export function resetReadAloudControllerForTest(): void {
   voicesListenerCleanup = null;
   unloadListenerCleanup?.();
   unloadListenerCleanup = null;
+  storageListenerCleanup?.();
+  storageListenerCleanup = null;
   listeners.clear();
   initialized = false;
   state = SERVER_SNAPSHOT;
