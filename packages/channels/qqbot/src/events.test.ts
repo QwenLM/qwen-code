@@ -5119,16 +5119,22 @@ describe('channel-base test double', () => {
     expect(actual.truncateUtf16Units('a😀b😀c', 5)).toBe('a😀b');
   });
 
-  it('sanitizer exports are the shipped implementations, not mirrors', async () => {
+  it('exposes the shipped channel-base helpers by identity', async () => {
     const actual = await vi.importActual<
       typeof import('@qwen-code/channel-base')
     >('@qwen-code/channel-base');
     const mocked = await import('@qwen-code/channel-base');
+    expect(mocked.getWorkspaceScopeDirName).toBe(
+      actual.getWorkspaceScopeDirName,
+    );
     expect(mocked.sanitizeLogText).toBe(actual.sanitizeLogText);
     expect(mocked.sanitizeSenderName).toBe(actual.sanitizeSenderName);
     expect(mocked.sanitizePromptText).toBe(actual.sanitizePromptText);
+    expect(mocked.singleScopeRoutingKey).toBe(actual.singleScopeRoutingKey);
     expect(mocked.truncateCodePoints).toBe(actual.truncateCodePoints);
     expect(mocked.truncateUtf16Units).toBe(actual.truncateUtf16Units);
+    expect(mocked.unwrapMessageRoutingKey).toBe(actual.unwrapMessageRoutingKey);
+    expect(mocked.wrapMessageRoutingKey).toBe(actual.wrapMessageRoutingKey);
   });
 });
 
