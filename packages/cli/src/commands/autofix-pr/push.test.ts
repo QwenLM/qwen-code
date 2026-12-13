@@ -37,7 +37,7 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
   gh: ghMock.gh,
   setGhHost: () => {},
-  ensureAuthenticated: () => {},
+  ensureLocalAuth: () => {},
 }));
 
 import { leaseRejected, remoteHeadMoved, runPush } from './push.js';
