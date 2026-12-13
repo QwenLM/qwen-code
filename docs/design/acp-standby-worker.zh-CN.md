@@ -36,7 +36,7 @@ Issue `#19459` 已落地 `#19444` 的 Direction 1（消除 worktree 双次初始
     "qwenAcpStandbyBind": 1,
     "token": "<32-byte-hex>",
     "cwd": "<canonical-workspace-cwd>",
-    "privateParentCapability": "<fresh-32-byte-hex>",
+    "privateParentCapability": "<fresh-32-byte-base64url>",
     "conversationsRuntime": false,
     "externalToolGuard": "required-v1",
     "externalToolGuardProvider": "attached-v1"
@@ -49,7 +49,7 @@ Issue `#19459` 已落地 `#19444` 的 Direction 1（消除 worktree 双次初始
 - Token 校验使用等长 UTF-8 缓冲区的 `crypto.timingSafeEqual`。任何缺失、超长（> 16 KiB）、非法 JSON 或未授权的 bind 帧均立刻以退出码 `1` 终止子进程。
 - 待机期间子进程安装临时 `SIGTERM`/`SIGINT` 处理器调用 `process.exit(0)`（收到 `stdin` EOF 同样退出 `0`），确保 `ProcessRegistry.shutdown()` 回收未认领的 standby 时干净退出，不会触发 `ProcessExitError`；认领成功后立即卸载该临时处理器，交由正常 ACP 生命周期接管。
 - 子进程在 `process.stdin` 上通过 `readable`/`read()` 精确读取至首个 `\n`，把可能粘包的多余字节通过 `unshift()` 放回 `process.stdin`，卸载监听器并 `pause()` 后才写出 `qwenAcpStandbyBound`。父进程在收到 `qwenAcpStandbyBound` 之前不会把 `child.stdin`/`child.stdout` 包装进 `ndJsonStream`，也不会发送 ACP `initialize`，彻底避免丢帧与流状态错乱。
-- 任何认领异常（超时、提前退出、`chdir` 失败、调用方 `signal` 中止）均会销毁该 standby 子进程，并透明降级为标准按需冷启动。
+- 任何认领异常（超时、提前退出、`chdir` 失败）均会销毁该 standby 子进程，并透明降级为标准按需冷启动。调用方 `signal` 中止则**抛出**，被取消的 spawn 直接 reject，不会再尝试冷启动。
 
 ## 隔离边界与兼容性矩阵
 
@@ -70,17 +70,18 @@ Issue `#19459` 已落地 `#19444` 的 Direction 1（消除 worktree 双次初始
 
 `qwen serve` 本就会为其**绑定** workspace 预热一条 channel（`startBridgePreheat`），因此该 workspace 的首个会话无论是否开启 standby 都不付冷启动成本。standby 覆盖的是 preheat 覆盖不到的场景：第二个或动态注册的 workspace，以及 channel 已退出/被回收的 workspace。因此在单 workspace 的 daemon 上，standby 会多出一个空闲子进程；下面的空闲 TTL 与容量让位规则限定了这份成本。
 
-| 维度                                                                                                                 | 不匹配 / 变化时的行为                                                                  |
-| -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Workspace `.env` 覆盖（代理、API Key、`QWEN_HOME`、`QWEN_RUNTIME_DIR`、`QWEN_CODE_MEMORY_BASE_DIR`、任意自定义变量） | 清洗后完整 env 的 SHA-256 不同 -> 自动降级为按需冷启动                                 |
-| `extraArgs` / 执行引擎（如 `--acp-execution-engine managed`）                                                        | `cliArgs` 不同 -> 自动降级为按需冷启动                                                 |
-| `childHeapPolicy` 堆上限 / `NODE_OPTIONS` / `execArgv`                                                               | `nodeArgs` 或 env 不同 -> 自动降级为按需冷启动                                         |
-| `pipeLimits`                                                                                                         | 指纹不同 -> 自动降级为按需冷启动                                                       |
-| `privateParentCapability`、`conversationsRuntime`、`externalToolGuard`、`externalToolGuardProvider`                  | 通过受鉴权 bind 帧逐次注入为局部变量，绝不写回 `process.env`                           |
-| `delegateReadTextFileToClient`、`sameHostStaging`                                                                    | 认领后在标准 ACP `initialize` RPC 中按各 workspace bridge 独立协商                     |
-| `cwd` / workspace trust / `.qwen/settings.json` / skills / MCP / hooks / git                                         | 全部在 `process.chdir(targetCwd)` 之后的正常 bootstrap 中加载                          |
-| 子进程 `stderr` 诊断前缀 `[serve pid=... cwd=...]`                                                                   | 认领瞬间原子切换为 `[serve pid=... cwd=<targetCwd>]` 并接入调用方的 `onDiagnosticLine` |
-| 多个冷启动并发竞争同一 standby                                                                                       | 同步状态跃迁 `ready -> claiming`；仅首个调用方认领成功，其余并发调用方立即降级冷启动   |
+| 维度                                                                                                                 | 不匹配 / 变化时的行为                                                                                                                            |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Workspace `.env` 覆盖（代理、API Key、`QWEN_HOME`、`QWEN_RUNTIME_DIR`、`QWEN_CODE_MEMORY_BASE_DIR`、任意自定义变量） | 清洗后完整 env 的 SHA-256 不同 -> 自动降级为按需冷启动                                                                                           |
+| 用户/系统级 `advanced.runtimeOutputDir` 配成**相对路径**                                                             | 预热侧以中性目录为锚、认领侧以各 workspace 为锚，`QWEN_RUNTIME_DIR` 永不可能相等：构造池时直接跳过预热并打 `info` 诊断，不再停驻无法认领的子进程 |
+| `extraArgs` / 执行引擎（如 `--acp-execution-engine managed`）                                                        | `cliArgs` 不同 -> 自动降级为按需冷启动                                                                                                           |
+| `childHeapPolicy` 堆上限 / `NODE_OPTIONS` / `execArgv`                                                               | `nodeArgs` 或 env 不同 -> 自动降级为按需冷启动                                                                                                   |
+| `pipeLimits`                                                                                                         | 指纹不同 -> 自动降级为按需冷启动                                                                                                                 |
+| `privateParentCapability`、`conversationsRuntime`、`externalToolGuard`、`externalToolGuardProvider`                  | 通过受鉴权 bind 帧逐次注入为局部变量，绝不写回 `process.env`                                                                                     |
+| `delegateReadTextFileToClient`、`sameHostStaging`                                                                    | 认领后在标准 ACP `initialize` RPC 中按各 workspace bridge 独立协商                                                                               |
+| `cwd` / workspace trust / `.qwen/settings.json` / skills / MCP / hooks / git                                         | 全部在 `process.chdir(targetCwd)` 之后的正常 bootstrap 中加载                                                                                    |
+| 子进程 `stderr` 诊断前缀 `[serve pid=... cwd=...]`                                                                   | 认领瞬间原子切换为 `[serve pid=... cwd=<targetCwd>]` 并接入调用方的 `onDiagnosticLine`                                                           |
+| 多个冷启动并发竞争同一 standby                                                                                       | 同步状态跃迁 `ready -> claiming`；仅首个调用方认领成功，其余并发调用方立即降级冷启动                                                             |
 
 ## 生命周期、容量让位、回收与容错
 
@@ -96,8 +97,8 @@ Issue `#19459` 已落地 `#19444` 的 Direction 1（消除 worktree 双次初始
   - 首次预热在 serve runtime 就绪后延迟 `initialWarmupDelayMs`（默认 1,500 ms）执行，不阻塞 daemon `/health` 就绪、不与启动期抢占 CPU。
   - 认领成功后，延迟 `replenishDelayMs`（默认 500 ms）异步补热下一个 standby。
 - **失败退避与熔断**：
-  - 连续预热失败（spawn 异常、ready 超时、异常提前退出）采用指数退避（`2 s -> 4 s -> 8 s -> 16 s -> 32 s -> 60 s`），连续失败满 5 次后熔断停止自动预热。
-  - 后续任意一次按需 spawn 成功或显式 reset 时解除熔断；预热失败绝不影响主会话创建路径与 daemon 健康状态。
+  - 连续预热失败（spawn 异常、ready 超时、异常提前退出、launch spec 或 stderr sink 抛错）采用指数退避（`2 s -> 4 s -> 8 s -> 16 s`），第 5 次连续失败即熔断；只有调高 `maxConsecutiveFailures` 才可能排到 `32 s`/`60 s`。
+  - standby 真正 ready 或被成功认领时解除熔断；按需冷启动成功只允许一次**限频**的恢复探测（`recoveryProbeCooldownMs`，默认 60 s）——冷启动成功只证明 CLI 能启动，不证明该 standby 能就绪，因此无法认领的 spec 不会随每个会话无限重试。预热失败绝不影响主会话创建路径与 daemon 健康状态。
 
 ## 运行时与测试隔离开关
 

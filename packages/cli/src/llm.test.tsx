@@ -304,6 +304,15 @@ vi.mock('./acp-integration/acpAgent.js', () => ({
   runAcpAgent: (...args: unknown[]) => mockRunAcpAgent(...args),
 }));
 
+const standbyBindStub = vi.hoisted(() => ({
+  value: undefined as
+    | import('./acp-integration/acp-standby-handoff.js').AcpStandbyBindResult
+    | undefined,
+}));
+vi.mock('./acp-integration/acp-standby-handoff.js', () => ({
+  maybeAwaitAcpStandbyBind: async () => standbyBindStub.value,
+}));
+
 vi.mock('./services/housekeeping/scheduler.js', async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -913,6 +922,25 @@ describe('llm.tsx main function', () => {
       }
     },
   );
+
+  it('accepts a Managed engine host whose capability arrived in the standby bind', async () => {
+    const { parseArguments } = await import('./config/parse-arguments.js');
+    vi.mocked(parseArguments).mockResolvedValue(
+      managedHost as unknown as CliArgs,
+    );
+    standbyBindStub.value = {
+      privateParentCapability: 'bind-capability',
+      conversationsRuntime: false,
+    };
+    try {
+      const error = await main().catch((e: unknown) => e);
+      expect(String((error as Error | undefined)?.message ?? '')).not.toContain(
+        'reserved for hosts spawned by qwen serve',
+      );
+    } finally {
+      standbyBindStub.value = undefined;
+    }
+  });
 
   it('rejects a Conversations marker whose value is not the exact enable value', async () => {
     const processExitSpy = vi

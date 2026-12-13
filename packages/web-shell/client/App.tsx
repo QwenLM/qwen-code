@@ -187,6 +187,7 @@ import {
 import type { MessageListHandle } from './components/MessageList';
 import {
   buildDisplayMessages,
+  EMPTY_TOKEN_USAGE_INPUT,
   LiveMessageList,
   LiveRewindDialog,
   LiveWaitingMinigame,
@@ -359,7 +360,7 @@ import {
 } from './components/managed/managed-session-storage';
 import { AgentsManagerPage } from './components/agents/AgentsManagerPage';
 import {
-  recordedAgentMentionTexts,
+  createRecordedMentionTextsKeySelector,
   useAgentChatEntry,
 } from './components/workspace-agents/useAgentChatEntry';
 import { createSessionAgentsHttpApi } from './components/workspace-agents/session-agents-api';
@@ -10355,6 +10356,10 @@ export function App({
     (streamingState !== 'idle' || sessionHasActivePrompt);
   const waitingGamesEnabled = useMemo(() => readWaitingGamesEnabled(), []);
   const [waitingMinigameOpen, setWaitingMinigameOpen] = useState(false);
+  const closeWaitingMinigame = useCallback(
+    () => setWaitingMinigameOpen(false),
+    [],
+  );
   useEffect(() => {
     if (!waitingMinigameVisible) setWaitingMinigameOpen(false);
   }, [waitingMinigameVisible]);
@@ -26140,11 +26145,15 @@ export function App({
   );
   // The @-mentions recorded in the shown session, keyed so the list keeps its
   // identity across streamed deltas (it changes far less often than blocks).
+  const mentionTextsKeySelector = useMemo(
+    () => createRecordedMentionTextsKeySelector(),
+    [],
+  );
   const recordedMentionTextsKey = useSyncExternalStore(
     subscribeStore,
     () =>
       collaborationAvailable
-        ? JSON.stringify(recordedAgentMentionTexts(store.getSnapshot().blocks))
+        ? mentionTextsKeySelector(store.getSnapshot().blocks)
         : '[]',
     () => '[]',
   );
@@ -30312,14 +30321,16 @@ export function App({
                             </span>
                           </div>
                         )}
-                        {waitingMinigameVisible && (
+                        {waitingMinigameVisible && waitingMinigameOpen && (
                           <LiveWaitingMinigame
-                            open={waitingMinigameOpen}
-                            onClose={() => setWaitingMinigameOpen(false)}
+                            open
+                            onClose={closeWaitingMinigame}
                             onSelectActivity={locateWaitingActivity}
                             gamesEnabled={waitingGamesEnabled}
                             t={t}
-                            tokenUsageInput={connection.tokenUsage ?? {}}
+                            tokenUsageInput={
+                              connection.tokenUsage ?? EMPTY_TOKEN_USAGE_INPUT
+                            }
                             tokenCount={connection.tokenCount}
                             contextWindow={connection.contextWindow}
                           />

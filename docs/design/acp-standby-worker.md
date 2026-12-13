@@ -36,7 +36,7 @@ All constants live in `packages/acp-bridge/src/standby-channel-pool.ts` (`@qwen-
     "qwenAcpStandbyBind": 1,
     "token": "<32-byte-hex>",
     "cwd": "<canonical-workspace-cwd>",
-    "privateParentCapability": "<fresh-32-byte-hex>",
+    "privateParentCapability": "<fresh-32-byte-base64url>",
     "conversationsRuntime": false,
     "externalToolGuard": "required-v1",
     "externalToolGuardProvider": "attached-v1"
@@ -49,7 +49,7 @@ All constants live in `packages/acp-bridge/src/standby-channel-pool.ts` (`@qwen-
 - Token validation uses `crypto.timingSafeEqual` on equal-length UTF-8 buffers. Any missing, oversized (> 16 KiB), malformed, or unauthorized bind frame exits the child immediately with code `1`.
 - While parked, the child installs temporary `SIGTERM` and `SIGINT` handlers that call `process.exit(0)` (and exits `0` on `stdin` EOF) so `ProcessRegistry.shutdown()` cleanly reaps an unclaimed standby without raising `ProcessExitError`. Those temporary handlers are removed before normal bootstrap resumes.
 - The child reads `process.stdin` via `readable`/`read()` up to the first `\n`, unshifts any leftover bytes back into `process.stdin`, detaches its listener, and pauses `process.stdin` before writing `qwenAcpStandbyBound`. The parent does not wrap `child.stdin`/`child.stdout` in `ndJsonStream` or send ACP `initialize` until `qwenAcpStandbyBound` arrives, preventing frame loss or stream corruption.
-- Any claim error (timeout, early exit, `chdir` failure, aborted signal) terminates the standby child and transparently falls back to normal on-demand cold spawn.
+- Any claim error (timeout, early exit, `chdir` failure) terminates the standby child and transparently falls back to normal on-demand cold spawn. An aborted claim signal is rethrown instead, so the cancelled spawn rejects and no cold spawn is attempted.
 
 ## Isolation and Compatibility Matrix
 
@@ -70,17 +70,18 @@ Warmup applies the daemon's **shared** `childEnvOverrides` (MCP client budget, M
 
 `qwen serve` already preheats one channel for its **bound** workspace (`startBridgePreheat`), so the first session in that workspace never pays cold-start cost with or without standby. Standby targets the cases preheat does not cover: a second or dynamically registered workspace, and a workspace whose channel exited or was reclaimed. On a single-workspace daemon standby therefore adds one extra idle child; the idle TTL and the capacity-deference rules below bound that cost.
 
-| Dimension                                                                                                               | Behavior on Mismatch / Variation                                                                                                                    |
-| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Workspace `.env` overrides (proxy, API keys, `QWEN_HOME`, `QWEN_RUNTIME_DIR`, `QWEN_CODE_MEMORY_BASE_DIR`, custom vars) | Full scrubbed-env SHA-256 differs -> automatic fallback to on-demand cold spawn                                                                     |
-| `extraArgs` / execution engine (e.g. `--acp-execution-engine managed`)                                                  | `cliArgs` differs -> automatic fallback to cold spawn                                                                                               |
-| `childHeapPolicy` ceiling / `NODE_OPTIONS` / `execArgv`                                                                 | `nodeArgs` or env differs -> automatic fallback to cold spawn                                                                                       |
-| `pipeLimits`                                                                                                            | Fingerprint differs -> automatic fallback to cold spawn                                                                                             |
-| `privateParentCapability`, `conversationsRuntime`, `externalToolGuard`, `externalToolGuardProvider`                     | Passed per-claim in the authenticated bind frame and never written to `process.env`                                                                 |
-| `delegateReadTextFileToClient`, `sameHostStaging`                                                                       | Negotiated later during standard ACP `initialize` RPC on the claimed channel                                                                        |
-| `cwd` / workspace trust / `.qwen/settings.json` / skills / MCP / hooks / git                                            | Loaded only after `process.chdir(targetCwd)` during normal post-bind bootstrap                                                                      |
-| Child `stderr` diagnostic prefix `[serve pid=... cwd=...]`                                                              | Switched atomically from standby prefix to `[serve pid=... cwd=<targetCwd>]` and caller's `onDiagnosticLine` on claim                               |
-| Concurrent cold starts racing one standby                                                                               | Synchronous state transition `ready -> claiming`; only the first caller claims it, all other concurrent callers immediately fall back to cold spawn |
+| Dimension                                                                                                               | Behavior on Mismatch / Variation                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Workspace `.env` overrides (proxy, API keys, `QWEN_HOME`, `QWEN_RUNTIME_DIR`, `QWEN_CODE_MEMORY_BASE_DIR`, custom vars) | Full scrubbed-env SHA-256 differs -> automatic fallback to on-demand cold spawn                                                                                                                                                            |
+| User/system-scope `advanced.runtimeOutputDir` set to a **relative** path                                                | Resolves against the neutral pre-warm dir here but against each workspace on claim, so `QWEN_RUNTIME_DIR` could never match: pre-warming is skipped at pool construction with an `info` diagnostic instead of parking an unclaimable child |
+| `extraArgs` / execution engine (e.g. `--acp-execution-engine managed`)                                                  | `cliArgs` differs -> automatic fallback to cold spawn                                                                                                                                                                                      |
+| `childHeapPolicy` ceiling / `NODE_OPTIONS` / `execArgv`                                                                 | `nodeArgs` or env differs -> automatic fallback to cold spawn                                                                                                                                                                              |
+| `pipeLimits`                                                                                                            | Fingerprint differs -> automatic fallback to cold spawn                                                                                                                                                                                    |
+| `privateParentCapability`, `conversationsRuntime`, `externalToolGuard`, `externalToolGuardProvider`                     | Passed per-claim in the authenticated bind frame and never written to `process.env`                                                                                                                                                        |
+| `delegateReadTextFileToClient`, `sameHostStaging`                                                                       | Negotiated later during standard ACP `initialize` RPC on the claimed channel                                                                                                                                                               |
+| `cwd` / workspace trust / `.qwen/settings.json` / skills / MCP / hooks / git                                            | Loaded only after `process.chdir(targetCwd)` during normal post-bind bootstrap                                                                                                                                                             |
+| Child `stderr` diagnostic prefix `[serve pid=... cwd=...]`                                                              | Switched atomically from standby prefix to `[serve pid=... cwd=<targetCwd>]` and caller's `onDiagnosticLine` on claim                                                                                                                      |
+| Concurrent cold starts racing one standby                                                                               | Synchronous state transition `ready -> claiming`; only the first caller claims it, all other concurrent callers immediately fall back to cold spawn                                                                                        |
 
 ## Lifecycle, Capacity, Reclaim, and Fault Tolerance
 
@@ -96,8 +97,8 @@ Warmup applies the daemon's **shared** `childEnvOverrides` (MCP client budget, M
   - Initial warmup starts after `initialWarmupDelayMs` (default 1,500 ms) once the serve runtime is ready, avoiding contention with daemon startup and `/health`.
   - After a successful claim, replenishment schedules asynchronously after `replenishDelayMs` (default 500 ms).
 - **Failure backoff and circuit breaker**:
-  - Consecutive warmup failures (spawn error, ready timeout, premature exit) apply exponential backoff (`2 s -> 4 s -> 8 s -> 16 s -> 32 s -> 60 s`) and trip a circuit breaker after 5 consecutive failures.
-  - A subsequent successful on-demand spawn or explicit reset clears the breaker; failure never propagates into session creation or daemon health.
+  - Consecutive warmup failures (spawn error, ready timeout, premature exit, launch-spec or stderr-sink throw) apply exponential backoff (`2 s -> 4 s -> 8 s -> 16 s`) and trip a circuit breaker on the 5th consecutive failure; `32 s`/`60 s` are only reachable if `maxConsecutiveFailures` is raised.
+  - The breaker clears when a standby reaches ready or is claimed, and a successful on-demand cold spawn can arm one rate-limited recovery probe (`recoveryProbeCooldownMs`, default 60 s) — a cold spawn proves the CLI boots, not that this standby can warm, so an unclaimable spec is not retried on every session. Failure never propagates into session creation or daemon health.
 
 ## Runtime and Test Controls
 

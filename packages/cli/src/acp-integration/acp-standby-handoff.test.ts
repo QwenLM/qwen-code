@@ -228,4 +228,100 @@ describe('maybeAwaitAcpStandbyBind', () => {
       error: 'chdir_failed',
     });
   });
+
+  it('exits 0 through the registered SIGTERM/SIGINT handler and detaches both', async () => {
+    const activeSignals = new Map<NodeJS.Signals, () => void>();
+    const detached: NodeJS.Signals[] = [];
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+
+    const parked = maybeAwaitAcpStandbyBind({
+      env: { [PRIVATE_ACP_STANDBY_TOKEN_ENV]: 'e'.repeat(64) },
+      argv: ['node', 'cli', '--acp'],
+      stdin,
+      stdout,
+      preloadModules: async () => {},
+      onSignal: (sig, handler) => {
+        activeSignals.set(sig, handler);
+        return () => {
+          detached.push(sig);
+          activeSignals.delete(sig);
+        };
+      },
+      exit: (code) => {
+        throw new ExitSent(code);
+      },
+    });
+    const settled = parked.catch((error: unknown) => error);
+    // Wait until the child is parked (ready line emitted, handlers installed).
+    await vi.waitFor(() => expect(activeSignals.size).toBe(2));
+    expect([...activeSignals.keys()].sort()).toEqual(['SIGINT', 'SIGTERM']);
+
+    // Each parked-signal handler must terminate the child with code 0.
+    for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+      let code: number | undefined;
+      try {
+        activeSignals.get(signal)!();
+      } catch (error) {
+        code = (error as ExitSent).code;
+      }
+      expect(code).toBe(0);
+    }
+
+    // Settle the parked read so the temporary handlers are detached.
+    stdin.end();
+    expect(await settled).toMatchObject({ code: 0 });
+    expect(detached.sort()).toEqual(['SIGINT', 'SIGTERM']);
+    expect(activeSignals.size).toBe(0);
+  });
+
+  it('fails closed with malformed_bind on an unparseable or non-object frame', async () => {
+    for (const frame of ['not json at all', '[1,2,3]']) {
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const lines = collectLines(stdout);
+      stdin.write(`${frame}\n`);
+      await expect(
+        maybeAwaitAcpStandbyBind({
+          env: { [PRIVATE_ACP_STANDBY_TOKEN_ENV]: 'f'.repeat(64) },
+          argv: ['node', 'cli', '--acp'],
+          stdin,
+          stdout,
+          preloadModules: async () => {},
+          onSignal: () => () => {},
+          exit: (code) => {
+            throw new ExitSent(code);
+          },
+        }),
+      ).rejects.toMatchObject({ code: 1 });
+      expect(JSON.parse(lines[1]!)).toEqual({
+        [ACP_STANDBY_BOUND_MARKER]: 0,
+        error: 'malformed_bind',
+      });
+    }
+  });
+
+  it('reports the preload failure on stderr before exiting 1', async () => {
+    const stderr = new PassThrough();
+    const chunks: string[] = [];
+    stderr.on('data', (chunk: Buffer) => chunks.push(chunk.toString('utf8')));
+
+    await expect(
+      maybeAwaitAcpStandbyBind({
+        env: { [PRIVATE_ACP_STANDBY_TOKEN_ENV]: 'g'.repeat(64) },
+        argv: ['node', 'cli', '--acp'],
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr,
+        preloadModules: async () => {
+          throw new Error('cannot import acpAgent');
+        },
+        onSignal: () => () => {},
+        exit: (code) => {
+          throw new ExitSent(code);
+        },
+      }),
+    ).rejects.toMatchObject({ code: 1 });
+    expect(chunks.join('')).toContain('cannot import acpAgent');
+  });
 });

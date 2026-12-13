@@ -366,6 +366,30 @@ describe('useAppTranscriptSummary', () => {
     ];
     expect(getFallbackUserTurnStartedAt(blocks)).toBe(5000);
 
+    // Mid-turn steering and background notifications project as system
+    // notices, so they must not become the turn-start anchor.
+    expect(
+      getFallbackUserTurnStartedAt([
+        userBlock('prompt', 'real prompt', { serverTimestamp: 5000 }),
+        userBlock('steer', 'steering', {
+          serverTimestamp: 9000,
+          meta: { source: 'mid_turn_message_injected' },
+        }),
+        userBlock('bg', 'agent finished', {
+          serverTimestamp: 9500,
+          meta: { source: 'background_notification' },
+        }),
+        userBlock('bg-start', 'agent started', {
+          serverTimestamp: 9600,
+          meta: { source: 'background_notification_turn_started' },
+        }),
+        userBlock('bg-done', 'agent completed', {
+          serverTimestamp: 9700,
+          meta: { source: 'background_task_completed' },
+        }),
+      ]),
+    ).toBe(5000);
+
     testStore.setBlocks([userBlock('u1', 'failed prompt')]);
     const h = mountHarness({ failedPromptMessageId: null });
     expect(

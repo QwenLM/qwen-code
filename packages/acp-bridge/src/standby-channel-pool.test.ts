@@ -944,4 +944,132 @@ describe('StandbyChannelPool & createSpawnChannelFactory integration', () => {
     ).toBe(true);
     expect(registry.committedProcessCount).toBe(0);
   });
+
+  it('reaps the tracked child and accounts a failure when the stderr-sink factory throws', async () => {
+    const fixture = makeFixture();
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const diagnostics: string[] = [];
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      QWEN_CLI_ENTRY: fixture.workerScript,
+    };
+    const pool = new StandbyChannelPool({
+      processRegistry: registry,
+      initialWarmupDelayMs: 5,
+      baseBackoffMs: 5,
+      maxBackoffMs: 10,
+      maxConsecutiveFailures: 2,
+      onDiagnosticLine: (line) => diagnostics.push(line),
+      createStandbyStderrSink: () => {
+        throw new Error('sink unavailable');
+      },
+      resolveLaunchSpec: () => {
+        const launch = prepareAcpChildLaunch({ sourceEnv: baseEnv });
+        return {
+          execPath: process.execPath,
+          cliEntry: launch.cliEntry,
+          nodeArgs: launch.nodeArgs,
+          cliArgs: launch.cliArgs,
+          childEnv: launch.childEnv,
+          standbyCwd: fixture.standbyCwd,
+        };
+      },
+    });
+    pools.push(pool);
+    pool.scheduleInitialWarmup();
+
+    await waitForCondition(() => pool.snapshot().circuitOpen);
+    expect(pool.snapshot().warmupsFailed).toBe(2);
+    // The attached child must not survive as an unreachable admission slot.
+    expect(registry.committedProcessCount).toBe(0);
+    expect(diagnostics.some((line) => line.includes('sink unavailable'))).toBe(
+      true,
+    );
+  });
+
+  it('rate-limits breaker recovery probes so an unclaimable standby is not retried per cold spawn', async () => {
+    const fixture = makeFixture();
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const pool = new StandbyChannelPool({
+      processRegistry: registry,
+      initialWarmupDelayMs: 5,
+      replenishDelayMs: 5,
+      baseBackoffMs: 5,
+      maxBackoffMs: 10,
+      maxConsecutiveFailures: 2,
+      recoveryProbeCooldownMs: 60_000,
+      resolveLaunchSpec: () => {
+        const launch = prepareAcpChildLaunch({
+          sourceEnv: {
+            ...process.env,
+            QWEN_CLI_ENTRY: fixture.workerScript,
+            FAKE_STANDBY_MODE: 'crash_on_boot',
+          },
+        });
+        return {
+          execPath: process.execPath,
+          cliEntry: launch.cliEntry,
+          nodeArgs: launch.nodeArgs,
+          cliArgs: launch.cliArgs,
+          childEnv: launch.childEnv,
+          standbyCwd: fixture.standbyCwd,
+        };
+      },
+    });
+    pools.push(pool);
+    pool.scheduleInitialWarmup();
+    await waitForCondition(() => pool.snapshot().circuitOpen);
+
+    // First cold spawn arms one recovery probe; it fails and re-opens.
+    pool.notifyColdSpawnSucceeded();
+    await waitForCondition(() => pool.snapshot().circuitOpen);
+    const startedAfterProbe = pool.snapshot().warmupsStarted;
+
+    // Session traffic must not keep re-arming inside the cooldown window.
+    for (let i = 0; i < 10; i++) {
+      pool.notifyColdSpawnSucceeded();
+    }
+    await new Promise((r) => setTimeout(r, 120));
+    expect(pool.snapshot().warmupsStarted).toBe(startedAfterProbe);
+    expect(pool.snapshot().circuitOpen).toBe(true);
+  });
+
+  it('killAllSync reaps a ready standby synchronously and invokes onDispose', async () => {
+    const fixture = makeFixture();
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const onDispose = vi.fn();
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      QWEN_CLI_ENTRY: fixture.workerScript,
+    };
+    const pool = new StandbyChannelPool({
+      processRegistry: registry,
+      initialWarmupDelayMs: 5,
+      onDispose,
+      resolveLaunchSpec: () => {
+        const launch = prepareAcpChildLaunch({ sourceEnv: baseEnv });
+        return {
+          execPath: process.execPath,
+          cliEntry: launch.cliEntry,
+          nodeArgs: launch.nodeArgs,
+          cliArgs: launch.cliArgs,
+          childEnv: launch.childEnv,
+          standbyCwd: fixture.standbyCwd,
+        };
+      },
+    });
+    pools.push(pool);
+    pool.scheduleInitialWarmup();
+    await waitForCondition(() => pool.snapshot().state === 'ready');
+    const pid = pool.snapshot().pid!;
+
+    pool.killAllSync();
+    expect(pool.snapshot().state).toBe('disposed');
+    expect(onDispose).toHaveBeenCalledTimes(1);
+    await waitForCondition(() => !isPidAlive(pid));
+    expect(registry.committedProcessCount).toBe(0);
+  });
 });

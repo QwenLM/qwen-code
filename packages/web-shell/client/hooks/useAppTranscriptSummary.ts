@@ -80,9 +80,20 @@ export function getFallbackUserTurnStartedAt(
 ): number | undefined {
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i];
-    if (block?.kind === 'user' && !block.parentToolCallId) {
-      return block.serverTimestamp ?? block.clientReceivedAt ?? block.createdAt;
+    if (block?.kind !== 'user' || block.parentToolCallId) continue;
+    // These sources project as `role: 'system'`, so they are not turn starts.
+    // Treating one as the anchor would reset the elapsed clock on a mid-turn
+    // steering message or a background notification.
+    const source = block.meta?.['source'];
+    if (
+      source === 'mid_turn_message_injected' ||
+      source === 'background_notification' ||
+      source === 'background_notification_turn_started' ||
+      source === 'background_task_completed'
+    ) {
+      continue;
     }
+    return block.serverTimestamp ?? block.clientReceivedAt ?? block.createdAt;
   }
   return undefined;
 }

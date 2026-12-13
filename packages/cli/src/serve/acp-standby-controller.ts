@@ -38,9 +38,26 @@ export function isServeAcpStandbyEnabled(input: {
   return true;
 }
 
+/**
+ * A relative runtime dir resolves against the directory settings are loaded
+ * for: the neutral pre-warm dir here versus each workspace on claim. The two
+ * sides would pin different `QWEN_RUNTIME_DIR` values into the fingerprint, so
+ * no workspace could ever claim the parked child.
+ */
+export function isStandbyRuntimeDirCwdRelative(configured: unknown): boolean {
+  return (
+    typeof configured === 'string' &&
+    configured.length > 0 &&
+    !path.isAbsolute(configured) &&
+    !configured.startsWith('~')
+  );
+}
+
 export interface ServeAcpStandbyPoolOptions {
   readonly enabled: boolean;
   readonly env: Readonly<NodeJS.ProcessEnv>;
+  /** User/system-scope `advanced.runtimeOutputDir`, if configured. */
+  readonly configuredRuntimeOutputDir?: unknown;
   readonly resolveEnv?: (standbyCwd: string) => Readonly<NodeJS.ProcessEnv>;
   /**
    * The daemon's shared child env overrides. Applying them at warmup keeps the
@@ -85,26 +102,43 @@ export function createServeAcpStandbyPool(
   ) {
     return undefined;
   }
+  if (isStandbyRuntimeDirCwdRelative(options.configuredRuntimeOutputDir)) {
+    options.onDiagnosticLine?.(
+      'ACP standby pre-warming disabled: advanced.runtimeOutputDir is workspace-relative, so a pre-warmed child could never be claimed',
+      'info',
+    );
+    return undefined;
+  }
 
   let standbyCwd: string | undefined;
   let disposed = false;
   const ensureStandbyDir = (): string | undefined => {
     if (disposed) return undefined;
     if (standbyCwd !== undefined) return standbyCwd;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-acp-standby-'));
+    // Record before chmod so a chmod failure still leaves the directory
+    // reachable by removeStandbyDir(); otherwise every retry leaks one.
+    standbyCwd = dir;
     try {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-acp-standby-'));
       if (process.platform !== 'win32') {
         fs.chmodSync(dir, 0o700);
       }
-      standbyCwd = dir;
-      return dir;
     } catch (error) {
+      standbyCwd = undefined;
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of empty standby dir.
+      }
       options.onDiagnosticLine?.(
-        `ACP standby disabled: failed to create neutral standby directory: ${error instanceof Error ? error.message : String(error)}`,
+        `ACP standby directory permissions unavailable: ${error instanceof Error ? error.message : String(error)}`,
         'warn',
       );
-      return undefined;
+      // Rethrow so the pool backs off and eventually trips the breaker rather
+      // than treating an unusable directory as "nothing to do".
+      throw error;
     }
+    return dir;
   };
 
   const removeStandbyDir = () => {

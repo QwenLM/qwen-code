@@ -31,6 +31,7 @@ export interface AcpStandbyHandoffDeps {
   readonly argv?: readonly string[];
   readonly stdin?: Readable;
   readonly stdout?: Writable;
+  readonly stderr?: Writable;
   readonly pid?: number;
   readonly preloadModules?: () => Promise<void>;
   readonly chdir?: (cwd: string) => void;
@@ -200,7 +201,13 @@ export async function maybeAwaitAcpStandbyBind(
 
   try {
     await preloadModules();
-  } catch {
+  } catch (error) {
+    // The daemon forwards this child's stderr; without a line here the parent
+    // can only report "exited before control line" and retries the same
+    // doomed preload on backoff with the real cause discarded.
+    (deps.stderr ?? process.stderr).write(
+      `qwen acp standby: module preload failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+    );
     detachSignals();
     return exit(1);
   }

@@ -5546,8 +5546,22 @@ async function runQwenServeImpl(
     managedChildHeapPolicy = childHeapPolicy;
     const extraAcpArgs = acpChildExtraArgs(opts);
     managedStandbyPool?.killAllSync();
+    // A user/system-scope relative runtime dir resolves against the directory
+    // it is loaded for: the neutral pre-warm dir here versus each workspace on
+    // claim. That pins a different QWEN_RUNTIME_DIR into the two envs, so the
+    // fingerprints can never match and the parked child would be unclaimable
+    // by every workspace. Skip pre-warming instead of paying for it.
+    const configuredRuntimeDir = settingsRuntime.settings.loadSettings(
+      boundWorkspace,
+      {
+        skipLoadEnvironment: true,
+        skipWorkspaceSettings: true,
+        workspaceTrusted: false,
+      },
+    ).merged.advanced?.runtimeOutputDir;
     const standbyPool = runtime.createServeAcpStandbyPool({
       enabled: shouldPreheat,
+      configuredRuntimeOutputDir: configuredRuntimeDir,
       env: daemonRuntimeBaseEnv,
       resolveEnv: (dir) =>
         createRuntimeEnvMetadata(
@@ -10157,6 +10171,9 @@ async function runQwenServeImpl(
       ): Promise<void> => {
         const error = err instanceof Error ? err : new Error(String(err));
         markServeAppStartupFailed(error);
+        // Terminal startup failure: stop the standby pool and its pending
+        // warmup timer so a daemon that will never serve parks no child.
+        managedStandbyPool?.killAllSync();
         if (runtimeStartupSettled) {
           disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
           await shutdownBridgeAfterFailedStartup(bridgeForCleanup);
@@ -10619,8 +10636,10 @@ async function runQwenServeImpl(
             if (shouldPreheat && runtime.bridge) {
               startBridgePreheat(runtime.bridge, runtime.app);
             }
-            managedStandbyPool?.scheduleInitialWarmup();
             await completeRuntimeStartup(runtime.app);
+            // Arm only once startup is proven. A failed readiness path already
+            // killed the pool, and a disposed pool ignores this call.
+            managedStandbyPool?.scheduleInitialWarmup();
           })
           .catch((err) => failRuntimeStartup(err));
         return true;

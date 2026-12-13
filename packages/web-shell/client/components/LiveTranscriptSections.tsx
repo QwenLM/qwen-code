@@ -163,6 +163,10 @@ export interface LiveWaitingMinigameProps {
   contextWindow: Parameters<typeof buildWaitingTokenUsage>[3];
 }
 
+/** Stable fallback so the memo boundary survives a turn with no usage yet. */
+export const EMPTY_TOKEN_USAGE_INPUT: LiveWaitingMinigameProps['tokenUsageInput'] =
+  {};
+
 export const LiveWaitingMinigame = memo(function LiveWaitingMinigame({
   open,
   onClose,

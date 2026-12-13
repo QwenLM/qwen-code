@@ -41,6 +41,7 @@ const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1_000;
 const DEFAULT_BASE_BACKOFF_MS = 2_000;
 const DEFAULT_MAX_BACKOFF_MS = 60_000;
 const DEFAULT_MAX_CONSECUTIVE_FAILURES = 5;
+const DEFAULT_RECOVERY_PROBE_COOLDOWN_MS = 60_000;
 
 const PER_CHANNEL_PRIVATE_ENV_KEYS: ReadonlySet<string> = new Set([
   PRIVATE_ACP_CAPABILITY_ENV,
@@ -204,6 +205,12 @@ export interface StandbyChannelPoolOptions {
   readonly baseBackoffMs?: number;
   readonly maxBackoffMs?: number;
   readonly maxConsecutiveFailures?: number;
+  /**
+   * Minimum spacing between breaker-recovery probes triggered by cold-spawn
+   * success. A cold spawn proves the CLI boots, not that this standby can ever
+   * become ready, so an unclaimable spec must not be retried on every session.
+   */
+  readonly recoveryProbeCooldownMs?: number;
   readonly spawnProcess?: typeof spawn;
   readonly onDispose?: () => void;
 }
@@ -407,6 +414,8 @@ export class StandbyChannelPool {
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
   private readonly maxConsecutiveFailures: number;
+  private readonly recoveryProbeCooldownMs: number;
+  private lastRecoveryProbeAt: number | undefined;
   private readonly spawnProcess: typeof spawn;
 
   constructor(private readonly options: StandbyChannelPoolOptions) {
@@ -421,6 +430,8 @@ export class StandbyChannelPool {
     this.maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
     this.maxConsecutiveFailures =
       options.maxConsecutiveFailures ?? DEFAULT_MAX_CONSECUTIVE_FAILURES;
+    this.recoveryProbeCooldownMs =
+      options.recoveryProbeCooldownMs ?? DEFAULT_RECOVERY_PROBE_COOLDOWN_MS;
     this.spawnProcess = options.spawnProcess ?? spawn;
   }
 
@@ -458,6 +469,18 @@ export class StandbyChannelPool {
    */
   notifyColdSpawnSucceeded(): void {
     if (this.disposed) return;
+    if (this.consecutiveFailures >= this.maxConsecutiveFailures) {
+      // Recovery stays available, but rate-limited: a standby whose spec can
+      // never warm would otherwise burn a full child boot per session forever.
+      const now = Date.now();
+      if (
+        this.lastRecoveryProbeAt !== undefined &&
+        now - this.lastRecoveryProbeAt < this.recoveryProbeCooldownMs
+      ) {
+        return;
+      }
+      this.lastRecoveryProbeAt = now;
+    }
     if (this.consecutiveFailures > 0) {
       this.consecutiveFailures = 0;
     }
@@ -765,18 +788,6 @@ export class StandbyChannelPool {
       return;
     }
 
-    // Re-check capacity after reserving so two concurrent admissions see us.
-    const policy = this.options.childHeapPolicy?.snapshot();
-    if (
-      policy &&
-      policy.maxConcurrentChildren !== null &&
-      this.options.processRegistry.committedProcessCount >
-        policy.maxConcurrentChildren
-    ) {
-      reservation.cancel();
-      return;
-    }
-
     const token = randomBytes(32).toString('hex');
     const fingerprint = computeStandbyFingerprint({
       execPath: spec.execPath,
@@ -818,8 +829,23 @@ export class StandbyChannelPool {
 
     const trackedChild = reservation.attach(child, { ownsProcessTree: true });
 
-    let activeStderrSink: StandbyStderrSink | undefined =
-      this.options.createStandbyStderrSink?.(child.pid);
+    let activeStderrSink: StandbyStderrSink | undefined;
+    try {
+      activeStderrSink = this.options.createStandbyStderrSink?.(child.pid);
+    } catch (error) {
+      // The sink factory is caller-supplied. Without this guard the attached
+      // child would be unreachable by shutdown()/killAllSync() (no slot yet),
+      // holding an admission slot and RSS for the daemon's lifetime.
+      this.options.onDiagnosticLine?.(
+        `ACP standby stderr sink unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        'warn',
+      );
+      // Release the admission slot before backing off, so the retry does not
+      // race a slot that is still committed.
+      await this.terminateTrackedSilently(trackedChild);
+      this.recordWarmupFailure();
+      return;
+    }
     if (child.stderr) {
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (chunk: string) => {

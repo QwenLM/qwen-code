@@ -19,8 +19,33 @@ import { createSpawnChannelFactory } from '@qwen-code/acp-bridge/spawnChannel';
 import {
   createServeAcpStandbyPool,
   isServeAcpStandbyEnabled,
+  isStandbyRuntimeDirCwdRelative,
   SERVE_ACP_STANDBY_ENV,
 } from './acp-standby-controller.js';
+
+// Fault injection for the two standby-directory failure paths. Both wrappers
+// delegate to the real implementation unless a test arms an error, so the
+// remaining cases in this file keep using the real filesystem.
+const fsFaults = vi.hoisted(() => ({
+  mkdtempError: undefined as Error | undefined,
+  chmodError: undefined as Error | undefined,
+  created: [] as string[],
+}));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const mkdtempSync = ((prefix: string, options?: unknown) => {
+    if (fsFaults.mkdtempError) throw fsFaults.mkdtempError;
+    const dir = actual.mkdtempSync(prefix, options as BufferEncoding);
+    fsFaults.created.push(dir);
+    return dir;
+  }) as typeof actual.mkdtempSync;
+  const chmodSync = ((target: fs.PathLike, mode: fs.Mode) => {
+    if (fsFaults.chmodError) throw fsFaults.chmodError;
+    return actual.chmodSync(target, mode);
+  }) as typeof actual.chmodSync;
+  return { ...actual, mkdtempSync, chmodSync };
+});
 
 describe('isServeAcpStandbyEnabled', () => {
   it('respects explicit enabled flag and QWEN_SERVE_ACP_STANDBY opt-out values', () => {
@@ -83,6 +108,116 @@ describe('createServeAcpStandbyPool', () => {
         processRegistry: registry,
       }),
     ).toBeUndefined();
+  });
+
+  it('skips pre-warming for a workspace-relative runtime dir instead of parking an unclaimable child', () => {
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const diagnostics: Array<{ line: string; level?: string }> = [];
+    const onDiagnosticLine = (
+      line: string,
+      level?: 'info' | 'warn' | 'error',
+    ): void => {
+      diagnostics.push({ line, level });
+    };
+
+    expect(isStandbyRuntimeDirCwdRelative('.qwen-runtime')).toBe(true);
+    expect(isStandbyRuntimeDirCwdRelative('nested/dir')).toBe(true);
+    expect(isStandbyRuntimeDirCwdRelative('/abs/dir')).toBe(false);
+    expect(isStandbyRuntimeDirCwdRelative('~/dir')).toBe(false);
+    expect(isStandbyRuntimeDirCwdRelative(undefined)).toBe(false);
+    expect(isStandbyRuntimeDirCwdRelative('')).toBe(false);
+
+    expect(
+      createServeAcpStandbyPool({
+        enabled: true,
+        env: {},
+        configuredRuntimeOutputDir: '.qwen-runtime',
+        processRegistry: registry,
+        onDiagnosticLine,
+      }),
+    ).toBeUndefined();
+    expect(diagnostics).toContainEqual({
+      line: expect.stringContaining('workspace-relative'),
+      level: 'info',
+    });
+
+    // An absolute user-scope dir is workspace-independent, so pre-warming stays.
+    const absolute = createServeAcpStandbyPool({
+      enabled: true,
+      env: {},
+      configuredRuntimeOutputDir: '/abs/dir',
+      processRegistry: registry,
+    });
+    expect(absolute).toBeDefined();
+    if (absolute) pools.push(absolute);
+  });
+
+  it('removes the created directory and accounts a failure when chmod throws', async () => {
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    fsFaults.created.length = 0;
+    fsFaults.chmodError = new Error('EPERM');
+    const diagnostics: string[] = [];
+    try {
+      const pool = createServeAcpStandbyPool({
+        enabled: true,
+        env: {},
+        processRegistry: registry,
+        onDiagnosticLine: (line) => diagnostics.push(line),
+        poolOverrides: {
+          initialWarmupDelayMs: 5,
+          baseBackoffMs: 5,
+          maxBackoffMs: 10,
+          maxConsecutiveFailures: 2,
+        },
+      });
+      expect(pool).toBeDefined();
+      pools.push(pool!);
+      pool!.scheduleInitialWarmup();
+
+      // The throw must be accounted (backoff + breaker), not silently ignored.
+      await vi.waitFor(() => expect(pool!.snapshot().circuitOpen).toBe(true));
+      expect(pool!.snapshot().warmupsFailed).toBe(2);
+      expect(diagnostics.some((l) => l.includes('EPERM'))).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(fsFaults.created.length).toBeGreaterThan(0);
+        for (const dir of fsFaults.created) {
+          expect(fs.existsSync(dir)).toBe(false);
+        }
+      }
+    } finally {
+      fsFaults.chmodError = undefined;
+      for (const dir of fsFaults.created.splice(0)) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('accounts a failure when the standby directory cannot be created at all', async () => {
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    fsFaults.mkdtempError = new Error('ENOSPC');
+    try {
+      const pool = createServeAcpStandbyPool({
+        enabled: true,
+        env: {},
+        processRegistry: registry,
+        poolOverrides: {
+          initialWarmupDelayMs: 5,
+          baseBackoffMs: 5,
+          maxBackoffMs: 10,
+          maxConsecutiveFailures: 2,
+        },
+      });
+      expect(pool).toBeDefined();
+      pools.push(pool!);
+      pool!.scheduleInitialWarmup();
+      await vi.waitFor(() => expect(pool!.snapshot().circuitOpen).toBe(true));
+      expect(pool!.snapshot().warmupsFailed).toBe(2);
+    } finally {
+      fsFaults.mkdtempError = undefined;
+    }
   });
 
   it('lazily creates an isolated empty standby cwd on warmup and removes it on shutdown', async () => {
