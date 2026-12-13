@@ -14,7 +14,10 @@ import {
   ActionIcon,
   getGroupDotClass,
   getGroupDotStyle,
+  GroupColorDot,
+  SessionActionContent,
   sessionActionGroups,
+  splitBindPrSubActions,
 } from './SessionActionMenuItems';
 import {
   SessionDetailsContent,
@@ -130,12 +133,7 @@ export function SessionActionSheet({
           ? item.id
           : undefined),
     trailingIcon: trailingColor ? (
-      <span
-        className={`size-2 shrink-0 rounded-full ${getGroupDotClass(trailingColor) ?? ''}`}
-        style={getGroupDotStyle(trailingColor)}
-        data-web-shell-action-trailing-color={trailingColor}
-        aria-hidden="true"
-      />
+      <GroupColorDot color={trailingColor} />
     ) : undefined,
   });
   const actionGroups = sessionActionGroups(actions).map((group) =>
@@ -242,11 +240,8 @@ export function SessionActionSheet({
     };
   }
   if (pullRequestsItem?.subActions?.length) {
-    const prActions = pullRequestsItem.subActions.filter(
-      (item) => item.id !== 'bindPr',
-    );
-    const bindActions = pullRequestsItem.subActions.filter(
-      (item) => item.id === 'bindPr',
+    const { primary: prActions, bind: bindActions } = splitBindPrSubActions(
+      pullRequestsItem.subActions,
     );
     subpages.pullRequests = {
       title: pullRequestsItem.label,
@@ -273,29 +268,12 @@ export function SessionActionSheet({
                 subItem.onSelect();
               }}
             >
-              <span
-                className={
-                  reason
-                    ? 'mt-0.5 inline-flex shrink-0'
-                    : 'inline-flex shrink-0'
-                }
-              >
-                <ActionIcon id={subItem.id} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block whitespace-normal leading-snug">
-                  {subItem.label}
-                </span>
-                {reason && (
-                  <span
-                    className="mt-0.5 block whitespace-normal text-[11px] leading-snug text-popover-foreground/75"
-                    data-web-shell-action-disabled-reason
-                    aria-hidden="true"
-                  >
-                    {reason}
-                  </span>
-                )}
-              </span>
+              <SessionActionContent
+                item={subItem}
+                reason={reason}
+                hideSubChevron
+                labelClassName="block whitespace-normal leading-snug"
+              />
             </button>
           );
         };

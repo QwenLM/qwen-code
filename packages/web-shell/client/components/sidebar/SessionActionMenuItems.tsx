@@ -62,6 +62,29 @@ export function getGroupDotStyle(
   return color.startsWith('#') ? { backgroundColor: color } : undefined;
 }
 
+export function GroupColorDot({ color }: { color: DaemonSessionGroupColor }) {
+  return (
+    <span
+      className={`size-2 shrink-0 rounded-full ${getGroupDotClass(color) ?? ''}`}
+      style={getGroupDotStyle(color)}
+      data-web-shell-action-trailing-color={color}
+      aria-hidden="true"
+    />
+  );
+}
+
+export function splitBindPrSubActions(
+  subActions: readonly SessionActionSheetItem[],
+): {
+  primary: SessionActionSheetItem[];
+  bind: SessionActionSheetItem[];
+} {
+  return {
+    primary: subActions.filter((sub) => sub.id !== 'bindPr'),
+    bind: subActions.filter((sub) => sub.id === 'bindPr'),
+  };
+}
+
 const icons = {
   copyLink: LinkIcon,
   split: Columns2Icon,
@@ -139,10 +162,12 @@ export function SessionActionContent({
   item,
   reason,
   hideSubChevron = false,
+  labelClassName = 'block truncate',
 }: {
   item: SessionActionSheetItem;
   reason?: string;
   hideSubChevron?: boolean;
+  labelClassName?: string;
 }) {
   const showChevron =
     !hideSubChevron &&
@@ -151,7 +176,7 @@ export function SessionActionContent({
     <>
       <ActionIcon id={item.id} className={reason ? 'mt-0.5' : undefined} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate">{item.label}</span>
+        <span className={labelClassName}>{item.label}</span>
         {reason && (
           <span
             className="mt-0.5 block whitespace-normal text-[11px] leading-snug text-popover-foreground/75"
@@ -166,14 +191,7 @@ export function SessionActionContent({
         <span
           className={`${reason ? 'mt-0.5 ' : ''}flex max-w-40 shrink-0 items-center gap-1.5 text-xs text-muted-foreground`}
         >
-          {item.trailingColor && (
-            <span
-              className={`size-2 shrink-0 rounded-full ${getGroupDotClass(item.trailingColor) ?? ''}`}
-              style={getGroupDotStyle(item.trailingColor)}
-              data-web-shell-action-trailing-color={item.trailingColor}
-              aria-hidden="true"
-            />
-          )}
+          {item.trailingColor && <GroupColorDot color={item.trailingColor} />}
           {item.trailingLabel && (
             <span className="truncate">{item.trailingLabel}</span>
           )}
@@ -226,12 +244,8 @@ export function SessionActionMenuItems({
       <DropdownMenuGroup>
         {group.map((item) => {
           if (item.subActions && item.subActions.length > 0 && !item.disabled) {
-            const primarySubActions = item.subActions.filter(
-              (sub) => sub.id !== 'bindPr',
-            );
-            const bindSubActions = item.subActions.filter(
-              (sub) => sub.id === 'bindPr',
-            );
+            const { primary: primarySubActions, bind: bindSubActions } =
+              splitBindPrSubActions(item.subActions);
             return (
               <DropdownMenuSub key={item.key ?? item.id}>
                 <DropdownMenuSubTrigger textValue={item.label}>

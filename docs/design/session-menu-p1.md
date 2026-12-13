@@ -21,7 +21,7 @@ This P1 change is frontend-only. It makes no daemon API or schema changes and ke
 - When a session has zero or one actionable autofix entry, keep the top-level items flat so single-PR sessions stay one click away and existing single-PR contracts remain unchanged.
 - When a session has two or more actionable autofix entries, collapse them and `Bind PR` (when available) into a single Group 2 item (`id: 'pullRequests'`, trailing summary `#<first> +<rest>`).
 - Desktop renders a Radix `DropdownMenuSub` (or a disabled `DropdownMenuItem` when the row is busy so the disabled reason stays visible).
-- Touch extends `sidebar-core/SidebarActionSheet` with an additive `subpages` map and `subpageId` on items, keeping the existing `subpage` and `opensSubpage` props unchanged for Managed callers. Selecting `Pull requests` opens a synchronous subpage with the PR watch actions, a separator, and `Bind PR` (which hands off via `closeAndRun`).
+- Touch extends `sidebar-core/SidebarActionSheet` with an additive `subpages` map and `subpageId` on items. The legacy `subpage` and `opensSubpage` props are kept as a shared-component compat surface, not a Managed dependency: no production caller passes them today (only `SidebarActionSheet.test.tsx` exercises that path), so a later removal is a cleanup rather than a breaking change for Managed hosts. Selecting `Pull requests` opens a synchronous subpage with the PR watch actions, a separator, and `Bind PR` (which hands off via `closeAndRun`).
 
 ### Desktop session details entry (`details`)
 

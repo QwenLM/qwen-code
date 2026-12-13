@@ -121,8 +121,12 @@ export function SidebarActionSheet({
     }
   }, [activeSubpage, activeSubpageId]);
 
+  // Key on the subpage id, not the per-render `activeSubpage` object: the
+  // parent rebuilds the `subpages` record on every render, so an object dep
+  // would re-run this one-shot focus and steal focus back to the first item
+  // on any unrelated parent update while a subpage is open.
   useEffect(() => {
-    if (!open || !activeSubpage) return;
+    if (!open || activeSubpageId === null) return;
     const raf = window.requestAnimationFrame(() => {
       const firstItem = contentRef.current?.querySelector<HTMLElement>(
         '[role="menuitemradio"], [role="menuitem"]',
@@ -130,7 +134,7 @@ export function SidebarActionSheet({
       firstItem?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activeSubpage, open]);
+  }, [activeSubpageId, open]);
 
   const closeAndRun = (action: () => void) => {
     pendingCloseActionRef.current = action;

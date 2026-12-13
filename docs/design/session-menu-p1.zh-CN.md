@@ -21,7 +21,7 @@ P0（#20186）统一了桌面、触屏与最近会话的菜单排序。在主线
 - 可操作 `autofix*` 数量为 0 或 1 条时保持一级平铺，确保单 PR 高频场景一步直达且不改变既有单 PR 测试契约。
 - 可操作 `autofix*` 达到 2 条及以上时，将全部 `autofix*` 与 `Bind PR`（可用时）合并为第 2 组单一一级项（`id: 'pullRequests'`，右侧摘要 `#<首位号> +<其余数>`）。
 - 桌面端渲染 Radix `DropdownMenuSub`（行忙碌时直接渲染禁用的 `DropdownMenuItem`，保持禁用原因可见）。
-- 触屏端给 `sidebar-core/SidebarActionSheet` 增加向后兼容的 `subpages` 映射与项级 `subpageId`，保留原有 `subpage` 与 `opensSubpage` 以不影响 Managed 消费方。点击「拉取请求」同步切入子页，展示各 PR 动作、分隔线和 `Bind PR`（经 `closeAndRun` 交接焦点给弹窗）。
+- 触屏端给 `sidebar-core/SidebarActionSheet` 增加向后兼容的 `subpages` 映射与项级 `subpageId`。原有 `subpage` 与 `opensSubpage` 属性作为共享组件的兼容面保留，并非 Managed 依赖：当前没有任何生产调用方传入它们（仅 `SidebarActionSheet.test.tsx` 覆盖该路径），因此日后移除属于清理而非对 Managed 宿主的破坏性变更。点击「拉取请求」同步切入子页，展示各 PR 动作、分隔线和 `Bind PR`（经 `closeAndRun` 交接焦点给弹窗）。
 
 ### 桌面显式「会话详情」入口（`details`）
 

@@ -673,6 +673,47 @@ describe('WebShellSidebar session menu P1', () => {
     ).toBeNull();
   });
 
+  it('returns focus to the row More-actions trigger when Escape closes the details dialog', async () => {
+    active.sessions = [
+      makeSession('esc-primary', {
+        displayName: 'Escape detail row',
+        workspaceCwd: '/tmp/project',
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await act(async () => flushSidebar());
+    const trigger = findRow(
+      'Escape detail row',
+    ).querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!;
+    expect(trigger).not.toBeNull();
+    const menu = await openDesktopMenu('Escape detail row');
+    const detailsItem = Array.from(
+      menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent?.trim() === 'Session details')!;
+    expect(detailsItem).toBeDefined();
+    // Open via keyboard so the menu item, not a pointer, owns focus at handoff.
+    await act(async () => {
+      detailsItem.focus();
+      fireEvent.keyDown(detailsItem, { key: 'Enter' });
+      await flushSidebar();
+    });
+    const dialog = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-details-dialog]',
+    );
+    expect(dialog).not.toBeNull();
+    await act(async () => {
+      fireEvent.keyDown(dialog!, { key: 'Escape' });
+      await flushSidebar();
+    });
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-details-dialog]'),
+    ).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
   it('pins P0 guard coverage: suppresses primary completedUnread on same-ID standalone rows and disables archived standalone buttons during an in-flight write', async () => {
     // 1. N4b: primary session transitions running -> idle, earning completedUnread.
     // A standalone session sharing bare ID 'shared-unread' must NOT inherit it.
