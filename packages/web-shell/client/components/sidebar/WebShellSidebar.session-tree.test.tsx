@@ -445,3 +445,128 @@ describe('WebShellSidebar session tree enhancements', () => {
     expect(container.textContent).not.toContain('Derived session');
   });
 });
+
+describe('WebShellSidebar stacked sub-sessions', () => {
+  const stackPr = (number: number, head: string, base?: string) => ({
+    number,
+    url: `https://github.com/o/r/pull/${number}`,
+    headRefName: head,
+    ...(base ? { baseRefName: base } : {}),
+  });
+
+  const childRows = () => [
+    ...container.querySelectorAll<HTMLElement>('[data-session-tree-depth="1"]'),
+  ];
+  const rowTitle = (row: HTMLElement) =>
+    row.querySelector('[data-web-shell-session-title]')?.textContent;
+  const rowStack = (row: HTMLElement) =>
+    row
+      .querySelector('[data-web-shell-session-stack]')
+      ?.getAttribute('data-web-shell-session-stack') ?? null;
+
+  beforeEach(() => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+  });
+
+  it('lists stacked children bottom to top, keeps unrelated children in place, and never adds an indent level', async () => {
+    active.sessions = [
+      makeSession('parent', { displayName: 'Stack Parent' }),
+      makeSession('c', {
+        displayName: 'Child C',
+        parentSessionId: 'parent',
+        prs: [stackPr(103, 'feat/c', 'feat/b')],
+      }),
+      makeSession('plain', {
+        displayName: 'Plain Child',
+        parentSessionId: 'parent',
+      }),
+      makeSession('b', {
+        displayName: 'Child B',
+        parentSessionId: 'parent',
+        prs: [stackPr(102, 'feat/b', 'feat/a')],
+      }),
+      makeSession('a', {
+        displayName: 'Child A',
+        parentSessionId: 'parent',
+        prs: [stackPr(101, 'feat/a')],
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Stack Parent')!));
+    await flushSidebar();
+
+    const rows = childRows();
+    expect(rows.map(rowTitle)).toEqual([
+      'Child A',
+      'Plain Child',
+      'Child B',
+      'Child C',
+    ]);
+    expect(rows.map(rowStack)).toEqual(['1/3', null, '2/3', '3/3']);
+    expect(rows.every((row) => row.className.match(/sessionTreeRow/))).toBe(
+      true,
+    );
+    const pill = rows[0]!.querySelector('[data-web-shell-session-stack]');
+    expect(pill?.getAttribute('aria-label')).toBe('Stack 1/3');
+    expect(pill?.tagName).toBe('SPAN');
+  });
+
+  it('shows no stack pill when no child is stacked', async () => {
+    active.sessions = [
+      makeSession('parent', { displayName: 'Plain Parent' }),
+      makeSession('x', {
+        displayName: 'Child X',
+        parentSessionId: 'parent',
+        prs: [stackPr(101, 'feat/x', 'main')],
+      }),
+      makeSession('y', {
+        displayName: 'Child Y',
+        parentSessionId: 'parent',
+        prs: [stackPr(102, 'feat/y', 'main')],
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Plain Parent')!));
+    await flushSidebar();
+
+    expect(childRows().map(rowTitle)).toEqual(['Child X', 'Child Y']);
+    expect(childRows().map(rowStack)).toEqual([null, null]);
+  });
+
+  it('stacks worktree children cut from a sibling branch', async () => {
+    active.sessions = [
+      makeSession('parent', { displayName: 'Worktree Parent' }),
+      makeSession('w-b', {
+        displayName: 'Worktree B',
+        parentSessionId: 'parent',
+        worktree: {
+          slug: 'b',
+          path: '/tmp/project/b',
+          branch: 'feat/b',
+          baseBranch: 'feat/a',
+        },
+      }),
+      makeSession('w-a', {
+        displayName: 'Worktree A',
+        parentSessionId: 'parent',
+        worktree: { slug: 'a', path: '/tmp/project/a', branch: 'feat/a' },
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Worktree Parent')!));
+    await flushSidebar();
+
+    expect(childRows().map(rowTitle)).toEqual(['Worktree A', 'Worktree B']);
+    expect(childRows().map(rowStack)).toEqual(['1/2', '2/2']);
+  });
+});

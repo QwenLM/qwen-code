@@ -1290,6 +1290,98 @@ describe('merged session catalog pagination', () => {
         }),
       ]);
     });
+
+    it('publishes branch refs the sweep persisted for a live binding that never carried them', async () => {
+      const live = summary(0);
+      await persist(live);
+      await writePrSidecar(
+        live,
+        JSON.stringify({
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/QwenLM/qwen-code/pull/42',
+              createdAt: live.createdAt,
+              state: 'open',
+              headRefName: 'feat/b',
+              baseRefName: 'feat/a',
+            },
+          ],
+        }),
+      );
+      const { bridge } = bridgeFor([
+        {
+          ...live,
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/QwenLM/qwen-code/pull/42',
+              state: 'open',
+            },
+          ],
+        },
+      ]);
+
+      const result = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+
+      expect(result.sessions[0]?.prs).toEqual([
+        expect.objectContaining({
+          number: 42,
+          headRefName: 'feat/b',
+          baseRefName: 'feat/a',
+        }),
+      ]);
+    });
+
+    it('invents no branch refs when neither the sidecar nor the live binding has them', async () => {
+      const live = summary(0);
+      await persist(live);
+      await writePrSidecar(
+        live,
+        JSON.stringify({
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/QwenLM/qwen-code/pull/42',
+              createdAt: live.createdAt,
+              state: 'open',
+            },
+          ],
+        }),
+      );
+      const { bridge } = bridgeFor([
+        {
+          ...live,
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/QwenLM/qwen-code/pull/42',
+              state: 'open',
+            },
+          ],
+        },
+      ]);
+
+      const result = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        {},
+        { runtimeBaseDir },
+      );
+
+      expect(result.sessions[0]?.prs).toEqual([
+        {
+          number: 42,
+          url: 'https://github.com/QwenLM/qwen-code/pull/42',
+          state: 'open',
+        },
+      ]);
+    });
   });
 
   describe('artifact summary sidecar enrichment', () => {

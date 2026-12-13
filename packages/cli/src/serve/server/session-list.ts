@@ -1119,7 +1119,20 @@ function mergeLiveSessionSummary(
   return merged;
 }
 
-function sidecarToPrInfos(sidecar: readonly SessionPr[]): SessionPrInfo[] {
+/**
+ * The sidecar projection carries branch refs the bridge's wire declaration
+ * does not name yet. Widening here keeps the merge type-honest without editing
+ * that bridge-owned interface; the refs still reach the client, whose SDK
+ * declaration carries them.
+ */
+type SessionPrInfoWithRefs = SessionPrInfo & {
+  headRefName?: string;
+  baseRefName?: string;
+};
+
+function sidecarToPrInfos(
+  sidecar: readonly SessionPr[],
+): SessionPrInfoWithRefs[] {
   return sidecar.map(toSessionPrInfo);
 }
 
@@ -1146,15 +1159,15 @@ function sidecarToPrInfos(sidecar: readonly SessionPr[]): SessionPrInfo[] {
  * not be re-appended as the session's latest.
  */
 function mergeSummaryPrs(
-  persistedPrs: readonly SessionPrInfo[] | undefined,
+  persistedPrs: readonly SessionPrInfoWithRefs[] | undefined,
   livePrs: readonly SessionPrInfo[] | undefined,
-): SessionPrInfo[] {
+): SessionPrInfoWithRefs[] {
   const live = livePrs ?? [];
   const persisted = persistedPrs ?? [];
   const liveByNumber = new Map(live.map((l) => [l.number, l]));
   const persistedNumbers = new Set(persisted.map((p) => p.number));
   const consumedLive = new Set<number>();
-  const ordered: SessionPrInfo[] = [];
+  const ordered: SessionPrInfoWithRefs[] = [];
   for (const p of persisted) {
     const liveEntry = liveByNumber.get(p.number);
     if (!liveEntry) {
@@ -1181,6 +1194,11 @@ function mergeSummaryPrs(
             ...(p.state ? { state: p.state } : {}),
             ...(p.activity ? { activity: p.activity } : {}),
             ...(p.issues ? { issues: p.issues } : {}),
+            // Daemon-derived like activity and issues: the sweep writes them
+            // to the sidecar only, so a live binding that never carried them
+            // must still publish what the sweep learned.
+            ...(p.headRefName ? { headRefName: p.headRefName } : {}),
+            ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
           }
         : p,
     );

@@ -248,6 +248,7 @@ import {
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
+import { SessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -28389,6 +28390,22 @@ export function App({
                         ) : undefined
                       }
                       parentSession={headerParentSession}
+                      stackEntry={
+                        <SessionStackHeaderEntry
+                          enabled={
+                            mainView === 'chat' &&
+                            !isChatEmptyState &&
+                            titleHeaderItemVisible
+                          }
+                          client={workspace.client}
+                          sessionId={connection.sessionId}
+                          workspaceCwd={connection.workspaceCwd}
+                          ordinaryWorkspaces={ordinaryWorkspaces}
+                          onOpen={(id, cwd, n) =>
+                            loadSidebarSession(id, cwd, undefined, n)
+                          }
+                        />
+                      }
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}
                       hideWorkspaceIcon={

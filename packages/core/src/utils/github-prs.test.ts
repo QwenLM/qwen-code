@@ -168,6 +168,22 @@ describe('parseGhPrList', () => {
   const parse = (...entries: unknown[]) =>
     parseGhPrList(JSON.stringify(entries));
 
+  it('carries the base branch and omits it when gh reports none', () => {
+    const result = parse(
+      ghPrEntry({ number: 1, baseRefName: 'feat/a' }),
+      ghPrEntry({ number: 2, baseRefName: '' }),
+      ghPrEntry({ number: 3 }),
+    );
+
+    expect(result.find((pr) => pr.number === 1)?.baseRefName).toBe('feat/a');
+    expect(result.find((pr) => pr.number === 2)).not.toHaveProperty(
+      'baseRefName',
+    );
+    expect(result.find((pr) => pr.number === 3)).not.toHaveProperty(
+      'baseRefName',
+    );
+  });
+
   it('maps gh entries to the daemon shape and sorts by updatedAt desc', () => {
     const result = parse(
       ghPrEntry({ number: 1, updatedAt: '2026-07-20T10:00:00Z' }),
@@ -391,7 +407,7 @@ describe('fetchGitHubPullRequests', () => {
         '--limit',
         '500',
         '--json',
-        'number,url,headRefName,state',
+        'number,url,headRefName,baseRefName,state',
       ],
       expect.objectContaining({ cwd: dir }),
       expect.any(Function),
@@ -1256,6 +1272,24 @@ describe('parseGhPrView', () => {
   const parse = (overrides: Record<string, unknown> = {}) =>
     parseGhPrView(JSON.stringify(ghPrView(overrides)));
 
+  it('carries both branch refs when gh reports them', () => {
+    expect(
+      parse({ headRefName: 'feat/b', baseRefName: 'feat/a' }),
+    ).toMatchObject({ headRefName: 'feat/b', baseRefName: 'feat/a' });
+  });
+
+  it('omits absent, empty and non-string branch refs', () => {
+    for (const overrides of [
+      {},
+      { headRefName: '', baseRefName: '' },
+      { headRefName: 7, baseRefName: null },
+    ]) {
+      const view = parse(overrides);
+      expect(view).not.toHaveProperty('headRefName');
+      expect(view).not.toHaveProperty('baseRefName');
+    }
+  });
+
   it('maps the view to the watch shape', () => {
     expect(parse()).toEqual({
       url: 'https://github.com/o/r/pull/7',
@@ -1619,7 +1653,7 @@ describe('fetchGitHubPullRequestView', () => {
         'view',
         url,
         '--json',
-        'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
+        'url,title,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
       ],
       expect.objectContaining({
         cwd: tmp.dir,
@@ -1658,7 +1692,7 @@ describe('fetchGitHubPullRequestView', () => {
       'view',
       expected,
       '--json',
-      'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
+      'url,title,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
     ]);
   });
 

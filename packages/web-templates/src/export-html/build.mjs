@@ -158,7 +158,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_089;
+// The stacked-session view (sub-session Stack PR derivation) measures
+// 2,196,892 injected JS bytes on base 20ef5141a0, +376 over the 2,196,516 the
+// same tree measures without it (Node 22.23.3, component CSS 1,951,004 against
+// 1,950,666). The sidebar pill, the details-card chain and the chat-header
+// entry are imported only by WebShellSidebar / App, so they stay out of this
+// bundle; the delta is the three new catalog keys across the locales the
+// transcript does not stub, plus the catalog store's workspace-page peek the
+// header entry reads. Re-track the merged measurement with the existing
+// 713 / 1,713 byte margins; re-measure in CI before trusting the figure.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_892;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

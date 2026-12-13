@@ -382,6 +382,48 @@ export class SessionCatalogStore {
     return (preferred ?? fallback)?.summary;
   }
 
+  /**
+   * Reads one workspace's freshest cached page, scheduling nothing. The chat
+   * header derives stacked-sibling relations from it, so it ranks entries the
+   * same way `peekSessionSummary` does and both read the same page.
+   */
+  peekWorkspaceSessions(workspaceCwd: string): readonly DaemonSessionSummary[] {
+    interface Ranked {
+      sessions: readonly DaemonSessionSummary[];
+      healthy: boolean;
+      commitSeq: number;
+      updatedAt: number;
+    }
+    let best: Ranked | undefined;
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      const page = entry.snapshot.page;
+      if (!page) continue;
+      const candidate: Ranked = {
+        // A page can hold sessions from another workspace (the daemon merges
+        // live runtime state), so keep only this workspace's rows.
+        sessions: page.sessions.filter(
+          (session) =>
+            !session.workspaceCwd || session.workspaceCwd === workspaceCwd,
+        ),
+        healthy: entry.snapshot.error === undefined,
+        commitSeq: entry.lastCommittedSeq ?? 0,
+        updatedAt: entry.snapshot.updatedAt ?? 0,
+      };
+      if (
+        !best ||
+        candidate.commitSeq > best.commitSeq ||
+        (candidate.commitSeq === best.commitSeq &&
+          (candidate.healthy !== best.healthy
+            ? candidate.healthy
+            : candidate.updatedAt >= best.updatedAt))
+      ) {
+        best = candidate;
+      }
+    }
+    return best?.sessions ?? [];
+  }
+
   subscribeWorkspacePages(
     workspaceCwd: string,
     listener: () => void,
@@ -1997,4 +2039,13 @@ export function subscribeSessionCatalogWorkspacePages(
     workspaceCwd,
     listener,
   );
+}
+
+/** Sync read of one workspace's cached page; see `SessionCatalogStore.peekWorkspaceSessions`. */
+export function peekSessionCatalogWorkspaceSessions(
+  client: DaemonClient,
+  workspaceCwd: string | undefined,
+): readonly DaemonSessionSummary[] {
+  if (!workspaceCwd) return [];
+  return getSessionCatalogStore(client).peekWorkspaceSessions(workspaceCwd);
 }

@@ -2957,6 +2957,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.subSessions': (v) => plural(v?.['count'], 'sub-session'),
   'sidebar.parentSession': 'Parent session',
   'sidebar.parentSessionNamed': (v) => `Parent: ${v?.['name'] ?? ''}`,
+  'sidebar.sessionStackPosition': (v) =>
+    `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.sessionStackCurrent': 'current',
   'sidebar.subSessionStatusError': 'Error',
   'sidebar.collapseProject': 'Collapse workspace',
   'sidebar.expandProject': 'Expand workspace',
@@ -4671,6 +4674,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'chatHeader.toggleEnvironment': 'Toggle environment information',
   'chatHeader.backToParentSession': (v) =>
     `Back to parent session: ${v?.['name'] ?? ''}`,
+  'chatHeader.openStackUpstream': (v) =>
+    `Open upstream session: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'Toggle right panel',
   'chatHeader.openArtifacts': (v) => `Artifacts (${v?.count ?? 0})`,
   'chatHeader.openScheduledTasks': (v) => `Scheduled tasks (${v?.count ?? 0})`,

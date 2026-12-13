@@ -62,6 +62,8 @@ function graphqlPrNode(
     url: string;
     title: string;
     headRefOid: string;
+    headRefName: string;
+    baseRefName: string;
     state: string;
     isDraft: boolean;
     mergeable: string;
@@ -78,6 +80,12 @@ function graphqlPrNode(
     url: overrides.url ?? `https://github.com/o/r/pull/${number}`,
     title: overrides.title ?? `PR #${number}`,
     headRefOid,
+    ...(overrides.headRefName !== undefined
+      ? { headRefName: overrides.headRefName }
+      : {}),
+    ...(overrides.baseRefName !== undefined
+      ? { baseRefName: overrides.baseRefName }
+      : {}),
     state: overrides.state ?? 'OPEN',
     isDraft: overrides.isDraft ?? false,
     mergeable: overrides.mergeable ?? 'MERGEABLE',
@@ -308,6 +316,45 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     expect(results.get(urls[0]!)).toMatchObject({
       kind: 'ok',
       view: { headSha: 'sha-1', state: 'open', checks: 'passing' },
+    });
+  });
+
+  it('requests both branch refs in the fragment and carries them into the view', async () => {
+    const urls = prUrls(2);
+    mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
+      const args = rawArgs as string[];
+      const query = getFieldArg(args, 'query')!;
+      const repoObj: Record<string, unknown> = {};
+      for (const [alias, num] of extractAliasedNumbers(query)) {
+        repoObj[alias] = graphqlPrNode(num, {
+          url: `https://github.com/o/r/pull/${num}`,
+          headRefName: `feat/${num}`,
+          baseRefName: num === 1 ? 'main' : 'feat/1',
+        });
+      }
+      (cb as ExecCallback)(null, graphqlOk(repoObj), '');
+      return {} as ReturnType<typeof execFile>;
+    });
+
+    const results = await fetchGitHubPullRequestViewsBatch(
+      urls,
+      tmpDir,
+      baseEnv,
+    );
+
+    const query = getFieldArg(
+      mockExecFile.mock.calls[0]![1] as string[],
+      'query',
+    )!;
+    expect(query).toMatch(
+      /fragment PrViewFields on PullRequest \{[^}]*\bheadRefName\b/,
+    );
+    expect(query).toMatch(
+      /fragment PrViewFields on PullRequest \{[^}]*\bbaseRefName\b/,
+    );
+    expect(results.get(urls[1]!)).toMatchObject({
+      kind: 'ok',
+      view: { headRefName: 'feat/2', baseRefName: 'feat/1' },
     });
   });
 

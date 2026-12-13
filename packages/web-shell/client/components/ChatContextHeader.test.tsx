@@ -647,4 +647,67 @@ describe('ChatContextHeader', () => {
     expect(focusMatch).not.toBeNull();
     expect(Number(focusMatch![1])).toBeLessThanOrEqual(0);
   });
+
+  it('renders the stack entry beside the title without a parent breadcrumb', () => {
+    const view = mount({
+      stackEntry: <button data-testid="chat-header-session-stack">2/3</button>,
+    });
+
+    const line = view.querySelector(`.${styles.titleLine}`);
+    expect(line).not.toBeNull();
+    expect(
+      line?.querySelector('[data-testid="chat-header-session-stack"]'),
+    ).not.toBeNull();
+    expect(
+      line?.querySelector('[data-testid="chat-header-parent-session"]'),
+    ).toBeNull();
+    expect(line?.querySelector(`.${styles.breadcrumbSeparator}`)).toBeNull();
+    expect(line?.textContent).toContain('Session title');
+  });
+
+  it('keeps the parent breadcrumb first and the stack entry last', () => {
+    const view = mount({
+      parentSession: { label: 'Parent', onOpen: vi.fn() },
+      stackEntry: <button data-testid="chat-header-session-stack">2/3</button>,
+    });
+
+    const line = view.querySelector(`.${styles.titleLine}`)!;
+    const order = [...line.children].map((child) =>
+      child.getAttribute('data-testid') === 'chat-header-parent-session'
+        ? 'parent'
+        : child.getAttribute('data-testid') === 'chat-header-session-stack'
+          ? 'stack'
+          : child.className.includes(styles.breadcrumbSeparator)
+            ? 'separator'
+            : 'title',
+    );
+    expect(order).toEqual(['parent', 'separator', 'title', 'stack']);
+  });
+
+  it('renders the title bare when neither breadcrumb nor stack entry exists', () => {
+    const view = mount();
+
+    expect(view.querySelector(`.${styles.titleLine}`)).toBeNull();
+    expect(view.textContent).toContain('Session title');
+  });
+
+  it('gives the stack pill the same touch target as the parent breadcrumb', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const postcss = (await import('postcss')).default;
+    const css = readFileSync(
+      resolve(__dirname, 'ChatContextHeader.module.css'),
+      'utf8',
+    );
+    const root = postcss.parse(css);
+    const coarse: string[] = [];
+    root.walkAtRules('media', (rule) => {
+      if (!rule.params.includes('pointer: coarse')) return;
+      rule.walkRules((child) => {
+        if (child.selector.includes('.stackEntry'))
+          coarse.push(child.toString());
+      });
+    });
+    expect(coarse.join('\n')).toMatch(/min-height:\s*32px/);
+  });
 });

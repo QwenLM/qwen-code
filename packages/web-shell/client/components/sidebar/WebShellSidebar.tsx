@@ -147,8 +147,10 @@ import {
   SessionTreeToggleButton,
   buildSessionTreeSection,
   useParentSessionDetails,
+  useSessionStackDetails,
   useSidebarSessionTree,
 } from './SessionTreeControls';
+import type { SessionStackInfo } from './session-stack';
 import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
 import {
   moveWorkspace,
@@ -356,6 +358,7 @@ interface ActionSheetTarget {
   };
   workspaceLabel?: string;
   childSessionCount?: number;
+  stack?: SessionStackInfo;
   returnFocusEl?: HTMLElement | null;
 }
 
@@ -6533,6 +6536,14 @@ export function WebShellSidebar({
     onOpenSession: handleLoadSession,
   });
 
+  const getSessionStackDetails = useSessionStackDetails({
+    knownSessions: sessions,
+    untitledLabel: t('sidebar.untitledSession'),
+    resolveWorkspaceScope: resolveSessionWorkspaceScope,
+    lockedWorkspaceCwd,
+    onOpenSession: handleLoadSession,
+  });
+
   const renderSessionRow = useCallback(
     (
       session: DaemonSessionSummary,
@@ -6598,6 +6609,26 @@ export function WebShellSidebar({
         session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
       const worktreeLabel =
         session.worktree?.branch || session.worktree?.slug || undefined;
+      // Only child rows carry the pill: a stack marker must never add an
+      // indent level or a second line to a phone row that has none.
+      const stackInfo = tree?.depth === 1 ? tree.stack : undefined;
+      const stackPositionLabel = stackInfo
+        ? t('sidebar.sessionStackPosition', {
+            position: stackInfo.stackPosition,
+            count: stackInfo.stackSize,
+          })
+        : undefined;
+      const stackMarker = stackInfo ? (
+        <span
+          className={styles.sessionStackBadge}
+          data-web-shell-session-stack={`${stackInfo.stackPosition}/${stackInfo.stackSize}`}
+          role="img"
+          aria-label={stackPositionLabel}
+          title={stackPositionLabel}
+        >
+          {stackInfo.stackPosition}/{stackInfo.stackSize}
+        </span>
+      ) : null;
       const prBadge = (
         <SessionPrBadge
           prs={session.prs ?? []}
@@ -6644,6 +6675,12 @@ export function WebShellSidebar({
                 detailsReadOnly,
               )}
               childSessionCount={tree?.childCount || undefined}
+              stack={getSessionStackDetails(
+                session,
+                tree?.stack,
+                resolvedCwd,
+                detailsReadOnly,
+              )}
               label={label}
               time={time}
               completedUnread={completedUnread}
@@ -7085,6 +7122,7 @@ export function WebShellSidebar({
               ? t('sidebar.noWorkspace')
               : undefined,
           childSessionCount: tree?.childCount || undefined,
+          stack: tree?.stack,
           returnFocusEl: triggerEl ?? null,
         });
       };
@@ -7272,6 +7310,7 @@ export function WebShellSidebar({
                 backgroundRunningLabel={t('background.running')}
                 gitIcon={gitIcon}
                 worktreeLabel={worktreeLabel}
+                stackMarker={stackMarker}
                 actionsContent={
                   <>
                     {useActionSheet && touchActionSheetAvailable && (
@@ -7674,6 +7713,7 @@ export function WebShellSidebar({
       sessionSort,
       buildAutofixMenuActions,
       getParentSessionDetails,
+      getSessionStackDetails,
       language,
       t,
     ],
@@ -9251,6 +9291,12 @@ export function WebShellSidebar({
       readOnly: sheetReadOnly,
       parentSession: getParentSessionDetails(session, sheetCwd, sheetReadOnly),
       childSessionCount: actionSheetTarget.childSessionCount,
+      stack: getSessionStackDetails(
+        session,
+        actionSheetTarget.stack,
+        sheetCwd,
+        sheetReadOnly,
+      ),
       // Mirror the desktop details popover: the starting spinner outranks run
       // dots, not actionable approval/question cues.
       statusLabel:
@@ -9460,6 +9506,7 @@ export function WebShellSidebar({
           workspaceLabel={actionSheetModel?.workspaceLabel}
           parentSession={actionSheetModel?.parentSession}
           childSessionCount={actionSheetModel?.childSessionCount}
+          stack={actionSheetModel?.stack}
           readOnly={actionSheetModel?.readOnly}
           showDetails={sessionActionItems.has('details')}
           actions={actionSheetModel?.items ?? []}

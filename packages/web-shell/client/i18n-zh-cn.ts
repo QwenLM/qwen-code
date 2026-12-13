@@ -2851,6 +2851,9 @@ export const ZH: Messages = {
   'sidebar.subSessions': (v) => `${v?.['count'] ?? 0} 个子会话`,
   'sidebar.parentSession': '父会话',
   'sidebar.parentSessionNamed': (v) => `父会话：${v?.['name'] ?? ''}`,
+  'sidebar.sessionStackPosition': (v) =>
+    `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.sessionStackCurrent': '当前',
   'sidebar.subSessionStatusError': '出错',
   'sidebar.collapseProject': '收起工作区',
   'sidebar.expandProject': '展开工作区',
@@ -4421,6 +4424,7 @@ export const ZH: Messages = {
   'chat.scrollToBottom': '回到底部',
   'chatHeader.toggleEnvironment': '切换环境信息',
   'chatHeader.backToParentSession': (v) => `返回父会话：${v?.['name'] ?? ''}`,
+  'chatHeader.openStackUpstream': (v) => `打开上游会话：${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': '切换右侧扩展区',
   'chatHeader.openArtifacts': (v) => `产物（${v?.count ?? 0}）`,
   'chatHeader.openScheduledTasks': (v) => `定时任务（${v?.count ?? 0}）`,

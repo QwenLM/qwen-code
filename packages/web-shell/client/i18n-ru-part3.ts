@@ -1004,6 +1004,9 @@ export const RU_PART3: Record<
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'подсессия', 'подсессии', 'подсессий')}`,
   'sidebar.parentSession': 'Родительская сессия',
   'sidebar.parentSessionNamed': (v) => `Родительская: ${v?.['name'] ?? ''}`,
+  'sidebar.sessionStackPosition': (v) =>
+    `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.sessionStackCurrent': 'текущая',
   'sidebar.subSessionStatusError': 'Ошибка',
   'sidebar.collapseProject': 'Свернуть рабочую область',
   'sidebar.expandProject': 'Развернуть рабочую область',
