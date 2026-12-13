@@ -326,17 +326,26 @@ pure protocol values; the SDK keeps thin re-exports at the old paths.
   because the neutral package builds before the SDK in dependency order.
 - The two client-facing session-PR fetchers stay in the SDK; only pure guards
   move.
-- Workspace links use `link:` — under `node-linker=hoisted`, `file:` deps are
+- Workspace links use `link:` in `devDependencies` (not runtime
+  `dependencies`, because `@qwen-code/sdk-protocol` is `private: true` and
+  inlined at build time) — under `node-linker=hoisted`, `file:` deps are
   copied honoring `files`, which snapshots a stale dist of a new package.
-- The SDK dts bundler inlines the neutral package (`--external-inlines`); the
-  `daemon/transcript` public bundle still falls back to separate `.d.ts` files
-  (the pre-existing tolerated path) because neutral type-only back-references
-  to SDK wire types cannot be inlined into that bundle.
-- The document runtime budget is re-tracked to 2,198,751 measured bytes (+2,662
-  from re-export indirection), preserving the 713/1,713-byte margins.
-- Verification at `6856baa0cf02`: root build/typecheck green; web-shell union
-  29 files 623/623; boundary 6/6 (zero edges); routed+real+S1-container E2E and
-  the daemon trajectory regression re-run (see the verification report comment).
-- Residual: the Linux unit shard 1/2 red is main-inherited (#20179 changed
-  `ci-build-cache.mjs` without updating the `hosted-process-ci.test.js`
-  source-text guard), attributed only; mobile-webkit remains CI-owned.
+- Each SDK shim re-exports only its matching `@qwen-code/sdk-protocol/<module>`
+  subpath (no barrel pollution). The SDK build bundles `dist/index.d.ts` (with
+  `@qwen-code/sdk/daemon/types` mapped to source during bundling so no type
+  node collides) and `dist/daemon/transcript.d.ts` with `--external-inlines
+@qwen-code/sdk-protocol`, inlines protocol `.d.ts` bodies in place over the
+  SDK's shim `.d.ts` files (keeping a 1:1 `src/` ↔ `dist/` map for composite
+  project references), removes the temporary self-check tsconfig, and fails the
+  build if a post-emit `skipLibCheck: false` check fails or any emitted `.d.ts`
+  references `@qwen-code/sdk-protocol`. `projectHistoricalLifecycle` carries an explicit
+  return type from `@qwen-code/sdk/daemon` (type-only) so
+  `packages/web-shell/scripts/verify-publish-artifacts.mjs` passes with zero
+  repo-only declaration leaks.
+- The document runtime budget is re-tracked to 2,199,679 measured bytes on the
+  merged tree (`bc3de933c393`, neutral package re-exports + `turnSummaryNoRequests`),
+  preserving the 713/1,713-byte margins.
+- Verification & residuals are tracked per head in the PR's verification report
+  comment (full unit union, managed-host boundary 6/6, `verify-publish-artifacts`,
+  routed/real/S1-container Playwright E2E, and daemon trajectory regression;
+  mobile-webkit remains CI-owned).

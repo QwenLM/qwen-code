@@ -6,4 +6,4 @@
 
 // Moved to the neutral protocol package; kept as a re-export for existing SDK
 // callers.
-export * from '@qwen-code/sdk-protocol';
+export * from '@qwen-code/sdk-protocol/shellResult';

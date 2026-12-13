@@ -437,16 +437,29 @@ export function TrajectoryPanel({
     pendingGapRefresh.current = { revision: historyGapRevision, trajectory };
     refreshWindow();
   }, [historyGapRevision, trajectory, refreshWindow]);
-  const lastRefreshRevision = useRef(refreshRevision);
+  const lastRefreshRevision = useRef({
+    loader: loadPage,
+    revision: refreshRevision,
+  });
   useEffect(() => {
+    if (lastRefreshRevision.current.loader !== loadPage) {
+      lastRefreshRevision.current = {
+        loader: loadPage,
+        revision: refreshRevision,
+      };
+      return;
+    }
     if (refreshRevision === undefined) return;
     // A read that started before the settlement need not carry it, so the
     // revision stays unseen while loading and the refresh lands once idle.
     if (status === 'loading') return;
-    const previous = lastRefreshRevision.current;
-    lastRefreshRevision.current = refreshRevision;
+    const previous = lastRefreshRevision.current.revision;
+    lastRefreshRevision.current = {
+      loader: loadPage,
+      revision: refreshRevision,
+    };
     if (refreshRevision !== previous) refreshWindow();
-  }, [refreshRevision, status, refreshWindow]);
+  }, [loadPage, refreshRevision, status, refreshWindow]);
   const returnToLatest = useCallback(() => {
     if (!canRefresh) return;
     setFollowState({

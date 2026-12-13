@@ -2036,9 +2036,6 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.6)
-      '@qwen-code/sdk-protocol':
-        specifier: workspace:*
-        version: link:../sdk-protocol
       zod:
         specifier: ^4.6.6
         version: 4.6.6
@@ -2049,6 +2046,9 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      '@qwen-code/sdk-protocol':
+        specifier: workspace:*
+        version: link:../sdk-protocol
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.1

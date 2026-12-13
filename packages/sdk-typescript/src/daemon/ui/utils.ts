@@ -7,4 +7,4 @@
 // Moved to the neutral protocol package so the managed host can consume the
 // pure reducers without a daemon value-import edge; kept as a re-export for
 // existing SDK callers.
-export * from '@qwen-code/sdk-protocol';
+export * from '@qwen-code/sdk-protocol/ui/utils';

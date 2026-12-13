@@ -44,7 +44,8 @@
     "paths": {
       "@qwen-code/sdk/daemon/types": ["../sdk-typescript/src/daemon/types.ts"],
       // SDK shims pulled into this program re-export this package by name.
-      "@qwen-code/sdk-protocol": ["./src/index.ts"]
+      "@qwen-code/sdk-protocol": ["./src/index.ts"],
+      "@qwen-code/sdk-protocol/*": ["./src/*.ts"]
     }
   },
   "include": ["src/**/*.ts"],

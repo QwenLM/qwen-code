@@ -187,6 +187,15 @@ const server = http.createServer((req, res) => {
       if (cmd.action === 'unexpire') state.expired = false;
       if (cmd.action === 'retract') state.retracted = true;
       if (cmd.action === 'settle2') state.settled2 = true;
+      if (cmd.action === 'reset') {
+        for (const timer of state.timers) clearTimeout(timer);
+        state.timers = [];
+        state.expired = false;
+        state.retracted = false;
+        state.settled2 = false;
+        state.timelineStarted = false;
+        state.connections = 0;
+      }
       if (cmd.action === 'push') broadcastPush(cmd.frame);
       if (cmd.action === 'stats') json(200, { connections: state.connections });
       else json(200, { ok: true });

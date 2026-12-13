@@ -9,11 +9,11 @@ import type { DaemonSessionPrInfo, SessionMetadataResult } from './types.js';
 import {
   isDaemonSessionPrInfo,
   type SessionMetadataInput,
-} from '@qwen-code/sdk-protocol';
+} from '@qwen-code/sdk-protocol/session-pr';
 
 // The pure session-PR guards live in the neutral protocol package; only the
 // client-facing fetchers stay here.
-export * from '@qwen-code/sdk-protocol';
+export * from '@qwen-code/sdk-protocol/session-pr';
 
 /** Bind or rename the same session in its owning workspace. */
 export function updateWorkspaceSessionMetadata(

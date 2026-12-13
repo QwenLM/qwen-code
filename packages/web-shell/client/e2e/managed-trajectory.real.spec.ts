@@ -13,7 +13,7 @@ test.beforeAll(async () => {
     const res = await fetch('http://127.0.0.1:5194/__control', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'stats' }),
+      body: JSON.stringify({ action: 'reset' }),
     });
     if (!res.ok) test.skip(true, 'rig server not reachable on 5194');
   } catch {
@@ -45,6 +45,7 @@ test('real SSE live follow, settlement refresh, and foreign-session isolation', 
   const panel = page.getByTestId('trajectory-panel');
   await expect(panel).toContainText('Read note.txt and tell me what it says.');
   await expect(panel).toContainText('3.0s');
+  await expect(panel).not.toContainText('0 requests');
 
   // Live running tool arrives over the real SSE stream.
   const executions = panel.getByTestId('trajectory-executions');

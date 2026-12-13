@@ -2650,8 +2650,8 @@ export type DaemonStatus =
 export {
   DAEMON_ERROR_KINDS,
   parseDaemonBackgroundTurn,
-} from '@qwen-code/sdk-protocol';
-import type { DAEMON_ERROR_KINDS } from '@qwen-code/sdk-protocol';
+} from '@qwen-code/sdk-protocol/turns';
+import type { DAEMON_ERROR_KINDS } from '@qwen-code/sdk-protocol/turns';
 
 export type DaemonErrorKind = (typeof DAEMON_ERROR_KINDS)[number];
 

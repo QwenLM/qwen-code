@@ -263,15 +263,22 @@ managed-host 的 zero-daemon 棘轮（`chat-core/boundary.test.ts`）把任何�
 - 类型单源留 SDK；中性模块以 type-only 反引（运行时擦除、棘轮之外），经 tsconfig
   `paths` 解析——中性包在依赖序中先于 SDK 构建。
 - 两个面向 client 的 session-PR fetcher 留 SDK；只迁纯 guard。
-- workspace 链接用 `link:`——`node-linker=hoisted` 下 `file:` 依赖按 `files`
-  字段拷贝，会把新包的 dist 快照成陈旧副本。
-- SDK dts bundler 以 `--external-inlines` 内联中性包；`daemon/transcript` 公共
-  bundle 仍回退独立 `.d.ts`（既有容忍路径），因中性对 SDK wire 类型的 type-only
-  反引无法内联进该 bundle。
-- 文档运行时体积门 re-track 到实测 2,198,751 字节（重导出间接 +2,662），保留
+- workspace 链接以 `link:` 声明在 `devDependencies`（不进运行时
+  `dependencies`，因 `@qwen-code/sdk-protocol` 为 `private: true` 且构建期内联）
+  ——`node-linker=hoisted` 下 `file:` 依赖按 `files` 字段拷贝，会把新包的 dist
+  快照成陈旧副本。
+- SDK 各薄重导出仅按模块子路径重导出 `@qwen-code/sdk-protocol/<module>`（避免
+  barrel 污染）。SDK 构建用 `--external-inlines @qwen-code/sdk-protocol` 分别打包
+  `dist/index.d.ts`（打包期把 `@qwen-code/sdk/daemon/types` 映射回源码以消除重名
+  碰撞）与 `dist/daemon/transcript.d.ts`，将协议 `.d.ts` 正文原地内联覆盖各
+  SDK shim `.d.ts`（保持 `src/` ↔ `dist/` 1:1 映射以满足 composite 项目引用），
+  清理临时自检配置，并在发射后用 `skipLibCheck: false` 校验全部公开声明与零私
+  有包引用断言（任一失败即阻断构建）。
+  `projectHistoricalLifecycle` 显式标注来自 `@qwen-code/sdk/daemon` 的纯类型返回
+  值，使 `packages/web-shell/scripts/verify-publish-artifacts.mjs` 零泄漏通过。
+- 文档运行时体积门按合入 `bc3de933c393` 后的当前树（中性包重导出＋
+  `turnSummaryNoRequests` 文案）re-track 到实测 2,199,679 字节，保留
   713/1,713 字节余量。
-- `6856baa0cf02` 验证：整仓 build/typecheck 绿；web-shell 并集 29 文件 623/623；
-  boundary 6/6（零边）；路由+真实+S1 容器 E2E 与 daemon 轨迹回归复跑（见验证
-  报告评论）。
-- 残余：Linux unit shard 1/2 红为 main 继承（#20179 改 `ci-build-cache.mjs`
-  未同步 `hosted-process-ci.test.js` 源码文本守卫），只归因；mobile-webkit 归 CI。
+- 逐 head 验证矩阵与残余项见 PR 验证报告评论（全量单测并集、managed-host 边界
+  6/6、`verify-publish-artifacts`、路由/真实/S1 容器 Playwright E2E 及 daemon 轨迹
+  回归；mobile-webkit 仍由 CI 承担）。
