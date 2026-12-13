@@ -243,6 +243,10 @@ export function ManagedRightPanel({
     // task must compose, not resurrect the first closed tab.
     const current = tabsRef.current;
     const index = current.findIndex((tab) => tab.id === tabId);
+    // A second close of the same tab in one task (double click) must be a
+    // no-op: the mirror no longer holds it, and a -1 index would otherwise
+    // pick a bogus fallback instead of leaving the first close's neighbour.
+    if (index === -1) return;
     const next = current.filter((tab) => tab.id !== tabId);
     tabsRef.current = next;
     tabRecencyRef.current.delete(tabId);

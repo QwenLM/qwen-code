@@ -632,6 +632,28 @@ describe('ManagedRightPanel', () => {
     expect(selected?.textContent?.endsWith('item-5')).toBe(true);
   });
 
+  it('ignores a second close of the same tab dispatched in the same task', async () => {
+    for (let i = 1; i <= 3; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    const close3 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-3"]',
+    )!;
+    await act(async () => {
+      close3.click();
+      close3.click();
+      await flush();
+    });
+    const names = [...document.body.querySelectorAll('[role="tab"]')].map(
+      (tab) => tab.textContent ?? '',
+    );
+    expect(names.some((name) => name.endsWith('item-3'))).toBe(false);
+    const selected = document.body.querySelector(
+      '[role="tab"][aria-selected="true"]',
+    );
+    expect(selected?.textContent?.endsWith('item-2')).toBe(true);
+  });
+
   it('resets drawer fullscreen when transitioning back to docked', async () => {
     await render('session-1', undefined, 1, true);
     const fullscreenButton = buttonByName('Fullscreen');
