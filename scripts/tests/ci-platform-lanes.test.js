@@ -26,7 +26,7 @@
 // carried this change; the classifier script and its tests were left in
 // place so that stays a revert.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -1701,6 +1701,33 @@ describe('post-merge push lane', () => {
     }
   });
 
+  it.each([
+    [
+      'Check package boundaries',
+      [
+        'check:desktop-isolation',
+        'check:tui-dep-direction',
+        'check:serve-boundary',
+      ],
+    ],
+    ['Run shellcheck and yamllint', ['--shellcheck', '--yamllint']],
+  ])('joins every check in %s and propagates any failure', (name, commands) => {
+    const { run } = stepOf('lint_and_static', name);
+    for (const failed of ['', ...commands]) {
+      const script = `npm() { echo "$2"; test "$2" != "$failed"; }
+node() { npm run "$2"; }
+${run}`;
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+        env: { ...process.env, failed },
+        encoding: 'utf8',
+      });
+      expect(result.stdout.trim().split('\n').sort()).toEqual(
+        [...commands].sort(),
+      );
+      expect(result.status, result.stderr).toBe(failed ? 1 : 0);
+    }
+  });
+
   it('keeps the moved lint/static payload present, gated, and out of test', () => {
     // The shared-prelude equality above only sees the name INTERSECTION; the
     // lint/static steps — the payload this job exists to run — were pinned
@@ -1719,14 +1746,11 @@ describe('post-merge push lane', () => {
       ratchetStep,
       'Audit critical runtime dependencies',
       'Check lockfile',
-      'Check desktop workspace isolation',
-      'Check TUI dependency direction',
-      'Check serve package boundary',
+      'Check package boundaries',
       'Install linters',
       'Run ESLint',
       'Run actionlint',
-      'Run shellcheck',
-      'Run yamllint',
+      'Run shellcheck and yamllint',
       'Run Prettier',
       'Run sensitive keyword linter',
       'Run i18n check',
@@ -1864,14 +1888,11 @@ describe('post-merge push lane', () => {
       [ratchetStep]: 'node scripts/ts-file-size-ratchet.mjs',
       'Audit critical runtime dependencies': 'npm run audit:runtime:critical',
       'Check lockfile': 'npm run check:lockfile',
-      'Check desktop workspace isolation': 'npm run check:desktop-isolation',
-      'Check TUI dependency direction': 'npm run check:tui-dep-direction',
-      'Check serve package boundary': 'npm run check:serve-boundary',
+      'Check package boundaries': 'npm run check:serve-boundary &',
       'Install linters': 'node scripts/lint.js --setup',
       'Run ESLint': 'node scripts/lint.js --eslint',
       'Run actionlint': 'node scripts/lint.js --actionlint',
-      'Run shellcheck': 'node scripts/lint.js --shellcheck',
-      'Run yamllint': 'node scripts/lint.js --yamllint',
+      'Run shellcheck and yamllint': 'node scripts/lint.js --shellcheck &',
       'Run Prettier': 'node scripts/lint.js --prettier',
       'Run sensitive keyword linter':
         'node scripts/lint.js --sensitive-keywords',
@@ -1889,7 +1910,7 @@ describe('post-merge push lane', () => {
     ).toEqual([...FULL_PAYLOAD].sort());
     // Whole literal, not the `ci_profile == 'full'` substring filtered above:
     // an appended `&&` clause still matches that substring while dropping the
-    // step from the unattended post-merge lane. Fourteen gates are identical;
+    // step from the unattended post-merge lane. Most gates are identical;
     // Run Prettier also runs on docs_only and github_ci_only, because the
     // post-merge push lint checks every file with the lockfile's Prettier and
     // a profile that skips this lane lets a formatting-only break merge green
