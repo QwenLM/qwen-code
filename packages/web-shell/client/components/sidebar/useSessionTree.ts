@@ -32,10 +32,10 @@ export interface UseSessionTreeOptions {
 /**
  * Expansion state for the sidebar's session tree, persisted per surface
  * (`storageId` is the workspace's sidebar storage id). Search results and the
- * currently open child session temporarily expand their parent without writing
- * to storage; manually collapsing an auto-expanded parent holds until the
- * active session changes, and collapsing a search-forced parent holds for the
- * current search hit set only, so the click never persists expansion.
+ * currently open child session temporarily expand their parent without adding
+ * it to storage; a stored parent still loses its stored entry on collapse.
+ * Collapsing an active child's parent holds until the active session changes,
+ * while a search-forced dismissal holds only for the current search hit set.
  */
 export function useSessionTree(
   storageId: string,

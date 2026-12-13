@@ -60,6 +60,15 @@ describe('App conversation header PR entry', () => {
       kind: 'live',
     };
     mockConnection.workspaceCwd = workspaceCwd;
+    const connectionOnlyWorkspace: DaemonWorkspaceCapability = {
+      id: '/tmp/connection-only',
+      cwd: '/tmp/connection-only',
+      primary: true,
+      trusted: true,
+    };
+    Object.assign(mockConnection.capabilities, {
+      workspaces: [connectionOnlyWorkspace],
+    });
     mockWorkspace.capabilities = {
       workspaceCwd,
       workspaces: [
@@ -106,6 +115,17 @@ describe('App conversation header PR entry', () => {
             ),
         ).toBe(true);
       });
+      expect(
+        vi
+          .mocked(resolveParentNavigationWorkspaceFacts)
+          .mock.calls.some(
+            ([options]) =>
+              options.workspaceCapabilities === mockWorkspace.capabilities &&
+              options.connectionCapabilities === mockConnection.capabilities &&
+              options.workspaces === mockWorkspace.capabilities.workspaces &&
+              !options.workspaces?.includes(connectionOnlyWorkspace),
+          ),
+      ).toBe(true);
       await vi.waitFor(() => {
         expect(
           view.container.querySelector<HTMLButtonElement>(

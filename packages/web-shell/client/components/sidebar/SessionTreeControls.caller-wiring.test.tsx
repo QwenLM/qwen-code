@@ -47,6 +47,17 @@ const scope: SidebarConnectionCapabilities = {
   workspaceCwd: primary.cwd,
   features: [],
 };
+const connectionScope: SidebarConnectionCapabilities = {
+  ...scope,
+  workspaces: [
+    {
+      ...primary,
+      id: '/tmp/connection-primary',
+      cwd: '/tmp/connection-primary',
+    },
+    live,
+  ],
+};
 const emptyLiveStateCoverage: WorkspaceLiveStateCoverage = {
   version: 0,
   isEnabled: () => false,
@@ -87,9 +98,19 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogQueries: mocks.useSessionCatalogQueries,
   useSessionCatalogQuery: (
     client: typeof mocks.workspace.client,
-    query: { workspaceCwd: string; options?: Record<string, unknown> },
+    query:
+      | { workspaceCwd: string; options?: Record<string, unknown> }
+      | undefined,
     options: { autoLoad?: boolean; enabled?: boolean },
-  ) => useSidebarSessionCatalogQuery(client, query, options),
+  ) =>
+    useSidebarSessionCatalogQuery(
+      client,
+      query ?? { workspaceCwd: primary.cwd },
+      {
+        ...options,
+        enabled: options.enabled && query !== undefined,
+      },
+    ),
 }));
 
 const { WebShellSidebar } = await import('./WebShellSidebar');
@@ -113,23 +134,26 @@ function mount(element: React.ReactNode): void {
   });
 }
 
-function expectLiveDelegation(connection: 'none' | 'scope'): void {
+function expectLiveDelegation(
+  connection: SidebarConnectionCapabilities | undefined,
+  workspaces: SidebarConnectionCapabilities['workspaces'],
+): void {
   const helper = vi.mocked(resolveParentNavigationWorkspaceFacts);
-  const callIndex = helper.mock.calls.findIndex(
-    ([options]) =>
-      options.workspaces?.includes(live) &&
-      options.workspaceCapabilities?.workspaces?.includes(live),
-  );
-  expect(callIndex).toBeGreaterThanOrEqual(0);
-  const options = helper.mock.calls[callIndex]?.[0];
-  expect(options?.connectionCapabilities).toBe(
-    connection === 'scope' ? scope : undefined,
-  );
+  const options = helper.mock.calls.find(([input]) =>
+    input.workspaces?.includes(live),
+  )?.[0];
+  expect(options).toBeDefined();
+  expect(options?.workspaces).toBe(workspaces);
+  expect(options?.connectionCapabilities).toBe(connection);
   expect(options?.workspaceCapabilities).toBe(scope);
   expect(options?.connectionWorkspaceCwd).toBe(primary.cwd);
-  expect(helper.mock.results[callIndex]?.value).toMatchObject({
+  expect(
+    helper.mock.results[
+      helper.mock.calls.findIndex(([input]) => input === options)
+    ]?.value,
+  ).toMatchObject({
     workspaceCatalogAdvertised: true,
-    primaryWorkspaceCwd: primary.cwd,
+    primaryWorkspaceCwd: workspaces?.find((entry) => entry.primary)?.cwd,
   });
 }
 
@@ -148,7 +172,7 @@ afterEach(() => {
 
 describe('parent-navigation caller delegation', () => {
   it('passes the complete workspace facts from the real sidebar to the helper', async () => {
-    mocks.connection.capabilities = undefined;
+    mocks.connection.capabilities = connectionScope;
     vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
     mount(
       <WebShellSidebar
@@ -170,13 +194,26 @@ describe('parent-navigation caller delegation', () => {
         onError={() => {}}
       />,
     );
-    await vi.waitFor(() => expectLiveDelegation('none'));
+    await vi.waitFor(() =>
+      expectLiveDelegation(connectionScope, scope.workspaces),
+    );
   });
 
   it('passes the complete workspace facts from the real overview to the helper', async () => {
-    mocks.connection.capabilities = scope;
+    mocks.connection.capabilities = connectionScope;
+    mocks.active.sessions.push({
+      sessionId: 'session-current',
+      workspaceCwd: primary.cwd,
+      displayName: 'Loaded overview session',
+    });
     vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
     mount(<SessionOverviewPanel onOpenSession={() => {}} />);
-    await vi.waitFor(() => expectLiveDelegation('scope'));
+    await vi.waitFor(() =>
+      expectLiveDelegation(connectionScope, connectionScope.workspaces),
+    );
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain('Loaded overview session'),
+    );
+    expect(container.textContent).not.toContain('Failed to load sessions');
   });
 });

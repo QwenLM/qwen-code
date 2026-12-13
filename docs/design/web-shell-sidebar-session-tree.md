@@ -328,8 +328,9 @@ an exact count if the daemon ever exposes a child total per summary.
   and excludes the roots kept behind `Show more`.
 - Repeated cached parent lookups read zero session rows from cached pages and
   only walk the number of cached page entries to validate the index; a replaced
-  snapshot yields the latest row, an evicted entry no longer yields its
-  sessions, and a workspace first cached later resolves its rows correctly.
+  snapshot yields the latest row, an evicted entry releases the old index
+  before subsequent lookups stop yielding its sessions, and a workspace first
+  cached later resolves its rows correctly.
 - Viewing a child session shows a clickable parent breadcrumb in
   `ChatContextHeader` (and lineage info in session details/action sheet) that
   navigates back to the parent session.
