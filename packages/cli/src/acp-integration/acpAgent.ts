@@ -11904,6 +11904,8 @@ class QwenAgent implements Agent {
         try {
           // A tightening change asks a turn that cannot be revalidated to
           // cancel, so the idle-only reload paths below reach it.
+          // A passive loop wakeup also counts as non-idle. With no turn to
+          // cancel, allSettled absorbs the rejection and the wakeup stays armed.
           if (
             params['tightening'] === true &&
             params['subscriptionSignedOut'] !== true

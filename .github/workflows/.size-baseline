@@ -22,6 +22,7 @@
 11494 build-and-publish-image.yml
 60307 cd-cua-driver.yml
 2222 cd-mobile-mcp.yml
+899 ci-weekly-report.yml
 229712 ci.yml
 4193 codeql.yml
 9389 comment-attachment-guard.yml
