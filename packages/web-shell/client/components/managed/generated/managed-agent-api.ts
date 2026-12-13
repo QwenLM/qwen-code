@@ -50,6 +50,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/acp/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Mint a short-lived, single-use ticket that a browser offers on the GET /acp WebSocket upgrade via Sec-WebSocket-Protocol (qwen-ws, qwen-bearer.<ticket>). The request travels the normal authenticated WebShell surface and binds the ticket to the authenticated tenant and actor; the upgrade itself consumes the ticket once and never echoes the bearer subprotocol. */
+        post: operations["webShellAcpTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/terminal-ticket": {
         parameters: {
             query?: never;
@@ -1761,6 +1778,11 @@ export interface components {
             /** Format: int64 */
             expiresInSeconds: number;
         };
+        WebShellAcpTicket: {
+            ticket: string;
+            /** Format: int64 */
+            expiresInSeconds: number;
+        };
         WebShellTranscriptRequest: {
             /** Format: uuid */
             sessionId: string;
@@ -2802,13 +2824,28 @@ export interface components {
             sha256: string;
         };
         WebShellToolDetails: {
-            /** @description Allowlisted display arguments, or null when unavailable or larger than 4 KiB. */
+            /** @description Recorded arguments: allowlisted display fields for ReadFile and Shell, the recorded argument object for other tools. Null when unavailable or larger than 4 KiB; inputStatus says which. */
             input: {
                 [key: string]: unknown;
             } | null;
-            /** @description Recorded text or error, bounded to 8 KiB and 200 lines; null means unavailable, an empty string means recorded empty output. */
+            /**
+             * @description available: input holds the recorded arguments. too_large: the call was found but its display arguments exceed 4 KiB. unavailable: no matching call with object arguments in the bounded history.
+             * @enum {string}
+             */
+            inputStatus: "available" | "too_large" | "unavailable";
+            /** @description Recorded text or error, bounded to 8 KiB and 200 lines; null means no text was recorded, an empty string means recorded empty output. */
             output: string | null;
+            /** @description Recorded error text alone, bounded to 8 KiB and 200 lines; null when the result recorded no error text. Older clients read the same text in output. */
+            error: string | null;
+            /** @description output or error was shortened here, or the recorded result reports upstream shortening. */
             truncated: boolean;
+            /**
+             * @description available: a matching result was recorded. omitted: the result was recorded with its output omitted for size; output and error hold only what was recorded, such as the omission notice. unavailable: no matching result in the bounded history.
+             * @enum {string}
+             */
+            resultStatus: "available" | "omitted" | "unavailable";
+            /** @description The recorded result carried media or file parts, which this route never returns. */
+            mediaOmitted: boolean;
             /** @description Validated saved Shell display, when available. Text fields share an 8 KiB/200-line budget; directory and output-file paths share an 8 KiB UTF-8 budget. Legacy text remains in output. */
             shellResult?: components["schemas"]["WebShellShellResult"];
         };
@@ -4370,6 +4407,30 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    webShellAcpTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Single-use ACP WebSocket upgrade ticket and its lifetime in seconds. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellAcpTicket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     webShellTerminalTicket: {
         parameters: {
             query?: never;
@@ -5734,7 +5795,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Bounded saved ReadFile/Shell input and text output, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch. */
+            /** @description Bounded saved input, output and error text of any recorded tool call, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch. */
             200: {
                 headers: {
                     "Cache-Control"?: "private, no-store";
