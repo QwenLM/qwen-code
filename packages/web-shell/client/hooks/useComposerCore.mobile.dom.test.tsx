@@ -1676,6 +1676,131 @@ describe('touch editing-row keys', () => {
     }
   });
 
+  it('reuses one layout read per focused vertical press across cache misses and hits', async () => {
+    mockTouchDevice();
+    await mount();
+    const el = textarea();
+    typeText('abcdefgh\nijklmnop\nqrstuvwx');
+    el.style.width = '300px';
+    el.style.paddingTop = '0px';
+    el.style.fontSize = '16px';
+    el.style.lineHeight = '20px';
+    Object.defineProperty(el, 'clientWidth', {
+      configurable: true,
+      value: 300,
+    });
+    el.focus();
+    el.setSelectionRange(2, 2);
+
+    const styleSpy = vi.spyOn(window, 'getComputedStyle');
+    const styleCallsFor = () =>
+      styleSpy.mock.calls.filter(([node]) => node === el).length;
+    try {
+      // Cold mirror cache (miss): 1 computed-style read for the entire press.
+      styleSpy.mockClear();
+      act(() => latest!.pressEditingKey('down'));
+      expect(el.selectionStart).toBe(11);
+      expect(styleCallsFor()).toBe(1);
+      const firstMirror = document.querySelector<HTMLElement>(
+        '[data-web-shell-caret-mirror]',
+      );
+      expect(firstMirror).not.toBeNull();
+
+      // Warm mirror cache (hit): still 1 read and reuses the same mirror node.
+      styleSpy.mockClear();
+      act(() => latest!.pressEditingKey('down'));
+      expect(el.selectionStart).toBe(20);
+      expect(styleCallsFor()).toBe(1);
+      expect(
+        document.querySelector<HTMLElement>('[data-web-shell-caret-mirror]'),
+      ).toBe(firstMirror);
+
+      // Layout change invalidates the cache while still reading style once.
+      el.style.fontSize = '20px';
+      styleSpy.mockClear();
+      act(() => latest!.pressEditingKey('up'));
+      expect(el.selectionStart).toBe(11);
+      expect(styleCallsFor()).toBe(1);
+      const rebuiltMirror = document.querySelector<HTMLElement>(
+        '[data-web-shell-caret-mirror]',
+      );
+      expect(rebuiltMirror).not.toBe(firstMirror);
+      expect(rebuiltMirror?.style.fontSize).toBe('20px');
+    } finally {
+      styleSpy.mockRestore();
+    }
+  });
+
+  it('re-measures post-focus layout when an unfocused textarea changes styles on focus', async () => {
+    mockTouchDevice();
+    await mount();
+    const el = textarea();
+    typeText('aa\nbb\ncc\ndd\nee');
+    el.style.width = '300px';
+    el.style.paddingTop = '0px';
+    el.style.fontSize = '16px';
+    el.style.lineHeight = '20px';
+    Object.defineProperty(el, 'clientWidth', {
+      configurable: true,
+      value: 300,
+    });
+    Object.defineProperty(el, 'clientHeight', {
+      configurable: true,
+      value: 40,
+    });
+    el.scrollTop = 0;
+
+    const rectSpy = vi
+      .spyOn(Range.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: Range) {
+        const lineHeight = Number.parseFloat(
+          this.startContainer.parentElement?.style.lineHeight ?? '20',
+        );
+        const text = this.startContainer.textContent ?? '';
+        const row = text.slice(0, this.startOffset).split('\n').length - 1;
+        return { top: row * lineHeight } as DOMRect;
+      });
+    const onFocus = () => {
+      el.style.fontSize = '24px';
+      el.style.lineHeight = '32px';
+    };
+    el.addEventListener('focus', onFocus);
+    const styleSpy = vi.spyOn(window, 'getComputedStyle');
+    const styleCallsFor = () =>
+      styleSpy.mock.calls.filter(([node]) => node === el).length;
+    try {
+      el.setSelectionRange(6, 6);
+      el.blur();
+      expect(document.activeElement).not.toBe(el);
+
+      styleSpy.mockClear();
+      act(() => latest!.pressEditingKey('down'));
+      expect(el.selectionStart).toBe(9);
+      // Pre-focus measurement + post-focus revealCaret measurement.
+      expect(styleCallsFor()).toBe(2);
+      const postFocusMirror = document.querySelector<HTMLElement>(
+        '[data-web-shell-caret-mirror]',
+      );
+      expect(postFocusMirror?.style.fontSize).toBe('24px');
+      expect(postFocusMirror?.style.lineHeight).toBe('32px');
+      // Row 3 at 32px lineHeight: top 96, bottom 128, clientHeight 40 => 88.
+      expect(el.scrollTop).toBe(88);
+
+      // Subsequent press is already focused: drops to 1 read and reuses mirror.
+      styleSpy.mockClear();
+      act(() => latest!.pressEditingKey('down'));
+      expect(el.selectionStart).toBe(12);
+      expect(styleCallsFor()).toBe(1);
+      expect(
+        document.querySelector<HTMLElement>('[data-web-shell-caret-mirror]'),
+      ).toBe(postFocusMirror);
+    } finally {
+      el.removeEventListener('focus', onFocus);
+      styleSpy.mockRestore();
+      rectSpy.mockRestore();
+    }
+  });
+
   it('discards the measurement mirror when the composer unmounts', async () => {
     mockTouchDevice();
     await mount();
