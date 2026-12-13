@@ -12,6 +12,7 @@ import {
   cpSync,
   readFileSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,7 +80,39 @@ try {
     'Could not bundle type definitions, keeping separate .d.ts files',
     error.message,
   );
+  // The bundler writes its output before self-checking, so a failed check
+  // leaves a partial declaration behind. Re-emit the tsc declarations over
+  // it: the fallback must ship resolvable types, not the broken bundle.
+  // Self-imports through the exports map resolve to dist declarations, so a
+  // forced re-emit over an existing dist trips TS5055; start from clean dist.
+  rmSync(join(rootDir, 'dist'), { recursive: true, force: true });
+  execSync('tsc --build tsconfig.reference.json --force', {
+    stdio: 'inherit',
+    cwd: rootDir,
+  });
 }
+
+// A green exit code must not hide an unresolvable public declaration: check
+// the emitted files themselves with lib checks on (Finding 4, verify r13).
+writeFileSync(
+  join(rootDir, 'dist', 'tsconfig.selfcheck.json'),
+  JSON.stringify({
+    extends: '../tsconfig.build.json',
+    compilerOptions: {
+      noEmit: true,
+      emitDeclarationOnly: false,
+      composite: false,
+      skipLibCheck: false,
+      paths: {},
+    },
+    include: ['index.d.ts', 'daemon/transcript.d.ts'],
+    exclude: [],
+  }),
+);
+execSync('npx tsc -p dist/tsconfig.selfcheck.json', {
+  stdio: 'inherit',
+  cwd: rootDir,
+});
 
 assertTranscriptDeclaration(join(rootDir, 'dist', 'daemon', 'transcript.d.ts'));
 
