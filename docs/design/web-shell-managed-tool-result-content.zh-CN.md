@@ -97,12 +97,18 @@ prop 为可选；仅在提供时渲染关闭按钮。
 - 复制的恰是当前显示的、已解码净化的页文本。
 - 使用共享 `writeClipboardText` 工具（Clipboard API，非安全上下文回退到
   对话框感知的 `execCommand` 路径）。
-- 成功显示已复制标签（`trajectory.inspector.copied`）；失败在
-  `role="status"` 区域显示 `trajectory.inspector.copyFailed`，与 Daemon
-  轨迹检查器同键同模式。
-- 产物/页变化时递增的版本计数器丢弃迟到的剪贴板落定，镜像检查器的
-  `copyVersion` 守卫。卸载无需递增：React 忽略已卸载组件的状态更新，
-  迟到落定无处上屏。
+- 成功时按钮在共享 `useCopiedFlash` 窗口内闪现已复制标签
+  （`trajectory.inspector.copied`），并替换一个常驻 `role="status"` 区域
+  的文本；失败把同一区域替换为 `trajectory.inspector.copyFailed`。实时
+  区域只播报内容变化、不播报带文本的插入，因此区域常驻——与 Daemon
+  轨迹检查器同键同模式。开始新的复制会立即清除上一次反馈，镜像
+  `download()`。
+- 按钮以 `trajectory.detail.copySection` 加流角色（「Copy stdout」）作为
+  可访问名称与 title，与同一对话框内预览代码块的「Copy」区分，让辅助
+  技术能分辨两个复制目标。
+- 产物/页变化时递增的版本计数器丢弃迟到的剪贴板落定（无论成功或拒绝），
+  镜像检查器的 `copyVersion` 守卫。卸载无需递增：React 忽略已卸载组件
+  的状态更新，迟到落定无处上屏。
 - 加载中、尚无已加载页（字节读取失败时错误已上屏且 Copy 失效）与空
   （0 字节）产物时禁用；`can_read_content` 为 false 或产物不可用时
   从不渲染。
@@ -154,7 +160,9 @@ prop 为可选；仅在提供时渲染关闭按钮。
   关闭）、预览与 `ToolCallDetail` 的 parity（JSON 与纯文本渲染结构一致）、
   超过 4000 字符的不截断契约、净化、复制成功/失败/门控/重置、翻页后
   Copy 标签复原、产物页净化同时作用于显示与剪贴板，以及字节读取失败后
-  Copy 保持失效。
+  Copy 保持失效。评审跟进补充：服务端截断提示断言、同一常驻状态区域
+  播报两种结果、按流命名的可访问名称、迟到拒绝丢弃、闪现窗口后标签
+  复原（fake timers）、复制开始时清除陈旧反馈。
 - E2E（Playwright，真实 Chromium）：`managed-tool-content.spec.ts` 按现有
   `managed-usability.spec.ts` 的路由模式在网络层 mock Managed API，并带
   `@smoke` 标签使 PR smoke 分片执行它；转录 → 「查看输出」→ 面板，
@@ -163,7 +171,10 @@ prop 为可选；仅在提供时渲染关闭按钮。
 - 真实线路 E2E：`managed-tool-content-real-backend.spec.ts` 用真实本地
   `node:http` 服务提供 Managed API（socket 上真实的 Range、ETag 与
   If-Match 处理，无路由 mock），在真实浏览器驱动同一用户路径，证明
-  路由 mock 所编码的传输假设成立。
+  路由 mock 所编码的传输假设成立。两个 spec 经
+  `e2e/utils/managed-tool-content-fixtures.ts` 共享保存接缝、已保存字节
+  读回与打开面板助手；真实线路 spec 保留自己的 Range 响应器与剪贴板
+  写入间谍，它们的存在意义就是独立建模与观察传输层。
 - `npm run build`、`npm run typecheck`、`npm run bundle`、聚焦单测与新增
   用例，均在 Node 22（`.nvmrc`）下运行。
 
@@ -175,8 +186,10 @@ prop 为可选；仅在提供时渲染关闭按钮。
    关闭按钮。
 3. JSON 获准预览经与 Daemon 视图相同的 `ToolCallDetail` 结构完整渲染
    （无 4000 字符截断）、已净化。
-4. 产物页仅在内容访问获准时提供复制；已复制与失败反馈使用共享键；页变化
-   后的迟到落定被丢弃；尚无已加载页时 Copy 失效。
+4. 产物页仅在内容访问获准时提供复制；复制按钮带按流命名的可访问名称，
+   与预览复制区分；已复制/失败反馈用共享键替换同一常驻状态区域，已复制
+   标签在闪现窗口后复原；页变化后的迟到落定（成功或拒绝）被丢弃；尚无
+   已加载页时 Copy 失效。
 5. Daemon 行为不变、不修改 S1 独占文件或 i18n 文案目录；
    `tool-call-content.tsx` 仅 re-export 移出的视图，managed-host 边界守卫
    保持绿。

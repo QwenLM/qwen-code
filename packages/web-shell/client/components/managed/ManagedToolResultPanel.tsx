@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { ToolCallDetail } from '../artifacts/tool-call-detail';
@@ -266,6 +267,7 @@ export function ManagedArtifactContent({
   const [error, setError] = useState<unknown>();
   const [downloadError, setDownloadError] = useState<unknown>();
   const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>();
+  const [copied, flashCopied] = useCopiedFlash();
   const copyVersion = useRef(0);
   const cache = useRef(new Map<number, CachedPage>());
   const lifetime = useRef<AbortController | undefined>(undefined);
@@ -410,9 +412,13 @@ export function ManagedArtifactContent({
   }, [page, offset, artifact.byte_length]);
   const copyPage = async () => {
     const version = copyVersion.current;
+    setCopyStatus(undefined);
     try {
       await writeClipboardText(text);
-      if (version === copyVersion.current) setCopyStatus('copied');
+      if (version === copyVersion.current) {
+        setCopyStatus('copied');
+        flashCopied();
+      }
     } catch {
       if (version === copyVersion.current) setCopyStatus('failed');
     }
@@ -474,10 +480,16 @@ export function ManagedArtifactContent({
           <Button
             variant="outline"
             disabled={loading || !page || artifact.byte_length === 0}
+            aria-label={t('trajectory.detail.copySection', {
+              section: artifact.stream_role,
+            })}
+            title={t('trajectory.detail.copySection', {
+              section: artifact.stream_role,
+            })}
             onClick={() => void copyPage()}
           >
             {t(
-              copyStatus === 'copied'
+              copied && copyStatus === 'copied'
                 ? 'trajectory.inspector.copied'
                 : 'common.copy',
             )}
@@ -493,11 +505,17 @@ export function ManagedArtifactContent({
           )}
         </div>
       )}
-      {copyStatus === 'failed' && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {t('trajectory.inspector.copyFailed')}
-        </p>
-      )}
+      {/* Live regions announce content changes, not populated insertions;
+          keep the region mounted so both outcomes are read out, mirroring
+          the trajectory inspector. */}
+      <p role="status" className="text-xs text-muted-foreground">
+        {copyStatus &&
+          t(
+            copyStatus === 'copied'
+              ? 'trajectory.inspector.copied'
+              : 'trajectory.inspector.copyFailed',
+          )}
+      </p>
       {downloadError !== undefined && <ResultError error={downloadError} />}
     </section>
   );

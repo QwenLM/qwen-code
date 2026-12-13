@@ -1,3 +1,5 @@
+import { expect, type Page } from '@playwright/test';
+
 export const SESSION_ID = 'managed-s6-session';
 export const TURN_ID = 'turn-1';
 export const ITEM_ID = 'item-1';
@@ -161,4 +163,73 @@ export function managedApiResponse(
       nextCursor: null,
     };
   return undefined;
+}
+
+/**
+ * Headless Chromium has no native save picker; collect what the production
+ * download path writes through the host save seam.
+ */
+export async function installSaveSeam(page: Page) {
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>)['__s6Saved'] = [];
+    (window as unknown as Record<string, unknown>)['showSaveFilePicker'] =
+      async (options: { suggestedName: string }) => {
+        const chunks: number[] = [];
+        (
+          window as unknown as {
+            __s6Saved: { name: string; bytes: number[] }[];
+          }
+        ).__s6Saved.push({ name: options.suggestedName, bytes: chunks });
+        return {
+          createWritable: async () =>
+            new WritableStream<Uint8Array>({
+              write(chunk) {
+                chunks.push(...chunk);
+              },
+            }),
+        };
+      };
+  });
+}
+
+/**
+ * The save seam registers the file entry before the stream writes, so wait
+ * for the bytes themselves, not for the entry to exist.
+ */
+export async function readFirstSavedFile(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            __s6Saved: { name: string; bytes: number[] }[];
+          }
+        ).__s6Saved.reduce((total, file) => total + file.bytes.length, 0),
+      ),
+    )
+    .toBe(PAGE_BYTES.byteLength);
+  return page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __s6Saved: { name: string; bytes: number[] }[];
+        }
+      ).__s6Saved[0],
+  );
+}
+
+export async function openOutputPanel(page: Page, apiOrigin?: string) {
+  const api = apiOrigin ? `&api=${encodeURIComponent(apiOrigin)}` : '';
+  await page.goto(
+    `/e2e/fixtures/managed-tool-content.html?session=${SESSION_ID}&theme=light${api}`,
+  );
+  const toolHeader = page.getByRole('button', { name: 'Shell', exact: true });
+  await expect(toolHeader).toBeVisible();
+  await toolHeader.click();
+  const viewOutput = page.getByRole('button', { name: 'View output' });
+  await expect(viewOutput).toBeVisible();
+  await viewOutput.click();
+  const dialog = page.getByRole('dialog', { name: 'Outputs' });
+  await expect(dialog).toBeVisible();
+  return dialog;
 }

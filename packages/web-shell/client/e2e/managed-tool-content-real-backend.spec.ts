@@ -6,8 +6,10 @@ import {
   PAGE_BYTES,
   PAGE_TEXT,
   REVISION,
-  SESSION_ID,
+  installSaveSeam,
   managedApiResponse,
+  openOutputPanel,
+  readFirstSavedFile,
 } from './utils/managed-tool-content-fixtures';
 
 // Headless Chromium has no permission prompt for the local-network access
@@ -155,9 +157,9 @@ function startBackend(
   });
 }
 
-async function installSaveSeam(page: import('@playwright/test').Page) {
+/** Wire observation local to this spec: record every clipboard write. */
+async function installClipboardSpy(page: import('@playwright/test').Page) {
   await page.addInitScript(() => {
-    (window as unknown as Record<string, unknown>)['__s6Saved'] = [];
     (window as unknown as Record<string, unknown>)['__s6Writes'] = [];
     const clipboard = navigator.clipboard;
     if (clipboard) {
@@ -167,23 +169,6 @@ async function installSaveSeam(page: import('@playwright/test').Page) {
         return original(text);
       };
     }
-    (window as unknown as Record<string, unknown>)['showSaveFilePicker'] =
-      async (options: { suggestedName: string }) => {
-        const chunks: number[] = [];
-        (
-          window as unknown as {
-            __s6Saved: { name: string; bytes: number[] }[];
-          }
-        ).__s6Saved.push({ name: options.suggestedName, bytes: chunks });
-        return {
-          createWritable: async () =>
-            new WritableStream<Uint8Array>({
-              write(chunk) {
-                chunks.push(...chunk);
-              },
-            }),
-        };
-      };
   });
 }
 
@@ -204,25 +189,6 @@ async function relaxFixtureCsp(page: import('@playwright/test').Page) {
   );
 }
 
-async function openOutputPanel(
-  page: import('@playwright/test').Page,
-  origin: string,
-) {
-  await relaxFixtureCsp(page);
-  await page.goto(
-    `/e2e/fixtures/managed-tool-content.html?session=${SESSION_ID}&theme=light&api=${encodeURIComponent(origin)}`,
-  );
-  const toolHeader = page.getByRole('button', { name: 'Shell', exact: true });
-  await expect(toolHeader).toBeVisible();
-  await toolHeader.click();
-  const viewOutput = page.getByRole('button', { name: 'View output' });
-  await expect(viewOutput).toBeVisible();
-  await viewOutput.click();
-  const dialog = page.getByRole('dialog', { name: 'Outputs' });
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
 for (const width of [1280, 390]) {
   test(`real wire backend serves the unified output content at ${width}px`, async ({
     page,
@@ -236,10 +202,12 @@ for (const width of [1280, 390]) {
     );
     try {
       await installSaveSeam(page);
+      await installClipboardSpy(page);
       await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
         origin: baseURL!,
       });
       await page.setViewportSize({ width, height: 844 });
+      await relaxFixtureCsp(page);
       const dialog = await openOutputPanel(page, origin);
       await expect(page.getByRole('dialog')).toHaveCount(1);
 
@@ -251,32 +219,14 @@ for (const width of [1280, 390]) {
       await expect(stream.locator('[data-managed-output-bytes]')).toHaveText(
         PAGE_TEXT,
       );
-      await stream.getByRole('button', { name: 'Copy', exact: true }).click();
+      await stream
+        .getByRole('button', { name: 'Copy stdout', exact: true })
+        .click();
       await expect
         .poll(() => page.evaluate(() => navigator.clipboard.readText()))
         .toBe(PAGE_TEXT);
       await stream.getByRole('button', { name: 'Download' }).click();
-      // The save seam registers the file entry before the stream writes, so
-      // wait for the bytes themselves, not for the entry to exist.
-      await expect
-        .poll(() =>
-          page.evaluate(() =>
-            (
-              window as unknown as {
-                __s6Saved: { name: string; bytes: number[] }[];
-              }
-            ).__s6Saved.reduce((total, file) => total + file.bytes.length, 0),
-          ),
-        )
-        .toBe(PAGE_BYTES.byteLength);
-      const saved = await page.evaluate(
-        () =>
-          (
-            window as unknown as {
-              __s6Saved: { name: string; bytes: number[] }[];
-            }
-          ).__s6Saved[0],
-      );
+      const saved = await readFirstSavedFile(page);
       expect(saved.name).toBe(`stdout-${ARTIFACT_ID}.log`);
       expect(new Uint8Array(saved.bytes)).toEqual(PAGE_BYTES);
 
@@ -309,13 +259,14 @@ test('real wire backend: denied access never requests bytes', async ({
   );
   try {
     await page.setViewportSize({ width: 1280, height: 844 });
+    await relaxFixtureCsp(page);
     const dialog = await openOutputPanel(page, origin);
     const stream = dialog.locator('section[aria-label="stdout"]');
     await expect(stream).toContainText(
       'Original output is not available to your account.',
     );
     await expect(
-      stream.getByRole('button', { name: 'Copy', exact: true }),
+      stream.getByRole('button', { name: 'Copy stdout', exact: true }),
     ).toHaveCount(0);
     expect(log.ranges).toEqual([]);
     expect(log.contentStatus).toEqual([]);
@@ -334,10 +285,15 @@ test('real wire backend: a failed byte read leaves Copy inert', async ({
   );
   try {
     await installSaveSeam(page);
+    await installClipboardSpy(page);
     await page.setViewportSize({ width: 1280, height: 844 });
+    await relaxFixtureCsp(page);
     const dialog = await openOutputPanel(page, origin);
     const stream = dialog.locator('section[aria-label="stdout"]');
-    const copy = stream.getByRole('button', { name: 'Copy', exact: true });
+    const copy = stream.getByRole('button', {
+      name: 'Copy stdout',
+      exact: true,
+    });
     await expect(copy).toBeDisabled();
     await expect(stream).toContainText(
       'Original output is not available to your account.',

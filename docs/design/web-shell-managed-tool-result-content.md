@@ -118,13 +118,21 @@ shown only when content access is granted gains a copy button:
 - Copies exactly the decoded, sanitized page text currently displayed.
 - Uses the shared `writeClipboardText` utility (Clipboard API with the
   dialog-aware `execCommand` fallback for non-secure contexts).
-- Success shows the copied label (`trajectory.inspector.copied`); failure
-  shows `trajectory.inspector.copyFailed` in a `role="status"` region, the
-  same keys and pattern as the Daemon trajectory inspector.
+- Success flashes the copied label (`trajectory.inspector.copied`) on the
+  button for the shared `useCopiedFlash` window and swaps the text of a
+  permanently mounted `role="status"` region; failure swaps the same region
+  to `trajectory.inspector.copyFailed`. Live regions announce content
+  changes, not populated insertions, so the region stays mounted — the same
+  keys and pattern as the Daemon trajectory inspector. Starting a new copy
+  clears the previous feedback immediately, mirroring `download()`.
+- The button carries `trajectory.detail.copySection` with the stream role
+  ("Copy stdout") as its accessible name and title, distinct from the
+  preview code block's "Copy" in the same dialog, so assistive technology
+  can tell the two copy targets apart.
 - A version counter bumped on artifact/page change discards late clipboard
-  settlements, mirroring the inspector's `copyVersion` guard. Unmount needs
-  no bump: React ignores state updates on unmounted components, so a late
-  settlement cannot paint anywhere.
+  settlements — success and rejection alike — mirroring the inspector's
+  `copyVersion` guard. Unmount needs no bump: React ignores state updates on
+  unmounted components, so a late settlement cannot paint anywhere.
 - Disabled while loading, while no page is loaded (a failed byte read leaves
   the error surfaced and Copy inert), and for empty (0-byte) artifacts; never
   rendered when `can_read_content` is false or the artifact is unavailable.
@@ -188,7 +196,11 @@ shown only when content access is granted gains a copy button:
   no-cap contract beyond 4000 characters, sanitization, copy
   success/failure/gating/reset, the Copy label restoring after a page change,
   artifact-page sanitization reaching both display and clipboard, and Copy
-  staying inert after a failed byte read.
+  staying inert after a failed byte read. A review follow-up adds the
+  server-truncation notice assertion, one persistent status region
+  announcing both outcomes, the per-stream accessible name, late-rejection
+  discard, flash-window label decay (fake timers), and stale-feedback
+  clearing at copy start.
 - E2E (Playwright, real Chromium): `managed-tool-content.spec.ts` mocks the
   Managed API at the network layer following the existing
   `managed-usability.spec.ts` route pattern and is `@smoke`-tagged so the PR
@@ -200,7 +212,11 @@ shown only when content access is granted gains a copy button:
   Managed API from a real local `node:http` server (real Range, ETag and
   If-Match handling over the socket, no route mocks) and drives the same
   user path in a real browser, proving the transport assumptions the route
-  mocks encode.
+  mocks encode. Both specs share the save seam, the saved-bytes readback,
+  and the panel-opening helper through
+  `e2e/utils/managed-tool-content-fixtures.ts`; the real-wire spec keeps its
+  own Range responder and clipboard-write spy, which exist to model and
+  observe the transport independently.
 - `npm run build`, `npm run typecheck`, `npm run bundle`, focused unit tests,
   and the new spec on Node 22 (`.nvmrc`).
 
@@ -212,9 +228,12 @@ shown only when content access is granted gains a copy button:
    a close button when `onClose` is omitted.
 3. A JSON approved preview renders through the same `ToolCallDetail`
    structure as the Daemon view, fully (no 4000-character cut), sanitized.
-4. Artifact pages offer copy only when content access is granted; copied and
-   failed feedback use the shared keys; late settlements after page changes
-   are discarded; Copy is inert while no page is loaded.
+4. Artifact pages offer copy only when content access is granted; the copy
+   button carries a per-stream accessible name distinct from the preview
+   copy; copied/failed feedback swaps one persistent status region using the
+   shared keys and the copied label decays after the flash window; late
+   settlements (success or rejection) after page changes are discarded; Copy
+   is inert while no page is loaded.
 5. No Daemon behaviour change, no S1-owned file, and no i18n catalog is
    modified; `tool-call-content.tsx` only re-exports the moved view, and the
    managed-host boundary guard stays green.

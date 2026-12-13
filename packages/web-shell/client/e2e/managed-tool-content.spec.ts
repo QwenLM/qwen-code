@@ -4,8 +4,10 @@ import {
   PAGE_BYTES,
   PAGE_TEXT,
   REVISION,
-  SESSION_ID,
+  installSaveSeam,
   managedApiResponse,
+  openOutputPanel,
+  readFirstSavedFile,
 } from './utils/managed-tool-content-fixtures';
 
 async function setupScenario(
@@ -13,28 +15,7 @@ async function setupScenario(
   canReadContent: boolean,
 ) {
   const contentRequests: string[] = [];
-  await page.addInitScript(() => {
-    // The host save seam: headless Chromium has no native save picker, so
-    // collect what the production download path writes through it.
-    (window as unknown as Record<string, unknown>)['__s6Saved'] = [];
-    (window as unknown as Record<string, unknown>)['showSaveFilePicker'] =
-      async (options: { suggestedName: string }) => {
-        const chunks: number[] = [];
-        (
-          window as unknown as {
-            __s6Saved: { name: string; bytes: number[] }[];
-          }
-        ).__s6Saved.push({ name: options.suggestedName, bytes: chunks });
-        return {
-          createWritable: async () =>
-            new WritableStream<Uint8Array>({
-              write(chunk) {
-                chunks.push(...chunk);
-              },
-            }),
-        };
-      };
-  });
+  await installSaveSeam(page);
   await page.route('**/api/agent/web-shell/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/events/stream'))
@@ -83,21 +64,6 @@ async function setupScenario(
   return { contentRequests };
 }
 
-async function openOutputPanel(page: import('@playwright/test').Page) {
-  await page.goto(
-    `/e2e/fixtures/managed-tool-content.html?session=${SESSION_ID}&theme=light`,
-  );
-  const toolHeader = page.getByRole('button', { name: 'Shell', exact: true });
-  await expect(toolHeader).toBeVisible();
-  await toolHeader.click();
-  const viewOutput = page.getByRole('button', { name: 'View output' });
-  await expect(viewOutput).toBeVisible();
-  await viewOutput.click();
-  const dialog = page.getByRole('dialog', { name: 'Outputs' });
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
 for (const width of [1280, 390]) {
   test(`Managed output content shares the Daemon detail view at ${width}px @smoke`, async ({
     page,
@@ -132,7 +98,10 @@ for (const width of [1280, 390]) {
     await expect(stream).toContainText(
       `Bytes 0–${PAGE_BYTES.byteLength} of ${PAGE_BYTES.byteLength}`,
     );
-    const copyPage = stream.getByRole('button', { name: 'Copy', exact: true });
+    const copyPage = stream.getByRole('button', {
+      name: 'Copy stdout',
+      exact: true,
+    });
     await expect(copyPage).toBeVisible();
     await copyPage.click();
     await expect
@@ -143,27 +112,7 @@ for (const width of [1280, 390]) {
     const download = stream.getByRole('button', { name: 'Download' });
     await expect(download).toBeVisible();
     await download.click();
-    // The save seam registers the file entry before the stream writes, so
-    // wait for the bytes themselves, not for the entry to exist.
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (
-            window as unknown as {
-              __s6Saved: { name: string; bytes: number[] }[];
-            }
-          ).__s6Saved.reduce((total, file) => total + file.bytes.length, 0),
-        ),
-      )
-      .toBe(PAGE_BYTES.byteLength);
-    const saved = await page.evaluate(
-      () =>
-        (
-          window as unknown as {
-            __s6Saved: { name: string; bytes: number[] }[];
-          }
-        ).__s6Saved[0],
-    );
+    const saved = await readFirstSavedFile(page);
     expect(saved.name).toBe(`stdout-${ARTIFACT_ID}.log`);
     expect(new Uint8Array(saved.bytes)).toEqual(PAGE_BYTES);
 
@@ -184,7 +133,7 @@ test('Denied content access hides copy and download and never reads bytes @smoke
     'Original output is not available to your account.',
   );
   await expect(
-    stream.getByRole('button', { name: 'Copy', exact: true }),
+    stream.getByRole('button', { name: 'Copy stdout', exact: true }),
   ).toHaveCount(0);
   await expect(stream.getByRole('button', { name: 'Download' })).toHaveCount(0);
   expect(contentRequests).toEqual([]);

@@ -671,6 +671,7 @@ describe('ManagedToolResultPanel', () => {
     const pre = section.querySelector('pre');
     expect(pre?.textContent).toBe('approved excerpt');
     expect(pre?.className).toContain('detailBody');
+    expect(section.textContent).toContain('Preview clipped');
   });
 
   it('shows the full approved preview beyond the transcript-card cap', async () => {
@@ -938,6 +939,201 @@ describe('ManagedToolResultPanel', () => {
         ),
       ).toBe(false);
     } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it('announces both copy outcomes through one persistent status region', async () => {
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('denied'))
+      .mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn(() => false);
+    Object.defineProperty(document, 'execCommand', {
+      value: execCommand,
+      configurable: true,
+    });
+    try {
+      await render();
+      const region = document.body.querySelector(
+        'section[aria-label="stdout"] p[role="status"]',
+      );
+      expect(region).toBeTruthy();
+      expect(region!.textContent).toBe('');
+      await click('Copy');
+      expect(region!.textContent).toBe('Could not copy content');
+      await click('Copy');
+      expect(region!.textContent).toBe('Copied');
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it('names the page copy button after its stream, unlike the preview copy', async () => {
+    const previewText = JSON.stringify({ status: 'ok' }, null, 2);
+    vi.mocked(reader.getResult).mockResolvedValue({
+      result: {
+        ...result,
+        preview: {
+          text: previewText,
+          truncated: false,
+          stream_id: 'stdout',
+          source_start: 0,
+          source_end: previewText.length,
+        },
+      },
+      access: { can_read_content: true },
+    });
+    await render();
+    const preview = document.body.querySelector(
+      'section[aria-label="Approved preview"]',
+    )!;
+    const stream = document.body.querySelector('section[aria-label="stdout"]')!;
+    const previewCopy = [...preview.querySelectorAll('button')].find(
+      (node) => node.textContent === 'Copy',
+    );
+    const pageCopy = [...stream.querySelectorAll('button')].find(
+      (node) => node.textContent === 'Copy',
+    );
+    expect(previewCopy).toBeTruthy();
+    expect(pageCopy).toBeTruthy();
+    expect(pageCopy!.getAttribute('aria-label')).toBe('Copy stdout');
+    expect(pageCopy!.getAttribute('title')).toBe('Copy stdout');
+    expect(pageCopy!.getAttribute('aria-label')).not.toBe(
+      previewCopy!.getAttribute('aria-label') ?? previewCopy!.textContent,
+    );
+  });
+
+  it('discards a late clipboard rejection after a page change', async () => {
+    const large = { ...artifact, byte_length: 2 * MANAGED_OUTPUT_PAGE_BYTES };
+    vi.mocked(reader.getResult).mockResolvedValue({
+      result: { ...result, artifacts: [large] },
+      access: { can_read_content: true },
+    });
+    vi.mocked(reader.getArtifact).mockResolvedValue({
+      artifact: large,
+      access: { can_read_content: true },
+    });
+    vi.mocked(reader.readRange).mockImplementation(
+      async (_artifact, _offset, length) => new Uint8Array(length).fill(65),
+    );
+    let settle!: (reason: Error) => void;
+    const writeText = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          settle = reject;
+        }),
+    );
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn(() => false);
+    Object.defineProperty(document, 'execCommand', {
+      value: execCommand,
+      configurable: true,
+    });
+    try {
+      await render();
+      await click('Copy');
+      await click('Next page');
+      await act(async () => {
+        settle(new Error('denied'));
+        await flush();
+      });
+      const region = document.body.querySelector(
+        'section[aria-label="stdout"] p[role="status"]',
+      )!;
+      expect(region.textContent).toBe('');
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copied',
+        ),
+      ).toBe(false);
+      expect(document.body.textContent).not.toContain('Could not copy content');
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it('returns the Copy label to rest after the flash window', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    try {
+      await render();
+      vi.useFakeTimers();
+      await click('Copy');
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copied',
+        ),
+      ).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await flush();
+      });
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copied',
+        ),
+      ).toBe(false);
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copy',
+        ),
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it('clears stale copy feedback as soon as a new copy starts', async () => {
+    let settle!: () => void;
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('denied'))
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            settle = resolve;
+          }),
+      );
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn(() => false);
+    Object.defineProperty(document, 'execCommand', {
+      value: execCommand,
+      configurable: true,
+    });
+    try {
+      await render();
+      await click('Copy');
+      expect(document.body.textContent).toContain('Could not copy content');
+      await click('Copy');
+      expect(document.body.textContent).not.toContain('Could not copy content');
+      await act(async () => {
+        settle();
+        await flush();
+      });
+      expect(
+        [...document.body.querySelectorAll('button')].some(
+          (node) => node.textContent === 'Copied',
+        ),
+      ).toBe(true);
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
       delete (navigator as { clipboard?: unknown }).clipboard;
     }
   });
