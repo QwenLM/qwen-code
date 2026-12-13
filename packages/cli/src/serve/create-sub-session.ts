@@ -2893,6 +2893,14 @@ export function createSubSessionLauncher(
   // waits. Evicting one would report a task that completed during the wait as
   // unavailable, so trimming skips them until that wait settles.
   const pinned = new Map<OutgoingSubSessionTask, number>();
+  // One rule for both the snapshot and the rows a parked wait pins, so an
+  // untrusted bridge cannot pin rows its wait can never read.
+  const isVisibleOutgoing = (
+    task: OutgoingSubSessionTask,
+    trusted: boolean | undefined,
+  ): boolean =>
+    !task.byPerson &&
+    (trusted || (!task.daemonLink && task.workspaceCwd === boundWorkspace));
   const trimOutgoing = (
     list: OutgoingSubSessionTask[],
     keep?: OutgoingSubSessionTask,
@@ -2937,11 +2945,8 @@ export function createSubSessionLauncher(
     const snapshot = () => {
       const bridge = getBridge();
       const trusted = bridge && isTrusted?.(bridge);
-      const visible = (outgoing.get(key) ?? []).filter(
-        (task) =>
-          !task.byPerson &&
-          (trusted ||
-            (!task.daemonLink && task.workspaceCwd === boundWorkspace)),
+      const visible = (outgoing.get(key) ?? []).filter((task) =>
+        isVisibleOutgoing(task, trusted),
       );
       const ids = taskIds ?? [...new Set(visible.map((task) => task.id))];
       const tasks = ids.map((taskId) => {
@@ -2980,10 +2985,7 @@ export function createSubSessionLauncher(
     const heldTrusted = heldBridge && isTrusted?.(heldBridge);
     const held = (outgoing.get(key) ?? []).filter(
       (task) =>
-        !task.byPerson &&
-        (heldTrusted ||
-          (!task.daemonLink && task.workspaceCwd === boundWorkspace)) &&
-        taskIds?.includes(task.id),
+        isVisibleOutgoing(task, heldTrusted) && taskIds?.includes(task.id),
     );
     for (const task of held) pinned.set(task, (pinned.get(task) ?? 0) + 1);
     return new Promise<typeof initial>((resolve, reject) => {

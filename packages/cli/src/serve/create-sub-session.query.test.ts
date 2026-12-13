@@ -21,7 +21,9 @@ vi.mock('../utils/stdioHelpers.js', () => ({
   writeStderrLine: () => {},
 }));
 
-const { createSubSessionLauncher } = await import('./create-sub-session.js');
+const { createSubSessionLauncher, MAX_OUTGOING_PER_CALLER } = await import(
+  './create-sub-session.js'
+);
 
 describe('sub-session queryOutgoing across workspaces, follow-ups, and linked daemons', () => {
   const WS_A = '/tmp/ws-a';
@@ -99,7 +101,14 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     return { a, b, launcherA, launcherB, setTrusted };
   }
 
-  function linkedCaller(url: string, opts?: { callerTrusted?: boolean }) {
+  function linkedCaller(
+    url: string,
+    opts?: {
+      callerTrusted?: boolean;
+      maxConcurrentPerCaller?: number;
+      maxConcurrentTotal?: number;
+    },
+  ) {
     let trusted = opts?.callerTrusted ?? true;
     const setTrusted = (value: boolean) => {
       trusted = value;
@@ -120,6 +129,12 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       boundWorkspace: WS_A,
       isTrusted: () => trusted,
       readDaemonLinks: () => [link],
+      ...(opts?.maxConcurrentPerCaller !== undefined
+        ? { maxConcurrentPerCaller: opts.maxConcurrentPerCaller }
+        : {}),
+      ...(opts?.maxConcurrentTotal !== undefined
+        ? { maxConcurrentTotal: opts.maxConcurrentTotal }
+        : {}),
     });
     return { a, launcherA, setTrusted };
   }
@@ -633,6 +648,73 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       tasks: [{ taskId: 'child-1', status: 'unavailable' }],
       timedOut: false,
     });
+    launcherA.stop();
+  });
+
+  it('pins a linked row a parked wait still needs for a trusted caller', async () => {
+    // Only the `trusted` arm of the visibility rule can pin a linked row:
+    // `!task.daemonLink` is false for it, so without that arm the trim below
+    // evicts a task that completed mid-wait.
+    const { url, streams } = await heldTarget();
+    const { launcherA } = linkedCaller(url, {
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 4,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 4,
+    });
+    // 18 held linked rows + a completed A + a running B fill the list. A held
+    // linked launch keeps its outgoing slot until its stream settles, so the
+    // slot cap allows one launch past the full list; B's own settlement is
+    // what trims after the wait releases its pin.
+    for (let i = 0; i < MAX_OUTGOING_PER_CALLER - 2; i++) {
+      await launcherA.launch(launchInfo('sent'));
+    }
+    const a = await launcherA.launch(launchInfo('sent'));
+    streams[MAX_OUTGOING_PER_CALLER - 2]!.end(completionTail('answer-A'));
+    const signal = new AbortController().signal;
+    await vi.waitFor(async () =>
+      expect(
+        await launcherA.queryOutgoing(
+          { callerSessionId: 'caller', taskIds: [a.sessionId], timeoutMs: 0 },
+          signal,
+        ),
+      ).toMatchObject({ tasks: [{ status: 'completed', result: 'answer-A' }] }),
+    );
+    const b = await launcherA.launch(launchInfo('sent'));
+    const parked = new AbortController();
+    const waiting = launcherA.queryOutgoing(
+      {
+        callerSessionId: 'caller',
+        taskIds: [a.sessionId, b.sessionId],
+        timeoutMs: 30000,
+      },
+      parked.signal,
+    );
+    await launcherA.launch(launchInfo('sent'));
+    expect(launcherA.listOutgoing('caller').length).toBeGreaterThan(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    await expect(
+      launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: [a.sessionId], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: a.sessionId, status: 'completed', result: 'answer-A' }],
+    });
+    parked.abort();
+    await expect(waiting).rejects.toBeDefined();
+    // B's settlement trims with `keep` = B, so A is the only trimmable row.
+    streams[MAX_OUTGOING_PER_CALLER - 1]!.end(completionTail('answer-B'));
+    await vi.waitFor(async () =>
+      expect(
+        await launcherA.queryOutgoing(
+          { callerSessionId: 'caller', taskIds: [a.sessionId], timeoutMs: 0 },
+          signal,
+        ),
+      ).toEqual({
+        tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+        timedOut: false,
+      }),
+    );
     launcherA.stop();
   });
 

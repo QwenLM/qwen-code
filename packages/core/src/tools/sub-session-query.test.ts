@@ -12,8 +12,11 @@ import {
 } from './sub-session-query.js';
 import { ToolErrorType } from './tool-error.js';
 
-function config(query?: SubSessionQuerier): Config {
-  return { getSubSessionQuerier: () => query } as Config;
+function config(query?: SubSessionQuerier, threshold = 25_000): Config {
+  return {
+    getSubSessionQuerier: () => query,
+    getTruncateToolOutputThreshold: () => threshold,
+  } as Config;
 }
 
 describe('sub-session queries', () => {
@@ -188,6 +191,55 @@ describe('sub-session queries', () => {
     };
     expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
     expect(parsed.tasks.every((t) => t.result.length > 0)).toBe(true);
+  });
+
+  it('honours a configured truncation threshold below the cap', async () => {
+    // Both gates that would honour the setting stand down for a marked body,
+    // so the tool has to clamp to it itself.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `configured-${i}`,
+      status: 'completed',
+      result: 'x'.repeat(8000),
+    }));
+    const res = await new WaitSubSessionsTool(
+      config(
+        vi.fn(async () => ({ timedOut: false, tasks })),
+        8_000,
+      ),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    const text = String(res.llmContent);
+    expect(text.length).toBeLessThanOrEqual(8_000);
+    const parsed = JSON.parse(text) as { tasks: Array<{ result: string }> };
+    expect(parsed.tasks).toHaveLength(20);
+    expect(parsed.tasks.every((t) => t.result.length > 0)).toBe(true);
+  });
+
+  it('keeps every child conclusion when a wide wait has to cut', async () => {
+    // A result is the child's final answer: cutting only the head would drop
+    // the part that answers the question from all 20 tasks.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `conclusion-${i}`,
+      status: 'completed',
+      result: `${'x'.repeat(7900)}\nCONCLUSION-${i}`,
+    }));
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => ({ timedOut: false, tasks }))),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    const text = String(res.llmContent);
+    expect(text.length).toBeLessThanOrEqual(24_000);
+    const parsed = JSON.parse(text) as {
+      tasks: Array<{ result: string; resultTruncated?: boolean }>;
+    };
+    expect(
+      parsed.tasks.every((t, i) => t.result.endsWith(`CONCLUSION-${i}`)),
+    ).toBe(true);
+    expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
+    expect(parsed.tasks[0]?.result).toContain('...[truncated]...');
+    expect(parsed.tasks[0]?.result.startsWith('xxxx')).toBe(true);
   });
 
   it('empties the results when metadata alone fills the budget', async () => {
