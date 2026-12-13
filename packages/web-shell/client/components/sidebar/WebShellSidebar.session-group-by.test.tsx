@@ -382,7 +382,10 @@ describe('WebShellSidebar session grouping', () => {
     await act(async () => clickSidebarElement(detailed, true));
     await flushSidebar();
     expect(meta()?.textContent).toContain('feat/sidebar');
-    expect(meta()?.querySelector('time')?.textContent).toBe('3 min ago');
+    const time = meta()?.querySelector('time');
+    expect(time?.textContent).toBe('3m');
+    expect(time?.title).toBe('3 min ago');
+    expect(time?.getAttribute('aria-label')).toBe('3 min ago');
     expect(localStorage.getItem(key)).toBe('detailed');
     await openDisplayMenu();
     const reset = Array.from(
