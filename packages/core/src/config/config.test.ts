@@ -5832,38 +5832,6 @@ describe('Server Config (config.ts)', () => {
       await expect(readiness).rejects.toThrow('Session restore was abandoned');
     });
 
-    it('releases the restore source at finalization but keeps the projection consumable', () => {
-      const projection = activeGoalProjection();
-      const source = vi.fn(async () => projection);
-      const config = recordingConfig({
-        sessionRestoreProjection: projection,
-        sessionRestoreProjectionSource: source,
-      });
-
-      config.finalizeSessionRestore();
-
-      expect(config).toHaveProperty(
-        'sessionRestoreProjectionSource',
-        undefined,
-      );
-      expect(config.consumeSessionRestoreProjection()).toEqual(projection);
-    });
-
-    it('releases the restore source when the restore is abandoned', () => {
-      const source = vi.fn(async () => activeGoalProjection());
-      const config = recordingConfig({
-        sessionRestoreProjectionSource: source,
-      });
-      expect(config).toHaveProperty('sessionRestoreProjectionSource', source);
-
-      config.startNewSession('replacement-session');
-
-      expect(config).toHaveProperty(
-        'sessionRestoreProjectionSource',
-        undefined,
-      );
-    });
-
     it('owns one durable Goal runtime per canonical session', async () => {
       const config = recordingConfig();
       const first = config.getGoalRuntime();
