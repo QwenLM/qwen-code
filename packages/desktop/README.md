@@ -87,7 +87,7 @@ This mode uses real signing credentials and Apple notarization. Configure both `
 
 Check the run for valid Tauri updater signatures on each build runner, successful RPM signature checks and installations in clean Fedora and CentOS Stream containers, and a complete manifest covering all nine updater targets. Only empty filename placeholders and SHA-256 digests of verified signatures are retained for one day. The resulting manifest checks the layout and cannot install an update.
 
-Verification runs in its own queue. It uploads no installers, creates no GitHub release or tag, and leaves npm, OSS and the stable update feed untouched. This does not test live uploads or OSS delivery. A normal `dry_run` skips signing. A draft without `clobber` shares the publish queue with clobber and release runs, and still uploads installers to GitHub Releases and Actions. Avoid drafts for confidential tests.
+Verification runs in its own queue. It uploads no installers, creates no GitHub release or tag, and leaves npm, OSS and the stable update feed untouched. This does not test live uploads or OSS delivery. A normal `dry_run` skips signing. A draft dispatched with `dry_run=false` and without `verify_only` shares the publish queue with clobber and release runs and still uploads installers to GitHub Releases and Actions, so `draft=true` alone is not confidential.
 
 ### Verify an RPM
 

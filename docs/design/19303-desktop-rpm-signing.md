@@ -45,9 +45,10 @@ an update.
 Verification has its own queue. It uploads no installers, creates no releases
 or tags, leaves the stable feed and OSS untouched, and publishes nothing to
 npm. It cannot validate live release uploads or OSS delivery. A normal
-`dry_run` skips signing. A draft without `clobber` shares the publish queue
-with clobber and release runs, and still uploads installers to GitHub Releases
-and Actions, so it is unsuitable for confidential testing.
+`dry_run` skips signing. A draft dispatched with `dry_run=false` and without
+`verify_only` shares the publish queue with clobber and release runs and still
+uploads installers to GitHub Releases and Actions, so `draft=true` alone is
+unsuitable for confidential testing.
 
 ## Acceptance
 
