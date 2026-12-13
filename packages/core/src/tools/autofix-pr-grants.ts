@@ -10,8 +10,10 @@
  * agents `unattended` lets run their commands without asking, the tasks the
  * session's `schedule` printed, and the fix agents it runs in the
  * background. A file would sit in reach of the code those agents run, and
- * the state file does: none of this is read back from it. All of it ends
- * with the session — `/clear`, `/resume` and `/new` drop it
+ * the state file does: no grant is read back from it. The skill listing is
+ * the one reader of that file (`watchStateConfirmsTask`), and the workspace
+ * can write it, so it decides offering only. All of it ends with the
+ * session — `/clear`, `/resume` and `/new` drop it
  * (`Config.startNewSession`) — and with the process.
  */
 
@@ -170,9 +172,12 @@ export function hasRecordedWatchTask(
 }
 
 /**
- * Whether the helper-written state file confirms the probe. A restart drops
- * the in-memory record, and `prepare`/`schedule` write this file rather than
- * the model, so it carries the same provenance across one.
+ * Whether the state file confirms the probe. A restart drops the in-memory
+ * record, and this is the file `prepare`/`schedule` leave behind, so it
+ * carries a watch across one. Weaker provenance than `hasRecordedWatchTask`:
+ * the file sits in the model-writable workspace, so a session can write it
+ * itself. It decides only whether the skill is offered and may be invoked;
+ * the unattended-fix boundary stays in the in-memory record.
  */
 export function watchStateConfirmsTask(
   targetDir: string,

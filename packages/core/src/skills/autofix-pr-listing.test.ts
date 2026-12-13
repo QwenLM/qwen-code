@@ -168,8 +168,9 @@ describe('bundled autofix-pr skill listing gate', () => {
     });
   }
 
-  /** The state file `prepare`/`schedule` write, which survives a restart. */
-  function writeWatchState(sessionId: string, task: string, pr = 7): void {
+  /** The state file `prepare`/`schedule` write, which survives a restart.
+   * Without a task id: the shape a watch saved before tasks had ids left. */
+  function writeWatchState(sessionId: string, task?: string, pr = 7): void {
     const tmp = path.join(directory, '.qwen', 'tmp');
     mkdirSync(tmp, { recursive: true });
     writeFileSync(
@@ -306,6 +307,24 @@ describe('bundled autofix-pr skill listing gate', () => {
     );
   });
 
+  it('offers the skill for a session-only watch whose probe carries no task id', async () => {
+    const config = await setupSession();
+    recordTask(config);
+    config
+      .getCronScheduler()
+      .create(
+        '*/2 * * * *',
+        'Run /autofix-pr tick o/r#7',
+        true,
+        gateFor(config.getSessionId()).replace(' --task feedc0ffee12', ''),
+      );
+
+    expect(await listedNames(config)).toContain('autofix-pr');
+    expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(
+      null,
+    );
+  });
+
   it('refuses a watch-shaped gate the model wrote without scheduling a watch', async () => {
     const config = await setupSession('sess-forger');
     // `cron_create` takes the gate from the model, so the exact probe text for
@@ -325,12 +344,65 @@ describe('bundled autofix-pr skill listing gate', () => {
       NO_WATCH_HINT,
     );
 
+    // The state file is in the workspace the model writes in, so it is read
+    // for what it says, not trusted for existing: another session's watch and
+    // a task id other than the probe's both leave the skill unoffered.
+    writeWatchState('sess-other', 'feedc0ffee12');
+    expect(await listedNames(config)).not.toContain('autofix-pr');
+    expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(
+      NO_WATCH_HINT,
+    );
+
+    writeWatchState('sess-forger', 'deadbeefdead');
+    expect(await listedNames(config)).not.toContain('autofix-pr');
+    expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(
+      NO_WATCH_HINT,
+    );
+
     // A recorded task for a different id does not authorize this probe either.
     recordTask(config, 'deadbeefdead');
     expect(await listedNames(config)).not.toContain('autofix-pr');
 
     recordTask(config);
     expect(await listedNames(config)).toContain('autofix-pr');
+  });
+
+  it('offers the skill after a restart for a watch saved before tasks had ids', async () => {
+    // Neither the state file nor the probe carries a task id, and the restart
+    // dropped the in-memory record: the file is all this watch has left.
+    writeWatchState('sess-legacy');
+    await addCronTask(directory, {
+      id: 'legacywatch',
+      cron: '*/2 * * * *',
+      prompt: 'Run /autofix-pr tick o/r#7',
+      recurring: true,
+      createdAt: Date.now(),
+      lastFiredAt: null,
+      gate: gateFor('sess-legacy').replace(' --task feedc0ffee12', ''),
+      sessionId: 'sess-legacy',
+    });
+
+    const config = await setupSession('sess-legacy');
+    await config.getCronScheduler().enableDurable('sess-legacy');
+    expect(
+      config
+        .getCronScheduler()
+        .list()
+        .some((job) => job.id === 'legacywatch'),
+    ).toBe(true);
+
+    expect(await listedNames(config)).toContain('autofix-pr');
+    expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(
+      null,
+    );
+
+    // A later `schedule` gave the watch a task id while the armed probe still
+    // predates it: the file's id must not disqualify the older probe.
+    writeWatchState('sess-legacy', 'feedc0ffee12');
+    expect(await listedNames(config)).toContain('autofix-pr');
+    expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(
+      null,
+    );
   });
 
   it('keeps the skill out for an unrelated or spoofed scheduled task gate', async () => {
@@ -405,6 +477,19 @@ describe('bundled autofix-pr skill listing gate', () => {
     config
       .getCronScheduler()
       .create('*/5 * * * *', 'unrelated reminder', true, 'npm run build');
+    // A serve-mode watch is durable and project-level: a restart or another
+    // session may still own it, so the rotation must leave it armed.
+    await addCronTask(directory, {
+      id: 'durablewatch',
+      cron: '*/3 * * * *',
+      prompt: 'Run /autofix-pr tick o/r#7 --task feedc0ffee12',
+      recurring: true,
+      createdAt: Date.now(),
+      lastFiredAt: null,
+      gate: gateFor('sess-before-clear'),
+      sessionId: 'sess-before-clear',
+    });
+    await config.getCronScheduler().enableDurable('sess-before-clear');
     expect(await listedNames(config)).toContain('autofix-pr');
 
     // The successor is refused the skill, so the round that would delete a
@@ -412,7 +497,12 @@ describe('bundled autofix-pr skill listing gate', () => {
     // session's watch task must go with it, while unrelated jobs stay.
     config.startNewSession('sess-after-clear');
     const jobs = config.getCronScheduler().list();
-    expect(jobs.some((job) => isAutofixPrWatchGate(job.gate))).toBe(false);
+    expect(
+      jobs.some((job) => isAutofixPrWatchGate(job.gate) && !job.durable),
+    ).toBe(false);
+    expect(jobs.some((job) => job.id === 'durablewatch' && job.durable)).toBe(
+      true,
+    );
     expect(jobs.some((job) => job.gate === 'npm run build')).toBe(true);
     expect(await listedNames(config)).not.toContain('autofix-pr');
     expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(
@@ -438,6 +528,40 @@ describe('bundled autofix-pr skill listing gate', () => {
       expect(
         skillTool(config).validateToolParams({ skill: 'autofix-pr' }),
       ).toBe(NO_WATCH_HINT);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a scheduled watch reachable after the session moves to another clone', async () => {
+    // The motivating case for leaving the recorded task unscoped by
+    // directory: a terminal session in a linked worktree watches from the
+    // clone's main worktree, and its round must still reach the skill.
+    const config = await setupSession('sess-linked');
+    recordTask(config);
+    config
+      .getCronScheduler()
+      .create(
+        '*/2 * * * *',
+        'Run /autofix-pr tick o/r#7',
+        true,
+        gateFor('sess-linked'),
+      );
+    expect(await listedNames(config)).toContain('autofix-pr');
+
+    const other = realpathSync(
+      mkdtempSync(path.join(os.tmpdir(), 'autofix-pr-linked-')),
+    );
+    try {
+      await config.relocateWorkingDirectory(other, other, {
+        skipProcessChdir: true,
+        skipArtifactMigration: true,
+      });
+      expect(config.getTargetDir()).toBe(other);
+      expect(await listedNames(config)).toContain('autofix-pr');
+      expect(
+        skillTool(config).validateToolParams({ skill: 'autofix-pr' }),
+      ).toBeNull();
     } finally {
       rmSync(other, { recursive: true, force: true });
     }

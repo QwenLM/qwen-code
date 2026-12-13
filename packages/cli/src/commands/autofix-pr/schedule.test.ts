@@ -19,6 +19,7 @@ import { dirname, join } from 'node:path';
 import {
   autofixPrWatchGateSession,
   isAutofixPrWatchGate,
+  watchStateConfirmsTask,
 } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
 import { runSchedule, scheduledTask } from './schedule.js';
 import {
@@ -428,16 +429,28 @@ describe('runSchedule', () => {
     expect(
       shapes.map(([name, st, w]) => {
         const printed = scheduledTask(st, w);
+        // The file the producer leaves is what a restarted session reads, so
+        // core's check is fed that file rather than a hand-written one.
+        write({ ...st, watch: w });
+        const written = state();
         return [
           name,
           isAutofixPrWatchGate(printed.gate),
           autofixPrWatchGateSession(printed.gate),
+          watchStateConfirmsTask(
+            repo,
+            7,
+            written.sessionId,
+            written.watch?.task,
+          ),
+          watchStateConfirmsTask(repo, 7, written.sessionId, 'deadbeefdead'),
+          watchStateConfirmsTask(repo, 7, 'session-other', written.watch?.task),
         ];
       }),
     ).toEqual([
-      ['default', true, base.sessionId],
-      ['host with port', true, base.sessionId],
-      ['watch without task', true, base.sessionId],
+      ['default', true, base.sessionId, true, false, false],
+      ['host with port', true, base.sessionId, true, false, false],
+      ['watch without task', true, base.sessionId, true, false, false],
     ]);
   });
 });

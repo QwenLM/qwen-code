@@ -40,6 +40,7 @@ import {
   markUnattendedFixConfig,
   BackgroundFix,
   openBackgroundFix,
+  recordConfirmedWatch,
   resetUnattendedFixGrantsForTests,
   watchTask,
 } from './autofix-pr-grants.js';
@@ -1150,6 +1151,32 @@ describe('running a helper', () => {
       await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
       expect(confirmedWatch('session-a', 12)).toBeUndefined();
     }
+  });
+
+  it('keeps another PR of the same root when a scoped status lists no watches', async () => {
+    await prepare();
+    recordConfirmedWatch('session-a', {
+      pr: 13,
+      repo: 'o/r',
+      host: null,
+      targetDir: dir,
+      preparedAt: PREPARED_AT,
+      worktree: path.join(dir, '.qwen', 'tmp', 'autofix-pr-13'),
+      authorCanPush: true,
+    });
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+    expect(confirmedWatch('session-a', 13)).toBeDefined();
   });
 
   it('marks in status the watches this session prepared here', async () => {

@@ -95,8 +95,11 @@ if (isBundledAutofixPr(skill)) {
    **The shape is not authorization**: `cron_create` takes the gate from the
    model, so a watch-free session could otherwise hand-write a probe naming
    itself and win the skill and its `allowedTools`. The task id must come from
-   the helper's record; the state file carries that provenance across a
-   restart. Ownership is read from the gate rather than from
+   the helper's record, or from the state file `prepare`/`schedule` leave
+   behind, which is what survives a restart. That file is the weaker of the
+   two — it sits in the model-writable workspace, so a session can write it —
+   and it therefore decides offering only: the unattended-fix boundary stays
+   in the in-memory record. Ownership is read from the gate rather than from
    `job.boundSessionId` because a terminal watch is session-only and carries no
    binding. A durable task bound to this session survives a restart, so a
    rehydrated round still finds the skill.
@@ -105,8 +108,9 @@ if (isBundledAutofixPr(skill)) {
 watch tasks beside `forgetAutofixPrSession`. The successor is refused the skill,
 so the round that would delete a task whose watch is no longer this session's
 never runs; left armed, the probe would keep firing into a session that cannot
-act on it until the task expired. Durable tasks stay — they are project-level
-and another session may own them.
+act on it until the task expired. Durable tasks stay: `cancelSessionCron`
+refuses them, and they are project-level — another session or a restart may
+still own them.
 
 In `SkillTool.validateToolParams()`:
 
@@ -229,7 +233,11 @@ liveOnly = true)` here handles both transitions without needing a
   - two sessions → in-memory confirmed watch isolated to its session;
   - real durable task rehydration via `addCronTask` + `enableDurable` → offered
     to the bound session, absent in a sibling session sharing the task file;
-  - session-only scheduled watch → present;
+  - session-only scheduled watch → present, including one whose probe carries
+    no task id;
+  - restart with a task-less state file and a task-less probe → present, and a
+    task id a later `schedule` wrote into that file does not disqualify the
+    older probe;
   - unrelated and spoofed gates (`echo autofix-pr snapshot …`, `; echo pwn`) →
     rejected;
   - same-name project skill → ungated and present;
@@ -241,35 +249,48 @@ liveOnly = true)` here handles both transitions without needing a
   - pinned-turn snapshot → refused with no watch and accepted with a watch;
   - stale cached listing predating a watch → accepted;
   - `/clear` → the departing session's session-only watch task is gone from
-    `list()` while an unrelated job stays, and the successor is refused;
+    `list()` while an unrelated job and a durable watch of that same session
+    stay, and the successor is refused;
   - a watch-shaped probe installed with no `schedule` record and no state file
     → absent and refused; a record for a different task id does not authorize
-    it, the matching record does;
+    it, the matching record does; a state file naming another session, or
+    carrying a task id other than the probe's, does not authorize it either;
   - `relocateWorkingDirectory()` to another clone → the confirmed watch stops
-    offering the skill there;
+    offering the skill there, while a scheduled watch stays reachable through
+    its recorded task (the linked-worktree case);
   - `restoreLoadedSkillsFromHistory()` on a real Config → re-arms `autofix_pr`
     with a rehydrated bound durable watch, and does not without one;
   - a shell sandbox with cron off → the sandbox message on both validation
     paths, not the cron one.
 - `packages/core/src/tools/autofix-pr.test.ts`: verifies `status` (`thisSession:
 false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
-  preserved when `unreadable` is non-empty) and every watch-loss refusal code
+  preserved when `unreadable` is non-empty, a `pr`-scoped empty list leaving
+  another PR of the same root confirmed) and every watch-loss refusal code
   (`not_prepared`, `watch_stopped`, `watched_elsewhere` forget; `pr_closed` and
   `task_replaced` preserve).
 - `packages/cli/src/commands/autofix-pr/schedule.test.ts`: contract test
   feeding real `runSchedule` output to core's `isAutofixPrWatchGate()`, plus a
   table over the shapes the real `scheduledTask` emits — default, port-bearing
-  host, watch without a task id.
+  host, watch without a task id. Each shape also writes the state file the
+  producer leaves and feeds it to `watchStateConfirmsTask`: the matching
+  session and task confirm, a different task id and another session do not.
 - Mutation witnesses, each run against the test it is meant to protect and
   restored: dropping gate-session ownership, dropping the helper-provenance
   check, dropping the `/clear` job sweep, dropping `targetDir` scoping, dropping
   the sandbox branch, dropping the bare-`status` sweep arm, dropping the `ended`
   clause, shrinking the watch-loss code set, adding `task_replaced` to it,
   tightening the host or task segment of the anchored regex, resolving the live
-  gate by level instead of by name, and deleting the cron arm of
-  `hasAutofixPrWatch()` — each reddens its own named test.
-- Related suites green: 11 core test files (684 tests) and 2 CLI test files
-  (50 tests); core and CLI full `typecheck` pass.
+  gate by level instead of by name, deleting the cron arm of
+  `hasAutofixPrWatch()`, dropping either provenance arm's session or task
+  equality, dropping either arm's task-less relaxation, dropping the `pr`
+  filter of the `status` sweep, mirroring `targetDir` scoping onto the
+  recorded-task arm, and deleting the `knownSkills` shadow spread — each
+  reddens its own named test. A rotation that deletes durable watch tasks
+  reddens the `/clear` case; removing the loop's `durable` skip alone cannot,
+  because `cancelSessionCron` refuses durable jobs itself, so that skip is not
+  carried as a separate guard.
+- Related suites green: 13 core test files (648 tests) and 2 CLI test files
+  (41 tests); core and CLI full `typecheck` pass.
 - TUI evidence, both arms from the same scratch project, the same 110-column
   terminal and the same theme, driven through
   `integration-tests/terminal-capture`: `/context detail` reports `Skills`

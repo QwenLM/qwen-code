@@ -632,8 +632,10 @@ export class SkillManager {
    * gate from the model, so a watch-free session could otherwise hand-write a
    * probe naming itself and have the skill — with its `allowedTools` — offered
    * without asking. The task id must therefore come from `schedule`'s own
-   * record, or from the state file `prepare`/`schedule` wrote, which is what
-   * survives a restart.
+   * record, or from the state file `prepare`/`schedule` leave behind, which is
+   * what survives a restart. That file is the weaker of the two — the
+   * workspace can write it — so it re-offers the skill across a restart and
+   * grants nothing else.
    */
   private hasAutofixPrWatch(): boolean {
     const sessionId = this.config.getSessionId();
