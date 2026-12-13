@@ -213,10 +213,10 @@
 
 第 5 轮评审（基于 `31092d3f39a`）、沙箱验证发现 F-1…F-4 以及与 `#19883`（统一 daemon 状态轮询与剪贴板诊断导出）的合并，共闭合以下七类契约与夹具缺口：
 
-- **携带读数的时间注解现在能在真实 monitor 载荷上触发（R5-1 / F-1）。** 因为 `snapshot.sampledAtMs` 只在完整采样时推进，单调时钟下 `mount.sampledAtMs < snapshot.sampledAtMs` 永不成立。`formatDiskDiagnosticsText` 改为取同一快照中的最新读数 `newestReading = Math.max(snapshot.sampledAtMs, ...mounts.map(m => m.sampledAtMs ?? 0))`，对 `mount.sampledAtMs < newestReading` 的携带挂载点标注 `[last real reading: ...]`，并在部分采样时于顶部 `Sampled at:` 行标注 `(last complete: ...)` 或 `(partial sample)`。
+- **携带读数的时间注解现在能在真实 monitor 载荷上触发（R5-1 / F-1）。** 因为 `snapshot.sampledAtMs` 只在完整采样时推进，单调时钟下 `mount.sampledAtMs < snapshot.sampledAtMs` 永不成立。`formatDiskDiagnosticsText` 改为取同一快照中的最新读数 `newestReading = Math.max(snapshot.sampledAtMs, ...mounts.map(m => m.sampledAtMs ?? 0))`，对 `mount.sampledAtMs < newestReading` 的携带挂载点标注 `[last real reading: ...]`（第 5 轮规则，第 6 轮已改为与尝试时钟 `tickAtMs` 比较——全部设备被携带时只有它才可能成立），并在部分采样时于顶部 `Sampled at:` 行标注 `(last complete: ...)` 或 `(partial sample)`。
 - **保留 inode 告警时同步携带上次实测的 inode 数值与阈值（R5-3）。** 既有 inode 告警的设备在下一拍返回有效字节但无可用 inode 数据时（`hasInodes` 要求 `files` 与 `ffree` 均为有限数、`files >= 1_000` 且 `0 <= ffree <= files`，因此非有限读数或 `ffree > files` 同样走该分支），监测器同步携带上次实测的 `freeInodes`/`totalInodes`/`freeInodeRatio` 与 inode 阈值，避免 daemon issue、侧栏提示条、Runtime 行与诊断卡片退回字节措辞（把剩余一半空间的磁盘说成字节不足）。`ok` 状态挂载点在无可用 inode 数据时仍保持 `null`。
 - **Runtime 概览行在冷启动部分采样且 `level === 'ok'` 时不再宣称「健康」（F-4）。** `formatDiskRuntimeValue` 在 `level === 'ok'` 且 `sampledAtMs === 0 || mounts.length === 0` 时统一返回 `Sampling…`，消除与保留的危急 issue 行和错误徽章的矛盾，同时部分采样已检出 `critical`/`warning` 时仍正常显示告警级别。
-- **剪贴板诊断导出（`#19883`）对齐未采样与部分采样规则。** `DaemonStatusDialog` 的 `exportIssues` 在更新的 summary 处于 `enabled === true && sampledAtMs === 0` 时保留缓存 full 报告中的 `daemon_disk_*`（且 `!showDiskSpaceCard`）与 `system_overloaded` 行；`daemon-status-export.ts` 在 `sampledAtMs === 0 && mounts.length > 0` 时展示挂载点并标注 `(partial sample)`，不再被 `Level: not yet sampled` 隐藏。
+- **剪贴板诊断导出（`#19883`）对齐未采样与部分采样规则。** `DaemonStatusDialog` 的 `exportIssues` 在更新的 summary 本拍尚未完整采样时保留缓存 full 报告中的 `daemon_disk_*` 与 `system_overloaded` 行（第 5 轮用的是 `enabled === true && sampledAtMs === 0`；第 6–7 轮把已删除的 `!showDiskSpaceCard` 合取项换成严重度比较，并把该判断改为按本拍判定）；`daemon-status-export.ts` 在 `sampledAtMs === 0 && mounts.length > 0` 时展示挂载点并标注 `(partial sample)`，不再被 `Level: not yet sampled` 隐藏。
 - **两条清理环路（`lastDeviceByPath` 与 `lastMounts`）均被独立观测且各自承重（R6-2）。** 仅删 `lastDeviceByPath` 清理会在共享设备一条路径先离开、兄弟路径随后离开且先离开路径以失败 `stat()` 重入时复活危急态；仅删 `lastMounts` 清理会在新路径解析到已离开设备且 `statfs()` 失败时复活旧挂载点。
 - **夹具保真与断言收紧（R5-2、R5-4、R5-5 / F-2、R4-7 / F-3）。** 删除 `DaemonStatusDialog.test.tsx` 中遮蔽共享导入的本地 `topBadgeText`；把 rate-limit 拒绝数断言改为精准读取 `Rate-limit rejects` 行的数值 `<span>`（`'29'`，不再被 `http://localhost:4170` 误满足）；将 `DaemonStatusDialog.freshness.test.tsx` 中强改标签的恢复夹具替换为真实 20 GiB 恢复读数并在工厂中强制校验 `warnExitBytes <= freeBytes`；补上一条磁盘监控清除臂（其 `enabled: false` 载荷已在第 6 轮改为生产者真正会发出的「省略 `diskSpace`」形状）；中英文设计文档同步标注第 3 轮已被第 4 轮取代的 `sampledAtMs` 规则。
 
@@ -236,7 +236,7 @@
 - **携带挂载不再指向已离开的路径（R5-1）。** issue 文案与复制诊断打印的是 `probePath`，因此折进循环改为按本轮仍在监测的路径重建它。已复现：同一设备上的 `/data/old` 与 `/data/keep`，前者离开而后者 `statfs` 失败时，每个失败轮次都会为已不监测的路径报出 `Disk space critically low on /data/old`。
 - **携带轮次的角色归属不再收窄（R5-1）。** `rolesByPath` 改为按路径保存角色集合而非后写覆盖，因此同一路径被两个角色命中（`--workspace /tmp`）时，采样轮与携带轮都报告两个角色。已复现：`['workspace','tmpdir']` 曾塌缩为 `['workspace']`。
 - **携带的 inode 数值带有自己的读取时间（R5-2）。** 新增可选 `inodesSampledAtMs`：当某轮重读字节但携带 inode 计数时，它停留在原始 inode 读取时刻，两个复制面都会标注。携带条件的 warning 半边现在也有见证：把 `carryInodes` 收窄为 `critical` 会让 warning 用例变红。
-- **全携带轮次可与全新采样区分（R5-3）。** 新增可选 `tickSampledAtMs` 记录最近一次尝试（即使全部探测失败）；卡片与工具栏导出都会打印 `no reading since … last attempt …`，并按该时钟标注携带行。已复现：全部探测失败六小时后，复制文本与一次全新完整采样逐字节相同。
+- **全携带轮次可与全新采样区分（R5-3）。** 新增可选 `tickSampledAtMs` 记录最近一次尝试（即使全部探测失败）；卡片的复制文本与工具栏导出都会打印 `no reading since … last attempt …`，并按该时钟标注携带行（第 7 轮把同样的证据补给了屏幕上渲染的卡片与 Runtime 行）。已复现：全部探测失败六小时后，复制文本与一次全新完整采样逐字节相同。
 - **不完整的告警轮次不能挤掉未复验的危急行（R5-4）。** 抑制规则改为按严重度判定：完整采样重新推导所有磁盘行，不完整采样只能挤掉不高于自身严重度的缓存行。已复现：部分 `warning` 读数曾挤掉缓存的 `daemon_disk_critical` 并把徽章从 Error 降为 Warning。`isDiskIssueCode` 与负载 `enabled === true` 两个合取项现在各有专用用例。
 - **夹具与生产者实际输出一致（R5-5）。** 与 `daemon_disk_low` 行配对的陈旧 full 报告改为 warning 级快照；「无磁盘监控」用例改为完全省略 `runtime.diskSpace`，不再臆造 `enabled: false`；monitor 套件两处注释改为与其夹具相符。
 - **格式化器声称收窄并钉住（R5-6）。** 紧凑格式化器覆盖提示条、卡片、Runtime 行与卡片复制——不包括工具栏导出，后者有意使用 IEC 二进制单位。新增跨界面用例钉住该差异，把导出改回紧凑单位即变红。
@@ -252,6 +252,30 @@
 - `server-default-bridge-wiring.test.ts`：22 个用例（新增真实准入谓词用例）。
 - CLI 5 文件合计 132 个用例；Web Shell 10 文件合计 236 个用例；SDK 公开类型围栏 35 个用例。全量 workspace 构建、全仓 typecheck、Prettier、ESLint、oxlint 与 TS 行数棘轮全部通过；diff 级测试体积门禁无 RED。
 - 生产变异矩阵：15/15 守卫全部击杀且字节级还原（携带 `probePath`、角色累积、inode 时间戳、`carryInodes` warning 半边、尝试时钟发布、卡片表头/行/inode 标注、导出携带/停摆/inode 标注、导出 IEC 单位、按严重度保留、`isDiskIssueCode` 合取、导出保留严重度、负载 `enabled` 合取）。
+
+## 第 7 轮评审加固：所有展示面共用同一条新鲜度规则（2026-12-13）
+
+第 7 轮评审（基于 `280e1fd29a9`）提出十条建议，另有两条沙箱验证发现。它们形态一致：第 6 轮引入了尝试时钟与严重度规则，但只有部分消费方读取它们，且 `probePath` 的两处构造仍不一致。每条都先复现再修。
+
+- **携带轮与采样轮命名同一路径（R1-1）。** `resolveStatTarget` 会越过缺失的叶子上溯，因此采样轮发布已解析的父目录，而第 6 轮的携带折进发布原始目标——告警名称每个轮询周期来回跳，还可能指向不存在的路径。新增 `probePathByPath` 记忆 `stat()` 成功的路径，折进时命名同一个已解析探测路径。
+- **仍受监测的兄弟路径在新读挂载上也保留归属（verify F1）。** 某目标自身 `stat()` 失败、但其记忆设备通过兄弟路径被读到时，新读挂载此前会丢掉该路径及其角色。现在把「未解析但仍被记忆」的目标折回其设备分组，两处构造一致。
+- **屏幕上渲染的面也读取尝试时钟（R1-2）。** 当尝试时钟领先于所有读数时，`formatDiskRuntimeValue` 返回停摆文案而非 `Healthy`；`DiskSpaceDiagnosticsCard` 渲染与其复制文本相同的 `Sampled at:` 行与逐行最后读数标注。告警级别仍优先于停摆文案。
+- **表头分支保留其本应提供的证据（R1-3）。** 启动即坏的监控现在打印 `pending (last attempt …)` 而非裸 `pending`；从未完成过完整采样的机器在停摆时保留 `partial sample` 限定词，不再与「曾完整采样后才变旧」同形。两个复制面同步。
+- **同一份粘贴不再自相矛盾（R1-4）。** 导出保留缓存 critical 行时，丢弃更新 summary 中同一文件系统的更弱磁盘行，与屏幕上卡片背后的列表行为一致。
+- **「完整」指本拍（R1-8）。** `sampledAtMs` 是生命周期哨兵，从第二拍起第 6 轮的判断恒为完整，严重度规则永远没有决定权。三处判断现在都比较尝试时钟与完整采样时间戳，并保留旧 daemon 回退。
+- **两版文档标注取代关系（R1-5）。** 第 5 轮的 `< newestReading` 判定、已删除的 `!showDiskSpaceCard` 合取项，以及「卡片会打印」的说法，都标注了取代它们的轮次。
+- **补齐覆盖缺口（R1-6、R1-7、verify F2）。** 导出的 `(last complete …)` 分支、严重度边界的等号情形，以及导出自身的保留子句，现在都有「删守卫即变红」的用例。
+- **测试文件拆分而非继续膨胀（R1-9）。** 携带读数用例移入 `disk-space-monitor.carried.test.ts`，导出新鲜度用例移入 `daemon-status-export.freshness.test.ts`，磁盘准入用例移入 `server-default-bridge-wiring.disk-admission.test.ts`（`makeBridge` 提取为共享测试辅助），消除仓库的大测试文件告警。
+- **注释与夹具一致（R1-10）。** 不完整 warning 用例钉住的是「同一挂载点更新、更轻的读数不能挤掉缓存 critical 行」，而非挂载点顺序无关性。
+
+### 第 7 轮验证计数
+
+- CLI：7 文件合计 135 个用例（`disk-space-monitor` 26、`disk-space-monitor.carried` 6、`daemon-status` 72、`run-qwen-serve.bootstrap-disk-status` 3、`daemon-status-metrics-query` 5、`server-default-bridge-wiring` 21、`server-default-bridge-wiring.disk-admission` 2）。
+- Web Shell：13 文件合计 383 个用例，含覆盖三个新增文案键（五语言）的 i18n 套件。
+- SDK 公开类型围栏：35 个用例。
+- 全量 workspace 构建与全仓 typecheck 通过；Prettier、ESLint、oxlint 与 TS 行数棘轮通过；diff 级测试体积门禁无 RED、无 YELLOW。
+- 生产变异矩阵：15/15 守卫全部击杀且字节级还原（已解析探测路径查表、新读兄弟折回、Runtime 停摆分支、pending 尝试时钟、停摆保留 partial 限定词、卡片新鲜度行与逐行标注、导出 pending/停摆 partial/last complete 三分支、严重度等号、本拍完整判定、导出 summary 去重、导出保留严重度、按本拍判定的未采样门）。其中两行起初存活或锚点失配，已通过补卡片用例与把驱动指向拆分后的文件闭合。
+- 独立真实环境：在重编产物上 20/20 项通过——真实字节耗尽、真实 OS inode 耗尽、两个方向恢复、危急态会话创建 HTTP 200、真实 `ELOOP` 探测失败，以及真实 Chromium 中卡片渲染出 `data-disk-freshness` 与携带行标注。
 
 ## 开放问题
 

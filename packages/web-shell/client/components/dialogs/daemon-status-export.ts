@@ -9,6 +9,7 @@ import type {
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
+import { getDiskFreshness } from './daemon-disk-copy';
 import { isFullReportFresher } from './daemon-status-format';
 
 export interface DaemonDiagnosticsExportInput {
@@ -627,24 +628,31 @@ export function formatDaemonDiagnosticsSummary({
       lines.push('  disabled');
     } else if (diskSpace.sampledAtMs === 0 && diskSpace.mounts.length === 0) {
       // The monitor publishes `level: 'ok', mounts: []` before its first sample
-      // lands; that is not a measured host with no mounts.
-      lines.push('  Level: not yet sampled');
+      // lands; that is not a measured host with no mounts. A monitor broken
+      // since boot still reports its attempts, so it cannot read like a fresh one.
+      const attempt = diskSpace.tickSampledAtMs ?? 0;
+      lines.push(
+        attempt > 0
+          ? `  Level: not yet sampled (last attempt ${new Date(attempt).toISOString()})`
+          : '  Level: not yet sampled',
+      );
     } else {
       // Same freshness evidence the disk card prints: a tick that carried every
-      // device must not export as a freshly sampled one.
-      const newestReading = Math.max(
-        diskSpace.sampledAtMs,
-        ...diskSpace.mounts.map((m) => m.sampledAtMs ?? 0),
-      );
-      const tickAtMs = diskSpace.tickSampledAtMs ?? newestReading;
+      // device must not export as a freshly sampled one, and a host that never
+      // completed a sample keeps its partial qualifier when it stalls.
+      const { newestReading, tickAtMs, state } = getDiskFreshness(diskSpace);
       const partialSuffix =
-        tickAtMs > newestReading
+        state.kind === 'stalled'
           ? ` (no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`
-          : diskSpace.sampledAtMs === 0
-            ? ' (partial sample)'
-            : diskSpace.sampledAtMs < newestReading
-              ? ` (last complete ${new Date(diskSpace.sampledAtMs).toISOString()})`
-              : '';
+          : state.kind === 'stalledPartial'
+            ? ` (partial sample; no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`
+            : diskSpace.sampledAtMs === 0
+              ? // Older daemons omit per-mount stamps, so a cold-start tick with
+                // mounts is still partial even when no reading time is known.
+                ' (partial sample)'
+              : state.kind === 'partialAfterComplete'
+                ? ` (last complete ${new Date(diskSpace.sampledAtMs).toISOString()})`
+                : '';
       lines.push(
         `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}${partialSuffix}`,
       );

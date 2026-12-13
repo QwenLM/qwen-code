@@ -319,4 +319,79 @@ describe('daemon-disk-copy', () => {
     });
     expect(fresh).not.toContain('inodes last read:');
   });
+
+  it('reports a stalled carried ok snapshot instead of healthy on the runtime row', () => {
+    const T0 = 1_700_000_000_000;
+    const stalled: DaemonDiskSpaceSnapshot = {
+      ...sampleSnapshot({ level: 'ok' }),
+      level: 'ok',
+      sampledAtMs: T0,
+      tickSampledAtMs: T0 + 6 * 3600 * 1000,
+      mounts: [
+        {
+          ...sampleSnapshot().mounts[0]!,
+          level: 'ok',
+          reason: null,
+          sampledAtMs: T0,
+        },
+      ],
+    };
+    const value = formatDiskRuntimeValue(stalled, 'en');
+    expect(value).not.toContain('Healthy');
+    expect(value).toContain('2023-11-14T22:13:20.000Z');
+
+    // A genuinely fresh complete sample still reads Healthy.
+    const fresh: DaemonDiskSpaceSnapshot = {
+      ...stalled,
+      tickSampledAtMs: T0,
+      mounts: [{ ...stalled.mounts[0]!, sampledAtMs: T0 }],
+    };
+    expect(formatDiskRuntimeValue(fresh, 'en')).toContain('Healthy');
+
+    // Alert levels still win over the stall wording (round-5 F-4 rule).
+    expect(
+      formatDiskRuntimeValue(
+        {
+          ...stalled,
+          level: 'critical',
+          mounts: [
+            { ...stalled.mounts[0]!, level: 'critical', reason: 'bytes' },
+          ],
+        },
+        'en',
+      ),
+    ).toContain('Critical');
+  });
+
+  it('keeps the attempt clock in the pending header and the partial qualifier in a stall', () => {
+    const T0 = 1_700_000_000_000;
+    const never = sampleSnapshot({ level: 'ok', sampledAtMs: 0, mounts: [] });
+    expect(formatDiskDiagnosticsText(never)).toContain('Sampled at: pending');
+    const brokenSinceBoot = { ...never, tickSampledAtMs: T0 + 6 * 3600 * 1000 };
+    const brokenText = formatDiskDiagnosticsText(brokenSinceBoot);
+    expect(brokenText).toContain(
+      'Sampled at: pending (last attempt 2023-11-15T04:13:20.000Z)',
+    );
+    expect(brokenText).not.toBe(formatDiskDiagnosticsText(never));
+
+    // Never completed a sample, then every probe failed: both qualifiers survive.
+    const stalledPartial = sampleSnapshot({
+      sampledAtMs: 0,
+      tickSampledAtMs: T0 + 30_000,
+      mounts: [{ ...sampleSnapshot().mounts[0]!, sampledAtMs: T0 }],
+    });
+    const text = formatDiskDiagnosticsText(stalledPartial);
+    expect(text).toContain(
+      '(partial sample; no reading since; last attempt 2023-11-14T22:13:50.000Z)',
+    );
+
+    // Completed at T0 then stalled: no partial qualifier.
+    const stalledComplete = { ...stalledPartial, sampledAtMs: T0 };
+    expect(formatDiskDiagnosticsText(stalledComplete)).toContain(
+      '(no reading since; last attempt 2023-11-14T22:13:50.000Z)',
+    );
+    expect(formatDiskDiagnosticsText(stalledComplete)).not.toContain(
+      'partial sample',
+    );
+  });
 });

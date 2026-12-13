@@ -19,6 +19,7 @@ import {
   formatDiskReasonLabel,
   formatDiskRoleLabel,
   formatPercent,
+  getDiskFreshness,
   type DaemonDiskCopy,
 } from './daemon-disk-copy';
 import styles from './DaemonStatusDialog.module.css';
@@ -36,6 +37,9 @@ export function DiskSpaceDiagnosticsCard({
 }: DiskSpaceDiagnosticsCardProps) {
   const [copied, flashCopied] = useCopiedFlash();
   const isCritical = diskSpace.level === 'critical';
+  // The rendered card must show the same freshness evidence as its copied text:
+  // carried figures are otherwise indistinguishable from a live reading.
+  const freshness = getDiskFreshness(diskSpace);
 
   const handleCopy = () => {
     void writeClipboardText(formatDiskDiagnosticsText(diskSpace)).then(
@@ -83,6 +87,13 @@ export function DiskSpaceDiagnosticsCard({
       </div>
 
       <p className={styles.overloadImpact}>{copy.advisoryNote}</p>
+
+      <div
+        className={styles.diskMountMeta}
+        data-disk-freshness={freshness.state.kind}
+      >
+        {copy.cardFreshness(freshness.state)}
+      </div>
 
       {diskSpace.mounts.length > 0 && (
         <div className={styles.overloadSlowSection}>
@@ -143,6 +154,17 @@ export function DiskSpaceDiagnosticsCard({
                         <div className={styles.diskMountPath}>
                           {mount.probePath}
                         </div>
+                        {mount.sampledAtMs !== undefined &&
+                          mount.sampledAtMs < freshness.tickAtMs && (
+                            <div
+                              className={styles.diskMountMeta}
+                              data-disk-mount-stale
+                            >
+                              {copy.mountLastReading(
+                                new Date(mount.sampledAtMs).toISOString(),
+                              )}
+                            </div>
+                          )}
                         <div className={styles.diskMountMeta}>
                           <span>{roleLabels}</span>
                           {reasonLabel && (

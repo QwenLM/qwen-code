@@ -290,6 +290,10 @@ export function createDiskSpaceMonitor(
   // transiently (EIO/EPERM on a network mount), and without this memory such a
   // path would look departed and its hysteresis would be pruned.
   const lastDeviceByPath = new Map<string, string>();
+  // Last path `stat()` actually succeeded on for each target. `resolveStatTarget`
+  // ascends past a missing leaf, so the probe path can differ from the target;
+  // both the sampled and the carried builder must name that same resolved path.
+  const probePathByPath = new Map<string, string>();
   // Last mounted reading per device, carried into a tick whose probe fails so a
   // still-monitored device stays visible at its retained level.
   const lastMounts = new Map<string, DiskSpaceMountSnapshot>();
@@ -318,6 +322,7 @@ export function createDiskSpaceMonitor(
 
     const attemptedDevices = new Set<string>();
     const targetedPaths = new Set<string>();
+    const unresolvedPaths: string[] = [];
     let unresolvedTargets = 0;
     // One path can be targeted under several roles (`--workspace /tmp`), so keep
     // every role: a carried tick must not narrow the attribution.
@@ -335,11 +340,13 @@ export function createDiskSpaceMonitor(
       const resolved = await resolveStatTarget(normalized, statFn);
       if (!resolved) {
         unresolvedTargets += 1;
+        unresolvedPaths.push(normalized);
         const remembered = lastDeviceByPath.get(normalized);
         if (remembered !== undefined) attemptedDevices.add(remembered);
         continue;
       }
       lastDeviceByPath.set(normalized, resolved.deviceKey);
+      probePathByPath.set(normalized, resolved.probePath);
       let group = groups.get(resolved.deviceKey);
       if (!group) {
         group = {
@@ -355,6 +362,22 @@ export function createDiskSpaceMonitor(
         group.paths.push(normalized);
       }
       group.roles.add(target.role);
+    }
+
+    // A target whose own stat() failed is still monitored. When its remembered
+    // device was read through a sibling this tick, keep that path and its roles
+    // on the fresh mount instead of dropping them until the next failure.
+    for (const normalized of unresolvedPaths) {
+      const remembered = lastDeviceByPath.get(normalized);
+      if (remembered === undefined) continue;
+      const group = groups.get(remembered);
+      if (!group) continue;
+      if (!group.seenPaths.has(normalized)) {
+        group.seenPaths.add(normalized);
+        group.paths.push(normalized);
+      }
+      for (const role of rolesByPath.get(normalized) ?? [])
+        group.roles.add(role);
     }
 
     const mounts: DiskSpaceMountSnapshot[] = [];
@@ -526,6 +549,11 @@ export function createDiskSpaceMonitor(
         lastDeviceByPath.delete(key);
       }
     }
+    for (const key of probePathByPath.keys()) {
+      if (!targetedPaths.has(key)) {
+        probePathByPath.delete(key);
+      }
+    }
     for (const key of lastMounts.keys()) {
       if (!attemptedDevices.has(key)) {
         lastMounts.delete(key);
@@ -549,11 +577,15 @@ export function createDiskSpaceMonitor(
       }
       // Retain the level, byte/inode figures AND the actual reading times, but
       // rebuild target attribution so a departed path is not still advertised.
-      // `probePath` is what issue text and copied diagnostics print, so it must
-      // name a path this tick still monitors, not the one that founded the group.
+      // `probePath` is what issue text and copied diagnostics print: name the
+      // resolved probe of a path this tick still monitors, so the alert does not
+      // flip between the raw target and the resolved parent across ticks.
+      const survivingProbe = paths
+        .map((p) => probePathByPath.get(p))
+        .find((p): p is string => p !== undefined);
       mounts.push({
         ...carried,
-        probePath: paths[0] ?? carried.probePath,
+        probePath: survivingProbe ?? carried.probePath,
         paths: paths.length > 0 ? paths : carried.paths,
         roles:
           roles.size > 0

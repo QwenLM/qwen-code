@@ -48,12 +48,126 @@ export interface DaemonDiskCopy {
   runtimeLabel: string;
   runtimeDisabled: string;
   runtimeSampling: string;
+  runtimeStalled: (lastReading: string) => string;
+  cardFreshness: (state: DiskFreshnessState) => string;
+  mountLastReading: (iso: string) => string;
   runtimeHealthy: (minFree: string) => string;
   runtimeLow: (free: string, extraCount: number) => string;
   runtimeCritical: (free: string, extraCount: number) => string;
   freeOf: (free: string, total: string, pct: string) => string;
   thresholdSummary: (warn: string, crit: string) => string;
   inodeNotReported: string;
+}
+
+/**
+ * How current a disk snapshot is. `stalled` means the monitor attempted a tick
+ * after the newest reading it holds, so nothing in the snapshot is fresh.
+ */
+export type DiskFreshnessState =
+  | { kind: 'pending'; attempt?: string }
+  | { kind: 'partial'; at: string }
+  | { kind: 'complete'; at: string }
+  | { kind: 'partialAfterComplete'; at: string; lastComplete: string }
+  | { kind: 'stalled'; at: string; attempt: string }
+  | { kind: 'stalledPartial'; at: string; attempt: string };
+
+export interface DiskFreshness {
+  readonly newestReading: number;
+  readonly tickAtMs: number;
+  readonly stalled: boolean;
+  readonly state: DiskFreshnessState;
+}
+
+export function getDiskFreshness(
+  snapshot: DaemonDiskSpaceSnapshot,
+): DiskFreshness {
+  const newestReading = Math.max(
+    snapshot.sampledAtMs,
+    ...snapshot.mounts.map((m) => m.sampledAtMs ?? 0),
+  );
+  // The attempt clock advances even when every probe fails, so a tick that
+  // carried every device cannot pass as a freshly sampled one.
+  const tickAtMs = snapshot.tickSampledAtMs ?? newestReading;
+  const stalled = tickAtMs > newestReading;
+  const everCompleted = snapshot.sampledAtMs > 0;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  let state: DiskFreshnessState;
+  if (newestReading === 0) {
+    // A monitor broken since boot must not read like one started a second ago.
+    state =
+      tickAtMs > 0
+        ? { kind: 'pending', attempt: iso(tickAtMs) }
+        : { kind: 'pending' };
+  } else if (stalled) {
+    // Keep the partial qualifier: a host that never completed a sample is not
+    // the same as one that completed at `at` and later went stale.
+    state = everCompleted
+      ? { kind: 'stalled', at: iso(newestReading), attempt: iso(tickAtMs) }
+      : {
+          kind: 'stalledPartial',
+          at: iso(newestReading),
+          attempt: iso(tickAtMs),
+        };
+  } else if (everCompleted && newestReading > snapshot.sampledAtMs) {
+    state = {
+      kind: 'partialAfterComplete',
+      at: iso(newestReading),
+      lastComplete: iso(snapshot.sampledAtMs),
+    };
+  } else if (everCompleted) {
+    state = { kind: 'complete', at: iso(newestReading) };
+  } else {
+    state = { kind: 'partial', at: iso(newestReading) };
+  }
+  return { newestReading, tickAtMs, stalled, state };
+}
+
+interface FreshnessLabels {
+  sampledAt: string;
+  pending: string;
+  partial: string;
+  noReadingSince: string;
+  lastAttempt: (iso: string) => string;
+  lastComplete: (iso: string) => string;
+}
+
+function freshnessLine(state: DiskFreshnessState, l: FreshnessLabels): string {
+  const head = `${l.sampledAt}: `;
+  switch (state.kind) {
+    case 'pending':
+      return state.attempt
+        ? `${head}${l.pending} (${l.lastAttempt(state.attempt)})`
+        : `${head}${l.pending}`;
+    case 'partial':
+      return `${head}${state.at} (${l.partial})`;
+    case 'complete':
+      return `${head}${state.at}`;
+    case 'partialAfterComplete':
+      return `${head}${state.at} (${l.lastComplete(state.lastComplete)})`;
+    case 'stalled':
+      return `${head}${state.at} (${l.noReadingSince}; ${l.lastAttempt(state.attempt)})`;
+    case 'stalledPartial':
+      return `${head}${state.at} (${l.partial}; ${l.noReadingSince}; ${l.lastAttempt(state.attempt)})`;
+  }
+}
+
+const ENGLISH_FRESHNESS_LABELS: FreshnessLabels = {
+  sampledAt: 'Sampled at',
+  pending: 'pending',
+  partial: 'partial sample',
+  noReadingSince: 'no reading since',
+  lastAttempt: (iso) => `last attempt ${iso}`,
+  lastComplete: (iso) => `last complete: ${iso}`,
+};
+
+/** English `Sampled at:` line for the card's copied diagnostics text. */
+export function formatDiskSampledAtLine(
+  snapshot: DaemonDiskSpaceSnapshot,
+): string {
+  return freshnessLine(
+    getDiskFreshness(snapshot).state,
+    ENGLISH_FRESHNESS_LABELS,
+  );
 }
 
 const LRI = '\u2066';
@@ -151,6 +265,9 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: 'Disk space',
     runtimeDisabled: 'Disabled',
     runtimeSampling: 'Sampling…',
+    runtimeStalled: (lastReading) => `Stale (last reading ${lastReading})`,
+    cardFreshness: (state) => freshnessLine(state, ENGLISH_FRESHNESS_LABELS),
+    mountLastReading: (iso) => `last real reading ${iso}`,
     runtimeHealthy: (minFree) => `Healthy (min ${minFree} free)`,
     runtimeLow: (free, extra) => `Low (${free} free${extraSuffix(extra)})`,
     runtimeCritical: (free, extra) =>
@@ -204,6 +321,17 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: '磁盘空间',
     runtimeDisabled: '已关闭',
     runtimeSampling: '采样中…',
+    runtimeStalled: (lastReading) => `已停摆（最后读数 ${lastReading}）`,
+    cardFreshness: (state) =>
+      freshnessLine(state, {
+        sampledAt: '采样时间',
+        pending: '尚未采样',
+        partial: '部分采样',
+        noReadingSince: '此后无新读数',
+        lastAttempt: (iso) => `最近尝试 ${iso}`,
+        lastComplete: (iso) => `上次完整 ${iso}`,
+      }),
+    mountLastReading: (iso) => `最后真实读数 ${iso}`,
     runtimeHealthy: (minFree) => `正常（最低剩余 ${minFree}）`,
     runtimeLow: (free, extra) => `偏低（剩余 ${free}${extraSuffix(extra)}）`,
     runtimeCritical: (free, extra) =>
@@ -257,6 +385,17 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: '磁碟空間',
     runtimeDisabled: '已停用',
     runtimeSampling: '取樣中…',
+    runtimeStalled: (lastReading) => `已停擺（最後讀數 ${lastReading}）`,
+    cardFreshness: (state) =>
+      freshnessLine(state, {
+        sampledAt: '取樣時間',
+        pending: '尚未取樣',
+        partial: '部分取樣',
+        noReadingSince: '此後無新讀數',
+        lastAttempt: (iso) => `最近嘗試 ${iso}`,
+        lastComplete: (iso) => `上次完整 ${iso}`,
+      }),
+    mountLastReading: (iso) => `最後真實讀數 ${iso}`,
     runtimeHealthy: (minFree) => `正常（最低剩餘 ${minFree}）`,
     runtimeLow: (free, extra) => `偏低（剩餘 ${free}${extraSuffix(extra)}）`,
     runtimeCritical: (free, extra) =>
@@ -310,6 +449,18 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: 'Дисковое пространство',
     runtimeDisabled: 'Отключено',
     runtimeSampling: 'Измерение…',
+    runtimeStalled: (lastReading) =>
+      `Устарело (последнее чтение ${lastReading})`,
+    cardFreshness: (state) =>
+      freshnessLine(state, {
+        sampledAt: 'Замер',
+        pending: 'ещё не выполнен',
+        partial: 'частичный замер',
+        noReadingSince: 'новых чтений нет',
+        lastAttempt: (iso) => `последняя попытка ${iso}`,
+        lastComplete: (iso) => `последний полный ${iso}`,
+      }),
+    mountLastReading: (iso) => `последнее реальное чтение ${iso}`,
     runtimeHealthy: (minFree) => `В норме (мин. ${minFree} свободно)`,
     runtimeLow: (free, extra) => `Мало (${free} свободно${extraSuffix(extra)})`,
     runtimeCritical: (free, extra) =>
@@ -363,6 +514,17 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeLabel: 'مساحة القرص',
     runtimeDisabled: 'معطّل',
     runtimeSampling: 'جارٍ القياس…',
+    runtimeStalled: (lastReading) => `متوقف (آخر قراءة ${ltr(lastReading)})`,
+    cardFreshness: (state) =>
+      freshnessLine(state, {
+        sampledAt: 'وقت القياس',
+        pending: 'لم يتم بعد',
+        partial: 'قياس جزئي',
+        noReadingSince: 'لا قراءات جديدة منذ ذلك',
+        lastAttempt: (iso) => `آخر محاولة ${ltr(iso)}`,
+        lastComplete: (iso) => `آخر قياس كامل ${ltr(iso)}`,
+      }),
+    mountLastReading: (iso) => `آخر قراءة فعلية ${ltr(iso)}`,
     runtimeHealthy: (minFree) => `سليم (الأدنى ${ltr(minFree)})`,
     runtimeLow: (free, extra) =>
       `منخفض (${ltr(free)}${extra > 0 ? ` ${ltr(`(+${extra})`)}` : ''})`,
@@ -495,6 +657,12 @@ export function formatDiskRuntimeValue(
   if (snapshot.sampledAtMs === 0 || snapshot.mounts.length === 0) {
     return copy.runtimeSampling;
   }
+  // A carried `ok` snapshot is not health evidence: the alert branches above
+  // still win, but a healthy-looking row must not print hours-old figures.
+  const freshness = getDiskFreshness(snapshot);
+  if (freshness.stalled) {
+    return copy.runtimeStalled(new Date(freshness.newestReading).toISOString());
+  }
   const minBytes = Math.min(...snapshot.mounts.map((m) => m.freeBytes));
   return copy.runtimeHealthy(formatDiskBytes(minBytes));
 }
@@ -502,26 +670,10 @@ export function formatDiskRuntimeValue(
 export function formatDiskDiagnosticsText(
   snapshot: DaemonDiskSpaceSnapshot,
 ): string {
-  const newestReading = Math.max(
-    snapshot.sampledAtMs,
-    ...snapshot.mounts.map((m) => m.sampledAtMs ?? 0),
-  );
-  // The attempt clock advances even when every probe fails, so a tick that
-  // carried every device cannot paste as a freshly sampled one.
-  const tickAtMs = snapshot.tickSampledAtMs ?? newestReading;
-  const sampledAtLine =
-    newestReading === 0
-      ? 'Sampled at: pending'
-      : tickAtMs > newestReading
-        ? `Sampled at: ${new Date(newestReading).toISOString()} (no reading since; last attempt ${new Date(tickAtMs).toISOString()})`
-        : snapshot.sampledAtMs > 0 && newestReading > snapshot.sampledAtMs
-          ? `Sampled at: ${new Date(newestReading).toISOString()} (last complete: ${new Date(snapshot.sampledAtMs).toISOString()})`
-          : snapshot.sampledAtMs > 0
-            ? `Sampled at: ${new Date(newestReading).toISOString()}`
-            : `Sampled at: ${new Date(newestReading).toISOString()} (partial sample)`;
+  const { tickAtMs } = getDiskFreshness(snapshot);
   const lines = [
     `Daemon disk space diagnostics (${snapshot.level})`,
-    sampledAtLine,
+    formatDiskSampledAtLine(snapshot),
   ];
   for (const mount of snapshot.mounts) {
     const bytesLine = `${formatDiskBytes(mount.freeBytes)} / ${formatDiskBytes(mount.totalBytes)} (${formatPercent(mount.freeRatio)})`;
