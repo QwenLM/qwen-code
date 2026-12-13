@@ -2255,7 +2255,13 @@ button.livePendingSession:hover {
 /* Clip from the start without reversing punctuation in the branch name. */
 .detailedRow .sessionWorktreeBadgeText {
   direction: rtl;
-  text-align: left;
+  text-align: end;
+}
+
+/* The clipper forces rtl, so logical values resolve against it, not the
+   locale; start keeps short labels beside the mirrored icon in RTL. */
+:global([dir='rtl']) .detailedRow .sessionWorktreeBadgeText {
+  text-align: start;
 }
 
 @container (max-width: 70px) {
