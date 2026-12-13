@@ -2723,7 +2723,7 @@ export class Session implements SessionContext {
     this.toolCallEmitter = new ToolCallEmitter(this);
     this.planEmitter = new PlanEmitter(this);
     this.historyReplayer = new HistoryReplayer(this);
-    this.messageEmitter = new MessageEmitter(this);
+    this.messageEmitter = new MessageEmitter(this, (u) => this.#deliver(u));
     this.unsubscribeHookBusChange = this.config.onMessageBusChange?.((bus) => {
       this.unsubscribeHookProgress?.();
       const listener = (message: HookProgress) => {
@@ -5208,6 +5208,7 @@ export class Session implements SessionContext {
       );
     }
     this.closing = true;
+    void this.messageEmitter.flushBestEffort();
     this.closeAbortReason =
       cancelReason === 'user'
         ? USER_CANCEL_ABORT_REASON
@@ -5326,6 +5327,7 @@ export class Session implements SessionContext {
   dispose(): void {
     this.disposed = true;
     this.closing = true;
+    this.messageEmitter.dispose();
     this.modsClosed ??= this.mods?.close();
     this.#dropDeferredExternalRecords();
     this.cancelMcpAppCalls();
@@ -5921,6 +5923,7 @@ export class Session implements SessionContext {
       }
     }
     this.#activeWorkChanged();
+    await this.messageEmitter.flushBestEffort();
 
     // Stop scheduler and emit exit summary
     const scheduler = this.config.isCronEnabled()
@@ -5930,7 +5933,7 @@ export class Session implements SessionContext {
       const summary = scheduler.getExitSummary();
       this.#stopCronSchedulerInRuntime();
       if (summary) {
-        await this.messageEmitter.emitAgentMessage(summary);
+        await this.messageEmitter.emitNotice(summary);
       }
     }
   }
@@ -6256,7 +6259,7 @@ export class Session implements SessionContext {
             queued.controller.abort(NEW_PROMPT_ABORT_REASON);
             await runtime.releaseTurn(queued.turnKey, { requeue: false });
           }
-          await this.messageEmitter.emitAgentMessage(
+          await this.messageEmitter.emitNotice(
             `Automatic Goal execution is still held. ${GOAL_HELD_RECOVERY_COMMANDS}`,
           );
         } else if (activeGoal?.status === 'active') {
@@ -6652,6 +6655,7 @@ export class Session implements SessionContext {
       }
       throw error;
     } finally {
+      await this.messageEmitter.flushBestEffort();
       const proposalTurn = responseCapture.goalProposalTurn;
       if (proposalTurn) {
         this.config.takePendingGoalProposal(proposalTurn.turnKey);
@@ -7120,7 +7124,7 @@ export class Session implements SessionContext {
       !this.closing;
     if (!ownsTurn()) {
       if (!this.disposed && !this.closing) {
-        await this.messageEmitter.emitAgentMessage(
+        await this.messageEmitter.emitNotice(
           formatProposeGoalRecoveryNotStarted(proposal.objective),
         );
       }
@@ -7130,7 +7134,7 @@ export class Session implements SessionContext {
       const runtime = await this.config.getGoalRuntimeReady();
       if (!ownsTurn()) {
         if (!this.disposed && !this.closing) {
-          await this.messageEmitter.emitAgentMessage(
+          await this.messageEmitter.emitNotice(
             formatProposeGoalRecoveryNotStarted(proposal.objective),
           );
         }
@@ -7165,7 +7169,7 @@ export class Session implements SessionContext {
               'Failed to pause the cancelled Goal proposal',
               error,
             );
-            await this.messageEmitter.emitAgentMessage(
+            await this.messageEmitter.emitNotice(
               `The Goal was created, but its cancellation could not be saved. Automatic execution is held in this session. ${GOAL_HELD_RECOVERY_COMMANDS}`,
             );
           }
@@ -7174,7 +7178,7 @@ export class Session implements SessionContext {
         debugLogger.debug(
           `Dropping an approved Goal proposal: ${result.reason}`,
         );
-        await this.messageEmitter.emitAgentMessage(
+        await this.messageEmitter.emitNotice(
           result.kind === 'changed'
             ? result.reason
             : formatProposeGoalRecoveryFailed(proposal.objective),
@@ -7182,7 +7186,7 @@ export class Session implements SessionContext {
       }
     } catch (error) {
       debugLogger.warn('Failed to apply an approved Goal proposal', error);
-      await this.messageEmitter.emitAgentMessage(
+      await this.messageEmitter.emitNotice(
         formatProposeGoalRecoveryFailed(proposal.objective),
       );
     }
@@ -7826,7 +7830,7 @@ export class Session implements SessionContext {
                   host: {
                     onModelEvent: async (event) => {
                       if (event.type === LlmEventType.UserPromptSubmitBlocked) {
-                        await this.messageEmitter.emitAgentMessage(
+                        await this.messageEmitter.emitNotice(
                           userPromptBlockedNotice(event.value.reason),
                         );
                       }
@@ -7848,7 +7852,7 @@ export class Session implements SessionContext {
                 hookSource,
               );
               if (decision?.blockReason !== undefined) {
-                await this.messageEmitter.emitAgentMessage(
+                await this.messageEmitter.emitNotice(
                   userPromptBlockedNotice(decision.blockReason),
                 );
                 return {
@@ -8821,6 +8825,7 @@ export class Session implements SessionContext {
                             resp.type === StreamEventType.MODEL_FALLBACK ||
                             !resp.isContinuation
                           ) {
+                            await this.messageEmitter.flushBestEffort();
                             this.mods?.settleModelText(responseStream, false);
                             rewindChannelDeliveryResponseBlock(
                               channelDeliveryResponseBlock,
@@ -8848,6 +8853,7 @@ export class Session implements SessionContext {
                       streamFailed = true;
                       throw error;
                     } finally {
+                      await this.messageEmitter.flushBestEffort();
                       this.mods?.settleModelText(
                         responseStream,
                         !streamFailed &&
@@ -9277,6 +9283,7 @@ export class Session implements SessionContext {
                 if (event.value.reason === FinishReason.MAX_TOKENS) {
                   attempt.outputTruncated = true;
                 }
+                await this.messageEmitter.flushBestEffort();
                 break;
               case LlmEventType.Retry:
               case LlmEventType.ModelFallback: {
@@ -9285,6 +9292,7 @@ export class Session implements SessionContext {
                   event.isContinuation === true;
                 responseCapture.agentOutput.restartAttempt(continuation);
                 if (!continuation) {
+                  await this.messageEmitter.flushBestEffort();
                   this.mods?.settleModelText(modelTextAttempt, false);
                   rewindChannelDeliveryResponseBlock(
                     channelDeliveryResponseBlock,
@@ -9324,7 +9332,7 @@ export class Session implements SessionContext {
                 loopStop = event.value;
                 break;
               case LlmEventType.UserPromptSubmitBlocked:
-                await this.messageEmitter.emitAgentMessage(
+                await this.messageEmitter.emitNotice(
                   userPromptBlockedNotice(event.value.reason),
                 );
                 break;
@@ -9333,7 +9341,7 @@ export class Session implements SessionContext {
                 if (event.isStopReason) {
                   await this.messageEmitter.emitStopHookNotice(event.value);
                 } else {
-                  await this.messageEmitter.emitAgentMessage(event.value);
+                  await this.messageEmitter.emitNotice(event.value);
                 }
                 break;
               case LlmEventType.StopHookLoop:
@@ -9378,6 +9386,7 @@ export class Session implements SessionContext {
         };
       }
     } finally {
+      await this.messageEmitter.flushBestEffort();
       this.mods?.settleModelText(
         modelTextAttempt,
         !streamFailed && !signal.aborted && !cutForInput() && !responseOpened,
@@ -10038,7 +10047,7 @@ export class Session implements SessionContext {
         const stopOutput = hookOutput as StopHookOutput | undefined;
 
         if (stopOutput?.systemMessage) {
-          await this.messageEmitter.emitAgentMessage(stopOutput.systemMessage);
+          await this.messageEmitter.emitNotice(stopOutput.systemMessage);
         }
 
         const stopContinuation = stopOutput?.getContinuationReason();
@@ -10085,7 +10094,7 @@ export class Session implements SessionContext {
         await this.#pauseGoalForStopHookCap();
         this.todoStopGuard.suspend();
         blockGoalProposalSettlement();
-        await this.messageEmitter.emitAgentMessage(warning);
+        await this.messageEmitter.emitNotice(warning);
         debugLogger.warn(warning);
         return { stopReason: 'end_turn' };
       }
@@ -10683,6 +10692,7 @@ export class Session implements SessionContext {
               response.type === StreamEventType.MODEL_FALLBACK ||
               !response.isContinuation
             ) {
+              await this.messageEmitter.flushBestEffort();
               this.mods?.settleModelText(modelTextAttempt, false);
               rewindChannelDeliveryResponseBlock(
                 channelDeliveryResponseBlock,
@@ -10756,6 +10766,7 @@ export class Session implements SessionContext {
         }
         throw repetitiveToolCallsRequestError(errorMessage) ?? error;
       } finally {
+        await this.messageEmitter.flushBestEffort();
         this.mods?.settleModelText(
           modelTextAttempt,
           !streamFailed &&
@@ -11086,6 +11097,9 @@ export class Session implements SessionContext {
         },
       };
     }
+    return this.messageEmitter.runNonCoalesced(() => this.#deliver(update));
+  }
+  async #deliver(update: SessionUpdate): Promise<void> {
     const projectedUpdate = projectAcpToolResultUpdate(update);
     observeAcpToolResultProjection(update, projectedUpdate, this.sessionId);
     const params: SessionNotification = {
@@ -12802,13 +12816,13 @@ export class Session implements SessionContext {
             this.midTurnRecoveredMessages.unshift(...unsent);
             return parts;
           }
-          await this.messageEmitter.emitAgentMessage(
+          await this.messageEmitter.emitNotice(
             userPromptBlockedNotice(this.#formatError(error)),
           );
           continue;
         }
         if (decision?.blockReason !== undefined) {
-          await this.messageEmitter.emitAgentMessage(
+          await this.messageEmitter.emitNotice(
             userPromptBlockedNotice(decision.blockReason),
           );
           continue;
@@ -13751,6 +13765,7 @@ export class Session implements SessionContext {
                           resp.type === StreamEventType.MODEL_FALLBACK ||
                           !resp.isContinuation
                         ) {
+                          await this.messageEmitter.flushBestEffort();
                           this.mods?.settleModelText(responseStream, false);
                           rewindChannelDeliveryResponseBlock(
                             channelDeliveryResponseBlock,
@@ -13778,6 +13793,7 @@ export class Session implements SessionContext {
                     streamFailed = true;
                     throw error;
                   } finally {
+                    await this.messageEmitter.flushBestEffort();
                     this.mods?.settleModelText(
                       responseStream,
                       !streamFailed && !ac.signal.aborted,
@@ -13869,12 +13885,12 @@ export class Session implements SessionContext {
               this.todoStopGuard.pauseForTrustedRetry();
               cronHadError = true;
               debugLogger.error('Error processing cron prompt:', error);
-              const msg =
-                error instanceof Error ? error.message : String(error);
-              await this.messageEmitter.emitAgentMessage(
-                `[${item.source} error] ${msg}`,
-              );
+              const msg = `[${item.source} error] ${
+                error instanceof Error ? error.message : String(error)
+              }`;
+              await this.messageEmitter.emitNotice(msg);
             } finally {
+              await this.messageEmitter.flushBestEffort();
               await this.#keepUnsentEarlyMidTurnInput(ac.signal);
               this.config.endAutomaticActiveTodoWorkChain(promptId);
               if (this.cronAbortController === ac) {
@@ -14108,14 +14124,14 @@ export class Session implements SessionContext {
     this.config
       .getChatRecordingService()
       ?.setTitleRecordedCallback((customTitle, titleSource, sessionId) => {
-        void this.client
-          .sessionUpdate({
-            sessionId,
-            update: {
-              sessionUpdate: 'session_info_update',
-              title: customTitle,
-            },
-          })
+        const update: SessionUpdate = {
+          sessionUpdate: 'session_info_update',
+          title: customTitle,
+        };
+        void this.messageEmitter
+          .runNonCoalesced(() =>
+            this.client.sessionUpdate({ sessionId, update }),
+          )
           .catch(() => {
             // Best-effort, matching the vendor notification below.
           });
@@ -15256,6 +15272,7 @@ export class Session implements SessionContext {
                     resp.type === StreamEventType.MODEL_FALLBACK ||
                     !resp.isContinuation
                   ) {
+                    await this.messageEmitter.flushBestEffort();
                     this.mods?.settleModelText(responseStream, false);
                   }
                   await finalizeToolCallPreparations(
@@ -15276,6 +15293,7 @@ export class Session implements SessionContext {
               streamFailed = true;
               throw error;
             } finally {
+              await this.messageEmitter.flushBestEffort();
               this.mods?.settleModelText(
                 responseStream,
                 !streamFailed && !ac.signal.aborted,
@@ -15398,9 +15416,7 @@ export class Session implements SessionContext {
           debugLogger.error('Error processing background notification:', error);
           const msg = error instanceof Error ? error.message : String(error);
           try {
-            await this.messageEmitter.emitAgentMessage(
-              `[notification error] ${msg}`,
-            );
+            await this.messageEmitter.emitNotice(`[notification error] ${msg}`);
           } catch (emitError) {
             debugLogger.error(
               'Failed to emit background notification error:',
@@ -15410,6 +15426,7 @@ export class Session implements SessionContext {
             await finishBackgroundNotificationTurn('end_turn', true);
           }
         } finally {
+          await this.messageEmitter.flushBestEffort();
           this.config.endAutomaticActiveTodoWorkChain(promptId);
           if (admitted && !channelTask)
             this.finishedBackgroundTurnId = promptId;
@@ -20760,7 +20777,7 @@ export class Session implements SessionContext {
               : undefined;
           if (visionBridgeNotice) {
             try {
-              await this.messageEmitter.emitAgentMessage(visionBridgeNotice);
+              await this.messageEmitter.emitNotice(visionBridgeNotice);
             } catch (emitError) {
               debugLogger.debug(
                 '[Session.runTool] Failed to emit vision bridge notice',
@@ -21666,7 +21683,7 @@ export class Session implements SessionContext {
       );
       if (selected) {
         try {
-          await this.messageEmitter.emitAgentMessage(
+          await this.messageEmitter.emitNotice(
             formatFullTurnVisionNotice(fullTurnModel),
           );
         } catch (error) {
@@ -21833,7 +21850,7 @@ export class Session implements SessionContext {
 
     if (transcribedCount > 0 || egressCount > 0) {
       try {
-        await this.messageEmitter.emitAgentMessage(
+        await this.messageEmitter.emitNotice(
           transcribedCount > 0
             ? this.#formatVoiceBridgeNotice(voiceModel, transcribedCount)
             : this.#formatVoiceBridgeEgressNotice(voiceModel, egressCount),
