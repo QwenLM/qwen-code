@@ -1309,12 +1309,16 @@ function rejectedMediaPlaceholder(
     `Provider rejected ${modality} input for model '${requestContext.model}' (400: ${reason}). ` +
       `Replacing with text placeholder: ${displayName}`,
   );
+  const recoveryHint =
+    modality === 'pdf'
+      ? ' To extract text from the PDF file, try using skills if applicable, or guide user to install pdf skill by running this slash command:\n/extensions install https://github.com/anthropics/skills:document-skills'
+      : '';
   return {
     type: 'text' as const,
     text:
       `[Omitted ${modality} file: "${displayName}". ` +
       `The model endpoint rejected the request with HTTP 400 (${reason}), ` +
-      `so this ${modality} was omitted to let the request continue.]`,
+      `so this ${modality} was omitted to let the request continue.${recoveryHint}]`,
   };
 }
 

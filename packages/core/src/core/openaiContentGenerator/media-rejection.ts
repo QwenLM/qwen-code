@@ -25,6 +25,7 @@ import {
 } from '../../utils/runtimeFetchOptions.js';
 
 const MAX_REJECTION_REASON_LENGTH = 400;
+const MIN_SECRET_REDACTION_LENGTH = 8;
 // A small unqualified cap can describe either an edge or the total area.
 const MAX_SINGLE_EDGE_PIXEL_LIMIT = 65_536;
 // A clause that goes on to report a specific file's own measurements or a
@@ -146,6 +147,38 @@ function parseBase64ImageDimensions(data: string): ImageDimensions | null {
 }
 
 /**
+ * Redact caller-configured secret values (API key, custom headers) before
+ * structural redaction so gateway echoes under arbitrary header names never
+ * leak into placeholders or logs.
+ */
+function redactConfiguredSecrets(
+  message: string,
+  secrets?: Iterable<string>,
+): string {
+  if (!secrets) return message;
+  const unique = new Set<string>();
+  for (const raw of secrets) {
+    const trimmed = raw.trim();
+    if (trimmed.length >= MIN_SECRET_REDACTION_LENGTH) {
+      unique.add(trimmed);
+      const jsonEscaped = JSON.stringify(trimmed).slice(1, -1);
+      if (jsonEscaped !== trimmed) {
+        unique.add(jsonEscaped);
+      }
+    }
+  }
+  if (unique.size === 0) return message;
+  const sorted = Array.from(unique).sort((a, b) => b.length - a.length);
+  let result = message;
+  for (const secret of sorted) {
+    if (result.includes(secret)) {
+      result = result.split(secret).join('<redacted>');
+    }
+  }
+  return result;
+}
+
+/**
  * A provider message is an arbitrary upstream string (see
  * retryErrorClassification.ts), and a gateway that echoes request headers into
  * its 400 body would otherwise carry the caller's own API key into the model
@@ -154,10 +187,11 @@ function parseBase64ImageDimensions(data: string): ImageDimensions | null {
 function redactEchoedCredentials(message: string): string {
   return (
     message
-      // A gateway may echo headers as a JSON dump, so quoting is allowed on both
+      // A gateway may echo headers as a JSON dump (possibly inside an escaped
+      // JSON string), so optional backslashes and quotes are allowed on both
       // the key and the value and a quoted value stops at its closing quote.
       .replace(
-        /\b(authorization|proxy-authorization|x-api-key|api[-_]?key)(["']?\s*[:=]\s*["']?)(?:[a-z][\w.+-]*\s+)?[^"',;)\s]+/gi,
+        /\b(authorization|proxy-authorization|x-api-key|api[-_]?key)((?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?:[a-z][\w.+-]*\s+)?[^\\"',;)\s]+/gi,
         '$1$2<redacted>',
       )
       // A bare `Bearer` still carries a secret with no `sk-` prefix to key on;
@@ -175,7 +209,10 @@ function redactEchoedCredentials(message: string): string {
  * Redact and bound a provider HTTP 400 error so it can be surfaced safely in
  * an in-band placeholder without leaking credentials or flooding context.
  */
-export function formatMediaRejectionReason(error: unknown): string {
+export function formatMediaRejectionReason(
+  error: unknown,
+  secrets?: Iterable<string>,
+): string {
   const redacted = redactProxyError(error);
   const base = getErrorMessage(redacted)
     .replace(/\s+/g, ' ')
@@ -184,13 +221,18 @@ export function formatMediaRejectionReason(error: unknown): string {
   const providerMessage = getRateLimitErrorDetails(redacted)
     .providerMessage?.replace(/\s+/g, ' ')
     .trim();
+  const normalizedBase = base.replace(/\\"/g, '"');
   const combined =
-    providerMessage && !base.includes(providerMessage)
+    providerMessage &&
+    !base.includes(providerMessage) &&
+    !normalizedBase.includes(providerMessage)
       ? base
         ? `${base}: ${providerMessage}`
         : providerMessage
       : base;
-  const cleaned = redactEchoedCredentials(redactProxyCredentials(combined));
+  const cleaned = redactEchoedCredentials(
+    redactProxyCredentials(redactConfiguredSecrets(combined, secrets)),
+  );
   if (!cleaned) {
     return 'HTTP 400';
   }
@@ -312,6 +354,43 @@ function mentionsFilename(errorText: string, displayName: string): boolean {
   return pattern.test(errorText);
 }
 
+function sliceAround(text: string, index: number, stopPattern: RegExp): string {
+  let start = index;
+  while (start > 0 && !stopPattern.test(text[start - 1]!)) {
+    start--;
+  }
+  let end = index;
+  while (end < text.length && !stopPattern.test(text[end]!)) {
+    end++;
+  }
+  return text.slice(start, end);
+}
+
+function sliceSentence(text: string, index: number): string {
+  let start = index;
+  while (start > 0) {
+    const ch = text[start - 1]!;
+    if (ch === ';' || ch === '\n') break;
+    if (ch === '.' && (start === text.length || /\s/.test(text[start]!))) break;
+    start--;
+  }
+  let end = index;
+  while (end < text.length) {
+    const ch = text[end]!;
+    if (ch === ';' || ch === '\n') break;
+    if (ch === '.' && (end + 1 === text.length || /\s/.test(text[end + 1]!))) {
+      break;
+    }
+    end++;
+  }
+  return text.slice(start, end);
+}
+
+interface ReportedDimensions extends ImageDimensions {
+  mimeTypes?: ReadonlySet<string>;
+  filenameClause: string;
+}
+
 /**
  * When a multi-media request fails with HTTP 400 and the provider error
  * identifies a strict subset of the request's media parts (by reported WxH
@@ -330,72 +409,72 @@ export function selectRejectedMediaParts(
   }
 
   const providerMessage = getRateLimitErrorDetails(error).providerMessage;
-  const errorText = providerMessage
+  const rawErrorText = providerMessage
     ? `${getErrorMessage(error)} ${providerMessage}`
     : getErrorMessage(error);
-  if (!errorText) {
+  // Strip HTTP(S) URLs so path segments like `/thumbs/1024x768/shot.png` in
+  // unrelated upstream fetch errors never condemn matching user images.
+  const errorText = rawErrorText.replace(/https?:\/\/[^\s"'<>()]+/gi, ' ');
+  if (!errorText.trim()) {
     return undefined;
-  }
-
-  const reportedDims: ImageDimensions[] = [];
-  const maxDimLimits: ImageDimensions[] = [];
-  for (const match of errorText.matchAll(
-    /\b(\d{1,6})\s*[x×]\s*(\d{1,6})\b/gi,
-  )) {
-    const width = parsePositiveInt(match[1]!);
-    const height = parsePositiveInt(match[2]!);
-    if (width <= 0 || height <= 0) continue;
-    const prefixStart = Math.max(0, (match.index ?? 0) - 32);
-    const prefix = errorText.slice(prefixStart, match.index ?? 0);
-    if (
-      /(?:(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b|<=?)[^.\n;]*$/i.test(
-        prefix,
-      )
-    ) {
-      maxDimLimits.push({ width, height });
-    } else {
-      reportedDims.push({ width, height });
-    }
   }
 
   const areaPixelLimits: number[] = [];
   const edgePixelLimits: EdgePixelLimit[] = [];
   let fallbackAreaLimit = Infinity;
+  const limitMatchesByNumEnd = new Map<
+    number,
+    { start: number; end: number; limit: number }
+  >();
   for (const regex of [
     /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;]*?\b(\d[\d,_]*)\s*(?:pixels?|px)\b/gi,
     /\b(\d[\d,_]*)\s*(?:pixels?|px)\b[^.\n;]*?\b(?:limit|max(?:imum)?)\b/gi,
+    /(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b[^.\n;,]*?\b(?:width|height)\b(?:\s*(?:of|is|:|<=?))?\s*(\d[\d,_]*)\b(?!\s*(?:[x×]|bytes?|kb|mb|gb|kib|mib|gib|%|ms|sec|seconds?)\b)/gi,
+    /\b(?:width|height)\b[^.\n;,]*?\b(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b(?:\s*(?:of|is|:|<=?))?\s*(\d[\d,_]*)\b(?!\s*(?:[x×]|bytes?|kb|mb|gb|kib|mib|gib|%|ms|sec|seconds?)\b)/gi,
   ]) {
     for (const match of errorText.matchAll(regex)) {
       const limit = parsePositiveInt(match[1]!);
       if (limit <= 0) continue;
-      const clauseStart = Math.max(
-        errorText.lastIndexOf('.', match.index ?? 0),
-        errorText.lastIndexOf(';', match.index ?? 0),
-        errorText.lastIndexOf('\n', match.index ?? 0),
-      );
-      const clause = errorText.slice(
-        clauseStart + 1,
-        (match.index ?? 0) + match[0].length,
-      );
-      const edge = /\b(?:width|height|dimensions?|edge|side)\b/i.test(clause);
-      const area = /\b(?:area|total)\b/i.test(clause);
-      if (edge || (!area && limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT)) {
-        if (!edge) fallbackAreaLimit = Math.min(fallbackAreaLimit, limit);
-        const byWidth = /\bwidth\b/i.test(clause);
-        const byHeight = /\bheight\b/i.test(clause);
-        edgePixelLimits.push({
-          limit,
-          axis: byWidth === byHeight ? 'both' : byWidth ? 'width' : 'height',
-        });
-      } else {
-        areaPixelLimits.push(limit);
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      const numOffset = match[0].lastIndexOf(match[1]!);
+      const numEnd = start + numOffset + match[1]!.length;
+      if (!limitMatchesByNumEnd.has(numEnd)) {
+        limitMatchesByNumEnd.set(numEnd, { start, end, limit });
       }
     }
   }
+  const orderedLimitMatches = Array.from(limitMatchesByNumEnd.values()).sort(
+    (a, b) => a.start - b.start,
+  );
+  let prevLimitEnd = 0;
+  for (const { start, end, limit } of orderedLimitMatches) {
+    const clauseStart = Math.max(
+      errorText.lastIndexOf('.', start),
+      errorText.lastIndexOf(';', start),
+      errorText.lastIndexOf('\n', start),
+    );
+    const windowStart = Math.max(clauseStart + 1, prevLimitEnd);
+    const segment = errorText.slice(windowStart, end);
+    prevLimitEnd = Math.max(prevLimitEnd, end);
+    const edge = /\b(?:width|height|dimensions?|edge|side)\b/i.test(segment);
+    const area = /\b(?:area|total)\b/i.test(segment);
+    if (edge || (!area && limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT)) {
+      if (!edge) fallbackAreaLimit = Math.min(fallbackAreaLimit, limit);
+      const byWidth = /\bwidth\b/i.test(segment);
+      const byHeight = /\bheight\b/i.test(segment);
+      edgePixelLimits.push({
+        limit,
+        axis: byWidth === byHeight ? 'both' : byWidth ? 'width' : 'height',
+      });
+    } else {
+      areaPixelLimits.push(limit);
+    }
+  }
 
-  const widthLimits = edgePixelLimits.filter(({ axis }) => axis === 'width');
+  const axisLimits = edgePixelLimits.filter(({ axis }) => axis !== 'both');
   const rejectedMimes = new Set<string>();
-  const invalidWidthMimes = new Set<string>();
+  const invalidAxisMimes = new Set<string>();
   const rejectedTopTypes = new Set<string>();
   const allowedMimesByType = new Map<string, Set<string>>();
   for (const clause of errorText.split(/[.;()\n]+/)) {
@@ -447,14 +526,14 @@ export function selectRejectedMediaParts(
           allowed.add(normalized);
         }
       } else if (!isPerFileError && (negativeAfter || lastNegIdx >= 0)) {
-        // The provider can put the width limit in a separate sentence.
+        // The provider can put the width/height limit in a separate sentence.
         // Only defer "invalid", never an explicit refusal of the format.
         const invalidMime = negativeAfter
           ? negativeAfter.toLowerCase() === 'invalid' &&
             (lastNegIdx < 0 || /^invalid\b/i.test(before.slice(lastNegIdx)))
           : /\binvalid\s*$/i.test(before);
-        if (invalidMime && widthLimits.length > 0) {
-          invalidWidthMimes.add(normalized);
+        if (invalidMime && axisLimits.length > 0) {
+          invalidAxisMimes.add(normalized);
         } else {
           rejectedMimes.add(normalized);
         }
@@ -463,16 +542,63 @@ export function selectRejectedMediaParts(
     }
   }
 
+  const reportedDims: ReportedDimensions[] = [];
+  const maxDimLimits: ImageDimensions[] = [];
+  const minDimLimits: ImageDimensions[] = [];
+  for (const match of errorText.matchAll(
+    /\b(\d{1,6})\s*[x×]\s*(\d{1,6})\b/gi,
+  )) {
+    const width = parsePositiveInt(match[1]!);
+    const height = parsePositiveInt(match[2]!);
+    if (width <= 0 || height <= 0) continue;
+    const matchIndex = match.index ?? 0;
+    const prefixStart = Math.max(0, matchIndex - 32);
+    const prefix = errorText.slice(prefixStart, matchIndex);
+    if (
+      /(?:(?:limit|max(?:imum)?|exceed\w*|up to|at most)\b|<=?)[^.\n;,]*$/i.test(
+        prefix,
+      )
+    ) {
+      maxDimLimits.push({ width, height });
+    } else if (/(?:(?:min(?:imum)?|at least)\b|>=?)[^.\n;,]*$/i.test(prefix)) {
+      minDimLimits.push({ width, height });
+    } else {
+      const mimeClause = sliceAround(errorText, matchIndex, /[.;()\n]/);
+      const clauseMimes = new Set<string>();
+      for (const mimeMatch of mimeClause.matchAll(
+        /\b(?:image|audio|video|application)\/[a-z0-9.+-]+\b/gi,
+      )) {
+        const normalized =
+          normalizeMediaMimeType(mimeMatch[0]) ?? mimeMatch[0].toLowerCase();
+        const topType = normalized.split('/')[0]!;
+        const isOnlyAllowListed =
+          allowedMimesByType.get(topType)?.has(normalized) &&
+          !rejectedMimes.has(normalized) &&
+          !invalidAxisMimes.has(normalized);
+        if (!isOnlyAllowListed) {
+          clauseMimes.add(normalized);
+        }
+      }
+      reportedDims.push({
+        width,
+        height,
+        mimeTypes: clauseMimes.size > 0 ? clauseMimes : undefined,
+        filenameClause: sliceSentence(errorText, matchIndex),
+      });
+    }
+  }
+
   // Dimensions the provider states beside a filename it named describe that
-  // file; they must not also condemn an unrelated part of the same size.
+  // file; they must not also condemn an unrelated part of the same size
+  // (including when the named part is a fileData reference without inline bytes).
+  const namedCandidates = candidates.filter(
+    (candidate) =>
+      candidate.displayName && mentionsFilename(errorText, candidate.displayName),
+  );
   const namedDims: ImageDimensions[] = [];
   if (reportedDims.length > 0) {
-    for (const candidate of candidates) {
-      if (
-        candidate.displayName &&
-        candidate.inlineImageData &&
-        mentionsFilename(errorText, candidate.displayName)
-      ) {
+    for (const candidate of namedCandidates) {
+      if (candidate.inlineImageData) {
         const dims = parseBase64ImageDimensions(candidate.inlineImageData);
         if (dims) namedDims.push(dims);
       }
@@ -480,6 +606,11 @@ export function selectRejectedMediaParts(
   }
   const unattributedDims = reportedDims.filter(
     (reported) =>
+      !namedCandidates.some(
+        (candidate) =>
+          candidate.displayName &&
+          mentionsFilename(reported.filenameClause, candidate.displayName),
+      ) &&
       !namedDims.some(
         (named) =>
           (named.width === reported.width &&
@@ -491,15 +622,18 @@ export function selectRejectedMediaParts(
   // so the transposed reading must not condemn the mirror-sized sibling too.
   const orientationPinned =
     maxDimLimits.length > 0 ||
+    minDimLimits.length > 0 ||
     edgePixelLimits.some(({ axis }) => axis !== 'both');
 
   const needsImageDims =
     unattributedDims.length > 0 ||
     maxDimLimits.length > 0 ||
+    minDimLimits.length > 0 ||
     edgePixelLimits.length > 0 ||
     areaPixelLimits.length > 0;
   const matched = new Set<Part>();
   const areaFallback = new Set<Part>();
+  let fallbackMatchedAsEdge = false;
 
   for (const candidate of candidates) {
     const topType = candidate.mimeType.split('/')[0]!;
@@ -522,21 +656,26 @@ export function selectRejectedMediaParts(
       mentionsFilename(errorText, candidate.displayName)
     ) {
       matched.add(candidate.part);
-      if (!invalidWidthMimes.has(candidate.mimeType)) continue;
+      if (!invalidAxisMimes.has(candidate.mimeType)) continue;
     }
     if (needsImageDims && candidate.inlineImageData) {
       const dims = parseBase64ImageDimensions(candidate.inlineImageData);
       if (dims) {
         const matchesReported = unattributedDims.some(
           (reported) =>
-            (dims.width === reported.width &&
+            (!reported.mimeTypes ||
+              reported.mimeTypes.has(candidate.mimeType)) &&
+            ((dims.width === reported.width &&
               dims.height === reported.height) ||
-            (!orientationPinned &&
-              dims.width === reported.height &&
-              dims.height === reported.width),
+              (!orientationPinned &&
+                dims.width === reported.height &&
+                dims.height === reported.width)),
         );
         const exceedsDimLimit = maxDimLimits.some(
           (limit) => dims.width > limit.width || dims.height > limit.height,
+        );
+        const belowMinDimLimit = minDimLimits.some(
+          (limit) => dims.width < limit.width || dims.height < limit.height,
         );
         const exceedsEdgeLimit = edgePixelLimits.some(
           ({ limit, axis }) =>
@@ -547,10 +686,20 @@ export function selectRejectedMediaParts(
           (limit) => dims.width * dims.height > limit,
         );
         if (
-          invalidWidthMimes.has(candidate.mimeType) &&
-          widthLimits.some(({ limit }) => dims.width > limit)
+          invalidAxisMimes.has(candidate.mimeType) &&
+          axisLimits.some(
+            ({ limit, axis }) =>
+              (axis === 'width' && dims.width > limit) ||
+              (axis === 'height' && dims.height > limit),
+          )
         ) {
-          invalidWidthMimes.delete(candidate.mimeType);
+          invalidAxisMimes.delete(candidate.mimeType);
+        }
+        if (
+          fallbackAreaLimit < Infinity &&
+          (dims.width > fallbackAreaLimit || dims.height > fallbackAreaLimit)
+        ) {
+          fallbackMatchedAsEdge = true;
         }
         if (dims.width * dims.height > fallbackAreaLimit) {
           areaFallback.add(candidate.part);
@@ -558,6 +707,7 @@ export function selectRejectedMediaParts(
         if (
           matchesReported ||
           exceedsDimLimit ||
+          belowMinDimLimit ||
           exceedsEdgeLimit ||
           exceedsAreaLimit
         ) {
@@ -567,15 +717,22 @@ export function selectRejectedMediaParts(
     }
   }
 
-  if (invalidWidthMimes.size) {
+  if (invalidAxisMimes.size) {
     for (const { mimeType, part } of candidates) {
-      if (invalidWidthMimes.has(mimeType)) matched.add(part);
+      if (invalidAxisMimes.has(mimeType)) matched.add(part);
     }
   }
 
-  // Preserve explicit matches and prefer an edge violation when possible.
-  const rejected = matched.size ? matched : areaFallback;
-  return rejected.size > 0 && rejected.size < candidates.length
-    ? rejected
+  // Only treat an unqualified small pixel cap as an area limit when no image
+  // violated it as an edge limit; when that holds, union any area offenders
+  // with explicit matches so they do not stay on the wire.
+  if (!fallbackMatchedAsEdge && areaFallback.size > 0) {
+    for (const part of areaFallback) {
+      matched.add(part);
+    }
+  }
+
+  return matched.size > 0 && matched.size < candidates.length
+    ? matched
     : undefined;
 }

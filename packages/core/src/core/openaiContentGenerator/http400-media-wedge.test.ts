@@ -162,7 +162,32 @@ beforeAll(async () => {
       const hasInlineMedia = requestHasInlineMedia(
         body as Record<string, unknown>,
       );
-      if (serializedBody.includes('PIXEL_LIMIT_ONLY_MARKER')) {
+      if (serializedBody.includes('TWO_OFFENDER_AREA_CAP_MARKER')) {
+        const areaLimit = 40_000;
+        const dimsList = extractInlineImageUrls(
+          body as Record<string, unknown>,
+        ).map((url) => {
+          const commaIdx = url.indexOf(',');
+          return commaIdx >= 0
+            ? parseImageDimensions(Buffer.from(url.slice(commaIdx + 1), 'base64'))
+            : null;
+        });
+        const offending = dimsList.find(
+          (dims) => dims && dims.width * dims.height > areaLimit,
+        );
+        if (offending) {
+          return respond(
+            400,
+            'application/json',
+            JSON.stringify({
+              error: {
+                message: `invalid image dimensions ${offending.width}x${offending.height}; max ${areaLimit} pixels`,
+                type: 'invalid_request_error',
+              },
+            }),
+          );
+        }
+      } else if (serializedBody.includes('PIXEL_LIMIT_ONLY_MARKER')) {
         const pixelError = findOversizedImageError(
           body as Record<string, unknown>,
         );
@@ -509,6 +534,13 @@ describe('issue #20115: targeted 400-media retry preserves valid images and surf
     expect(
       survivingUrls.every((url) => url.startsWith('data:image/jpeg;base64,')),
     ).toBe(true);
+    const survivingDims = survivingUrls.map((url) =>
+      parseImageDimensions(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')),
+    );
+    expect(survivingDims).toEqual([
+      { width: 1512, height: 794 },
+      { width: 1307, height: 924 },
+    ]);
 
     const retryBody = JSON.stringify(receivedBodies[1]!);
     expect(retryBody).toContain('Omitted image file: \\"HY3020e-1.gif\\"');
@@ -588,5 +620,40 @@ describe('issue #20115: targeted 400-media retry preserves valid images and surf
     expect(JSON.stringify(receivedBodies[2]!)).toContain(
       '用户没有正确设置模型参数',
     );
+  });
+
+  it('degrades both a reported-dims offender and an area-cap offender on the first targeted retry', async () => {
+    const wide = await createImagePart(3000, 100, 'jpeg', 'wide.jpg');
+    const areaOffender = await createImagePart(250, 250, 'jpeg', 'area.jpg');
+    const small = await createImagePart(100, 100, 'jpeg', 'small.jpg');
+    const response = await generate(
+      { image: true },
+      [
+        {
+          role: 'user',
+          parts: [
+            { text: 'Inspect these (TWO_OFFENDER_AREA_CAP_MARKER)' },
+            wide,
+            areaOffender,
+            small,
+          ],
+        },
+      ],
+      'prompt-20115-two-offenders',
+    );
+
+    expect(hasOkText(response)).toBe(true);
+    expect(receivedBodies).toHaveLength(2);
+    expect(extractInlineImageUrls(receivedBodies[0]!)).toHaveLength(3);
+    const survivingUrls = extractInlineImageUrls(receivedBodies[1]!);
+    expect(survivingUrls).toHaveLength(1);
+    expect(
+      parseImageDimensions(
+        Buffer.from(
+          survivingUrls[0]!.slice(survivingUrls[0]!.indexOf(',') + 1),
+          'base64',
+        ),
+      ),
+    ).toEqual({ width: 100, height: 100 });
   });
 });

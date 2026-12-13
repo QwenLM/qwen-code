@@ -2501,7 +2501,14 @@ export class ContentGenerationPipeline {
         getErrorStatus(error) === 400 &&
         wireRequestHasMediaContent(wireRequest)
       ) {
-        const rejectionReason = formatMediaRejectionReason(error);
+        const configuredSecrets = [
+          this.contentGeneratorConfig.apiKey,
+          ...Object.values(this.contentGeneratorConfig.customHeaders ?? {}),
+        ].filter((value): value is string => typeof value === 'string');
+        const rejectionReason = formatMediaRejectionReason(
+          error,
+          configuredSecrets,
+        );
         const targetedParts = selectRejectedMediaParts(
           request.contents,
           context.modalities,
@@ -2536,8 +2543,10 @@ export class ContentGenerationPipeline {
                 openaiRequest as Record<string, unknown> | undefined,
               )
             ) {
-              const fallbackReason =
-                formatMediaRejectionReason(targetedRetryError);
+              const fallbackReason = formatMediaRejectionReason(
+                targetedRetryError,
+                configuredSecrets,
+              );
               debugLogger.warn(
                 'Targeted media-degradation retry still rejected with 400; retrying once with all media degraded to placeholders',
                 { model, originalError: fallbackReason },

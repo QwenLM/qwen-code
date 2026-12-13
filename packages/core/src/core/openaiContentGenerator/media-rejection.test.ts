@@ -143,6 +143,30 @@ describe('formatMediaRejectionReason', () => {
       ),
     ).toBe('use Bearer authentication for this endpoint');
   });
+
+  it('redacts user-configured custom header secrets and escaped JSON header dumps without duplicating the reason', () => {
+    const customHeader = formatMediaRejectionReason(
+      new Error('400 bad image; X-Proxy-Auth: tok_TESTMARKER123456'),
+      ['tok_TESTMARKER123456'],
+    );
+    expect(customHeader).not.toContain('tok_TESTMARKER123456');
+    expect(customHeader).toContain('X-Proxy-Auth: <redacted>');
+
+    const escapedBody = formatMediaRejectionReason(
+      new Error('400 bad image {\\"x-api-key\\":\\"gw_TESTMARKER123456\\"}'),
+    );
+    expect(escapedBody).not.toContain('gw_TESTMARKER123456');
+    expect(escapedBody).toContain('\\"x-api-key\\":\\"<redacted>\\"');
+
+    const nestedEscaped = formatMediaRejectionReason(
+      new Error(
+        '400 {"message":"bad image","details":"{\\"x-api-key\\":\\"gw_TESTMARKER123456\\"}"}',
+      ),
+    );
+    expect(nestedEscaped).not.toContain('gw_TESTMARKER123456');
+    expect(nestedEscaped.match(/bad image/g)).toHaveLength(1);
+    expect(nestedEscaped.length).toBeLessThanOrEqual(400);
+  });
 });
 
 describe('selectRejectedMediaParts', () => {
@@ -526,5 +550,136 @@ describe('selectRejectedMediaParts', () => {
         new Error('400 image is 200x200'),
       ),
     ).toBeUndefined();
+  });
+
+  it('tracks per-axis caps separately when width and height limits share one clause', async () => {
+    const ok = await makeImagePart(1600, 900, 'png', 'ok.png');
+    const tall = await makeImagePart(1600, 1200, 'png', 'tall.png');
+    const contents: Content[] = [{ role: 'user', parts: [ok, tall] }];
+
+    const combined = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error(
+        '400 Invalid image: exceeds maximum width 2048 pixels and maximum height 1024 pixels',
+      ),
+    );
+    expect(combined).toEqual(new Set([tall]));
+
+    const semicolonSeparated = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error(
+        '400 Invalid image: maximum width 2048 pixels; maximum height 1024 pixels',
+      ),
+    );
+    expect(semicolonSeparated).toEqual(new Set([tall]));
+  });
+
+  it('treats lower-bound WxH limits as minimum bounds rather than reported dimensions', async () => {
+    const tiny = await makeImagePart(100, 100, 'png', 'tiny.png');
+    const exact = await makeImagePart(512, 512, 'png', 'exact.png');
+    const larger = await makeImagePart(800, 600, 'png', 'larger.png');
+    const contents: Content[] = [{ role: 'user', parts: [tiny, exact, larger] }];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image must be at least 512x512, got 100x100'),
+    );
+    expect(selected).toEqual(new Set([tiny]));
+  });
+
+  it('defers invalid MIME classification for unit-less axis caps and height-only caps', async () => {
+    const wide = await makeImagePart(3000, 100, 'png', 'wide.png');
+    const ok = await makeImagePart(800, 600, 'png', 'ok.png');
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [wide, ok] }],
+        { image: true },
+        new Error(
+          '400 Invalid image/png: width 3000 exceeds the maximum width 1024',
+        ),
+      ),
+    ).toEqual(new Set([wide]));
+
+    const smallPng = await makeImagePart(100, 100, 'png', 'small.png');
+    const tallPng = await makeImagePart(100, 3000, 'png', 'tall.png');
+    const photoJpg = await makeImagePart(500, 500, 'jpeg', 'photo.jpg');
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [smallPng, tallPng, photoJpg] }],
+        { image: true },
+        new Error('400 invalid image/png, exceeds maximum height 2048 pixels'),
+      ),
+    ).toEqual(new Set([tallPng]));
+
+    const tall800 = await makeImagePart(800, 2000, 'png', 'tall800.png');
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [tall800, ok] }],
+        { image: true },
+        new Error('400 Invalid image/png; maximum height 1024 pixels'),
+      ),
+    ).toEqual(new Set([tall800]));
+  });
+
+  it('scopes reported dimensions to the MIME named in the same clause', async () => {
+    const goodPng = await makeImagePart(2048, 2048, 'png', 'good.png');
+    const badWebp = await makeImagePart(2048, 2048, 'webp', 'bad.webp');
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [goodPng, badWebp] }],
+        { image: true },
+        new Error('400 Invalid image/webp 2048x2048: could not decode'),
+      ),
+    ).toEqual(new Set([badWebp]));
+  });
+
+  it('unions an unqualified area-cap offender with explicit matches when no edge violates the cap', async () => {
+    const wide = await makeImagePart(3000, 100, 'png', 'wide.png');
+    const areaOffender = await makeImagePart(250, 250, 'jpeg', 'area.jpg');
+    const small = await makeImagePart(100, 100, 'jpeg', 'small.jpg');
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [wide, areaOffender, small] }],
+        { image: true },
+        new Error('400 invalid image dimensions 3000x100; max 40000 pixels'),
+      ),
+    ).toEqual(new Set([wide, areaOffender]));
+  });
+
+  it('ignores dimensions and filenames embedded inside echoed HTTP URLs', async () => {
+    const shot = await makeImagePart(1024, 768, 'png', 'shot.png');
+    const other = await makeImagePart(800, 600, 'png', 'other.png');
+    const huge = await makeImagePart(3000, 2000, 'png', 'huge.png');
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [shot, other, huge] }],
+        { image: true },
+        new Error(
+          '400 upstream fetch failed for https://cdn.example.com/thumbs/1024x768/shot.png (gateway timeout)',
+        ),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('attributes dimensions stated beside a named fileData part without condemning a same-sized inline image', async () => {
+    const validInline = await makeImagePart(2048, 2048, 'png', 'a-valid.png');
+    const ossGif: Part = {
+      fileData: {
+        mimeType: 'image/gif',
+        fileUri: 'oss://bucket/uploads/BIG-OSS.gif',
+        displayName: 'BIG-OSS.gif',
+      },
+    };
+    const smallInline = await makeImagePart(512, 512, 'png', 'small.png');
+    expect(
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [validInline, ossGif, smallInline] }],
+        { image: true },
+        new Error('400 file BIG-OSS.gif is 2048x2048 and cannot be processed'),
+      ),
+    ).toEqual(new Set([ossGif]));
   });
 });

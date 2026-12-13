@@ -123,6 +123,10 @@ describe('fileUtils oversized GIF downscaling', () => {
     ).metadata();
     expect(metadata.width).toBeLessThanOrEqual(1568);
     expect(metadata.height).toBeLessThanOrEqual(1568);
+    expect(
+      Math.ceil(metadata.width! / 28) * Math.ceil(metadata.height! / 28),
+    ).toBeLessThanOrEqual(1568);
+    expect(metadata.width! / metadata.height!).toBeCloseTo(4618 / 3268, 1);
   });
 
   it('downscales an oversized animated GIF to its first frame (#20115)', async () => {
@@ -155,6 +159,10 @@ describe('fileUtils oversized GIF downscaling', () => {
     ).metadata();
     expect(metadata.width).toBeLessThanOrEqual(1568);
     expect(metadata.height).toBeLessThanOrEqual(1568);
+    expect(
+      Math.ceil(metadata.width! / 28) * Math.ceil(metadata.height! / 28),
+    ).toBeLessThanOrEqual(1568);
+    expect(metadata.width! / metadata.height!).toBeCloseTo(1, 1);
   });
 
   it('keeps oversized GIF bytes verbatim when preserveUnsupportedImage is set', async () => {
