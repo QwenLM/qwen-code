@@ -93,7 +93,10 @@ describe('managed host build lane', () => {
     // as much a read as `secrets.TOKEN`. The conflict check below is the
     // control — the workflow's own `${{ github.* }}` expressions, which a guard
     // broadened to every expression would red on instead of passing silently.
-    const secretRef = /\$\{\{[^}]*\bsecrets\b/;
+    const secretRef = /\$\{\{(?:'[^']*'|[^'}]|\}(?!\}))*\bsecrets\b/i;
+    expect("${{ format('{0}', secrets.X) }}").toMatch(secretRef);
+    expect("${{ format('{{{0}}}', secrets.X) }}").toMatch(secretRef);
+    expect('${{ github.ref }} # no secrets').not.toMatch(secretRef);
     expect(workflowSource).not.toMatch(secretRef);
     expect(workflowSource).toMatch(/\$\{\{\s*github\./);
     // Both self-hosted arms keep this credential-free boundary. The split is
@@ -238,13 +241,11 @@ describe('managed host build lane', () => {
     const verify = stepNamed(
       'Verify the host output stays outside the app build directory',
     );
-    expect(verify.run).toContain('packages/web-shell/dist/managed-host');
-    const config = readFileSync(
-      path.join(repoRoot, 'packages/web-shell/vite.lib.config.ts'),
-      'utf8',
+    expect(verify.run).toContain(
+      "configFile: 'vite.lib.config.ts', mode: 'managed-host'",
     );
-    expect(config).toContain(
-      "mode === 'managed-host' ? 'dist-managed-host' : 'dist'",
+    expect(verify.run).toContain(
+      "resolve(root, build.outDir) !== resolve('dist-managed-host')",
     );
   });
 });

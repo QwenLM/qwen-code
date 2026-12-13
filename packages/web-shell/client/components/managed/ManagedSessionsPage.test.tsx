@@ -1098,6 +1098,44 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.editorProps?.disabled).toBe(false);
   });
 
+  it.each([true, false])(
+    'renders both host lists in the supplied slots (custom renderers=%s)',
+    async (custom) => {
+      provider = {
+        ...provider,
+        lifecycle: { submit: vi.fn(), unarchive: vi.fn(), query: vi.fn() },
+      };
+      const nav = document.createElement('aside');
+      const archive = document.createElement('aside');
+      const renderNavigation = vi.fn((children: ReactNode) => (
+        <div data-active>{children}</div>
+      ));
+      const renderArchivedNavigation = vi.fn((children: ReactNode) => (
+        <div data-archive>{children}</div>
+      ));
+      await render('s1', 'en', provider, nav, true, {
+        archivedNavigationTarget: archive,
+        ...(custom && { renderNavigation, renderArchivedNavigation }),
+      });
+      if (custom) {
+        expect(renderNavigation).toHaveBeenCalled();
+        expect(renderArchivedNavigation).toHaveBeenCalled();
+      }
+      expect(
+        (custom
+          ? container.querySelector('[data-active]')
+          : nav
+        )?.querySelector('nav[aria-label="Managed sessions"]'),
+      ).toBeTruthy();
+      expect(
+        (custom
+          ? container.querySelector('[data-archive]')
+          : archive
+        )?.querySelector('[data-managed-archived-sessions]'),
+      ).toBeTruthy();
+    },
+  );
+
   it('marks the real page wrapper as the composer keydown focus region', async () => {
     await render('s1');
     // useComposerCore keys "type anywhere" off this attribute plus a
@@ -1146,6 +1184,10 @@ describe('ManagedSessionsPage', () => {
       expect(
         container.querySelector('[data-managed-task-panel="side"]'),
       ).not.toBeNull();
+      await click('Close tasks');
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-web-shell-focus-region]'),
+      );
     } finally {
       width.mockRestore();
     }
@@ -2897,35 +2939,39 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain('was not confirmed as submitted');
   });
 
-  it('opens the pending owner with its workspace through the shared navigation path', async () => {
-    const owner = summary('s2', {
-      workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
-    });
-    mocks.client.listSessions.mockResolvedValue({
-      sessions: [summary(), owner],
-    });
-    const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
-    sessionStorage.setItem(
-      key,
-      JSON.stringify({
-        idempotencyKey: 'pending-owner',
-        text: 'queued elsewhere',
-        sessionId: 's2',
-      }),
-    );
-    await render('s1');
-    const open = [...container.querySelectorAll('button')].find(
-      (item) => item.textContent === 'Open the original conversation',
-    );
-    expect(open).toBeTruthy();
-    await act(async () => {
-      open!.click();
-      await flush();
-    });
-    // Without the workspace id the host-side handler clears the managed
-    // workspace selection the owner session belongs to.
-    expect(onSelect).toHaveBeenCalledWith('s2', 'ws-2');
-  });
+  it.each([undefined, 'ws-2'])(
+    'opens the pending owner using its recorded workspace (%s) before the listed workspace',
+    async (workspaceId) => {
+      const owner = summary('s2', {
+        workspace: { workspaceId: 'ws-3', cwdRelative: '.' },
+      });
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [summary(), owner],
+      });
+      const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          idempotencyKey: 'pending-owner',
+          text: 'queued elsewhere',
+          sessionId: 's2',
+          workspaceId,
+        }),
+      );
+      await render('s1');
+      const open = [...container.querySelectorAll('button')].find(
+        (item) => item.textContent === 'Open the original conversation',
+      );
+      expect(open).toBeTruthy();
+      await act(async () => {
+        open!.click();
+        await flush();
+      });
+      // Without the workspace id the host-side handler clears the managed
+      // workspace selection the owner session belongs to.
+      expect(onSelect).toHaveBeenCalledWith('s2', workspaceId ?? 'ws-3');
+    },
+  );
 
   it('opens a pending owner that the served session page does not contain', async () => {
     // Filtered, paginated and host-only pages can all omit the owner, so the
@@ -6816,6 +6862,38 @@ describe('ManagedSessionsPage', () => {
         .querySelector('[data-managed-home]')
         ?.getAttribute('data-managed-empty'),
     ).toBe('true');
+  });
+
+  it('hides the empty marker while a shell command is busy without messages', async () => {
+    let finish!: () => void;
+    const runUserShell = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    mocks.client.getTranscript.mockResolvedValue({
+      events: [],
+      lastEventId: 0,
+    });
+    await render('s1', 'en', { ...provider, runUserShell }, null);
+    const pane = container.querySelector('[data-managed-home]')!;
+    expect(pane.hasAttribute('data-managed-empty')).toBe(true);
+    await input('!pwd');
+    await click('Send');
+    expect(runUserShell).toHaveBeenCalledOnce();
+    expect(pane.hasAttribute('data-managed-empty')).toBe(false);
+    await act(async () => {
+      finish();
+      await flush();
+    });
+    expect(pane.hasAttribute('data-managed-empty')).toBe(true);
   });
 
   it('holds the empty-state marker back until the pending restore settles', async () => {
