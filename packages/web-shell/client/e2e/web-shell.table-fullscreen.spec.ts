@@ -198,7 +198,10 @@ test.describe('enhanced table fullscreen', () => {
     page,
   }, testInfo) => {
     await openFixture(page, testInfo);
-    await page.locator('tbody [data-overflow-tooltip="cell"]').first().hover();
+    await page
+      .locator('tbody td[data-column-index="3"] [data-overflow-tooltip="cell"]')
+      .first()
+      .hover();
     await expect(
       page.locator('[data-overflow-tooltip-content]'),
     ).toBeInViewport();
@@ -217,7 +220,8 @@ test.describe('enhanced table fullscreen', () => {
     },
     {
       action: 'row details',
-      target: '[data-row-index="2"] [data-overflow-tooltip="cell"]',
+      target:
+        '[data-row-index="2"][data-column-index="0"] [data-overflow-tooltip="cell"]',
       control: /details for row 2$/,
     },
   ]) {
@@ -248,7 +252,7 @@ test.describe('enhanced table fullscreen', () => {
       markdown: tooltipFixture,
     });
     const target = page.locator(
-      'td[data-row-index="2"] [data-overflow-tooltip="cell"]',
+      'td[data-row-index="2"][data-column-index="0"] [data-overflow-tooltip="cell"]',
     );
     const covered = page.locator(
       'td[data-row-index="1"][data-column-index="0"]',
