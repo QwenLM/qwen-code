@@ -11,6 +11,6 @@ permissions:
 
 jobs:
   autofix:
-    name: autofix
-    uses: ./.github/workflows/qwen-autofix.yml
-    secrets: inherit
+    name: 'autofix'
+    uses: './.github/workflows/qwen-autofix.yml'
+    secrets: 'inherit'
