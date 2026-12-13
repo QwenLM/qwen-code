@@ -129,6 +129,45 @@ describe('WebShellTranscript DOM integration', () => {
     expect(renderActions).not.toHaveBeenCalled();
   });
 
+  it.each(['readonly', 'document'] as const)(
+    'shows saved status without daemon providers in %s mode',
+    (renderMode) => {
+      const servers = [{ name: 'example-server', mcpStatus: 'connected' }];
+      const tasks = [
+        { id: 'job', kind: 'agent', label: 'Review docs', status: 'completed' },
+      ];
+      const blocks = [
+        block({
+          id: 'mcp',
+          kind: 'status',
+          text:
+            'web-shell:mcp-status:v1:' +
+            JSON.stringify({ status: { servers } }),
+        }),
+        block(
+          {
+            id: 'tasks',
+            kind: 'status',
+            text:
+              'web-shell:tasks-status:v1:' +
+              JSON.stringify({ snapshot: { tasks } }),
+          },
+          2,
+        ),
+      ];
+      const { container } = render(
+        <WebShellTranscript
+          blocks={blocks}
+          renderMode={renderMode}
+          language="en"
+        />,
+      );
+      expect(
+        Array.from(container.querySelectorAll('li'), (row) => row.textContent),
+      ).toEqual(['example-server — connected', 'Review docs — Completed']);
+    },
+  );
+
   it('renders representative transcript blocks without daemon providers', () => {
     const blocks: DaemonTranscriptBlock[] = [
       block({ id: 'u1', kind: 'user', text: 'Inspect the project' }, 1),
