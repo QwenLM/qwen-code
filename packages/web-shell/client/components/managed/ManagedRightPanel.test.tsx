@@ -531,6 +531,53 @@ describe('ManagedRightPanel', () => {
     expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(false);
   });
 
+  it('refreshes recency when the host re-opens an already-open tab', async () => {
+    const tabNames = () =>
+      [...document.body.querySelectorAll('[role="tab"]')].map(
+        (tab) => tab.textContent ?? '',
+      );
+    for (let i = 1; i <= 21; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    // A transcript click re-opens an existing tab through openRequestId; that
+    // open must refresh recency just like a select does.
+    await render('session-1', 'item-2', 22);
+    await render('session-1', 'item-22', 23);
+    expect(tabNames().length).toBe(20);
+    expect(tabNames().some((name) => name.endsWith('item-2'))).toBe(true);
+    expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(false);
+  });
+
+  it('touches recency when closing the active tab activates a neighbour', async () => {
+    const tabNames = () =>
+      [...document.body.querySelectorAll('[role="tab"]')].map(
+        (tab) => tab.textContent ?? '',
+      );
+    for (let i = 1; i <= 21; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    const item2 = [...document.body.querySelectorAll('[role="tab"]')].find(
+      (tab) => tab.textContent?.endsWith('item-2'),
+    )!;
+    await act(async () => {
+      item2.click();
+      await flush();
+    });
+    const closeItem2 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-2"]',
+    )!;
+    await act(async () => {
+      closeItem2.click();
+      await flush();
+    });
+    // item-3 is now active via the close fallback; it must count as viewed.
+    await render('session-1', 'item-22', 22);
+    await render('session-1', 'item-23', 23);
+    expect(tabNames().length).toBe(20);
+    expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(true);
+    expect(tabNames().some((name) => name.endsWith('item-4'))).toBe(false);
+  });
+
   it('resets drawer fullscreen when transitioning back to docked', async () => {
     await render('session-1', undefined, 1, true);
     const fullscreenButton = buttonByName('Fullscreen');
