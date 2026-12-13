@@ -10,22 +10,16 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   Storage,
-  fetchGitHubPullRequestIssues,
-  fetchGitHubPullRequests,
   readSessionPrs,
   updateSessionPrStates,
   upsertSessionPr,
   type SessionService,
 } from '@qwen-code/qwen-code-core';
+import { fetchGitHubPullRequestIssues } from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
+import { fetchGitHubPullRequests } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { refreshWorkspaceSessionPrStates } from './session-pr-refresh.js';
-
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  fetchGitHubPullRequests: vi.fn(),
-  fetchGitHubPullRequestIssues: vi.fn(),
-}));
 
 const attributionMocks = vi.hoisted(() => ({
   fetchAttributionRepoKeys: vi.fn(),
@@ -37,7 +31,18 @@ vi.mock(
     ...(await importOriginal<
       typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
     >()),
+    fetchGitHubPullRequests: vi.fn(),
     fetchAttributionRepoKeys: attributionMocks.fetchAttributionRepoKeys,
+  }),
+);
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-pr-issues.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-pr-issues.js')
+    >()),
+    fetchGitHubPullRequestIssues: vi.fn(),
   }),
 );
 

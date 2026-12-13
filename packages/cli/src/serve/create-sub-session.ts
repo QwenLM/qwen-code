@@ -72,7 +72,10 @@ import {
   resolveRefWorktreeBase,
   resolveSessionWorktreeBase,
 } from './sub-session-worktree-base.js';
-import { mergeSubSessionDependencies , DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS } from '@qwen-code/qwen-code-core/subSessionConstants';
+import {
+  mergeSubSessionDependencies,
+  DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
+} from '@qwen-code/qwen-code-core/subSessionConstants';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
