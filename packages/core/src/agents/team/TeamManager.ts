@@ -16,6 +16,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { write } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import { Mutex } from 'async-mutex';
 import { createDebugLogger } from '../../utils/debugLogger.js';
@@ -88,6 +89,7 @@ import { READ_ONLY_INSPECTION_TOOLS } from '../runtime/subagent-plan-tool-policy
 import { ToolNames } from '../../tools/tool-names.js';
 
 const debug = createDebugLogger('AGENTS_TEAM_MANAGER');
+const MAX_SETTLED_INBOX_READ_FAILURES = 3;
 
 // ─── Types ──────────────────────────────────────────────────
 
@@ -299,6 +301,7 @@ export class TeamManager {
   private leaderInboxSlotReserved = false;
   private leaderInboxWorkPending = false;
   private leaderInboxActivity = 0;
+  private leaderInboxReadFailures = 0;
   private leaderInboxWrites = 0;
 
   /**
@@ -1027,29 +1030,54 @@ export class TeamManager {
    * lock-contention cost on the hot path. Only when that snapshot
    * actually shows unread messages do we take the file lock to consume
    * and mark them read atomically (so a concurrent writer or the other
-   * reader can't clobber or double-deliver). A failed read cannot settle
-   * the inbox. Quarantine malformed JSON and retry transient I/O errors.
+   * reader can't clobber or double-deliver).
    */
-  private async consumeLeaderInbox(
-    canConsume?: () => boolean,
-  ): Promise<MailboxMessage[] | undefined> {
+  private async consumeLeaderInbox(poll?: {
+    paused: boolean;
+    isSettled: () => boolean;
+    canConsume: () => boolean;
+  }): Promise<MailboxMessage[] | undefined> {
     let snapshot: MailboxMessage[];
     try {
       snapshot = await readInbox(this.teamFile.name, LEADER_NAME);
+      this.leaderInboxReadFailures = 0;
     } catch (err) {
-      if (err instanceof SyntaxError) await this.quarantineLeaderInbox(err);
-      else debug.warn('Failed to read leader inbox:', getErrorMessage(err));
+      if (err instanceof SyntaxError) {
+        this.leaderInboxReadFailures = 0;
+        if (!poll?.paused) await this.quarantineLeaderInbox(err);
+        return undefined;
+      }
+      // Only failed snapshots can exhaust retries. A readable report must
+      // keep its hold even if acknowledgement repeatedly fails.
+      if (
+        this.leaderInboxWorkPending &&
+        poll?.isSettled() &&
+        ++this.leaderInboxReadFailures === MAX_SETTLED_INBOX_READ_FAILURES
+      ) {
+        write(
+          process.stderr.fd,
+          'Cannot read the leader inbox after repeated attempts. Some team reports may be undelivered.\n',
+          () => {},
+        );
+        return [];
+      }
+      if (this.leaderInboxReadFailures < MAX_SETTLED_INBOX_READ_FAILURES) {
+        debug.warn('Failed to read leader inbox:', getErrorMessage(err));
+      }
       return undefined;
     }
-    if (!snapshot.some((m) => !m.read)) {
-      return [];
+    const hasUnread = snapshot.some((m) => !m.read);
+    if (poll?.paused) {
+      if (!hasUnread && poll.isSettled()) this.setLeaderInboxWorkPending(false);
+      return undefined;
     }
+    if (!hasUnread) return [];
     try {
       return await consumeUnread(
         this.teamFile.name,
         LEADER_NAME,
         undefined,
-        canConsume,
+        poll?.canConsume,
       );
     } catch (err) {
       // The lockless snapshot above parsed cleanly, and writers commit
@@ -1248,6 +1276,7 @@ export class TeamManager {
 
   private markLeaderInboxWork(): void {
     this.leaderInboxActivity++;
+    this.leaderInboxReadFailures = 0;
     if (this.isLeaderInboxPolling()) this.setLeaderInboxWorkPending(true);
   }
 
@@ -1293,30 +1322,25 @@ export class TeamManager {
     const quietBeforeRead = isQuiet();
     const isSettled = () =>
       quietBeforeRead && activity === this.leaderInboxActivity && isQuiet();
-    if (!canPoll()) {
-      // A paused host can release a settled hold without consuming reports.
-      if (quietBeforeRead && this.leaderInboxWorkPending) {
-        const messages = await readInbox(this.teamFile.name, LEADER_NAME).catch(
-          () => undefined,
-        );
-        if (messages?.every((message) => message.read) && isSettled()) {
-          this.setLeaderInboxWorkPending(false);
-        }
-      }
-      return;
-    }
+    // A paused host can release a settled hold without consuming reports.
+    const paused = !canPoll();
+    if (paused && (!quietBeforeRead || !this.leaderInboxWorkPending)) return;
 
     // A teammate can write its final report and exit after an empty read.
     const terminatedBeforeRead = this.allTeammatesTerminated();
     let deferred = false;
     let newMessages: MailboxMessage[] | undefined;
     try {
-      newMessages = await this.consumeLeaderInbox(() => {
-        // Reserve after the locked read. Direct deliveries can still arrive
-        // while the read marker is being written.
-        this.leaderInboxSlotReserved = canPoll();
-        deferred = !this.leaderInboxSlotReserved;
-        return !deferred;
+      newMessages = await this.consumeLeaderInbox({
+        paused,
+        isSettled,
+        canConsume: () => {
+          // Reserve after the locked read. Direct deliveries can still arrive
+          // while the read marker is being written.
+          this.leaderInboxSlotReserved = canPoll();
+          deferred = !this.leaderInboxSlotReserved;
+          return !deferred;
+        },
       });
     } finally {
       this.leaderInboxSlotReserved = false;

@@ -52,6 +52,7 @@ import { Storage } from '../../config/storage.js';
 import { AgentStatus } from '../runtime/agent-types.js';
 import { TeamEventType } from './team-events.js';
 import * as mailbox from './mailbox.js';
+import * as tasks from './tasks.js';
 import { getInboxesDir } from './teamHelpers.js';
 
 vi.mock('../../config/storage.js', async (importOriginal) => {
@@ -272,6 +273,41 @@ describe('host-class characterization of leader delivery and terminal state (#13
     expect(pollingAtTransitions).toEqual([true, false]);
     expect(deliver).toHaveBeenCalledTimes(1);
   });
+
+  it.each([true, false])(
+    'releases a settled hold after persistent inbox read failures (canPoll=%s)',
+    async (canPoll) => {
+      const h = await createHarness();
+      const manager = h.teamManager;
+      const worker = await h.spawnTeammate('worker');
+      const deliver = vi.fn();
+      const terminated = vi.fn();
+      manager.setLeaderMessageCallback(deliver, () => canPoll);
+      manager
+        .getEventEmitter()
+        .on(TeamEventType.ALL_TEAMMATES_TERMINATED, terminated);
+      await manager.sendMessage('leader', 'final report', 'worker');
+      vi.spyOn(tasks, 'unassignTeammateTasks').mockResolvedValue(0);
+      worker.setStatus(AgentStatus.COMPLETED);
+      const read = vi
+        .spyOn(mailbox, 'readInbox')
+        .mockRejectedValue(
+          Object.assign(new Error('inbox unavailable'), { code: 'EIO' }),
+        );
+
+      await manager.drainLeaderInbox();
+      expect(manager.hasLeaderInboxWork()).toBe(true);
+      for (let i = 0; i < 5; i++) await manager.drainLeaderInbox();
+      expect(manager.hasLeaderInboxWork()).toBe(false);
+      expect(manager.isLeaderInboxPolling()).toBe(false);
+      expect(terminated).toHaveBeenCalledOnce();
+      expect(deliver).not.toHaveBeenCalled();
+      read.mockRestore();
+      expect((await mailbox.readInbox(h.teamName, 'leader'))[0]?.read).toBe(
+        false,
+      );
+    },
+  );
 
   it('keeps polling when a teammate joins during the terminal inbox read', async () => {
     const h = await createHarness();
