@@ -176,6 +176,12 @@ Channel control independently supports at most 25 workspace owners, exposed as `
 
 Persisted registration files retain schema version 1 and support up to 255 secondary records within 8 MiB. Raw records, including stale aliases, consume persistent slots until forgotten. If the complete valid startup set exceeds the configured limit, startup fails and leaves the file unchanged. To lower capacity, restart with the previous capacity, forget enough registrations, and reduce explicit `--workspace` arguments before restarting with the lower limit. Before downgrading to an older binary, back up the file and use the newer binary to shrink it to at most 24 secondary records and 256 KiB. Older binaries otherwise reject that store and start with explicit workspaces only; their store mutations fail before writing.
 
+### Read workspace Git status
+
+`GET /workspace/git` and `GET /workspaces/:workspace/git` normally return the last known status and refresh it in the background. Add `?wait=1` when you need fresh counts. If the refresh fails or times out, the response omits the counts and `computedAt`. Treat missing counts as unknown, even if the branch is present. A later request without `wait=1` can still return the last successful snapshot.
+
+The daemon leaves the Git index untouched. If repeated checks are slow in a trusted checkout, running `git status` once in that checkout can refresh the index for subsequent reads.
+
 ### Adjust session live-state polling
 
 Web Shell refreshes workspace session live-state every **5 seconds** by default. To use a different interval, set the daemon environment variable before starting it:
