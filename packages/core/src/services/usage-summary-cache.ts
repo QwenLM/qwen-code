@@ -299,6 +299,28 @@ const yieldToLoop = (): Promise<void> =>
   new Promise((resolve) => {
     setImmediate(resolve);
   });
+/**
+ * A handle write is one syscall and may be short, unlike `fs.writeFileSync`.
+ * A short payload would leave the recorded digest describing bytes that never
+ * reached the file.
+ */
+async function writeAllBytes(
+  handle: fs.promises.FileHandle,
+  data: Buffer,
+  position?: number,
+): Promise<void> {
+  let offset = 0;
+  while (offset < data.length) {
+    const { bytesWritten } = await handle.write(
+      data,
+      offset,
+      data.length - offset,
+      position === undefined ? null : position + offset,
+    );
+    if (!bytesWritten) throw new Error('Usage snapshot write made no progress');
+    offset += bytesWritten;
+  }
+}
 
 /**
  * Streamed so a multi-MB snapshot never blocks the daemon event loop for the
@@ -543,19 +565,19 @@ export async function writePersistedUsageSummaryCache(
       // Reserve the preamble, then stream the payload so neither the joined
       // string nor a second full copy is materialized. The digest covers the
       // payload only, so it is written back over the placeholder at the end.
-      await handle.write(`${'0'.repeat(64)}\n`);
+      await writeAllBytes(handle, Buffer.from(`${'0'.repeat(64)}\n`));
       let pending = '';
       for (const [index, line] of lines.entries()) {
         const text = index === 0 ? line : `\n${line}`;
         hash.update(text);
         pending += text;
         if (pending.length >= ioChunkBytes || index === lines.length - 1) {
-          await handle.write(pending);
+          await writeAllBytes(handle, Buffer.from(pending, 'utf8'));
           pending = '';
           await yieldToLoop();
         }
       }
-      await handle.write(hash.digest('hex'), 0, 'utf8');
+      await writeAllBytes(handle, Buffer.from(hash.digest('hex')), 0);
     } finally {
       await handle.close();
     }

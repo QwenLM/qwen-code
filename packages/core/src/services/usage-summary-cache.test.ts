@@ -812,3 +812,39 @@ it('removes the temporary file when a streamed write fails', async () => {
       .filter((name) => name.includes('.tmp.')),
   ).toEqual([]);
 });
+
+it('completes a snapshot whose handle writes are short', async () => {
+  const open = fs.promises.open;
+  vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (String(args[0]).includes('usage-summary.v2.tmp.')) {
+      const write = handle.write.bind(handle) as (
+        data: Buffer,
+        offset: number,
+        length: number,
+        position: number | null,
+      ) => Promise<{ bytesWritten: number; buffer: Buffer }>;
+      // A single write syscall may transfer less than requested; the caller
+      // must keep going or the recorded digest describes bytes never written.
+      handle.write = (async (
+        data: Buffer,
+        offset: number,
+        length: number,
+        position: number | null,
+      ) =>
+        write(
+          data,
+          offset,
+          Math.min(length, 4096),
+          position,
+        )) as unknown as typeof handle.write;
+    }
+    return handle;
+  });
+  expect(
+    await writePersistedUsageSummaryCache(root, wideEntry(''), { force: true }),
+  ).toBe(true);
+  const loaded = await readPersistedUsageSummaryCache(root);
+  expect([...loaded.keys()]).toEqual([file]);
+  expect(loaded.get(file)?.projectKey).toBe('日'.repeat(360_000));
+});
