@@ -158,7 +158,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_089;
+// Backporting the Web Shell turn-attributed artifact contract, data-only host
+// hooks, and 3 localized TurnOutputs status keys (#20336, from #19937/#20031)
+// onto origin/main 584103966b254 measures 2,198,740 injected JS bytes
+// (component CSS 1,953,428 bytes; third-party input mix unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes). Retain the derived 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_740;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
