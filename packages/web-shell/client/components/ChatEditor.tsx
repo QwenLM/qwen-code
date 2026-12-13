@@ -1982,7 +1982,19 @@ function SlashCommandPanel({
               <div
                 ref={listRef}
                 className={styles.slashList}
-                onScroll={() => setHoverDetail(null)}
+                onScroll={() => {
+                  const anchor = hoverAnchorRef.current;
+                  const list = listRef.current;
+                  if (!anchor || !list) return;
+                  const anchorRect = anchor.getBoundingClientRect();
+                  const listRect = list.getBoundingClientRect();
+                  if (
+                    anchorRect.bottom <= listRect.top ||
+                    anchorRect.top >= listRect.bottom
+                  ) {
+                    setHoverDetail(null);
+                  }
+                }}
               >
                 {menu.items.map((item, index) => {
                   const plan = rowPlans[index];

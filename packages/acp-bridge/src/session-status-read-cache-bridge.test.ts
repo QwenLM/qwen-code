@@ -14,8 +14,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { InvalidClientIdError, SessionNotFoundError } from './bridgeErrors.js';
 import { makeBridge, makeChannel, SESS_A, WS_A } from './internal/testUtils.js';
 import {
+  createSessionStatusReadCoordinator,
   SESSION_CONTEXT_CACHE_TTL_MS,
   SESSION_SOURCES_CACHE_TTL_MS,
+  SessionStatusReadCache,
 } from './session-status-read-cache.js';
 import {
   BridgeTimeoutError,
@@ -152,6 +154,56 @@ function makeStatsStatus(
 }
 
 describe('bridge session status read cache (context, stats, sources)', () => {
+  it('invalidates context and stats on the same event bus when a branch settles', async () => {
+    const actualFactoryModule = await import('./session-status-read-cache.js');
+    const handle = makeChannel({
+      extMethodImpl: async (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionBranch
+          ? { newSessionId: 'branch-session-cache' }
+          : {},
+    });
+    const invalidations: Array<[object, unknown]> = [];
+    let readEventBus: ((sessionId: string) => object | undefined) | undefined;
+    const actualFactory = createSessionStatusReadCoordinator;
+    const factorySpy = vi
+      .spyOn(actualFactoryModule, 'createSessionStatusReadCoordinator')
+      .mockImplementation((deps) => {
+        readEventBus = (sessionId) => deps.getEntry(sessionId)?.events;
+        const cache = (deps.cache ??= new SessionStatusReadCache());
+        const coordinator = actualFactory(deps);
+        const actualInvalidate = cache.invalidate;
+        cache.invalidate = (key, kinds) => {
+          invalidations.push([key, kinds]);
+          actualInvalidate.call(cache, key, kinds);
+        };
+        return coordinator;
+      });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(factorySpy).toHaveBeenCalled();
+      const eventBus = readEventBus?.(session.sessionId);
+      expect(eventBus).toBeDefined();
+
+      await bridge.branchSession(session.sessionId, { persistOnly: true });
+
+      expect(
+        invalidations.some(
+          ([key, kinds]) =>
+            key === eventBus &&
+            Array.isArray(kinds) &&
+            kinds.length === 2 &&
+            kinds.includes('context') &&
+            kinds.includes('stats'),
+        ),
+      ).toBe(true);
+    } finally {
+      await bridge.shutdown();
+      factorySpy.mockRestore();
+    }
+  });
+
   it('coalesces concurrent reads into 1 RPC, hits TTL with 0 RPCs, and isolates returned clones', async () => {
     let now = 100_000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
