@@ -159,6 +159,17 @@ describe('SessionStatusReadCache', () => {
     expect(nextHit.state.configOptions).toEqual([
       { id: 'workflow_mode', currentValue: 'on' },
     ]);
+
+    // The TTL-hit branch clones too: a caller mutating its own warm result
+    // must not corrupt the snapshot for the rest of the window.
+    nextHit.state.configOptions.push({ id: 'leak', currentValue: 'leak' });
+    nextHit.model = 'leaked-model';
+    const afterMutatedHit = await cache.get(entry, 'context', fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(afterMutatedHit.model).toBe('qwen-max');
+    expect(afterMutatedHit.state.configOptions).toEqual([
+      { id: 'workflow_mode', currentValue: 'on' },
+    ]);
   });
 
   it('prevents stale pre-mutation in-flight RPCs from writing back and invalidates both before and after withInvalidation', async () => {
@@ -486,6 +497,29 @@ describe('SessionStatusReadCache', () => {
     expect(fetchCtx.mock.calls.length).toBe(prevCtxBeforeUsage);
     expect(fetchSources.mock.calls.length).toBe(prevSourcesBeforeUsage);
 
+    // Streaming frames carry usage only in `_meta`, one level below `data`.
+    const prevCtxBeforeMeta = fetchCtx.mock.calls.length;
+    const prevStatsBeforeMeta = fetchStats.mock.calls.length;
+    const prevSourcesBeforeMeta = fetchSources.mock.calls.length;
+    cache.onEvent(entry, {
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          _meta: { usage: { inputTokens: 1 } },
+        },
+      },
+    });
+    await expect(
+      cache.get(entry, 'stats', () => Promise.reject(timeoutErr), {
+        canServeStaleOnError: (err) => isTransientBusyStatusError(err),
+      }),
+    ).rejects.toBe(timeoutErr);
+    await warmAll();
+    expect(fetchStats.mock.calls.length).toBe(prevStatsBeforeMeta + 1);
+    expect(fetchCtx.mock.calls.length).toBe(prevCtxBeforeMeta);
+    expect(fetchSources.mock.calls.length).toBe(prevSourcesBeforeMeta);
+
     // turn_complete / session_rewound / session_messages_deleted invalidate context + stats (not sources).
     for (const type of [
       'prompt_cancelled',
@@ -566,11 +600,40 @@ describe('SessionStatusReadCache', () => {
     expect(
       isWorkspaceContextInvalidatingMethod('qwen/permissions/setRules'),
     ).toBe(true);
-    expect(
-      isWorkspaceContextInvalidatingMethod(
-        SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
-      ),
-    ).toBe(false);
+    // Exhaustive against an inline list, so adding a member to the production
+    // set without asserting it here fails the count check below.
+    const workspaceContextMethods = [
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+      SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
+      SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
+      SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
+      SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
+      SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize,
+      SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
+      SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+      SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
+      SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh,
+      'qwen/permissions/setRules',
+    ];
+    expect(new Set(workspaceContextMethods).size).toBe(12);
+    for (const method of workspaceContextMethods) {
+      expect({
+        method,
+        invalidates: isWorkspaceContextInvalidatingMethod(method),
+      }).toEqual({ method, invalidates: true });
+    }
+    for (const method of [
+      SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+      SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
+      'qwen/control/workspace/unknown-command',
+      'qwen/session/sources/list',
+    ]) {
+      expect({
+        method,
+        invalidates: isWorkspaceContextInvalidatingMethod(method),
+      }).toEqual({ method, invalidates: false });
+    }
   });
 
   it('bypasses warm TTL cache when session is closing, activeWorkCloseInFlight, or channel transportFailed', async () => {
@@ -598,6 +661,7 @@ describe('SessionStatusReadCache', () => {
 
     let clock = 1000;
     let trusted = true;
+    let shuttingDown = false;
     const coordinator = createSessionStatusReadCoordinator({
       isTrustedOwner: () => trusted,
       getEntry: (id) => (id === entry.sessionId ? entry : undefined),
@@ -609,7 +673,7 @@ describe('SessionStatusReadCache', () => {
         new RequestError(-32602, 'missing'),
       defaultTimeoutMs: 1_000,
       isChannelCondemned: () => false,
-      isShuttingDown: () => false,
+      isShuttingDown: () => shuttingDown,
       isStandaloneSourceType: () => false,
       cache: new SessionStatusReadCache({ now: () => clock }),
     });
@@ -674,6 +738,118 @@ describe('SessionStatusReadCache', () => {
     await expect(
       coordinator.read(entry.sessionId, 'sources', fetcher),
     ).resolves.toEqual({ rev: 4 });
-    expect(fetcher).toHaveBeenCalledTimes(4);
+    entry.activeWorkCloseInFlight = false;
+
+    await warm();
+    // A workspace-change fence must bypass warm cache.
+    entry.workspaceChangeFence = { revision: 1 };
+    await expect(
+      coordinator.read(entry.sessionId, 'sources', fetcher),
+    ).resolves.toEqual({ rev: 5 });
+    entry.workspaceChangeFence = undefined;
+
+    await warm();
+    // Shutdown must bypass warm cache.
+    shuttingDown = true;
+    await expect(
+      coordinator.read(entry.sessionId, 'sources', fetcher),
+    ).resolves.toEqual({ rev: 6 });
+    shuttingDown = false;
+    expect(fetcher).toHaveBeenCalledTimes(6);
+  });
+
+  it('settles the tracked tail and drops context+stats on both the resolve and reject arms', async () => {
+    const cache = new SessionStatusReadCache({ now: () => 1_000 });
+    const key = {};
+    const fetchCtx = vi.fn(async () => ({ n: 'ctx' }));
+    const fetchStats = vi.fn(async () => ({ n: 'stats' }));
+    const fetchSources = vi.fn(async () => ({ n: 'sources' }));
+    const warm = async () => {
+      await cache.get(key, 'context', fetchCtx);
+      await cache.get(key, 'stats', fetchStats);
+      await cache.get(key, 'sources', fetchSources);
+    };
+
+    for (const settle of ['resolve', 'reject'] as const) {
+      await warm();
+      const before = [
+        fetchCtx.mock.calls.length,
+        fetchStats.mock.calls.length,
+        fetchSources.mock.calls.length,
+      ];
+      const tracked =
+        settle === 'resolve'
+          ? Promise.resolve('done')
+          : Promise.reject(new Error('turn failed'));
+      const tail = cache.invalidateOnSettle(tracked, key);
+      // The queue tail must resolve on both arms, or later admissions stall.
+      await expect(tail).resolves.toBeUndefined();
+      await warm();
+      expect(fetchCtx.mock.calls.length).toBe(before[0]! + 1);
+      expect(fetchStats.mock.calls.length).toBe(before[1]! + 1);
+      // Sources are untouched by turn settlement.
+      expect(fetchSources.mock.calls.length).toBe(before[2]!);
+    }
+  });
+
+  it('fails closed when the read deadline exceeds the stale window, as documented', async () => {
+    // The read waits `defaultTimeoutMs`; the snapshot ages by that whole wait.
+    // With a deadline above SESSION_STATUS_STALE_MAX_AGE_MS no snapshot can
+    // still be inside the window at failure time.
+    let clock = 1_000;
+    const deadlineMs = SESSION_STATUS_STALE_MAX_AGE_MS + 1_000;
+    const channelToken = {};
+    const entry: SessionStatusReadEntryLike = {
+      sessionId: 'long-deadline',
+      events: {},
+      channel: channelToken,
+      connection: { extMethod: async () => ({}) },
+      closing: false,
+      activeWorkCloseInFlight: false,
+      promptActive: true,
+    };
+    const info: SessionStatusReadChannelLike = {
+      channel: channelToken,
+      sessionIds: new Set([entry.sessionId]),
+      harness: { isDying: false, transportFailed: false },
+    };
+    const coordinator = createSessionStatusReadCoordinator({
+      getEntry: () => entry,
+      allEntries: () => [entry],
+      getChannelInfo: () => info,
+      getTransportClosedReject: () => new Promise<never>(() => {}),
+      resolveTrustedClientId: (_e, cid) => cid,
+      standaloneWorkingDirectoryMissingError: () =>
+        new RequestError(-32602, 'missing'),
+      defaultTimeoutMs: deadlineMs,
+      isChannelCondemned: () => false,
+      isShuttingDown: () => false,
+      isStandaloneSourceType: () => false,
+      cache: new SessionStatusReadCache({ now: () => clock }),
+    });
+
+    await coordinator.read(entry.sessionId, 'context', async () => ({
+      model: 'warm',
+    }));
+    const timeout = new BridgeTimeoutError('context', deadlineMs);
+    clock += deadlineMs;
+    await expect(
+      coordinator.read(entry.sessionId, 'context', async () => {
+        throw timeout;
+      }),
+    ).rejects.toBe(timeout);
+
+    // Positive control: the same geometry inside the window does fall back,
+    // so the refusal above is the window, not a broken fixture.
+    clock = 1_000;
+    await coordinator.read(entry.sessionId, 'context', async () => ({
+      model: 'warm',
+    }));
+    clock += SESSION_CONTEXT_CACHE_TTL_MS;
+    await expect(
+      coordinator.read(entry.sessionId, 'context', async () => {
+        throw timeout;
+      }),
+    ).resolves.toEqual({ model: 'warm' });
   });
 });

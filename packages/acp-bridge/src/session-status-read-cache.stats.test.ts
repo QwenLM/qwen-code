@@ -405,10 +405,10 @@ describe('bridge getSessionStatsStatus caching', () => {
           return {};
         },
       });
-      // Freeze the clock BEFORE the bridge exists: SessionStatsCache binds
-      // `now` in its constructor, so a later spy would not reach it. Without
-      // this, a host stall past the TTL would satisfy the RPC-count assertion
-      // by plain expiry and the witness would silently stop biting.
+      // Freeze the clock before the bridge warms any snapshot, so every read
+      // below shares one instant. Otherwise a host stall past the TTL would
+      // satisfy the RPC-count assertion by plain expiry and the witness would
+      // silently stop biting.
       const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
       const bridge = makeBridge({ channelFactory: async () => handle.channel });
       const countStatsCalls = () =>

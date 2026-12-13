@@ -262,6 +262,7 @@ import {
   reconcileCompletedMcpAuthentications,
   fanOutExtMethodToSiblingShards,
   fanOutWorkspaceCommandToShards,
+  isShardFanoutMethod,
 } from './channel-broadcast.js';
 import {
   createChannelResourceTracker,
@@ -3693,7 +3694,15 @@ export function createSessionControlPlane(
           entry.activeWorkCloseFailures = 0;
           entry.activeWorkCloseRetryAt = null;
         }
-        statusCache.invalidateContextAndStats(entry.events);
+        // Cadence reports repeat this branch for every idle Session. Only a
+        // hold release changes the context payload, so dropping the snapshot
+        // on every heartbeat would leave a wedged child with nothing to fall
+        // back on. Stats still refresh: per-subagent token totals move while
+        // the child reports no holds.
+        statusCache.invalidate(entry.events, 'stats');
+        if (previouslyHeld === true) {
+          statusCache.invalidate(entry.events, 'context');
+        }
         void maybeCloseIdleSession(
           entry,
           reported.has(sessionId) ? 'child_idle' : 'child_dropped',
@@ -10050,7 +10059,6 @@ export function createSessionControlPlane(
     }
     if (retirement) retirementLedger?.begin(retirement);
     entry.closing = true;
-    statusCache.invalidate(entry.events);
     delete entry.deleteCloseUnconfirmed;
     // DAEMON-005: remember the deferred-close stamp before clearing it. If the
     // child refuses the close, the session is still alive and may need the
@@ -14714,7 +14722,7 @@ export function createSessionControlPlane(
         return await withEnsuredWorkspaceControl(async (primary) => {
           const primaryResult = await invoke(primary);
           if (shardingEnabled) {
-            return (await statusCache.withAllContextMutation(() =>
+            const fanOut = () =>
               fanOutWorkspaceCommandToShards(
                 shardBroadcastContext(),
                 primary,
@@ -14722,8 +14730,11 @@ export function createSessionControlPlane(
                 method,
                 params,
                 invokeOpts?.timeoutMs ?? initTimeoutMs,
-              ),
-            )) as T;
+              );
+            // Only a command that reaches siblings may drop their snapshots.
+            return (await (isShardFanoutMethod(method)
+              ? statusCache.withAllContextMutation(fanOut)
+              : fanOut())) as T;
           }
           return primaryResult;
         });
@@ -14744,7 +14755,7 @@ export function createSessionControlPlane(
           () => invoke(info),
         );
         if (shardingEnabled) {
-          return (await statusCache.withAllContextMutation(() =>
+          const fanOut = () =>
             fanOutWorkspaceCommandToShards(
               shardBroadcastContext(),
               info,
@@ -14752,8 +14763,10 @@ export function createSessionControlPlane(
               method,
               params,
               invokeOpts?.timeoutMs ?? initTimeoutMs,
-            ),
-          )) as T;
+            );
+          return (await (isShardFanoutMethod(method)
+            ? statusCache.withAllContextMutation(fanOut)
+            : fanOut())) as T;
         }
         return primaryResult;
       }
@@ -18005,7 +18018,6 @@ export function createSessionControlPlane(
         return true;
       }
       entry.closing = true;
-      statusCache.invalidate(entry.events);
       // DAEMON-005: remember the deferred-close stamp before clearing it. If the
       // child refuses the kill, the session is still alive and may need the
       // grace window again once the prompt settles and no subscriber remains.
