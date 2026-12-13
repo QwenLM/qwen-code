@@ -1009,6 +1009,7 @@ export const RU_PART6: Record<
   'welcome.exitShellForSuggestion':
     'Выйдите из режима командной оболочки, чтобы использовать предложенную задачу.',
   'welcome.modeHint': 'Shift+Tab или /approval-mode',
+  'welcome.placeholder': 'Опишите задачу или укажите файл через @',
   'welcome.prompt': 'Что вы хотите сделать?',
   'welcome.taskSuggestions': 'Предлагаемые задачи',
   'welcome.titlePrefix': 'Добро пожаловать в',
