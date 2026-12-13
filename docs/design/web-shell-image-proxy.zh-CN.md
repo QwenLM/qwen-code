@@ -17,7 +17,9 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
   `bearerAuth` 之后、且未加入预鉴权静态白名单，故继承 daemon 标准 bearer
   策略（未配置 token 的回环监听本地信任，与所有 API 路由一致）。防护：仅 http/https 且端口
   80/443；URL 不带凭据；每个解析地址与每个重定向跳（≤3）必须为公网
-  （回环/私网/链路本地/CGNAT/组播拒绝，含 IPv4 映射 IPv6）；仅图片
+  （回环/私网/链路本地/CGNAT/组播拒绝，含 IPv4 映射 IPv6——映射字面量用
+  core `ssrfGuard.extractMappedIPv4` 展开，覆盖 `new URL()` 产出的十六进制
+  写法 `::ffff:7f00:1` 及点分、展开写法）；仅图片
   content-type（排除 SVG）；字节上限 10 MiB、超时 10 s；`nosniff`、
   `Content-Disposition: inline`、`Cache-Control: private, max-age=300`。
 - 前端：直播模式下 `MarkdownImage` 把远程 `http(s)` src 改写为
@@ -35,6 +37,8 @@ fetch 前解析 DNS 但不固定解析 IP，故 rebinding 解析器可能校验�
 
 ## 验收
 
-单测：SSRF/私网/协议/端口/类型/体积/重定向拒绝与同源中继；直播改写 +
-文档模式占位 + 复制保真。E2E：真实 daemon + WebKit，含远程图的助手
-markdown 经 `/image-proxy` 加载且 `naturalWidth>0`，浏览器对远程主机零请求。
+单测：SSRF/私网/协议/端口/类型/体积/重定向拒绝与同源中继；映射回环/元数据
+字面量（`::ffff:7f00:1`、`::ffff:a9fe:a9fe`）在初始 URL 与重定向跳被拒绝、
+公网映射放行；直播改写 + 文档模式占位 + 复制保真。E2E：真实 daemon +
+WebKit，含远程图的助手 markdown 经 `/image-proxy` 加载且 `naturalWidth>0`，
+浏览器对远程主机零请求。

@@ -22,7 +22,10 @@ bytes, which the existing CSP already permits. No CSP change.
   Guards: http/https
   on port 80/443 only; no URL credentials; every resolved address and every
   redirect hop (≤3) must be public (loopback/private/link-local/CGNAT/multicast
-  rejected, IPv4-mapped IPv6 included); image content types only (SVG excluded);
+  rejected, IPv4-mapped IPv6 included — mapped literals are expanded with core
+  `ssrfGuard.extractMappedIPv4`, covering the hex form `new URL()` produces
+  (`::ffff:7f00:1`) plus dotted and expanded spellings); image content types only
+  (SVG excluded);
   byte cap (10 MiB) and deadline (10 s); `nosniff`, `Content-Disposition: inline`,
   `Cache-Control: private, max-age=300`.
 - Frontend: `MarkdownImage` in live mode rewrites remote `http(s)` src to
@@ -45,6 +48,8 @@ loopback-default, not an open relay.
 ## Acceptance
 
 Unit: SSRF/private/protocol/port/content-type/size/redirect rejection and a
-same-origin relay; live-mode rewrite + document-mode chip + copy fidelity.
+same-origin relay; mapped-loopback/metadata literals (`::ffff:7f00:1`,
+`::ffff:a9fe:a9fe`) rejected on the initial URL and a redirect hop, public
+mapped relayed; live-mode rewrite + document-mode chip + copy fidelity.
 E2E: real daemon + WebKit, assistant markdown with a remote image loads via
 `/image-proxy` with `naturalWidth>0` and zero browser requests to the remote host.
