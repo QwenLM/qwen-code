@@ -108,7 +108,13 @@ export function ciFailureKey(
 }
 
 export type GithubEnvelope = Envelope & {
-  ciFailure?: PrCiFailure & { origin: string; number: number };
+  /**
+   * `sender` is the member login `identifyNotice` verified against the trusted
+   * CI bot. It lives inside the identity so it survives `singleNoticeFields`:
+   * a digest speaks as the channel account to clear the sender allowlist, and
+   * must still key the same receipt as the Watch for the notice it carries.
+   */
+  ciFailure?: PrCiFailure & { origin: string; number: number; sender: string };
 };
 
 function trusted(envelope: Envelope, login: unknown): boolean {
@@ -129,7 +135,13 @@ export function identifyNotice(
 ): void {
   if (!trusted(envelope, login)) return;
   const failure = patrolFailure(body, number);
-  if (failure) envelope.ciFailure = { ...failure, origin, number };
+  if (failure)
+    envelope.ciFailure = {
+      ...failure,
+      origin,
+      number,
+      sender: envelope.senderId,
+    };
 }
 
 export function singleNoticeFields(batch: Array<{ envelope: GithubEnvelope }>) {
@@ -144,15 +156,19 @@ export function boundEventKey(
   number: number,
   role?: PrBindingRole,
 ): string {
+  const failure = envelope.ciFailure;
   if (
-    trusted(envelope, login) &&
-    isPrCiFailure(envelope.ciFailure) &&
-    envelope.ciFailure.origin === origin &&
-    envelope.ciFailure.number === number
+    typeof login === 'string' &&
+    !!login &&
+    envelope.isExplicitMention === false &&
+    isPrCiFailure(failure) &&
+    failure.sender === login.toLowerCase() &&
+    failure.origin === origin &&
+    failure.number === number
   ) {
     return ciFailureKey(
       { host: new URL(origin).host, repo: envelope.chatId, number },
-      envelope.ciFailure,
+      failure,
       role,
     );
   }

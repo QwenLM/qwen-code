@@ -49,7 +49,7 @@ describe('Patrol receipt', () => {
       'github:Owner/Repo:123',
     );
     expect(singleNoticeFields([{ envelope: message }])).toEqual({
-      ciFailure: { ...failure, origin, number: 42 },
+      ciFailure: { ...failure, origin, number: 42, sender: 'patrol' },
       isExplicitMention: false,
     });
     expect(
@@ -76,6 +76,37 @@ describe('Patrol receipt', () => {
         'fix',
       ),
     ).toBe(key);
+  });
+  it('shares the Watch receipt for a single-notice digest spoken by the channel account', () => {
+    // The backlog digest must speak as the channel account to clear the group
+    // sender allowlist, so its own senderId cannot equal the CI bot login.
+    // The verified member identity travels inside the failure identity, so a
+    // digest of one patrol notice still keys the same receipt as the Watch.
+    const member = event();
+    identifyNotice(member, 'patrol', notice, 42, origin);
+    const digest: GithubEnvelope = {
+      ...event(),
+      ...singleNoticeFields([{ envelope: member }]),
+      senderId: 'channel-account',
+      senderName: 'Channel Account',
+      messageId: 'comment-digest:42:abc',
+    };
+    expect(digest.senderId).not.toBe('patrol');
+    expect(boundEventKey(digest, 'patrol', origin, 42, 'fix')).toBe(
+      ciFailureKey(pr, failure, 'fix'),
+    );
+    // A digest that inherited no verified identity keeps the message key.
+    const plain: GithubEnvelope = {
+      ...digest,
+      ciFailure: undefined,
+    };
+    expect(boundEventKey(plain, 'patrol', origin, 42, 'fix')).toBe(
+      'github:Owner/Repo:comment-digest:42:abc',
+    );
+    // Another bot's identity must not borrow this receipt.
+    expect(boundEventKey(digest, 'other', origin, 42, 'fix')).toBe(
+      'github:Owner/Repo:comment-digest:42:abc',
+    );
   });
   it('separates roles, hosts, repositories, PRs, heads and jobs', () => {
     const keys = [
