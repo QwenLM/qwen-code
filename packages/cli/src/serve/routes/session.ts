@@ -2805,6 +2805,9 @@ export function registerSessionRoutes(
               requireIdle,
               assertCanMutate,
               runtimeWorkspaceCwd: runtime.workspaceCwd,
+              isClaimWorkspaceActive: (cwd) =>
+                workspaceRegistry.getByWorkspaceCwd(cwd) !== undefined,
+              workspaceRegistry,
               onError: ({ phase, sessionId, error }) => {
                 writeStderrLine(
                   `qwen serve: ${phase}Session failed for ${safeLogValue(sessionId)}: ${safeLogValue(error)}`,
