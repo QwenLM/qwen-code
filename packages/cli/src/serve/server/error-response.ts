@@ -6,20 +6,22 @@
 
 import { isSessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import { SessionAttachmentUploadError } from '@qwen-code/acp-bridge/sessionAttachments';
+import { TrustGateError } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { SessionSourceError } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import {
-  emitDaemonLog,
   InvalidSessionTranscriptCursorError,
   InvalidSessionTranscriptTurnAnchorError,
-  recordDaemonBridgeError,
-  recordDaemonError,
-  SessionIdCaseConflictError,
   SessionTranscriptPageTooLargeError,
   SessionTranscriptSnapshotUnavailableError,
   SessionTranscriptTooLargeError,
-  SessionWriterError,
-  SessionSourceError,
-  TrustGateError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SessionWriterError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { recordDaemonBridgeError } from '@qwen-code/qwen-code-core/telemetry/daemon-metrics.js';
+import {
+  emitDaemonLog,
+  recordDaemonError,
+} from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import type { Response } from 'express';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';

@@ -16,6 +16,15 @@ import {
   StreamDeltaCoalescer,
 } from './stream-delta-coalescer.js';
 
+const warnSpy = vi.hoisted(() => vi.fn());
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    debug: () => {},
+    warn: warnSpy,
+    error: () => {},
+  }),
+}));
+
 function createDeferred() {
   let resolve!: () => void;
   let reject!: (reason?: unknown) => void;
@@ -794,6 +803,19 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
     gate.resolve();
     await Promise.all([first, flushed]);
     expect(delivered).toEqual(['FIRST', 'SECOND']);
+  });
+
+  it('dispose surfaces a latched background-flush failure', async () => {
+    await emitter.emitAgentMessage('first');
+    await emitter.emitAgentMessage('second');
+    sendUpdateSpy.mockRejectedValueOnce(new Error('timer-drain'));
+    await vi.advanceTimersByTimeAsync(DEFAULT_STREAM_COALESCE_WINDOW_MS);
+    warnSpy.mockClear();
+    emitter.dispose();
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Failed to flush buffered message chunks (latched before dispose):',
+      expect.any(Error),
+    );
   });
 
   it('does not merge an audience-scoped content field into adjacent same-_meta siblings', async () => {

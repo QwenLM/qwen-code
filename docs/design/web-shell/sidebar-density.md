@@ -12,7 +12,9 @@ Use the existing `SessionSortMenu` to select compact or detailed rows. Store the
 
 In `WebShellSidebar` and `SessionRowMeta`, keep the title, status and actions on the first line. Use a single metadata line for attention, PR, task markers, worktree or branch, and relative activity time (`updatedAt`, then `createdAt`). Truncate the branch first. Keep sorting independent of time display.
 
-Separate adjacent detailed rows with a 1 px line at 10% foreground opacity, from the title edge to 8 px before the trailing edge. Do not add height, cross group boundaries, or draw next to a selected or hovered row.
+Group the two lines with closer spacing, regular-weight PR numbers and stronger light-theme metadata contrast. Align time to the start when it appears alone and to the end otherwise.
+
+Separate adjacent detailed rows with a 1 px line at 10% foreground opacity. Start at the title edge and stop 8 px before the trailing edge on desktop or before the action column on touch. Do not add height, cross group boundaries, or draw next to a selected or hovered row.
 
 ## Acceptance
 

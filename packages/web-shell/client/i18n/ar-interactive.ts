@@ -2125,6 +2125,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.copySessionId': 'نسخ معرّف الجلسة',
   'sidebar.copySessionIdFailed': 'فشل نسخ معرّف الجلسة',
   'sidebar.sessionIdCopied': 'تم نسخ معرّف الجلسة',
+  'sidebar.copySessionLink': 'نسخ رابط الجلسة',
+  'sidebar.sessionLinkCopied': 'تم نسخ رابط الجلسة',
+  'sidebar.sessionLinkCopyFailed': 'فشل نسخ رابط الجلسة',
+  'sidebar.actionBusy': 'العملية قيد التنفيذ',
   'sidebar.workspaceUntrusted': 'غير موثوقة',
   'sidebar.manageWorkspaces': 'إدارة مساحات العمل…',
   'sidebar.collapseAllWorkspaces': 'طي جميع مساحات العمل',
@@ -4760,6 +4764,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'welcome.exitShellForSuggestion':
     'اخرج من وضع سطر الأوامر لاستخدام مهمة مقترحة.',
   'welcome.modeHint': 'Shift+Tab أو /approval-mode',
+  'welcome.placeholder': 'صِف المهمة أو استخدم @ للإشارة إلى ملف',
   'welcome.prompt': 'ما الذي تود فعله؟',
   'welcome.taskSuggestions': 'اقتراحات المهام',
   'welcome.titlePrefix': 'مرحبًا بك في',
