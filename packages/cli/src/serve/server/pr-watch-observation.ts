@@ -1082,8 +1082,7 @@ export async function observeWorkspacePrBindings(
     const preRead = await readPrWatchState(deps.watchDir, target.identity);
     const prev = preRead.kind === 'state' ? preRead.state : undefined;
     const isStale =
-      prev?.observedAt !== undefined &&
-      startedAt < Date.parse(prev.observedAt);
+      prev?.observedAt !== undefined && startedAt < Date.parse(prev.observedAt);
     const isNewCiFailureEdge =
       prev !== undefined &&
       prev.headSha !== undefined &&
@@ -1101,7 +1100,11 @@ export async function observeWorkspacePrBindings(
             deps.env,
             { signal: options.signal },
           )
-        : await resolveActionsFailure(failureCandidate, deps.watchDir, deps.env);
+        : await resolveActionsFailure(
+            failureCandidate,
+            deps.watchDir,
+            deps.env,
+          );
       if (options.signal?.aborted) return undefined;
       if (jobResult.kind === 'ok') {
         return {

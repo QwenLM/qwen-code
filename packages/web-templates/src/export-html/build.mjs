@@ -158,7 +158,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_089;
+// PR link view catalog keys (`prLinks.*` across EN and ZH-CN) plus main drift
+// up to 20ff43fe8c measure 2,198,189 injected JS bytes on Node 22 with no
+// transcript component additions and the forbidden-input guard passing.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_189;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

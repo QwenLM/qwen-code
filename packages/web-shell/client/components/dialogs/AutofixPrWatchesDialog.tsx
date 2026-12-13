@@ -596,10 +596,7 @@ export function AutofixPrWatchesDialog({
                   className={styles.card}
                   data-pr-link={prGroup.key}
                 >
-                  <PrLinkGroup
-                    group={prGroup}
-                    onOpenSession={onOpenSession}
-                  />
+                  <PrLinkGroup group={prGroup} onOpenSession={onOpenSession} />
                   {prGroup.rows.map((row) => {
                     const phase = watchPhase(row.watch);
                     // A live watch checked recently (or actively fixing) runs in an
