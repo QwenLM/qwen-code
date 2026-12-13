@@ -426,6 +426,17 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **全仓门禁：** 全仓 `npm run build` 与 `npm run typecheck`（均 exit 0）、三个改动 TS 文件的 ESLint 逐文件 JSON 条目（0 error、0 warning）、六个改动文件 Prettier 全清、diff-scoped `check-test-file-size`（**red = []**；三条既有 >1000 行 yellow 咨询项，本轮无新增）、`node scripts/ts-file-size-ratchet.mjs`（**4245** 个生产文件、**35** 个 pin），以及 `scripts/tests/hosted-process-ci.test.js` 对合并后被重写的 build-cache 脚本 **103/103**。全量 `npm run test:scripts:unit`：6265 通过 / 32 失败 / 22 跳过，32 红与合并前 `85143a6282b6` 那次逐文件一一对应——属本机环境限制（五个 `verify-pr-vm-*` 套件需要比本机 3.6 更新的 Python、Node 26 的 `MODULE_TYPELESS_PACKAGE_JSON` 撞上断言空 stderr、本机 git `pre-push` hook 输出与负载下的 `spawnSync bash ETIMEDOUT`），不是本 PR 回归。
 - **残余（公开披露）：** 快路径不复刻 git 配置覆盖。当 `extensions.worktreeConfig=true` 且每工作树 `core.worktree` 指向另一目录时，`git rev-parse --show-toplevel` 报告那个目录而 `--absolute-git-dir` 不变，因此回退的根校验会拒绝、快路径会接受。已用真实 git 复现；后果有界：写入方与所有读取方共用同一解析器（claim 保护内部自洽），且真正的工作树位于配置指向的目录而非被移除的 checkout。触达它需要手改每工作树配置，`git worktree add` 不会写入该配置。在快路径里复刻 git 的配置语义（include、extensions、环境变量）会引入比它省下的两次 `rev-parse` 更大的正确性面，因此选择记录该分歧而不是解析绕过。macOS/BSD 的 `/dev/fd` 行为、Windows 与跨进程 containment 仍如前不在范围内；双 SIGTERM 重试仍由真实 `--retry-signal` 链覆盖而非进程内用例。
 
+### 5.12 R9 内的第二次 main 同步（`63c8a45bc232` 历史快照）
+
+在 `63c8a45bc232`（把 `origin/main` `e851b1a341d3` 合并进 R9 树）上测量。`origin/main` 已越过 `8b7c0261e223` 前进六个提交，其中两个碰到本 PR 也改动的文件（`routes/session.ts`、`run-qwen-serve.ts`），因此本次同步按语义交互审计，而不是因文本合并干净就假定安全。
+
+- **合并：** 无冲突。相对新 base 的三点净增量仍是完全相同的 50 个文件，未丢弃或回退任何上游内容。
+- **已审计的交互——#19848（切片 3 housekeeping + LRU 空闲淘汰）：** 上游把 `serveAppLifecycle` 传入 `attachServeDaemonHousekeeping`，并在关机序列加入 `stopSafely('daemon housekeeping', …)`。housekeeping 对该控制器的唯一用法是 `addAppDrain(stop)`（`daemon-housekeeping.ts:594,611`）——它注册排空回调、从不调用 `close`，因此运行在最终 pending-forget 捕获所遵循的既有排空顺序之内，无法绕过 `deferCloseUntilDrain` 延迟。`run-qwen-serve.ts` 的两处 deferral 接线与 `routes/session.ts` 的 `isClaimWorkspaceActive` / `workspaceRegistry` 参数在合并后原样保留。上游未新增任何 `serveAppLifecycle.close()` 站点。其 `empty-projects` 清扫也与持久所有权兼容：`project-dir-cleanup.ts` 只回收整棵子树为空且早于有效截止时间的目录，并明确保留 peer slot 与 worktree `projectRoot` 存储锚，因此不会删掉 claim 仍依赖的 sidecar。
+- **全仓门禁：** 全仓 `npm run build` 与 `npm run typecheck` 均 exit 0；`node scripts/ts-file-size-ratchet.mjs` 通过，**4273** 个生产文件、**35** 个 pin（由 4245 上升，因上游提交新增 28 个生产文件）；上游接入 housekeeping 后 `run-qwen-serve.ts` **11822** <= 11878，`server.ts` 4905、`sessionService.ts` 7323、`worktree-retention.ts` 1567、`dispatch.ts` 6732；diff-scoped `check-test-file-size` **red = []**；`scripts/tests/hosted-process-ci.test.js` **103/103**。本 PR 自己的 `maxSessions` 夹具用整数（20 与 1），因此上游 `assertSessionCap` 的收紧不触及它们。
+- **精确 26 文件矩阵：** 26 个文件，655 通过，0 失败，0 跳过——与 §5.11 一致，说明上游六个提交（含切片 3 的 housekeeping 与 LRU 空闲淘汰）未扰动本 PR 的套件。
+- **真实隔离 `qwen serve` rig：** 四条链全部 exit 0，跑在合并树重建的 `packages/cli/dist/index.js` 上，且 housekeeping 已挂载（默认 profile 不是 `hosted-harness`）（确定化场景集；reregister 场景保持会话 active，见 §5.11）。
+- **生产闭合：** 本 PR 的生产与测试文件在 `86d15fbf654b` 之后未再改动；其后两个提交是双语 §5.11 快照及其标签锚定，本提交是合并加 §5.12。因此 §5.11 的每一行变异与 rig 观测仍描述已交付的生产代码。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不
