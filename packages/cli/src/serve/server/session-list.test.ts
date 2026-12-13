@@ -25,6 +25,7 @@ import {
   SessionOrganizationService,
   GROUP_COLOR_OPTIONS,
 } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { getCronFilePath } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
@@ -170,6 +171,57 @@ describe('merged session catalog pagination', () => {
       } as unknown as AcpSessionBridge,
     };
   }
+
+  it('marks only waiting controllers and rechecks history without a transcript write', async () => {
+    const controller = {
+      ...summary(1),
+      sourceType: 'scheduled_task',
+      sourceId: 'task',
+    };
+    const other = {
+      ...summary(2),
+      sourceType: 'scheduled_task',
+      sourceId: 'task',
+    };
+    const { bridge } = bridgeFor([controller, other, summary(3)]);
+    const file = Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+      getCronFilePath(workspaceCwd),
+    );
+    const task = {
+      id: 'task',
+      sessionId: controller.sessionId,
+      cron: '0 9 * * *',
+      prompt: 'reminder',
+      recurring: true,
+      createdAt: 61000,
+      lastFiredAt: 60000,
+    };
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify([task]));
+    const list = async () =>
+      (
+        await listWorkspaceSessionsForResponse(
+          bridge,
+          workspaceCwd,
+          { size: 10 },
+          { runtimeBaseDir, paginateMerged: true },
+        )
+      ).sessions;
+    const rows = await list();
+    expect(rows).toHaveLength(3);
+    expect(
+      rows
+        .filter((row) => row.scheduledTaskPending)
+        .map((row) => row.sessionId),
+    ).toEqual([controller.sessionId]);
+    await fs.writeFile(
+      file,
+      JSON.stringify([{ ...task, runs: [{ at: 120000, kind: 'manual' }] }]),
+    );
+    expect((await list()).some((row) => row.scheduledTaskPending)).toBe(false);
+    await fs.writeFile(file, 'invalid');
+    expect(await list()).toHaveLength(3);
+  });
 
   it.each([
     [undefined, true],

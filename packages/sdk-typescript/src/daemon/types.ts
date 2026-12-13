@@ -1936,6 +1936,8 @@ export interface DaemonSessionSummary {
   sourceType?: string;
   /** Optional source-specific identifier paired with `sourceType`. */
   sourceId?: string;
+  /** List-only hint for bound controllers still awaiting their first run. */
+  scheduledTaskPending?: boolean;
   clientCount?: number;
   hasActivePrompt?: boolean;
   /** Prompts admitted but not yet finished (running + queued); flips at

@@ -27,6 +27,7 @@ const LIST_SUMMARY_FIELD_SET: Record<keyof BridgeSessionSummary, true> = {
   parentSessionId: true,
   sourceType: true,
   sourceId: true,
+  scheduledTaskPending: true,
   clientCount: true,
   hasActivePrompt: true,
   pendingPromptCount: true,
