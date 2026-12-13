@@ -63,6 +63,7 @@ import {
   McpAppVisibilityContext,
 } from '../mcpAppHostContext';
 import { getSubagentDetailsUnavailableReason } from './messages/toolFormatting';
+import { createProviderArtifactDownloader } from './artifacts/artifactUtils';
 import {
   resolveWebShellBackendCapabilities,
   useWebShellCustomization,
@@ -432,6 +433,7 @@ export function ChatPane({
     onRefreshModels,
     allowedApprovalModes,
     backendCapabilities,
+    artifactsProvider,
   } = useWebShellCustomization();
   const backendCaps = useMemo(
     () => resolveWebShellBackendCapabilities(backendCapabilities),
@@ -544,6 +546,11 @@ export function ChatPane({
     connectionGoalComplete,
   ]);
   const { artifacts, hydrated, refresh } = useSessionArtifacts();
+  const handleProviderArtifactDownload = useMemo(
+    () =>
+      createProviderArtifactDownloader(artifactsProvider, connection.sessionId),
+    [artifactsProvider, connection.sessionId],
+  );
   const openSubagentDetails = useCallback(
     (tool: ACPToolCall, parentSessionId = connection.sessionId) => {
       if (
@@ -2220,8 +2227,16 @@ export function ChatPane({
     [actions, connection.sessionContext?.kind, reportError, t],
   );
 
+  const matchedDisplayNameHint =
+    connection.displayNameHintSessionId === connection.sessionId
+      ? connection.displayNameHint
+      : undefined;
   const headerLabel =
-    title || connection.displayName || connection.sessionId?.slice(0, 8) || '';
+    title ||
+    connection.displayName ||
+    matchedDisplayNameHint ||
+    connection.sessionId?.slice(0, 8) ||
+    '';
   const sessionStamp = sessionSummary?.updatedAt || sessionSummary?.createdAt;
 
   // Multi-workspace-ness comes from the shared workspace provider (the
@@ -2735,6 +2750,7 @@ export function ChatPane({
                         ? scheduledTasksByTurn
                         : undefined,
                       onTurnOutputOpen: handleRightPanelOpen,
+                      onDownloadArtifact: handleProviderArtifactDownload,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,
                       onError: reportError,
