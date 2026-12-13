@@ -448,6 +448,45 @@ describe('reply.ts lightweight check-skip and batched nodes(ids) recheck', () =>
     ]);
   });
 
+  it('fails closed on whole-field path:["nodes"] (e.g. FORBIDDEN/INTERNAL) and indexed INTERNAL errors without fanning out', () => {
+    for (const errors of [
+      [
+        {
+          type: 'FORBIDDEN',
+          path: ['nodes'],
+          message: 'Resource protected by organization SAML enforcement',
+        },
+      ],
+      [{ type: 'INTERNAL', path: ['nodes', 0], message: 'Internal error' }],
+    ]) {
+      mocks.gh.mockReset();
+      mocks.ghWithInput.mockReset();
+      const threads = [1, 2, 3].map((i) => makeThread(i));
+      seed(threads);
+      mocks.ghWithInput.mockImplementation(() =>
+        JSON.stringify({ node_id: `P_${nextId++}`, html_url: 'https://x' }),
+      );
+      mocks.gh.mockImplementation(() => JSON.stringify({ errors }));
+
+      const outcome = runPlan({
+        replies: [1, 2, 3].map((i) => ({
+          replyTo: 100 + i,
+          body: `Fixed #${i}.`,
+          handled: [`PRRC_${100 + i}`],
+          resolve: true,
+        })),
+      });
+
+      expect(mocks.gh).toHaveBeenCalledTimes(1);
+      expect(outcome.resolvedThreads).toEqual([]);
+      expect(outcome.resolveSkipped).toEqual([
+        { replyTo: 101, reason: 'recheck_failed' },
+        { replyTo: 102, reason: 'recheck_failed' },
+        { replyTo: 103, reason: 'recheck_failed' },
+      ]);
+    }
+  });
+
   it('fails closed on global RATE_LIMITED GraphQL errors without fanning out into N fallback calls', () => {
     const threads = [1, 2, 3].map((i) => makeThread(i));
     seed(threads);

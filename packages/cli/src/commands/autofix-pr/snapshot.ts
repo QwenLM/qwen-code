@@ -2673,7 +2673,7 @@ function runGate(args: SnapshotArgs): void {
           postState !== null && sameRepository(postState, target)
             ? postState
             : null;
-        const postMarker = ownFix ? readFixMarker(paths) : null;
+        const postMarker = postOwnState !== null ? readFixMarker(paths) : null;
         if (freshAttempt(postMarker)) {
           if (session !== '') markChecked(paths.checkedPath);
           return;

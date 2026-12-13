@@ -478,7 +478,7 @@ export function computeNextBackoff(args: {
 }
 
 const UNSUPPORTED_FIELD_RE =
-  /Field '(?:checkRunCountsByState|statusContextCountsByState|totalCount|updatedAt|status|state)' doesn't exist|Unknown field/i;
+  /(?:Field ['"]|Cannot query field ['"])(?:checkRunCountsByState|statusContextCountsByState|totalCount|updatedAt|status|state)['"](?: doesn't exist| on type)|Unknown field/i;
 
 export function isUnsupportedProbeFieldError(err: unknown): boolean {
   const stderr =
