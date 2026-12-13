@@ -5,8 +5,8 @@
   "type": "module",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "types": "./dist/sdk-protocol/src/index.d.ts",
+      "import": "./dist/sdk-protocol/src/index.js"
     },
     "./package.json": "./package.json"
   },

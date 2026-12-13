@@ -11,7 +11,9 @@
     "declarationMap": true,
     "sourceMap": true,
     "outDir": "./dist",
-    "rootDir": "./src",
+    // The SDK wire types mapped in `paths` below sit outside this package, so
+    // the project root is the packages directory (mirrors sdk-typescript).
+    "rootDir": "..",
     "removeComments": true,
     "importHelpers": false,
 
@@ -35,7 +37,15 @@
 
     /* Module Resolution */
     "resolveJsonModule": true,
-    "types": ["node"]
+    "types": ["node"],
+    // Type-only back-references resolve against SDK sources: this package
+    // builds before the SDK in dependency order, so its dist does not exist
+    // yet. Erased at runtime; no runtime dependency cycle.
+    "paths": {
+      "@qwen-code/sdk/daemon/types": ["../sdk-typescript/src/daemon/types.ts"],
+      // SDK shims pulled into this program re-export this package by name.
+      "@qwen-code/sdk-protocol": ["./src/index.ts"]
+    }
   },
   "include": ["src/**/*.ts"],
   "exclude": ["node_modules", "dist"]

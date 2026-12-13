@@ -91,6 +91,9 @@ importers:
       '@qwen-code/sdk':
         specifier: workspace:*
         version: link:packages/sdk-typescript
+      '@qwen-code/sdk-protocol':
+        specifier: link:packages/sdk-protocol
+        version: link:packages/sdk-protocol
       '@qwen-code/web-shell':
         specifier: workspace:*
         version: link:packages/web-shell

@@ -50,7 +50,7 @@ const bundleRootTypes = process.env['QWEN_CI_TEST_TREE'] !== '1';
 try {
   if (bundleRootTypes) {
     execSync(
-      'npx dts-bundle-generator --project tsconfig.build.json -o dist/index.d.ts src/index.ts',
+      'npx dts-bundle-generator --project tsconfig.build.json --external-inlines @qwen-code/sdk-protocol -o dist/index.d.ts src/index.ts',
       {
         stdio: 'inherit',
         cwd: rootDir,
@@ -58,7 +58,7 @@ try {
     );
   }
   execSync(
-    'npx dts-bundle-generator --project tsconfig.build.json -o dist/daemon/transcript.d.ts src/daemon/transcript.ts',
+    'npx dts-bundle-generator --project tsconfig.build.json --external-inlines @qwen-code/sdk-protocol -o dist/daemon/transcript.d.ts src/daemon/transcript.ts',
     {
       stdio: 'inherit',
       cwd: rootDir,
