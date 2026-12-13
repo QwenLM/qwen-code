@@ -236,7 +236,7 @@ describe('main CI failure resolver', () => {
         expect(calls.trim()).toBe(
           'api repos/QwenLM/qwen-code/commits/tested-head/pulls?per_page=100',
         );
-        return output.trim();
+        return { output: output.trim(), stdout: result.stdout };
       };
       const merged = {
         base: { ref: 'main' },
@@ -249,10 +249,12 @@ describe('main CI failure resolver', () => {
           { ...merged, merged_at: '2026-11-26T12:00:01Z' },
           { ...merged, head: { sha: 'other-head' } },
           { ...merged, base: { ref: 'release' } },
-        ]),
+        ]).output,
       ).toBe('eligible=false');
-      expect(check([merged])).toBe('eligible=true');
-      expect(check(null)).toBe('');
+      expect(check([merged]).output).toBe('eligible=true');
+      const failedLookup = check(null);
+      expect(failedLookup.output).toBe('');
+      expect(failedLookup.stdout).toContain('Could not check the merge time');
     },
   );
 
@@ -357,6 +359,8 @@ describe('main CI failure resolver', () => {
         greenJobs: ['Linux unit tests'],
       });
       expect(result.status, result.stderr).toBe(0);
+      expect(calls).toContain('actions/runs/12345/jobs');
+      expect(calls).toContain('issue view 201');
       expect(calls).not.toContain('issue close 201');
     },
   );
@@ -473,6 +477,8 @@ describe('main CI failure resolver', () => {
         greenJobs: ['Linux unit tests'],
       });
       expect(result.status, result.stderr).toBe(0);
+      expect(calls).toContain('actions/runs/12345/jobs');
+      expect(calls).toContain('issue view 301');
       expect(calls).not.toContain('issue close 301');
     },
   );
