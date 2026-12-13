@@ -197,11 +197,6 @@ describe('Collapsed composer FAB contract', () => {
       base.some((decls) => decls.get('color') === 'var(--foreground)'),
     ).toBe(true);
 
-    const iconRules = findRules(appCss, '.collapsedComposerIcon');
-    expect(iconRules).toHaveLength(1);
-    expect(iconRules[0]?.get('width')).toBe('15px');
-    expect(iconRules[0]?.get('height')).toBe('15px');
-
     const ringRules = findRules(appCss, '.collapsedComposerRunningRing');
     expect(ringRules).toHaveLength(2);
     const defaultRing = ringRules[0]!;
@@ -235,6 +230,13 @@ describe('Collapsed composer FAB contract', () => {
     expect(reducedMotionRing!.get('border-color')).toContain(
       '--status-running-fg',
     );
+  });
+
+  it('optically sizes the collapsed expand icon to 15px', () => {
+    const iconRules = findRules(appCss, '.collapsedComposerIcon');
+    expect(iconRules).toHaveLength(1);
+    expect(iconRules[0]?.get('width')).toBe('15px');
+    expect(iconRules[0]?.get('height')).toBe('15px');
   });
 
   it('styles the multi-slot collapsed voice/live capsule without clipping overlays and stacks scroll-to-bottom + /btw up to 560px', () => {
