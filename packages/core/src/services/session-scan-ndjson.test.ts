@@ -298,6 +298,59 @@ describe('createSessionScanNdjsonMachine envelope', () => {
     expect(machine.sawDone).toBe(false);
   });
 
+  it('stops pushLine callers once the stop guard turns true', () => {
+    // The readline-driven callers never enter pushText, so the entry check in
+    // handleLine is their only stop guard.
+    let stopped = false;
+    const delivered: string[] = [];
+    const machine = createSessionScanNdjsonMachine<Payload>({
+      parseFrame,
+      onRecord: (key) => delivered.push(key),
+      onViolation: () => {
+        throw new Error('must not violate');
+      },
+      seenKeys: new Set<string>(),
+      isStopped: () => stopped,
+      emptyLinePolicy: 'cumulative',
+      maxEmptyLines: 3,
+    });
+    machine.pushLine(HEADER);
+    machine.pushLine(record('a'));
+    stopped = true;
+    machine.pushLine(record('b'));
+    machine.pushLine(DONE);
+    machine.finish();
+    expect(delivered).toEqual(['a']);
+    expect(machine.sawDone).toBe(false);
+  });
+
+  it('raises no further violation after the stop guard turns true mid-chunk', () => {
+    // Without the post-handleLine stop check the loop keeps measuring the
+    // remaining segments and fires onViolation for an over-cap line the caller
+    // has already stopped caring about.
+    let stopped = false;
+    const delivered: string[] = [];
+    const violations: string[] = [];
+    const machine = createSessionScanNdjsonMachine<Payload>({
+      parseFrame,
+      onRecord: (key) => {
+        delivered.push(key);
+        stopped = true;
+      },
+      onViolation: (reason) => violations.push(reason),
+      seenKeys: new Set<string>(),
+      isStopped: () => stopped,
+      maxLineChars: 40,
+      emptyLinePolicy: 'consecutive',
+      maxEmptyLines: 3,
+    });
+    expect(record('a').length).toBeLessThanOrEqual(40);
+    machine.pushText(`${HEADER}\n${record('a')}\n${'x'.repeat(60)}\n`);
+    expect(delivered).toEqual(['a']);
+    expect(violations).toEqual([]);
+    expect(machine.invalid).toBe(false);
+  });
+
   it('shares the caller-owned seenKeys set so replay can filter delivered keys', () => {
     const { machine, seenKeys } = setup();
     machine.pushText(`${HEADER}\n${record('a')}\n${record('b')}\n`);

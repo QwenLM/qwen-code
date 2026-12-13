@@ -83,6 +83,13 @@ export function createSessionScanNdjsonMachine<T>(
   let pending = '';
   let pendingSize = 0;
 
+  // Two measurement points, deliberately: `pushText` measures the raw segment
+  // before the trailing `\r` is stripped (it must bound the buffer before
+  // assembling, and the scanners it replaced counted the `\r` too), while
+  // `handleLine` measures the stripped line. They can differ by one byte on a
+  // CRLF line at exactly the ceiling; the assembly check is the binding one and
+  // is the stricter of the two. Only `pushLine` callers see the second check
+  // alone, and none of them sets a ceiling.
   const measure = (text: string): number =>
     maxLineBytes !== undefined ? Buffer.byteLength(text, 'utf8') : text.length;
   const ceiling = maxLineBytes ?? maxLineChars;
