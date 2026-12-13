@@ -2,7 +2,7 @@
 
 [English](rust-catalog-sidecar-mask-and-dir-fp.md) | [简体中文](rust-catalog-sidecar-mask-and-dir-fp.zh-CN.md)
 
-2026-12-13 · Implemented; cross-platform verification pending.
+2026-12-13 · Merged in #20214 (`39b45a303806`). The follow-up section below is in progress.
 
 ## Problem and scope
 
@@ -23,6 +23,29 @@ At 64 relevant files by default (`QWEN_DIR_FINGERPRINT_MIN_FILES`), use `dir-fin
 Follow the directory with `stat`, but use parallel `lstat` for `.jsonl` except `.ledger.jsonl`, plus `.title.json`. Return directory device, inode and clocks, and tuples of name, inode, size and clocks. Convert seconds and nanoseconds separately to milliseconds as in Node. Preserve `missing`, `stat_failed` and `oversized` (above 50,000) states. Non-UTF-8 names and non-Unix builds report `unsupported`. Unavailable helpers, unsupported output or execution failure use JS; cancellation still propagates. Process launch and JSON parsing may outweigh savings on small directories.
 
 Relevance is decided on raw filename bytes before any UTF-8 validation, mirroring the JS predicate exactly, so one badly encoded unrelated name cannot disable the offload for the whole directory. A malformed payload is rejected without retiring the helper. The helper path is resolved once per target and memoised while it exists; the disable flag stays a live per-call read, and a missing helper is still retried so an update can adopt it.
+
+## Follow-up after merge
+
+Four non-blocking review notes landed just before the merge and are addressed here.
+
+**Streamed payload.** A single JSON array forced one synchronous parse of up to 50,000 tuples plus the object and `Map` rebuild, blocking the event loop for the whole capture, where the JS track it replaced yielded between batches of 16. `dir-fingerprint` now emits NDJSON: a header carrying `entryCount`, then one tuple per line. The consumer parses the header, then entries in batches of 2,000, yielding a macrotask between batches so unrelated HTTP/SSE work and timers still run. A pre-streaming single-array payload has no `entryCount` and is rejected, so an older external helper falls back to JS instead of being half-read. Count drift, a truncated tuple and trailing non-empty lines are rejected too.
+
+**Remembered `unsupported`.** A non-UTF-8 catalog-relevant name makes the helper report `unsupported` deterministically, and nothing used to remember it, so every capture and full verify re-spawned and re-enumerated only to discard the result. The outcome is now cached per directory identity _and_ directory clocks, so a create, rename or delete retries immediately while an unchanged directory skips the spawn. Other kinds are not cached. The cache holds 256 entries and evicts the oldest.
+
+**Predicate agreement.** The relevance predicate exists in TypeScript and Rust. The helper parity lane has no built TypeScript, so it must not grow a third hand-synced copy; it keeps comparing committed against rebuilt output and checks `entryCount` against the emitted line count. Agreement between the helper and the _live exported_ JS predicate is pinned in the CLI suite over a generated filename matrix covering every sidecar suffix, dotted and quoted and spaced and non-ASCII stems, and an extensionless name.
+
+**Threshold corrected.** The merged default of 64 relevant files was a regression, not just an unmeasured guess. Interleaved capture measurements (median of 9–15 AB/BA rounds, three directory entries per relevant file, warm cache) show the helper's fixed ~3ms spawn plus second enumeration losing badly at the small end:
+
+| Relevant files | JS ms         | Rust ms       | Rust speedup  |
+| -------------- | ------------- | ------------- | ------------- |
+| 32             | 0.69          | 2.96          | 0.23x         |
+| 64             | 0.87          | 3.11          | 0.28x         |
+| 128            | 1.58          | 3.62          | 0.44x         |
+| 256            | 3.37          | 4.59          | 0.73x         |
+| 2048           | 28.87 / 30.84 | 21.57 / 20.55 | 1.34x / 1.50x |
+| 4096           | 57.20         | 28.96         | 1.98x         |
+
+The default is now **2048**, the smallest count where the offload won in every run. Counts between roughly 512 and 1536 were noisy on this shared host (individual samples flipped either side of parity), so the default sits above that band rather than on it. Operators can still lower `QWEN_DIR_FINGERPRINT_MIN_FILES`. The large-directory win the slice targets is unchanged.
 
 ## Acceptance
 

@@ -37,7 +37,11 @@ const moduleFile = fileURLToPath(import.meta.url);
 const moduleDirectory = resolveBundleDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
-export const RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES = 64;
+// Below ~1k relevant files the JS lstat loop is sub-millisecond-to-few-ms while
+// the helper pays a fixed ~3ms spawn plus a second enumeration, so the offload
+// lost badly at the old default of 64 (measured 0.28x). 2048 is the smallest
+// count where the offload won in every interleaved run.
+export const RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES = 2048;
 export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
 export const CATALOG_HEAD_WINDOW_BUF_SIZE = LITE_READ_BUF_SIZE * 2;
 export const SESSION_SCAN_INACTIVITY_TIMEOUT_MS = 30_000;
@@ -382,6 +386,7 @@ export interface RustDirFingerprintOptions {
 }
 
 export function resetSessionScannerCacheForTesting(): void {
+  unsupportedDirs.clear();
   failedBinaryReasons.clear();
   consecutiveSigkillCounts.clear();
   resolvedCandidateAliases.clear();
@@ -1039,6 +1044,33 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+const DIR_FINGERPRINT_ENTRY_PARSE_BATCH = 2000;
+const MAX_UNSUPPORTED_DIR_ENTRIES = 256;
+
+// `unsupported` (e.g. a non-UTF-8 catalog-relevant name) is deterministic for a
+// directory state, so re-spawning would re-enumerate and discard the result on
+// every capture and full verify. Keyed by identity *and* directory clocks so any
+// create/rename/delete retries immediately.
+const unsupportedDirs = new Map<string, true>();
+
+function unsupportedDirKey(dir: string): string | undefined {
+  try {
+    const st = statSync(dir);
+    return `${st.dev}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberUnsupportedDir(key: string): void {
+  unsupportedDirs.delete(key);
+  if (unsupportedDirs.size >= MAX_UNSUPPORTED_DIR_ENTRIES) {
+    const oldest = unsupportedDirs.keys().next().value;
+    if (oldest !== undefined) unsupportedDirs.delete(oldest);
+  }
+  unsupportedDirs.set(key, true);
+}
+
 export async function fingerprintCatalogDirWithRust(
   dir: string,
   options: RustDirFingerprintOptions = {},
@@ -1055,12 +1087,18 @@ export async function fingerprintCatalogDirWithRust(
     args.push('--threads', String(options.threads));
   }
 
+  const identity = unsupportedDirKey(dir);
+  if (identity !== undefined && unsupportedDirs.has(identity)) {
+    return undefined;
+  }
+
   const stdout = await runSessionScanner(binary, args, options.signal);
   if (stdout === undefined) return undefined;
 
+  const headerEnd = stdout.indexOf('\n');
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stdout);
+    parsed = JSON.parse(headerEnd === -1 ? stdout : stdout.slice(0, headerEnd));
   } catch {
     return undefined;
   }
@@ -1079,6 +1117,11 @@ export async function fingerprintCatalogDirWithRust(
     return { kind, dirDev, dirIno };
   }
   if (kind !== 'fingerprinted') {
+    // `unsupported` is deterministic for this directory until it changes, so
+    // remember it instead of re-spawning and re-enumerating on every call.
+    if (kind === 'unsupported' && identity !== undefined) {
+      rememberUnsupportedDir(identity);
+    }
     return undefined;
   }
 
@@ -1086,32 +1129,59 @@ export async function fingerprintCatalogDirWithRust(
   const dirIno = payload['dirIno'];
   const dirMtimeMs = payload['dirMtimeMs'];
   const dirCtimeMs = payload['dirCtimeMs'];
-  const rawEntries = payload['entries'];
+  const entryCount = payload['entryCount'];
   if (
     !isFiniteNumber(dirDev) ||
     !isFiniteNumber(dirIno) ||
     !isFiniteNumber(dirMtimeMs) ||
     !isFiniteNumber(dirCtimeMs) ||
-    !Array.isArray(rawEntries)
+    !isFiniteNumber(entryCount) ||
+    !Number.isInteger(entryCount) ||
+    entryCount < 0 ||
+    headerEnd === -1
   ) {
     return undefined;
   }
 
   const entries: RustDirFingerprintEntry[] = [];
-  for (const rawEntry of rawEntries) {
-    if (!Array.isArray(rawEntry) || rawEntry.length !== 5) return undefined;
-    const [name, ino, size, mtimeMs, ctimeMs] = rawEntry as unknown[];
-    if (
-      typeof name !== 'string' ||
-      !isFiniteNumber(ino) ||
-      !isFiniteNumber(size) ||
-      !isFiniteNumber(mtimeMs) ||
-      !isFiniteNumber(ctimeMs)
-    ) {
-      return undefined;
+  let cursor = headerEnd + 1;
+  while (entries.length < entryCount) {
+    const batchEnd = Math.min(
+      entries.length + DIR_FINGERPRINT_ENTRY_PARSE_BATCH,
+      entryCount,
+    );
+    while (entries.length < batchEnd) {
+      const lineEnd = stdout.indexOf('\n', cursor);
+      const line =
+        lineEnd === -1 ? stdout.slice(cursor) : stdout.slice(cursor, lineEnd);
+      cursor = lineEnd === -1 ? stdout.length : lineEnd + 1;
+      let rawEntry: unknown;
+      try {
+        rawEntry = JSON.parse(line);
+      } catch {
+        return undefined;
+      }
+      if (!Array.isArray(rawEntry) || rawEntry.length !== 5) return undefined;
+      const [name, ino, size, mtimeMs, ctimeMs] = rawEntry as unknown[];
+      if (
+        typeof name !== 'string' ||
+        !isFiniteNumber(ino) ||
+        !isFiniteNumber(size) ||
+        !isFiniteNumber(mtimeMs) ||
+        !isFiniteNumber(ctimeMs)
+      ) {
+        return undefined;
+      }
+      entries.push({ name, ino, size, mtimeMs, ctimeMs });
     }
-    entries.push({ name, ino, size, mtimeMs, ctimeMs });
+    if (entries.length < entryCount) {
+      options.signal?.throwIfAborted();
+      // Yield a macrotask so unrelated HTTP/SSE work and timers can run between
+      // batches; a microtask-only loop would starve the libuv timers phase.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   }
+  if (stdout.slice(cursor).trim() !== '') return undefined;
   return {
     kind: 'fingerprinted',
     dirDev,

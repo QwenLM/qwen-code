@@ -61,12 +61,13 @@ afterEach(() => {
 });
 
 describe('session-scanner sidecarMask & dir-fingerprint', () => {
-  it('parses QWEN_DIR_FINGERPRINT_MIN_FILES with default 64', () => {
+  it('parses QWEN_DIR_FINGERPRINT_MIN_FILES with the measured default', () => {
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '');
     expect(getRustDirFingerprintMinFiles()).toBe(
       RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES,
     );
-    expect(RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES).toBe(64);
+    // Pinned to the measured crossover: at 64 the offload was 3.6x slower.
+    expect(RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES).toBe(2048);
 
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
     expect(getRustDirFingerprintMinFiles()).toBe(0);
@@ -75,10 +76,14 @@ describe('session-scanner sidecarMask & dir-fingerprint', () => {
     expect(getRustDirFingerprintMinFiles()).toBe(128);
 
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '-5');
-    expect(getRustDirFingerprintMinFiles()).toBe(64);
+    expect(getRustDirFingerprintMinFiles()).toBe(
+      RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES,
+    );
 
     vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', 'not-a-number');
-    expect(getRustDirFingerprintMinFiles()).toBe(64);
+    expect(getRustDirFingerprintMinFiles()).toBe(
+      RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES,
+    );
   });
 
   it('stays backward compatible when older helper omits or sends invalid sidecarMask', async () => {

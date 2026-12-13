@@ -55,6 +55,52 @@ afterEach(() => {
 
 describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () => {
   it.skipIf(!hasLocalScanner || process.platform === 'win32')(
+    'agrees with the live exported JS relevance predicate over a generated filename matrix',
+    async () => {
+      const dir = makeTempDir('qwen-dirfp-predicate-matrix-');
+      const stems = ['plain', 'with.dots', '引号"', 'sp ace', 'UPPER'];
+      const suffixes = [
+        '.jsonl',
+        '.title.json',
+        '.ledger.jsonl',
+        '.pr.json',
+        '.goal.json',
+        '.artifacts.json',
+        '.worktree.json',
+        '.recency.json',
+        '.prompt-time.json',
+        '.txt',
+        '.jsonl.bak',
+        '',
+      ];
+      const written: string[] = [];
+      for (const stem of stems) {
+        for (const suffix of suffixes) {
+          const name = `${stem}${suffix}`;
+          fs.writeFileSync(path.join(dir, name), '{}');
+          written.push(name);
+        }
+      }
+      // A non-UTF-8 name cannot be created portably; the Rust-side unit test
+      // covers it, and here it would force `unsupported` for the whole matrix.
+      const expected = written.filter(isSessionCatalogRelevantFilename).sort();
+      expect(expected.length).toBeGreaterThan(0);
+
+      vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
+      const state = await captureCatalogDirStateAsync(
+        dir,
+        isSessionCatalogRelevantFilename,
+        50,
+      );
+      expect(state.kind).toBe('fingerprinted');
+      if (state.kind !== 'fingerprinted') return;
+      expect([...state.fingerprint.relevantFiles.keys()].sort()).toEqual(
+        expected,
+      );
+    },
+  );
+
+  it.skipIf(!hasLocalScanner || process.platform === 'win32')(
     'produces 100% identical captureCatalogDirStateAsync output for Rust and JS tracks',
     async () => {
       const dir = makeTempDir('qwen-dirfp-parity-');
@@ -531,6 +577,9 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
     fs.writeFileSync(fakeBin, '#!/bin/sh\n', { mode: 0o755 });
     vi.stubEnv('QWEN_SESSION_SCAN_BIN', fakeBin);
 
+    // An execution failure, not `unsupported`: the latter is now negative-cached
+    // per directory state, so it would legitimately skip the second spawn. This
+    // case must keep exercising the fallback on both capture and verify.
     const execStub = vi.fn(
       (
         _file: string,
@@ -538,7 +587,7 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
         _opts: unknown,
         cb: (err: Error | null, stdout: string, stderr: string) => void,
       ) => {
-        cb(null, JSON.stringify({ version: 1, kind: 'unsupported' }), '');
+        cb(new Error('helper exited non-zero'), '', 'boom');
       },
     );
     setSessionScannerExecFileForTesting(

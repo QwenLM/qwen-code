@@ -1,0 +1,185 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  fingerprintCatalogDirWithRust,
+  resetSessionScannerCacheForTesting,
+  setSessionScannerExecFileForTesting,
+  type SessionScannerExecFile,
+} from './session-scanner.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function header(entryCount: number): string {
+  return JSON.stringify({
+    version: 1,
+    kind: 'fingerprinted',
+    dirDev: 1,
+    dirIno: 2,
+    dirMtimeMs: 3,
+    dirCtimeMs: 4,
+    entryCount,
+  });
+}
+
+function tuple(i: number): string {
+  return JSON.stringify([`s-${i}.jsonl`, 10 + i, i, 1000 + i, 1000 + i]);
+}
+
+function ndjson(entryCount: number): string {
+  const lines = [header(entryCount)];
+  for (let i = 0; i < entryCount; i += 1) lines.push(tuple(i));
+  return lines.join('\n') + '\n';
+}
+
+function respondWith(stdout: string): { calls: () => number } {
+  let calls = 0;
+  setSessionScannerExecFileForTesting(((
+    _file: string,
+    _args: readonly string[],
+    _opts: unknown,
+    cb: (err: Error | null, out: string, stderr: string) => void,
+  ) => {
+    calls += 1;
+    cb(null, stdout, '');
+    return {};
+  }) as unknown as SessionScannerExecFile);
+  return { calls: () => calls };
+}
+
+function fakeBin(dir: string): void {
+  const bin = path.join(dir, 'fake-scanner');
+  fs.writeFileSync(bin, '#!/bin/sh\n', { mode: 0o755 });
+  vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  resetSessionScannerCacheForTesting();
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('dir-fingerprint NDJSON streaming and unsupported negative cache', () => {
+  it('yields macrotasks between entry batches so timers and immediates still run', async () => {
+    const dir = makeTempDir('qwen-fp-stream-');
+    fakeBin(dir);
+    // 5000 entries at a 2000-entry batch means at least two yields.
+    respondWith(ndjson(5000));
+
+    let immediateFired = false;
+    let timerFired = false;
+    // Cross the 1ms timer floor so the timeout is genuinely armed.
+    const busyUntil = Date.now() + 3;
+    while (Date.now() < busyUntil) {
+      /* busy wait */
+    }
+    setImmediate(() => {
+      immediateFired = true;
+    });
+    setTimeout(() => {
+      timerFired = true;
+    }, 1);
+
+    const res = await fingerprintCatalogDirWithRust(dir);
+    expect(res?.kind).toBe('fingerprinted');
+    expect(res?.kind === 'fingerprinted' && res.entries.length).toBe(5000);
+    expect(immediateFired).toBe(true);
+    expect(timerFired).toBe(true);
+  });
+
+  it('fails closed on the pre-streaming single-array shape and on count/extra-line drift', async () => {
+    const dir = makeTempDir('qwen-fp-shape-');
+    fakeBin(dir);
+
+    const legacy = JSON.stringify({
+      version: 1,
+      kind: 'fingerprinted',
+      dirDev: 1,
+      dirIno: 2,
+      dirMtimeMs: 3,
+      dirCtimeMs: 4,
+      entries: [[`a.jsonl`, 1, 2, 3, 4]],
+    });
+    const observed: Array<[string, boolean]> = [];
+    for (const [label, payload] of [
+      ['legacy array shape', legacy + '\n'],
+      ['count too high', ndjson(3).replace('"entryCount":3', '"entryCount":4')],
+      ['trailing junk', ndjson(1) + 'not-json\n'],
+      ['truncated tuple', header(1) + '\n["a.jsonl",1,2,3]\n'],
+      ['bad tuple json', header(1) + '\n{oops}\n'],
+      ['negative count', header(-1) + '\n'],
+    ] as const) {
+      respondWith(payload);
+      const res = await fingerprintCatalogDirWithRust(dir);
+      observed.push([label, res === undefined]);
+    }
+    expect(observed).toEqual(observed.map(([label]) => [label, true]));
+  });
+
+  it('remembers unsupported per directory state and retries once the directory changes', async () => {
+    const dir = makeTempDir('qwen-fp-negative-');
+    fakeBin(dir);
+    const stub = respondWith(
+      JSON.stringify({ version: 1, kind: 'unsupported' }) + '\n',
+    );
+
+    expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    expect(stub.calls()).toBe(1);
+    // Same directory state: no respawn, no re-enumeration.
+    expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    expect(stub.calls()).toBe(1);
+
+    // A create changes the directory clocks, so the next call must retry.
+    fs.writeFileSync(path.join(dir, 'new.jsonl'), '{}\n');
+    expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    expect(stub.calls()).toBe(2);
+  });
+
+  it('does not negative-cache other kinds', async () => {
+    const dir = makeTempDir('qwen-fp-noncache-');
+    fakeBin(dir);
+    // An unknown kind reaches the same fall-through as `unsupported`, so it
+    // pins that only `unsupported` is remembered. `stat_failed` returns earlier
+    // and cannot discriminate this.
+    const unknown = respondWith(
+      JSON.stringify({ version: 1, kind: 'mystery' }) + '\n',
+    );
+    for (let i = 0; i < 3; i += 1) {
+      expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    }
+    expect(unknown.calls()).toBe(3);
+
+    const statFailed = respondWith(
+      JSON.stringify({
+        version: 1,
+        kind: 'stat_failed',
+        dirDev: 1,
+        dirIno: 2,
+      }) + '\n',
+    );
+    for (let i = 0; i < 3; i += 1) {
+      expect(await fingerprintCatalogDirWithRust(dir)).toEqual({
+        kind: 'stat_failed',
+        dirDev: 1,
+        dirIno: 2,
+      });
+    }
+    expect(statFailed.calls()).toBe(3);
+  });
+});

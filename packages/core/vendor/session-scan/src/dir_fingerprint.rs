@@ -177,24 +177,28 @@ fn fingerprint_dir_to_writer<W: Write>(
         return write_dir_state_simple(out, "stat_failed", Some((dir_dev, dir_ino)));
     }
 
-    write!(
+    // NDJSON: one header line, then one tuple per line. A single giant JSON
+    // array would force the consumer into one synchronous parse of up to
+    // `max_files` tuples, blocking the daemon event loop for the whole rebuild.
+    writeln!(
         out,
-        "{{\"version\":1,\"kind\":\"fingerprinted\",\"dirDev\":{},\"dirIno\":{},\"dirMtimeMs\":{},\"dirCtimeMs\":{},\"entries\":[",
-        dir_dev, dir_ino, dir_mtime_ms, dir_ctime_ms
+        "{{\"version\":1,\"kind\":\"fingerprinted\",\"dirDev\":{},\"dirIno\":{},\"dirMtimeMs\":{},\"dirCtimeMs\":{},\"entryCount\":{}}}",
+        dir_dev,
+        dir_ino,
+        dir_mtime_ms,
+        dir_ctime_ms,
+        entries.len()
     )?;
-    for (idx, entry) in entries.iter().enumerate() {
-        if idx > 0 {
-            out.write_all(b",")?;
-        }
+    for entry in &entries {
         out.write_all(b"[")?;
         write_json_str(out, &entry.name)?;
-        write!(
+        writeln!(
             out,
             ",{},{},{},{}]",
             entry.ino, entry.size, entry.mtime_ms, entry.ctime_ms
         )?;
     }
-    out.write_all(b"]}\n")
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -321,6 +325,24 @@ mod tests {
         assert!(over.contains("\"kind\":\"oversized\""), "{over}");
         assert!(over.contains("\"dirDev\":"), "{over}");
         assert!(over.contains("\"dirIno\":"), "{over}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn emits_ndjson_header_plus_one_tuple_line_per_entry() {
+        let dir = TestDir::new("ndjson");
+        for i in 0..5 {
+            fs::write(dir.join(&format!("s-{i}.jsonl")), "{}\n").unwrap();
+        }
+        fs::write(dir.join("s-0.ledger.jsonl"), "{}\n").unwrap();
+        let out = run_fp(&dir.0, 2, 100);
+        let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 6, "expected header + 5 tuple lines: {out}");
+        assert!(lines[0].contains("\"entryCount\":5"), "{}", lines[0]);
+        assert!(!lines[0].contains("\"entries\""), "{}", lines[0]);
+        for line in &lines[1..] {
+            assert!(line.starts_with('[') && line.ends_with(']'), "{line}");
+        }
     }
 
     #[cfg(unix)]
