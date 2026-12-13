@@ -613,6 +613,8 @@ export interface AcpHttpMountSnapshot {
   connectionCount: number;
   wsStreams: number;
   preAttachGuardFailures: number;
+  /** Number of live ACP child shards currently serving this workspace mount. */
+  activeAcpChildren?: number;
 }
 
 export interface AcpHttpConnectionDiagnostic extends AcpConnectionDiagnostic {

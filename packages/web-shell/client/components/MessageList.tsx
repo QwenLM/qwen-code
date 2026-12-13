@@ -106,6 +106,7 @@ import {
   ToolRevealProvider,
   useToolRevealStore,
 } from '../toolRevealContext';
+import { TurnExecution } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -310,6 +311,7 @@ export type DisplayItem =
       type: 'turn_collapse';
       key: string;
       turnCollapse: TurnCollapseHead;
+      tools: ACPToolCall[];
     }
   | {
       type: 'background_round_collapse';
@@ -1573,18 +1575,6 @@ function itemSubagentUsages(
   return item.message.tools.flatMap((tool) => subagentUsage(tool) ?? []);
 }
 
-function itemToolCallCount(item: DisplayItem): number {
-  if (item.type === 'parallel_agents') return item.agents.length;
-  if (item.type === 'turn_outputs') return 0;
-  if (item.type === 'turn_collapse') return 0;
-  if (item.type === 'background_round_collapse') return 0;
-  return item.message.role === 'tool_group'
-    ? item.message.tools.filter(
-        (tool) => !isAskUserQuestionToolName(tool.toolName),
-      ).length
-    : 0;
-}
-
 /**
  * Walk backwards from `index` to the user-message row that heads its turn and
  * return that turn's id, or null when `index` precedes the first turn.
@@ -2206,7 +2196,7 @@ export function applyTurnCollapse(
     let inputTokens = 0;
     let outputTokens = 0;
     let cachedTokens = 0;
-    let toolCallCount = 0;
+    const tools: ACPToolCall[] = [];
     let thinkingCount = 0;
     let hasUsage = false;
     const countedSubagents = new Set<string>();
@@ -2220,7 +2210,12 @@ export function applyTurnCollapse(
       if (isTurnErrorItem(item)) {
         hasTurnError = true;
       }
-      toolCallCount += itemToolCallCount(item);
+      if (item.type === 'parallel_agents') tools.push(...item.agents);
+      if (item.type === 'message' && item.message.role === 'tool_group') {
+        for (const tool of item.message.tools) {
+          if (!isAskUserQuestionToolName(tool.toolName)) tools.push(tool);
+        }
+      }
       if (item.type === 'message' && item.message.role === 'thinking') {
         thinkingCount++;
       } else if (
@@ -2344,7 +2339,7 @@ export function applyTurnCollapse(
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       ...(hasUsage ? { inputTokens, outputTokens } : {}),
       ...(cachedTokens > 0 ? { cachedTokens } : {}),
-      ...(toolCallCount > 0 ? { toolCallCount } : {}),
+      ...(tools.length ? { toolCallCount: tools.length } : {}),
       ...(thinkingCount > 0 ? { thinkingCount } : {}),
       ...(liveStartedAt !== undefined ? { liveStartedAt } : {}),
     };
@@ -2352,6 +2347,7 @@ export function applyTurnCollapse(
       type: 'turn_collapse',
       key: `tc-${turnId}`,
       turnCollapse: turnCollapseInfo,
+      tools,
     });
 
     if (!collapsed) {
@@ -3047,11 +3043,15 @@ function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
   )}`;
 }
 
-function turnMetricsText(collapse: TurnCollapseHead, t: Translate): string {
+function turnMetricsText(
+  collapse: TurnCollapseHead,
+  t: Translate,
+  includeCount = true,
+): string {
   const parts: string[] = [];
   const tokenMetric = tokenMetricText(collapse, t);
   if (tokenMetric) parts.push(tokenMetric);
-  if (collapse.toolCallCount !== undefined && collapse.toolCallCount > 0) {
+  if (includeCount && collapse.toolCallCount) {
     parts.push(t('turn.toolCalls', { count: collapse.toolCallCount }));
   }
   if (collapse.thinkingCount !== undefined && collapse.thinkingCount > 0) {
@@ -3069,6 +3069,7 @@ function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
 }
 
 interface TurnCollapseRowProps {
+  tools: ACPToolCall[];
   turnCollapse: TurnCollapseHead;
   onToggleCollapse: (turnId: string, nextExpanded: boolean) => void;
 }
@@ -3082,6 +3083,7 @@ function hasTurnMetadataRow(turn: TurnCollapseHead): boolean {
 }
 
 const TurnCollapseRow = memo(function TurnCollapseRow({
+  tools,
   turnCollapse,
   onToggleCollapse,
 }: TurnCollapseRowProps) {
@@ -3114,13 +3116,9 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
 
   const visibleMetrics = durationMetricText(displayElapsedMs, t);
   const hiddenMetrics = turnMetricsText(turnCollapse, t);
-  const summaryMetrics = turnMetricsText(turnCollapse, t);
+  const summaryMetrics = turnMetricsText(turnCollapse, t, false);
   const statusLabel =
     liveStartedAt !== undefined ? t('turn.processing') : t('turn.processed');
-  const showVisibleMetrics = !!visibleMetrics && showMetadataRow;
-  const showHiddenMetrics = !!hiddenMetrics && showMetadataRow;
-  const showSummaryMetrics = !!summaryMetrics && showMetadataRow;
-
   if (!showMetadataRow) return null;
   const toggleExpanded = () => {
     if (!hasToggle) return;
@@ -3166,21 +3164,21 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
       <span className={turnCollapseStyles.collapseLabel}>
         <span className={turnCollapseStyles.processedLabel}>
           {statusLabel}
-          {showVisibleMetrics && (
+          {visibleMetrics && (
             <span className={turnCollapseStyles.processedMeta}>
               {' '}
               {visibleMetrics}
             </span>
           )}
         </span>
-        {showSummaryMetrics && (
-          <span className={turnCollapseStyles.summaryMetrics}>
+        {(tools.length > 0 || summaryMetrics) && (
+          <span
+            className={turnCollapseStyles.summaryMetrics}
+            title={hiddenMetrics}
+          >
+            {tools.length > 0 && <TurnExecution tools={tools} />}
+            {tools.length > 0 && summaryMetrics && ' · '}
             {summaryMetrics}
-          </span>
-        )}
-        {showHiddenMetrics && (
-          <span className={turnCollapseStyles.hiddenMetrics}>
-            {hiddenMetrics}
           </span>
         )}
       </span>
@@ -6781,6 +6779,7 @@ export const MessageList = memo(
           if (displayItem.type === 'turn_collapse') {
             return (
               <TurnCollapseRow
+                tools={displayItem.tools}
                 turnCollapse={displayItem.turnCollapse}
                 onToggleCollapse={handleToggleCollapse}
               />
@@ -7105,7 +7104,7 @@ export const MessageList = memo(
         if (!followPausedByUserRef.current) {
           setShouldFollow(true);
         }
-        scrollToBottom(isNewUserMessage ? 'smooth' : 'auto');
+        scrollToBottom('auto');
         pendingNewUserSmoothScroll.current = false;
       }
     }, [

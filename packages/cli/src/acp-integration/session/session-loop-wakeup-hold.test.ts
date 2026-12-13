@@ -65,6 +65,7 @@ describe('Session LoopWakeup active-work holds', () => {
       session.collectActiveWorkHolds({ includeScheduledTasks: true }),
     ).toContainEqual(loopHold);
     expect(session.isIdle()).toBe(false);
+    expect(session.hasStandaloneRelocationBlockers()).toBe(false);
 
     schedulerDisabled = true;
     expect(session.collectActiveWorkHolds()).not.toContainEqual(loopHold);
@@ -78,6 +79,7 @@ describe('Session LoopWakeup active-work holds', () => {
       session as unknown as { cronQueue: Array<{ source: string }> }
     ).cronQueue.push({ source: 'loop' });
     expect(session.collectActiveWorkHolds()).toContainEqual(loopHold);
+    expect(session.hasStandaloneRelocationBlockers()).toBe(false);
 
     mockConfig.isCronEnabled = vi.fn().mockReturnValue(false);
     expect(session.collectActiveWorkHolds()).not.toContainEqual(loopHold);
@@ -106,6 +108,7 @@ describe('Session LoopWakeup active-work holds', () => {
         category: 'session',
         id: 'session:active-turn',
       });
+      expect(session.hasStandaloneRelocationBlockers()).toBe(true);
       return streamReady;
     });
 

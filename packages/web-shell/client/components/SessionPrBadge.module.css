@@ -1,4 +1,6 @@
 .sessionPrBadge {
+  appearance: none;
+  border: 0;
   flex-shrink: 0;
   align-self: center;
   margin-inline-start: 6px;
@@ -18,11 +20,13 @@
     var(--muted-foreground, #6b7280) 75%,
     var(--foreground)
   );
+  font-family: inherit;
   font-size: 11px;
   font-weight: 500;
   line-height: 18px;
   white-space: nowrap;
   text-decoration: none;
+  cursor: pointer;
 }
 
 .sessionPrBadge:hover {
@@ -47,41 +51,26 @@
   flex-shrink: 0;
 }
 
-.watchDot {
-  width: 6px;
-  height: 6px;
-  margin-inline-start: 2px;
-  border-radius: 999px;
-  flex-shrink: 0;
+.watchSignal {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  color: var(--foreground);
 }
 
-.watchDotWatching {
-  background: var(--success-color);
-}
-
-.watchDotFixing {
-  background: var(--status-running-fg, var(--agent-blue-500));
-  animation: watchDotPulse 1.8s ease-in-out infinite;
-}
-
-.watchDotAttention {
-  background: var(--warning-color);
-}
-
-@keyframes watchDotPulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.4;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .watchDotFixing {
-    animation: none;
-  }
+.watchSignal[data-autofix-pr-badge-state='needsHuman'],
+.watchSignal[data-autofix-pr-badge-state='retrying'],
+.watchSignal[data-autofix-pr-badge-state='overdue'] {
+  color: color-mix(
+    in srgb,
+    var(--warning-color, #f59e0b) 55%,
+    var(--foreground)
+  );
 }
 
 .attentionGroup {

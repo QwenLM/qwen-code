@@ -60,6 +60,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_list: { since: 'v1' },
   session_last_user_prompt_sort: { since: 'v1' },
   session_recency_sort: { since: 'v1' },
+  session_created_at_sort: { since: 'v1' },
   session_catalog_batch: { since: 'v1' },
   // Aggregate persisted session counts via
   // `GET /workspace/:id/session-info` (and the plural
@@ -102,6 +103,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_mid_turn_send_now: { since: 'v1' },
   session_cancel: { since: 'v1' },
   session_events: { since: 'v1' },
+  session_events_multiplex: { since: 'v1' },
   session_artifacts: { since: 'v1' },
   session_artifacts_persistence: { since: 'v1' },
   session_artifact_library: { since: 'v1' },
@@ -423,6 +425,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // may be `null` for too-short histories or transient model failures
   // (best-effort, never throws). SDK helper: `DaemonClient.recapSession`.
   session_recap: { since: 'v1' },
+  // Daemon hosts `POST /session/:id/title/suggest`,
+  // `POST /workspaces/:workspace/session/:id/title/suggest`, and
+  // `POST /standalone/sessions/:id/title/suggest` to generate a suggested
+  // title for live, cold, or archived sessions without mutating state.
+  // Prefers the fast model and falls back to the workspace/session main model.
+  session_title_suggestion: { since: 'v1' },
   // `POST /session/:id/mod-row` asks the session's Mods for a transcript row
   // the client draws (Mod row sites on the `desktop` surface). Returns
   // `{status:'unhooked'|'unanswered'}` or `{status:'answered', props?}`.
@@ -722,6 +730,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // that only know the native Host never offer its macOS install flow here.
   realtime_voice_web: { since: 'v1' },
   web_terminal: { since: 'v1' },
+  // Cross-workspace session search over one streaming connection
+  // (`POST /sessions/search/stream`): server-side metadata matching followed by
+  // bounded-concurrency transcript content search, with incremental hits and
+  // per-workspace progress. Independent of the per-workspace
+  // `GET /workspaces/:workspace/sessions/search` route, which stays available.
+  session_search_stream: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;

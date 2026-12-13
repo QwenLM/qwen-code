@@ -930,6 +930,7 @@ jobs:
               esac
             elif [ "$RUNNER_OS" = 'Linux' ]; then
               case "$name" in
+                *.rpm.sig) name="${name%.rpm.sig}-${{ matrix.artifact_suffix }}.rpm.sig" ;;
                 *.rpm) name="${name%.rpm}-${{ matrix.artifact_suffix }}.rpm" ;;
                 *.AppImage|*.AppImage.sig|*.deb|*.deb.sig) ;;
                 *) continue ;;

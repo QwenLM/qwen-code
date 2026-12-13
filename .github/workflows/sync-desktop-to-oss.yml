@@ -112,24 +112,27 @@ jobs:
             || { echo "::error::Missing Desktop installer matching *.AppImage"; exit 1; }
           find . -maxdepth 1 -name '*.deb' -print -quit | grep -q . \
             || { echo "::error::Missing Desktop installer matching *.deb"; exit 1; }
-          # A fresh build must publish both rpm roots. Re-mirroring an older
-          # release stays tolerant because those releases predate rpm.
+          # A fresh build must publish both rpm roots and their updater
+          # signatures. Re-mirroring an older release stays tolerant because
+          # older releases predate rpm or signed rpm artifacts.
           if [ "$SOURCE" != 'release' ]; then
             for suffix in linux-x64-rpm-fedora44 linux-x64-rpm-rhel10; do
               find . -maxdepth 1 -name "*-${suffix}.rpm" -print -quit | grep -q . \
                 || { echo "::error::Missing Desktop rpm for ${suffix}"; exit 1; }
+              find . -maxdepth 1 -name "*-${suffix}.rpm.sig" -print -quit | grep -q . \
+                || { echo "::error::Missing Desktop rpm signature for ${suffix}"; exit 1; }
             done
           fi
           rm -f desktop-latest.json SHA256SUMS.txt
           # Mirroring an existing GitHub release has to be able to reproduce the
           # feed that release actually shipped, so the platforms added later
-          # (arm64 Linux — both its AppImage and its .deb leg, #12806) are
-          # tolerated as absent here. The artifact path is a fresh build and
-          # stays strict: a leg that failed to upload must fail the mirror, not
-          # be published as missing.
+          # (arm64 Linux — both its AppImage and its .deb leg, #12806 — and the
+          # signed RPM updater targets, #19585) are tolerated as absent here.
+          # The artifact path is a fresh build and stays strict: a leg that
+          # failed to upload must fail the mirror, not be published as missing.
           manifest_args=()
           if [ "$SOURCE" = 'release' ]; then
-            manifest_args=(--allow-missing-platform linux-aarch64 --allow-missing-platform linux-aarch64-deb)
+            manifest_args=(--allow-missing-platform linux-aarch64 --allow-missing-platform linux-aarch64-deb --allow-missing-platform linux-x86_64-rpm-fedora44 --allow-missing-platform linux-x86_64-rpm-rhel10)
           fi
           node ../../.github/scripts/create-desktop-update-manifest.mjs \
             --assets . \

@@ -10,6 +10,7 @@ import {
 } from '../daemon/session/turn-navigation-store';
 import type { MessageListHandle, MessageListProps } from './MessageList';
 import type { TranscriptViewportProps } from './TranscriptViewport';
+import { TurnOutlineSlot } from './TurnOutline';
 import type { Message } from '../adapters/types';
 import { TurnCallsProvider, useOpenTurnCalls } from '../turnCallsContext';
 
@@ -365,6 +366,27 @@ describe('TranscriptViewport', () => {
     expect(document.activeElement).not.toBe(document.body);
     await renderSearch(false, 'other-session');
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('mounts the narrow outline in the header without reserving a row', async () => {
+    const { props } = await setup();
+    const slot = document.createElement('div');
+    act(() =>
+      root!.render(
+        <TurnOutlineSlot.Provider value={slot}>
+          <TranscriptViewport {...props} />
+        </TurnOutlineSlot.Provider>,
+      ),
+    );
+    expect(slot.querySelector('[data-turn-outline-trigger]')).not.toBeNull();
+    expect(
+      container!.querySelector('[data-history-viewport]')!.classList,
+    ).not.toContain('pt-9');
+    act(() => root!.render(<TranscriptViewport {...props} />));
+    expect(slot.childElementCount).toBe(0);
+    expect(
+      container!.querySelector('[data-turn-outline-trigger]'),
+    ).not.toBeNull();
   });
 
   it.each([0, 3, 4])(

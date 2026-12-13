@@ -29,7 +29,8 @@ import {
 vi.mock('../../config/settings.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../../config/settings.js')>();
-  return { ...actual, loadSettings: vi.fn() };
+  const loadSettings = vi.fn();
+  return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
 
 beforeEach(() => {
@@ -457,6 +458,7 @@ describe('POST /workspace/settings', () => {
 
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: '/workspace',
+      env: {},
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},

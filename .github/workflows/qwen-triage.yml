@@ -766,19 +766,84 @@ jobs:
       - name: 'Install triage tools'
         run: |-
           set -euo pipefail
-          apt-get update
+          # Apt mirror & retry: docs/design/2026-12-12-triage-container-apt-resilience.md §1. §2. §3.
+          apt_conf='/etc/apt/apt.conf.d/99-qwen-ci'
+          apt_sources='/etc/apt/sources.list.d/debian.sources'
+          apt_orig='/etc/apt/debian.sources.orig'
+          printf '%s\n' \
+            'Acquire::http::Timeout "30";' \
+            'Acquire::https::Timeout "30";' \
+            'Acquire::Retries "3";' \
+            'Acquire::http::Pipeline-Depth "0";' \
+            > "$apt_conf"
+          if [ -f "$apt_sources" ] && grep -q '^URIs: http://deb\.debian\.org/' "$apt_sources" && command -v curl >/dev/null 2>&1; then
+            m='http://mirrors.cloud.aliyuncs.com'
+            h1="$(curl -fsS --noproxy '*' --connect-timeout 2 --max-time 4 --range 0-255 "$m/debian/dists/bookworm/InRelease" 2>/dev/null || true)"
+            if [[ "$h1" == *'BEGIN PGP SIGNED MESSAGE'* ]]; then
+              h2="$(curl -fsS --noproxy '*' --connect-timeout 2 --max-time 4 --range 0-255 "$m/debian-security/dists/bookworm-security/InRelease" 2>/dev/null || true)"
+              if [[ "$h2" == *'BEGIN PGP SIGNED MESSAGE'* ]]; then
+                cp -pf "$apt_sources" "$apt_orig"
+                sed "s|^URIs: http://deb\.debian\.org/|URIs: ${m}/|" "$apt_orig" > "$apt_sources"
+                printf 'Acquire::http::Proxy::mirrors.cloud.aliyuncs.com "DIRECT";\n' >> "$apt_conf"
+              fi
+            fi
+          fi
+          cat > /usr/local/bin/qwen-apt-retry <<'APT_RETRY'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [ "${1:-}" = 'apt-get' ] || { echo 'qwen-apt-retry: expected apt-get' >&2; exit 2; }
+          shift
+          sources='/etc/apt/sources.list.d/debian.sources'
+          orig='/etc/apt/debian.sources.orig'
+          delay=2
+          is_update=0
+          skip_next=0
+          for arg in "$@"; do
+            if [ "$skip_next" -eq 1 ]; then skip_next=0; continue; fi
+            case "$arg" in
+              -o|-c|-t|--option|--config-file|--target-release) skip_next=1 ;;
+              -*) ;;
+              update) is_update=1; break ;;
+              *) break ;;
+            esac
+          done
+          err_log="$(mktemp)"
+          trap 'rm -f "$err_log"' EXIT
+          for attempt in 1 2 3; do
+            rc=0
+            apt-get "$@" 2>&1 | tee "$err_log" || rc=$?
+            [ "$rc" -eq 0 ] && exit 0
+            [ "$attempt" -eq 3 ] && exit "$rc"
+            sleep "$delay"
+            if [ "$attempt" -eq 2 ]; then
+              if [ -f "$orig" ] && [ -f "$sources" ] && grep -q 'mirrors\.cloud\.aliyuncs\.com' "$sources" && grep -qE '^(Err:|E:|W:).*mirrors\.cloud\.aliyuncs\.com' "$err_log"; then
+                echo '::warning::apt-get failed on mirrors.cloud.aliyuncs.com; falling back to default Debian sources.'
+                cp -pf "$orig" "$sources"
+                if [ "$is_update" -eq 0 ]; then
+                  apt-get update || { sleep "$delay"; apt-get update || true; }
+                fi
+              elif [ "$is_update" -eq 0 ]; then
+                apt-get update || true
+              fi
+            fi
+          done
+          APT_RETRY
+          chmod 755 /usr/local/bin/qwen-apt-retry
+
+          qwen-apt-retry apt-get update
           # util-linux provides runuser for the agent launch (tmux/verify
           # install it explicitly for the same reason).
-          apt-get install -y --no-install-recommends ca-certificates curl git gnupg jq util-linux
+          qwen-apt-retry apt-get install -y --no-install-recommends ca-certificates curl git gnupg jq util-linux
 
           install -d -m 755 /etc/apt/keyrings
-          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 30 \
+            https://cli.github.com/packages/githubcli-archive-keyring.gpg \
             | gpg --dearmor -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
           chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
             > /etc/apt/sources.list.d/github-cli.list
-          apt-get update
-          apt-get install -y --no-install-recommends gh
+          qwen-apt-retry apt-get update
+          qwen-apt-retry apt-get install -y --no-install-recommends gh
 
           gh --version
           git config --global --add safe.directory '*'
@@ -1035,45 +1100,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/triage-drafts/bodies" "$RUNNER_TEMP/triage-results"
           chown -R node:node "$GITHUB_WORKSPACE" "$QWEN_HOME" \
             "$RUNNER_TEMP/triage-drafts" "$RUNNER_TEMP/triage-results"
-          # ── What these settings are, and are NOT ────────────────────────────
-          # The agent runs under --approval-mode yolo, so every permission
-          # resolves to auto-approve EXCEPT a `permissions.deny` match, which
-          # the scheduler errors out before approval mode is consulted.
-          # `tools.core` additionally filters which tools register at all
-          # (fail-safe: an unlisted tool like web_fetch/web_search/save_memory
-          # never loads). No `sandbox` key: the job itself is the container.
-          #
-          # ⚠️ A command denylist is NOT a security boundary under yolo, and
-          # is not treated as one here. It is defense-in-depth against the
-          # NORMAL failure (the agent running `npm test`/`npx`/a build because
-          # a prompt implied it) and low-effort injection. It does NOT stop a
-          # determined prompt-injection: `$(...)` substitution is not reliably
-          # deny-matchable, and exec can hide in `sed s///e`, env-var
-          # interpreters, etc. Backtick and `<(` ARE hard-blocked below.
-          #
-          # The REAL controls, in order of strength:
-          #   1. No PR code is ever executed (skill Rules; the agent reads the
-          #      PR only through the API and the base checkout).
-          #   2. Token isolation: the agent's GH_TOKEN is the job's read-only
-          #      GITHUB_TOKEN; every write is a draft executed by
-          #      publish-triage with the PAT. There is no write credential in
-          #      the agent environment to exfiltrate, and the model key sits
-          #      behind the loopback proxy started in the run step.
-          #   3. The job container plus the per-run workspace sanitize bound
-          #      persistence on the reusable pool (see "Clean stale agent
-          #      state" and the ownership restores).
-          # A steered agent can still draft malicious content within triage's
-          # intended capability (a wrong review, a misleading comment); that
-          # surface is inherent to the product and reviewed by humans. The
-          # publisher validates shape, not semantics.
-          #
-          # The deny list below backs the skill's no-PR-code rule as a speed
-          # bump: interpreters/build tools, shells, exec wrappers, network
-          # binaries, path execution, and the git/gh subcommands that execute
-          # configured commands or materialize PR code. Prefix match is
-          # word-boundary ("npm" blocks `npm test`, not `npmx`). It also
-          # blocks `node`, which structurally prevents the agent from running
-          # the publisher itself in CI mode.
+          # Settings & denylist scope (yolo vs real isolation controls):
+          # docs/design/2026-11-06-triage-ecs-token-isolation.md (section D).
           # vars.QWEN_TRIAGE_EFFORT sets model.reasoningEffort
           # (low|medium|high|xhigh|max; the CLI has no flag). Unset, it
           # renders "", which the CLI ignores — the provider default.
@@ -1150,6 +1178,8 @@ jobs:
                   "run_shell_command(podman)",
                   "run_shell_command(apt)",
                   "run_shell_command(apt-get)",
+                  "run_shell_command(qwen-apt-retry)",
+                  "run_shell_command(/usr/local/bin/qwen-apt-retry)",
                   "run_shell_command(chmod)",
                   "run_shell_command(chown)",
                   "run_shell_command(crontab)",
@@ -1524,25 +1554,8 @@ jobs:
             QWEN_ENV+=("OPENAI_MODEL=$OPENAI_MODEL")
           fi
 
-          # The agent streams its ENTIRE transcript to stdout and the runner
-          # scans every line for workflow commands. The legacy `##[cmd]` form
-          # matches ANYWHERE in the line (ActionCommand.TryParse uses IndexOf),
-          # so a tool result that merely QUOTES a file containing one gets
-          # executed. Observed on run 46283853224 (PR #18686): the verify agent
-          # read qwen-code-pr-review.yml, whose own comment carries a literal
-          # `## [add-matcher]${...}`, and the runner took the rest of the JSON
-          # line as a matcher path. `Unable to process command` sets
-          # CommandResult=Failed inside the runner, so that 59-minute round
-          # red the step despite exiting 0 with a merge-ready report, and the
-          # publisher announced "produced no report". Turn parsing off around
-          # the agent; the token is random per invocation so nothing the agent
-          # prints can guess it and resume parsing early.
-          # The space after `##` above is deliberate and load-bearing: writing
-          # the marker unbroken would make THIS comment the next trigger, since
-          # a later round quoting this file streams the literal straight back
-          # into the scanner. Run 46318837199 (PR #18700) red exactly that way
-          # on the first revision of this comment. Prose here names the marker
-          # with a space; only the executable lines below carry it unbroken.
+          # Pause workflow-command parsing around streamed agent stdout so
+          # quoted workflow markers cannot fail the step (docs/design/2026-11-30-verify-publish-report-recovery.md §7.).
           stop_token="qwen-triage-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e
@@ -2150,17 +2163,82 @@ jobs:
       - name: 'Install PR resolver tools'
         run: |-
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git gnupg jq
+          # Apt mirror & retry: docs/design/2026-12-12-triage-container-apt-resilience.md §1. §2. §3.
+          apt_conf='/etc/apt/apt.conf.d/99-qwen-ci'
+          apt_sources='/etc/apt/sources.list.d/debian.sources'
+          apt_orig='/etc/apt/debian.sources.orig'
+          printf '%s\n' \
+            'Acquire::http::Timeout "30";' \
+            'Acquire::https::Timeout "30";' \
+            'Acquire::Retries "3";' \
+            'Acquire::http::Pipeline-Depth "0";' \
+            > "$apt_conf"
+          if [ -f "$apt_sources" ] && grep -q '^URIs: http://deb\.debian\.org/' "$apt_sources" && command -v curl >/dev/null 2>&1; then
+            m='http://mirrors.cloud.aliyuncs.com'
+            h1="$(curl -fsS --noproxy '*' --connect-timeout 2 --max-time 4 --range 0-255 "$m/debian/dists/bookworm/InRelease" 2>/dev/null || true)"
+            if [[ "$h1" == *'BEGIN PGP SIGNED MESSAGE'* ]]; then
+              h2="$(curl -fsS --noproxy '*' --connect-timeout 2 --max-time 4 --range 0-255 "$m/debian-security/dists/bookworm-security/InRelease" 2>/dev/null || true)"
+              if [[ "$h2" == *'BEGIN PGP SIGNED MESSAGE'* ]]; then
+                cp -pf "$apt_sources" "$apt_orig"
+                sed "s|^URIs: http://deb\.debian\.org/|URIs: ${m}/|" "$apt_orig" > "$apt_sources"
+                printf 'Acquire::http::Proxy::mirrors.cloud.aliyuncs.com "DIRECT";\n' >> "$apt_conf"
+              fi
+            fi
+          fi
+          cat > /usr/local/bin/qwen-apt-retry <<'APT_RETRY'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [ "${1:-}" = 'apt-get' ] || { echo 'qwen-apt-retry: expected apt-get' >&2; exit 2; }
+          shift
+          sources='/etc/apt/sources.list.d/debian.sources'
+          orig='/etc/apt/debian.sources.orig'
+          delay=2
+          is_update=0
+          skip_next=0
+          for arg in "$@"; do
+            if [ "$skip_next" -eq 1 ]; then skip_next=0; continue; fi
+            case "$arg" in
+              -o|-c|-t|--option|--config-file|--target-release) skip_next=1 ;;
+              -*) ;;
+              update) is_update=1; break ;;
+              *) break ;;
+            esac
+          done
+          err_log="$(mktemp)"
+          trap 'rm -f "$err_log"' EXIT
+          for attempt in 1 2 3; do
+            rc=0
+            apt-get "$@" 2>&1 | tee "$err_log" || rc=$?
+            [ "$rc" -eq 0 ] && exit 0
+            [ "$attempt" -eq 3 ] && exit "$rc"
+            sleep "$delay"
+            if [ "$attempt" -eq 2 ]; then
+              if [ -f "$orig" ] && [ -f "$sources" ] && grep -q 'mirrors\.cloud\.aliyuncs\.com' "$sources" && grep -qE '^(Err:|E:|W:).*mirrors\.cloud\.aliyuncs\.com' "$err_log"; then
+                echo '::warning::apt-get failed on mirrors.cloud.aliyuncs.com; falling back to default Debian sources.'
+                cp -pf "$orig" "$sources"
+                if [ "$is_update" -eq 0 ]; then
+                  apt-get update || { sleep "$delay"; apt-get update || true; }
+                fi
+              elif [ "$is_update" -eq 0 ]; then
+                apt-get update || true
+              fi
+            fi
+          done
+          APT_RETRY
+          chmod 755 /usr/local/bin/qwen-apt-retry
+
+          qwen-apt-retry apt-get update
+          qwen-apt-retry apt-get install -y --no-install-recommends ca-certificates curl git gnupg jq
 
           install -d -m 755 /etc/apt/keyrings
-          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 30 \
+            https://cli.github.com/packages/githubcli-archive-keyring.gpg \
             | gpg --dearmor -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
           chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
             > /etc/apt/sources.list.d/github-cli.list
-          apt-get update
-          apt-get install -y --no-install-recommends gh
+          qwen-apt-retry apt-get update
+          qwen-apt-retry apt-get install -y --no-install-recommends gh
 
           gh --version
           git config --global --add safe.directory '*'
@@ -2213,7 +2291,7 @@ jobs:
           files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
           # Only drive the app for PRs that touch a user-facing/TUI surface;
           # otherwise a real-user test has nothing to exercise (e.g. CI-only PRs).
-          if printf '%s\n' "$files" | grep -qE 'packages/cli/src/ui/|packages/cli/.*\.tsx$|windowTitle|packages/web-shell/client/|packages/serve/src/support/utils/escape-ansi-ctrl-codes'; then
+          if printf '%s\n' "$files" | grep -qE 'packages/cli/src/ui/|packages/cli/.*\.tsx$|windowTitle|packages/web-shell/client/|packages/serve/src/support/utils/escape-ansi-ctrl-codes|packages/serve/src/support/ui/voice/'; then
             echo "decision=run" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::PR #${PR_NUMBER} touches no TUI surface; tmux testing is not applicable."
@@ -2226,7 +2304,7 @@ jobs:
         if: "steps.pr.outputs.decision == 'run'"
         run: |-
           set -euo pipefail
-          apt-get install -y --no-install-recommends tmux util-linux
+          qwen-apt-retry apt-get install -y --no-install-recommends tmux util-linux
 
           # Run the global install from RUNNER_TEMP: the persistent workspace
           # still holds the PREVIOUS run's checked-out tree here, and npm
@@ -2759,9 +2837,8 @@ jobs:
             QWEN_ENV+=("OPENAI_MODEL=$OPENAI_MODEL")
           fi
 
-          # Same containment as 'Run Qwen Triage' — see the rationale there.
-          # This lane reads PR-authored files too, so a quoted `##[cmd]` in
-          # its transcript would red the step the same way.
+          # Pause workflow-command parsing around streamed agent stdout
+          # (docs/design/2026-11-30-verify-publish-report-recovery.md §7.).
           stop_token="qwen-tmux-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e
@@ -3148,30 +3225,9 @@ jobs:
         github.event.pull_request.state == 'open' &&
         github.event.pull_request.draft == false &&
         github.event.pull_request.head.repo.full_name == github.repository))
-    # One verification per PR at a time, mirroring the tmux job: concurrent
-    # runs would share the same self-hosted workspace and clobber each other.
-    # GitHub evaluates concurrency before the job `if`, but after `needs`, so
-    # keep non-runnable triggers out of the shared per-PR group.
-    #
-    # `verify_lane` is the single source of truth for "does this trigger
-    # start verify" — authorize decides it, and the command strings are
-    # matched in exactly one place. Enumerating them here too is what let
-    # the trust classification and the lane trigger drift apart.
-    #
-    # For the automatic lane this group is also the supersede policy, and it
-    # matches qwen-code-pr-review.yml's: cancel-in-progress stays false, so a
-    # push queues behind the in-flight round instead of discarding a report
-    # that may be minutes from posting. A group holds one running plus one
-    # pending job and a newer pending REPLACES the older one, so a burst of
-    # pushes leaves exactly one queued round.
-    #
-    # "Newer" means newer to the GROUP, not newer as a push: each push runs its
-    # own authorize, so the queue order is authorize-completion order. The
-    # surviving round can therefore carry an older event head than the push
-    # whose round it replaced. That is why the resolve step does NOT skip on a
-    # moved head — it verifies the LIVE head, so whichever round survives
-    # covers what is on the PR now. See the note there for the lost-head case
-    # a freshness skip produced.
+    # Per-PR concurrency & supersede policy (keep non-runnable triggers out of
+    # the shared group; `verify_lane` is the single source of truth):
+    # docs/design/2026-11-29-verify-pr-on-push.md (Supersede policy).
     concurrency:
       group: >-
         ${{
@@ -3245,21 +3301,8 @@ jobs:
     # Cost of the raise, stated so it is a decision and not a surprise: a
     # verify run now occupies one ECS slot for up to ~6.8h instead of 3.7h.
     timeout-minutes: 405
-    # Dedicated verify pool (hz14/hz16, 30 slots). Its runners carry EXACTLY
-    # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
-    # on them, so the four-label form the triage and tmux jobs use would match
-    # nothing and queue forever. The single-label form is also the strictly
-    # more permissive one — it matches any runner whose label set contains it,
-    # with or without the defaults.
-    #
-    # The pnpm-store and verify-maven-repo producers stay on ecs-qwen: what
-    # makes their entries restorable here is the shared CONTAINER, not the pool
-    # (actions/cache versions by path + compression method, never by runner
-    # label). The derivation and its pins live in the "shares the container that
-    # fixes the cache version" test.
-    # No hosted fallback: this lane needs the container and the persistent
-    # pool. MAINTAINER_ECS_RUNNER_DISABLED in the `if` above is the kill switch
-    # that keeps it from queueing against a disabled pool.
+    # Single-label dedicated verify pool (caches stay shared by container):
+    # docs/design/2026-11-29-verify-pr-on-push.md (Runner routing).
     runs-on: ['ecs-verify-pr']
     # The job checks out and executes PR code. Run the steps in a container so
     # package scripts/builds cannot persist changes in the self-hosted runner's
@@ -3316,17 +3359,82 @@ jobs:
         timeout-minutes: 10
         run: |-
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git gnupg jq
+          # Apt mirror & retry: docs/design/2026-12-12-triage-container-apt-resilience.md §1. §2. §3.
+          apt_conf='/etc/apt/apt.conf.d/99-qwen-ci'
+          apt_sources='/etc/apt/sources.list.d/debian.sources'
+          apt_orig='/etc/apt/debian.sources.orig'
+          printf '%s\n' \
+            'Acquire::http::Timeout "30";' \
+            'Acquire::https::Timeout "30";' \
+            'Acquire::Retries "3";' \
+            'Acquire::http::Pipeline-Depth "0";' \
+            > "$apt_conf"
+          if [ -f "$apt_sources" ] && grep -q '^URIs: http://deb\.debian\.org/' "$apt_sources" && command -v curl >/dev/null 2>&1; then
+            m='http://mirrors.cloud.aliyuncs.com'
+            h1="$(curl -fsS --noproxy '*' --connect-timeout 2 --max-time 4 --range 0-255 "$m/debian/dists/bookworm/InRelease" 2>/dev/null || true)"
+            if [[ "$h1" == *'BEGIN PGP SIGNED MESSAGE'* ]]; then
+              h2="$(curl -fsS --noproxy '*' --connect-timeout 2 --max-time 4 --range 0-255 "$m/debian-security/dists/bookworm-security/InRelease" 2>/dev/null || true)"
+              if [[ "$h2" == *'BEGIN PGP SIGNED MESSAGE'* ]]; then
+                cp -pf "$apt_sources" "$apt_orig"
+                sed "s|^URIs: http://deb\.debian\.org/|URIs: ${m}/|" "$apt_orig" > "$apt_sources"
+                printf 'Acquire::http::Proxy::mirrors.cloud.aliyuncs.com "DIRECT";\n' >> "$apt_conf"
+              fi
+            fi
+          fi
+          cat > /usr/local/bin/qwen-apt-retry <<'APT_RETRY'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [ "${1:-}" = 'apt-get' ] || { echo 'qwen-apt-retry: expected apt-get' >&2; exit 2; }
+          shift
+          sources='/etc/apt/sources.list.d/debian.sources'
+          orig='/etc/apt/debian.sources.orig'
+          delay=2
+          is_update=0
+          skip_next=0
+          for arg in "$@"; do
+            if [ "$skip_next" -eq 1 ]; then skip_next=0; continue; fi
+            case "$arg" in
+              -o|-c|-t|--option|--config-file|--target-release) skip_next=1 ;;
+              -*) ;;
+              update) is_update=1; break ;;
+              *) break ;;
+            esac
+          done
+          err_log="$(mktemp)"
+          trap 'rm -f "$err_log"' EXIT
+          for attempt in 1 2 3; do
+            rc=0
+            apt-get "$@" 2>&1 | tee "$err_log" || rc=$?
+            [ "$rc" -eq 0 ] && exit 0
+            [ "$attempt" -eq 3 ] && exit "$rc"
+            sleep "$delay"
+            if [ "$attempt" -eq 2 ]; then
+              if [ -f "$orig" ] && [ -f "$sources" ] && grep -q 'mirrors\.cloud\.aliyuncs\.com' "$sources" && grep -qE '^(Err:|E:|W:).*mirrors\.cloud\.aliyuncs\.com' "$err_log"; then
+                echo '::warning::apt-get failed on mirrors.cloud.aliyuncs.com; falling back to default Debian sources.'
+                cp -pf "$orig" "$sources"
+                if [ "$is_update" -eq 0 ]; then
+                  apt-get update || { sleep "$delay"; apt-get update || true; }
+                fi
+              elif [ "$is_update" -eq 0 ]; then
+                apt-get update || true
+              fi
+            fi
+          done
+          APT_RETRY
+          chmod 755 /usr/local/bin/qwen-apt-retry
+
+          qwen-apt-retry apt-get update
+          qwen-apt-retry apt-get install -y --no-install-recommends ca-certificates curl git gnupg jq
 
           install -d -m 755 /etc/apt/keyrings
-          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 30 \
+            https://cli.github.com/packages/githubcli-archive-keyring.gpg \
             | gpg --dearmor -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
           chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
             > /etc/apt/sources.list.d/github-cli.list
-          apt-get update
-          apt-get install -y --no-install-recommends gh
+          qwen-apt-retry apt-get update
+          qwen-apt-retry apt-get install -y --no-install-recommends gh
 
           gh --version
           git config --global --add safe.directory '*'
@@ -3392,23 +3500,8 @@ jobs:
             echo "skip_reason=GitHub had not computed the PR merge ref after several retries — try again shortly" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # NO freshness skip here, deliberately. An earlier revision skipped
-          # when the live head had moved past this run's event head, to avoid
-          # spending a round on a head "a newer round owns". That loses the
-          # newest head entirely: every push runs its OWN authorize job, so
-          # verify jobs enter the per-PR group in authorize-COMPLETION order,
-          # not push order. With A running and pushes B then C, C's authorize
-          # can finish first and queue first; B's then finishes and REPLACES
-          # the pending C. B gets the runner, sees the head is already C, and
-          # skips — and C has no job left. The PR ends up with only A's report.
-          #
-          # So an automatic round targets the LIVE head, not its event head:
-          # pr.json below snapshots headRefOid live, the checkout takes
-          # refs/pull/N/merge, the pin step checks the checkout against that
-          # snapshot, and the author's write is re-checked against the same
-          # live state. Whichever round reaches a runner verifies what is on
-          # the PR now. Accepted cost: a superseded round can verify the newest
-          # head redundantly with a later round — the price of never losing it.
+          # No freshness skip — target the live head instead of the event head:
+          # docs/design/2026-11-29-verify-pr-on-push.md (Supersede policy).
           # Paginate the full file list for the docs-only call: gh pr view
           # caps its files field, and a capped list must never decide anything.
           # One listing carries BOTH names per entry, tab-separated, so the
@@ -3786,15 +3879,9 @@ jobs:
                 break
               fi
             else
-              # A POST is not idempotent: GitHub may have committed the comment
-              # while the client still saw an edge 502/504 or a read timeout —
-              # exactly the transient class this retry exists for. Re-run the
-              # SAME bot-owned header lookup before creating another, or the
-              # older duplicate keeps `verify-state=running` forever
-              # (publish-verify finalizes only the NEWEST one for this run id).
-              # With no bot login there is nothing to adopt by, so a blind
-              # re-POST is the one outcome we must not allow: stop and take the
-              # infrastructure exit instead of risking a stranded duplicate.
+              # Adopt an already-committed POST before retrying so edge 502/504
+              # never strands a duplicate `running` comment; skip retry without
+              # BOT_LOGIN (docs/design/2026-11-29-verify-pr-on-push.md).
               if [ "$attempt" -gt 1 ]; then
                 if [ -z "$BOT_LOGIN" ]; then
                   break
@@ -3870,7 +3957,7 @@ jobs:
           # suite runs instead of throwing at collection: its CI-host guard
           # hard-fails when CI=true and either binary is missing, and
           # node:22-bookworm ships unzip but not zip.
-          timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip
+          timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip
 
           # Run the global install from RUNNER_TEMP: the persistent workspace
           # still holds the PREVIOUS run's checked-out tree at this point, and
@@ -6091,11 +6178,8 @@ jobs:
           # and network setup, so an OOM kill late in the step could cross a
           # global threshold and be mislabeled a configured timeout.
           AGENT_START=$SECONDS
-          # Same containment as 'Run Qwen Triage' — see the rationale there.
-          # This is the lane the observed regression landed on: the round
-          # quoted this repository's own review workflow, and the runner
-          # executed a `## [add-matcher]` literal from that file's comment
-          # (space kept so this comment is not itself a trigger — see above).
+          # Pause workflow-command parsing around streamed agent stdout
+          # (docs/design/2026-11-30-verify-publish-report-recovery.md §7.).
           stop_token="qwen-verify-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e
@@ -7862,24 +7946,14 @@ jobs:
           OWN_SUBSTANTIVE=''
           OWN_FLAKY=''
           OWN_RUNNING=''
-          # Did the lookup actually run and answer? An empty OWN_ID or
-          # OWN_RUNNING means two different things — "confirmed this run owns
-          # nothing (or nothing still running)" and "could not find out" — and
-          # only the first may silence a round (both in the automatic-round
-          # silence and in the closed-PR guard below).
+          # OWN_LOOKUP_OK, newest-running selection order, flaky protection,
+          # and automatic-round silence rules:
+          # docs/design/2026-11-29-verify-pr-on-push.md (Report noise).
           OWN_LOOKUP_OK=false
           if ! BOT_LOGIN="$(gh api user --jq '.login')" || [ -z "$BOT_LOGIN" ]; then
             echo "::warning::Could not resolve the bot identity; posting a fresh comment instead of reusing one."
             BOT_LOGIN=''
           fi
-          # Match the startup status step's selection order: prefer this run's
-          # newest `running` comment, and fall back to its newest terminal
-          # comment only when none is running. When an earlier attempt's PATCH
-          # failed and fell back to POSTing a terminal comment, the PR holds
-          # `[old running, new terminal]` for the same run ID. A re-run's
-          # startup step finds and reuses the old `running` comment; taking a
-          # flat `last` here picked the newer terminal comment instead and left
-          # the `running` comment stranded forever.
           if [ -n "$BOT_LOGIN" ] && OWN_META="$(
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
               --method GET \
@@ -7903,14 +7977,6 @@ jobs:
           elif [ -n "$BOT_LOGIN" ]; then
             echo "::warning::Failed to look up this run's comment; will create a new one."
           fi
-          # A notice never replaces a body that carries findings — neither a
-          # substantive report nor an earlier attempt's `flaky` demotion
-          # notice (which names non-deterministic tests without carrying the
-          # substantive marker). Re-run on its own, this job cannot download
-          # results (the artifact name carries the attempt), so its "results
-          # unavailable" or plain "cancelled" notice would otherwise overwrite
-          # the round's evidence; it is posted beside it instead (or silenced
-          # below if this is an automatic round with nothing new to say).
           BODY_SUBSTANTIVE="$(
             jq -Rrs --arg sub "$SUBSTANTIVE_MARKER" 'split("\n\n")[0] | split("\n") | any(.[]; . == $sub)' "$BODY_FILE" || true
           )"
@@ -7919,32 +7985,6 @@ jobs:
               { [ "$OWN_FLAKY" = true ] && [ "${FLAKE_VERDICT:-}" != flaky ]; }; }; then
             OWN_ID=''
           fi
-          # Automatic rounds owe the PR nothing in two cases, unless this run
-          # still owns a `running` status comment that must be finalized:
-          #   1. Nothing to verify AND the job succeeded (`skipped` / `n/a`).
-          #      Requiring `success` keeps a failing always() cleanup step on
-          #      a docs-only round from being swallowed.
-          #   2. Superseded before it started: `cancelled` with an empty
-          #      fallback-free `head_oid` output.
-          #
-          # Both sit HERE, after the ownership lookup, for three reasons:
-          #   - A runner force-killed after the cancellation timeout can leave
-          #     an already-posted `running` comment while its job outputs never
-          #     reach the API; similarly, a re-run whose prior attempt's
-          #     publisher failed can leave a `running` comment even when this
-          #     attempt finishes `success + n/a`. Checking `OWN_RUNNING` lets
-          #     both fall through to the PATCH that finalizes that comment.
-          #   - Conversely, a re-run of the same run ID whose prior attempt
-          #     already published a terminal comment (such as a `flaky` warning
-          #     or a report) has `OWN_RUNNING != true`. Keying on `OWN_ID`
-          #     used to PATCH that prior comment with "cancelled", wiping out
-          #     its verdict and `verify-flaky` marker; keying on `OWN_RUNNING`
-          #     leaves any already-terminal comment untouched and exits
-          #     silently.
-          #   - Requiring `OWN_LOOKUP_OK = true` ensures a failed identity
-          #     resolve or comment listing never silences a round whose
-          #     `running` comment we could not see.
-          # A `flaky` verdict or a requested /verify is never silenced here.
           if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
             [ "$OWN_LOOKUP_OK" = true ] &&
             [ "$OWN_RUNNING" != true ] &&

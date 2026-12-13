@@ -29,7 +29,16 @@ import {
 } from './channel-startup.js';
 import { BridgeTimeoutError, SERVE_CONTROL_EXT_METHODS } from './status.js';
 import { terminateChannel } from './channel-transport.js';
-import { WorkspaceDrainingError } from './bridgeErrors.js';
+import {
+  AcpChildCapacityExceededError,
+  WorkspaceDrainingError,
+} from './bridgeErrors.js';
+import {
+  ShardStartupCoordinator,
+  selectFallbackHealthyShard,
+  selectShardForFreshSession,
+  type ShardCandidate,
+} from './channel-sharding.js';
 import { writeStderrLine } from './internal/stderrLine.js';
 import type { BridgeExecutionEngine } from './bridgeOptions.js';
 
@@ -56,6 +65,13 @@ interface ChannelHarnessOptions
   hasNoWorkspaceWork(info: HarnessChannel): boolean;
   channelShouldReapWhenIdle(info: HarnessChannel): boolean;
   getChannelIdleTimeoutMs(): number | undefined;
+  /** Single-factory session sharding configuration. */
+  maxSessionsPerChild?: number;
+  shardMemoryHighWaterBytes?: number;
+  /** Returns current shard scheduling state for a live physical channel. */
+  describeShardCandidate?(
+    info: HarnessChannel,
+  ): Omit<ShardCandidate<HarnessChannel>, 'info' | 'dying' | 'isPrimary'>;
   /** A kill or a reap has just marked this channel dying. */
   onChannelTerminationStart?(info: HarnessChannel): void;
 }
@@ -75,7 +91,16 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     sessionCount,
   } = options;
   const defaultEngine = options.executionEngines ? 'legacy' : undefined;
+  const maxSessionsPerChild = options.executionEngines
+    ? Infinity
+    : (options.maxSessionsPerChild ?? Infinity);
+  const shardingEnabled =
+    !options.executionEngines && Number.isFinite(maxSessionsPerChild);
+  const shardMemoryHighWaterBytes = shardingEnabled
+    ? options.shardMemoryHighWaterBytes
+    : undefined;
   const channelLifecycle = createChannelLifecycle(defaultEngine);
+  const shardStartups = new ShardStartupCoordinator<HarnessChannel>();
   let keepAliveUntil = 0;
   const runtimeOperationReservations = new Map<
     BridgeExecutionEngine | undefined,
@@ -96,6 +121,7 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     ci: HarnessChannel,
     exclusions?: ChannelWorkExclusions,
   ): boolean {
+    if ((ci.shardReservations ?? 0) > 0) return false;
     if (!hasNoSessionWork(ci, exclusions)) return false;
     if (ci.retireWhenSessionsDrain) return true;
     return (
@@ -170,9 +196,12 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       : 0;
   }
 
-  function resolvedChannelIdleTimeoutMs(engine = defaultEngine): number {
+  function resolvedChannelIdleTimeoutMs(
+    engine = defaultEngine,
+    isPrimary = true,
+  ): number {
     const configured = configuredChannelIdleTimeoutMs();
-    if (engine !== defaultEngine) return configured;
+    if (engine !== defaultEngine || !isPrimary) return configured;
     const now = Date.now();
     let pendingKeepAliveMs = 0;
     for (const deadline of pendingKeepAliveDeadlines.values()) {
@@ -189,7 +218,8 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     if (
       options.isRuntimeStopping() ||
       ci.isDying ||
-      liveHarnessChannel(ci.executionEngine) !== ci
+      !channelLifecycle.has(ci) ||
+      (!shardingEnabled && liveHarnessChannel(ci.executionEngine) !== ci)
     )
       return;
     if (!hasNoChannelWork(ci, exclusions)) {
@@ -197,7 +227,11 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       return;
     }
     cancelIdleTimer(ci);
-    const timeoutMs = resolvedChannelIdleTimeoutMs(ci.executionEngine);
+    const isPrimary = liveHarnessChannel(ci.executionEngine) === ci;
+    const timeoutMs = resolvedChannelIdleTimeoutMs(
+      ci.executionEngine,
+      isPrimary,
+    );
     if (timeoutMs <= 0) {
       await killChannelWithLog(ci, context);
       return;
@@ -220,7 +254,12 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
   function retireChannel(info: HarnessChannel, context: string) {
     info.isDying = true;
     cancelIdleTimer(info);
-    if (info.executionEngine === defaultEngine) keepAliveUntil = 0;
+    if (
+      info.executionEngine === defaultEngine &&
+      channelLifecycle.currentFor(defaultEngine) === info
+    ) {
+      keepAliveUntil = 0;
+    }
     info.channelLiveness?.stop();
     return terminateChannel(info.channel, initTimeoutMs, context);
   }
@@ -255,7 +294,9 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
   ): Promise<T> {
     if (options.isRuntimeStopping())
       throw new WorkspaceDrainingError(options.boundWorkspace ?? '');
-    if (liveHarnessChannel(ci.executionEngine) === ci) cancelIdleTimer(ci);
+    if (shardingEnabled || liveHarnessChannel(ci.executionEngine) === ci) {
+      cancelIdleTimer(ci);
+    }
     if (recordUse) ci.lastUsedAt = Date.now();
     ci.workspaceControlInFlight++;
     try {
@@ -270,7 +311,10 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         ci.workspaceControlInFlight - 1,
       );
       await reapPendingEmptyChannel(ci);
-      if (!ci.isDying && liveHarnessChannel(ci.executionEngine) === ci) {
+      if (
+        !ci.isDying &&
+        (shardingEnabled || liveHarnessChannel(ci.executionEngine) === ci)
+      ) {
         await startIdleTimer(ci, 'workspace control');
       }
     }
@@ -320,14 +364,33 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     await settleReleasedRuntimeWork(context);
   }
 
-  /**
-   * Get-or-create the selected engine's ACP channel. N sessions
-   * multiplex onto it via `connection.newSession()`. Concurrent callers
-   * coalesce through `inFlightChannelSpawn` so we never spawn two
-   * children. Wires up the one-and-only `channel.exited` cleanup on
-   * first creation so the late-arriving event tears down ALL
-   * multiplexed sessions.
-   */
+  function reserveLiveShard(ci: HarnessChannel): () => void {
+    cancelIdleTimer(ci);
+    ci.shardReservations = (ci.shardReservations ?? 0) + 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      ci.shardReservations = Math.max(0, (ci.shardReservations ?? 1) - 1);
+    };
+  }
+
+  function buildShardCandidates(): Array<ShardCandidate<HarnessChannel>> {
+    const primary = channelLifecycle.currentFor(undefined);
+    return channelLifecycle.liveChannelsFor(undefined).map((ci) => {
+      const desc = options.describeShardCandidate?.(ci);
+      return {
+        info: ci,
+        load: (desc?.load ?? sessionCount(ci)) + (ci.shardReservations ?? 0),
+        healthy: desc?.healthy ?? true,
+        dying: ci.isDying,
+        retiring: desc?.retiring ?? ci.retireWhenSessionsDrain,
+        isPrimary: ci === primary,
+        ...(desc?.rssBytes !== undefined ? { rssBytes: desc.rssBytes } : {}),
+      };
+    });
+  }
+
   async function ensureChannel(
     engine: BridgeExecutionEngine | undefined = defaultEngine,
   ): Promise<HarnessChannel> {
@@ -336,24 +399,131 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     if (isShuttingDown()) {
       throw new Error('AcpSessionBridge is shutting down');
     }
-    // Skip a channel that's marked dying — its underlying transport is
-    // mid-SIGTERM-or-already-dead and `connection.newSession()` on it
-    // would either hang or land the caller with a sessionId that
-    // immediately 404s on every follow-up.
     const current = channelLifecycle.currentFor(engine);
     if (current) cancelIdleTimer(current);
     if (current && !current.isDying) return current;
     const starting = channelLifecycle.startingFor(engine);
     if (starting) return await starting;
+    const shardStarting =
+      shardingEnabled && engine === undefined
+        ? shardStartups.startups().next().value
+        : undefined;
+    if (shardStarting) return await shardStarting;
 
-    const promise = channelLifecycle.startSpawn(
-      () => channelStartup.start(engine),
-      engine,
-    );
+    const promise = channelLifecycle.startSpawn(() => {
+      const started = channelStartup.start(engine);
+      if (shardingEnabled && engine === undefined) {
+        shardStartups.register(started, 0);
+      }
+      return started;
+    }, engine);
     try {
       return await promise;
     } finally {
       channelLifecycle.finishSpawn(engine);
+    }
+  }
+
+  /**
+   * Acquires a healthy shard for a fresh session or cold restore. When
+   * sharding is disabled or paired engines are active, falls through to
+   * `ensureChannel(engine)` with a no-op reservation release.
+   */
+  async function acquireShardForFreshSession(
+    engine: BridgeExecutionEngine | undefined = defaultEngine,
+  ): Promise<{
+    channel: HarnessChannel;
+    releaseReservation: () => void;
+    channelPath?: 'reused' | 'joined' | 'spawned_on_request';
+  }> {
+    if (!shardingEnabled || engine !== undefined) {
+      return {
+        channel: await ensureChannel(engine),
+        releaseReservation: () => {},
+      };
+    }
+    if (options.isRuntimeStopping()) {
+      throw new WorkspaceDrainingError(options.boundWorkspace ?? '');
+    }
+    if (isShuttingDown()) {
+      throw new Error('AcpSessionBridge is shutting down');
+    }
+
+    const candidates = buildShardCandidates();
+    const chosen = selectShardForFreshSession(candidates, {
+      maxSessionsPerChild,
+      ...(shardMemoryHighWaterBytes !== undefined
+        ? { rssHighWaterBytes: shardMemoryHighWaterBytes }
+        : {}),
+    });
+    if (chosen) {
+      return {
+        channel: chosen,
+        releaseReservation: reserveLiveShard(chosen),
+        channelPath: 'reused',
+      };
+    }
+
+    const fallbackOnCapacityExceeded = (
+      err: unknown,
+    ):
+      | {
+          channel: HarnessChannel;
+          releaseReservation: () => void;
+          channelPath: 'reused';
+        }
+      | undefined => {
+      if (!(err instanceof AcpChildCapacityExceededError)) return undefined;
+      const fallback = selectFallbackHealthyShard(buildShardCandidates());
+      if (!fallback) return undefined;
+      writeStderrLine(
+        `qwen serve: ACP child capacity reached (${err.committedAcpChildren}/${err.maxConcurrentChildren}); falling back to healthy shard ${fallback.id}`,
+      );
+      return {
+        channel: fallback,
+        releaseReservation: reserveLiveShard(fallback),
+        channelPath: 'reused',
+      };
+    };
+
+    const pending = shardStartups.tryReserve(maxSessionsPerChild);
+    if (pending) {
+      try {
+        const started = await pending.promise;
+        if (!started.isDying && channelLifecycle.has(started)) {
+          const releaseLive = reserveLiveShard(started);
+          pending.release();
+          return {
+            channel: started,
+            releaseReservation: releaseLive,
+            channelPath: 'joined',
+          };
+        }
+        pending.release();
+      } catch (err) {
+        pending.release();
+        const fallback = fallbackOnCapacityExceeded(err);
+        if (fallback) return fallback;
+        throw err;
+      }
+    }
+
+    const startedPromise = channelStartup.start(undefined);
+    const reservation = shardStartups.register(startedPromise, 1);
+    try {
+      const started = await startedPromise;
+      const releaseLive = reserveLiveShard(started);
+      reservation.release();
+      return {
+        channel: started,
+        releaseReservation: releaseLive,
+        channelPath: 'spawned_on_request',
+      };
+    } catch (err) {
+      reservation.release();
+      const fallback = fallbackOnCapacityExceeded(err);
+      if (fallback) return fallback;
+      throw err;
     }
   }
 
@@ -418,6 +588,7 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
 
   const channelStartup = createChannelStartup({
     ...options,
+    shardingEnabled,
     channelLifecycle,
     killChannelWithLog: async (info, context) => {
       await killChannelWithLog(info, context);
@@ -432,6 +603,13 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     },
   });
 
+  function allStartups(): IterableIterator<Promise<HarnessChannel>> {
+    const combined = new Set<Promise<HarnessChannel>>();
+    for (const p of channelLifecycle.startups()) combined.add(p);
+    for (const p of shardStartups.startups()) combined.add(p);
+    return combined.values();
+  }
+
   return {
     get current() {
       return channelLifecycle.current;
@@ -440,8 +618,17 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       return channelLifecycle.starting;
     },
     currentFor: channelLifecycle.currentFor,
-    startingFor: channelLifecycle.startingFor,
-    startups: channelLifecycle.startups,
+    startingFor(engine?: BridgeExecutionEngine) {
+      return (
+        channelLifecycle.startingFor(engine) ??
+        (shardingEnabled && engine === undefined
+          ? shardStartups.startups().next().value
+          : undefined)
+      );
+    },
+    startups: allStartups,
+    shardingEnabled,
+    acquireShardForFreshSession,
     get epoch() {
       return channelStartup.epoch;
     },

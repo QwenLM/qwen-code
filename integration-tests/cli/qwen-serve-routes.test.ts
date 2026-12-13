@@ -415,6 +415,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_list',
       'session_last_user_prompt_sort',
       'session_recency_sort',
+      'session_created_at_sort',
       'session_catalog_batch',
       'session_info',
       'session_source_metadata',
@@ -432,6 +433,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_mid_turn_send_now',
       'session_cancel',
       'session_events',
+      'session_events_multiplex',
       'session_artifacts',
       'session_artifacts_persistence',
       'session_artifact_library',
@@ -536,6 +538,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_input_history_metadata',
       'workspace_mcp_restart',
       'session_recap',
+      'session_title_suggestion',
       'session_mod_rows',
       'session_generation',
       'workspace_generation',
@@ -599,7 +602,66 @@ describe('qwen serve — capabilities envelope', () => {
       'session_move_v1',
       'voice_transcribe',
       'web_terminal',
+      'session_search_stream',
     ]);
+  });
+
+  it('mounts the legacy, workspace-qualified, and standalone title suggestion routes', async () => {
+    const absentId = randomUUID();
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${TOKEN}`,
+    };
+
+    const legacyMissing = await fetch(
+      `${base}/session/${absentId}/title/suggest`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(legacyMissing.status).toBe(404);
+    expect(await legacyMissing.json()).toMatchObject({
+      code: 'session_not_found',
+    });
+
+    const invalidId = await fetch(`${base}/session/..%2Fescape/title/suggest`, {
+      method: 'POST',
+      headers,
+      body: '{}',
+    });
+    expect(invalidId.status).toBe(400);
+    expect(await invalidId.json()).toMatchObject({
+      code: 'invalid_session_id',
+    });
+
+    const workspaceMissing = await fetch(
+      `${base}/workspaces/${encodeURIComponent(REPO_ROOT)}/session/${absentId}/title/suggest`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(workspaceMissing.status).toBe(404);
+    expect(await workspaceMissing.json()).toMatchObject({
+      code: 'session_not_found',
+    });
+
+    const standaloneBadBody = await fetch(
+      `${base}/standalone/sessions/${absentId}/title/suggest`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ unexpected: true }),
+      },
+    );
+    expect(standaloneBadBody.status).toBe(400);
+    expect(await standaloneBadBody.json()).toMatchObject({
+      code: 'invalid_request',
+    });
+
+    const standaloneMissing = await fetch(
+      `${base}/standalone/sessions/${absentId}/title/suggest`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(standaloneMissing.status).toBe(404);
+    expect(await standaloneMissing.json()).toMatchObject({
+      code: 'standalone_session_not_found',
+    });
   });
 });
 

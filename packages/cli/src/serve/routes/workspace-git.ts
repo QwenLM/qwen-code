@@ -276,14 +276,22 @@ export function registerWorkspaceQualifiedGitRoutes(
       if (gitCwd !== runtime.workspaceCwd) {
         // This cache deliberately never enters WorkspaceGitState: an fs
         // watcher per worktree would remain alive for the daemon lifetime.
-        const { status, computedAt } = await worktreeStatusCache.get(
-          gitCwd,
-          async () => ({
-            status: await getGitWorkingTreeStatus(gitCwd).catch(() => null),
-            computedAt: Date.now(),
-          }),
-          wait,
-        );
+        const { status, computedAt } = await worktreeStatusCache
+          .get(
+            gitCwd,
+            async () => {
+              const status = await getGitWorkingTreeStatus(gitCwd);
+              // Do not let a transient failure become a cached null branch.
+              // Per-request retry is intentional: a negative cache would delay
+              // recovery, and concurrent reads already share one in-flight probe.
+              if (status === null) {
+                throw new Error('worktree Git status unavailable');
+              }
+              return { status, computedAt: Date.now() };
+            },
+            wait,
+          )
+          .catch(() => ({ status: null, computedAt: Date.now() }));
         runtime.generationGuard?.assertOpen();
         sendWorkspaceGitStatus(
           req,

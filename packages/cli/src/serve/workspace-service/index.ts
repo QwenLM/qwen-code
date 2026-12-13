@@ -834,10 +834,14 @@ export function createDaemonWorkspaceService(
       } as ServeWorkspacePreflightStatus;
     },
 
-    async getWorkspaceHooksStatus(_ctx: WorkspaceRequestContext) {
+    async getWorkspaceHooksStatus(
+      _ctx: WorkspaceRequestContext,
+      options?: { includeHealth?: boolean },
+    ) {
       const status = await queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
+        options,
       );
       // The approval prompt must appear on a cold daemon too: no live ACP
       // child means the idle placeholder, which knows nothing about the
