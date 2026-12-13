@@ -43,7 +43,7 @@ import type {
   ChatRecord,
 } from '../services/chatRecordingService.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { MAX_SUBAGENT_DEPTH_LIMIT } from '../config/config.js';
+import { MAX_SUBAGENT_DEPTH_LIMIT } from '../config/subagent-limits.js';
 import type { Config, SandboxConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';

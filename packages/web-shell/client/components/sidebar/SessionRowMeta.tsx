@@ -8,6 +8,7 @@ function cx(...classes: Array<string | false | null | undefined>) {
 
 export interface SessionRowMetaProps {
   useActionSheet: boolean;
+  details?: { activity: string; branch?: string };
   reserveActionsWidth: boolean;
   actionsWidthPx: number;
   hasPrBadge: boolean;
@@ -54,6 +55,7 @@ export function hasMobileSecondaryMeta(
 
 export function SessionRowMeta({
   useActionSheet,
+  details,
   reserveActionsWidth,
   actionsWidthPx,
   hasPrBadge,
@@ -131,7 +133,7 @@ export function SessionRowMeta({
       <span className={styles.sessionGitIcon}>{gitIcon}</span>
     ) : null;
 
-  if (!useActionSheet) {
+  if (!useActionSheet && !details) {
     return (
       <>
         {prBadge}
@@ -153,14 +155,17 @@ export function SessionRowMeta({
     );
   }
 
-  const showSecondary = hasMobileSecondaryMeta({
-    hasPrBadge,
-    goalMarker,
-    scheduledTaskMarker,
-    attention,
-    needsContinuation,
-    worktreeLabel,
-  });
+  const branchLabel = worktreeLabel || details?.branch;
+  const showSecondary =
+    details ||
+    hasMobileSecondaryMeta({
+      hasPrBadge,
+      goalMarker,
+      scheduledTaskMarker,
+      attention,
+      needsContinuation,
+      worktreeLabel,
+    });
 
   return (
     <>
@@ -171,7 +176,7 @@ export function SessionRowMeta({
         )}
         style={metaStyle}
       >
-        {loadingSpinner ?? branchIconNode}
+        {loadingSpinner ?? (!details && branchIconNode)}
         {actionsContent}
       </div>
       {showSecondary && (
@@ -180,15 +185,15 @@ export function SessionRowMeta({
           data-web-shell-session-secondary-meta=""
         >
           {prBadge}
-          {worktreeLabel && (
+          {branchLabel && (
             <span
               className={styles.sessionWorktreeBadge}
-              data-web-shell-session-worktree=""
-              title={worktreeLabel}
+              data-web-shell-session-worktree={worktreeLabel ? '' : undefined}
+              title={branchLabel}
             >
               <GitBranchIcon aria-hidden="true" />
               <span className={styles.sessionWorktreeBadgeText}>
-                {worktreeLabel}
+                {branchLabel}
               </span>
             </span>
           )}
@@ -196,6 +201,7 @@ export function SessionRowMeta({
           {scheduledTaskMarker}
           {attentionNode}
           {continuationNode}
+          {details?.activity && <time>{details.activity}</time>}
         </div>
       )}
     </>

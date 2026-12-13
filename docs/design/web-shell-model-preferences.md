@@ -6,7 +6,7 @@
 
 Settings → Models lets users set thinking, effort, and context window defaults for each model. The daemon supplies the conversation model catalog and each model's supported controls. The context window is a whole number of tokens within the displayed model limit. Thinking off keeps the selected effort for when thinking is enabled again.
 
-User and Workspace settings have separate drafts. Workspace fields override User fields individually and can return to their inherited value. Save validates the entire batch before writing the changed fields. A failed save keeps the draft.
+User and Workspace settings have separate drafts for each model. Workspace fields override User fields individually and can return to their inherited value. Each model is edited and saved on its own row of the settings model list ([One model list in Web Shell settings](web-shell-model-settings-list.md)); a save validates and writes only that model's changed fields. A failed save keeps the draft.
 
 ## Daemon and settings
 
