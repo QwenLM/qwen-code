@@ -78,10 +78,14 @@ function clampEmitted(text: string, limit: number, keepEnd: boolean): string {
 }
 
 /**
- * A result is the child's final answer, so its conclusion is at the end. Keep
- * a tail-heavy head-and-tail split — the same 1/5 : 4/5 ratio the repo's other
- * model-facing truncators use — rather than dropping every conclusion. With no
- * room for the separator, keep the end alone.
+ * A result is the child's final answer, so its ending is what answers the
+ * question. Keep a tail-heavy head-and-tail split — the same 1/5 : 4/5 ratio
+ * the repo's other model-facing truncators use — rather than dropping every
+ * ending. With no room for the separator, keep the end alone.
+ *
+ * This preserves the ending of the text the daemon cached, which is itself
+ * head-cut at 8000 UTF-16 units: an answer longer than that has already lost
+ * its conclusion upstream, and no cut here can bring it back.
  */
 function clampResult(text: string, limit: number): string {
   if (jsonTextLength(text) <= limit) return text;
@@ -100,6 +104,10 @@ function boundWaitResults(
   snapshot: Record<string, unknown>,
   budget: number,
 ): Record<string, unknown> {
+  // A body that already fits must not be cut. Reserving the truncation marker
+  // for every result would shrink the room below the results' own length and
+  // flag — and grow — a payload that needed nothing.
+  if (JSON.stringify(snapshot).length <= budget) return snapshot;
   const tasks = Array.isArray(snapshot['tasks']) ? snapshot['tasks'] : [];
   const carried = tasks
     .map((task, index) => ({ index, entry: task as Record<string, unknown> }))
@@ -179,18 +187,20 @@ class QueryInvocation<
       const query = this.config.getSubSessionQuerier();
       if (!query) throw new Error('Sub-session queries require qwen serve.');
       const raw = await query(this.params, signal);
-      // Both gates that would honour a configured threshold stand down for a
-      // marked body, so the budget has to honour it here. The getter returns
-      // Infinity when the setting is disabled, which leaves the cap in force.
-      const snapshot = this.params.taskIds
-        ? boundWaitResults(
-            raw,
-            Math.min(
-              WAIT_BODY_BUDGET_CHARS,
-              this.config.getTruncateToolOutputThreshold(),
-            ),
-          )
-        : raw;
+      let snapshot = raw;
+      if (this.params.taskIds) {
+        // Both gates that would honour a configured threshold stand down for a
+        // marked body, so the budget has to honour it here. The getter returns
+        // Infinity when the setting is disabled: no gate would have fired then,
+        // so the cap must not discard output the caller opted out of losing.
+        const threshold = this.config.getTruncateToolOutputThreshold();
+        snapshot = boundWaitResults(
+          raw,
+          Number.isFinite(threshold)
+            ? Math.min(WAIT_BODY_BUDGET_CHARS, threshold)
+            : Number.POSITIVE_INFINITY,
+        );
+      }
       const text = JSON.stringify(snapshot);
       return {
         llmContent: text,

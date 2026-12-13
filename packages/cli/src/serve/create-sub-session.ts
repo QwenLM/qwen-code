@@ -3000,6 +3000,11 @@ export function createSubSessionLauncher(
           if (left > 0) pinned.set(task, left);
           else pinned.delete(task);
         }
+        // The last pin release runs the trim the pins deferred, so the list
+        // does not stay over its cap until an unrelated launch or settlement.
+        // Every caller snapshots before cleaning up, so no waiter loses a row
+        // it still has to read.
+        if (!pinned.size) trimOutgoing(outgoing.get(key) ?? []);
       };
       const abort = () => {
         cleanup();
@@ -3013,8 +3018,9 @@ export function createSubSessionLauncher(
         }
       };
       const timer = setTimeout(() => {
+        const current = snapshot();
         cleanup();
-        resolve(snapshot());
+        resolve(current);
       }, timeoutMs);
       timer.unref();
       listeners.add(changed);

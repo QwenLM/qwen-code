@@ -422,9 +422,13 @@ describe('plain sent sub-session launches', () => {
     ).resolves.toMatchObject({
       tasks: [{ taskId: a.sessionId, status: 'completed', result: 'answer-A' }],
     });
-    // Releasing the wait lifts the pin, so A becomes trimmable again.
+    // Releasing the wait lifts the pin, so A becomes trimmable again — and the
+    // release itself runs the trim the pin deferred, with no launch in between.
     parked.abort();
     await expect(waiting).rejects.toBeDefined();
+    expect(launcher.listOutgoing(callerSessionId)).toHaveLength(
+      MAX_OUTGOING_PER_CALLER,
+    );
     await launcher.launchForPerson({ prompt: 'another', callerSessionId });
     await expect(
       launcher.queryOutgoing(

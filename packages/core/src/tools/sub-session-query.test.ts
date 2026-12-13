@@ -147,28 +147,87 @@ describe('sub-session queries', () => {
   });
 
   it('gives a long result the room the short ones do not need', async () => {
+    // The body must exceed the budget for allocation to run at all, and the
+    // short results must sit below their even share for water-filling to show.
+    const short = 'z'.repeat(800);
     const long = 'y'.repeat(8000);
     const tasks = [
       ...Array.from({ length: 19 }, (_, i) => ({
         taskId: `short-${i}`,
         status: 'completed',
-        result: 'ok',
+        result: short,
       })),
       { taskId: 'long', status: 'completed', result: long },
     ];
+    const snapshot = { timedOut: false, tasks };
+    expect(JSON.stringify(snapshot).length).toBeGreaterThan(24_000);
     const res = await new WaitSubSessionsTool(
-      config(vi.fn(async () => ({ timedOut: false, tasks }))),
+      config(vi.fn(async () => snapshot)),
     )
       .build({ taskIds: tasks.map((t) => t.taskId) })
       .execute(signal);
+    expect(String(res.llmContent).length).toBeLessThanOrEqual(24_000);
     const parsed = JSON.parse(String(res.llmContent)) as {
       tasks: Array<{ result: string; resultTruncated?: boolean }>;
     };
-    expect(parsed.tasks[19]?.result).toBe(long);
-    expect(parsed.tasks[19]?.resultTruncated).toBeUndefined();
-    expect(parsed.tasks.slice(0, 19).every((t) => t.result === 'ok')).toBe(
+    // An even split would give the long result ~1,121 units; water-filling
+    // leaves it the ~7,226 the short ones did not use.
+    expect(parsed.tasks[19]?.result.length).toBeGreaterThan(4_000);
+    expect(long.startsWith(parsed.tasks[19]?.result.slice(0, 200) ?? '')).toBe(
       true,
     );
+    expect(
+      parsed.tasks
+        .slice(0, 19)
+        .every((t) => t.result === short && t.resultTruncated === undefined),
+    ).toBe(true);
+  });
+
+  it('leaves a wait whose body already fits completely untouched', async () => {
+    // Reserving the truncation marker for every result must not cut — and so
+    // grow — a payload that was already inside the budget.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1${String(i).padStart(2, '0')}`,
+      sessionId: `0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1${String(i).padStart(2, '0')}`,
+      workspaceCwd: `/Users/dev/work/monorepo/packages/sub-project-${i}/src`,
+      label: `investigate failure ${i} in the parser pipeline`,
+      status: 'completed',
+      startTime: 1_797_000_000_000,
+      endTime: 1_797_000_060_000,
+      waitingForInput: false,
+      result: 'x'.repeat(855),
+    }));
+    const snapshot = { timedOut: false, tasks };
+    // The premise: it fits, but not once 20 markers are reserved on top.
+    expect(JSON.stringify(snapshot).length).toBeLessThanOrEqual(24_000);
+    expect(JSON.stringify(snapshot).length + 20 * 23).toBeGreaterThan(24_000);
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => snapshot)),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    expect(res.llmContent).toBe(JSON.stringify(snapshot));
+  });
+
+  it('delivers the whole payload when truncation is disabled', async () => {
+    // The setting's -1 means no gate would have fired, so the cap must not
+    // discard output the caller opted out of losing.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `disabled-${i}`,
+      status: 'completed',
+      result: 'x'.repeat(8000),
+    }));
+    const snapshot = { timedOut: false, tasks };
+    const res = await new WaitSubSessionsTool(
+      config(
+        vi.fn(async () => snapshot),
+        Number.POSITIVE_INFINITY,
+      ),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    expect(res.llmContent).toBe(JSON.stringify(snapshot));
+    expect(String(res.llmContent).length).toBeGreaterThan(24_000);
   });
 
   it('sizes results in the form JSON emits them, not their raw length', async () => {
