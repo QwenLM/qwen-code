@@ -347,8 +347,12 @@ function escapeRegExp(value: string): string {
 function mentionsFilename(errorText: string, displayName: string): boolean {
   if (displayName.length < 4 || !displayName.includes('.')) return false;
   if (displayName.includes('/')) return false;
+  // A trailing dot run ends the sentence, not the filename, so `bad.jpg.` still
+  // names bad.jpg while `bad.jpg.gz` must not.
   const pattern = new RegExp(
-    `(?:^|[^a-zA-Z0-9._-])${escapeRegExp(displayName)}(?:$|[^a-zA-Z0-9._-])`,
+    `(?:^|[^a-zA-Z0-9._-])${escapeRegExp(
+      displayName,
+    )}(?:$|[^a-zA-Z0-9._-]|\\.+(?![a-zA-Z0-9._-]))`,
     'i',
   );
   return pattern.test(errorText);
@@ -457,8 +461,13 @@ export function selectRejectedMediaParts(
     const windowStart = Math.max(clauseStart + 1, prevLimitEnd);
     const segment = errorText.slice(windowStart, end);
     prevLimitEnd = Math.max(prevLimitEnd, end);
-    const edge = /\b(?:width|height|dimensions?|edge|side)\b/i.test(segment);
     const area = /\b(?:area|total)\b/i.test(segment);
+    // An explicit axis word pins the cap to a side and outranks area wording
+    // ("total width 2048 pixels"); a bare "dimensions" is generic and yields to
+    // it, so "dimensions exceed maximum total 40000 pixels" is an area cap.
+    const edge =
+      /\b(?:width|height|edge|side)\b/i.test(segment) ||
+      (!area && /\bdimensions?\b/i.test(segment));
     if (edge || (!area && limit <= MAX_SINGLE_EDGE_PIXEL_LIMIT)) {
       if (!edge) fallbackAreaLimit = Math.min(fallbackAreaLimit, limit);
       const byWidth = /\bwidth\b/i.test(segment);

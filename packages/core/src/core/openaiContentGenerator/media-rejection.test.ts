@@ -409,6 +409,22 @@ describe('selectRejectedMediaParts', () => {
     expect(select('total 40000')).toEqual(new Set([large]));
   });
 
+  it('reads explicit area wording as an area cap even beside "dimensions"', async () => {
+    const small = await makeImagePart(100, 100, 'png', 'small.png');
+    const large = await makeImagePart(300, 300, 'png', 'large.png');
+    const contents: Content[] = [{ role: 'user', parts: [small, large] }];
+    const select = (message: string) =>
+      selectRejectedMediaParts(contents, { image: true }, new Error(message));
+
+    expect(
+      select('400 image dimensions exceed maximum total 40000 pixels'),
+    ).toEqual(new Set([large]));
+    // An axis word still pins the cap to a side, so neither image is condemned.
+    expect(
+      select('400 image exceeds maximum total width 40000 pixels'),
+    ).toBeUndefined();
+  });
+
   it('compares single-edge pixel limits against width/height rather than total pixel area', async () => {
     const icon = await makeImagePart(64, 64, 'png', 'icon.png');
     const screenshot = await makeImagePart(1512, 794, 'jpeg', 'screen.jpg');
@@ -521,6 +537,24 @@ describe('selectRejectedMediaParts', () => {
     expect(selected?.size).toBe(1);
     expect(selected?.has(target)).toBe(true);
     expect(selected?.has(other)).toBe(false);
+  });
+
+  it('matches a filename ending a sentence without matching a longer filename', async () => {
+    const bad = await makeImagePart(100, 100, 'jpeg', 'bad.jpg');
+    const good = await makeImagePart(100, 100, 'jpeg', 'good.jpg');
+    const archive = await makeImagePart(100, 100, 'jpeg', 'bad.jpg.gz');
+    const select = (message: string) =>
+      selectRejectedMediaParts(
+        [{ role: 'user', parts: [bad, good, archive] }],
+        { image: true },
+        new Error(message),
+      );
+
+    expect(select('400 failed to decode bad.jpg')).toEqual(new Set([bad]));
+    expect(select('400 failed to decode bad.jpg.')).toEqual(new Set([bad]));
+    expect(select('400 failed to decode bad.jpg.gz')).toEqual(
+      new Set([archive]),
+    );
   });
 
   it('returns undefined for whole-route errors, single-media requests, or all-matching requests', async () => {
