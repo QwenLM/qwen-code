@@ -542,7 +542,12 @@ function readTeams({ repo, config, permissionToken, reviewBot, gh, sleep }) {
 }
 
 const LEDGER_MARKER = '<!-- qwen-review-ledger ';
-const LEDGER_STATES = ['COMMENTED', 'CHANGES_REQUESTED', 'APPROVED'];
+const LEDGER_STATES = [
+  'COMMENTED',
+  'CHANGES_REQUESTED',
+  'APPROVED',
+  'DISMISSED',
+];
 
 function isLedgerReview(review, reviewBot) {
   return (
@@ -610,20 +615,18 @@ function readDiffHash({
 
 // A body-only Critical has no thread to resolve, so it stays open on every
 // revision carrying the same diff until a ledger supersedes it — including
-// revisions that never received the preserved approval.
+// revisions that never received a preserved approval.
 function carriesBodyCritical({
   repo,
   pull,
   reviews,
-  preserved,
   reviewBot,
   gh,
   sleep,
   hashes,
 }) {
-  const headSha = pull.head.sha;
-  const headHash = hashes.get(headSha);
-  const commits = new Set(preserved.map((review) => review.commit_id));
+  const headSha = pull?.head?.sha;
+  const commits = new Set();
   for (const review of reviews) {
     const commit = review.commit_id;
     if (
@@ -634,17 +637,45 @@ function carriesBodyCritical({
       commits.add(commit);
     }
   }
-  for (const commit of commits) {
+  const criticalCommits = [...commits].filter((commit) =>
+    hasBodyCritical(reviews, commit, reviewBot),
+  );
+  if (criticalCommits.length === 0) return false;
+
+  const baseSha = pull?.base?.sha;
+  const changedFiles = pull?.changed_files;
+  if (
+    !HEAD_SHA_RE.test(String(headSha ?? '')) ||
+    !HEAD_SHA_RE.test(String(baseSha ?? '')) ||
+    !Number.isInteger(changedFiles) ||
+    changedFiles <= 0 ||
+    changedFiles > MAX_COMPARE_DIFF_FILES
+  ) {
+    return false;
+  }
+
+  const headHash = readDiffHash({
+    repo,
+    baseSha,
+    targetSha: headSha,
+    changedFiles,
+    gh,
+    sleep,
+    hashes,
+  });
+  if (headHash === null) return true;
+
+  for (const commit of criticalCommits) {
     const hash = readDiffHash({
       repo,
-      baseSha: pull.base.sha,
+      baseSha,
       targetSha: commit,
-      changedFiles: pull.changed_files,
+      changedFiles,
       gh,
       sleep,
       hashes,
     });
-    if (hash === headHash && hasBodyCritical(reviews, commit, reviewBot)) {
+    if (hash === null || hash === headHash) {
       return true;
     }
   }
@@ -919,7 +950,7 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
     });
   }
   const candidates = approvers(reviews, headSha, pull.user?.login ?? '');
-  const countedCurrent = candidates.filter((login) =>
+  let countedCurrent = candidates.filter((login) =>
     WRITE_PERMISSIONS.has(
       readPermission({ repo, login, permissionToken, gh, sleep }),
     ),
@@ -943,12 +974,10 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
     teams &&
     tier === 'review team' &&
     bodyCritical === undefined &&
-    preserved.length > 0 &&
     carriesBodyCritical({
       repo,
       pull,
       reviews: allReviews,
-      preserved,
       reviewBot: teams.reviewBot,
       gh,
       sleep,
@@ -956,6 +985,9 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
     })
   ) {
     tier = 'maintainer team';
+    countedCurrent = countedCurrent.filter((login) =>
+      teams.maintainers.has(login.toLowerCase()),
+    );
     preserved = preserved.filter((r) =>
       teams.maintainers.has(r.user.login.toLowerCase()),
     );

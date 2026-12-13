@@ -734,10 +734,14 @@ describe('runGate', () => {
     assert.equal(withTeams(fx).state, 'success');
     reviews.push(blocker);
     assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+    // Dismissing the bot's ledger review must not erase its body-only Critical.
+    blocker.state = 'DISMISSED';
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
     // A later round can clear body findings. A literal path named (body)
     // carries k=1 and still relies on thread resolution.
     reviews.unshift({
       ...blocker,
+      state: 'COMMENTED',
       body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)","k":1}]} -->',
       submitted_at: '2026-12-12T02:00:00Z',
     });
@@ -1379,6 +1383,20 @@ describe('workflow wiring', () => {
     );
     assert.match(workflow, /pr: '\$\{\{ matrix\.pr \}\}'/);
     assert.match(workflow, /head_sha: '\$\{\{ matrix\.sha \}\}'/);
+    const scanStepStart = workflow.indexOf("      - id: 'scan'\n");
+    assert.notEqual(
+      scanStepStart,
+      -1,
+      'missing scan step in reconcile workflow',
+    );
+    const scanEnv = extractIndentedMap(
+      workflow.slice(scanStepStart),
+      /^ {8}env:\s*$/,
+    );
+    assert.deepEqual(scanEnv, {
+      REVIEW_BOT_LOGIN:
+        '"${{ vars.APPROVAL_GATE_TEAMS != \'\' && (vars.REVIEW_BOT_LOGIN || \'qwen-code-review-bot\') || \'\' }}"',
+    });
     const run = {
       head_branch: 'fix/omni',
       head_sha: HEAD,
@@ -1426,9 +1444,15 @@ describe('workflow wiring', () => {
         assert.equal(options.status, 'action_required');
         return [run, run];
       },
-      graphql: async (_, { branch }) => {
+      graphql: async (query, { branch, bot, checkBot }) => {
         assert.equal(branch, run.head_branch);
-        const nodes = [pr, { ...pr, number: 20090 }];
+        assert.match(
+          query,
+          /botReviews:\s*reviews\(author:\s*\$bot,\s*states:\s*\[COMMENTED,\s*CHANGES_REQUESTED,\s*APPROVED\],\s*last:\s*1\)\s*@include\(if:\s*\$checkBot\)/,
+        );
+        assert.equal(checkBot, Boolean(bot));
+        const node = checkBot ? pr : { ...pr, botReviews: undefined };
+        const nodes = [node, { ...node, number: 20090 }];
         return { repository: { pullRequests: { nodes } } };
       },
     };
@@ -2072,6 +2096,71 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
     ledger.body = '<!-- qwen-review-ledger {"v":1,"findings":[]} -->';
     assert.deepEqual(withTeams(fx).counted, ['alice']);
+  });
+
+  it('carries a body-only Critical across a no-op sync even when a fresh review-team approval lands on HEAD', () => {
+    const sameDiff = makeDiff();
+    const bodyCriticalLedger = {
+      ...review('automation', 'COMMENTED', OLD),
+      submitted_at: '2026-12-01T10:00:00Z',
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+    };
+    const fx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews: [review('alice', 'APPROVED', HEAD), bodyCriticalLedger],
+      permissions: { alice: 'write', bob: 'write' },
+      diffs: { [HEAD]: sameDiff, [OLD]: sameDiff },
+    });
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+
+    // A maintainer approving HEAD still satisfies the escalated tier.
+    const maintainerFx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews: [review('bob', 'APPROVED', HEAD), bodyCriticalLedger],
+      permissions: { bob: 'write' },
+      diffs: { [HEAD]: sameDiff, [OLD]: sameDiff },
+    });
+    const maintainerRes = withTeams(maintainerFx);
+    assert.equal(maintainerRes.state, 'success');
+    assert.equal(maintainerRes.description, '1/1 maintainer team approvals');
+    assert.deepEqual(maintainerRes.counted, ['bob']);
+  });
+
+  it('fails closed when compare is unreadable for a revision carrying a body-only Critical, without escalating clean ledgers', () => {
+    const synced = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    const ledger = {
+      ...review('automation', 'COMMENTED', synced),
+      submitted_at: '2026-12-01T10:02:00Z',
+      body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
+    };
+    const sameDiff = makeDiff();
+    const fx = makeSyncFixture({
+      files: [{ filename: 'src/greet.ts', changes: 1 }],
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+        ledger,
+      ],
+      diffs: {
+        [HEAD]: sameDiff,
+        [OLD]: sameDiff,
+        [synced]: new Error('HTTP 500'),
+      },
+    });
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
+
+    // An unreadable compare on a revision whose ledger is clean must not
+    // falsely escalate the tier.
+    ledger.body = '<!-- qwen-review-ledger {"v":1,"findings":[]} -->';
+    const cleanRes = withTeams(fx);
+    assert.equal(cleanRes.state, 'success');
+    assert.equal(
+      cleanRes.description,
+      '1/1 review team approvals (preserved across no-op sync)',
+    );
+    assert.deepEqual(cleanRes.counted, ['alice']);
   });
 
   it('preserves a write-access approval across a no-op main merge/rebase', () => {
