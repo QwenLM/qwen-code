@@ -48,11 +48,15 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Leave empty to infer the limit from the model ID. Existing sessions need a restart to use the new limit.',
   'settings.models.windowSaved': 'Saved. Restart existing sessions to apply.',
   'settings.models.saved': 'Saved',
+  'model.setCompaction': 'Set Compaction Model',
   'settings.label.advisorModel': 'Advisor Model',
+  'settings.label.compactionModel': 'Compaction Model',
   'settings.label.imageModel': 'Image Model',
   'settings.label.voiceModel': 'Voice Model',
   'settings.description.advisorModel':
     'Model used to review recent conversation progress. Leave empty to use the main model.',
+  'settings.description.compactionModel':
+    'Model used for conversation compaction. Leave empty to use the main model (recommended for prompt cache sharing).',
   'settings.description.imageModel':
     'Model used for image generation. Add a custom model with Image generation purpose, then select it here.',
   'settings.description.voiceModel':
@@ -257,10 +261,14 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '留空根据模型 ID 自动推断。已有会话需重启后使用新窗口大小。',
   'settings.models.windowSaved': '已保存，重启已有会话后生效。',
   'settings.models.saved': '已保存',
+  'model.setCompaction': '设置压缩模型',
   'settings.label.advisorModel': '顾问模型',
+  'settings.label.compactionModel': '压缩模型',
   'settings.label.imageModel': '生图模型',
   'settings.label.voiceModel': '语音转写模型',
   'settings.description.advisorModel': '用于复查近期对话进展，默认使用主模型。',
+  'settings.description.compactionModel':
+    '用于压缩对话上下文，留空则使用主模型（推荐，优先复用提示词缓存）。',
   'settings.description.imageModel':
     '用于生成图片。添加自定义模型时选择“生图”用途，再在这里选择。',
   'settings.description.voiceModel':
@@ -748,11 +756,15 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.windowSaved':
     'Сохранено. Перезапустите существующие сессии, чтобы применить.',
   'settings.models.saved': 'Сохранено',
+  'model.setCompaction': 'Задать модель сжатия',
   'settings.label.advisorModel': 'Модель Advisor',
+  'settings.label.compactionModel': 'Модель сжатия',
   'settings.label.imageModel': 'Модель изображений',
   'settings.label.voiceModel': 'Голосовая модель',
   'settings.description.advisorModel':
     'Модель для проверки недавнего хода разговора. Оставьте пустым, чтобы использовать основную модель.',
+  'settings.description.compactionModel':
+    'Модель для сжатия контекста разговора. Оставьте пустым, чтобы использовать основную модель (рекомендуется для совместного использования кэша подсказок).',
   'settings.description.imageModel':
     'Модель для генерации изображений. Добавьте пользовательскую модель с назначением «генерация изображений», затем выберите её здесь.',
   'settings.description.voiceModel':
@@ -1238,11 +1250,15 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.windowSaved':
     'تم الحفظ. أعد تشغيل الجلسات الحالية لتطبيق التغيير.',
   'settings.models.saved': 'تم الحفظ',
+  'model.setCompaction': 'تعيين نموذج الضغط',
   'settings.label.advisorModel': 'نموذج المستشار',
+  'settings.label.compactionModel': 'نموذج الضغط',
   'settings.label.imageModel': 'نموذج الصور',
   'settings.label.voiceModel': 'نموذج الصوت',
   'settings.description.advisorModel':
     'النموذج المستخدم لمراجعة تقدم المحادثة الأخيرة. اتركه فارغاً لاستخدام النموذج الرئيسي.',
+  'settings.description.compactionModel':
+    'النموذج المستخدم لضغط سياق المحادثة. اتركه فارغاً لاستخدام النموذج الرئيسي (موصى به لمشاركة ذاكرة التخزين المؤقت).',
   'settings.description.imageModel':
     'النموذج المستخدم لتوليد الصور. أضف نموذجاً مخصصاً بغرض توليد الصور، ثم اختره هنا.',
   'settings.description.voiceModel':

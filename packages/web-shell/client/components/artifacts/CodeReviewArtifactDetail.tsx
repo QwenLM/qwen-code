@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckIcon, DownloadIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { extractErrorDetail } from '../../utils/errorDetail';
 import { isSafeHref, Markdown } from '../messages/Markdown';
 import {
   getImageMimeTypeFromPath,
   readWorkspaceFileAsBlob,
+  workspaceFileName,
 } from './artifactUtils';
 import styles from './CodeReviewArtifactDetail.module.css';
 import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
-import { WorkspaceDownloadButton } from './WorkspaceFileDownloadBar';
+import { useWorkspaceFileDownload } from './WorkspaceFileDownloadBar';
 
 // Hand-duplicated from the CLI's canonical lists in
 // packages/cli/src/commands/review/findings.ts. The parser below fails closed
@@ -429,11 +432,10 @@ export function CodeReviewArtifactDetail({
             {t('codeReview.back')}
           </button>
           {reportPath && (
-            <WorkspaceDownloadButton
+            <CodeReviewDownloadButton
               workspacePath={reportPath}
               workspaceActions={workspaceActions}
               mimeType="text/markdown"
-              variant="outline"
               onError={setDownloadError}
             />
           )}
@@ -485,11 +487,10 @@ export function CodeReviewArtifactDetail({
                 : t('codeReview.openReport')}
             </button>
           )}
-          <WorkspaceDownloadButton
+          <CodeReviewDownloadButton
             workspacePath={workspacePath}
             workspaceActions={workspaceActions}
             mimeType="application/json"
-            variant="outline"
             onError={setDownloadError}
           />
         </div>
@@ -540,11 +541,10 @@ export function CodeReviewArtifactDetail({
               ? t('codeReview.loadingReport')
               : t('codeReview.openReport')}
           </button>
-          <WorkspaceDownloadButton
+          <CodeReviewDownloadButton
             workspacePath={workspacePath}
             workspaceActions={workspaceActions}
             mimeType="application/json"
-            variant="outline"
             onError={setDownloadError}
           />
         </div>
@@ -799,5 +799,46 @@ function Detail({ label, value }: { label: string; value: string }) {
       <strong>{label}</strong>
       <p>{value}</p>
     </div>
+  );
+}
+
+function CodeReviewDownloadButton({
+  workspacePath,
+  workspaceActions,
+  mimeType,
+  onError,
+}: {
+  workspacePath: string;
+  workspaceActions: ArtifactWorkspaceActions;
+  mimeType: string;
+  onError: (message: string | undefined) => void;
+}) {
+  const { t } = useI18n();
+  const { downloading, downloaded, startDownload } = useWorkspaceFileDownload({
+    workspacePath,
+    workspaceActions,
+    mimeType,
+    formatError: (reason) =>
+      t('common.downloadFailed', { message: extractErrorDetail(reason) }),
+    onError,
+  });
+  const filename = workspaceFileName(workspacePath) ?? workspacePath;
+
+  return (
+    <button
+      type="button"
+      className={styles.secondaryButton}
+      disabled={downloading}
+      data-downloaded={downloaded ? 'true' : undefined}
+      aria-label={t('artifact.downloadFile', { name: filename })}
+      onClick={startDownload}
+    >
+      {downloaded ? (
+        <CheckIcon size={14} aria-hidden="true" />
+      ) : (
+        <DownloadIcon size={14} aria-hidden="true" />
+      )}
+      {t(downloading ? 'common.downloading' : 'common.download')}
+    </button>
   );
 }
