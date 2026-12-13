@@ -376,7 +376,8 @@ class ManagedAcpStoreTest {
         for (int index = 1; index <= ManagedAcpStore.MAX_CONTROL_REQUESTS + 4; index++) {
             var res = store.reserveControlPending(hash, String.valueOf(index), "session/load", "s-ctrl", "ws", ".");
             assertThat(store.completeControlRequest(res.id(), "s-ctrl", "{}")).isTrue();
-            long replyId = res.id() * ManagedAcpStore.CONTROL_STRIDE + ManagedAcpStore.CONTROL_REPLY_SLOT;
+            Long replyId = store.assignControlRequestEventId(hash, control.generation(), res.id());
+            assertThat(replyId).isNotNull();
             store.recordControlEmittedId(hash, control.generation(), replyId);
         }
         Long remainingControl = jdbc.queryForObject(
@@ -453,8 +454,9 @@ class ManagedAcpStoreTest {
         assertThat(store.listSessionRequests(hash, "s1", 66L)).hasSize(2);
         assertThat(store.listSessionRequests(hash, "s1", 68L)).isEmpty();
         assertThat(store.completeControlRequest(controlReq.id(), null, "{\"sessions\":[]}")).isTrue();
-        store.recordControlEmittedId(hash, control.generation(),
-                controlReq.id() * ManagedAcpStore.CONTROL_STRIDE + ManagedAcpStore.CONTROL_REPLY_SLOT);
+        Long controlReplyId = store.assignControlRequestEventId(hash, control.generation(), controlReq.id());
+        assertThat(controlReplyId).isNotNull();
+        store.recordControlEmittedId(hash, control.generation(), controlReplyId);
 
         // Delivered SESSION requests prune cleanly past MAX_CONTROL_REQUESTS.
         for (int index = 100; index < 100 + ManagedAcpStore.MAX_CONTROL_REQUESTS + 4; index++) {
@@ -590,5 +592,82 @@ class ManagedAcpStoreTest {
         var completed = store.reserveControlPending(hash, "202", "_qwen/sessions/delete", null, null, null);
         assertThat(store.completeControlRequest(completed.id(), null, "{\"removed\":[]}")).isTrue();
         assertThat(store.touchControlRequest(completed.id())).isFalse();
+    }
+
+    @Test
+    void asyncControlRequestsIsolateFromSyncGateEnforceCapAssignOutOfOrderMonotonicIdsAndSurvivePruning() {
+        String id = store.createConnection(tenant, false);
+        var control = store.openControlStream(tenant, id, null);
+        String hash = control.connection().hash();
+
+        // Reserve an async _qwen/session/btw request and attach durable external_ref + deadline_at.
+        var asyncSlow = store.reserveAsyncControlPending(hash, "301", "_qwen/session/btw", "s1", null);
+        long futureDeadline = store.databaseNowMillis() + 60_000L;
+        assertThat(store.attachAsyncControlRef(asyncSlow.id(), "sq-1", futureDeadline)).isTrue();
+
+        // A pending async CONTROL request does NOT block a synchronous CONTROL request.
+        var syncHealth = store.reserveControlPending(hash, "302", "_qwen/health", null, null, null);
+        assertThat(store.completeControlRequest(syncHealth.id(), null, "{\"status\":\"ok\"}")).isTrue();
+
+        // Sync request completes and receives sequence block 1 BEFORE asyncSlow completes.
+        Long healthEventId = store.assignControlRequestEventId(hash, control.generation(), syncHealth.id());
+        assertThat(healthEventId).isEqualTo(ManagedAcpStore.CONTROL_STRIDE + ManagedAcpStore.CONTROL_REPLY_SLOT);
+        // Re-assigning is idempotent; a stale generation is fenced and returns null.
+        assertThat(store.assignControlRequestEventId(hash, control.generation(), syncHealth.id()))
+                .isEqualTo(healthEventId);
+        assertThat(store.assignControlRequestEventId(hash, control.generation() + 1L, asyncSlow.id())).isNull();
+        store.recordControlEmittedId(hash, control.generation(), healthEventId);
+
+        // Up to MAX_CONCURRENT_ASYNC_CONTROL (8) concurrent async requests succeed; the 9th gets 409 acp_busy.
+        List<ManagedAcpStore.ControlReservation> extraAsync = new ArrayList<>();
+        for (int index = 1; index < ManagedAcpStore.MAX_CONCURRENT_ASYNC_CONTROL; index++) {
+            extraAsync.add(store.reserveAsyncControlPending(hash, String.valueOf(310 + index),
+                    "_qwen/session/recap", "s1", futureDeadline));
+        }
+        assertThatThrownBy(() -> store.reserveAsyncControlPending(hash, "399", "_qwen/session/shell",
+                "s1", futureDeadline))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code")
+                .isEqualTo("acp_busy");
+        for (var extra : extraAsync) {
+            assertThat(store.completeControlRequest(extra.id(), "s1", "{\"sessionId\":\"s1\",\"recap\":null}"))
+                    .isTrue();
+            Long ev = store.assignControlRequestEventId(hash, control.generation(), extra.id());
+            assertThat(ev).isNotNull();
+            store.recordControlEmittedId(hash, control.generation(), ev);
+        }
+
+        // Fill past MAX_CONTROL_REQUESTS to trigger pruning; the unsettled asyncSlow row must NOT be pruned.
+        for (int index = 400; index < 400 + ManagedAcpStore.MAX_CONTROL_REQUESTS; index++) {
+            var res = store.reserveControlPending(hash, String.valueOf(index), "_qwen/health", null, null, null);
+            assertThat(store.completeControlRequest(res.id(), null, "{\"status\":\"ok\"}")).isTrue();
+            Long ev = store.assignControlRequestEventId(hash, control.generation(), res.id());
+            assertThat(ev).isNotNull();
+            store.recordControlEmittedId(hash, control.generation(), ev);
+        }
+        List<ManagedAcpStore.ControlRequest> pendingForStream = store.listControlRequestsForStream(
+                hash, store.requireConnection(tenant, id).controlLastEmittedId());
+        assertThat(pendingForStream).hasSize(1);
+        assertThat(pendingForStream.getFirst().id()).isEqualTo(asyncSlow.id());
+        assertThat(pendingForStream.getFirst().externalRef()).isEqualTo("sq-1");
+        assertThat(pendingForStream.getFirst().deadlineAt()).isEqualTo(futureDeadline);
+
+        // When asyncSlow settles later, it receives a strictly greater emitted_event_id than all prior replies.
+        long cursorBefore = store.requireConnection(tenant, id).controlLastEmittedId();
+        assertThat(store.completeControlRequest(asyncSlow.id(), "s1",
+                "{\"sessionId\":\"s1\",\"answer\":\"late\"}")).isTrue();
+        Long lateEventId = store.assignControlRequestEventId(hash, control.generation(), asyncSlow.id());
+        assertThat(lateEventId).isGreaterThan(cursorBefore);
+        store.recordControlEmittedId(hash, control.generation(), lateEventId);
+
+        // Reconnect with Last-Event-ID = cursorBefore replays asyncSlow in emission order; future cursor returns 410.
+        var resumed = store.openControlStream(tenant, id, cursorBefore);
+        List<ManagedAcpStore.ControlRequest> replayed = store.listControlRequestsForStream(hash, cursorBefore);
+        assertThat(replayed).extracting(ManagedAcpStore.ControlRequest::id).containsExactly(asyncSlow.id());
+        assertThat(resumed.generation()).isEqualTo(2L);
+        assertThatThrownBy(() -> store.openControlStream(tenant, id, lateEventId + 1L))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code")
+                .isEqualTo("acp_replay_expired");
     }
 }

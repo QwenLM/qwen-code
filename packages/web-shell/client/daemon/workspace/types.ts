@@ -166,7 +166,7 @@ export interface DaemonWorkspaceProviderProps {
    * blocking subsequent live refreshes.
    */
   initialCapabilities?: DaemonInitialCapabilities;
-  sessionAdapter?: import('../session/session-adapter.js').WebShellSessionAdapter;
+  sessionAdapter?: import('../session/session-adapter.js').SessionAdapter;
   /**
    * Optional pluggable transport forwarded to `DaemonClient`. When
    * omitted the client uses the default REST+SSE transport.
