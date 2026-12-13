@@ -322,6 +322,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.unavailable': '儲存的位元組當前不可用。',
   'managed.result.downloadUnsupported':
     '此瀏覽器需要宿主接入，才能儲存流式下載。',
+  'managed.result.downloadTooLarge': (v) =>
+    `超過 ${v?.limit ?? ''} 的輸出需要支援流式下載的瀏覽器或宿主環境。`,
   'managed.result.previous': '上一頁',
   'managed.result.next': '下一頁',
   'managed.result.expired': '此輸出版本已過期。',
@@ -4619,6 +4621,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'environment.history': '提交歷史',
   'environment.agents': '子智慧體',
   'environment.unnamedAgent': (v) => `智慧體（${v?.index ?? 0}）`,
+  'environment.subSessions': '子會話',
   'workflow.open': '開啟智慧體工作流',
   'workflow.mainAgent': '主智慧體',
   'workflow.empty': '此工作流中暫無子智慧體',
