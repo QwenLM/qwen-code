@@ -1592,7 +1592,7 @@ function attachDeletionIdentity(
       for (const tool of message.tools) {
         const block = byId.get(tool.sourceBlockIds?.[0] ?? tool.callId);
         if (block?.sourceRecordIds?.length)
-          tool.sourceRecordIds = block.sourceRecordIds;
+          tool.sourceRecordIds = [...block.sourceRecordIds];
       }
     }
     for (const block of sources) {

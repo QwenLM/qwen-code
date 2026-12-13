@@ -88,7 +88,7 @@ export function useTrajectoryNavigation({
                 }
                 const reached =
                   transcript()?.scrollToMessage(hit.id, hit.callId) === true;
-                if (reached || !row.thought) {
+                if (reached || row.kind !== 'message' || !row.thought) {
                   resolve(reached);
                   return;
                 }
@@ -96,7 +96,10 @@ export function useTrajectoryNavigation({
                 // thought resolves to its raw thinking id, which compact mode
                 // removes from the display items; retry the summary carrying
                 // it before reporting a failure.
-                const folded = mergeCompactToolGroups(messages(), null).find(
+                const folded = mergeCompactToolGroups(
+                  [...messages()],
+                  null,
+                ).find(
                   (message) =>
                     message.role === 'tool_group' &&
                     message.thoughts?.some((thought) => thought.id === hit.id),
