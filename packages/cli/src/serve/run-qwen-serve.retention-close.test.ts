@@ -163,12 +163,9 @@ describe('runQwenServe retention close wiring', () => {
     );
     const workspace = path.join(tmpDir, 'project');
     fs.mkdirSync(workspace);
-    const bridges: HttpAcpBridge[] = [];
-    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() => {
-      const created = bridge();
-      bridges.push(created);
-      return created as ReturnType<typeof acpBridge.createAcpSessionBridge>;
-    });
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
+      () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+    );
     vi.spyOn(workspaceShutdown, 'hasPendingForgetClaimsForApp').mockReturnValue(
       true,
     );
@@ -227,6 +224,8 @@ describe('runQwenServe retention close wiring', () => {
       },
       {
         resolveOnListen: true,
+        deferRuntimeUntilFirstHealth: true,
+        runtimeStartupTimeoutMs: 0,
       },
     );
     await expect(handle.close()).rejects.toBeInstanceOf(
@@ -238,8 +237,6 @@ describe('runQwenServe retention close wiring', () => {
       exitSpy,
       getDrainRuns: () => drainRuns,
       sigterm: sigterm!,
-      forceKilled: () =>
-        bridges.some((b) => b.killAllSync.mock.calls.length > 0),
       forcedExitLogged: () => warnings.some((w) => w.includes('forcing exit')),
     };
   }
