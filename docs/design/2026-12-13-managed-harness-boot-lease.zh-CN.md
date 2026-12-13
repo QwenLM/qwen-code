@@ -32,7 +32,7 @@
 租约短，是因为它是判断持有者已经消失的唯一信号：
 
 - Java 在写租约有效期内把 pull 持有者算作存活（`JdbcHarnessPlacementStore` 中的 `LIVE`）。除非持有者已释放该 Session，否则只有在写租约已过期、且 activation 已过期或已被 release 或 revoke 时，继任者的 claim 才会被准入（`findClaimCandidates`、`reserveClaim`）。
-- 恢复和生命周期代码读同样的列。分布在 16 个持久化类中的约 25 处代码，会把 `writer_lease_until` 与数据库时钟比较（直接在 SQL 里，或读出后再比较），其中包括唤醒恢复、Workspace 生命周期与迁移、退役、工具发布、Runtime staging、transport consumer 和 Turn 执行。有 7 个类读取 activation 的到期时间：journal 行、writer 生命周期与提交、Session Store、工具发布及其证据，以及 placement store。schema 投影列出了这两列，已归档的 Kubernetes 模块中也有两个类读取它们。
+- 恢复和生命周期代码读同样的列。分布在 16 个持久化类中的约 25 处代码，会把 `writer_lease_until` 与数据库时钟比较（直接在 SQL 里，或读出后再比较），其中包括唤醒恢复、Workspace 生命周期与迁移、退役、工具发布、Runtime staging、transport consumer 和 Turn 执行。有 7 个类读取 activation 的到期时间：journal 行、writer 生命周期与提交、Session Store、工具发布及其证据，以及 placement store。schema 投影列出了这两列。已归档的 Kubernetes 模块中也有两个类读取它们，但该模块不参与构建也不运行（见其 README），因此不在范围内。
 - work poll 连续失败 45 秒的 Harness 会停止续期它持有的 Session 的 writer（`hosted-harness-work-poll.ts` 中的 `STALL_MS`），于是这些租约最多再过一个租约时长就会过期，之后其他 Harness 可以 claim 这些 Session。
 
 租约并不保护 journal 写入。过期 writer 的提交会被 writer generation 和 head revision 拒绝；在故障期间租约过期的 writer 会重新获取租约，并结算它未决的追加（[journal 租约恢复](2026-10-18-managed-journal-lease-recovery.zh-CN.md)）。租约时间决定继任者何时可以接管，以及 Java 是否把持有者视为存活。过期也是持久的：租约过期的 writer 必须先重新获取租约才能再次提交，而这次获取会被期间发生的一切所 fence。
@@ -156,7 +156,7 @@ JDBC 一行按续期频率缩放实测的每 Session 开销。续期和提交通
 - `persistence/.../JournalFencing.java`、`JournalWriterLifecycle.java`、`JournalStoreRows.java`：存活辅助方法、`requireWriter`、获取租约时记录的 epoch、续期中的 boot 检查和 grant 声明。
 - §1 中的每处读取：`JournalCommit`、`JdbcManagedSessionStore`、`JdbcHarnessPlacementStore`、`JdbcWakeRecoveryStore`、`JdbcWorkspaceLifecycleStore`、`WorkspaceRecoveryStore`、`WorkspaceMigrationStore`、`WorkspaceIdentityReattestationStore`、`ManagedSessionRetirementStore`、`ToolPublicationStore`、`ToolPublicationEvidence`、`ToolPublicationRetentionStore`、`JdbcRuntimeStageStore`、`JdbcTransportConsumerStore`、`AgentTurnExecution` 和 `AgentLifecycleOperations`。
 - `control-plane/.../HarnessWorkPoll.java`：在已认证的 poll 上续期 boot 租约，在应答中带上该 boot 的 `lease_epoch`，并接受这个可选特性。实例写入该行时读回 epoch；跳过写入时用上次读到的 epoch 应答，它不可能已经变化，因为过期需要 60 秒内没有任何写入。另有一个 store 方法负责插入或延长，以及清理过期行。
-- `packages/sdk-java/managed-kubernetes-archive/persistence/...`：`JdbcCsiActivationAdmission` 和 `ResidentWorkspaceRetirementStore` 读取这两列。它们也改用辅助方法；在此之前，它们只看到已存租约，恢复更慢但永远不会不安全。
+- `packages/sdk-java/managed-kubernetes-archive/persistence/...`：`JdbcCsiActivationAdmission` 和 `ResidentWorkspaceRetirementStore` 读取这两列，但该模块是不参与构建也不运行的冷归档，因此保持不变。
 - `server/.../ManagedSessionStoreController.java` 和 `ManagedSessionStoreModels`：`WriterGrant` 上的 `bootLease`，以及 `managed_session_writer_boot_lapsed` 错误码。
 - `packages/core/src/managed-runtime/http-managed-session-store.ts` 及其线上类型：当 grant 声明 `bootLease` 时采用长租约，按获得的租约推导续期阈值，并在追加路径的未结算判定、`renewActivation` 的拒绝处理和 writer 续期定时器中，把 `managed_session_writer_boot_lapsed` 当作 grant 已过期处理。
 - `packages/cli/src/serve/hosted-harness-work-poll.ts` 和 `hosted-harness-session/session-open.ts`：声明 `boot-lease/1`，在 poll 应答中的 boot epoch 变化时让持有的 writer 续期，activation 使用 store 的租约。
