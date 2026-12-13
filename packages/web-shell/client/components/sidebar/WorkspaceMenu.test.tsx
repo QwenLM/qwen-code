@@ -621,4 +621,62 @@ describe('WorkspaceMenu', () => {
     });
     expect(document.activeElement).not.toBe(suppressedTrigger);
   });
+
+  it('R5-3: returns focus to the trigger after a non-dialog action (Copy path)', async () => {
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ copyPath: vi.fn() }}
+        touchFriendly
+      />,
+    );
+    await open();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Workspace actions"]',
+    )!;
+    const copyBtn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((btn) => btn.textContent?.includes('Copy path'));
+    expect(copyBtn).toBeDefined();
+    await act(async () => {
+      copyBtn!.click();
+    });
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it('R5-2: elevates the sheet to the caller zIndex while open', async () => {
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={{ copyPath: vi.fn() }}
+        contentStyle={{ zIndex: '1001' }}
+        touchFriendly
+      />,
+    );
+    await open();
+    const sheet = document.querySelector<HTMLElement>(
+      '[data-web-shell-workspace-menu-sheet]',
+    )!;
+    expect(sheet.style.zIndex).toBe('1001');
+    // The closed-state drop-behind (clearing the inline z so SHEET_Z_CLASS's
+    // data-[state=closed] rule applies) is only observable while the exit
+    // animation keeps the content mounted. jsdom unmounts it in the same
+    // commit, so that branch is witnessed by the real-browser mobile E2E
+    // (web-shell.sheet-focus.mobile.spec.ts), not here.
+    await act(async () => {
+      sheet.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
+      ).toBeNull();
+    });
+  });
 });

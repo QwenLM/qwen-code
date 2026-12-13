@@ -10661,7 +10661,8 @@ export function WebShellSidebar({
                             )
                           : priority.hasLoadedSidebarActivityAttention({
                               sessions,
-                              secondaryActiveSessions,
+                              secondaryActiveSnapshots,
+                              hiddenSince: hiddenSinceRef.current,
                               attentionFallbackSessions:
                                 primaryPinnedSessions.concat(
                                   secondaryPinnedSessions,

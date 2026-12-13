@@ -402,12 +402,21 @@ describe('sidebar-workspace-priority', () => {
 
     const getId = (s: DaemonSessionSummary) =>
       `${s.workspaceCwd}:${s.sessionId}`;
+    const freshSnap = (sessions: DaemonSessionSummary[]) => [
+      {
+        loading: false,
+        stale: false,
+        updatedAt: Date.now(),
+        page: { sessions },
+      },
+    ];
     expect(
       hasLoadedSidebarActivityAttention({
         sessions: [makeSession('s1', '/work/a')],
-        secondaryActiveSessions: [
+        secondaryActiveSnapshots: freshSnap([
           makeSession('s2', '/work/b', { isWaitingForPermission: true }),
-        ],
+        ]),
+        hiddenSince: 0,
         preferences: basePreferences,
         completedUnreadIds: new Set(),
         getIdentityForSession: getId,
@@ -419,12 +428,13 @@ describe('sidebar-workspace-priority', () => {
     expect(
       hasLoadedSidebarActivityAttention({
         sessions: [makeSession('s1', '/work/a')],
-        secondaryActiveSessions: [
+        secondaryActiveSnapshots: freshSnap([
           makeSession('s2', '/work/b', {
             isArchived: true,
             isWaitingForPermission: true,
           }),
-        ],
+        ]),
+        hiddenSince: 0,
         preferences: basePreferences,
         completedUnreadIds: new Set(['/work/a:s1']),
         getIdentityForSession: getId,
@@ -435,7 +445,8 @@ describe('sidebar-workspace-priority', () => {
     expect(
       hasLoadedSidebarActivityAttention({
         sessions: [],
-        secondaryActiveSessions: [],
+        secondaryActiveSnapshots: [],
+        hiddenSince: 0,
         attentionFallbackSessions: [
           makeSession('collapsed', '/work/b', {
             isWaitingForPermission: true,
@@ -458,9 +469,37 @@ describe('sidebar-workspace-priority', () => {
     expect(
       hasLoadedSidebarActivityAttention({
         sessions: [foreign],
-        secondaryActiveSessions: [foreign],
+        secondaryActiveSnapshots: freshSnap([foreign]),
+        hiddenSince: 0,
         attentionFallbackSessions: [foreign],
         allowedWorkspaceCwds: allowed,
+        preferences: basePreferences,
+        completedUnreadIds: new Set(),
+        getIdentityForSession: getId,
+        isCurrentSession: () => false,
+      }),
+    ).toBe(false);
+
+    // R5-1: a retained secondary page that predates the visible window must
+    // not certify attention; removing the freshness filter turns this red.
+    expect(
+      hasLoadedSidebarActivityAttention({
+        sessions: [],
+        secondaryActiveSnapshots: [
+          {
+            loading: false,
+            stale: false,
+            updatedAt: 1000,
+            page: {
+              sessions: [
+                makeSession('stale', '/work/b', {
+                  isWaitingForPermission: true,
+                }),
+              ],
+            },
+          },
+        ],
+        hiddenSince: 2000,
         preferences: basePreferences,
         completedUnreadIds: new Set(),
         getIdentityForSession: getId,

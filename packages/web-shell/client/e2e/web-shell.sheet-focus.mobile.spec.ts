@@ -63,13 +63,38 @@ test('returns real keyboard focus after sheet navigation and Escape @smoke', asy
     .getByRole('button', { name: 'Workspace actions', exact: true })
     .first();
   await trigger.click();
-  await expect(
-    page.locator('[data-web-shell-workspace-menu-sheet]'),
-  ).toBeVisible();
+  const workspaceSheet = page.locator('[data-web-shell-workspace-menu-sheet]');
+  await expect(workspaceSheet).toBeVisible();
+  const openZIndex = Number(
+    await workspaceSheet.evaluate((el) => getComputedStyle(el).zIndex),
+  );
+  // R5-2: sample the sheet's computed z-index every animation frame from the
+  // moment Escape is pressed until the exit animation unmounts it. The
+  // closed-state drop-behind must appear as a frame whose z is below the open
+  // elevation; a locator poll after Escape could miss that window and pass
+  // vacuously, and jsdom unmounts the content in the same commit so it cannot
+  // witness the closed render at all.
+  const zSamplesPromise = workspaceSheet.evaluate(
+    (el) =>
+      new Promise<string[]>((resolve) => {
+        const samples: string[] = [];
+        const start = performance.now();
+        const tick = () => {
+          if (!el.isConnected || performance.now() - start > 3000) {
+            resolve(samples);
+            return;
+          }
+          samples.push(getComputedStyle(el).zIndex);
+          requestAnimationFrame(tick);
+        };
+        tick();
+      }),
+  );
   await page.keyboard.press('Escape');
-  await expect(
-    page.locator('[data-web-shell-workspace-menu-sheet]'),
-  ).toHaveCount(0);
+  const zSamples = await zSamplesPromise;
+  expect(zSamples.length).toBeGreaterThan(0);
+  expect(Math.min(...zSamples.map(Number))).toBeLessThan(openZIndex);
+  await expect(workspaceSheet).toHaveCount(0);
   await expect(trigger).toBeFocused();
   // Wait past WorkspaceDetailsTooltip's 300ms focus-open timer to verify
   // restoring focus to the trigger does not reopen the details popover.

@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type {
   DaemonClient,
   DaemonSessionLiveState,
@@ -14,10 +20,16 @@ import {
   getSessionCatalogQueryKey,
   getSessionCatalogStore,
   type SessionCatalogQuery,
+  type SessionCatalogStore,
 } from '../../session-catalog/session-catalog-store';
 import { useSessionCatalogQueries } from '../../session-catalog/session-catalog-hooks';
 
 const EMPTY_QUERIES: SessionCatalogQuery[] = [];
+
+// Safety bound on cursor-following for a single workspace's compatibility
+// root; the chain normally stops as soon as the live-state attention session
+// is located, so this only caps pathological catalogs.
+const MAX_COMPAT_PAGES = 50;
 
 function liveSessionNeedsAttention(live: DaemonSessionLiveState): boolean {
   return (
@@ -42,6 +54,49 @@ function buildCompatibilityRootQuery(
       pageSize: 100,
     },
   };
+}
+
+function collectAttentionIds(
+  liveSessions: ReadonlyMap<string, DaemonSessionLiveState> | undefined,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!liveSessions) return ids;
+  for (const live of liveSessions.values()) {
+    if (liveSessionNeedsAttention(live)) ids.add(live.sessionId);
+  }
+  return ids;
+}
+
+/**
+ * The compatibility root page plus, on live-state daemons, the cursor pages
+ * needed to reach a waiting/error session that fell past the truncated root.
+ * Both the scope gate and the subscription list derive from this one chain so
+ * the gate never treats the hook's own pending cursor page as a reason to
+ * disarm the workspace it is still loading.
+ */
+function buildCompatibilityChain(
+  store: SessionCatalogStore,
+  workspaceCwd: string,
+  sortBy: 'createdAt' | 'recencyAt' | undefined,
+  attentionIds: ReadonlySet<string>,
+  followCursors: boolean,
+): SessionCatalogQuery[] {
+  const chain: SessionCatalogQuery[] = [];
+  let query = buildCompatibilityRootQuery(workspaceCwd, sortBy);
+  for (let depth = 0; depth < MAX_COMPAT_PAGES; depth += 1) {
+    chain.push(query);
+    if (!followCursors || attentionIds.size === 0) break;
+    const page = store.getSnapshot(query).page;
+    const found =
+      page?.sessions.some((session) => attentionIds.has(session.sessionId)) ??
+      false;
+    if (found || !page?.nextCursor) break;
+    query = {
+      ...query,
+      options: { ...query.options, cursor: page.nextCursor },
+    };
+  }
+  return chain;
 }
 
 export function useClosedActivityAttention({
@@ -93,21 +148,26 @@ export function useClosedActivityAttention({
     // other active catalog pages have settled.
     const needed: string[] = [];
     for (const cwd of stableCwds) {
-      const liveSessions = store.getWorkspaceLiveSessions(cwd);
-      if (!liveSessions || liveSessions.size === 0) continue;
-      const compatKey = getSessionCatalogQueryKey(
-        buildCompatibilityRootQuery(cwd, sortBy),
+      const attentionIds = collectAttentionIds(
+        store.getWorkspaceLiveSessions(cwd),
       );
+      if (attentionIds.size === 0) continue;
+      const chainKeys = buildCompatibilityChain(
+        store,
+        cwd,
+        sortBy,
+        attentionIds,
+        true,
+      ).map(getSessionCatalogQueryKey);
       let hasUnloadedAttention = false;
-      for (const live of liveSessions.values()) {
-        if (!liveSessionNeedsAttention(live)) continue;
-        if (!store.hasLoadedSessionOutsideKey(cwd, live.sessionId, compatKey)) {
+      for (const sessionId of attentionIds) {
+        if (!store.hasLoadedSessionOutsideKey(cwd, sessionId, chainKeys)) {
           hasUnloadedAttention = true;
           break;
         }
       }
       if (!hasUnloadedAttention) continue;
-      if (store.hasPendingCatalogPageOutsideKey(cwd, compatKey)) continue;
+      if (store.hasPendingCatalogPageOutsideKey(cwd, chainKeys)) continue;
       needed.push(cwd);
     }
     return needed.length > 0 ? JSON.stringify(needed) : '';
@@ -121,15 +181,47 @@ export function useClosedActivityAttention({
   ]);
 
   const neededScope = useSyncExternalStore(subscribe, getNeededScope, () => '');
-  const queries = useMemo(
-    () =>
-      neededScope
-        ? (JSON.parse(neededScope) as string[]).map((cwd) =>
-            buildCompatibilityRootQuery(cwd, sortBy),
-          )
-        : EMPTY_QUERIES,
-    [neededScope, sortBy],
+  const neededCwds = useMemo(
+    () => (neededScope ? (JSON.parse(neededScope) as string[]) : []),
+    [neededScope],
   );
+
+  // Re-read store snapshots whenever a needed workspace's pages change so the
+  // cursor chain below advances as each compatibility page lands.
+  const [pagesVersion, setPagesVersion] = useState(0);
+  useEffect(() => {
+    if (!liveStateEnabled || neededCwds.length === 0) return undefined;
+    const unsubscribes = neededCwds.map((cwd) =>
+      store.subscribeWorkspacePages(cwd, () => setPagesVersion((v) => v + 1)),
+    );
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
+  }, [liveStateEnabled, neededCwds, store]);
+
+  const queries = useMemo(() => {
+    if (neededCwds.length === 0) return EMPTY_QUERIES;
+    const result: SessionCatalogQuery[] = [];
+    for (const cwd of neededCwds) {
+      const attentionIds = collectAttentionIds(
+        store.getWorkspaceLiveSessions(cwd),
+      );
+      // Only live-state daemons know which session needs attention, so only
+      // they follow cursors; legacy keeps the single bounded root page.
+      result.push(
+        ...buildCompatibilityChain(
+          store,
+          cwd,
+          sortBy,
+          attentionIds,
+          liveStateEnabled,
+        ),
+      );
+    }
+    return result;
+    // pagesVersion drives re-reads of the store snapshots above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [neededCwds, sortBy, store, pagesVersion, liveStateEnabled]);
 
   const active = queries.length > 0;
   const snapshots = useSessionCatalogQueries(client, queries, {

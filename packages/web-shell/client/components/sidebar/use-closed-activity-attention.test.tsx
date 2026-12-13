@@ -14,6 +14,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  getSessionCatalogQueryKey,
   getSessionCatalogStore,
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
@@ -266,6 +267,158 @@ describe('useClosedActivityAttention', () => {
 
     releaseIdle();
     releaseCollapsed();
+    unsubscribe();
+  });
+
+  it('R5-7: follows nextCursor when the attention session is past the truncated root page', async () => {
+    const store = getSessionCatalogStore(client);
+    const activeQuery: SessionCatalogQuery = {
+      routeKind: 'qualified',
+      workspaceCwd: '/work/collapsed',
+      options: {
+        pageSize: 1000,
+        archiveState: 'active',
+        sortBy: 'recencyAt',
+        view: 'organized',
+        group: 'all',
+        sourceType: 'default',
+      },
+    };
+    const unsubscribe = store.subscribe(activeQuery, () => undefined);
+    const release = store.retainWorkspaceLiveState('/work/collapsed');
+    const subscribeSpy = vi.spyOn(store, 'subscribe');
+    const page2Key = getSessionCatalogQueryKey({
+      routeKind: 'qualified',
+      workspaceCwd: '/work/collapsed',
+      options: {
+        archiveState: 'active',
+        sortBy: 'recencyAt',
+        view: 'organized',
+        group: 'all',
+        pageSize: 100,
+        cursor: 'page2',
+      },
+    });
+    // The compat chain must stay stably subscribed across live-state polls.
+    // A scope gate that counts the hook's own cursor page as "other pending"
+    // or "already loaded" disarms and re-arms on every notification, tearing
+    // down and rebuilding the subscription; counting re-subscribes witnesses
+    // that churn even when the oscillation happens to rest armed.
+    const page2Subscribes = () =>
+      subscribeSpy.mock.calls.filter(
+        ([query]) => getSessionCatalogQueryKey(query) === page2Key,
+      ).length;
+    const liveAttention = [
+      {
+        sessionId: waitingSession.sessionId,
+        clientCount: 0,
+        hasActivePrompt: false,
+        isWaitingForPermission: true,
+        isWaitingForUserQuestion: false,
+      },
+    ];
+    store.applyLiveState('/work/collapsed', liveAttention);
+    // A periodic live-state poll re-applies the same snapshot, which forces the
+    // scope gate to re-evaluate against the current catalog pages. Drive that
+    // re-evaluation explicitly so the assertions do not depend on which render
+    // an oscillating gate happens to settle on.
+    const renotifyLiveState = async () => {
+      await act(async () => {
+        store.applyLiveState('/work/collapsed', liveAttention);
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+    };
+    // Filtered active page settles empty; the compat root's first page is
+    // truncated and does NOT contain the attention session, which lives on
+    // the second cursor page.
+    listSessionsByCwd.mockImplementation(
+      async (
+        _cwd: string,
+        options: { sourceType?: string; cursor?: string },
+      ) => {
+        if (options?.sourceType === 'default') return { sessions: [] };
+        if (options?.cursor === 'page2') {
+          // Still truncated: the chain must stop because the attention
+          // session was found, not because the catalog ran out of pages.
+          return { sessions: [waitingSession], nextCursor: 'page3' };
+        }
+        return {
+          sessions: [{ sessionId: 'filler', workspaceCwd: '/work/collapsed' }],
+          nextCursor: 'page2',
+        };
+      },
+    );
+    await act(async () => {
+      root.render(<Probe liveStateEnabled />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    // Each poll lands one more page of the chain: the filtered active page
+    // settles first, then the truncated compat root arms the cursor follow,
+    // then the cursor page itself lands. Subscribing each new page requests an
+    // interactive live-state refresh, which the app's wake handler serves
+    // immediately; drive those polls here.
+    const poll = async () => {
+      await act(async () => {
+        store.commitWorkspaceRefresh(
+          await store.stageWorkspaceRefresh('/work/collapsed'),
+        );
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+    };
+    const cursorRequests = (cursor: string) =>
+      listSessionsByCwd.mock.calls.filter(
+        ([, options]) => (options as { cursor?: string }).cursor === cursor,
+      ).length;
+
+    await poll();
+    expect(cursorRequests('page2')).toBe(0);
+    expect(store.hasWorkspaceLiveStateRefreshRequest('/work/collapsed')).toBe(
+      true,
+    );
+
+    await poll();
+    // The root page landed truncated, so the follow is armed but its page has
+    // not been fetched yet. The root's own rows must stay observable while the
+    // cursor page loads: the hook's pending cursor page is not a reason to
+    // disarm the workspace it is still loading.
+    expect(cursorRequests('page2')).toBe(0);
+    expect(sessions.some((session) => session.sessionId === 'filler')).toBe(
+      true,
+    );
+    const pendingSubscribes = page2Subscribes();
+    await renotifyLiveState();
+    expect(sessions.some((session) => session.sessionId === 'filler')).toBe(
+      true,
+    );
+    expect(page2Subscribes()).toBe(pendingSubscribes);
+    expect(store.hasWorkspaceLiveStateRefreshRequest('/work/collapsed')).toBe(
+      true,
+    );
+
+    await poll();
+    // The hook must have followed the cursor and surfaced the attention row.
+    // Landing the attention page must not disarm the scope either: the row
+    // stays surfaced for as long as live state reports it waiting.
+    const surfacesAttention = () =>
+      sessions.some(
+        (session) => session.sessionId === waitingSession.sessionId,
+      );
+    expect(surfacesAttention()).toBe(true);
+    expect(cursorRequests('page2')).toBe(1);
+    expect(cursorRequests('page3')).toBe(0);
+    const landedSubscribes = page2Subscribes();
+    await renotifyLiveState();
+    expect(surfacesAttention()).toBe(true);
+    expect(page2Subscribes()).toBe(landedSubscribes);
+
+    await poll();
+    // Page 2 advertises a further cursor, but the attention session was found
+    // there, so the chain must stop rather than keep fetching page 3.
+    expect(cursorRequests('page3')).toBe(0);
+    expect(surfacesAttention()).toBe(true);
+
+    subscribeSpy.mockRestore();
+    release();
     unsubscribe();
   });
 

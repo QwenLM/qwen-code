@@ -968,11 +968,11 @@ export class SessionCatalogStore {
   hasLoadedSessionOutsideKey(
     workspaceCwd: string,
     sessionId: string,
-    excludedKey: string,
+    excludedKeys: readonly string[],
   ): boolean {
     for (const entry of this.entries.values()) {
       if (
-        entry.key === excludedKey ||
+        excludedKeys.includes(entry.key) ||
         entry.query.workspaceCwd !== workspaceCwd ||
         entry.query.options.archiveState === 'archived' ||
         entry.subscribers.size === 0 ||
@@ -996,11 +996,11 @@ export class SessionCatalogStore {
 
   hasPendingCatalogPageOutsideKey(
     workspaceCwd: string,
-    excludedKey: string,
+    excludedKeys: readonly string[],
   ): boolean {
     for (const entry of this.entries.values()) {
       if (
-        entry.key !== excludedKey &&
+        !excludedKeys.includes(entry.key) &&
         entry.query.workspaceCwd === workspaceCwd &&
         entry.query.options.archiveState !== 'archived' &&
         entry.subscribers.size > 0 &&

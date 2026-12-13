@@ -68,14 +68,15 @@
    - 归属 cwd 一律取自活跃 **query** 本身，绝不取自平行的 workspace 数组，因此过滤后的 pinned 子集不可能被算到别的 workspace 头上。
    - 当 `primaryWorkspaceSessionLiveStateEnabled` 为真时，对 `primaryPinnedSessions` 应用同样的截断回退门控。
    - 保留旧版无 `live-state` daemon 的原有 `pinned` 订阅行为，100% 兼容既有非 `live-state` 契约与测试。
+
+   真实 daemon 注记：曾采用「全有或全无」的覆盖判定，实测发现只要侧栏同时列出 live-state 无法覆盖的 Live Conversations，就会把**所有** workspace 的去重一并关闭。按 workspace 判定才是让收敛在真实 daemon 上成立的前提。
+
 4. **视觉顺序优先调度与跳过折叠分组（`WebShellSidebar.tsx`、`workspace-session-live-state.ts`）**：
    - 按优先级构造 `liveStateWorkspaceCwds`：当前激活/选中 workspace 优先 → 按 `orderedProjectWorkspaces` 视觉顺序排列的展开 workspace → 折叠 workspace。
    - `liveStateGroupWorkspaceCwds` 仅包含展开状态的 workspace（折叠时不拉 `session-groups`）。在 `useWorkspaceSessionLiveState` 中记录上一次的 `groupTargets`，当单个 workspace 被展开时仅对新增的 cwd 请求刷新，避免误触发全部已展开 workspace 重刷。分组抓取 attempt 只归属于当前覆盖范围，折叠时清除，从而让已剪除分组目录的 workspace 重展时再抓一次，而不是把刷新误判为无工作可做；覆盖移除后才返回的旧响应也不能把分组目录重新写回。
    - 被 `maxAgeMs` 订阅判为过期的页面必须推进自己的目录 revision。早于该订阅开始的 staged read 不能作为新页提交；只有后续真正读回的新页才能清除刷新债务。
    - `useWorkspaceSessionLiveState` 保留基于集合的 `targetsKey` 稳定性（重排或折叠不重启轮询状态机），同时用 ref 持有最新优先顺序，并按该顺序排列每批轮询，使靠前 workspace 的请求先发出。
    - 不额外施加 `reconcile` 并发上限：网络并发仍由目录存储自身的队列与浏览器每域连接上限约束。实测否决了「上限 3」方案——在真实 24-workspace daemon 的默认 capabilities 顺序下，它把排位靠后的 workspace 首条会话拖慢（中位 8.1s，基线 6.7s）；去掉该上限后请求收敛保持不变，同一中位改善到 5.9s。
-
-   真实 daemon 注记：曾采用「全有或全无」的覆盖判定，实测发现只要侧栏同时列出 live-state 无法覆盖的 Live Conversations，就会把**所有** workspace 的去重一并关闭。按 workspace 判定才是让收敛在真实 daemon 上成立的前提。
 
 5. **加载骨架（`WorkspaceSessionsSkeleton.tsx`、`WorkspaceSection.tsx`、`WebShellSidebar.tsx`）**：
    - 当展开的 workspace 满足 `sessionsPage === undefined && !loadError && !pendingSession` 且处于加载中或等待 `live-state` 首次回填时，渲染轻量无障碍骨架组件（`role="status"`、`aria-busy="true"`、`aria-label={t('common.loading')}`、`data-web-shell-workspace-sessions-loading=""`，3 条柔和脉冲占位条，支持 `prefers-reduced-motion: reduce`，无可见文本节点）。
@@ -85,10 +86,10 @@
 1. **移动端 Bottom Sheet（`SessionSortSheet.tsx`、`WorkspaceMenuSheet.tsx`）**：
    - 在 `<SessionSortMenu>` 调用处传入 `touchFriendly={isTouchActions}`（桌面端 `DropdownMenu` 保持原样）。
    - `touchFriendly` 为真时，`SessionSortMenu` 委托渲染基于 `ui/drawer` 的 `SessionSortSheet`（`max-h-[85dvh]`、`pb-[max(1rem,env(safe-area-inset-bottom))]`、`touch-action: pan-y`、内部 `overflow-y-auto overscroll-contain` 与 `data-vaul-no-drag`）。主视图直接提供 `min-h-11` 的 Group by 与 Sort by 单选组、可页内切换的 Workspace 筛选子页以及重置按钮。
-   - `touchFriendly` 为真时，`WorkspaceMenu` 委托渲染同规范的 `WorkspaceMenuSheet`，展示 summary 卡片（保留 `data-web-shell-workspace-menu-summary`，路径改为单行 `truncate` 消除 `break-all` 孤字母换行）与全部可滚动的 `min-h-11` `[role="menuitem"]` 操作项，并在触发弹窗操作前安全关闭抽屉。
+   - `touchFriendly` 为真时，`WorkspaceMenu` 委托渲染同规范的 `WorkspaceMenuSheet`，展示 summary 卡片（保留 `data-web-shell-workspace-menu-summary`，路径改为单行 `min-w-0 truncate` 消除 `break-all` 孤字母换行）与全部可滚动的 `min-h-11` `[role="menuitem"]` 操作项，并在触发弹窗操作前安全关闭抽屉。
    - 两个抽屉关闭时显式将键盘焦点归还给自身触发按钮（避免 Vaul 因 `triggerRef` 为空而将焦点落回 `document.body`），触发菜单操作后不抢回新弹窗/输入框焦点，转发 `contentStyle` 与 `onCloseAutoFocus`，并在 `WorkspaceMenuSheet` 程序化恢复焦点时标记抑制 `WorkspaceDetailsTooltip` 的焦点打开，防止关闭抽屉 300ms 后详情浮层自行重开。
    - 两个抽屉同时挂上专属标识（`data-web-shell-session-sort-sheet=""` / `data-web-shell-workspace-menu-sheet=""`）与既有 `data-web-shell-session-action-sheet=""`，零改动 `App.tsx` 即可兼容其 Escape 与 `preventScroll` 守卫。
-   - 桌面与移动端 `WorkspaceMenu` 路径统一改为单行 `truncate`（完整路径保留在 `title`）。
+   - 桌面与移动端 `WorkspaceMenu` 路径统一改为单行 `min-w-0 truncate`（完整路径保留在 `title`）。
 2. **触控目标放大（`WebShellSidebar.module.css`、`WorkspaceSection.module.css`、`SessionDetailsTooltip.tsx`）**：
    - 在 `@media (pointer: coarse)` / `.sidebar.mobileOpen` 下：
      - `Workspaces` 工具栏按钮（`.projectsHeaderAction`）与 `No-workspace` / `Recent` 的 `+` 按钮（`.projectsHeaderActions .workspaceHeaderAction`）统一放大至 `40×40px`（`flex: 0 0 40px`）、间距 `4px`；`.projectsHeader` 设为 `height: auto; flex-wrap: wrap` 且 `.projectsHeaderToggle` 设 `flex: 1 0 auto; white-space: nowrap`，使 4 个工具栏按钮在 320px/390px 下优雅换至第二行零重叠零溢出，而单个 `+` 按钮（如 `No-workspace +`）仍保持单行。

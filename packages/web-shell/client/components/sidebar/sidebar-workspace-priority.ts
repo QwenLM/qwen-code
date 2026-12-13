@@ -207,7 +207,8 @@ export function shouldShowWorkspaceSessionsSkeleton({
 
 export interface LoadedActivityAttentionInput {
   sessions: readonly DaemonSessionSummary[];
-  secondaryActiveSessions: readonly DaemonSessionSummary[];
+  secondaryActiveSnapshots: readonly SessionCatalogSnapshot[];
+  hiddenSince: number;
   attentionFallbackSessions?: readonly DaemonSessionSummary[];
   allowedWorkspaceCwds?: ReadonlySet<string>;
   preferences: ActivityPreferences;
@@ -216,9 +217,29 @@ export interface LoadedActivityAttentionInput {
   isCurrentSession: (session: DaemonSessionSummary) => boolean;
 }
 
+/**
+ * Retained secondary pages are not refetched while the surface is visible.
+ * Apply the same freshness boundary as the unread tracker so a resolved
+ * prompt on a pre-visible page cannot keep the closed-Activity dot lit.
+ */
+export function freshSecondaryAttentionSessions(
+  snapshots: readonly SessionCatalogSnapshot[],
+  hiddenSince: number,
+): DaemonSessionSummary[] {
+  return snapshots
+    .filter(
+      (snapshot) =>
+        !snapshot.loading &&
+        !snapshot.error &&
+        (snapshot.updatedAt ?? 0) >= hiddenSince,
+    )
+    .flatMap((snapshot) => snapshot.page?.sessions ?? []);
+}
+
 export function hasLoadedSidebarActivityAttention({
   sessions,
-  secondaryActiveSessions,
+  secondaryActiveSnapshots,
+  hiddenSince,
   attentionFallbackSessions = [],
   allowedWorkspaceCwds,
   preferences,
@@ -226,6 +247,10 @@ export function hasLoadedSidebarActivityAttention({
   getIdentityForSession,
   isCurrentSession,
 }: LoadedActivityAttentionInput): boolean {
+  const secondaryActiveSessions = freshSecondaryAttentionSessions(
+    secondaryActiveSnapshots,
+    hiddenSince,
+  );
   const seen = new Set<string>();
   const check = (list: readonly DaemonSessionSummary[]): boolean => {
     for (const session of list) {

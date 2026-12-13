@@ -100,8 +100,10 @@ export function WorkspaceMenuSheet({
     onOpenChange?.(nextOpen);
   };
 
-  const runAction = (action: () => void) => {
-    actionInvokedRef.current = true;
+  const runAction = (action: () => void, opensDialog = false) => {
+    // Only dialog-opening actions hand focus to a follow-up surface; other
+    // actions (copy path, move, reload) must return focus to the trigger.
+    actionInvokedRef.current = opensDialog;
     handleOpenChange(false);
     action();
   };
@@ -138,7 +140,7 @@ export function WorkspaceMenuSheet({
         type="button"
         role="menuitem"
         className={ITEM_BUTTON_CLASS}
-        onClick={() => runAction(rename)}
+        onClick={() => runAction(rename, true)}
       >
         <PencilIcon aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">
@@ -238,7 +240,7 @@ export function WorkspaceMenuSheet({
         type="button"
         role="menuitem"
         className={ITEM_BUTTON_CLASS}
-        onClick={() => runAction(createGroup)}
+        onClick={() => runAction(createGroup, true)}
       >
         <PlusIcon aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">
@@ -307,7 +309,7 @@ export function WorkspaceMenuSheet({
             type="button"
             role="menuitem"
             className={ITEM_BUTTON_CLASS}
-            onClick={() => runAction(() => openManagement(target))}
+            onClick={() => runAction(() => openManagement(target), true)}
           >
             <Icon aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate">
@@ -353,7 +355,7 @@ export function WorkspaceMenuSheet({
         role="menuitem"
         className={DESTRUCTIVE_BUTTON_CLASS}
         aria-label={`${t('sidebar.removeWorkspace')}: ${workspace.cwd}`}
-        onClick={() => runAction(remove)}
+        onClick={() => runAction(remove, true)}
       >
         <Trash2Icon aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">
@@ -390,7 +392,13 @@ export function WorkspaceMenuSheet({
           data-web-shell-session-action-sheet=""
           data-web-shell-workspace-menu-sheet=""
           overlayProps={{ className: SHEET_Z_CLASS }}
-          style={{ ...contentStyle, touchAction: 'pan-y' }}
+          style={{
+            ...contentStyle,
+            // Keep the caller's elevated z only while open; on close let
+            // SHEET_Z_CLASS drop the exiting sheet behind handed-off dialogs.
+            zIndex: open ? contentStyle?.zIndex : undefined,
+            touchAction: 'pan-y',
+          }}
           className={`${SHEET_Z_CLASS} max-h-[85dvh] pb-[max(1rem,env(safe-area-inset-bottom))] outline-none sm:mx-auto sm:max-w-md sm:rounded-t-2xl`}
           onClick={(event) => event.stopPropagation()}
           onDoubleClick={(event) => event.stopPropagation()}
@@ -406,7 +414,7 @@ export function WorkspaceMenuSheet({
             }
             event.preventDefault();
             const trigger = triggerRef.current;
-            if (!trigger) return;
+            if (!trigger?.isConnected) return;
             // The trigger sits inside WorkspaceDetailsTooltip's focus-open
             // anchor; mark programmatic sheet focus restoration so the details
             // popover does not reopen 300 ms after dismissing the sheet.
