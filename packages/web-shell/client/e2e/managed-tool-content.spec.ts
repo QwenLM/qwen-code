@@ -20,6 +20,8 @@ async function setupScenario(
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/events/stream'))
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
+    if (path.endsWith('/tasks/get'))
+      return route.fulfill({ status: 404, json: { error: 'task not found' } });
     const body = managedApiResponse(path, canReadContent);
     if (body !== undefined) return route.fulfill({ json: body });
     return route.fulfill({
@@ -76,11 +78,12 @@ for (const width of [1280, 390]) {
       origin: baseURL!,
     });
     await page.setViewportSize({ width, height: 844 });
-    const dialog = await openOutputPanel(page);
-    // Exactly one dialog: the panel must not nest a second layer.
-    await expect(page.getByRole('dialog')).toHaveCount(1);
+    const panel = await openOutputPanel(page);
+    // The shared panel hosts the content directly: no nested second layer
+    // (desktop docks as an aside, mobile opens one drawer dialog).
+    await expect(panel.locator('[role="dialog"]')).toHaveCount(0);
 
-    const preview = dialog.locator('section[aria-label="Approved preview"]');
+    const preview = panel.locator('section[aria-label="Approved preview"]');
     await expect(preview).toContainText('"status": "ok"');
     // Daemon parity: the JSON excerpt renders as a fenced code block with
     // the shared Markdown copy button, not a bare pre.
@@ -91,7 +94,7 @@ for (const width of [1280, 390]) {
       preview.getByRole('button', { name: 'Copy', exact: true }),
     ).toBeVisible();
 
-    const stream = dialog.locator('section[aria-label="stdout"]');
+    const stream = panel.locator('section[aria-label="stdout"]');
     await expect(stream.locator('[data-managed-output-bytes]')).toHaveText(
       PAGE_TEXT,
     );
@@ -127,8 +130,8 @@ test('Denied content access hides copy and download and never reads bytes @smoke
 }) => {
   const { contentRequests } = await setupScenario(page, false);
   await page.setViewportSize({ width: 1280, height: 844 });
-  const dialog = await openOutputPanel(page);
-  const stream = dialog.locator('section[aria-label="stdout"]');
+  const panel = await openOutputPanel(page);
+  const stream = panel.locator('section[aria-label="stdout"]');
   await expect(stream).toContainText(
     'Original output is not available to your account.',
   );

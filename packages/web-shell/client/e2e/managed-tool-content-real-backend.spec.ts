@@ -208,14 +208,14 @@ for (const width of [1280, 390]) {
       });
       await page.setViewportSize({ width, height: 844 });
       await relaxFixtureCsp(page);
-      const dialog = await openOutputPanel(page, origin);
-      await expect(page.getByRole('dialog')).toHaveCount(1);
+      const panel = await openOutputPanel(page, origin);
+      await expect(panel.locator('[role="dialog"]')).toHaveCount(0);
 
-      const preview = dialog.locator('section[aria-label="Approved preview"]');
+      const preview = panel.locator('section[aria-label="Approved preview"]');
       await expect(
         preview.locator('[data-selection-code-language="json"]'),
       ).toBeVisible();
-      const stream = dialog.locator('section[aria-label="stdout"]');
+      const stream = panel.locator('section[aria-label="stdout"]');
       await expect(stream.locator('[data-managed-output-bytes]')).toHaveText(
         PAGE_TEXT,
       );
@@ -260,8 +260,8 @@ test('real wire backend: denied access never requests bytes', async ({
   try {
     await page.setViewportSize({ width: 1280, height: 844 });
     await relaxFixtureCsp(page);
-    const dialog = await openOutputPanel(page, origin);
-    const stream = dialog.locator('section[aria-label="stdout"]');
+    const panel = await openOutputPanel(page, origin);
+    const stream = panel.locator('section[aria-label="stdout"]');
     await expect(stream).toContainText(
       'Original output is not available to your account.',
     );
@@ -288,8 +288,8 @@ test('real wire backend: a failed byte read leaves Copy inert', async ({
     await installClipboardSpy(page);
     await page.setViewportSize({ width: 1280, height: 844 });
     await relaxFixtureCsp(page);
-    const dialog = await openOutputPanel(page, origin);
-    const stream = dialog.locator('section[aria-label="stdout"]');
+    const panel = await openOutputPanel(page, origin);
+    const stream = panel.locator('section[aria-label="stdout"]');
     const copy = stream.getByRole('button', {
       name: 'Copy stdout',
       exact: true,

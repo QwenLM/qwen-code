@@ -152,6 +152,7 @@ export function managedApiResponse(
       hasMore: false,
     };
   if (path.endsWith('/session-skills/query')) return { skills: [] };
+  if (path.endsWith('/tasks/query')) return { data: [], hasMore: false };
   if (path.endsWith('/tool-results/get'))
     return { result: toolResult, access: { can_read_content: true } };
   if (path.endsWith('/artifacts/get'))
@@ -229,7 +230,12 @@ export async function openOutputPanel(page: Page, apiOrigin?: string) {
   const viewOutput = page.getByRole('button', { name: 'View output' });
   await expect(viewOutput).toBeVisible();
   await viewOutput.click();
-  const dialog = page.getByRole('dialog', { name: 'Outputs' });
-  await expect(dialog).toBeVisible();
-  return dialog;
+  // S1 landed the shared right panel: View output opens a docked aside on
+  // desktop and a drawer dialog on mobile, with an item-scoped Outputs tab.
+  const panel = page
+    .locator('aside[aria-label="Right panel"], [role="dialog"]')
+    .first();
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole('tab', { name: /Outputs/ })).toBeVisible();
+  return panel;
 }

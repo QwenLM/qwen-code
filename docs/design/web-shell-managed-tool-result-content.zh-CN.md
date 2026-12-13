@@ -55,11 +55,13 @@ Daemon Web Shell 通过轨迹检查器与回合调用面板共用的 `ToolCallDe
 
 - 改动：`ManagedToolResultPanel.tsx` 及其同目录测试；新增不含 daemon 值导入的
   `tool-call-detail.tsx`；`tool-call-content.tsx` 仅移出视图并 re-export；
-  两个 Playwright 用例与共享夹具模块；本双语设计文档。
+  `ManagedToolResultsTab.tsx`（S1 已落地的右栏标签）改为承载可内嵌内容，
+  不再重复编排；两个 Playwright 用例与共享夹具模块；本双语设计文档。
 - 行为不改动：Daemon 面板（`TrajectoryDetail`、`TurnCallsPanel`、
-  `ToolGroup`、`ShellToolOutput`）、S1 独占文件（`App.tsx`、
-  `ArtifactPanel.tsx`、`ManagedSessionsPage.tsx`）、Managed 数据适配器与
-  Java 客户端、i18n 文案目录（只复用现有键）。
+  `ToolGroup`、`ShellToolOutput`）、S1 容器文件（`App.tsx`、
+  `ArtifactPanel.tsx`、`ManagedSessionsPage.tsx`、`ManagedRightPanel.tsx`、
+  `RightPanelShell.tsx`）、Managed 数据适配器与 Java 客户端、i18n 文案目录
+  （只复用现有键）。
 - `ManagedArtifactLibraryPage` 与 `ManagedTaskPanel` 的导入与 props 不变；
   它们经由 `ManagedArtifactContent` 继承复制交互。
 - 不模拟任何新的后端能力。Managed 没有的数据（例如逐调用计时）不造假补齐。
@@ -77,6 +79,17 @@ prop 为可选；仅在提供时渲染关闭按钮。
 `itemId`、`onClose`），渲染相同的 `Dialog`、`DialogHeader` 与描述，把主体
 委托给 `ManagedToolResultContent` 并转发 `onClose`。对话框渲染 DOM 不变，
 现有消费方与测试继续工作。
+
+### 共享右栏标签承载同一内容
+
+S1（#20197）先落地：Managed「查看输出」现在打开共享右栏
+（`ManagedRightPanel`，桌面停靠为 `aside`、移动为抽屉对话框），其 Outputs
+标签即 `ManagedToolResultsTab`。该标签最初落地时重复了读取编排并渲染裸
+`<pre>` 预览，统一预览因此到不了用户路径，可内嵌导出也没有生产消费方。
+经维护者确认的集成期联合 delta 把该标签改为在原有带标签 section 内承载
+`<ManagedToolResultContent>`，删除重复编排与标签本地错误映射。标签保持其
+props 与 section 标签；对话框包装仍导出并有测试以兼容，但不再有生产调用点
+——共享右栏即 Managed 输出界面。
 
 ### 预览走共享视图
 
@@ -162,12 +175,16 @@ prop 为可选；仅在提供时渲染关闭按钮。
   Copy 标签复原、产物页净化同时作用于显示与剪贴板，以及字节读取失败后
   Copy 保持失效。评审跟进补充：服务端截断提示断言、同一常驻状态区域
   播报两种结果、按流命名的可访问名称、迟到拒绝丢弃、闪现窗口后标签
-  复原（fake timers）、复制开始时清除陈旧反馈。
+  复原（fake timers）、复制开始时清除陈旧反馈。集成跟进补充：
+  `ManagedToolResultsTab` 用例断言 JSON 预览经共享详情视图渲染（裸 pre
+  回退无法满足），tab/右栏/页面套件在标签承载可内嵌内容后仍全绿。
 - E2E（Playwright，真实 Chromium）：`managed-tool-content.spec.ts` 按现有
   `managed-usability.spec.ts` 的路由模式在网络层 mock Managed API，并带
-  `@smoke` 标签使 PR smoke 分片执行它；转录 → 「查看输出」→ 面板，
-  1280px 与 390px 加拒绝访问臂；截图落在 Playwright 每用例输出目录
-  （`test.info().outputPath`，工作流会上传），干净检出即可通过。
+  `@smoke` 标签使 PR smoke 分片执行它；转录 → 「查看输出」→ 共享右栏
+  （1280px 停靠 `aside[aria-label="Right panel"]`、390px 抽屉对话框），
+  加拒绝访问臂；夹具 mock S1 的 `tasks/query` 与 `tasks/get`；截图落在
+  Playwright 每用例输出目录（`test.info().outputPath`，工作流会上传），
+  干净检出即可通过。
 - 真实线路 E2E：`managed-tool-content-real-backend.spec.ts` 用真实本地
   `node:http` 服务提供 Managed API（socket 上真实的 Range、ETag 与
   If-Match 处理，无路由 mock），在真实浏览器驱动同一用户路径，证明
@@ -190,11 +207,16 @@ prop 为可选；仅在提供时渲染关闭按钮。
    与预览复制区分；已复制/失败反馈用共享键替换同一常驻状态区域，已复制
    标签在闪现窗口后复原；页变化后的迟到落定（成功或拒绝）被丢弃；尚无
    已加载页时 Copy 失效。
-5. Daemon 行为不变、不修改 S1 独占文件或 i18n 文案目录；
-   `tool-call-content.tsx` 仅 re-export 移出的视图，managed-host 边界守卫
-   保持绿。
+5. Daemon 行为不变、不修改 i18n 文案目录；`tool-call-content.tsx` 仅
+   re-export 移出的视图，managed-host 边界守卫保持绿。S1 容器文件
+   （`App.tsx`、`ArtifactPanel.tsx`、`ManagedSessionsPage.tsx`、
+   `ManagedRightPanel.tsx`、`RightPanelShell.tsx`）不触碰。
+6. S1 已落地的 `ManagedToolResultsTab` 承载 `ManagedToolResultContent`
+   （维护者确认的集成期联合 delta）：统一预览经共享右栏到达 Managed 用户
+   路径，标签保持 props 与 section 标签，其既有测试保持绿。
 
 ## 开放问题
 
-- S1 后续可能用共享容器替换对话框包装；可内嵌导出即约定的接缝。本次不触碰
-  任何 S1 文件。
+- 时序已定：S1（#20197）先于 S6 落地并自接 `ManagedToolResultsTab`；S6 现把
+  可内嵌内容承载进该标签（上述集成 delta）。对话框包装仍导出并有测试以兼容，
+  但无生产调用点；共享右栏即 Managed 输出界面。

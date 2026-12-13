@@ -67,13 +67,15 @@ places to fix every mobile, theme, i18n, and accessibility issue.
 
 - Changed: `ManagedToolResultPanel.tsx` and its collocated tests; the new
   daemon-free `tool-call-detail.tsx`; `tool-call-content.tsx` only loses the
-  moved view and re-exports it; two Playwright specs and a shared fixture
-  module; this design pair.
+  moved view and re-exports it; `ManagedToolResultsTab.tsx` (the S1-landed
+  right-panel tab) now hosts the embeddable content instead of duplicating
+  the orchestration; two Playwright specs and a shared fixture module; this
+  design pair.
 - Not changed in behaviour: the Daemon panes (`TrajectoryDetail`,
-  `TurnCallsPanel`, `ToolGroup`, `ShellToolOutput`), the S1-owned files
-  (`App.tsx`, `ArtifactPanel.tsx`, `ManagedSessionsPage.tsx`), the Managed
-  data adapters and Java client, and the i18n catalogs (only existing keys
-  are reused).
+  `TurnCallsPanel`, `ToolGroup`, `ShellToolOutput`), the S1 container files
+  (`App.tsx`, `ArtifactPanel.tsx`, `ManagedSessionsPage.tsx`,
+  `ManagedRightPanel.tsx`, `RightPanelShell.tsx`), the Managed data adapters
+  and Java client, and the i18n catalogs (only existing keys are reused).
 - `ManagedArtifactLibraryPage` and `ManagedTaskPanel` keep their imports and
   props; they inherit the copy interaction through `ManagedArtifactContent`.
 - No new backend capability is simulated. Where Managed has no data (for
@@ -94,6 +96,21 @@ is optional; the close button renders only when it is provided.
 `DialogHeader`, and description, delegating the body to
 `ManagedToolResultContent` with `onClose` forwarded. The rendered dialog DOM
 is unchanged, so existing consumers and tests keep working.
+
+### The shared right-panel tab hosts the same content
+
+S1 (#20197) landed first: Managed "View output" now opens the shared right
+panel (`ManagedRightPanel`, docked `aside` on desktop, drawer dialog on
+mobile), whose Outputs tab is `ManagedToolResultsTab`. As originally landed
+that tab duplicated the reader orchestration and rendered a bare `<pre>`
+preview, so the unified preview would never reach the user path and the
+embeddable export would have no production consumer. The agreed integration
+delta (confirmed by the maintainer) wires the tab to host
+`<ManagedToolResultContent>` inside its existing labeled section, deleting
+the duplicated orchestration and the tab-local error mapper. The tab keeps
+its props and section label; the dialog wrapper remains exported and tested
+for compatibility but no longer has a production call site — the right panel
+is the Managed output surface.
 
 ### Preview through the shared view
 
@@ -200,14 +217,19 @@ shown only when content access is granted gains a copy button:
   server-truncation notice assertion, one persistent status region
   announcing both outcomes, the per-stream accessible name, late-rejection
   discard, flash-window label decay (fake timers), and stale-feedback
-  clearing at copy start.
+  clearing at copy start. The integration follow-up adds a
+  `ManagedToolResultsTab` test asserting the JSON preview renders through the
+  shared detail view (a bare-pre tab regression cannot satisfy it), and the
+  tab/right-panel/page suites stay green with the tab hosting the embeddable.
 - E2E (Playwright, real Chromium): `managed-tool-content.spec.ts` mocks the
   Managed API at the network layer following the existing
   `managed-usability.spec.ts` route pattern and is `@smoke`-tagged so the PR
-  smoke shards exercise it; transcript → "View output" → panel at 1280px and
-  390px plus the denied-access arm; screenshots land in Playwright's
-  per-test output directory (`test.info().outputPath`), which the workflow
-  uploads, so the spec passes in a clean checkout.
+  smoke shards exercise it; transcript → "View output" → the shared right
+  panel (docked `aside[aria-label="Right panel"]` at 1280px, drawer dialog at
+  390px) plus the denied-access arm; the fixture mocks S1's `tasks/query` and
+  `tasks/get`; screenshots land in Playwright's per-test output directory
+  (`test.info().outputPath`), which the workflow uploads, so the spec passes
+  in a clean checkout.
 - Real-wire E2E: `managed-tool-content-real-backend.spec.ts` serves the
   Managed API from a real local `node:http` server (real Range, ETag and
   If-Match handling over the socket, no route mocks) and drives the same
@@ -234,11 +256,20 @@ shown only when content access is granted gains a copy button:
    shared keys and the copied label decays after the flash window; late
    settlements (success or rejection) after page changes are discarded; Copy
    is inert while no page is loaded.
-5. No Daemon behaviour change, no S1-owned file, and no i18n catalog is
-   modified; `tool-call-content.tsx` only re-exports the moved view, and the
-   managed-host boundary guard stays green.
+5. No Daemon behaviour change and no i18n catalog is modified;
+   `tool-call-content.tsx` only re-exports the moved view, and the
+   managed-host boundary guard stays green. The S1 container files
+   (`App.tsx`, `ArtifactPanel.tsx`, `ManagedSessionsPage.tsx`,
+   `ManagedRightPanel.tsx`, `RightPanelShell.tsx`) are untouched.
+6. The S1-landed `ManagedToolResultsTab` hosts `ManagedToolResultContent`
+   (the maintainer-confirmed integration delta): the unified preview reaches
+   the Managed user path through the shared right panel, the tab keeps its
+   props and section label, and its pre-existing tests stay green.
 
 ## Open questions
 
-- S1 may later replace the dialog wrapper with the shared container; the
-  embeddable export is the agreed seam. No S1 file is touched here.
+- Resolved sequencing: S1 (#20197) landed before S6 and wired its own
+  `ManagedToolResultsTab`; S6 now hosts the embeddable content in that tab
+  (the integration delta above). The dialog wrapper stays exported and
+  tested for compatibility but has no production call site; the shared right
+  panel is the Managed output surface.
