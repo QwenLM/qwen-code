@@ -14251,7 +14251,7 @@ describe('session-scan read-grid contract', () => {
   // inside a `/* */` block would still match, and a spelling outside the grammar
   // below fails loudly rather than being silently skipped.
   const DECL =
-    /^[ \t]*const ([A-Z0-9_]+):[ \t]*u(?:64|size)[ \t]*=[ \t]*([0-9_]+(?:[ \t]*(?:\*|<<)[ \t]*[0-9_]+)*)[ \t]*;/gm;
+    /^[ \t]*(?:pub\(crate\)[ \t]+)?const ([A-Z0-9_]+):[ \t]*u(?:64|size)[ \t]*=[ \t]*([0-9_]+(?:[ \t]*(?:\*|<<)[ \t]*[0-9_]+)*)[ \t]*;/gm;
 
   function gridValues(src: string, name: string): number[] {
     const values: number[] = [];
@@ -14321,6 +14321,12 @@ describe('session-scan read-grid contract', () => {
     expect(
       gridValues(`// ${decl('64 * 1024')}${decl('32 * 1024')}`, N),
     ).toEqual([32 * 1024]);
+    expect(
+      gridValues(
+        `// pub(crate) ${decl('1')}pub(crate) ${decl('32 * 1024')}${decl('64 * 1024')}`,
+        N,
+      ),
+    ).toEqual([32768, 65536]);
     expect(gridValues(decl('65_536'), N)).toEqual([65536]);
     expect(gridValues(decl('1 << 16'), N)).toEqual([65536]);
     // `*` binds tighter than `<<`: 1 << (8 * 2), not (1 << 8) * 2.
