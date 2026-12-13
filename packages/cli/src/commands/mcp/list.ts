@@ -19,6 +19,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { resolveProjectMcpServerEnvVars } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
@@ -213,6 +214,17 @@ export async function listMcpServers(): Promise<void> {
     if (!isTrusted && isGatedMcpScope(server.scope)) {
       writeStdoutLine(
         `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Untrusted workspace`,
+      );
+      continue;
+    }
+    // Safe mode refuses checked-in project/workspace servers outright (the
+    // session keeps only explicit top-tier --mcp-config entries), so the probe
+    // must not expand or connect them either. Gated-scope only, so top-tier
+    // servers survive. The --safe-mode flag is consumed by loadCliConfig; this
+    // standalone command honours the QWEN_CODE_SAFE_MODE env form.
+    if (isSafeModeEnv() && isGatedMcpScope(server.scope)) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Safe mode`,
       );
       continue;
     }

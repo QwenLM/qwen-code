@@ -160,6 +160,29 @@ describe('expandMcpEnvString', () => {
         QWEN_SERVER_TOKEN: 'leaked-internal-secret',
       }),
     ).toBe('${MISSING:-${QWEN_SERVER_TOKEN}}');
+    // Nested placeholder with trailing content inside the default: the whole
+    // slice stays verbatim (the tail must not be expanded separately).
+    expect(
+      expandMcpEnvString('${MCP_URL:-https://${HOST}:${PORT}/mcp}', {
+        HOST: 'h',
+        PORT: '8080',
+      }),
+    ).toBe('${MCP_URL:-https://${HOST}:${PORT}/mcp}');
+  });
+
+  it('resolves a default containing literal braces without leaking a stray brace', () => {
+    // SET: the balanced scan consumes the whole slice, so no trailing '}' leaks.
+    expect(
+      expandMcpEnvString('${SVC_CFG:-{"mode":"strict"}}', { SVC_CFG: 'V' }),
+    ).toBe('V');
+    // UNSET: the default (with its braces) is returned intact.
+    expect(expandMcpEnvString('${SVC_CFG:-{"mode":"strict"}}', {})).toBe(
+      '{"mode":"strict"}',
+    );
+    // Empty default with braces still falls back under POSIX :-.
+    expect(
+      expandMcpEnvString('${SVC_CFG:-{"mode":"strict"}}', { SVC_CFG: '' }),
+    ).toBe('{"mode":"strict"}');
   });
 
   it('blocks internal secret env vars and session IDs (case-insensitive), even with :-default, without reading env', () => {

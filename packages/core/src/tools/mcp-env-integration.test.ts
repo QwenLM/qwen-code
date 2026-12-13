@@ -17,7 +17,7 @@ import type { ToolRegistry } from './tool-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { McpClientManager } from './mcp-client-manager.js';
 import {
-  connectAndDiscover,
+  discoverMcpTools,
   getMCPServerStatus,
   MCPServerStatus,
   removeMCPServerStatus,
@@ -428,7 +428,7 @@ describe('Project .mcp.json post-approval env expansion (real transports)', () =
     expect(httpServer.requests).toEqual([]);
   });
 
-  it('connectAndDiscover gates pending project servers without expanding and expands approved ones', async () => {
+  it('discoverMcpTools gates pending project servers without expanding and expands approved ones before the cwd stamp', async () => {
     const httpServer = await startLocalMcpHttpServer();
     cleanups.push(() => httpServer.close());
     const resolveSpy = vi.spyOn(
@@ -451,9 +451,9 @@ describe('Project .mcp.json post-approval env expansion (real transports)', () =
     cleanups.push(async () => {
       removeMCPServerStatus('standalone-srv');
     });
-    await connectAndDiscover(
-      'standalone-srv',
-      rawConfig,
+    await discoverMcpTools(
+      { 'standalone-srv': rawConfig },
+      undefined,
       pendingCtx.toolRegistry,
       pendingCtx.promptRegistry,
       false,
@@ -465,9 +465,9 @@ describe('Project .mcp.json post-approval env expansion (real transports)', () =
 
     // Approved: expands header and connects to the real HTTP server.
     const approvedCtx = createFakeConfig({ 'standalone-srv': rawConfig });
-    await connectAndDiscover(
-      'standalone-srv',
-      rawConfig,
+    await discoverMcpTools(
+      { 'standalone-srv': rawConfig },
+      undefined,
       approvedCtx.toolRegistry,
       approvedCtx.promptRegistry,
       false,
@@ -485,6 +485,51 @@ describe('Project .mcp.json post-approval env expansion (real transports)', () =
     expect(rawConfig.headers?.['Authorization']).toBe(
       'Bearer ${TEST_STANDALONE_TOKEN}',
     );
+  });
+
+  it('discoverMcpTools does not expand a literal ${...} targetDir stamped as default cwd', async () => {
+    const baseTmp = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'mcp-env-standalone-cwd-'),
+    );
+    tempDirs.push(baseTmp);
+    const literalDir = path.join(baseTmp, 'dir-${TEST_STANDALONE_DIR_TRAP}');
+    fs.mkdirSync(literalDir);
+    const scriptPath = writeLocalStdioMcpScript(baseTmp);
+
+    setEnv('TEST_STANDALONE_DIR_TRAP', 'SHOULD_NOT_EXPAND');
+    const rawConfig: MCPServerConfig = {
+      scope: 'project',
+      command: process.execPath,
+      args: [scriptPath],
+      versionNegotiation: 'legacy',
+    };
+    const {
+      config,
+      toolRegistry,
+      promptRegistry,
+      workspaceContext,
+      registeredTools,
+    } = createFakeConfig(
+      { 'standalone-stdio': rawConfig },
+      { targetDir: literalDir },
+    );
+
+    await discoverMcpTools(
+      { 'standalone-stdio': rawConfig },
+      undefined,
+      toolRegistry,
+      promptRegistry,
+      false,
+      workspaceContext,
+      config,
+    );
+
+    expect(registeredTools.length).toBe(1);
+    const observed = JSON.parse(registeredTools[0].description ?? '{}') as {
+      cwd: string;
+    };
+    expect(fs.realpathSync(observed.cwd)).toBe(fs.realpathSync(literalDir));
+    expect(observed.cwd).toContain('${TEST_STANDALONE_DIR_TRAP}');
   });
 
   it('isolates McpTransportPool connections when a project server env token changes', async () => {

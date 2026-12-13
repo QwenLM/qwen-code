@@ -628,4 +628,45 @@ describe('mcp list command', () => {
       resolveSpy.mockRestore();
     }
   });
+
+  it('does not expand or probe a gated project server under safe mode', async () => {
+    const prevSafeMode = process.env['QWEN_CODE_SAFE_MODE'];
+    process.env['QWEN_CODE_SAFE_MODE'] = '1';
+    const resolveSpy = vi.spyOn(
+      mcpEnvResolver,
+      'resolveProjectMcpServerEnvVars',
+    );
+    try {
+      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+      mockedAssembleMcpServers.mockReturnValue({
+        'project-api': {
+          httpUrl: 'https://example.com/mcp',
+          headers: { Authorization: 'Bearer ${LIST_SAFEMODE_TOKEN}' },
+          scope: 'project',
+        },
+      });
+      // Approval persists from a prior trusted session; safe mode must still refuse.
+      mockedLoadMcpApprovals.mockReturnValue({
+        getState: vi.fn(() => 'approved'),
+      });
+
+      await listMcpServers();
+
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockedCreateTransport).not.toHaveBeenCalled();
+      const printed = mockWriteStdoutLine.mock.calls
+        .map(([line]) => String(line))
+        .join('\n');
+      expect(printed).toContain(
+        'project-api: https://example.com/mcp (http) - Safe mode',
+      );
+    } finally {
+      resolveSpy.mockRestore();
+      if (prevSafeMode === undefined) {
+        delete process.env['QWEN_CODE_SAFE_MODE'];
+      } else {
+        process.env['QWEN_CODE_SAFE_MODE'] = prevSafeMode;
+      }
+    }
+  });
 });

@@ -16,8 +16,8 @@
 `loadProjectMcpServers()` 与 `Config.getMcpServers()` 必须始终保留 `.mcp.json` 的**未展开原始模板**：
 
 1. **审批稳定性**：`hashMcpServerConfig()` 绑定原始模板；用户轮换 `process.env` 中的令牌不会导致审批失效，而修改 `.mcp.json` 原文则会立即令哈希失效并回到 `pending`。
-2. **只读展示面不泄露明文**：审批弹窗（`useMcpApproval`）、管理对话框（`MCPManagementDialog`、`McpServerActionsView`、`dialog-data`）、ACP/Web Shell 展示（`getDisplayMcpServerConfig`）以及 `qwen mcp list` 的终端输出全部呈现 `${VAR}` 原始占位符，而非展开后的明文秘密。
-3. **审批前零宿主机环境读取**：未审批（`pending` / `rejected`）、已禁用或未信任目录中的 `.mcp.json` 条目绝不触发环境变量展开，也绝不读取 `process.env`。
+2. **只读展示面不泄露明文**：管理对话框（`MCPManagementDialog`、`McpServerActionsView`、`dialog-data`）、ACP/Web Shell 展示（`getDisplayMcpServerConfig`）以及 `qwen mcp list` 的终端输出呈现 `${VAR}` 原始占位符，而非展开后的明文秘密。注意：审批摘要（`useMcpApproval.summarize`）仅披露请求头/环境变量的**键名**而非其值——这是既有的披露缺口。URL 与 command 会展示原始 `${VAR}` 模板，但请求头/环境变量中的凭据占位符（如 `Authorization: Bearer ${GITHUB_TOKEN}`）在审批时并不渲染，用户只看到键名而看不到占位符。任何展示面都绝不显示展开后的明文秘密。
+3. **审批/准入前零宿主机环境读取**：未审批（`pending` / `rejected`）、已禁用、被排除、不在允许列表、未信任目录或安全模式中的 `.mcp.json` 条目绝不触发环境变量展开，也绝不读取 `process.env`。独立 list 探测与发现接入点强制执行与运行时相同的准入门控。
 
 ## 设计方案与范围边界
 
@@ -37,8 +37,8 @@
      - 绝不展开展示/元数据/策略字段（`description`、`extensionName`、`scope`、`includeTools`、`excludeTools`、`trust` 等），且绝不原地修改输入对象或其嵌套数组/映射。OAuth 凭据/端点字段（`oauth.clientId`、`clientSecret`、`tokenUrl` 等）与 `targetAudience`/`targetServiceAccount` 同样属执行配置，但其展开**刻意延后**到独立的 oauth-\* 工作流；此处不展开，也不将其归类为元数据。
 2. **审批后展开接入点（位于连接池指纹计算与传输建连之前）**：
    - `McpClientManager.getEffectiveMcpServers()`（`packages/core/src/tools/mcp-client-manager.ts`）：在目录非未信任前提下，对已审批且未禁用的 `scope === 'project'` 条目应用 `resolveProjectMcpServerEnvVars()`，顺序位于 `populateMcpServerCommand()`、`connectionIdOf()`/`fingerprint()` 与 `createTransport()` 之前。全部门控均读取 `this.cliConfig`（与提供 `getMcpServers()` 的是同一对象），不存在不可达的双配置分支。因此不同环境变量值（如 `MY_TOKEN=a` 与 `MY_TOKEN=b`）自动生成不同池化键，不会错误共享连接；且先于 `populateMcpServerCommand()` 执行可避免误展开工作目录路径 `targetDir` 中可能出现的字面量 `${...}`。展开后的配置流向所有下游消费方（传输、池化键、OAuth set/clear），使 `oauthRecoveryKey`（由 `httpUrl`/`url` 派生）保持一致；绝不在这些消费方之间混用原始与展开后的配置。
-   - `connectAndDiscover()`（`packages/core/src/tools/mcp-client.ts`）：在入口先执行 `cliConfig.isMcpServerPendingApproval?.(mcpServerName)` 门控（未审批直接返回），再对目录非未信任的 `scope === 'project'` 条目展开环境变量，随后传给 `connectToMcpServer()`。
-   - `qwen mcp list`（`packages/cli/src/commands/mcp/list.ts`）：先基于原始未展开模板生成终端展示文本与审批状态检查，仅在 `state === 'approved'` **且**运行时准入门控通过后，才展开 `scope === 'project'` 配置用于连接探测。由于审批只按项目根目录 + 配置哈希记录、与信任无关，「先批准、后撤销信任」（或同路径重新克隆的未信任目录）会保留审批；因此探测还会跳过未信任目录中的受门控服务、命中 `mcp.excluded` 的服务、以及不在 `mcp.allowed` 列表中的服务（镜像 `mcp reconnect`），绝不为运行时本身拒绝的服务读取 `process.env` 或建连。
+   - `discoverMcpTools()` / `connectAndDiscover()`（`packages/core/src/tools/mcp-client.ts`）：独立编排入口 `discoverMcpTools()` 在 `populateMcpServerCommand()` 写入默认 `cwd` **之前**，对已审批且未禁用、目录非未信任的 `scope === 'project'` 条目展开，镜像 `getEffectiveMcpServers()`，使工作区 `targetDir` 中的字面量 `${...}` 绝不被展开进子进程 `cwd`。`connectAndDiscover()` 保留 `isMcpServerPendingApproval` 门控并接收已展开的配置，将其传给所有下游消费方（连接、发现、OAuth set/clear）。
+   - `qwen mcp list`（`packages/cli/src/commands/mcp/list.ts`）：先基于原始未展开模板生成终端展示文本与审批状态检查，仅在 `state === 'approved'` **且**运行时准入门控通过后，才展开 `scope === 'project'` 配置用于连接探测。由于审批只按项目根目录 + 配置哈希记录、与信任无关，「先批准、后撤销信任」（或同路径重新克隆的未信任目录）会保留审批；因此探测还会跳过未信任目录中的受门控服务、安全模式（`QWEN_CODE_SAFE_MODE`）下的受门控服务、命中 `mcp.excluded` 的服务、以及不在 `mcp.allowed` 列表中的服务（镜像 `mcp reconnect`），绝不为运行时本身拒绝的服务读取 `process.env` 或建连。顶层 `--mcp-config` 服务非受门控作用域，在安全模式下保留。
 
 ### 不在本期范围
 
@@ -59,7 +59,7 @@
 
 ## 验证与验收标准
 
-1. 单元测试钉住 `${VAR}` 与 `${VAR:-default}`（已定义、空串、未定义、含 `:`/`:-`/空的默认值、含 `$&`/`$$` 替换元字符的变量值、单遍非递归、裸 `$VAR`/`%VAR%`、非法变量名、原型链键名）、内部密钥与会话 ID 屏蔽（含 `:-default`）、字段白名单（`description` 原样保留）、不原地修改以及非 `project` 作用域直通。
-2. 真实本地 HTTP 与 stdio MCP 传输测试验证展开后的 `headers`、`httpUrl`/`url`、`command`、`args`、`cwd` 与 `env` 真实送达服务端进程/端点。
+1. 单元测试钉住 `${VAR}` 与 `${VAR:-default}`（已定义、空串、未定义、含 `:`/`:-`/空的默认值、含 `$&`/`$$` 替换元字符的变量值、单遍非递归、裸 `$VAR`/`%VAR%`、非法变量名、原型链键名）、括号配平扫描（默认值中任意位置含嵌套 `${...}`——包括其后仍有内容——以及含字面花括号的默认值，均整体保留/干净解析）、内部密钥与会话 ID 屏蔽（含 `:-default`）、字段白名单（`description` 原样保留）、不原地修改以及非 `project` 作用域直通。
+2. 真实本地 Streamable HTTP（`httpUrl`）与 stdio MCP 传输测试验证展开后的 `headers`、`httpUrl`、`command`、`args`、`cwd` 与 `env` 真实送达服务端进程/端点，覆盖 manager 与独立 `discoverMcpTools` 两条路径（含字面量 `${...}` 的 `targetDir` 被写入默认 `cwd` 时不被展开）。SSE 分支（`url`）由同一解析器展开并由 `createTransport` 的 SSE 分支读取，但本 PR 未对其单独做传输测试。
 3. 审批稳定性测试验证同一 `.mcp.json` 在环境变量值切换前后 `getMcpApprovalState()` 始终保持 `'approved'`，修改 `.mcp.json` 原文后立即回到 `'pending'`。
-4. 安全负例测试验证未审批 `.mcp.json` 绝不读取 `process.env`，`qwen mcp list` 打印占位符而非展开后的明文秘密、并对未信任/被排除/不在允许列表的项目服务不展开不连接，嵌套占位符默认值整体原样保留，且同一 `.mcp.json` 在不同环境变量值下 `connectionIdOf()` 产出不同池化键。
+4. 安全负例测试验证未审批 `.mcp.json` 绝不读取 `process.env`，`qwen mcp list` 打印占位符而非展开后的明文秘密、并对未信任/安全模式/被排除/不在允许列表的项目服务不展开不连接，嵌套占位符默认值整体原样保留，且同一 `.mcp.json` 在不同环境变量值下 `connectionIdOf()` 产出不同池化键。

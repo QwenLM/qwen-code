@@ -1456,6 +1456,30 @@ export async function discoverMcpTools(
 ): Promise<void> {
   mcpDiscoveryState = MCPDiscoveryState.IN_PROGRESS;
   try {
+    // Expand approved project configs BEFORE populateMcpServerCommand stamps a
+    // default cwd, so a literal ${...} inside the workspace targetDir is never
+    // expanded into the child's cwd (mirrors McpClientManager.getEffectiveMcpServers).
+    // Gate on trust/approval/disabled exactly as the manager does; the stamped
+    // cwd is added after expansion and is therefore never re-expanded.
+    if (cliConfig.isTrustedFolder?.() !== false) {
+      let changed = false;
+      const entries: Array<[string, MCPServerConfig]> = [];
+      for (const [name, cfg] of Object.entries(mcpServers)) {
+        if (
+          cfg.scope === 'project' &&
+          !cliConfig.isMcpServerPendingApproval?.(name) &&
+          !cliConfig.isMcpServerDisabled?.(name)
+        ) {
+          const expanded = resolveProjectMcpServerEnvVars(cfg);
+          if (expanded !== cfg) changed = true;
+          entries.push([name, expanded]);
+        } else {
+          entries.push([name, cfg]);
+        }
+      }
+      if (changed) mcpServers = Object.fromEntries(entries);
+    }
+
     mcpServers = populateMcpServerCommand(
       mcpServers,
       mcpServerCommand,
@@ -1548,15 +1572,14 @@ export async function connectAndDiscover(
     return;
   }
 
-  // Expand only after the approval gate. Pass the expanded config to EVERY
-  // downstream consumer (connect, discovery, OAuth set/clear): oauthRecoveryKey
-  // is derived from httpUrl/url, so mixing raw and expanded configs across
-  // set/clear would silently fail to clear the OAuth marker.
-  const effectiveServerConfig =
-    mcpServerConfig.scope === 'project' &&
-    cliConfig.isTrustedFolder?.() !== false
-      ? resolveProjectMcpServerEnvVars(mcpServerConfig)
-      : mcpServerConfig;
+  // Expansion happens in discoverMcpTools BEFORE populateMcpServerCommand stamps
+  // a default cwd, so a literal ${...} inside the workspace targetDir is never
+  // expanded into the child's cwd. This function receives the already-expanded
+  // config and passes it to EVERY downstream consumer (connect, discovery, OAuth
+  // set/clear): oauthRecoveryKey is derived from httpUrl/url, so mixing raw and
+  // expanded configs across set/clear would silently fail to clear the OAuth
+  // marker.
+  const effectiveServerConfig = mcpServerConfig;
 
   updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTING);
 

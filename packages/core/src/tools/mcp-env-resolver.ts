@@ -7,7 +7,6 @@
 import type { MCPServerConfig } from '../config/mcp-server-config.js';
 import { isInternalSecretEnvVar } from '../utils/sanitize-child-env.js';
 
-const MCP_ENV_VAR_PATTERN = /\$\{([^}]+)\}/g;
 const VALID_ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function isBlockedMcpEnvVar(varName: string): boolean {
@@ -17,6 +16,44 @@ function isBlockedMcpEnvVar(varName: string): boolean {
     upper === 'QWEN_CODE_SESSION_ID' ||
     isInternalSecretEnvVar(varName)
   );
+}
+
+/**
+ * Resolves one balanced `${...}` slice. `content` is the text between `${` and
+ * its matching `}`; `whole` is the full `${...}` slice. Unsupported shapes
+ * (nested placeholders, invalid/blocked names) are returned verbatim as `whole`
+ * so they stay intact by construction rather than being truncated.
+ */
+function expandOnePlaceholder(
+  content: string,
+  whole: string,
+  sourceEnv: NodeJS.ProcessEnv,
+): string {
+  // A default that opens another placeholder is unsupported: keep the whole
+  // slice verbatim (single-pass, no recursion).
+  if (content.includes('${')) {
+    return whole;
+  }
+
+  const sepIdx = content.indexOf(':-');
+  const hasDefault = sepIdx !== -1;
+  const varName = hasDefault ? content.slice(0, sepIdx) : content;
+
+  if (!VALID_ENV_VAR_NAME.test(varName) || isBlockedMcpEnvVar(varName)) {
+    return whole;
+  }
+
+  const envValue = Object.prototype.hasOwnProperty.call(sourceEnv, varName)
+    ? sourceEnv[varName]
+    : undefined;
+
+  if (hasDefault) {
+    return typeof envValue === 'string' && envValue !== ''
+      ? envValue
+      : content.slice(sepIdx + 2);
+  }
+
+  return typeof envValue === 'string' ? envValue : whole;
 }
 
 /**
@@ -35,6 +72,10 @@ function isBlockedMcpEnvVar(varName: string): boolean {
  *   or substituted even when `:-default` is supplied; their literal placeholder
  *   is preserved intact.
  * - Single-pass only: expanded values and defaults are never re-expanded.
+ * - Placeholders are located by a brace-balanced scan (not a `[^}]+` regex), so
+ *   a default containing literal braces (`${CFG:-{"mode":"strict"}}`) resolves
+ *   cleanly and any unsupported shape (e.g. a nested `${...}` anywhere in the
+ *   default) is preserved whole instead of leaking a stray brace.
  */
 export function expandMcpEnvString(
   value: string,
@@ -45,35 +86,37 @@ export function expandMcpEnvString(
   }
 
   const sourceEnv = env ?? process.env;
-  return value.replace(MCP_ENV_VAR_PATTERN, (match, varContent: string) => {
-    const sepIdx = varContent.indexOf(':-');
-    const hasDefault = sepIdx !== -1;
-    const varName = hasDefault ? varContent.slice(0, sepIdx) : varContent;
+  let result = '';
+  let i = 0;
+  while (i < value.length) {
+    const start = value.indexOf('${', i);
+    if (start === -1) {
+      result += value.slice(i);
+      break;
+    }
+    result += value.slice(i, start);
 
-    // The pattern stops at the first '}', so a default that opens another
-    // placeholder (`${A:-${B}}`) would be truncated and leak the outer brace
-    // into the value. Such nested defaults are unsupported: preserve the whole
-    // `${...}` verbatim instead of corrupting it (single-pass, no recursion).
-    if (varContent.includes('${')) {
-      return match;
+    // Walk from the opening `${` to its matching `}`, counting nested braces.
+    let depth = 1;
+    let j = start + 2;
+    while (j < value.length && depth > 0) {
+      const ch = value[j];
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+      j++;
+    }
+    if (depth !== 0) {
+      // Unclosed placeholder: preserve the remainder verbatim.
+      result += value.slice(start);
+      break;
     }
 
-    if (!VALID_ENV_VAR_NAME.test(varName) || isBlockedMcpEnvVar(varName)) {
-      return match;
-    }
-
-    const envValue = Object.prototype.hasOwnProperty.call(sourceEnv, varName)
-      ? sourceEnv[varName]
-      : undefined;
-
-    if (hasDefault) {
-      return typeof envValue === 'string' && envValue !== ''
-        ? envValue
-        : varContent.slice(sepIdx + 2);
-    }
-
-    return typeof envValue === 'string' ? envValue : match;
-  });
+    const whole = value.slice(start, j);
+    const content = value.slice(start + 2, j - 1);
+    result += expandOnePlaceholder(content, whole, sourceEnv);
+    i = j;
+  }
+  return result;
 }
 
 function expandStringRecord(
