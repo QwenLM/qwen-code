@@ -1,4 +1,4 @@
-import { triggerBlobDownload } from '../artifacts/artifactUtils';
+import { triggerBlobDownload } from '../artifacts/artifact-download-utils';
 import type {
   ManagedArtifact,
   ManagedArtifactSave,

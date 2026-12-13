@@ -1,13 +1,9 @@
-export type SnapshotContentReader = (
-  sessionId: string,
-  artifactId: string,
-  signal?: AbortSignal,
-) => Promise<string>;
+const NOOP_DOWNLOAD = async () => {};
 
-export function useTurnOutputSnapshotReader(): undefined {
-  return undefined;
-}
-
-export function useArtifactSnapshotDownload(): undefined {
-  return undefined;
+export function useArtifactCardDownload() {
+  return {
+    downloadable: false,
+    downloading: false,
+    handleDownload: NOOP_DOWNLOAD,
+  };
 }

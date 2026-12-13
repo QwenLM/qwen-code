@@ -5,24 +5,14 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall } from '../../adapters/types';
 import { DownloadIcon, EyeIcon, SquareArrowOutUpRightIcon } from 'lucide-react';
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
-import { extractErrorDetail } from '../../utils/errorDetail';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
 import { describeCron } from '../dialogs/scheduledTasksSchedule';
 import {
   artifactDisplayName,
   formatArtifactSize,
-  downloadWorkspaceFile,
   getArtifactImageMimeType,
   getArtifactTypeLabel,
   getImageMimeTypeFromPath,
@@ -30,11 +20,7 @@ import {
   normalizeArtifactMimeType,
   stripWorkspacePath,
 } from './artifactUtils';
-import {
-  useArtifactSnapshotDownload,
-  useTurnOutputSnapshotReader,
-  type SnapshotContentReader,
-} from './turn-output-snapshot-download';
+import { useArtifactCardDownload } from './turn-output-snapshot-download';
 import { LineStats, sumLineStats } from './LineStats';
 import { ArtifactIcon } from './ArtifactIcon';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
@@ -230,11 +216,6 @@ function TurnOutputsComponent({
   );
   const workspaceActions = workspaceTarget?.actions;
   const workspaceId = workspaceTarget?.workspaceId;
-  const readSnapshotContent = useTurnOutputSnapshotReader(
-    workspace,
-    workspaceCwd,
-    workspaceTarget,
-  );
   const [showAllChanges, setShowAllChanges] = useState(false);
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
   const openArtifact = useCallback(
@@ -439,7 +420,6 @@ function TurnOutputsComponent({
             workspaceCwd={workspaceCwd}
             externalUrl={externalUrl}
             workspaceActions={workspaceActions}
-            readSnapshotContent={readSnapshotContent}
             onOpenArtifact={
               onOpenRequest || onOpenArtifact ? openArtifact : undefined
             }
@@ -483,7 +463,6 @@ interface ArtifactCardProps {
   workspaceCwd?: string;
   externalUrl?: string;
   workspaceActions?: ArtifactWorkspaceActions;
-  readSnapshotContent?: SnapshotContentReader;
   onOpenArtifact?: (artifact: DaemonSessionArtifact) => void;
   onError?: (error: unknown, fallback: string) => void;
 }
@@ -495,7 +474,6 @@ const ArtifactCard = memo(function ArtifactCard({
   workspaceCwd,
   externalUrl,
   workspaceActions,
-  readSnapshotContent,
   onOpenArtifact,
   onError,
 }: ArtifactCardProps) {
@@ -504,78 +482,24 @@ const ArtifactCard = memo(function ArtifactCard({
     useWebShellCustomization();
   const renderActions = artifactCustomization?.renderActions;
   const openExternalLink = useExternalLinkOpener();
-  const [downloading, setDownloading] = useState(false);
-  const downloadingRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    // StrictMode replays setup -> cleanup -> setup without re-running useRef's
-    // initializer, so restore the flag or every download looks cancelled.
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const { downloadable, downloading, handleDownload } = useArtifactCardDownload(
+    {
+      artifact,
+      sourceSessionId,
+      workspaceCwd,
+      workspaceActions,
+      t,
+      onError,
+    },
+  );
   const size = formatArtifactSize(artifact.sizeBytes);
   const blockedReason = getWorkspaceArtifactOpenBlockReason(artifact, t);
   const displayName = artifactDisplayName(artifact);
-  const snapshotDownload = useArtifactSnapshotDownload({
-    artifact,
-    sourceSessionId,
-    readSnapshotContent,
-    t,
-    onError,
-  });
-  const downloadable =
-    (canDownloadArtifact(artifact) && Boolean(workspaceActions)) ||
-    Boolean(snapshotDownload);
   const canOpenInternal =
     !externalUrl &&
     Boolean(onOpenArtifact) &&
     canOpenWorkspaceArtifact(artifact);
   const canOpen = Boolean(externalUrl) || canOpenInternal;
-  const handleDownload = useCallback(async () => {
-    if (downloadingRef.current) return;
-    if (workspaceActions && canDownloadArtifact(artifact)) {
-      downloadingRef.current = true;
-      setDownloading(true);
-      try {
-        await downloadWorkspaceFile(
-          workspaceActions,
-          artifact.workspacePath,
-          artifact.mimeType,
-          () => !mountedRef.current,
-        );
-      } catch (error) {
-        if (!mountedRef.current) return;
-        const message = t('common.downloadFailed', {
-          message: extractErrorDetail(error),
-        });
-        if (onError) {
-          onError(new Error(message, { cause: error }), message);
-        } else {
-          console.error(message, error);
-        }
-      } finally {
-        downloadingRef.current = false;
-        if (mountedRef.current) {
-          setDownloading(false);
-        }
-      }
-      return;
-    }
-    if (snapshotDownload) {
-      downloadingRef.current = true;
-      setDownloading(true);
-      try {
-        await snapshotDownload();
-      } finally {
-        downloadingRef.current = false;
-        if (mountedRef.current) {
-          setDownloading(false);
-        }
-      }
-    }
-  }, [artifact, onError, snapshotDownload, t, workspaceActions]);
   const handleOpen = useCallback(() => {
     if (externalUrl) {
       if (
@@ -891,16 +815,6 @@ export function isRenderedFilePath(value: string) {
 
 export function isDownloadableReviewFilePath(value: string) {
   return /\.(?:html?|md|markdown)$/i.test(value);
-}
-
-function canDownloadArtifact(
-  artifact: DaemonSessionArtifact,
-): artifact is DaemonSessionArtifact & { workspacePath: string } {
-  return (
-    artifact.storage === 'workspace' &&
-    (artifact.status === 'available' || artifact.status === 'changed') &&
-    Boolean(artifact.workspacePath)
-  );
 }
 
 export function canOpenWorkspaceArtifact(

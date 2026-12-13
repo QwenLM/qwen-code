@@ -298,4 +298,93 @@ describe('browser artifact saving', () => {
     expect(capability).toBeDefined();
     expect(capability?.maxBytes).toBeUndefined();
   });
+
+  it('sanitizes unsafe id and stream_role characters in both picker and Blob fallback filenames', async () => {
+    const unsafeArtifact = {
+      ...artifact,
+      id: '../art 1:bad/path',
+      stream_role: 'std/out' as typeof artifact.stream_role,
+    };
+
+    const showSaveFilePicker = vi.fn().mockResolvedValue({
+      createWritable: async () => new WritableStream<Uint8Array>(),
+    });
+    Object.defineProperty(window, 'showSaveFilePicker', {
+      configurable: true,
+      value: showSaveFilePicker,
+    });
+    await resolveBrowserArtifactSave()!.save(unsafeArtifact, {
+      openStream: async () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('hello'));
+            controller.close();
+          },
+        }),
+    });
+    expect(showSaveFilePicker).toHaveBeenCalledWith({
+      suggestedName: 'std_out-___art_1_bad_path.log',
+    });
+
+    Reflect.deleteProperty(window, 'showSaveFilePicker');
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn(() => 'blob:sanitized'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    const downloads: string[] = [];
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    try {
+      await resolveBrowserArtifactSave()!.save(unsafeArtifact, {
+        openStream: async () =>
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('hello'));
+              controller.close();
+            },
+          }),
+      });
+      expect(downloads).toEqual(['std_out-___art_1_bad_path.log']);
+    } finally {
+      anchorClick.mockRestore();
+    }
+  });
+
+  it('rejects negative and non-integer byte_length before opening any stream in Blob fallback', async () => {
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    const openStream = vi.fn(
+      async () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.close();
+          },
+        }),
+    );
+    const capability = resolveBrowserArtifactSave()!;
+
+    for (const invalidLength of [
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      await expect(
+        capability.save(
+          { ...artifact, byte_length: invalidLength },
+          { openStream },
+        ),
+      ).rejects.toThrow('Artifact byte identity is invalid');
+    }
+    expect(openStream).not.toHaveBeenCalled();
+  });
 });

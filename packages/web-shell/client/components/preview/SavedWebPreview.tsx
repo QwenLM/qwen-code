@@ -7,11 +7,13 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import {
+  savedWebPreviewFilename,
+  triggerBlobDownload,
+} from '../artifacts/artifact-download-utils';
+import {
   artifactPreviewDocument,
   isArtifactSnapshotUnavailableError,
   isSessionNotFoundArtifactError,
-  savedWebPreviewFilename,
-  triggerBlobDownload,
 } from '../artifacts/artifactUtils';
 import { Button } from '../ui/button';
 
