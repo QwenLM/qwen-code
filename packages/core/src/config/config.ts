@@ -3404,7 +3404,10 @@ export class Config {
     this.plansDirectoryConfigured = Boolean(params.plansDirectory?.trim());
     this.todosDirectoryConfigured = Boolean(params.todosDirectory?.trim());
     this.todosAnchorTargetDir = workspaceAnchorDir;
-    this.todosDir = Storage.getTodosDir(workspaceAnchorDir, params.todosDirectory);
+    this.todosDir = Storage.getTodosDir(
+      workspaceAnchorDir,
+      params.todosDirectory,
+    );
     this.plansDir = Storage.getPlansDir(
       workspaceAnchorDir,
       params.plansDirectory,
