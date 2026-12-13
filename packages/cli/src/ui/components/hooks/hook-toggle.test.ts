@@ -138,6 +138,36 @@ describe('toggleHookFromDialog', () => {
     expect(reload).toHaveBeenCalledOnce();
   });
 
+  it('reports a system disable the reload just read instead of claiming an enable', async () => {
+    writeDisabledEntries(settings, SettingScope.User, [key]);
+    // The administrator file gains the entry after the session loaded it; only
+    // the reload below re-reads that scope.
+    fixture.writeSystem({ hooks: { disabled: [key] } });
+    const notice = await toggleHookFromDialog(config(), settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toContain('Still disabled by hooks.disabled in: system.');
+    expect(notice).not.toContain('Hook enabled in');
+  });
+
+  it('reports an enable when the reload reads an administrator removal', async () => {
+    fixture.writeSystem({ hooks: { disabled: [key] } });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    writeDisabledEntries(settings, SettingScope.User, [key]);
+    // The administrator removes the entry on disk; the in-memory view still
+    // names it until the reload re-reads the system scope.
+    fixture.writeSystem({});
+    const notice = await toggleHookFromDialog(config(), settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toBe('Hook enabled in user settings.');
+  });
+
   it('reports a persisted write when scope readback fails', async () => {
     const readback = vi
       .spyOn(settings, 'reloadScopesFromDiskAtomically')

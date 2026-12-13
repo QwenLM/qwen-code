@@ -158,14 +158,9 @@ export async function toggleHookFromDialog(
     const before = scopes.map((scope) =>
       JSON.stringify(readRawDisabledEntries(settings, scope)),
     );
-    const disabled = toggleHookDisabled(
-      settings,
-      targetIdentity,
-      additionalTargets,
-      (scope) => {
-        savedScopes.add(scope);
-      },
-    );
+    toggleHookDisabled(settings, targetIdentity, additionalTargets, (scope) => {
+      savedScopes.add(scope);
+    });
     const changedScopes = scopes.filter(
       (scope, index) =>
         JSON.stringify(readRawDisabledEntries(settings, scope)) !==
@@ -192,7 +187,10 @@ export async function toggleHookFromDialog(
     if (settings.merged.disableAllHooks === true) {
       return t('All hooks are disabled by disableAllHooks.');
     }
-    if (!disabled) {
+    // Recompute after the reload: it re-reads the administrator-owned scopes
+    // too, so the pre-write boolean can name the opposite of the real state.
+    const remaining = scopesStillDisabling(settings, targetIdentity);
+    if (remaining.length === 0) {
       if (target.configDisabled) {
         // Same scope-aware wording as the pre-toggle notice: an extension
         // hook's enabled:false lives in the extension hooks file.
@@ -208,7 +206,6 @@ export async function toggleHookFromDialog(
         scopes: scopeNames,
       });
     }
-    const remaining = scopesStillDisabling(settings, targetIdentity);
     const remainingMessage = t(
       'Still disabled by hooks.disabled in: {{scopes}}.',
       {
