@@ -207,6 +207,40 @@ describe('useSessionTree search-forced expansion', () => {
     expect(toggle('parent-2').getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('keeps a stored parent collapsed when the active child is filtered out of search', () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render([parent, childB], true, 'child-a');
+    expect(container.querySelector('[data-row="child-b"]')).not.toBeNull();
+
+    act(() => toggle('parent').click());
+    expect(container.querySelector('[data-row="child-b"]')).toBeNull();
+
+    render([parent, childA, childB], false, 'child-a');
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    expect(toggle('parent').getAttribute('aria-expanded')).toBe('false');
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+  });
+
+  it('keeps both simultaneous search dismissals when one parent is re-expanded', () => {
+    const otherParent = makeSession('other-parent');
+    const otherChild = makeSession('other-child', {
+      parentSessionId: 'other-parent',
+    });
+    render([parent, otherParent, childA, otherChild], true);
+
+    expect(container.querySelector('[data-row="other-parent"]')).not.toBeNull();
+    act(() => toggle('parent').click());
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    act(() => toggle('other-parent').click());
+    expect(container.querySelector('[data-row="other-child"]')).toBeNull();
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+
+    act(() => toggle('parent').click());
+    expect(container.querySelector('[data-row="child-a"]')).not.toBeNull();
+    expect(container.querySelector('[data-row="other-child"]')).toBeNull();
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual(['parent']);
+  });
+
   it('lets the active child re-expand once the search ends instead of inheriting a session-scoped dismissal', () => {
     // The collapsed parent is the active session's own parent. A click under
     // search must record only the search dismissal, so the automatic parent

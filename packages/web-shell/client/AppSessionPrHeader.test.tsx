@@ -243,15 +243,15 @@ describe('App conversation header PR entry', () => {
 
     // Custom renderChatHeader receives sessionPrs and onRefreshSessionPrs only
     // when `sessionPr` is enabled in header.items.
-    const renderChatHeader = vi.fn(() => <header>Custom</header>);
+    const renderChatHeader = vi.fn((_info: ChatHeaderRenderInfo) => (
+      <header>Custom</header>
+    ));
     const custom = renderApp({
       header: { items: ['title', 'sessionPr'] },
       renderChatHeader,
     });
     await flush();
-    const info = renderChatHeader.mock.lastCall?.[0] as
-      | ChatHeaderRenderInfo
-      | undefined;
+    const info = renderChatHeader.mock.lastCall?.[0];
     expect(info?.sessionPrs).toEqual([boundPr]);
     expect(typeof info?.onRefreshSessionPrs).toBe('function');
     custom.unmount();
@@ -262,9 +262,7 @@ describe('App conversation header PR entry', () => {
       renderChatHeader,
     });
     await flush();
-    const excludedInfo = renderChatHeader.mock.lastCall?.[0] as
-      | ChatHeaderRenderInfo
-      | undefined;
+    const excludedInfo = renderChatHeader.mock.lastCall?.[0];
     expect(excludedInfo?.sessionPrs).toBeUndefined();
     expect(excludedInfo?.onRefreshSessionPrs).toBeUndefined();
     customExcluded.unmount();

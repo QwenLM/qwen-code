@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import type { WorkspaceLiveStateCoverage } from '../../session-catalog/session-catalog-hooks';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import {
+  createSidebarMocks,
+  DAEMON_APPROVAL_MODES,
+  installSidebarDomShims,
+  sidebarSessionPage,
+  useResolvedWebShellSessions,
+  type SidebarConnectionCapabilities,
+  useSidebarSessionCatalogQuery,
+} from '../../test/sidebarHarness';
+import { resolveParentNavigationWorkspaceFacts } from './SessionTreeControls';
+
+// Keep the original helper. Only record the caller-provided workspace facts.
+vi.mock('./SessionTreeControls', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./SessionTreeControls')>();
+  return {
+    ...actual,
+    resolveParentNavigationWorkspaceFacts: vi.fn(
+      actual.resolveParentNavigationWorkspaceFacts,
+    ),
+  };
+});
+
+const primary: DaemonWorkspaceCapability = {
+  id: '/tmp/project',
+  cwd: '/tmp/project',
+  primary: true,
+  trusted: true,
+};
+const live: DaemonWorkspaceCapability = {
+  id: '/tmp/live-parent',
+  cwd: '/tmp/live-parent',
+  primary: false,
+  trusted: true,
+  kind: 'live',
+};
+const scope: SidebarConnectionCapabilities = {
+  qwenCodeVersion: 'test',
+  workspaces: [primary, live],
+  workspaceCwd: primary.cwd,
+  features: [],
+};
+const emptyLiveStateCoverage: WorkspaceLiveStateCoverage = {
+  version: 0,
+  isEnabled: () => false,
+  getUserCount: () => 0,
+};
+const mocks = createSidebarMocks({
+  workspaceCapabilities: scope,
+  searchWorkspaceSessions: true,
+});
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  DAEMON_APPROVAL_MODES,
+  useConnection: () => mocks.connection,
+  useActions: () => mocks.actions,
+  useWorkspace: () => mocks.workspace,
+  useWorkspaceActions: () => mocks.workspaceActions,
+  useChannels: () => mocks.channels,
+  useSessions: (options?: { archiveState?: string; group?: string }) =>
+    sidebarSessionPage(mocks, options),
+  useStatusReport: () => ({ report: { full: { sessions: [] } } }),
+}));
+
+vi.mock('../../session-catalog/session-catalog-hooks', () => ({
+  useWorkspaceLiveStateCoverage: () => emptyLiveStateCoverage,
+  useWebShellSessions: (options?: {
+    enabled?: boolean;
+    archiveState?: string;
+    group?: string;
+  }) => useResolvedWebShellSessions(mocks, options),
+  useSessionCatalogController: () => ({
+    refreshQueries: mocks.refreshSessionCatalogQueries,
+    invalidateWorkspace: vi.fn(),
+    refreshWorkspace: vi.fn(),
+    renamed: vi.fn(),
+    toggleSessionPinned: vi.fn(),
+  }),
+  useSessionCatalogPolling: () => undefined,
+  useSessionCatalogQueries: mocks.useSessionCatalogQueries,
+  useSessionCatalogQuery: (
+    client: typeof mocks.workspace.client,
+    query: { workspaceCwd: string; options?: Record<string, unknown> },
+    options: { autoLoad?: boolean; enabled?: boolean },
+  ) => useSidebarSessionCatalogQuery(client, query, options),
+}));
+
+const { WebShellSidebar } = await import('./WebShellSidebar');
+const { SessionOverviewPanel } = await import('../SessionOverviewPanel');
+
+let root: Root;
+let container: HTMLDivElement;
+
+function mount(element: React.ReactNode): void {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <WebShellPortalRootContext.Provider value={null}>
+          {element}
+        </WebShellPortalRootContext.Provider>
+      </I18nProvider>,
+    );
+  });
+}
+
+function expectLiveDelegation(): void {
+  const helper = vi.mocked(resolveParentNavigationWorkspaceFacts);
+  const callIndex = helper.mock.calls.findIndex(
+    ([options]) =>
+      options.workspaces?.includes(live) &&
+      options.workspaceCapabilities?.workspaces?.includes(live),
+  );
+  expect(callIndex).toBeGreaterThanOrEqual(0);
+  expect(helper.mock.results[callIndex]?.value).toMatchObject({
+    workspaceCatalogAdvertised: true,
+    primaryWorkspaceCwd: primary.cwd,
+  });
+}
+
+beforeEach(() => {
+  installSidebarDomShims();
+  vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
+  mocks.connection.workspaceCwd = primary.cwd;
+  mocks.connection.sessionId = 'session-current';
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  window.localStorage.clear();
+});
+
+describe('parent-navigation caller delegation', () => {
+  it('passes the complete workspace facts from the real sidebar to the helper', async () => {
+    mocks.connection.capabilities = undefined;
+    vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
+    mount(
+      <WebShellSidebar
+        collapsed={false}
+        onCollapsedChange={() => {}}
+        onOpenSettings={() => {}}
+        onOpenDaemonStatus={() => {}}
+        onOpenScheduledTasks={() => {}}
+        onOpenGoals={() => {}}
+        onOpenPlugins={() => {}}
+        onOpenChannels={() => {}}
+        onOpenWorkflows={() => {}}
+        theme="dark"
+        onThemeChange={() => {}}
+        onOpenSessions={() => {}}
+        onOpenSplitView={() => {}}
+        onNewSession={() => false}
+        onLoadSession={mocks.loadSession}
+        onError={() => {}}
+      />,
+    );
+    await vi.waitFor(expectLiveDelegation);
+  });
+
+  it('passes the complete workspace facts from the real overview to the helper', async () => {
+    mocks.connection.capabilities = scope;
+    vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
+    mount(<SessionOverviewPanel onOpenSession={() => {}} />);
+    await vi.waitFor(expectLiveDelegation);
+  });
+});

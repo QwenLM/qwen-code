@@ -131,12 +131,12 @@ export function useSessionTree(
         !isSearchDismissed && searchForced.parentIds.has(parentId);
       if (isStored || isAutoExpanded || isSearchForced) {
         if (
-          (!isSearchForced || isStored) &&
           activeSessionId &&
-          activeChildParentId === parentId
+          (isStored || (!isSearchForced && activeChildParentId === parentId))
         ) {
-          // Search-only expansion returns on its own, but removing a stored
-          // expansion preserves the collapse for the active child too.
+          // A stored collapse keeps its intent even when the active child
+          // leaves the hit set. An unstored search-forced parent still
+          // recovers its automatic expansion after search ends.
           setDismissedAutoExpand({ sessionId: activeSessionId, parentId });
         }
         if (isSearchForced) {

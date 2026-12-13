@@ -93,11 +93,14 @@ current hit set only: for a parent that is not already stored-expanded, the
 parent is re-forced open when the hit set changes and the dismissal expires
 with the search, and a collapse-intent click never _adds_ the parent to the
 stored set. A parent already stored-expanded loses that stored entry and stays
-collapsed after the search ends, including when its own child is open. Only a
-parent that was not stored-expanded — including the open child's own parent —
-is freed from suppression: its search dismissal expires with the hit set, and
-it expands again when the search clears, because that click never records the
-session-level auto-expand dismissal.
+collapsed after the search ends, including when its own child is open but
+filtered out of the search hit set. That manual collapse also suppresses the
+active child's automatic expansion until the active session changes. A
+search-only collapse of an unstored parent does not create that session-level
+dismissal: it expires when the hit set changes or the search ends. If the open
+child and its parent are present in the unfiltered tree, automatic expansion
+can then return; other unstored parents return to their normal collapsed
+state.
 
 The main sidebar's session search currently lives in its own dialog and no
 production host passes `searchQuery` to `WorkspaceSection`, so this search-state
@@ -283,8 +286,15 @@ an exact count if the daemon ever exposes a child total per summary.
   It computes `catalog advertised` and `primaryWorkspaceCwd` from the full
   workspace list (including `kind: 'live'` entries), workspace/connection
   capabilities, and the connected cwd; the chat header, sidebar, and overview
-  panel all call it. Reintroducing a private derivation at any caller must
-  turn a unit test red.
+  panel all call it. Each caller has a real-mount test that wraps, rather than
+  stubs, this helper; replacing a caller with a private derivation must turn
+  that caller's test red. The `tsconfig.type-tests.json` project explicitly
+  includes the Sidebar/overview delegation, search-dismissal, and header-scope
+  fixtures. It deliberately excludes `AppSessionPrHeader.test.tsx`: importing
+  its shared `app-fixture.tsx` exposes unrelated historical transcript, model,
+  pane, and dialog mock errors outside this focused gate. The App caller's
+  evidence is its real-mount test and runtime private-derivation mutation;
+  neither is presented as full App fixture type coverage.
 
 ### Additional acceptance criteria
 
@@ -304,10 +314,10 @@ an exact count if the daemon ever exposes a child total per summary.
   for a parent that was not stored-expanded, the parent is re-forced open when
   the hit set changes and its search dismissal expires with the search. A
   parent that was already stored-expanded loses that stored entry and stays
-  collapsed after the search ends, including when its child is open. If the
-  open child's parent was not stored-expanded, its automatic expansion returns
-  when the search clears rather than inheriting a session-level dismissal from
-  the temporary search collapse.
+  collapsed after the search ends, including when its child is open but is not
+  in the search hit set. The search-only collapse does not become a
+  session-level dismissal; if the open child and its unstored parent are
+  present in the unfiltered tree, their automatic expansion can return.
 - With an in-preview parent expanded, select-all includes its expanded children
   and excludes the roots kept behind `Show more`.
 - Repeated cached parent lookups read zero session rows from cached pages and

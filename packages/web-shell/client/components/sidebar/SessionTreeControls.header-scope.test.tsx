@@ -319,7 +319,7 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       resolveParentNavigationWorkspaceFacts({
         workspaces: [],
         workspaceCapabilities: { workspaces: [], workspaceCwd: '/ws-caps' },
-        connectionCapabilities: { workspaces: [], workspaceCwd: '/conn-caps' },
+        connectionCapabilities: undefined,
         connectionWorkspaceCwd: '/conn',
       }),
     ).toEqual({
