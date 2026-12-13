@@ -309,7 +309,10 @@ the SDK does not infer success or transparently create a replacement.
 ID is acquired (including a definitive `invalid_client_id` create rejection).
 Once chunk mode is selected, wrap failures in `DaemonAttachmentUploadError`
 carrying the original cause, except for a definitive pre-ID `invalid_client_id`
-rejection and caller cancellation. The wrapper must not be recognized as a
+rejection, caller cancellation, or `DaemonTransportClosedError`. A closed
+client or transport stops retries and propagates the closed error directly.
+After allocation, the SDK still tries to delete the partial upload.
+The wrapper must not be recognized as a
 retryable admission error. This also covers a create endpoint returning 404
 despite the advertised capability.
 Expose the original HTTP status for diagnostics except that upload-internal 404

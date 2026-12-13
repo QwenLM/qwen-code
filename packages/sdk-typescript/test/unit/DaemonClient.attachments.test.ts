@@ -226,10 +226,17 @@ describe('session attachment chunk client', () => {
 
     const pending = upload();
     await vi.waitFor(() => expect(discoveries).toBe(1));
+    const cache = client['capabilitiesCache'];
+    const generation = cache.attachmentCapabilitiesGeneration;
+    expect(cache.attachmentCapabilitiesRequest).toBeDefined();
     client.dispose();
+    expect(cache.attachmentCapabilitiesGeneration).toBeGreaterThan(generation);
+    expect(cache.attachmentCapabilitiesRequest).toBeUndefined();
     await expect(upload()).rejects.toBeInstanceOf(DaemonTransportClosedError);
     resolveFirst(json({ features: ['session_attachment_chunk_upload'] }));
     await expect(pending).rejects.toBeInstanceOf(DaemonTransportClosedError);
+    expect(cache.attachmentCapabilities).toBeUndefined();
+    expect(cache.attachmentCapabilitiesRequest).toBeUndefined();
     await expect(upload()).rejects.toBeInstanceOf(DaemonTransportClosedError);
 
     expect(discoveries).toBe(1);

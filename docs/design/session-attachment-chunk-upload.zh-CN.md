@@ -265,8 +265,10 @@ shutdown 会关闭这些 store。
 `DaemonSessionClient.uploadAttachment()` 当前通过 `withClientIdSelfHeal()` 包裹
 整个操作。只在尚未取得分片上传 ID 前保留这种安全修复，包括创建时明确返回的
 `invalid_client_id` 拒绝。选定分片模式后，将错误包装为保留原始 cause 的
-`DaemonAttachmentUploadError`，仅明确的取得 ID 前 `invalid_client_id` 拒绝和
-调用方取消例外。包装错误不能被识别为可重试的请求准入错误。这也覆盖服务端
+`DaemonAttachmentUploadError`，但明确的取得 ID 前 `invalid_client_id` 拒绝、
+调用方取消和 `DaemonTransportClosedError` 例外。客户端或传输层关闭后停止重试，
+直接抛出关闭错误。如果已取得上传 ID，SDK 仍会尝试删除未完成的上传。
+包装错误不能被识别为可重试的请求准入错误。这也覆盖服务端
 声明了新能力、创建端点却返回 404 的情况。
 为诊断暴露原始 HTTP 状态，但上传内部的 404 不能触发 Web Shell 对旧 raw 端点
 404 的回退：它表示本次上传失败，不是附件能力不存在。必须显式测试此区别。
