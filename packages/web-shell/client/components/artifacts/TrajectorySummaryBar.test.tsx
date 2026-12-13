@@ -221,3 +221,47 @@ it('offers the way back to latest from an earlier window', async () => {
   expect(props.onReturnToLatest).toHaveBeenCalledTimes(2);
   expect(props.onRefresh).not.toHaveBeenCalled();
 });
+
+it('renders requests as not recorded when the backend never records them', async () => {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <TrajectorySummaryBar
+          summary={{
+            requestCount: 0,
+            toolCount: 1,
+            requestFailures: 0,
+            toolFailures: 0,
+            plottedCount: 0,
+            missingStartCount: 0,
+          }}
+          pill="history"
+          onPill={() => {}}
+          warnings={[]}
+          onRetry={() => {}}
+          onRefresh={() => {}}
+          onReturnToLatest={() => {}}
+          canRefresh={false}
+          history={true}
+          failuresOn={false}
+          onToggleFailures={() => {}}
+          about={{
+            pages: 1,
+            searchExcluded: 0,
+            executionsOmitted: 0,
+            executionsOutside: 0,
+          }}
+          requestStatsAvailable={false}
+        />
+      </I18nProvider>,
+    );
+  });
+  const totals = container.querySelector('[data-testid="trajectory-totals"]');
+  expect(totals?.textContent).toContain('—');
+  expect(totals?.textContent).not.toContain('0 requests');
+  act(() => root.unmount());
+  container.remove();
+});

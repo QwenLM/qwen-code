@@ -121,6 +121,27 @@ describe('ci-build-cache', () => {
     expect(changedBy('packages/cli/src/index.ts')).toEqual(['cli']);
   });
 
+  it('tracks test inputs compiled into the shared tree', () => {
+    const graph = [
+      { name: 'audio', dir: 'packages/audio-capture', deps: [] },
+      { name: 'github', dir: 'packages/channels/github', deps: [] },
+    ];
+    const changed = (path) =>
+      changedWorkspaces(
+        hashWorkspaces(graph, [{ path, blob: 'changed' }]),
+        hashWorkspaces(graph, []),
+      );
+    expect(changed('packages/audio-capture/src/platform.test.ts')).toEqual([
+      'audio',
+    ]);
+    expect(
+      changed(
+        'packages/channels/github/src/__tests__/github-adapter-fixture.ts',
+      ),
+    ).toEqual(['github']);
+    expect(changed('packages/channels/github/src/index.test.ts')).toEqual([]);
+  });
+
   it('invalidates the exported transcript CSS when Tailwind scans a changed test', () => {
     const graph = [
       { name: 'web-shell', dir: 'packages/web-shell', deps: [] },
