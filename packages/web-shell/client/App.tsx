@@ -197,6 +197,7 @@ import {
   type TranscriptViewportProps,
 } from './components/TranscriptViewport';
 import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
+import { TurnOutlineSlot } from './components/TurnOutline';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { TurnCallsProvider } from './turnCallsContext';
@@ -9833,6 +9834,7 @@ export function App({
   const footerRef = useRef<HTMLDivElement>(null);
   const appRootRef = useRef<HTMLDivElement>(null);
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
+  const [outlineSlot, setOutlineSlot] = useState<HTMLDivElement | null>(null);
   const portalRootVariableNamesRef = useRef<Set<string>>(new Set());
   const bottomPanelsRef = useRef<HTMLDivElement>(null);
   const taskActivityKey = useMemo(
@@ -28496,6 +28498,9 @@ export function App({
                       }
                     />
                   )}
+                  {chatActive && !showMissingSessionState && !renderChatHeader && (
+                    <div className="flex shrink-0 empty:hidden" ref={setOutlineSlot} />
+                  )}
                   {sessionWorkflowEnabled &&
                     (sessionWorkflowTodos.length > 0 ||
                       mainView === 'cockpit') && (
@@ -29911,6 +29916,7 @@ export function App({
                               .join(' ');
 
                             const messageListContent = (
+                              <TurnOutlineSlot.Provider value={outlineSlot}>
                               <ConversationSearch
                                 key={`${connection.workspaceCwd ?? connection.sessionContext?.kind}:${connection.sessionId}`}
                                 threshold={conversationSearchThreshold}
@@ -30065,6 +30071,7 @@ export function App({
                               />
                                 )}
                               </ConversationSearch>
+                              </TurnOutlineSlot.Provider>
                             );
                             const messageListWithTurnCalls = (
                               <TurnCallsProvider
