@@ -520,6 +520,50 @@
 
 .navigationSheet.moreMenu button {
   min-height: 44px;
+  height: auto;
+}
+
+.navigationGroup {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+
+.navigationGroup + .navigationGroup,
+.navigationSystem:has(button, .version) {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.navigationSheet .navigationGroup .footerButton {
+  flex: 1 0 max-content;
+  width: auto;
+  min-width: min(100%, max(156px, 50% - 4px));
+  max-width: 100%;
+}
+
+.navigationSheet .navigationGroup .footerButtonLabel {
+  flex-basis: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.navigationSheet button[aria-current='page'] {
+  font-weight: 600;
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.navigationSystem [data-web-shell-sidebar-collapse]::after {
+  content: attr(aria-label);
+}
+
+.navigationSheet .navIcon svg,
+.navigationSheet .collapseButton > svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.65;
 }
 
 .topRow .newChatButton {
