@@ -256,7 +256,11 @@ describe('normalizeFilePath', () => {
     // through the module export rather than os.platform.
     shellSpy = vi
       .spyOn(shellUtils, 'getShellConfiguration')
-      .mockReturnValue({ shell: 'bash' });
+      .mockReturnValue({
+        shell: 'bash',
+        executable: 'bash',
+        argsPrefix: ['-c'],
+      });
   });
   afterEach(() => {
     vi.restoreAllMocks();
