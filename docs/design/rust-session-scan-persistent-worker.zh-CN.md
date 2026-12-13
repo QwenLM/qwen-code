@@ -170,6 +170,13 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 - **CI 一致性电池**：`.github/scripts/verify-session-scan-helper-parity.cjs` 验证提交件与重建件在 `worker` 握手、`ping`/`pong`、`scan-catalog` 逐字节输出以及 `shutdown_ack` 上完全一致。
 - **TypeScript 真实子进程集成测试（`session-scanner-worker.test.ts`、`session-scanner-worker.adversarial.test.ts`）**：覆盖乱序多路复用、并发上限、`AbortSignal` 取消传播、在途崩溃自动回退 one-shot、连续崩溃指数退避与恢复、卡死 `ping` 探测强杀、旧版 exit-2 与永久 exit-126/127 识别、握手超时回退、超长请求发帧前拦截、`id: 0` 协议错误快速失败、`chunk` 后接 `ok` 畸形帧拒绝、孤立 UTF-16 代理对旁路、prompt-time 与 artifact 两条路径的流式部分崩溃 `onResult` 不重复回放、`handshake_timeout` 确切归类、空闲自动回收与懒重启、父进程 `SIGKILL` 触发 `stdin EOF` 零孤儿退出、5 分钟空闲超时下 CLI `.unref()` 零挂起退出、顶层 `await shutdownSessionScannerWorkers()` 正常结算、禁用环境变量兼容以及全部 7 个 op 的输出 parity（确定性 op 逐字节一致，多目标流式 op 逐记录一致——见「输出 parity 范围」）。
 
+### Daemon 接线与退避归类的覆盖增量
+
+后续一次增量补上两份已提交夹具，闭合沙箱验证轮报告的覆盖缺口，每份都配变异见证：
+
+- **`packages/cli/src/serve/run-qwen-serve.scanner-worker-shutdown.test.ts`**（3 条用例）驱动真实 `runQwenServe` 装配与 `ServeAppLifecycleController` 关闭路径。钉住：启动时恰好获取一次 worker 模式；daemon 关闭时释放模式引用并关停 worker；当**第一个** `addAppDrain` 回调（磁盘空间 dispose / PR watch 停止）抛错时，worker 清理仍然执行；以及仍有其他持有者占用 worker 模式时跳过关停。把两个 drain 合并回一个回调会杀掉抛错用例；去掉 `isSessionScannerWorkerEnabled()` 守卫会杀掉共享持有者用例。生命周期控制器对每个 drain 独立启动并以 `Promise.allSettled` 等待，这正是该拆分所依赖的性质。
+- **`session-scanner-worker.adversarial.test.ts`** 新增一条同 tick 兄弟请求夹具，钉住 `run()` 顶部的退避快路径。含 NUL 的二进制路径会让 `spawn()` 同步抛错，于是 `recordCrash()` 设置 `restartBlockedUntil` 时，`ensureReady()` 的启动 promise 仍在同一 tick 内结算。该 tick 内发出的第二个请求必须归类为 `backoff`；若没有外层门，`ensureReady()` 会把在途启动 promise 交给它，从而归类为 `spawn_error`。因此删除外层门会杀掉该夹具。该快路径**不是**冗余防御：只要有启动在途，它对失败原因归类就是承重的，而仅针对静默态的变异观察不到这一点。
+
 ### 真实 Daemon 集成验证
 
 `integration-tests/cli/qwen-serve-session-scan-worker.test.ts` 以隔离存储驱动真实 `qwen serve` 进程走 HTTP，并对真实进程树断言：8 路多工作区并发突发期间复用同一 worker、关闭 worker 的对照 daemon 返回逐字段一致的行且零 worker 进程、存活 worker 被 `SIGKILL` 后由 one-shot 承接冷工作区 listing、退避窗口过后以新 pid 懒重启，以及 daemon 优雅退出与被 `SIGKILL` 两条路径均零孤儿 worker。

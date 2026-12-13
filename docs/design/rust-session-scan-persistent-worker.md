@@ -318,6 +318,33 @@ read-side state into native memory without changing the transport layer:
   output parity across all 7 ops (byte-identical for the deterministic ops,
   per-record for the multi-target streaming ops — see "Output parity scope").
 
+### Daemon Wiring and Backoff Classification Coverage
+
+A later increment added two committed fixtures that close the coverage gaps
+reported by the sandbox verification rounds, each with a mutation witness:
+
+- **`packages/cli/src/serve/run-qwen-serve.scanner-worker-shutdown.test.ts`**
+  (3 tests) drives the real `runQwenServe` setup and `ServeAppLifecycleController`
+  close path. It pins that worker mode is acquired once at startup, that closing
+  the daemon releases the mode ref and shuts the workers down, that the worker
+  cleanup still runs when the _first_ `addAppDrain` entry (disk-space dispose /
+  PR-watch stop) throws, and that the shutdown is skipped while another owner
+  still holds worker mode. Merging the two drains back into one callback kills
+  the throwing-drain test; dropping the `isSessionScannerWorkerEnabled()` guard
+  kills the shared-owner test. The lifecycle controller starts every drain
+  independently and awaits them with `Promise.allSettled`, which is the property
+  the split relies on.
+- **`session-scanner-worker.adversarial.test.ts`** gained a same-tick sibling
+  fixture for the outer backoff fast-path in `run()`. A binary path containing a
+  NUL makes `spawn()` throw synchronously, so `recordCrash()` arms
+  `restartBlockedUntil` while `ensureReady()`'s start promise is still settling
+  in the same tick. A second request issued in that tick must be classified
+  `backoff`; without the outer gate `ensureReady()` hands it the in-flight start
+  promise and it is classified `spawn_error` instead. Removing the outer gate
+  therefore kills this fixture. The fast-path is **not** redundant defence: it
+  is load-bearing for failure-reason classification whenever a start is in
+  flight, which the quiescent-state mutation alone cannot observe.
+
 ### Real-Daemon Integration Verification
 
 `integration-tests/cli/qwen-serve-session-scan-worker.test.ts` drives actual

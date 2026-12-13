@@ -491,6 +491,38 @@ if (sub === 'worker') {
       }
     });
 
+    it('classifies a same-tick sibling as backoff while a failed start is still settling', async () => {
+      const dir = makeTempDir('qwen-worker-backoff-race-');
+      // A NUL in the path makes spawn() throw synchronously, so the crash
+      // backoff and the still-settling start promise coexist in one tick.
+      // ensureReady() would hand that sibling the in-flight start and report
+      // spawn_error; the outer gate is what keeps the reason backoff.
+      const badBin = path.join(dir, 'bad\u0000bin');
+      const release = acquireSessionScannerWorkerMode();
+      try {
+        const first = runSessionScannerWorker({
+          binaryPath: badBin,
+          op: 'scan-catalog',
+          args: [dir],
+        });
+        const second = runSessionScannerWorker({
+          binaryPath: badBin,
+          op: 'scan-catalog',
+          args: [dir],
+        });
+        expect(await first).toEqual({
+          kind: 'fallback',
+          reason: 'spawn_error',
+        });
+        expect(await second).toEqual({ kind: 'fallback', reason: 'backoff' });
+        const stats = getWorkerStats(badBin);
+        expect(stats?.spawnCount).toBe(1);
+        expect(stats?.consecutiveCrashes).toBe(1);
+      } finally {
+        release();
+      }
+    });
+
     it.skipIf(!nativeBinary)(
       'bypasses worker for lone UTF-16 surrogates without killing the healthy worker while allowing valid surrogate pairs',
       async () => {
