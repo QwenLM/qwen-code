@@ -8,6 +8,7 @@ import type { Content, FunctionCall, Part } from '@google/genai';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
 import { carryIncompleteArgumentsMarker } from './incomplete-tool-call-args.js';
+import { carryStreamingReadyMarker } from './streaming-tool-call-boundary.js';
 
 const DUPLICATE_ID_SUFFIX = '__qwen_dup_';
 const GENERATED_ID_PREFIX = 'call_qwen_';
@@ -197,6 +198,7 @@ export function normalizeModelToolCallIds(
     // non-enumerable incomplete-arguments marker must be re-attached or the
     // scheduler's data-loss guard never sees it (QwenLM/qwen-code#12970).
     carryIncompleteArgumentsMarker(functionCall, normalizedFunctionCall);
+    carryStreamingReadyMarker(functionCall, normalizedFunctionCall);
 
     normalized.push({
       ...part,

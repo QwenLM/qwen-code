@@ -21,6 +21,13 @@ export const RU_PART4: Record<
   'sidebar.loadFailed':
     'Не удалось загрузить сессии. Нажмите, чтобы повторить.',
   'sidebar.renameFailed': 'Не удалось переименовать сессию',
+  'sidebar.renameAiSuggest': 'Сгенерировать название с ИИ',
+  'sidebar.renameAiSuggesting': 'Генерация названия…',
+  'sidebar.renameAiSuggestEmpty':
+    'Недостаточно сообщений для генерации названия',
+  'sidebar.renameAiSuggestTooLarge':
+    'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
   'sidebar.switchFailed': 'Не удалось переключить сессию',
@@ -146,6 +153,9 @@ export const RU_PART4: Record<
   'queue.insertTip': 'Вставить в текущий ход',
   'queue.insertCommandDisabled': 'Команды нельзя вставить в середине хода',
   'queue.sendNow': 'Отправить сейчас',
+  'queue.sendAll': 'Отправить все',
+  'queue.thisTurn': 'Этот ход',
+  'queue.midTurnCount': (v) => `В очереди на этот ход: ${v?.count}`,
   'queue.sendNowTip':
     'Отправить сообщения из очереди сейчас. Текущий ответ или вызов инструмента может прерваться. Команды оболочки с поддержкой фонового режима продолжат работу в фоне.',
   'queue.sendNowFailed': 'Не удалось немедленно отправить сообщения из очереди',
@@ -310,6 +320,12 @@ export const RU_PART4: Record<
   'error.loopDetected.providerDuplicateId':
     'Служба модели отправила вызов инструмента, который уже выполнялся, поэтому ход остановлен вместо повторного запуска. Сессия по-прежнему открыта — отправьте новое сообщение, чтобы продолжить.',
   'shell.command': 'Команда shell',
+  'managed.shell.unavailable': 'Команды shell недоступны в этой сессии.',
+  'managed.shell.idle':
+    'Дождитесь завершения текущей операции перед запуском команды shell.',
+  'managed.shell.textOnly': 'Введите команду без вложений.',
+  'managed.userShell.timedOut': 'Время ожидания истекло',
+  'managed.userShell.exitCode': (v) => `Код выхода: ${v?.code}`,
   'shell.result.timedOut': 'Время ожидания истекло',
   'shell.result.notices': 'Замечания',
   'shell.result.truncated': 'Предпросмотр вывода обрезан',

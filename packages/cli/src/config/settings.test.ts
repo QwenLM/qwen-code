@@ -49,7 +49,7 @@ import {
 import * as fs from 'node:fs'; // fs will be mocked separately
 import stripJsonComments from 'strip-json-comments'; // Will be mocked separately
 import { isWorkspaceTrusted } from './trustedFolders.js';
-import * as jsoncEditor from '../utils/jsonc-editor.js';
+import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 
 // These imports will get the versions from the vi.mock('./settings.js', ...) factory.
 import {
@@ -87,14 +87,19 @@ const mockDebugLogger = vi.hoisted(() => ({
   info: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => mockDebugLogger,
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return {
+      ...actual,
+      createDebugLogger: () => mockDebugLogger,
+    };
+  },
+);
 
 // This file's settings resolution is built on the mocked `os.homedir`, so
 // the ambient `QWEN_HOME` must not redirect it: test-setup.ts pins the
@@ -204,9 +209,11 @@ vi.mock('strip-json-comments', () => ({
   default: vi.fn((content) => content),
 }));
 
-vi.mock('../utils/jsonc-editor.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/utils/jsonc-editor.js', async (importOriginal) => {
   const original =
-    await importOriginal<typeof import('../utils/jsonc-editor.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/utils/jsonc-editor.js')
+    >();
   return {
     ...original,
     // Wrap with vi.fn so tests can spy/mock, but default to calling through
@@ -4632,6 +4639,24 @@ describe('Settings Loading and Merging', () => {
       );
       expect(WORKSPACE_RESTRICTED_SETTING_KEYS).toContain(
         'tools.workflowsEnabled',
+      );
+    });
+
+    // Named key, not list iteration: dropping the entry must red here.
+    it('strips a workspace-only ide.enabled opt-in', () => {
+      (mockFsExistsSync as Mock).mockReturnValue(true);
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          if (p === MOCK_WORKSPACE_SETTINGS_PATH)
+            return JSON.stringify({ ide: { enabled: true } });
+          return '{}';
+        },
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+      expect(settings.merged.ide?.enabled).toBeUndefined();
+      expect(getSettingsWarnings(settings)).toEqual(
+        expect.arrayContaining([expect.stringContaining('ide.enabled')]),
       );
     });
 

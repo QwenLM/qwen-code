@@ -4,11 +4,13 @@
  * Licensed under the Apache License, Version 2.0
  */
 
+import type { DaemonClient } from './DaemonClient.js';
 import type {
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  SessionMetadataResult,
 } from './types.js';
 
 /** Upper bound for a bound PR URL; generous for enterprise hosts + long paths. */
@@ -19,6 +21,55 @@ export const MAX_SESSION_PR_ISSUES = 10;
 
 /** Failing check names kept per PR activity snapshot. */
 export const MAX_SESSION_PR_FAILING_CHECKS = 5;
+
+/** Approving reviewer logins kept per PR activity snapshot. */
+export const MAX_SESSION_PR_APPROVED_BY = 5;
+
+export interface SessionMetadataInput {
+  displayName?: string;
+  /** Best-effort initial title for a session without a custom title. */
+  initialDisplayName?: string;
+  pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
+}
+
+/** Bind or rename the same session in its owning workspace. */
+export function updateWorkspaceSessionMetadata(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  metadata: SessionMetadataInput,
+  clientId?: string,
+): Promise<SessionMetadataResult> {
+  return client.workspaceJsonRequest(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/metadata`,
+    'PATCH /workspaces/:workspace/session/:id/metadata',
+    { method: 'PATCH', body: metadata, clientId, mode: 'rest' },
+  );
+}
+
+/** Refresh one existing binding and reject an unrelated or malformed response. */
+export async function refreshWorkspaceSessionPr(
+  client: Pick<DaemonClient, 'workspaceJsonRequest'>,
+  workspaceSelector: string,
+  sessionId: string,
+  prNumber: number,
+): Promise<DaemonSessionPrInfo> {
+  const body = await client.workspaceJsonRequest<unknown>(
+    workspaceSelector,
+    `/session/${encodeURIComponent(sessionId)}/prs/${prNumber}/refresh`,
+    'POST /workspaces/:workspace/session/:id/prs/:number/refresh',
+    { method: 'POST', mode: 'rest' },
+  );
+  const pr =
+    body !== null && typeof body === 'object' && 'pr' in body
+      ? body.pr
+      : undefined;
+  if (!isDaemonSessionPrInfo(pr) || pr.number !== prNumber) {
+    throw new Error('Daemon returned an invalid refreshed pull request');
+  }
+  return pr;
+}
 
 // Mirrors the bridge's hasControlCharacter (ESLint forbids control-char
 // regexes).
@@ -87,6 +138,19 @@ function isDaemonSessionPrCommentActivity(
   );
 }
 
+function isDaemonSessionPrMergeStateStatus(value: unknown): boolean {
+  return (
+    value === 'behind' ||
+    value === 'blocked' ||
+    value === 'clean' ||
+    value === 'dirty' ||
+    value === 'draft' ||
+    value === 'has_hooks' ||
+    value === 'unknown' ||
+    value === 'unstable'
+  );
+}
+
 function isDaemonSessionPrActivity(
   value: unknown,
 ): value is DaemonSessionPrActivity {
@@ -99,10 +163,13 @@ function isDaemonSessionPrActivity(
     (v['headSha'] === undefined ||
       (typeof v['headSha'] === 'string' &&
         /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
+    (v['isDraft'] === undefined || typeof v['isDraft'] === 'boolean') &&
     (v['mergeable'] === undefined ||
       v['mergeable'] === 'mergeable' ||
       v['mergeable'] === 'conflicting' ||
       v['mergeable'] === 'unknown') &&
+    (v['mergeStateStatus'] === undefined ||
+      isDaemonSessionPrMergeStateStatus(v['mergeStateStatus'])) &&
     (v['checks'] === undefined ||
       v['checks'] === 'none' ||
       v['checks'] === 'passing' ||
@@ -112,6 +179,21 @@ function isDaemonSessionPrActivity(
       v['reviewDecision'] === 'approved' ||
       v['reviewDecision'] === 'changes_requested' ||
       v['reviewDecision'] === 'review_required') &&
+    (v['approvedBy'] === undefined ||
+      (Array.isArray(v['approvedBy']) &&
+        v['approvedBy'].length <= MAX_SESSION_PR_APPROVED_BY &&
+        v['approvedBy'].every(
+          (login) =>
+            typeof login === 'string' &&
+            login.length > 0 &&
+            login.length <= 100 &&
+            !hasControlCharacter(login),
+        ))) &&
+    (v['approvedByTotal'] === undefined ||
+      (typeof v['approvedByTotal'] === 'number' &&
+        Number.isInteger(v['approvedByTotal']) &&
+        v['approvedByTotal'] > 0 &&
+        v['approvedByTotal'] <= 10_000)) &&
     (v['failingChecks'] === undefined ||
       (Array.isArray(v['failingChecks']) &&
         v['failingChecks'].length <= MAX_SESSION_PR_FAILING_CHECKS &&
@@ -127,8 +209,32 @@ function isDaemonSessionPrActivity(
         Number.isInteger(v['failingChecksTotal']) &&
         v['failingChecksTotal'] > 0 &&
         v['failingChecksTotal'] <= 10_000)) &&
+    (v['pendingChecks'] === undefined ||
+      (Array.isArray(v['pendingChecks']) &&
+        v['pendingChecks'].length <= MAX_SESSION_PR_FAILING_CHECKS &&
+        v['pendingChecks'].every(
+          (name) =>
+            typeof name === 'string' &&
+            name.length > 0 &&
+            name.length <= 512 &&
+            !hasControlCharacter(name),
+        ))) &&
+    (v['pendingChecksTotal'] === undefined ||
+      (typeof v['pendingChecksTotal'] === 'number' &&
+        Number.isInteger(v['pendingChecksTotal']) &&
+        v['pendingChecksTotal'] > 0 &&
+        v['pendingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
-      isDaemonSessionPrCommentActivity(v['latestComment']))
+      isDaemonSessionPrCommentActivity(v['latestComment'])) &&
+    (v['unresolvedReviewThreads'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        Number.isInteger(v['unresolvedReviewThreads']) &&
+        v['unresolvedReviewThreads'] > 0 &&
+        v['unresolvedReviewThreads'] <= 10_000)) &&
+    (v['unresolvedReviewThreadsTruncated'] === undefined ||
+      (v['unresolvedReviewThreadsTruncated'] === true &&
+        typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0))
   );
 }
 

@@ -358,6 +358,9 @@ export function unescapePath(filePath: string): string {
   return unescapeShellSpecials(filePath);
 }
 
+const PROJECT_HASH_CACHE_MAX_ENTRIES = 512;
+const projectHashCache = new Map<string, string>();
+
 /**
  * Generates a unique hash for a project based on its root path.
  * On Windows, paths are case-insensitive, so we normalize to lowercase
@@ -369,7 +372,17 @@ export function getProjectHash(projectRoot: string): string {
   // On Windows, normalize path to lowercase for case-insensitive matching
   const normalizedPath =
     os.platform() === 'win32' ? projectRoot.toLowerCase() : projectRoot;
-  return crypto.createHash('sha256').update(normalizedPath).digest('hex');
+  const cached = projectHashCache.get(normalizedPath);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const hash = crypto.createHash('sha256').update(normalizedPath).digest('hex');
+  if (projectHashCache.size >= PROJECT_HASH_CACHE_MAX_ENTRIES) {
+    const oldest = projectHashCache.keys().next().value;
+    if (oldest !== undefined) projectHashCache.delete(oldest);
+  }
+  projectHashCache.set(normalizedPath, hash);
+  return hash;
 }
 
 /**
@@ -419,6 +432,10 @@ export function sanitizeCwd(cwd: string): string {
   // On Windows, normalize to lowercase for case-insensitive matching
   const normalizedCwd = os.platform() === 'win32' ? cwd.toLowerCase() : cwd;
   return normalizedCwd.replace(/[^a-zA-Z0-9]/g, '-');
+}
+
+export function sanitizeFilenameComponent(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 /**

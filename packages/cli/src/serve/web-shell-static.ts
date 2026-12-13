@@ -76,6 +76,7 @@ export function buildWebShellCsp(
   const connectSrc = [
     "connect-src 'self'",
     ...connectOrigins,
+    'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/',
     'https://unpkg.com/@qwen-code/',
   ].join(' ');
   return [...WEB_SHELL_CSP_DIRECTIVES, connectSrc, frameSrc, fa].join('; ');

@@ -35,7 +35,7 @@ public record SessionCreationCommand(
         ExtensionPackages.Selection extensionSelection,
         Set<String> extensionLifecycleProfiles,
         SessionWorktreeStore.Plan worktree, SessionModelConfig modelConfig, String memoryStoreId,
-        String requestedToolProfile) {
+        String requestedToolProfile, String sessionId) {
     public static Builder builder() {
         return new Builder();
     }
@@ -67,6 +67,7 @@ public record SessionCreationCommand(
         private SessionModelConfig modelConfig;
         private String memoryStoreId;
         private String requestedToolProfile;
+        private String sessionId;
 
         public Builder tenantId(String value) {
             this.tenantId = value;
@@ -198,6 +199,12 @@ public record SessionCreationCommand(
             return this;
         }
 
+        /** The caller-supplied Session ID; unset lets admission generate one. */
+        public Builder sessionId(String value) {
+            this.sessionId = value;
+            return this;
+        }
+
         public SessionCreationCommand build() {
             return new SessionCreationCommand(tenantId, actorId, idempotencyKey,
                     requestDigest, agentId, requestedRevision, title, input,
@@ -205,7 +212,7 @@ public record SessionCreationCommand(
                     approvalSelectionSupported, requestedPlanMode, planModeSupported,
                     skills, publicChildrenSupported, sessionSkillsSupported, modelId, extensionPins, extensionSelection,
                     extensionLifecycleProfiles, worktree, modelConfig, memoryStoreId,
-                    requestedToolProfile);
+                    requestedToolProfile, sessionId);
         }
     }
 }

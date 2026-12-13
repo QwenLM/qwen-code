@@ -28,7 +28,7 @@
 .content strong,
 .content b {
   color: var(--foreground);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .content h1,
@@ -39,30 +39,27 @@
 .content h6 {
   margin-bottom: 0.75rem;
   color: var(--foreground);
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.35;
 }
 
 .content h1 {
   margin-top: 1.5rem;
-  font-size: 18px;
 }
 
 .content h2 {
   margin-top: 1.25rem;
-  font-size: 16px;
 }
 
 .content h3 {
   margin-top: 1rem;
-  font-size: 15px;
 }
 
 .content h4,
 .content h5,
 .content h6 {
   margin-top: 0.75rem;
-  font-size: 14px;
 }
 
 .content h5,
@@ -92,6 +89,10 @@
 
 .content li {
   margin-bottom: 0.5rem;
+}
+
+.content li:last-child {
+  margin-bottom: 0;
 }
 
 .content li > p:first-child {

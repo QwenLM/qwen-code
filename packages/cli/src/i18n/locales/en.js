@@ -780,6 +780,9 @@ export default {
   'Stopped because': 'Stopped because',
   'Version:': 'Version:',
   'Status:': 'Status:',
+  'Key:': 'Key:',
+  'Mute:': 'Mute:',
+  'Health:': 'Health:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'Are you sure you want to uninstall extension "{{name}}"?',
   'This action cannot be undone.': 'This action cannot be undone.',
@@ -798,8 +801,12 @@ export default {
   'disabled (not approved)': 'disabled (not approved)',
   'disabled (rejected)': 'disabled (rejected)',
   'disabled (folder not trusted)': 'disabled (folder not trusted)',
+  'disabled (persistently disabled in settings)':
+    'disabled (persistently disabled in settings)',
   'disabled (turned off for this session)':
     'disabled (turned off for this session)',
+  'disabled (auto-muted after repeated failures)':
+    'disabled (auto-muted after repeated failures)',
   'View Details': 'View Details',
   'Update failed:': 'Update failed:',
   'Updating {{name}}...': 'Updating {{name}}...',
@@ -1126,6 +1133,7 @@ export default {
     'Extension "{{name}}" has no settings to configure.',
   'Settings for "{{name}}":': 'Settings for "{{name}}":',
   '(workspace)': '(workspace)',
+  '(workspace default)': '(workspace default)',
   '(user)': '(user)',
   '[not set]': '[not set]',
   '[value stored in keychain]': '[value stored in keychain]',
@@ -2522,9 +2530,16 @@ export default {
   Cancel: 'Cancel',
   'Your answers:': 'Your answers:',
   '(not answered)': '(not answered)',
+  '(Recommended)': '(Recommended)',
   'Ready to submit your answers?': 'Ready to submit your answers?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navigate | Enter: Select | Esc: Cancel',
   'Authenticate using Qwen OAuth': 'Authenticate using Qwen OAuth',
@@ -2843,6 +2858,8 @@ export default {
     'Unable to check for updates: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Update successful! The new version will be used on your next run.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'An update is already in progress. Restart Qwen Code when it finishes.',
   'Update downloaded. It will be applied after you exit this session.':
     'Update downloaded. It will be applied after you exit this session.',
   'Update failed: {{error}}': 'Update failed: {{error}}',

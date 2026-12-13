@@ -20,10 +20,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Session } from './Session.js';
 import type { Part } from '@google/genai';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
-import { buildLegacyRelevantAutoMemoryPrompt } from '@qwen-code/qwen-code-core/memory/recall.js';
-import { formatOmniMemorySideQueryReminder } from '@qwen-code/qwen-code-core/omni/memory-side-query.js';
+import { recalledMemory, omniMemory } from '../../test-utils/replay-memory.js';
 import { getPlanModeSystemReminder } from '@qwen-code/qwen-code-core/core/prompts.js';
-import type { ScannedAutoMemoryDocument } from '@qwen-code/qwen-code-core/memory/structured-scan.js';
 import type { Config, LlmChat } from '@qwen-code/qwen-code-core';
 import {
   ApprovalMode,
@@ -70,7 +68,7 @@ function makePromptRequest(text = 'hello'): PromptRequest {
 describe('Session.pendingWorktreeNotice', () => {
   const SESSION_ID = 'wt-test-session';
 
-  /** Parts arrays captured on each sendMessageStream call. */
+  /** Parts arrays captured on each model send. */
   let capturedMessages: unknown[][];
   let mockChat: LlmChat;
   let mockConfig: Config;
@@ -82,18 +80,6 @@ describe('Session.pendingWorktreeNotice', () => {
     vi.mocked(handleSlashCommand).mockReset();
 
     mockChat = {
-      sendMessageStream: vi
-        .fn()
-        .mockImplementation(
-          async (
-            _model: string,
-            args: { message: unknown[]; config: unknown },
-            _promptId: string,
-          ) => {
-            capturedMessages.push(args.message);
-            return createEmptyStream();
-          },
-        ),
       addHistory: vi.fn(),
       getHistory: vi.fn().mockReturnValue([]),
       getHistoryShallow: vi.fn(() => mockChat.getHistory()),
@@ -105,6 +91,12 @@ describe('Session.pendingWorktreeNotice', () => {
     const mockLlmClient = {
       isInitialized: vi.fn().mockReturnValue(true),
       getChat: vi.fn().mockReturnValue(mockChat),
+      admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
+      sendMessageStream: vi.fn((request: unknown[]) => {
+        capturedMessages.push(request);
+        return createEmptyStream();
+      }),
+      consumePendingMemoryTaskPromises: vi.fn().mockReturnValue([]),
       stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
       tryCompressChat: vi.fn().mockResolvedValue({
         originalTokenCount: 0,
@@ -189,6 +181,8 @@ describe('Session.pendingWorktreeNotice', () => {
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getLlmClient: vi.fn().mockReturnValue(mockLlmClient),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
+      isEventBusAgentLoopEnabled: vi.fn().mockReturnValue(true),
       getManagedAutoMemoryEnabled: vi.fn().mockReturnValue(false),
       getMemoryManager: vi.fn().mockReturnValue({
         resetExhaustedBodyRefsForCurrentTurn: vi.fn(),
@@ -492,16 +486,7 @@ describe('Session.pendingWorktreeNotice', () => {
     const parts: Part[] = [
       { text: 'do the thing' },
       {
-        text: buildLegacyRelevantAutoMemoryPrompt([
-          {
-            filePath: '/memory/notes.md',
-            relativePath: 'notes.md',
-            title: 'Notes',
-            description: 'Saved notes',
-            body: 'Prefer pnpm.',
-            mtimeMs: Date.now(),
-          } as ScannedAutoMemoryDocument,
-        ]),
+        text: recalledMemory(),
       },
     ];
     vi.mocked(mockChat.getHistory).mockReturnValue([{ role: 'user', parts }]);
@@ -528,12 +513,7 @@ describe('Session.pendingWorktreeNotice', () => {
     const parts: Part[] = [
       { text: 'do the thing' },
       {
-        text: formatOmniMemorySideQueryReminder({
-          status: 'miss',
-          files: [],
-          entries: [],
-          gaps: [],
-        }),
+        text: omniMemory(),
       },
     ];
     vi.mocked(mockChat.getHistory).mockReturnValue([{ role: 'user', parts }]);

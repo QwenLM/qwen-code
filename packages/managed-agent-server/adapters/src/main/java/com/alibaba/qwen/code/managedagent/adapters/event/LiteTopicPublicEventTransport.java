@@ -3,16 +3,15 @@ package com.alibaba.qwen.code.managedagent.adapters.event;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
-import org.apache.rocketmq.client.apis.message.Message;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +23,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Publishes the public {@code managed_agent_event} stream as
@@ -49,12 +50,13 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     private static final int QUEUE_CAPACITY = 1024;
     private static final int WORKSPACE_CACHE_SIZE = 4096;
 
-    private final Producer producer;
+    private final Supplier<Producer> producer;
     private final ClientServiceProvider provider;
     private final String topic;
     private final ObjectMapper mapper;
     private final BiFunction<String, String, Optional<String>> workspaces;
     private final Executor executor;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     // Found workspaces only, which never change; a Session without one yet is
     // looked up again, since its journal may appear later. Read and written
     // only by the executor's single thread.
@@ -69,6 +71,12 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     public LiteTopicPublicEventTransport(Producer producer,
             ClientServiceProvider provider, String topic, ObjectMapper mapper,
             BiFunction<String, String, Optional<String>> workspaces) {
+        this(() -> producer, provider, topic, mapper, workspaces);
+    }
+
+    LiteTopicPublicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic, ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces) {
         this(producer, provider, topic, mapper, workspaces,
                 new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
                         new ArrayBlockingQueue<>(QUEUE_CAPACITY),
@@ -81,12 +89,23 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
             ClientServiceProvider provider, String topic, ObjectMapper mapper,
             BiFunction<String, String, Optional<String>> workspaces,
             Executor executor) {
+        this(() -> producer, provider, topic, mapper, workspaces, executor);
+    }
+
+    LiteTopicPublicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic, ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces,
+            Executor executor) {
         this.producer = producer;
         this.provider = provider;
         this.topic = topic;
         this.mapper = mapper;
         this.workspaces = workspaces;
         this.executor = executor;
+    }
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     /** Stops the distribution thread; the shared producer is the config's. */
@@ -110,7 +129,7 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
         // The seam lends the list for the duration of the call only.
         List<EventRecord> batch = List.copyOf(events);
         try {
-            executor.execute(() -> distribute(batch));
+            executor.execute(tracer.wrap(() -> distribute(batch)));
         } catch (RejectedExecutionException full) {
             EventRecord first = batch.getFirst();
             LOG.warn("public_event distribution refused the batch (queue"
@@ -157,22 +176,16 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     }
 
     private void send(ManagedEventEnvelope envelope) {
-        try {
-            Message message = provider.newMessageBuilder()
-                    .setTopic(topic)
-                    .setLiteTopic(envelope.sessionId())
-                    .setKeys(envelope.eventId())
-                    .setBody(ManagedEventEnvelopes.toJson(envelope)
-                            .getBytes(StandardCharsets.UTF_8))
-                    .build();
-            producer.sendAsync(message).whenComplete((receipt, failure) -> {
-                if (failure != null) {
-                    dropped(envelope, failure);
-                }
-            });
-        } catch (RuntimeException failure) {
-            dropped(envelope, failure);
+        Producer current = producer.get();
+        if (current == null) {
+            LOG.warn("dropped public_event envelope eventId={} sessionId={}"
+                    + " (event-transport degraded; broker not connected)",
+                    envelope.eventId(), envelope.sessionId());
+            return;
         }
+        Consumer<Throwable> drop = failure -> dropped(envelope, failure);
+        RocketMqMessages.publishAsync(current, provider, topic, envelope.sessionId(), envelope, tracer,
+                drop, drop);
     }
 
     private static void dropped(ManagedEventEnvelope envelope,

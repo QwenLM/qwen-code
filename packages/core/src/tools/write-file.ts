@@ -72,7 +72,6 @@ import {
   fileExists as isFilefileExists,
 } from '../utils/fileUtils.js';
 import { getLanguageFromFilePath } from '../utils/language-detection.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   buildWorkspaceArtifactCandidate,
@@ -644,11 +643,9 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       // Pass null only when the file truly did not exist before this write;
       // an empty string means the file existed but was empty.
       if (!mutation && !modified_by_user) {
-        CommitAttributionService.getInstance().recordEdit(
-          file_path,
-          fileExists ? originalContent : null,
-          content,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(file_path, fileExists ? originalContent : null, content);
       }
 
       // Mark the cache entry written, capturing the post-write stats
@@ -815,7 +812,7 @@ export class WriteFileTool
     super(
       WriteFileTool.Name,
       ToolDisplayNames.WRITE_FILE,
-      `Writes content to a specified file in the local filesystem. A request to create or generate a file does not establish that the target path is new. Unless the target's absence or current text contents have already been established in this session, you MUST use the ${ToolNames.READ_FILE} tool first; if the file does not exist, then create it. With prior-read enforcement enabled, blind overwrites are rejected. The file_path argument MUST be an absolute path. Always construct it by combining the project root with the file's relative path (e.g. project root '/path/to/project/' + relative 'foo/bar.txt' = '/path/to/project/foo/bar.txt'). If the user provides a relative path, resolve it against the project root first.
+      `Writes content to a specified file in the local filesystem. A request to create or generate a file does not establish that the target path is new. Unless the target's absence or current text contents have already been established in this session, you MUST use the ${ToolNames.READ_FILE} tool first; if the file does not exist, then create it. With prior-read enforcement enabled, blind overwrites are rejected. The file_path argument MUST be an absolute path. Resolve relative user paths against the applicable project root first.
 
 ${WRITE_FILE_ARTIFACT_DESCRIPTION}
 

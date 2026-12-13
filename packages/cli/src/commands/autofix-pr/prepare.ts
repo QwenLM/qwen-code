@@ -1113,8 +1113,11 @@ export function runPrepare(args: PrepareArgs): void {
             deferredRuns: existing.deferredRuns,
             heldChecks: existing.heldChecks,
             failingChecks: existing.failingChecks,
-            // The task `resume` starts again, and what is left for a person.
+            // The task `resume` starts again, saved restart settings across
+            // `cleanup`, and what is left for a person.
             watch: existing.watch,
+            lastWatch: existing.lastWatch,
+            activity: existing.activity,
             needsHuman: existing.needsHuman,
           }
         : {}),

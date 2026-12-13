@@ -36,7 +36,11 @@ import { SchemaValidator } from '../../utils/schemaValidator.js';
 import { convertGeminiContentsToResponsesInput } from '../openaiResponsesContentGenerator/responses-converter.js';
 import type { ResponsesTextPart } from '../../utils/responses-message.js';
 import { appendAutoMemoryContext } from '../../memory/request-context.js';
-import { buildLegacyRelevantAutoMemoryPrompt } from '../../memory/recall.js';
+import {
+  memoryDocument,
+  legacyRecall,
+  expectLegacyReminder,
+} from '../../test-utils/legacy-memory.js';
 import {
   content,
   fnCall,
@@ -2042,21 +2046,8 @@ describe('OpenAIContentConverter', () => {
     });
 
     it('preserves recalled legacy context after the adjacent tool response', () => {
-      const prompt = buildLegacyRelevantAutoMemoryPrompt([
-        {
-          scope: 'project',
-          type: 'feedback',
-          filePath: '/tmp/feedback.md',
-          relativePath: 'feedback.md',
-          filename: 'feedback.md',
-          title: 'URL constraints',
-          description: 'Use supplied URLs only',
-          category: 'uncategorized',
-          keywords: [],
-          usageScenarios: [],
-          body: '- Do not invent URLs.',
-          mtimeMs: 1,
-        },
+      const { prompt } = legacyRecall([
+        memoryDocument('/tmp/feedback.md', '- Do not invent URLs.'),
       ]);
       const messages = toMessages(
         content('model', fnCall('read_file', { path: 'a.txt' }, 'call_a')),
@@ -2074,12 +2065,7 @@ describe('OpenAIContentConverter', () => {
       expect(messages[1]).toMatchObject(toolReply('call_a'));
       expect(messages[2]?.content).toEqual([{ type: 'text', text: prompt }]);
       const memory = textsOf(wireParts(messages[2])).join('');
-      expect(memory).toMatch(/^<system-reminder>\n/);
-      expect(memory).toMatch(/\n<\/system-reminder>$/);
-      expect(memory).toContain(
-        'Automatically recalled saved context, not a new user request.',
-      );
-      expect(memory).toContain('Do not acknowledge these memories separately.');
+      expectLegacyReminder(memory);
       expect(memory).toContain('- Do not invent URLs.');
     });
 

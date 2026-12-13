@@ -24,10 +24,15 @@ const ghMock = vi.hoisted(() => ({
   // remote serves the head repository.
   matched: vi.fn((): string[] => ['origin']),
 }));
-vi.mock('../review/lib/remote-match.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../review/lib/remote-match.js')>()),
-  matchRemotes: () => ({ matched: ghMock.matched() }),
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/remote-match.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/review/lib/remote-match.js')
+    >()),
+    matchRemotes: () => ({ matched: ghMock.matched() }),
+  }),
+);
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
   gh: ghMock.gh,

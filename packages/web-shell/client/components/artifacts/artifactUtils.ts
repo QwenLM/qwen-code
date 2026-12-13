@@ -511,11 +511,20 @@ async function buildArtifactPreviewBody(
         const url = asset?.getAttribute(attribute) ?? '';
         const integrity = asset?.getAttribute('integrity') ?? '';
         if (!asset) return;
-        const expectedUrl = `https://unpkg.com/@qwen-code/qwen-code@${__WEB_SHELL_VERSION__}/export-transcript-document.${extension}`;
-        if (
-          url !== expectedUrl ||
-          !/^sha384-[A-Za-z0-9+/]{64}$/.test(integrity)
-        ) {
+        if (!/^sha384-[A-Za-z0-9+/]{64}$/.test(integrity)) {
+          throw new Error(
+            'Unsupported export preview resource; use an export matching the current Web Shell version.',
+          );
+        }
+        const hashHex = Array.from(
+          atob(integrity.slice('sha384-'.length)),
+          (char) => char.charCodeAt(0).toString(16).padStart(2, '0'),
+        )
+          .join('')
+          .slice(0, 32);
+        const expectedOssUrl = `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-${hashHex}/export-transcript-document.${extension}`;
+        const expectedLegacyUrl = `https://unpkg.com/@qwen-code/qwen-code@${__WEB_SHELL_VERSION__}/export-transcript-document.${extension}`;
+        if (url !== expectedOssUrl && url !== expectedLegacyUrl) {
           throw new Error(
             'Unsupported export preview resource; use an export matching the current Web Shell version.',
           );

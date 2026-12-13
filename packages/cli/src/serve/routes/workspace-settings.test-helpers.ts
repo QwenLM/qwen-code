@@ -1,0 +1,238 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import express from 'express';
+import { vi } from 'vitest';
+import {
+  registerWorkspaceQualifiedSettingsRoutes,
+  registerWorkspaceSettingsRoutes,
+} from './workspace-settings.js';
+import { loadSettings } from '../../config/settings.js';
+import {
+  WORKSPACE_RESTRICTED_ROOT_SETTINGS,
+  WORKSPACE_RESTRICTED_SETTINGS,
+} from '../../config/settingsUtils.js';
+
+export function makeApp(
+  overrides: {
+    captureGenerationAssertion?: () => (() => void) | undefined;
+    afterPersist?: () => void;
+    imageSyncStatus?: 'applied' | 'deferred' | 'failed';
+    isWorkspaceTrusted?: () => boolean;
+    clientId?: string;
+    mutate?: (opts?: { strict?: boolean }) => express.RequestHandler;
+    userSettings?: Record<string, unknown>;
+    workspaceSettings?: Record<string, unknown>;
+    generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
+      bridge: {
+        sessionCount: number;
+        invokeWorkspaceCommand: <T>() => Promise<T>;
+      };
+      workspaceCwd: string;
+    }>;
+  } = {},
+) {
+  const app = express();
+  app.use(express.json());
+
+  // The route derives the live Session Workflow value from the post-write
+  // merged settings, so tests that exercise it seed the scopes `loadSettings`
+  // should report. Only applied when seeded, so tests that install their own
+  // `loadSettings` mock after makeApp() keep control of it.
+  if (overrides.userSettings || overrides.workspaceSettings) {
+    const user = structuredClone(overrides.userSettings ?? {});
+    const workspace = structuredClone(overrides.workspaceSettings ?? {});
+    // Mirror the real merge: a workspace value for a restricted key — either
+    // list — is stripped before merging, though the raw workspace scope is
+    // still reported under `workspace`.
+    const mergeableWorkspace = structuredClone(workspace);
+    for (const key of WORKSPACE_RESTRICTED_ROOT_SETTINGS) {
+      delete (mergeableWorkspace as Record<string, unknown>)[key];
+    }
+    for (const { section, key } of WORKSPACE_RESTRICTED_SETTINGS) {
+      const sectionValue = mergeableWorkspace[section];
+      if (sectionValue && typeof sectionValue === 'object')
+        delete (sectionValue as Record<string, unknown>)[key];
+    }
+    // Mirror the real precedence (workspace over user), merging one level deep
+    // so sibling keys under `experimental` are not lost.
+    const merged: Record<string, unknown> = { ...user };
+    for (const [key, value] of Object.entries(mergeableWorkspace)) {
+      const base = merged[key];
+      merged[key] =
+        base &&
+        typeof base === 'object' &&
+        !Array.isArray(base) &&
+        value &&
+        typeof value === 'object' &&
+        !Array.isArray(value)
+          ? { ...(base as object), ...(value as object) }
+          : value;
+    }
+    vi.mocked(loadSettings).mockReturnValue({
+      merged,
+      user: { settings: user },
+      workspace: { settings: workspace },
+      forScope: vi.fn().mockReturnValue({ settings: {} }),
+    } as never);
+  }
+
+  const persistSetting = vi.fn(async () => {
+    overrides.afterPersist?.();
+  });
+  const syncImageModel = vi
+    .fn()
+    .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
+  const updateSessionWorkflow = vi.fn().mockResolvedValue(undefined);
+  const broadcastSettingsChanged = vi.fn();
+  const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
+
+  const strictMutateHits: string[] = [];
+  const mutate =
+    overrides.mutate ??
+    vi.fn(
+      (opts?: { strict?: boolean }) =>
+        (
+          req: express.Request,
+          _res: express.Response,
+          next: express.NextFunction,
+        ) => {
+          if (opts?.strict) {
+            strictMutateHits.push(`${req.method} ${req.path}`);
+          }
+          next();
+        },
+    );
+
+  registerWorkspaceSettingsRoutes(app, {
+    boundWorkspace: '/workspace',
+    env: {},
+    isWorkspaceTrusted: overrides.isWorkspaceTrusted,
+    mutate,
+    safeBody: (req) =>
+      req.body && typeof req.body === 'object' ? req.body : {},
+    persistSetting,
+    syncImageModel,
+    updateSessionWorkflow,
+    updateSiblingSessionWorkflows,
+    broadcastSettingsChanged,
+    parseAndValidateClientId: () => overrides.clientId,
+    captureGenerationAssertion: overrides.captureGenerationAssertion,
+    generatedUiRuntimes: overrides.generatedUiRuntimes,
+    includeLiveVoice: true,
+  });
+
+  return {
+    app,
+    mutate,
+    strictMutateHits,
+    persistSetting,
+    syncImageModel,
+    updateSessionWorkflow,
+    updateSiblingSessionWorkflows,
+    broadcastSettingsChanged,
+  };
+}
+
+/** Minimal registry for the workspace-qualified routes. */
+export function makeQualifiedApp(
+  overrides: {
+    ssh?: boolean;
+    sibling?: 'none' | 'local' | 'idle-local' | 'ssh';
+    trusted?: boolean;
+    workspaceCwd?: string;
+    effectiveEnv?: NodeJS.ProcessEnv;
+    invokeWorkspaceCommand?: (
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>;
+  } = {},
+) {
+  const app = express();
+  app.use(express.json());
+  const reloadModelProviders = vi.fn().mockResolvedValue({ status: 'applied' });
+  const persistSetting = vi.fn(async () => {});
+  const persistSettings = vi.fn().mockResolvedValue(undefined);
+  const invokeWorkspaceCommand =
+    overrides.invokeWorkspaceCommand ?? vi.fn().mockResolvedValue(undefined);
+  const publishWorkspaceEvent = vi.fn();
+  const invalidateServeFeaturesCache = vi.fn();
+  const entryFor = (workspaceCwd: string, ssh: boolean, sessionCount = 1) => ({
+    state: 'active',
+    current: {
+      runtime: {
+        trusted: overrides.trusted ?? true,
+        env: { effectiveEnv: overrides.effectiveEnv ?? {} },
+        workspaceCwd,
+        routeFileSystemFactory: ssh
+          ? {
+              sshWorkspace: { host: 'host', directory: '/srv/project' },
+            }
+          : {},
+        bridge: {
+          sessionCount,
+          invokeWorkspaceCommand,
+          publishWorkspaceEvent,
+        },
+        workspaceService: { reloadModelProviders },
+        generationGuard: undefined,
+      },
+    },
+  });
+  const primary = entryFor(
+    overrides.workspaceCwd ?? '/workspace',
+    overrides.ssh === true,
+  );
+  const secondary =
+    overrides.sibling === 'none'
+      ? undefined
+      : entryFor(
+          '/selected-workspace',
+          overrides.sibling === 'ssh',
+          overrides.sibling === 'idle-local' ? 0 : 1,
+        );
+  const registry = {
+    getEntryByWorkspaceId: (selector: string) =>
+      selector === 'primary'
+        ? primary
+        : selector === 'secondary'
+          ? secondary
+          : undefined,
+    listAll: () =>
+      [primary, ...(secondary ? [secondary] : [])].map(
+        (entry) => entry.current.runtime,
+      ),
+  };
+
+  const strictMutateHits: string[] = [];
+  registerWorkspaceQualifiedSettingsRoutes(app, {
+    mutate: (opts) => (req, _res, next) => {
+      if (opts?.strict) {
+        strictMutateHits.push(`${req.method} ${req.path}`);
+      }
+      next();
+    },
+    safeBody: (req) =>
+      req.body && typeof req.body === 'object' ? req.body : {},
+    persistSetting,
+    persistSettings,
+    workspaceRegistry: registry as unknown as Parameters<
+      typeof registerWorkspaceQualifiedSettingsRoutes
+    >[1]['workspaceRegistry'],
+    invalidateServeFeaturesCache,
+  });
+
+  return {
+    app,
+    strictMutateHits,
+    reloadModelProviders,
+    persistSetting,
+    persistSettings,
+    invokeWorkspaceCommand,
+    publishWorkspaceEvent,
+    invalidateServeFeaturesCache,
+  };
+}
