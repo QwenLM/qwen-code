@@ -91,6 +91,9 @@ describe('ArtifactPanel shell DOM fidelity', () => {
             tabs={[]}
             activeTabId={null}
             artifacts={[]}
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            onOpenFilePreview={vi.fn()}
             onSelectTab={vi.fn()}
             onCloseTab={vi.fn()}
             onClose={vi.fn()}
@@ -124,7 +127,7 @@ describe('ArtifactPanel shell DOM fidelity', () => {
 
   it('keeps the turn_calls localized title override across tab text, title attribute, and close aria-label', async () => {
     const turnCallsTab: ArtifactPanelTab = {
-      id: 'turn-1',
+      id: 'turn_calls',
       kind: 'turn_calls',
       title: 'raw-unlocalized-turn-id',
       turnId: 'turn-1',
@@ -134,8 +137,11 @@ describe('ArtifactPanel shell DOM fidelity', () => {
         <I18nProvider language="en">
           <ArtifactPanel
             tabs={[turnCallsTab]}
-            activeTabId="turn-1"
+            activeTabId="turn_calls"
             artifacts={[]}
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            onOpenFilePreview={vi.fn()}
             onSelectTab={vi.fn()}
             onCloseTab={vi.fn()}
             onClose={vi.fn()}
@@ -153,5 +159,66 @@ describe('ArtifactPanel shell DOM fidelity', () => {
       `button[aria-label="Close ${tab.textContent}"]`,
     );
     expect(closeButton).toBeTruthy();
+  });
+
+  it('preserves add-menu separators between review items, side tasks, and terminal', async () => {
+    const reviewTab: ArtifactPanelTab = {
+      id: 'turn_calls',
+      kind: 'turn_calls',
+      title: 'Calls',
+      turnId: 'turn-1',
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            tabs={[reviewTab]}
+            activeTabId="turn_calls"
+            artifacts={[]}
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            onOpenFilePreview={vi.fn()}
+            onSelectTab={vi.fn()}
+            onCloseTab={vi.fn()}
+            onClose={vi.fn()}
+            sideTaskAvailable
+            sideTasks={[]}
+            onCreateSideTask={vi.fn()}
+            onOpenTerminal={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const add = document.body.querySelector<HTMLButtonElement>(
+      'button[aria-label="Add panel"]',
+    );
+    expect(add).toBeTruthy();
+    await act(async () => {
+      add!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      await flush();
+    });
+
+    const menuNodes = [
+      ...document.body.querySelectorAll(
+        '[role="menuitem"], [role="separator"]',
+      ),
+    ];
+    const roles = menuNodes.map((node) =>
+      node.getAttribute('role') === 'separator'
+        ? 'SEP'
+        : (node.textContent ?? ''),
+    );
+    const sepIndices = roles.reduce<number[]>((acc, value, index) => {
+      if (value === 'SEP') acc.push(index);
+      return acc;
+    }, []);
+    expect(sepIndices.length).toBe(2);
+    expect(roles[sepIndices[0]! - 1]).toContain('Changes');
+    expect(roles[sepIndices[0]! + 1]).toContain('New side task');
+    expect(roles[sepIndices[1]! + 1]).toContain('Terminal');
   });
 });

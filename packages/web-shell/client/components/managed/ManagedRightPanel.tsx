@@ -17,6 +17,8 @@ import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
 import { languageDirection, useI18n } from '../../i18n';
 import {
+  RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
+  RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
   RightPanelShell,
   type RightPanelEmptyAction,
   type RightPanelMenuEntry,
@@ -92,12 +94,9 @@ export interface ManagedRightPanelProps {
   restoreFocus?: () => void;
   /** Render as a drawer even on large screens (the wide task panel owns the dock). */
   floating?: boolean;
+  /** Keep mounted across transient page-hide dips; portaled drawer closes visually while false. */
+  interactive?: boolean;
 }
-
-const DRAWER_WIDTH_CLASSES =
-  'shadow-2xl data-[vaul-drawer-direction=right]:w-[min(520px,calc(100vw-16px))] data-[vaul-drawer-direction=right]:sm:max-w-[520px] data-[vaul-drawer-direction=left]:w-[min(520px,calc(100vw-16px))] data-[vaul-drawer-direction=left]:sm:max-w-[520px]';
-const DRAWER_FULLSCREEN_CLASSES =
-  'data-[vaul-drawer-direction=right]:w-full data-[vaul-drawer-direction=right]:sm:max-w-none data-[vaul-drawer-direction=right]:rounded-none data-[vaul-drawer-direction=right]:border-0 data-[vaul-drawer-direction=right]:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=right]:pr-[env(safe-area-inset-right)] data-[vaul-drawer-direction=right]:pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=right]:pl-[env(safe-area-inset-left)] data-[vaul-drawer-direction=left]:w-full data-[vaul-drawer-direction=left]:sm:max-w-none data-[vaul-drawer-direction=left]:rounded-none data-[vaul-drawer-direction=left]:border-0 data-[vaul-drawer-direction=left]:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=left]:pr-[env(safe-area-inset-right)] data-[vaul-drawer-direction=left]:pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=left]:pl-[env(safe-area-inset-left)]';
 
 export function ManagedRightPanel({
   reader,
@@ -114,6 +113,7 @@ export function ManagedRightPanel({
   onClose,
   restoreFocus,
   floating = false,
+  interactive = true,
 }: ManagedRightPanelProps) {
   const { t, language } = useI18n();
   const diagnosticsText = useManagedDiagnosticsText();
@@ -121,6 +121,39 @@ export function ManagedRightPanel({
   const [tabs, setTabs] = useState<ManagedRightPanelTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  // Every open tab body stays mounted (keep-alive), so bound how many a single
+  // session can accumulate: past the cap, evict the least-recently-used
+  // inactive tab. Daemon bounds cross-session tab state at LRU 20; this is the
+  // in-session analogue for mounted artifact lists and paged bytes.
+  const maxOpenTabs = 20;
+  const tabRecencyRef = useRef(new Map<string, number>());
+  const recencySeqRef = useRef(0);
+  const touchTab = useCallback((id: string) => {
+    recencySeqRef.current += 1;
+    tabRecencyRef.current.set(id, recencySeqRef.current);
+  }, []);
+  // Autofocus the drawer only when the panel genuinely opened as a drawer,
+  // not on a docked -> floating hand-over triggered by opening the task panel.
+  const mountedAsDrawerRef = useRef(!canDock);
+  // Distinguish real panel close (including an external host toggle unmounting
+  // this component) from a floating -> docked hand-over or an interactive dip,
+  // both of which keep ManagedRightPanel mounted while Radix FocusScope unmounts.
+  const closingRef = useRef(false);
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (!canDock) closingRef.current = false;
+  }, [canDock]);
+  const closePanel = useCallback(() => {
+    closingRef.current = true;
+    onClose();
+    if (canDock) restoreFocus?.();
+  }, [canDock, onClose, restoreFocus]);
   // Docked has no fullscreen toggle in S1; leaving drawer fullscreen must not
   // strand the docked panel in a fullscreen state it cannot exit.
   useEffect(() => {
@@ -235,14 +268,37 @@ export function ManagedRightPanel({
       const contribution = contributions.find((entry) => entry.kind === kind);
       if (!contribution) return;
       const id = contribution.tabId(itemId);
-      setTabs((current) =>
-        current.some((tab) => tab.id === id)
+      touchTab(id);
+      setTabs((current) => {
+        const next = current.some((tab) => tab.id === id)
           ? current
-          : [...current, { id, kind, itemId }],
-      );
+          : [...current, { id, kind, itemId }];
+        if (next.length <= maxOpenTabs) return next;
+        let evictId: string | undefined;
+        let oldest = Infinity;
+        for (const tab of next) {
+          if (tab.id === id) continue;
+          const recency = tabRecencyRef.current.get(tab.id) ?? 0;
+          if (recency < oldest) {
+            oldest = recency;
+            evictId = tab.id;
+          }
+        }
+        if (evictId === undefined) return next;
+        tabRecencyRef.current.delete(evictId);
+        return next.filter((tab) => tab.id !== evictId);
+      });
       setActiveTabId(id);
     },
-    [contributions],
+    [contributions, touchTab, maxOpenTabs],
+  );
+
+  const selectTab = useCallback(
+    (id: string) => {
+      touchTab(id);
+      setActiveTabId(id);
+    },
+    [touchTab],
   );
 
   // Open on mount, when the requested scope changes, or when the host issues a
@@ -271,6 +327,7 @@ export function ManagedRightPanel({
   const closeTab = (tabId: string) => {
     const index = tabs.findIndex((tab) => tab.id === tabId);
     const next = tabs.filter((tab) => tab.id !== tabId);
+    tabRecencyRef.current.delete(tabId);
     setTabs(next);
     if (activeTabId === tabId) {
       setActiveTabId(
@@ -288,9 +345,10 @@ export function ManagedRightPanel({
   );
   const tabDescriptors: RightPanelTabDescriptor[] = visibleTabs.map((tab) => {
     const contribution = contributions.find((entry) => entry.kind === tab.kind);
+    const baseTitle = contribution?.title ?? tab.id;
     return {
       id: tab.id,
-      title: contribution?.title ?? tab.id,
+      title: tab.itemId ? `${baseTitle} · ${tab.itemId}` : baseTitle,
       icon: contribution?.icon,
     };
   });
@@ -316,15 +374,12 @@ export function ManagedRightPanel({
   );
   const activeTab =
     visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
-  const activeContribution = contributions.find(
-    (entry) => entry.kind === activeTab?.kind,
-  );
 
   const shell = (
     <RightPanelShell
       tabs={tabDescriptors}
       activeTabId={activeTab?.id ?? null}
-      onSelectTab={setActiveTabId}
+      onSelectTab={selectTab}
       onCloseTab={closeTab}
       menuEntries={menuEntries}
       emptyActions={emptyActions}
@@ -333,35 +388,54 @@ export function ManagedRightPanel({
       onToggleFullscreen={
         canDock ? undefined : () => setFullscreen((value) => !value)
       }
-      onClose={() => {
-        restoreFocus?.();
-        onClose();
-      }}
+      tabpanelAccessibility
+      onClose={closePanel}
     >
-      {activeTab && activeContribution
-        ? activeContribution.render(activeTab, host)
-        : null}
+      {tabs.map((tab) => {
+        const contribution = contributions.find(
+          (entry) => entry.kind === tab.kind,
+        );
+        if (!contribution) return null;
+        return (
+          <div
+            key={tab.id}
+            className="h-full"
+            hidden={tab.id !== activeTab?.id}
+          >
+            {contribution.render(tab, host)}
+          </div>
+        );
+      })}
     </RightPanelShell>
   );
 
   if (canDock) return shell;
   return (
     <Drawer
-      open
+      open={interactive}
+      autoFocus={mountedAsDrawerRef.current}
       direction={languageDirection(language) === 'rtl' ? 'left' : 'right'}
       shouldScaleBackground={false}
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) {
+          closingRef.current = true;
+          onClose();
+        }
       }}
     >
       <DrawerContent
         overlayProps={{ className: 'bg-black/35 backdrop-blur-[1px]' }}
         className={
-          fullscreen ? DRAWER_FULLSCREEN_CLASSES : DRAWER_WIDTH_CLASSES
+          fullscreen
+            ? RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES
+            : RIGHT_PANEL_DRAWER_WIDTH_CLASSES
         }
         onCloseAutoFocus={(event) => {
+          if (!closingRef.current && !unmountedRef.current) return;
+          closingRef.current = false;
+          if (!restoreFocus) return;
           event.preventDefault();
-          restoreFocus?.();
+          restoreFocus();
         }}
         onEscapeKeyDown={(event) => {
           if (event.isComposing || event.keyCode === 229) {

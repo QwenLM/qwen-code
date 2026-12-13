@@ -75,10 +75,14 @@ describe('ManagedRightPanel', () => {
     initialItemId?: string,
     openRequestId?: number,
     floating = false,
+    options: {
+      language?: 'en' | 'zh-CN' | 'ar';
+      restoreFocus?: () => void;
+    } = {},
   ) {
     await act(async () => {
       root.render(
-        <I18nProvider language="en">
+        <I18nProvider language={options.language ?? 'en'}>
           <ManagedRightPanel
             key={sessionId}
             reader={reader}
@@ -89,6 +93,7 @@ describe('ManagedRightPanel', () => {
             initialItemId={initialItemId}
             openRequestId={openRequestId}
             floating={floating}
+            restoreFocus={options.restoreFocus}
             onClose={onClose}
           />
         </I18nProvider>,
@@ -111,6 +116,11 @@ describe('ManagedRightPanel', () => {
     expect(aside?.className).not.toContain('panelDrawer');
     const tabs = [...document.body.querySelectorAll('[role="tab"]')];
     expect(tabs.map((tab) => tab.textContent)).toEqual(['Outputs']);
+    const panel = document.body.querySelector('[role="tabpanel"]');
+    expect(panel).toBeTruthy();
+    expect(panel?.id).toBeTruthy();
+    expect(tabs[0]?.getAttribute('aria-controls')).toBe(panel?.id);
+    expect(panel?.getAttribute('aria-labelledby')).toBe(tabs[0]?.id);
     expect(reader.listArtifacts).toHaveBeenCalledWith(
       'session-1',
       expect.objectContaining({ clientId: 'client' }),
@@ -167,7 +177,9 @@ describe('ManagedRightPanel', () => {
       );
       await flush();
     });
-    const items = [...document.body.querySelectorAll('[role="menuitem"]')];
+    const items = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ];
     expect(items.map((item) => item.textContent)).toEqual(['Outputs']);
     await act(async () => {
       items[0]!.click();
@@ -234,9 +246,9 @@ describe('ManagedRightPanel', () => {
       );
       await flush();
     });
-    const item = [...document.body.querySelectorAll('[role="menuitem"]')].find(
-      (node) => node.textContent === 'Outputs',
-    )!;
+    const item = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((node) => node.textContent === 'Outputs')!;
     await act(async () => {
       item.click();
       await flush();
@@ -271,12 +283,26 @@ describe('ManagedRightPanel', () => {
     expect(after[1]?.getAttribute('aria-selected')).toBe('true');
   });
 
-  it('opens a new scoped tab on same-key re-render when initialItemId changes', async () => {
+  it('opens a new scoped tab on same-key re-render when initialItemId changes with distinct tab labels', async () => {
     await render('session-1', 'item-1', 1);
     expect(document.body.querySelectorAll('[role="tab"]').length).toBe(1);
     await render('session-1', 'item-2', 2);
     const tabs = [...document.body.querySelectorAll('[role="tab"]')];
     expect(tabs.length).toBe(2);
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'Outputs · item-1',
+      'Outputs · item-2',
+    ]);
+    expect(
+      document.body.querySelector(
+        'button[aria-label="Close Outputs · item-1"]',
+      ),
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector(
+        'button[aria-label="Close Outputs · item-2"]',
+      ),
+    ).toBeTruthy();
     expect(tabs[0]?.getAttribute('aria-selected')).toBe('false');
     expect(tabs[1]?.getAttribute('aria-selected')).toBe('true');
     expect(reader.getResult).toHaveBeenCalledWith(
@@ -296,7 +322,7 @@ describe('ManagedRightPanel', () => {
       await flush();
     });
     const menuItem = [
-      ...document.body.querySelectorAll('[role="menuitem"]'),
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ].find((node) => node.textContent === 'Outputs')!;
     await act(async () => {
       menuItem.click();
@@ -313,13 +339,11 @@ describe('ManagedRightPanel', () => {
     expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
 
     // Closing item-1 falls back to the neighbour tab; re-requesting item-1 reopens it.
-    const closeButtons = [
-      ...document.body.querySelectorAll<HTMLButtonElement>(
-        'button[aria-label="Close Outputs"]',
-      ),
-    ];
+    const closeItem1 = document.body.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close Outputs · item-1"]',
+    )!;
     await act(async () => {
-      closeButtons[0]!.click();
+      closeItem1.click();
       await flush();
     });
     tabs = [...document.body.querySelectorAll('[role="tab"]')];
@@ -330,6 +354,181 @@ describe('ManagedRightPanel', () => {
     tabs = [...document.body.querySelectorAll('[role="tab"]')];
     expect(tabs.length).toBe(2);
     expect(tabs[1]?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('keeps selection on inactive-tab close and falls back to the next neighbour on middle active-tab close', async () => {
+    await render('session-1', 'item-1', 1);
+    await render('session-1', 'item-2', 2);
+    const add = buttonByName('Add panel');
+    await act(async () => {
+      add!.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      await flush();
+    });
+    const menuItem = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((node) => node.textContent === 'Outputs')!;
+    await act(async () => {
+      menuItem.click();
+      await flush();
+    });
+    let tabs = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ];
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'Outputs · item-1',
+      'Outputs · item-2',
+      'Outputs',
+    ]);
+
+    // Select tab 0, close inactive tab 1 -> tab 0 must remain active.
+    await act(async () => {
+      tabs[0]!.click();
+      await flush();
+    });
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Close Outputs · item-2"]',
+        )!
+        .click();
+      await flush();
+    });
+    tabs = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ];
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'Outputs · item-1',
+      'Outputs',
+    ]);
+    expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual([
+      'true',
+      'false',
+    ]);
+
+    // Reopen a third tab, select middle tab (index 1), close it -> next neighbour (index 1) activates, not tab 0.
+    await render('session-1', 'item-3', 3);
+    tabs = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ];
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'Outputs · item-1',
+      'Outputs',
+      'Outputs · item-3',
+    ]);
+    await act(async () => {
+      tabs[1]!.click();
+      await flush();
+    });
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('button[aria-label="Close Outputs"]')!
+        .click();
+      await flush();
+    });
+    tabs = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ];
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'Outputs · item-1',
+      'Outputs · item-3',
+    ]);
+    expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual([
+      'false',
+      'true',
+    ]);
+  });
+
+  it('preserves tab pagination and selection across tab switches without refetching', async () => {
+    const second = { ...artifact, id: 'artifact-2', byte_length: 6 };
+    vi.mocked(reader.listArtifacts)
+      .mockResolvedValueOnce({
+        data: [{ artifact, access: { can_read_content: true } }],
+        hasMore: true,
+        nextCursor: 'page-2',
+      })
+      .mockResolvedValueOnce({
+        data: [{ artifact: second, access: { can_read_content: true } }],
+        hasMore: false,
+        nextCursor: null,
+      });
+    await render('session-1', undefined, 1);
+    const loadMore = buttonByName('Load more')!;
+    await act(async () => {
+      loadMore.click();
+      await flush();
+    });
+    const secondBtn = [
+      ...document.body.querySelectorAll<HTMLButtonElement>(
+        'button[aria-pressed]',
+      ),
+    ].find((node) => node.textContent === 'stdout · 6 B')!;
+    await act(async () => {
+      secondBtn.click();
+      await flush();
+    });
+    expect(secondBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(vi.mocked(reader.listArtifacts).mock.calls.length).toBe(2);
+
+    // Open item-1 tab and switch back to the aggregate tab.
+    await render('session-1', 'item-1', 2);
+    const tabs = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ];
+    await act(async () => {
+      tabs[0]!.click();
+      await flush();
+    });
+    expect(vi.mocked(reader.listArtifacts).mock.calls.length).toBe(2);
+    const afterSecond = [
+      ...document.body.querySelectorAll<HTMLButtonElement>(
+        'button[aria-pressed]',
+      ),
+    ].find((node) => node.textContent === 'stdout · 6 B');
+    expect(afterSecond?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('restores focus on docked close and skips restoreFocus during floating-to-docked hand-over', async () => {
+    const restoreFocus = vi.fn();
+    await render('session-1', undefined, 1, false, { restoreFocus });
+    await render('session-1', undefined, 1, true, { restoreFocus });
+    await render('session-1', undefined, 1, false, { restoreFocus });
+    expect(restoreFocus).not.toHaveBeenCalled();
+
+    const close = buttonByName('Toggle right panel')!;
+    await act(async () => {
+      close.click();
+      await flush();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(restoreFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps mounted keep-alive tabs at 20 and evicts the least-recently-used inactive tab', async () => {
+    const tabNames = () =>
+      [...document.body.querySelectorAll('[role="tab"]')].map(
+        (tab) => tab.textContent ?? '',
+      );
+    for (let i = 1; i <= 21; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    expect(tabNames().length).toBe(20);
+    expect(tabNames().some((name) => name.endsWith('item-1'))).toBe(false);
+    expect(tabNames().some((name) => name.endsWith('item-21'))).toBe(true);
+    // Touch item-2 so it is no longer the least recent, then open item-22:
+    // FIFO would drop item-2, LRU must drop item-3 instead.
+    const item2 = [...document.body.querySelectorAll('[role="tab"]')].find(
+      (tab) => tab.textContent?.endsWith('item-2'),
+    )!;
+    await act(async () => {
+      item2.click();
+      await flush();
+    });
+    await render('session-1', 'item-22', 22);
+    expect(tabNames().length).toBe(20);
+    expect(tabNames().some((name) => name.endsWith('item-2'))).toBe(true);
+    expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(false);
   });
 
   it('resets drawer fullscreen when transitioning back to docked', async () => {
@@ -350,18 +549,93 @@ describe('ManagedRightPanel', () => {
     expect(buttonByName('Exit fullscreen')).toBeUndefined();
   });
 
-  it('renders the drawer variant below the dock breakpoint and closes on Escape', async () => {
+  it('renders the drawer with accessible title, autofocuses on genuine open, shrinks fullscreen on Escape, ignores IME Escape, and closes on plain Escape', async () => {
     stubMatchMedia(false);
-    await render();
-    const aside = document.body.querySelector('aside');
-    expect(aside?.className).toContain('panelDrawer');
-    expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
-    await act(async () => {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    const trigger = document.createElement('button');
+    trigger.textContent = 'Outputs trigger';
+    document.body.appendChild(trigger);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    const restoreFocus = vi.fn();
+    try {
+      await render('session-1', undefined, 1, false, { restoreFocus });
+      const aside = document.body.querySelector('aside');
+      expect(aside?.className).toContain('panelDrawer');
+      const dialog = document.body.querySelector('[role="dialog"]')!;
+      expect(dialog).toBeTruthy();
+      expect(dialog.getAttribute('data-vaul-drawer-direction')).toBe('right');
+      const labelledBy = dialog.getAttribute('aria-labelledby');
+      expect(labelledBy).toBeTruthy();
+      expect(document.getElementById(labelledBy!)?.textContent).toBe(
+        'Right panel',
       );
-      await flush();
-    });
-    expect(onClose).toHaveBeenCalled();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).not.toBe(trigger);
+
+      // IME Escape (isComposing and keyCode 229) must not close the drawer.
+      await act(async () => {
+        const composing = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(composing, 'isComposing', { value: true });
+        document.dispatchEvent(composing);
+        const ime229 = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(ime229, 'keyCode', { value: 229 });
+        document.dispatchEvent(ime229);
+        await flush();
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Fullscreen + Escape shrinks fullscreen without closing.
+      await act(async () => {
+        buttonByName('Fullscreen')!.click();
+        await flush();
+      });
+      expect(document.body.querySelector('aside')?.className).toContain(
+        'panelFullscreen',
+      );
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await flush();
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(document.body.querySelector('aside')?.className).not.toContain(
+        'panelFullscreen',
+      );
+
+      // Plain Escape closes the drawer.
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await flush();
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      trigger.remove();
+    }
+  });
+
+  it('anchors the drawer on the left for RTL languages', async () => {
+    stubMatchMedia(false);
+    await render('session-1', undefined, 1, false, { language: 'ar' });
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    expect(dialog.getAttribute('data-vaul-drawer-direction')).toBe('left');
   });
 });
