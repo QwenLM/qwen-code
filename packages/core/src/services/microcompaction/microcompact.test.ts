@@ -3177,6 +3177,78 @@ describe('microcompactHistory — modelPrune trigger', () => {
     ).toBe('[Pruned] current turn junk');
   });
 
+  it('treats a mixed user-input/tool-response message as the turn start', () => {
+    const junk = 'x'.repeat(2000);
+    const history: Content[] = [
+      makeUserMessage('turn 1'),
+      callWithId('c1', 'grep_search'),
+      resultWithId('c1', 'grep_search', junk),
+      makeModelMessage('turn 1 done'),
+      {
+        role: 'user',
+        parts: [
+          { text: 'turn 2' },
+          {
+            functionResponse: {
+              id: 'c2',
+              name: 'grep_search',
+              response: { output: junk },
+            },
+          },
+        ],
+      },
+    ];
+
+    const rejected = microcompactHistory(history, null, DEFAULT_SETTINGS, {
+      modelPrune: { callId: 'c1', summary: 'old junk' },
+    });
+    expect(rejected.meta).toBeUndefined();
+    expect(rejected.pruneRejection?.reason).toBe('outside_current_turn');
+    expect(rejected.history).toBe(history);
+
+    const currentTurn = microcompactHistory(history, null, DEFAULT_SETTINGS, {
+      modelPrune: { callId: 'c2', summary: 'current turn junk' },
+    });
+    expect(currentTurn.meta?.triggerReason).toBe('model');
+    expect(currentTurn.meta?.prunedCallId).toBe('c2');
+  });
+
+  it('fails closed when no turn boundary is recognizable', () => {
+    const history: Content[] = [
+      callWithId('c1', 'grep_search'),
+      resultWithId('c1', 'grep_search', 'x'.repeat(2000)),
+    ];
+
+    const result = microcompactHistory(history, null, DEFAULT_SETTINGS, {
+      modelPrune: { callId: 'c1', summary: 'no boundary' },
+    });
+    expect(result.meta).toBeUndefined();
+    expect(result.pruneRejection?.reason).toBe('outside_current_turn');
+    expect(result.history).toBe(history);
+  });
+
+  it('reports zero savings when the replacement estimates the same size', () => {
+    // A 100-char output and a 99-char replacement both estimate 25 tokens.
+    const summary = 's'.repeat(90);
+    const history: Content[] = [
+      makeUserMessage('run build'),
+      callWithId('c1', 'run_shell_command'),
+      resultWithId('c1', 'run_shell_command', 'z'.repeat(100)),
+    ];
+
+    const result = microcompactHistory(history, null, DEFAULT_SETTINGS, {
+      modelPrune: { callId: 'c1', summary },
+    });
+
+    expect(result.pruneRejection).toBeUndefined();
+    expect(result.meta?.triggerReason).toBe('model');
+    expect(result.meta?.toolsCleared).toBe(1);
+    expect(result.meta?.tokensSaved).toBe(0);
+    expect(
+      result.history[2]?.parts?.[0]?.functionResponse?.response?.['output'],
+    ).toBe(`${MICROCOMPACT_PRUNED_PREFIX} ${summary}`);
+  });
+
   it('prunes a current-turn tool result with nested inline media even when text output is short', () => {
     const history: Content[] = [
       makeUserMessage('inspect image'),

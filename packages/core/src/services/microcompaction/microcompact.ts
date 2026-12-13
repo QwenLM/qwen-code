@@ -1082,15 +1082,19 @@ function findCurrentTurnStartIndex(history: Content[]): number {
     ) {
       continue;
     }
-    if (content.parts.some((part) => part.functionResponse !== undefined)) {
+    if (isSystemReminderContent(content)) {
       continue;
     }
-    if (isSystemReminderContent(content)) {
+    // A content mixing user text with tool responses still starts a turn, so
+    // the boundary is the presence of a non-response part, not the absence of
+    // responses.
+    if (content.parts.every((part) => part.functionResponse !== undefined)) {
       continue;
     }
     return ci;
   }
-  return 0;
+  // No recognizable boundary: fail closed rather than open the whole history.
+  return history.length;
 }
 
 function planModelPrune(
@@ -1483,7 +1487,7 @@ export function microcompactHistory(
             triggerReason === 'model' ? modelReplacementText : undefined;
           const beforeTokens = estimatePartTokens(part);
           tokensSaved += replacement
-            ? Math.max(1, beforeTokens - Math.ceil(replacement.length / 4))
+            ? beforeTokens - Math.ceil(replacement.length / 4)
             : beforeTokens;
           toolsCleared++;
           touched = true;
@@ -1551,7 +1555,13 @@ export function microcompactHistory(
     });
   }
 
-  if (tokensSaved === 0 && triggerReason !== 'size') {
+  // A model prune replaces one result on request, so it stays applied even
+  // when the replacement estimates to the same token count.
+  if (
+    tokensSaved === 0 &&
+    triggerReason !== 'size' &&
+    triggerReason !== 'model'
+  ) {
     return { history };
   }
 

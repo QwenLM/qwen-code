@@ -153,6 +153,47 @@ describe('PruneToolResultTool', () => {
     expect(invalidateByPath).toHaveBeenCalledWith('/repo/dist/bundle.js');
   });
 
+  it('applies a prune that saves no estimated tokens without inflating it', async () => {
+    // A 100-char output and the 99-char replacement both estimate 25 tokens.
+    const summary = 's'.repeat(90);
+    const initialHistory: Content[] = [
+      { role: 'user', parts: [{ text: 'run search' }] },
+      {
+        role: 'model',
+        parts: [{ functionCall: { id: 'c1', name: ToolNames.GREP, args: {} } }],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'c1',
+              name: ToolNames.GREP,
+              response: { output: 'z'.repeat(100) },
+            },
+          },
+        ],
+      },
+    ];
+
+    const { chat, spies, getCurrentHistory } = makeMockChat(initialHistory);
+    const { config } = makeClientConfig(chat);
+
+    const tool = new PruneToolResultTool(config);
+    const invocation = tool.build({ call_id: 'c1', summary });
+
+    const result = await invocation.execute(new AbortController().signal);
+    expect(result.error).toBeUndefined();
+    expect(spies.setHistory).toHaveBeenCalledTimes(1);
+    expect(
+      getCurrentHistory()[2]?.parts?.[0]?.functionResponse?.response?.[
+        'output'
+      ],
+    ).toBe(`[Pruned] ${summary}`);
+    expect(result.returnDisplay).toContain('(~0 tokens saved)');
+    expect(result.llmContent).toContain('(~0 tokens saved)');
+  });
+
   it('returns an invalid-params error when pruning is rejected', async () => {
     const initialHistory: Content[] = [
       { role: 'user', parts: [{ text: 'turn 1' }] },

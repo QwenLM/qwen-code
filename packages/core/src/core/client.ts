@@ -3946,7 +3946,9 @@ export class LlmClient {
           isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
       },
     );
-    if (!mcResult.meta || mcResult.meta.tokensSaved <= 0) {
+    // `meta` is absent only when the plan rejected the target; a prune that
+    // applied but estimated zero savings is still a prune.
+    if (!mcResult.meta) {
       return {
         pruned: false,
         callId: trimmedCallId,
