@@ -18,7 +18,7 @@ import {
 import {
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
-} from '@qwen-code/channel-base';
+} from '@qwen-code/channel-base/channel-agent-bridge';
 import type { parseChannelDelivery } from '@qwen-code/serve/support/runtime/channel-delivery.js';
 import {
   InvalidClientIdError,
