@@ -2,7 +2,7 @@
 
 [English](rust-native-restore-and-page-select.md) | [简体中文](rust-native-restore-and-page-select.zh-CN.md)
 
-状态：已实现，待跨平台验证（2026-12-13）。
+状态：已随 #20210 合入（2026-12-13）。attribution sidecar 优先级、助手段边界与其余评审项由 #20287 承载；Windows/macOS 原生运行仍只由 CI 覆盖。
 
 ## 问题与范围
 

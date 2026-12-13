@@ -2,7 +2,7 @@
 
 [English](rust-native-restore-and-page-select.md) | [简体中文](rust-native-restore-and-page-select.zh-CN.md)
 
-Status: implemented, pending cross-platform verification (2026-12-13).
+Status: merged in #20210 (2026-12-13). Attribution-sidecar precedence, helper segment bounds and the remaining review items are carried by #20287; native Windows/macOS execution is still CI-only.
 
 ## Problem and scope
 
