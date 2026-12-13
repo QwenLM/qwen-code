@@ -626,6 +626,8 @@ function PercentThresholdInput({
   label,
   value,
   defaultValue,
+  minimum = 0.01,
+  maximum = 1,
   disabled,
   onCommit,
   invalid,
@@ -637,10 +639,12 @@ function PercentThresholdInput({
   label: string;
   value: unknown;
   defaultValue: number;
+  minimum?: number;
+  maximum?: number;
   disabled: boolean;
   onCommit: (value: number) => unknown;
   invalid: boolean;
-  onInvalid: () => void;
+  onInvalid: (message: string) => void;
   onClearError: () => void;
   onClearValidationError: () => void;
 }) {
@@ -668,13 +672,23 @@ function PercentThresholdInput({
     edited.current = false;
     if (!invalidStoredValue && draft === currentPercent) return;
     const trimmed = draft.trim().replace(/%\s*$/, '');
-    const parsed = Number(trimmed);
-    if (!trimmed || !Number.isFinite(parsed) || parsed < 1 || parsed > 100) {
+    const parsed = Number(trimmed) / 100;
+    if (
+      !trimmed ||
+      !Number.isFinite(parsed) ||
+      parsed < minimum ||
+      parsed > maximum
+    ) {
       setDraft(currentPercent);
-      onInvalid();
+      onInvalid(
+        t('settings.autoCompactThreshold.invalid', {
+          min: formatThresholdPercent(minimum),
+          max: formatThresholdPercent(maximum),
+        }),
+      );
       return;
     }
-    const next = Number((parsed / 100).toFixed(4));
+    const next = Number(parsed.toFixed(4));
     if (invalidStoredValue || next !== fraction) {
       applyCommitResult(onCommit(next), () => setDraft(currentPercent));
     } else {
@@ -1661,16 +1675,12 @@ export function SettingsMessage({
           label={formatSettingLabel(setting, t)}
           value={value}
           defaultValue={setting.default}
+          minimum={setting.minimum}
+          maximum={setting.maximum}
           disabled={disabled}
           onCommit={(next) => handleSetValue(setting.key, next)}
           invalid={Boolean(fieldErrors[scopedKey])}
-          onInvalid={() =>
-            setFieldError(
-              setting.key,
-              t('settings.autoCompactThreshold.invalid'),
-              true,
-            )
-          }
+          onInvalid={(message) => setFieldError(setting.key, message, true)}
           onClearError={() => clearFieldError(setting.key)}
           onClearValidationError={() => clearLocalFieldError(scopedKey)}
         />

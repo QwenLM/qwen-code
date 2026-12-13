@@ -138,8 +138,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.context.autoCompactThreshold': 'Auto-Compact Threshold',
   'settings.description.context.autoCompactThreshold':
     'Upper bound for automatic context compaction, from 1% (0.01) to 100% (1). The default is 85% (0.85). Smaller context windows may compact earlier to leave room for the summary.',
-  'settings.autoCompactThreshold.invalid':
-    'Enter a percentage between 1 and 100.',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `Enter a percentage between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
   'settings.invalidInteger': 'Value must be a whole number.',
   'settings.numberOutOfRange': (v) =>
     `Value must be between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
@@ -316,7 +316,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
-  'settings.autoCompactThreshold.invalid': '请输入 1 到 100 之间的百分比。',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `请输入 ${v?.min ?? ''} 到 ${v?.max ?? ''} 之间的百分比。`,
   'settings.invalidInteger': '请输入整数。',
   'settings.numberOutOfRange': (v) =>
     `请输入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之间的数值。`,
@@ -561,7 +562,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '每个会话中 Advisor 原生请求的最大次数，由执行器及其子代理共享。失败的请求也计数。0 表示不限制。每次请求都会把会话内容发送给所选服务商并消耗额外 token。仅 user 和 system 作用域的设置生效。',
   'settings.label.context.autoCompactThreshold': '自动压缩阈值',
   'settings.description.context.autoCompactThreshold':
-    '自动压缩上下文的百分比上限，范围为 1% 到 100%，默认值为 85%。较小的上下文窗口可能会提前压缩，以便为摘要留出空间。',
+    '自动压缩上下文的百分比上限，范围为 1%（0.01）到 100%（1），默认值为 85%（0.85）。较小的上下文窗口可能会提前压缩，以便为摘要留出空间。',
   'settings.label.context.fileFiltering.respectGitIgnore': '遵守 .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
     '搜索时遵守 .gitignore 文件。',
@@ -828,7 +829,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
-  'settings.autoCompactThreshold.invalid': 'Введите процент от 1 до 100.',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `Введите процент от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
   'settings.invalidInteger': 'Введите целое число.',
   'settings.numberOutOfRange': (v) =>
     `Значение должно быть от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
@@ -1066,7 +1068,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Максимум нативных запросов Advisor за сессию, общий для исполнителя и его субагентов. Неудачные запросы тоже считаются. 0 — без лимита. Каждый запрос отправляет содержимое сессии выбранному провайдеру и тратит дополнительные токены. Действуют только настройки областей user и system.',
   'settings.label.context.autoCompactThreshold': 'Порог автоматического сжатия',
   'settings.description.context.autoCompactThreshold':
-    'Верхний порог автоматического сжатия контекста — от 1 до 100%. По умолчанию — 85%. При небольшом окне контекста сжатие может начаться раньше, чтобы осталось место для резюме.',
+    'Порог автоматического сжатия контекста можно задать от 1% (0.01) до 100% (1). По умолчанию он равен 85% (0.85). При небольшом окне контекста сжатие может начаться раньше, чтобы осталось место для резюме.',
   'settings.label.context.fileFiltering.respectGitIgnore':
     'Соблюдать .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
@@ -1286,7 +1288,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'رقم غير صالح',
-  'settings.autoCompactThreshold.invalid': 'أدخل نسبة مئوية بين 1 و100.',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `أدخل نسبة مئوية بين ${v?.min ?? ''} و${v?.max ?? ''}.`,
   'settings.invalidInteger': 'يجب أن تكون القيمة عدداً صحيحاً.',
   'settings.numberOutOfRange': (v) =>
     `يجب أن تكون القيمة بين ${v?.min ?? ''} و ${v?.max ?? ''}.`,
@@ -1520,7 +1523,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'أقصى عدد من طلبات المستشار الأصلية لكل جلسة (0 يعني بلا حد).',
   'settings.label.context.autoCompactThreshold': 'حد الضغط التلقائي',
   'settings.description.context.autoCompactThreshold':
-    'الحد الأعلى لضغط السياق تلقائيًا، من 1٪ إلى 100٪. القيمة الافتراضية 85٪. قد يبدأ الضغط مبكرًا في نوافذ السياق الصغيرة لترك مساحة للملخص.',
+    'الحد الأعلى لضغط السياق تلقائيًا، من 1٪ (0.01) إلى 100٪ (1). القيمة الافتراضية 85٪ (0.85). قد يبدأ الضغط مبكرًا في نوافذ السياق الصغيرة لترك مساحة للملخص.',
   'settings.label.context.fileFiltering.respectGitIgnore': 'احترام .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
     'احترام ملفات .gitignore أثناء البحث.',

@@ -620,6 +620,9 @@ describe('ContextUsagePopover', () => {
       (document.activeElement as HTMLButtonElement).click(),
     );
     expect(h.compactionSettings).toHaveBeenCalledOnce();
+    await advance(350);
+    expect(h.card).toBeNull();
+    expect(document.activeElement).toBe(h.trigger);
   });
 
   it('opens compaction settings from the popover and closes it', async () => {

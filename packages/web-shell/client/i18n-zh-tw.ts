@@ -6284,7 +6284,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同時在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '無效數字',
-  'settings.autoCompactThreshold.invalid': '請輸入 1 到 100 之間的百分比。',
+  'settings.autoCompactThreshold.invalid': (v) =>
+    `請輸入 ${v?.min ?? ''} 到 ${v?.max ?? ''} 之間的百分比。`,
   'settings.invalidInteger': '請輸入整數。',
   'settings.numberOutOfRange': (v) =>
     `請輸入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之間的數值。`,
@@ -6510,7 +6511,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '每個會話中 Advisor 原生請求的最大次數，由執行器及其子代理共享。失敗的請求也計數。0 表示不限制。每次請求都會把會話內容傳送給所選服務商並消耗額外 token。僅 user 和 system 作用域的設定生效。',
   'settings.label.context.autoCompactThreshold': '自動壓縮門檻',
   'settings.description.context.autoCompactThreshold':
-    '自動壓縮上下文的百分比上限，範圍為 1% 到 100%，預設值為 85%。較小的上下文視窗可能會提早壓縮，以便為摘要保留空間。',
+    '自動壓縮上下文的百分比上限，範圍為 1%（0.01）到 100%（1），預設值為 85%（0.85）。較小的上下文視窗可能會提早壓縮，以便為摘要保留空間。',
   'settings.label.context.fileFiltering.respectGitIgnore': '遵守 .gitignore',
   'settings.description.context.fileFiltering.respectGitIgnore':
     '搜尋時遵守 .gitignore 檔案。',

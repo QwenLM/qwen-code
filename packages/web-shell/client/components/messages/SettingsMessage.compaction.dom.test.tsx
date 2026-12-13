@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { getTranslator } from '../../i18n';
 import type {
   DaemonSettingDescriptor,
   DaemonSettingUpdateResult,
@@ -23,9 +24,14 @@ function thresholdSetting(
     key: 'context.autoCompactThreshold',
     type: 'number',
     label: 'Auto-Compact Threshold',
+    description: getTranslator('en')(
+      'settings.description.context.autoCompactThreshold',
+    ),
     category: 'Context',
     requiresRestart: true,
     default: 0.85,
+    minimum: 0.01,
+    maximum: 1,
     values: { effective },
   };
 }
@@ -95,11 +101,72 @@ describe('SettingsMessage auto-compaction threshold', () => {
       ),
     );
     expect(thresholdInput(container).value).toBe('65');
+    expect(container.textContent).toContain('85% (0.85)');
     expect(container.textContent).toContain('Default: 85%');
-    expect(container.textContent).not.toContain('0.85');
+    expect(container.textContent).not.toContain('Default: 0.85');
   });
 
-  it('shows the user threshold after switching from Workspace to User', () => {
+  it('blurs and commits the focused input once on Enter', async () => {
+    const setValue = okSetValue();
+    const container = renderPanel(
+      makeState([thresholdSetting(0.65)], setValue),
+    );
+    const input = thresholdInput(container);
+    act(() => input.focus());
+    typePercent(container, '71%');
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(document.activeElement).not.toBe(input);
+    expect(setValue).toHaveBeenCalledOnce();
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'context.autoCompactThreshold',
+      0.71,
+    );
+  });
+
+  it('restores the saved percentage and reports a rejected write', async () => {
+    const setValue = okSetValue().mockRejectedValueOnce(
+      new Error('Write denied'),
+    );
+    const container = renderPanel(
+      makeState([thresholdSetting(0.65)], setValue),
+    );
+    typePercent(container, '71%');
+    await blurThreshold(container);
+    expect(setValue).toHaveBeenCalledOnce();
+    expect(thresholdInput(container).value).toBe('65');
+    expect(container.textContent).toContain('Write denied');
+    typePercent(container, '72');
+    await blurThreshold(container);
+    expect(setValue).toHaveBeenLastCalledWith(
+      'workspace',
+      'context.autoCompactThreshold',
+      0.72,
+    );
+    expect(container.textContent).not.toContain('Write denied');
+  });
+
+  it.each(['19.999', '90.001'])(
+    'validates %s against the descriptor before rounding',
+    async (text) => {
+      const setValue = okSetValue();
+      const setting = { ...thresholdSetting(0.65), minimum: 0.2, maximum: 0.9 };
+      const container = renderPanel(makeState([setting], setValue));
+      typePercent(container, text);
+      await blurThreshold(container);
+      expect(setValue).not.toHaveBeenCalled();
+      expect(thresholdInput(container).value).toBe('65');
+      expect(container.textContent).toContain(
+        'Enter a percentage between 20 and 90.',
+      );
+    },
+  );
+
+  it('shows the user threshold after switching from Workspace to User', async () => {
     const setting = {
       ...thresholdSetting(0.5),
       values: { effective: 0.5, workspace: 0.5, user: 0.65 },
@@ -108,6 +175,7 @@ describe('SettingsMessage auto-compaction threshold', () => {
     expect(thresholdInput(container).value).toBe('50');
 
     clickUserTab(container);
+    await act(async () => thresholdInput(container).focus());
 
     expect(thresholdInput(container).value).toBe('65');
   });
@@ -297,6 +365,7 @@ describe('SettingsMessage auto-compaction threshold', () => {
         vi.fn(),
       ),
     );
+    expect(thresholdInput(container).value).toBe('65');
     expect(
       container.querySelector(
         '[data-reset-setting="context.autoCompactThreshold"]',
