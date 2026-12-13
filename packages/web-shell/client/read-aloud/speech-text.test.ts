@@ -84,6 +84,40 @@ describe('extractSpeechText', () => {
     expect(extractSpeechText(nested)).toBe('Before.\n\nAfter.');
     expect(extractSpeechText('````bash\necho hi\n````')).toBe('echo hi');
   });
+
+  it('accepts a closing fence longer than its opener', () => {
+    const markdown = [
+      'Before.',
+      '',
+      '````js',
+      'const x = 1;',
+      '`````',
+      '',
+      'After.',
+    ].join('\n');
+
+    expect(extractSpeechText(markdown)).toBe('Before.\n\nAfter.');
+  });
+
+  it('keeps the prose after an empty fenced block', () => {
+    const markdown = ['Before.', '', '```js', '```', '', 'After.'].join('\n');
+
+    expect(extractSpeechText(markdown)).toBe('Before.\n\nAfter.');
+  });
+
+  it('stays linear on long runs of fence characters', () => {
+    // The backtracking patterns this replaced took over ten seconds on 64K
+    // backticks and froze the Read aloud click handler; this bound still fails
+    // that by 5x.
+    const started = Date.now();
+
+    expect(extractSpeechText('`'.repeat(65536))).toBe('');
+    expect(extractSpeechText(`Explain this: ${'`'.repeat(65536)}`)).toBe(
+      'Explain this:',
+    );
+
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
 });
 
 describe('splitSpeechChunks', () => {

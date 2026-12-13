@@ -6,8 +6,54 @@
 
 const DEFAULT_MAX_CHUNK_CHARS = 240;
 
-const FENCED_CODE_BLOCK_RE =
-  /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g;
+const MIN_FENCE_LENGTH = 3;
+
+function openingFence(line: string): { char: string; length: number } | null {
+  const stripped = line.replace(/^[ \t]+/, '');
+  const char = stripped[0];
+  if (char !== '`' && char !== '~') return null;
+  let length = 0;
+  while (length < stripped.length && stripped[length] === char) length += 1;
+  return length >= MIN_FENCE_LENGTH ? { char, length } : null;
+}
+
+function closingFenceLength(line: string, char: string): number {
+  const trimmed = line.trim();
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] !== char) return 0;
+  }
+  return trimmed.length;
+}
+
+/**
+ * Drops fenced code blocks one line at a time. A backreference cannot express
+ * CommonMark's "closing fence at least as long as the opener" rule, and
+ * backtracking a fence regex over a long run of fence characters is quadratic:
+ * a reply of 64K backticks froze the click handler for over ten seconds.
+ */
+function stripFencedCodeBlocks(text: string): string {
+  const kept: string[] = [];
+  let openFence: { char: string; length: number } | null = null;
+
+  for (const line of text.split('\n')) {
+    if (openFence) {
+      if (closingFenceLength(line, openFence.char) >= openFence.length) {
+        openFence = null;
+        kept.push('');
+      }
+      continue;
+    }
+    const fence = openingFence(line);
+    if (fence) {
+      openFence = fence;
+      kept.push('');
+      continue;
+    }
+    kept.push(line);
+  }
+
+  return kept.join('\n');
+}
 
 function cleanMarkdownLines(raw: string): string {
   const lines = raw.split('\n');
@@ -49,8 +95,9 @@ function cleanMarkdownLines(raw: string): string {
       .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
 
     // Remove inline code backticks, HTML tags, and markdown emphasis markers.
+    // Two `+` quantifiers over one long backtick run backtrack quadratically.
     line = line
-      .replace(/`+([^`]+)`+/g, '$1')
+      .replace(/`+/g, '')
       .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
       .replace(/(\*\*|__|~~)([\s\S]+?)\1/g, '$2')
       .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?;:])/g, '$1$2')
@@ -79,7 +126,7 @@ export function extractSpeechText(markdown: string): string {
   const normalized = markdown.replace(/\r\n?/g, '\n').trim();
   if (!normalized) return '';
 
-  const withoutFences = normalized.replace(FENCED_CODE_BLOCK_RE, '\n\n');
+  const withoutFences = stripFencedCodeBlocks(normalized);
   const prose = cleanMarkdownLines(withoutFences);
   if (prose) return prose;
 
