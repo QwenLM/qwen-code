@@ -854,4 +854,36 @@ describe('pr-watch-store', () => {
       ),
     ).toBeNull();
   });
+
+  it('validates and round-trips approvedBy and approvedByTotal', () => {
+    const valid = minimalState({
+      reviewDecision: 'approved',
+      approvedBy: ['yiliang114', 'qwen-code-review-bot'],
+      approvedByTotal: 6,
+    });
+    expect(parsePrWatchState(valid)).toEqual(valid);
+
+    // `[]` is the persisted "nobody approved": it must survive the
+    // round-trip as an empty list instead of being dropped.
+    const observedEmpty = minimalState({ approvedBy: [] });
+    expect(parsePrWatchState(observedEmpty)).toEqual(observedEmpty);
+
+    expect(
+      parsePrWatchState(
+        minimalState({
+          approvedBy: ['a', 'b', 'c', 'd', 'e', 'f'],
+        }),
+      ),
+    ).toBeNull();
+    for (const badLogin of ['', 'x'.repeat(101), 'bad\nuser']) {
+      expect(
+        parsePrWatchState(minimalState({ approvedBy: [badLogin] })),
+      ).toBeNull();
+    }
+    for (const badTotal of [0, -1, 1.5, 10_001]) {
+      expect(
+        parsePrWatchState(minimalState({ approvedByTotal: badTotal })),
+      ).toBeNull();
+    }
+  });
 });

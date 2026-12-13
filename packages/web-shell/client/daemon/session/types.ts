@@ -252,7 +252,7 @@ export interface DaemonSessionProviderProps {
   workspaceCwd?: string;
   /** Explicit product context. Legacy callers may continue using workspaceCwd. */
   sessionContext?: DaemonProductSessionContext;
-  sessionAdapter?: import('./session-adapter.js').WebShellSessionAdapter;
+  sessionAdapter?: import('./session-adapter.js').SessionAdapter;
   /** Session id to load. Undefined keeps the page empty until a prompt creates one. */
   sessionId?: string;
   /**
@@ -748,6 +748,7 @@ export interface DaemonSessionActions {
     modelServiceId?: string;
     startupConfig?: CreateSessionRequest['startupConfig'];
     approvalMode?: DaemonApprovalMode;
+    planMode?: boolean;
     sourceType?: string;
     worktree?: { slug?: string };
     branch?: { name: string };
@@ -780,6 +781,8 @@ export interface DaemonSessionActions {
     detail?: boolean;
     /** Reconcile composer counters after compression, without changing billing usage. */
     syncCounters?: boolean;
+    /** Backfill the composer context window when the backend does not supply one eagerly. */
+    syncContextWindow?: boolean;
     /** Rethrow transient failures raw instead of recording a notice; for
      * surfaces that re-collect automatically and report failures inline. */
     silent?: boolean;

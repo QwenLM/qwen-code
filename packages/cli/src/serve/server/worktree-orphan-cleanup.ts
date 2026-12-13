@@ -8,22 +8,26 @@ import fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
-  buildWorktreeSnapshotMeta,
-  captureWorktreeSnapshot,
   carriedOverlayStillHeldBySource,
   computeCarriedIdentities,
   GitWorktreeService,
-  isDisposableIgnoredEntry,
   readWorktreeSessionMarkerStrict,
-  readWorktreeSessionStrict,
   WORKTREE_SESSION_FILE,
   worktreeBranchForSlug,
   hasHiddenIndexBit,
   worktreeHasPendingGitOperation,
   worktreeHasPopulatedGitlink,
   worktreeHasWork,
-  type SessionService,
-  type WorktreeSession,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { isDisposableIgnoredEntry } from '@qwen-code/qwen-code-core/services/worktree-disposable-paths.js';
+import {
+  buildWorktreeSnapshotMeta,
+  captureWorktreeSnapshot,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import type {
+  SessionService,
+  WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import {
   WorktreeSnapshotBoundExceededError,
@@ -97,11 +101,20 @@ function logInfo(message: string): void {
 export function logWorktreeCleanupPreserve(
   sessionId: string,
   reason: string,
+  subject: 'checkout' | 'snapshot anchor' = 'checkout',
+  context?: { directory: string; error: string },
 ): void {
+  // Keep these bounded fields separate so a path cannot consume
+  // reason's budget and erase the causal error.
+  const contextSuffix = context
+    ? ` directory=${safeLogValue(context.directory)} error=${safeLogValue(
+        context.error,
+      )}`
+    : '';
   logWarning(
-    `worktree cleanup preserved checkout action=delete session=${safeLogValue(
+    `worktree cleanup preserved ${subject} action=delete session=${safeLogValue(
       sessionId,
-    )} reason=${safeLogValue(reason)}`,
+    )} reason=${safeLogValue(reason)}${contextSuffix}`,
   );
 }
 

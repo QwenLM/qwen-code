@@ -222,7 +222,8 @@ This is the reusable drift-guard pattern (see below).
 **Mechanically enforced.** Issue #9152's inventory of existing mechanical
 guards names `scripts/check-desktop-isolation.js` alongside the three guards
 above. The script — run in CI as `npm run check:desktop-isolation` (the
-`Check desktop workspace isolation` step in `.github/workflows/ci.yml`) —
+`Check package boundaries` step in `.github/workflows/ci.yml`, alongside the
+TUI-direction and serve-boundary checks) —
 fails if `packages/desktop` or `packages/desktop-shell` re-enters the root
 npm workspace set, if `package-lock.json` gains desktop entries, or if
 desktop-only dependencies (`electron`, `electron-builder`, `@sentry/cli`,

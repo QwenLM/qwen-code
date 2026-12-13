@@ -756,7 +756,33 @@ describe('App touch navigation focus', () => {
     );
   }
 
-  it('keeps explicit new-session input focus on touch devices', async () => {
+  it('does not auto-focus the composer on new-session navigation on touch devices', async () => {
+    const { container } = renderApp();
+    await flush();
+    editorFocus.mockClear();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="new-session"]')!
+        .click(),
+    );
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expectChatFocus(container);
+  });
+
+  it('still focuses the composer on new-session navigation on fine pointers', async () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
     const { container } = renderApp();
     await flush();
     editorFocus.mockClear();

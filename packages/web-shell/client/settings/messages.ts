@@ -27,32 +27,23 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
 
   'settings.models.editWindow': 'Provider window limit',
-  'settings.modelPreferences.title': 'Model defaults',
-  'settings.modelPreferences.name': 'Model name',
   'settings.modelPreferences.contextWindow': 'Context window',
   'settings.modelPreferences.tokens': 'tokens',
-  'settings.modelPreferences.limit': (v) => `Limit ${v?.tokens ?? ''}`,
   'settings.modelPreferences.invalidWindow': (v) =>
     `Enter a whole number from 1 to ${v?.tokens ?? ''}.`,
   'settings.modelPreferences.alwaysOn': 'Always on',
   'settings.modelPreferences.providerDefault': 'Model default',
-  'settings.modelPreferences.providerSettings': 'Provider configuration',
   'settings.modelPreferences.inherit': 'Reset to inherited',
-  'settings.modelPreferences.source.model': 'Model default',
   'settings.modelPreferences.source.system': 'Policy',
   'settings.modelPreferences.source.user': 'User',
   'settings.modelPreferences.source.workspace': 'Workspace',
   'settings.modelPreferences.appliesNextTurn':
     'These changes apply from the next turn in every task that follows the defaults, including existing tasks.',
-  'settings.modelPreferences.save': 'Save settings',
   'settings.modelPreferences.saveFailed': 'Could not save model preferences',
   'settings.modelPreferences.retry': 'Retry',
   'settings.modelPreferences.catalogChanged':
     'The model catalog changed. Reload models to review your edits.',
   'settings.modelPreferences.reload': 'Reload models',
-  'settings.modelPreferences.unavailableModel': (v) =>
-    `${v?.model ?? ''} is no longer available. Discard its edits to continue.`,
-  'settings.modelPreferences.discardEdits': 'Discard edits',
   'settings.models.windowHint':
     'Leave empty to infer the limit from the model ID. Existing sessions need a restart to use the new limit.',
   'settings.models.windowSaved': 'Saved. Restart existing sessions to apply.',
@@ -67,6 +58,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.description.voiceModel':
     'Model used for voice transcription. Add a custom model with Voice transcription purpose, then select it here.',
 
+  'settings.category.Review': 'Review',
   'settings.category.Archived': 'Archived conversations',
   'settings.category.Desktop': 'Desktop',
   'desktopConversations.title': 'Conversations folder',
@@ -93,16 +85,57 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.footer.theme': '↑↓ Navigate  Enter Select  ESC Back',
   'settings.scope.user': 'User',
   'settings.scope.workspace': 'Workspace',
+  'settings.scope.browser': 'This browser',
+  'settings.scope.daemon': 'Daemon',
+  'settings.scope.desktop': 'Desktop',
+  'settings.scope.workspaceFileHint':
+    'Saved to this workspace (.qwen/settings.json).',
+  'settings.scope.userFileHint':
+    'Saved globally for all workspaces (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'Settings in this category are only configurable in User scope.',
+  'settings.scope.noSettingsInCategory':
+    'No configurable settings in this category.',
+  'settings.scope.switchToUser': 'Switch to User settings',
+  'settings.search.placeholder': 'Search settings…',
+  'settings.search.ariaLabel': 'Search settings',
+  'settings.search.clear': 'Clear search',
+  'settings.search.clearFilters': 'Clear filters',
+  'settings.search.resultsCount': (v) => {
+    const count = Number(v?.count ?? 0);
+    return count === 1 ? '1 matching setting' : `${count} matching settings`;
+  },
+  'settings.search.noResults':
+    'No settings match your current search or filter.',
+  'settings.filter.modifiedOnly': 'Modified only',
+  'settings.filter.noModified': (v) =>
+    `No settings have overrides in ${v?.scope ?? ''}.`,
   'settings.value.on': 'ON',
   'settings.value.off': 'OFF',
   'settings.value.unset': 'Not set',
   'settings.action.edit': 'Edit',
   'settings.action.select': 'Select',
   'settings.action.save': 'Save',
+  'settings.action.reset': 'Reset',
+  'settings.reset.ariaLabel': (v) => `Reset ${v?.label ?? ''} override`,
+  'settings.reset.unsupported': 'Resetting overrides requires a newer daemon.',
+  'settings.source.default': 'Default',
+  'settings.source.inherited': (v) => `Inherited from ${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `Overridden in ${v?.scope ?? ''}`,
+  'settings.defaultValue': (v) => `Default: ${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
+  'settings.invalidInteger': 'Value must be a whole number.',
+  'settings.numberOutOfRange': (v) =>
+    `Value must be between ${v?.min ?? ''} and ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) => `Value must be at least ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) => `Value must be at most ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'Workspace can only tighten the user setting, not loosen it.',
   'settings.requiresRestart': 'This change requires a restart to take effect.',
+  'settings.requiresRestartHint': 'Restart required',
+  'settings.requiresRestartItems': (v) => `Pending: ${v?.items ?? ''}`,
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':
     'Continue this Qwen Code session from a phone on the same trusted network.',
@@ -121,8 +154,29 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'This Mac may sleep',
   'settings.localControl.urlRedacted':
     'The pairing URL is not shown here because this daemon has no bearer token. It was printed to the terminal where the daemon is running — pair from there.',
+  'settings.localControl.openDaemonStatus': 'Daemon status',
+  'settings.localControl.openConnections': 'Remote access & connections',
+  'settings.localControl.openInSettings': 'Open Local Control in Settings',
   'settings.models.title': 'Models',
-  'settings.models.context': (v) => `Context: ${v?.tokens ?? ''} tokens`,
+  'settings.models.count': (v) =>
+    v?.count === 1 ? '1 model' : `${v?.count ?? 0} models`,
+  'settings.models.currentSummary': (v) => `Current: ${v?.model ?? ''}`,
+  'settings.models.filter': 'Filter models',
+  'settings.models.noMatches': 'No models match the filter.',
+  'settings.models.actions': 'Model actions',
+  'settings.models.deleteTitle': (v) => `Delete ${v?.model ?? ''}?`,
+  'settings.models.deleteDescription':
+    'The model is removed from your configuration and can no longer be selected.',
+  'settings.models.on': 'On',
+  'settings.models.off': 'Off',
+  'settings.models.contextShort': (v) => `${v?.tokens ?? ''} context`,
+  'settings.models.endpoint': 'Endpoint',
+  'settings.models.edit': 'Edit',
+  'settings.models.save': 'Save',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''} (inherited)`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `Leave empty to use the inherited value. Limit ${v?.tokens ?? ''}.`,
   'settings.models.credentialEnv': 'Key environment variable',
   'settings.models.add': '+ Add Model',
   'settings.models.addDisabled': 'Adding models is disabled by the host.',
@@ -133,7 +187,6 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.ambiguousWindow':
     'Multiple configurations share this route. Its context window cannot be edited here.',
   'settings.models.delete': 'Delete',
-  'settings.models.confirmDelete': 'Confirm',
   'settings.models.cancel': 'Cancel',
   'settings.models.empty': 'No configured models yet.',
   'settings.models.loading': 'Loading models…',
@@ -183,32 +236,23 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '在 Web Shell 等受支持的本地会话中，用内置 Generated UI 展示交互视图。默认开启。关闭后立即作用于运行中的会话；在关闭状态下启动的会话，需要重新创建才能开启。',
 
   'settings.models.editWindow': '供应商窗口上限',
-  'settings.modelPreferences.title': '模型默认设置',
-  'settings.modelPreferences.name': '模型名称',
   'settings.modelPreferences.contextWindow': '上下文窗口',
   'settings.modelPreferences.tokens': 'tokens',
-  'settings.modelPreferences.limit': (v) => `上限 ${v?.tokens ?? ''}`,
   'settings.modelPreferences.invalidWindow': (v) =>
     `请输入 1 至 ${v?.tokens ?? ''} 之间的整数。`,
   'settings.modelPreferences.alwaysOn': '始终开启',
   'settings.modelPreferences.providerDefault': '模型默认',
-  'settings.modelPreferences.providerSettings': '供应商配置',
   'settings.modelPreferences.inherit': '恢复继承',
-  'settings.modelPreferences.source.model': '模型默认',
   'settings.modelPreferences.source.system': '管理策略',
   'settings.modelPreferences.source.user': '用户设置',
   'settings.modelPreferences.source.workspace': '工作区设置',
   'settings.modelPreferences.appliesNextTurn':
     '这些设置从下一轮起对所有跟随默认值的任务生效，包括已有任务。',
-  'settings.modelPreferences.save': '保存设置',
   'settings.modelPreferences.saveFailed': '无法保存模型偏好',
   'settings.modelPreferences.retry': '重试',
   'settings.modelPreferences.catalogChanged':
     '模型列表已变更，请重新加载模型并检查你的修改。',
   'settings.modelPreferences.reload': '重新加载模型',
-  'settings.modelPreferences.unavailableModel': (v) =>
-    `${v?.model ?? ''} 已不可用。请放弃对该模型的修改后继续。`,
-  'settings.modelPreferences.discardEdits': '放弃修改',
   'settings.models.windowHint':
     '留空根据模型 ID 自动推断。已有会话需重启后使用新窗口大小。',
   'settings.models.windowSaved': '已保存，重启已有会话后生效。',
@@ -233,13 +277,48 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.value.on': '开',
   'settings.value.off': '关',
   'settings.value.unset': '未设置',
+  'settings.scope.browser': '仅本浏览器',
+  'settings.scope.daemon': '守护进程',
+  'settings.scope.desktop': '桌面应用',
+  'settings.scope.workspaceFileHint':
+    '修改将写入当前工作区的 .qwen/settings.json。',
+  'settings.scope.userFileHint':
+    '修改将写入全局配置 ~/.qwen/settings.json，对所有工作区生效。',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    '此分类中的设置仅可在“用户”作用域中配置。',
+  'settings.scope.noSettingsInCategory': '此分类下暂无可配置项。',
+  'settings.scope.switchToUser': '切换到用户设置',
+  'settings.search.placeholder': '搜索设置…',
+  'settings.search.ariaLabel': '搜索设置',
+  'settings.search.clear': '清空搜索',
+  'settings.search.clearFilters': '清除筛选',
+  'settings.search.resultsCount': (v) => `共找到 ${v?.count ?? 0} 项设置`,
+  'settings.search.noResults': '没有匹配当前搜索或筛选条件的设置项。',
+  'settings.filter.modifiedOnly': '仅看已修改',
+  'settings.filter.noModified': (v) =>
+    `当前${v?.scope ?? ''}作用域下暂无已覆盖的设置项。`,
   'settings.action.edit': '编辑',
   'settings.action.select': '选择',
   'settings.action.save': '保存',
+  'settings.action.reset': '重置',
+  'settings.reset.ariaLabel': (v) => `清除 ${v?.label ?? ''} 覆盖`,
+  'settings.reset.unsupported': '清除覆盖需要更新版本的守护进程。',
+  'settings.source.default': '默认',
+  'settings.source.inherited': (v) => `继承自${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `由${v?.scope ?? ''}覆盖`,
+  'settings.defaultValue': (v) => `默认：${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
+  'settings.invalidInteger': '请输入整数。',
+  'settings.numberOutOfRange': (v) =>
+    `请输入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之间的数值。`,
+  'settings.numberTooSmall': (v) => `数值不能小于 ${v?.min ?? ''}。`,
+  'settings.numberTooLarge': (v) => `数值不能大于 ${v?.max ?? ''}。`,
+  'settings.tightenOnlyHint': '工作区仅可收紧用户级设置，不能放宽。',
   'settings.requiresRestart': '此更改需要重启后才能生效。',
+  'settings.requiresRestartHint': '需重启',
+  'settings.requiresRestartItems': (v) => `待生效项：${v?.items ?? ''}`,
   'settings.localControl.title': '本地控制',
   'settings.localControl.description':
     '通过同一受信任网络中的手机继续当前 Qwen Code 会话。',
@@ -258,8 +337,27 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': '这台 Mac 可能进入睡眠',
   'settings.localControl.urlRedacted':
     '由于该守护进程未配置 bearer token，配对 URL 不在此显示。它已打印到运行守护进程的终端，请到该终端获取配对 URL 完成配对。',
+  'settings.localControl.openDaemonStatus': '守护进程状态',
+  'settings.localControl.openConnections': '远程访问与连接',
+  'settings.localControl.openInSettings': '在设置中打开本地控制',
   'settings.models.title': '模型',
-  'settings.models.context': (v) => `上下文：${v?.tokens ?? ''} Token`,
+  'settings.models.count': (v) => `${v?.count ?? 0} 个模型`,
+  'settings.models.currentSummary': (v) => `当前：${v?.model ?? ''}`,
+  'settings.models.filter': '筛选模型',
+  'settings.models.noMatches': '没有匹配的模型。',
+  'settings.models.actions': '模型操作',
+  'settings.models.deleteTitle': (v) => `删除 ${v?.model ?? ''}？`,
+  'settings.models.deleteDescription': '该模型会从配置中移除，之后不能再选用。',
+  'settings.models.on': '开',
+  'settings.models.off': '关',
+  'settings.models.contextShort': (v) => `上下文 ${v?.tokens ?? ''}`,
+  'settings.models.endpoint': '端点',
+  'settings.models.edit': '修改',
+  'settings.models.save': '保存',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''}（继承）`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `留空则使用继承值。上限 ${v?.tokens ?? ''}。`,
   'settings.models.credentialEnv': '密钥环境变量',
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用添加模型。',
@@ -270,7 +368,6 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.ambiguousWindow':
     '多个配置共用此模型端点，无法在此修改窗口大小。',
   'settings.models.delete': '删除',
-  'settings.models.confirmDelete': '确认删除',
   'settings.models.cancel': '取消',
   'settings.models.empty': '暂无配置的模型。',
   'settings.models.loading': '正在加载模型…',
@@ -297,6 +394,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.1000': '常规',
   'settings.option.ui.chatWidth.wide': '超宽',
   'settings.category.General': '通用',
+  'settings.category.Review': '代码评审',
   'settings.category.UI': '界面',
   'settings.category.Privacy': '隐私',
   'settings.category.Model': '模型',
@@ -627,33 +725,24 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить экспериментальные Mods из включённых расширений в доверенных локальных терминальных, headless и ACP сессиях. Требуется перезапуск.',
 
   'settings.models.editWindow': 'Лимит окна провайдера',
-  'settings.modelPreferences.title': 'Настройки моделей по умолчанию',
-  'settings.modelPreferences.name': 'Название модели',
   'settings.modelPreferences.contextWindow': 'Окно контекста',
   'settings.modelPreferences.tokens': 'токенов',
-  'settings.modelPreferences.limit': (v) => `Лимит: ${v?.tokens ?? ''}`,
   'settings.modelPreferences.invalidWindow': (v) =>
     `Введите целое число от 1 до ${v?.tokens ?? ''}.`,
   'settings.modelPreferences.alwaysOn': 'Всегда включено',
   'settings.modelPreferences.providerDefault': 'По умолчанию для модели',
-  'settings.modelPreferences.providerSettings': 'Конфигурация провайдера',
   'settings.modelPreferences.inherit': 'Восстановить унаследованное значение',
-  'settings.modelPreferences.source.model': 'По умолчанию для модели',
   'settings.modelPreferences.source.system': 'Политика',
   'settings.modelPreferences.source.user': 'Пользователь',
   'settings.modelPreferences.source.workspace': 'Рабочая область',
   'settings.modelPreferences.appliesNextTurn':
     'Со следующего запроса изменения применяются ко всем задачам, использующим настройки по умолчанию, включая уже созданные.',
-  'settings.modelPreferences.save': 'Сохранить настройки',
   'settings.modelPreferences.saveFailed':
     'Не удалось сохранить настройки моделей',
   'settings.modelPreferences.retry': 'Повторить',
   'settings.modelPreferences.catalogChanged':
     'Список моделей изменился. Обновите его и проверьте свои изменения.',
   'settings.modelPreferences.reload': 'Обновить список моделей',
-  'settings.modelPreferences.unavailableModel': (v) =>
-    `Модель «${v?.model ?? ''}» больше недоступна. Отмените изменения для этой модели, чтобы продолжить.`,
-  'settings.modelPreferences.discardEdits': 'Отменить изменения',
   'settings.models.windowHint':
     'Оставьте пустым, чтобы вывести лимит из ID модели. Существующим сессиям нужен перезапуск, чтобы использовать новый лимит.',
   'settings.models.windowSaved':
@@ -701,10 +790,53 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.action.edit': 'Изменить',
   'settings.action.select': 'Выбрать',
   'settings.action.save': 'Сохранить',
+  'settings.scope.browser': 'Этот браузер',
+  'settings.scope.daemon': 'Демон',
+  'settings.scope.desktop': 'Приложение',
+  'settings.scope.workspaceFileHint':
+    'Сохраняется в эту рабочую область (.qwen/settings.json).',
+  'settings.scope.userFileHint':
+    'Сохраняется глобально для всех рабочих областей (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'Настройки в этой категории доступны только в пользовательской области.',
+  'settings.scope.noSettingsInCategory':
+    'В этой категории нет доступных настроек.',
+  'settings.scope.switchToUser': 'Перейти к пользовательским настройкам',
+  'settings.search.placeholder': 'Поиск настроек…',
+  'settings.search.ariaLabel': 'Поиск настроек',
+  'settings.search.clear': 'Очистить поиск',
+  'settings.search.clearFilters': 'Сбросить фильтры',
+  'settings.search.resultsCount': (v) => `Найдено настроек: ${v?.count ?? 0}`,
+  'settings.search.noResults':
+    'Нет настроек, соответствующих текущему поиску или фильтру.',
+  'settings.filter.modifiedOnly': 'Только изменённые',
+  'settings.filter.noModified': (v) =>
+    `В области «${v?.scope ?? ''}» нет переопределённых настроек.`,
+  'settings.action.reset': 'Сбросить',
+  'settings.reset.ariaLabel': (v) =>
+    `Сбросить переопределение «${v?.label ?? ''}»`,
+  'settings.reset.unsupported':
+    'Для сброса переопределений требуется более новая версия демона.',
+  'settings.source.default': 'По умолчанию',
+  'settings.source.inherited': (v) => `Унаследовано из «${v?.scope ?? ''}»`,
+  'settings.source.overriddenIn': (v) => `Переопределено в «${v?.scope ?? ''}»`,
+  'settings.defaultValue': (v) => `По умолчанию: ${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
+  'settings.invalidInteger': 'Введите целое число.',
+  'settings.numberOutOfRange': (v) =>
+    `Значение должно быть от ${v?.min ?? ''} до ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) =>
+    `Значение должно быть не меньше ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) =>
+    `Значение должно быть не больше ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'Рабочая область может только ужесточить пользовательскую настройку.',
   'settings.requiresRestart': 'Это изменение вступит в силу после перезапуска.',
+  'settings.requiresRestartHint': 'Нужен перезапуск',
+  'settings.requiresRestartItems': (v) =>
+    `Ожидают перезапуска: ${v?.items ?? ''}`,
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':
     'Продолжите эту сессию Qwen Code с телефона в той же доверенной сети.',
@@ -723,8 +855,28 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'Этот Mac может уснуть',
   'settings.localControl.urlRedacted':
     'URL сопряжения здесь не показан, потому что у этого демона нет bearer token. Он напечатан в терминале, где запущен демон — сопрягите оттуда.',
+  'settings.localControl.openDaemonStatus': 'Состояние демона',
+  'settings.localControl.openConnections': 'Удалённый доступ и подключения',
+  'settings.localControl.openInSettings': 'Открыть Local Control в настройках',
   'settings.models.title': 'Модели',
-  'settings.models.context': (v) => `Контекст: ${v?.tokens ?? ''} токенов`,
+  'settings.models.count': (v) => `Моделей: ${v?.count ?? 0}`,
+  'settings.models.currentSummary': (v) => `Текущая: ${v?.model ?? ''}`,
+  'settings.models.filter': 'Фильтр моделей',
+  'settings.models.noMatches': 'Нет моделей, соответствующих фильтру.',
+  'settings.models.actions': 'Действия с моделью',
+  'settings.models.deleteTitle': (v) => `Удалить ${v?.model ?? ''}?`,
+  'settings.models.deleteDescription':
+    'Модель будет удалена из конфигурации и больше не будет доступна для выбора.',
+  'settings.models.on': 'Вкл.',
+  'settings.models.off': 'Выкл.',
+  'settings.models.contextShort': (v) => `Контекст ${v?.tokens ?? ''}`,
+  'settings.models.endpoint': 'Конечная точка',
+  'settings.models.edit': 'Изменить',
+  'settings.models.save': 'Сохранить',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''} (унаследовано)`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `Оставьте пустым, чтобы использовать унаследованное значение. Лимит: ${v?.tokens ?? ''}.`,
   'settings.models.credentialEnv': 'Переменная окружения ключа',
   'settings.models.add': '+ Добавить модель',
   'settings.models.addDisabled': 'Хост отключил добавление моделей.',
@@ -735,7 +887,6 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.ambiguousWindow':
     'Несколько конфигураций используют этот маршрут. Окно контекста здесь изменить нельзя.',
   'settings.models.delete': 'Удалить',
-  'settings.models.confirmDelete': 'Подтвердить',
   'settings.models.cancel': 'Отмена',
   'settings.models.empty': 'Настроенных моделей пока нет.',
   'settings.models.loading': 'Загрузка моделей…',
@@ -773,8 +924,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.wide': 'Сверхширокая',
   'settings.label.visionModel': 'Модель зрения',
   'settings.description.visionModel':
-    'Модель с поддержкой изображений, используемая как мост зрения. Оставьте пустым для автовыбора.',
+    'Модель с поддержкой изображений, используемая как визуальный мост. Оставьте пустым для автовыбора.',
   'settings.category.General': 'Общие',
+  'settings.category.Review': 'Ревью',
   'settings.category.UI': 'Интерфейс',
   'settings.category.Privacy': 'Конфиденциальность',
   'settings.category.Model': 'Модель',
@@ -904,9 +1056,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.fastModel': 'Быстрая модель',
   'settings.description.fastModel':
     'Модель для подсказок ввода и спекулятивного исполнения. Оставьте пустым, чтобы использовать основную. Более маленькая/быстрая модель (например qwen3-coder-flash) снижает задержку и стоимость.',
-  'settings.label.visionBridgeTimeoutMs': 'Тайм-аут моста зрения (мс)',
+  'settings.label.visionBridgeTimeoutMs': 'Тайм-аут визуального моста (мс)',
   'settings.description.visionBridgeTimeoutMs':
-    'Тайм-аут одной попытки в миллисекундах для вызова транскрипции изображений моста зрения (положительное целое до 2147483647). Без значения используются встроенные 30 с. Увеличьте для медленных или проксируемых vision-эндпоинтов. Задаётся через /model --vision --timeout <секунды>.',
+    'Тайм-аут одной попытки в миллисекундах для вызова транскрипции изображений визуального моста (положительное целое до 2147483647). Без значения используются встроенные 30 с. Увеличьте для медленных или проксируемых vision-эндпоинтов. Задаётся через /model --vision --timeout <секунды>.',
   'settings.label.modelFallbacks': 'Резервные модели',
   'settings.description.modelFallbacks':
     'Список ID резервных моделей (через запятую, до 3), которые пробуются по порядку при ошибках ёмкости основной (429/503/529). Например «qwen-plus,qwen-turbo». Можно задать CLI --fallback-model.',
@@ -941,7 +1093,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.tools.toolSearch.threshold':
     'Порог предзагрузки отложенных инструментов (%)',
   'settings.description.tools.toolSearch.threshold':
-    'Процент окна контекста, отведённый на предзагрузку обычных отложенных инструментов при запуске сессии, включая встроенные и MCP-инструменты. По умолчанию 0, поэтому предзагрузка по порогу отключена. Такие инструменты обычно доступны через стабильный мост ToolSearch + ToolCall, поэтому перед первым использованием требуется дополнительный вызов tool_search. Если задано N и схемы всех подходящих отложенных инструментов укладываются в N% окна контекста, инструменты объявляются сразу и доступны для прямых вызовов без обращения к мосту. В противном случае они остаются доступны через мост, пока оба его инструмента зарегистрированы. Инструменты, переведённые в отложенные через tools.eager, не участвуют в предзагрузке и остаются доступны по запросу, пока мост зарегистрирован. Если один из инструментов моста не зарегистрирован (значение false для tools.toolSearch.enabled отключает оба, а правило запрета tool_search или tool_call отключает один), модель не видит оставшиеся скрытыми инструменты и не может вызвать их через мост в этой сессии. В журнал записывается предупреждение. Эти правила работы моста и выдачи предупреждений относятся к режиму прямого вызова. В режиме CodeModeOnly схемы отложенных инструментов ищутся через tool_search верхнего уровня, а вызовы выполняются через exec. Предзагрузка отложенных инструментов и стартовые каталоги пропускаются. Настройка tools.eager также сокращает начальное описание exec. Если поиск недоступен в текущей области, описание exec включает сигнатуры всех разрешённых инструментов. В режиме прямого вызова инструменты остаются зарегистрированными, поэтому вызов по имени проходит обычную проверку и согласование. Даже при пороге 0 отложенные инструменты могут объявляться через tools.visible, проверку истории при каждом обновлении набора инструментов (включая возобновление сессии, обнаружение MCP, первый вход в режим планирования и изменение определений субагентов), резервную немедленную загрузку при неполном мосте и позднюю регистрацию ACP в демоне, которая явно раскрывает и закрепляет create_sub_session.',
+    'Процент окна контекста, отведённый на предзагрузку обычных отложенных инструментов при запуске сессии, включая встроенные и MCP-инструменты. По умолчанию 0, поэтому предзагрузка по порогу отключена. Такие инструменты обычно доступны через стабильный мост ToolSearch + ToolCall, поэтому перед первым использованием требуется дополнительный вызов tool_search. Если задано N и схемы всех подходящих отложенных инструментов укладываются в N% окна контекста, инструменты объявляются сразу и доступны для прямых вызовов без обращения к мосту. В противном случае они остаются доступны через мост, пока оба его инструмента зарегистрированы. Инструменты, переведённые в отложенные через tools.eager, не участвуют в предзагрузке и остаются доступны по запросу, пока мост зарегистрирован. Если один из инструментов моста не зарегистрирован (значение false для tools.toolSearch.enabled отключает оба, а правило запрета tool_search или tool_call отключает один), модель не видит оставшиеся скрытыми инструменты и не может вызвать их через мост в этой сессии. В журнал записывается предупреждение. Эти правила работы моста и выдачи предупреждений относятся к режиму прямого вызова. В режиме CodeModeOnly схемы отложенных инструментов ищутся через tool_search верхнего уровня, а вызовы выполняются через exec. Предзагрузка отложенных инструментов и стартовые каталоги пропускаются. Настройка tools.eager также сокращает начальное описание exec. Если поиск недоступен в текущей области, описание exec включает сигнатуры всех разрешённых инструментов. В режиме прямого вызова инструменты остаются зарегистрированными, поэтому вызов по имени проходит обычную проверку и согласование. Даже при пороге 0 отложенные инструменты могут объявляться через tools.visible, проверку истории при каждом обновлении набора инструментов (включая возобновление сессии, обнаружение MCP, первый вход в режим планирования и изменение определений субагентов), резервную немедленную загрузку при неполном мосте. Поздняя регистрация ACP в демоне оставляет инструменты подсессий отложенными.',
   'settings.label.tools.webSearch.enabled': 'Включить WebSearch',
   'settings.description.tools.webSearch.enabled':
     'false отключает встроенный инструмент web_search. Автозапуск при старте требует, чтобы enabled, model и бэкенд только из переменных окружения оставались незаданными; при true автовывод разрешён, только если бэкенд только из переменных окружения тоже не задан, иначе модель нужно указать. Переопределение: ENABLE_WEB_SEARCH.',
@@ -1104,15 +1256,55 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.footer.theme': '↑↓ للتنقل  Enter للاختيار  ESC للرجوع',
   'settings.scope.user': 'المستخدم',
   'settings.scope.workspace': 'مساحة العمل',
+  'settings.scope.browser': 'هذا المتصفح',
+  'settings.scope.daemon': 'الخادم الخفي',
+  'settings.scope.desktop': 'تطبيق سطح المكتب',
+  'settings.scope.workspaceFileHint':
+    'يُحفظ في مساحة العمل هذه (.qwen/settings.json).',
+  'settings.scope.userFileHint':
+    'يُحفظ بشكل عام لجميع مساحات العمل (~/.qwen/settings.json).',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    'لا تتوفر إعدادات هذه الفئة إلا في نطاق المستخدم.',
+  'settings.scope.noSettingsInCategory':
+    'لا توجد إعدادات قابلة للتعديل في هذه الفئة.',
+  'settings.scope.switchToUser': 'التبديل إلى إعدادات المستخدم',
+  'settings.search.placeholder': 'ابحث في الإعدادات…',
+  'settings.search.ariaLabel': 'البحث في الإعدادات',
+  'settings.search.clear': 'مسح البحث',
+  'settings.search.clearFilters': 'مسح الفلاتر',
+  'settings.search.resultsCount': (v) =>
+    `تم العثور على ${v?.count ?? 0} إعدادات مطابقة`,
+  'settings.search.noResults': 'لا توجد إعدادات تطابق البحث أو الفلتر الحالي.',
+  'settings.filter.modifiedOnly': 'المعدّلة فقط',
+  'settings.filter.noModified': (v) =>
+    `لا توجد إعدادات مخصّصة في نطاق ${v?.scope ?? ''}.`,
   'settings.value.on': 'مفعّل',
   'settings.value.off': 'معطّل',
   'settings.action.edit': 'تعديل',
   'settings.action.select': 'اختيار',
   'settings.action.save': 'حفظ',
+  'settings.action.reset': 'إعادة تعيين',
+  'settings.reset.ariaLabel': (v) => `إعادة تعيين تخصيص ${v?.label ?? ''}`,
+  'settings.reset.unsupported':
+    'تتطلب إعادة تعيين التخصيصات إصداراً أحدث من الخادم الخفي.',
+  'settings.source.default': 'افتراضي',
+  'settings.source.inherited': (v) => `موروث من ${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `مخصّص في ${v?.scope ?? ''}`,
+  'settings.defaultValue': (v) => `الافتراضي: ${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `(معدّل في ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(معدّل أيضاً في ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'رقم غير صالح',
+  'settings.invalidInteger': 'يجب أن تكون القيمة عدداً صحيحاً.',
+  'settings.numberOutOfRange': (v) =>
+    `يجب أن تكون القيمة بين ${v?.min ?? ''} و ${v?.max ?? ''}.`,
+  'settings.numberTooSmall': (v) => `يجب ألا تقل القيمة عن ${v?.min ?? ''}.`,
+  'settings.numberTooLarge': (v) => `يجب ألا تزيد القيمة عن ${v?.max ?? ''}.`,
+  'settings.tightenOnlyHint':
+    'يمكن لمساحة العمل تشديد إعداد المستخدم فقط، لا تخفيفه.',
   'settings.requiresRestart': 'يتطلب هذا التغيير إعادة التشغيل لتفعيله.',
+  'settings.requiresRestartHint': 'يتطلب إعادة تشغيل',
+  'settings.requiresRestartItems': (v) =>
+    `بانتظار إعادة التشغيل: ${v?.items ?? ''}`,
   'settings.localControl.title': 'التحكم المحلي',
   'settings.localControl.description':
     'تابع جلسة Qwen Code هذه من هاتف على نفس الشبكة الموثوقة.',
@@ -1131,8 +1323,28 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'قد يدخل جهاز Mac هذا في وضع السكون',
   'settings.localControl.urlRedacted':
     'لا يُعرض رابط الاقتران هنا لأن هذا الخادم الخفي لا يملك bearer token. تم طباعته في الطرفية التي يعمل بها الخادم الخفي — أتمّ الاقتران من هناك.',
+  'settings.localControl.openDaemonStatus': 'حالة الخادم الخفي',
+  'settings.localControl.openConnections': 'الوصول عن بُعد والاتصالات',
+  'settings.localControl.openInSettings': 'فتح التحكم المحلي في الإعدادات',
   'settings.models.title': 'النماذج',
-  'settings.models.context': (v) => `السياق: ${v?.tokens ?? ''} رمز`,
+  'settings.models.count': (v) => `عدد النماذج: ${v?.count ?? 0}`,
+  'settings.models.currentSummary': (v) => `الحالي: ${v?.model ?? ''}`,
+  'settings.models.filter': 'تصفية النماذج',
+  'settings.models.noMatches': 'لا توجد نماذج مطابقة للتصفية.',
+  'settings.models.actions': 'إجراءات النموذج',
+  'settings.models.deleteTitle': (v) => `حذف ${v?.model ?? ''}؟`,
+  'settings.models.deleteDescription':
+    'ستتم إزالة النموذج من الإعدادات ولن يعود متاحًا للاختيار.',
+  'settings.models.on': 'تشغيل',
+  'settings.models.off': 'إيقاف',
+  'settings.models.contextShort': (v) => `السياق ${v?.tokens ?? ''}`,
+  'settings.models.endpoint': 'نقطة النهاية',
+  'settings.models.edit': 'تعديل',
+  'settings.models.save': 'حفظ',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''} (موروث)`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `اتركه فارغًا لاستخدام القيمة الموروثة. الحد ${v?.tokens ?? ''}.`,
   'settings.models.credentialEnv': 'متغير بيئة المفتاح',
   'settings.models.add': '+ إضافة نموذج',
   'settings.models.addDisabled': 'أوقف المضيف إضافة النماذج.',
@@ -1143,7 +1355,6 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.ambiguousWindow':
     'تتشارك عدة تهيئات في هذا المسار. لا يمكن تعديل نافذة السياق هنا.',
   'settings.models.delete': 'حذف',
-  'settings.models.confirmDelete': 'تأكيد',
   'settings.models.cancel': 'إلغاء',
   'settings.models.empty': 'لا توجد نماذج مهيأة بعد.',
   'settings.models.loading': 'جارٍ تحميل النماذج…',
@@ -1166,6 +1377,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.1000': 'عادي',
   'settings.option.ui.chatWidth.wide': 'عريض جداً',
   'settings.category.General': 'عام',
+  'settings.category.Review': 'المراجعة',
   'settings.category.UI': 'الواجهة',
   'settings.category.Privacy': 'الخصوصية',
   'settings.category.Model': 'النموذج',

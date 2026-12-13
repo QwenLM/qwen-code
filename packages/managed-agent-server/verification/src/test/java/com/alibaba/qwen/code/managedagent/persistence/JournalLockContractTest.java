@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -145,6 +146,7 @@ class JournalLockContractTest {
         assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
         assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
         assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains("unix_timestamp") && !sql.contains("ma_operation")).isEmpty();
     }
 
     @Test
@@ -194,6 +196,52 @@ class JournalLockContractTest {
         assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
         assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
         assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains("unix_timestamp") && !sql.contains("ma_operation")).isEmpty();
+    }
+
+    @Test
+    void activationRenewalUpdatesTheHeadOnce() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        byte[] record = ("{\"managedSession\":{\"kind\":\"activation.changed\",\"payload\":{\"phase\":\"active\","
+                + "\"activationId\":\"current\",\"epoch\":2,\"renewalSeq\":1,\"expiresAt\":1000,"
+                + "\"workerId\":\"writer\"}}}\n").getBytes(StandardCharsets.UTF_8);
+        jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision,"
+                        + " command_ref, transaction_id, operation, command_id, content_digest, first_sequence,"
+                        + " last_sequence, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch,"
+                        + " record_encoding, record_bytes, byte_length, record_digest, gmt_create)"
+                        + " VALUES (?, 'workspace', ?, 1, ?, 'tx-1', 'installActivation', 'command-1', ?, 0, 0, 0, 1,"
+                        + " 'writer', ?, 2, 'identity', ?, ?, ?, 1)",
+                TENANT, SESSION, ManagedIdentityRefs.commandRef("installActivation", "command-1"), "a".repeat(64),
+                "b".repeat(64), record, record.length, DigestUtils.sha256Hex(record));
+        jdbc.update("UPDATE ma_session_head SET journal_revision = 1, activation_epoch = 2, activation_id = 'current',"
+                + " activation_phase = 'active', activation_event_epoch = 2, activation_expires_at = 1000,"
+                + " activation_head_revision = 1 WHERE tenant_id = ?", TENANT);
+        var renewal = new RenewWriterRequest("workspace", "writer", 1, 60_000L, new ActivationRenewal("current", 2, 2, 60_000L));
+        long expiresAt = -1;
+        // The second call repeats an applied renewal: it extends only the writer lease.
+        for (int journalUpdates : new int[] {1, 0}) {
+            trace.clear();
+            var grant = proxy.renewWriter(TENANT, SESSION, TOKEN, renewal);
+            var statements = trace.successful(TENANT, SESSION).stream().map(StoreLockTrace.Event::sql).toList();
+            assertThat(statements).filteredOn(sql -> sql.startsWith("update ma_session_head ")).hasSize(1);
+            assertThat(statements).filteredOn(sql -> sql.startsWith("update ma_session_journal_tx ")).hasSize(journalUpdates);
+            trace.assertRootBeforeHead(TENANT, SESSION);
+            trace.assertOneTransaction(TENANT, SESSION);
+            if (journalUpdates == 1) {
+                expiresAt = grant.activationLease().expiresAt();
+                assertThat(expiresAt).isGreaterThan(1000);
+            }
+            assertThat(grant.activationLease()).isEqualTo(new ActivationLease("current", 2, 2, expiresAt));
+            assertThat(column("writer_lease_until", "ma_session_head")).isEqualTo(grant.leaseUntil());
+            assertThat(column("activation_expires_at", "ma_session_head")).isEqualTo(expiresAt);
+            assertThat(column("activation_lease_until", "ma_session_journal_tx")).isEqualTo(expiresAt);
+            assertThat(column("activation_renewal_seq", "ma_session_journal_tx")).isEqualTo(2);
+        }
+    }
+
+    private long column(String column, String table) {
+        return new ManagedSchemaJdbcTemplate(trace).queryForObject(
+                "SELECT " + column + " FROM " + table + " WHERE tenant_id = ?", Long.class, TENANT);
     }
 
     @Test
@@ -388,6 +436,36 @@ class JournalLockContractTest {
         assertThat(trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
                 .map(StoreLockTrace.Event::sql))
                 .filteredOn(sql -> sql.contains(" from ma_session ") && sql.contains("for update")).hasSize(1);
+    }
+
+    @Test
+    void emptyClaimCheckReadsOneStatementWithoutATransaction() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        var request = new AuthorizeLifecycleRequest("workspace", "writer", 1);
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES (?, 'other-session', 'other', 1, 1, 'actor', '[]', 'queued')",
+                TENANT);
+        trace.clear();
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isTrue();
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .singleElement().satisfies(event -> {
+                    assertThat(event.autoCommit()).isTrue();
+                    assertThat(event.sql()).doesNotContain("for update");
+                });
+
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES (?, ?, 'message', 1, 1, 'actor', '[]', 'queued')",
+                TENANT, SESSION);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+        jdbc.update("UPDATE ma_user_message SET state = 'claimed' WHERE session_id = ?", SESSION);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+        jdbc.update("UPDATE ma_user_message SET state = 'consumed' WHERE session_id = ?", SESSION);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isTrue();
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ?", TENANT);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+        jdbc.update("DELETE FROM ma_session WHERE tenant_id = ?", TENANT);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
     }
 
     @Test
@@ -621,6 +699,9 @@ class JournalLockContractTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo(code));
         assertThatThrownBy(() -> store.approvalSelection(TENANT, SESSION, token, request))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(code));
+        assertThatThrownBy(() -> store.ordinaryClaimFindsNothing(TENANT, SESSION, token, request))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo(code));
     }

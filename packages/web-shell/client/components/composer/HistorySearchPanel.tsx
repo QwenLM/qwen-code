@@ -13,11 +13,11 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
-import {
-  FREQUENT_INPUT_HISTORY_MIN_COUNT,
-  type InputHistoryMatchSection,
-  type RankedInputHistoryMatch,
-} from '@qwen-code/qwen-code-core/utils/input-history.js';
+import { FREQUENT_INPUT_HISTORY_MIN_COUNT } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type {
+  InputHistoryMatchSection,
+  RankedInputHistoryMatch,
+} from '../../utils/inputHistoryTypes';
 import { CornerDownLeftIcon, PinIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import styles from './HistorySearchPanel.module.css';

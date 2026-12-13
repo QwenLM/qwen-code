@@ -6,9 +6,17 @@
 
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import { describe, expect, it, vi } from 'vitest';
-import { makeBridge, makeChannel } from './internal/testUtils.js';
+import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import type { AcpChannel } from './channel.js';
 import { BridgeTimeoutError } from './status.js';
+import {
+  SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
+  SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
+} from './channel-liveness.js';
+import {
+  CHANNEL_LIVENESS_META_KEY,
+  CHANNEL_LIVENESS_VERSION,
+} from './bridgeTypes.js';
 
 describe('channel startup', () => {
   it('uses the remaining factory budget for initialize', async () => {
@@ -211,5 +219,62 @@ describe('channel startup', () => {
 
     await expect(startup.start()).rejects.toThrow(/initialize timed out/i);
     expect(handle.killed).toBe(true);
+  });
+
+  it('starts every shard monitor with the shard cadence and keeps non-primary shards active', async () => {
+    const liveness = await import('./channel-liveness.js');
+    const captured: Array<{
+      intervalMs?: number;
+      probeTimeoutMs?: number;
+      isActive: () => boolean;
+    }> = [];
+    vi.spyOn(liveness, 'startChannelLivenessMonitor').mockImplementation(
+      (options) => {
+        captured.push(options as unknown as (typeof captured)[number]);
+        return { stop: () => {} };
+      },
+    );
+    const livenessInit = async () => ({
+      protocolVersion: PROTOCOL_VERSION,
+      agentCapabilities: {},
+      authMethods: [],
+      _meta: {
+        [CHANNEL_LIVENESS_META_KEY]: { v: CHANNEL_LIVENESS_VERSION },
+      },
+    });
+    const channels = [
+      makeChannel({
+        sessionIdPrefix: 'cadence-one',
+        initializeImpl: livenessInit,
+      }),
+      makeChannel({
+        sessionIdPrefix: 'cadence-two',
+        initializeImpl: livenessInit,
+      }),
+    ];
+    let next = 0;
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      maxSessionsPerChild: 1,
+      channelFactory: async () => channels[next++]!.channel,
+    });
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(captured).toHaveLength(2);
+      for (const options of captured) {
+        expect(options.intervalMs).toBe(SHARD_CHANNEL_LIVENESS_INTERVAL_MS);
+        expect(options.probeTimeoutMs).toBe(
+          SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
+        );
+        // Reverting isActive to the single-channel expression makes every
+        // non-primary shard report inactive on its first tick, so a wedged
+        // overflow child would never be detected or quarantined.
+        expect(options.isActive()).toBe(true);
+      }
+    } finally {
+      await bridge.shutdown();
+      vi.restoreAllMocks();
+    }
   });
 });

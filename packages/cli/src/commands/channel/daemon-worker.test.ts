@@ -271,6 +271,11 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
 }));
 
+vi.mock('@qwen-code/settings/utils/stderr-line.js', () => ({
+  writeStderrLine: mockWriteStderrLine,
+  writeStderrLineSafe: mockWriteStderrLineSafe,
+}));
+
 vi.mock('../../config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));

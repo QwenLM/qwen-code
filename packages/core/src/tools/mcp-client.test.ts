@@ -537,7 +537,12 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       vi.mocked(MCPOAuthTokenStorage).mockReset();
     });
 
-    const creds = () => ({ clientId: 'client-id' });
+    // Stored credentials now carry the endpoint they were issued for; the
+    // default matches this suite's SSE server, and HTTP cases override it.
+    const creds = (mcpServerUrl = 'http://test-server/sse') => ({
+      clientId: 'client-id',
+      mcpServerUrl,
+    });
     const SSE_EXPIRED =
       "Stored OAuth tokens for SSE server 'sse-server' are expired or could not be refreshed. " +
       getMcpOAuthDialogInstruction('re-authenticate', 'sse-server');
@@ -584,7 +589,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
           .mockRejectedValueOnce(connectError)
           .mockResolvedValueOnce(undefined),
       );
-      const getCredentials = mockTokenStorage(sequence(null, creds()));
+      const getCredentials = mockTokenStorage(
+        sequence(null, creds('http://test-server/mcp')),
+      );
       const { authenticate, getValidToken } = mockOAuthProvider({
         authenticate: vi.fn().mockResolvedValue(undefined),
         getValidToken: vi.fn().mockResolvedValue('access-token'),
@@ -715,7 +722,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
 
       expect(discoverOAuthConfig).toHaveBeenCalledWith('http://test-server');
       expectAuthenticated(authenticate);
-      expect(getValidToken).toHaveBeenCalledWith('http-server', creds());
+      expect(getValidToken).toHaveBeenCalledWith('http-server', {
+        clientId: 'client-id',
+      });
       expect(connect).toHaveBeenCalledTimes(2);
       const oauthTransport = connect.mock.calls[1][0] as {
         _requestInit?: { headers?: Record<string, string> };
@@ -3264,7 +3273,10 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
 
       it('warns when stored OAuth credentials cannot produce a token', async () => {
         const getCredentials = mockTokenStorage(
-          vi.fn().mockResolvedValue({ clientId: 'client-id' }),
+          vi.fn().mockResolvedValue({
+            clientId: 'client-id',
+            mcpServerUrl: 'http://test-server',
+          }),
         );
         const { getValidToken } = mockOAuthProvider({
           getValidToken: vi.fn().mockResolvedValue(null),

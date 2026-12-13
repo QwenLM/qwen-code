@@ -101,7 +101,82 @@ function renderButton(
   );
 }
 
+async function openOwner() {
+  const panel = document.querySelector('[data-testid="watch-details"]')!;
+  expect(panel.textContent).toContain('Every 2 min');
+  expect(panel.textContent).not.toContain('Stop watch');
+  await act(async () =>
+    Array.from(panel.querySelectorAll('button'))
+      .find((b) => b.textContent === 'Open session')!
+      .click(),
+  );
+}
+
 describe('AutofixPrActionButton', () => {
+  it('opens decisions and dispatches stop only to the matching session', async () => {
+    const ctx = makeContext([
+      makeWatch({ needsHuman: [{ text: 'Choose', at: 'today', sha: 'a' }] }),
+    ]);
+    const btn = renderButton(ctx, {
+      targetSession: { sessionId: 'session-watch' },
+    });
+    await act(async () => btn!.click());
+    const panel = document.querySelector('[data-testid="watch-details"]')!;
+    expect(panel.querySelector('details')?.open).toBe(true);
+    expect(panel.textContent).toContain('This session');
+    await act(async () =>
+      Array.from(panel.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Stop watch')!
+        .click(),
+    );
+    expect(ctx.startInSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'session-watch',
+        workspaceCwd: '/repo',
+        prompt: '/autofix-pr stop 42',
+      }),
+    );
+    expect(ctx.openWatch).not.toHaveBeenCalled();
+  });
+  it('resumes a stranded fix only with clean ownership data', async () => {
+    const watch = makeWatch({
+      fix: { attempt: null, startedAt: null, fresh: false },
+    });
+    const targetSession = { sessionId: watch.session };
+    const stale = makeContext([watch], {
+      error: 'offline',
+      isWatchStateReady: () => true,
+    });
+    const blocked = renderButton(stale, { targetSession });
+    await act(async () => blocked!.click());
+    expect(
+      document.querySelector('[data-testid="watch-details"]')?.textContent,
+    ).toContain('offline');
+    expect(
+      document.querySelector('[data-testid="watch-details"]')?.textContent,
+    ).not.toMatch(/Stop watch|Resume watch/);
+    act(() => root?.unmount());
+    const ctx = makeContext([watch]);
+    const active = renderButton(ctx, { targetSession });
+    await act(async () => active!.click());
+    await act(async () =>
+      Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="watch-details"] button',
+        ),
+      )
+        .find((b) => b.textContent === 'Resume watch')!
+        .click(),
+    );
+    expect(ctx.startInSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: watch.session,
+        workspaceCwd: '/repo',
+        prompt: '/autofix-pr resume 42',
+      }),
+    );
+  });
+
   it('renders nothing without context, on closed/merged PRs, or in an unavailable workspace', () => {
     expect(renderButton(null)).toBeNull();
     act(() => root?.unmount());
@@ -118,7 +193,10 @@ describe('AutofixPrActionButton', () => {
     const ctx = makeContext();
     const onTriggered = vi.fn();
     const btn = renderButton(ctx, { onTriggered });
-    expect(btn?.textContent).toBe('Autofix');
+    expect(btn?.textContent).toBe('Watch and fix');
+    expect(btn?.title).toBe(
+      'Watch PR #42 in a new session to automatically fix CI failures, address review feedback, and resolve merge conflicts',
+    );
     expect(btn?.dataset.autofixPrState).toBe('start');
 
     await act(async () => {
@@ -146,6 +224,8 @@ describe('AutofixPrActionButton', () => {
       btn!.click();
       await Promise.resolve();
     });
+    expect(ctx.openWatch).not.toHaveBeenCalled();
+    await openOwner();
     expect(ctx.openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ watch: fixing, phase: 'fixing' }),
     );
@@ -188,7 +268,7 @@ describe('AutofixPrActionButton', () => {
       makeWatch({ ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' } }),
     ]);
     const btn = renderButton(ctx);
-    expect(btn?.textContent).toBe('Autofix');
+    expect(btn?.textContent).toBe('Watch and fix');
     await act(async () => {
       btn!.click();
       await Promise.resolve();
@@ -208,7 +288,7 @@ describe('AutofixPrActionButton', () => {
       }),
     ]);
     const inPlaceBtn = renderButton(inPlaceCtx);
-    expect(inPlaceBtn?.textContent).toBe('Autofix');
+    expect(inPlaceBtn?.textContent).toBe('Watch and fix');
     await act(async () => {
       inPlaceBtn!.click();
       await Promise.resolve();
@@ -291,7 +371,7 @@ describe('AutofixPrActionButton', () => {
     const subBtn = renderButton(subCtx, {
       prUrl: 'https://github.com/acme/widgets/pull/42/files?w=1',
     });
-    expect(subBtn?.textContent).toBe('Autofix');
+    expect(subBtn?.textContent).toBe('Watch and fix');
     await act(async () => {
       subBtn!.click();
       await Promise.resolve();
@@ -303,7 +383,7 @@ describe('AutofixPrActionButton', () => {
     });
   });
 
-  it('surfaces cross-clone needsHuman count over a fixing clone and suppresses actions when any clone sees merged', () => {
+  it('surfaces cross-clone needsHuman count over a fixing clone and suppresses actions when any clone sees merged', async () => {
     const fixingClone = makeWatch({
       fix: { attempt: '0123456789ab', startedAt: null, fresh: true },
       needsHuman: [],
@@ -334,6 +414,12 @@ describe('AutofixPrActionButton', () => {
     expect(btn?.textContent).toBe('Needs you (2)');
     expect(btn?.dataset.autofixPrState).toBe('needsHuman');
 
+    await act(async () => btn!.click());
+    const panel = document.querySelector('[data-testid="watch-details"]')!;
+    expect(panel.textContent).toContain('/clones/b');
+    expect(panel.textContent).toContain('Decision A');
+    expect(panel.textContent).toContain('Decision B');
+    expect(panel.querySelector('section button')).toBeNull();
     act(() => root?.unmount());
     const mergedLists = new Map([
       [
@@ -363,8 +449,10 @@ describe('AutofixPrActionButton', () => {
         targetSession: { sessionId: 'sess-current' },
         onTriggered,
       });
-      expect(btn?.textContent).toBe('Autofix');
-      expect(btn?.title).toBe('Start /autofix-pr for PR #42 in this session');
+      expect(btn?.textContent).toBe('Watch and fix');
+      expect(btn?.title).toBe(
+        'Watch PR #42 in this session to automatically fix CI failures, address review feedback, and resolve merge conflicts',
+      );
 
       await act(async () => {
         btn!.click();
@@ -427,7 +515,7 @@ describe('AutofixPrActionButton', () => {
       const btn = renderButton(ctx, {
         targetSession: { sessionId: 'sess-owner' },
       });
-      expect(btn?.textContent).toBe('Autofix');
+      expect(btn?.textContent).toBe('Watch and fix');
 
       await act(async () => {
         btn!.click();
@@ -492,7 +580,7 @@ describe('AutofixPrActionButton', () => {
         workspaceCwd: '/clones/a',
         targetSession: { sessionId: 'sess-own' },
       });
-      expect(ownBtn?.textContent).toBe('Autofix');
+      expect(ownBtn?.textContent).toBe('Watch and fix');
       await act(async () => {
         ownBtn!.click();
         await Promise.resolve();
@@ -559,6 +647,8 @@ describe('AutofixPrActionButton', () => {
         archivedForeignBtn!.click();
         await Promise.resolve();
       });
+      expect(activeCtx.openWatch).not.toHaveBeenCalled();
+      await openOwner();
       expect(activeCtx.openWatch).toHaveBeenCalledWith(
         expect.objectContaining({ watch: activeWatch }),
       );
@@ -621,6 +711,8 @@ describe('AutofixPrActionButton', () => {
         jumpBtn!.click();
         await Promise.resolve();
       });
+      expect(ctx.openWatch).not.toHaveBeenCalled();
+      await openOwner();
       expect(ctx.openWatch).toHaveBeenCalledWith(
         expect.objectContaining({ watch: activeCloneA }),
       );

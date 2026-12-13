@@ -136,7 +136,6 @@ class LinkedPackagePreparationTraceTest {
 
     @Test
     void harnessPoolConnectorAppliesTracerEvenWhenConfiguredAfterUsePackagePreparationLinks() throws Exception {
-        Future<Request> received = poller(item -> new Reply(200, Map.of(), json(Map.of("files", List.of()))));
         var placements = placementStore();
         try (var pool = new HarnessPoolConnector(settings(), placements, requests,
                 () -> mock(QwenHostedHarnessConnector.class), null, false, System::nanoTime)) {
@@ -147,17 +146,19 @@ class LinkedPackagePreparationTraceTest {
             pool.usePackagePreparationLinks(objects, 60_000);
             pool.configureTracer(spans.tracer);
 
+            // Poll only once the request can exist: setup above must not consume the poll budget.
+            Future<Request> received = poller(item -> new Reply(200, Map.of(), json(Map.of("files", List.of()))));
             Map<String, Object> result = pool.inspectPackage(metadata(), new ByteArrayInputStream(SOURCE));
             assertThat(result).containsKey("files");
-        }
 
-        Request request = received.get(5, TimeUnit.SECONDS);
-        SpanData span = singleSpan();
-        assertThat(SpanRecorder.attribute(span, "managed_agent.package.action")).isEqualTo("inspect");
-        assertThat(longAttr(span, "http.response.status_code")).isEqualTo(200L);
-        assertThat(longAttr(span, "managed_agent.byte_length")).isEqualTo(SOURCE.length);
-        assertThat(request.exchange().headers().get(TraceContext.TRACEPARENT))
-                .endsWith("-" + span.getSpanId() + "-01");
+            Request request = received.get(5, TimeUnit.SECONDS);
+            SpanData span = singleSpan();
+            assertThat(SpanRecorder.attribute(span, "managed_agent.package.action")).isEqualTo("inspect");
+            assertThat(longAttr(span, "http.response.status_code")).isEqualTo(200L);
+            assertThat(longAttr(span, "managed_agent.byte_length")).isEqualTo(SOURCE.length);
+            assertThat(request.exchange().headers().get(TraceContext.TRACEPARENT))
+                    .endsWith("-" + span.getSpanId() + "-01");
+        }
     }
 
     @Test

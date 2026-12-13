@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   createSidebarMocks,
@@ -141,6 +141,7 @@ vi.mock('./WorkspaceSection', async () => {
 
 const { I18nProvider } = await import('../../i18n');
 const { WebShellSidebar } = await import('./WebShellSidebar');
+type SidebarProps = ComponentProps<typeof WebShellSidebar>;
 
 installSidebarDomShims();
 
@@ -150,6 +151,8 @@ const onNewSession = vi.fn(() => false);
 const onError = vi.fn();
 
 function renderSidebar(
+  // Every prop a caller passes is declared here, typed from the component's own
+  // surface so the helper cannot silently drift from it.
   props: {
     collapsed?: boolean;
     layout?: 'rail';
@@ -162,6 +165,11 @@ function renderSidebar(
     onNewWorktreeSession?: (cwd?: string) => void;
     onLoadStandaloneSession?: (id: string) => void;
     onStandaloneNotice?: (message: string) => void;
+    diskSpace?: SidebarProps['diskSpace'];
+    onInspectDiskSpace?: () => void;
+    daemonHealthStatus?: SidebarProps['daemonHealthStatus'];
+    daemonIssueCount?: number;
+    footer?: SidebarProps['footer'];
   } = {},
   language: 'en' | 'zh-CN' = 'en',
 ) {
@@ -810,5 +818,32 @@ describe('WebShellSidebar overload strip', () => {
       railDisk!.click();
     });
     expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards daemonHealthStatus and daemonIssueCount to the footer DaemonStatusFooterButton', async () => {
+    renderSidebar({
+      daemonHealthStatus: 'warning',
+      daemonIssueCount: 2,
+      footer: { items: ['daemonStatus'] },
+    });
+    await flushSidebar();
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[data-daemon-health="warning"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button!.getAttribute('aria-label')).toBe(
+      'Daemon Status — Warning (2 issues)',
+    );
+    const badge = button!.querySelector('[data-daemon-health-badge="warning"]');
+    expect(badge?.textContent).toBe('2');
+
+    renderSidebar({
+      daemonHealthStatus: 'ok',
+      daemonIssueCount: 0,
+      footer: { items: ['daemonStatus'] },
+    });
+    await flushSidebar();
+    expect(container.querySelector('[data-daemon-health]')).toBeNull();
+    expect(container.querySelector('[data-daemon-health-badge]')).toBeNull();
   });
 });

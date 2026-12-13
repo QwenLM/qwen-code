@@ -2,7 +2,7 @@
 
 [English](2026-12-11-hosted-store-parsed-append.md) | [简体中文](2026-12-11-hosted-store-parsed-append.zh-CN.md)
 
-Status: Implemented, 2026-12-11. This is the "stop re-validating appended records in the Store client" step of [#19734](https://github.com/QwenLM/qwen-code/issues/19734). It follows [the transport change](2026-12-11-hosted-store-undici-transport.md).
+Status: Implemented, 2026-12-11. This is the "stop re-validating appended records in the Store client" step of [#19734](https://github.com/QwenLM/qwen-code/issues/19734). It follows [the transport change](2026-12-11-hosted-store-undici-transport.md). Cloud results are in §5. Since [#19975](https://github.com/QwenLM/qwen-code/pull/19975), when the control plane accepts ephemeral text deltas, a Hosted Turn streams its text over event ingest instead of committing it to the journal, so it no longer makes the commits counted in §1. The change still applies to every append the authority makes.
 
 ## 1. Problem
 
@@ -70,11 +70,15 @@ The size and depth checks are not redundant. A record over either limit would be
 
   This change was faster in each of the seven pairs. The shared test VM ran slower than when the transport change was measured: the transport change's own bundle took 228–297 µs per commit here, against 147 µs then. Compare only runs taken together.
 
-- **Cloud.** Pending: a J5 A/B on the acceptance layout of #19734 at 4.00 offered Turns/s.
+- **Cloud.** J5 at 4.00 offered Turns/s on the acceptance layout of #19734, one unprofiled 180-second window per revision: main `0d631a69cf`, then this change applied to it. [Cloud A/B](https://github.com/QwenLM/qwen-code/pull/19949#issuecomment-7613914667)
+  - Harness process CPU per verified Turn fell from 279.0 to 268.5 ms (−3.8%), and main-thread CPU from 244.6 to 236.3 ms (−3.4%).
+  - Verified completions rose from 728 to 737. Client in-flight work fell 127 → 110, against 127 → 119 on main.
+  - First durable text P95 fell from 1.261 to 0.896 s (−28.9%).
+  - This is one run per revision.
 
 ## 6. Acceptance criteria
 
 - For the transactions the authority appends, the client sends what it sent before. Met by the unit tests and by the existing HTTP Store tests, which now take this path.
 - Records over the size or depth limit still fail locally with `ManagedSessionRecordError`. Met by the unit tests.
 - On the local text-commit benchmark, main-thread CPU per commit falls against main before this change. Met: the median fell by about 13%, and this change was faster in each alternating pair.
-- In the cloud J5 A/B, Harness CPU per verified completion falls against main before this change. #19734 owns the throughput target.
+- In the cloud J5 A/B, Harness CPU per verified completion falls against main before this change. #19734 owns the throughput target. Met in one run: process CPU per verified Turn fell 3.8%.
