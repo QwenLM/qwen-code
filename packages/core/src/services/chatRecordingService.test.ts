@@ -3868,6 +3868,19 @@ describe('ChatRecordingService', () => {
       expect(jsonl.writeLine).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a newer dedup key when an older sidecar write rejects', async () => {
+      const newer = { ...baseSnapshot, promptCount: 7 };
+      const fenced = vi.mocked(writeFencedSessionAttributionSidecar);
+      fenced.mockRejectedValueOnce(new Error('disk full'));
+      svc.recordAttributionSnapshot(baseSnapshot);
+      svc.recordAttributionSnapshot(newer);
+      await svc.flush();
+      svc.recordAttributionSnapshot(newer);
+      await svc.flush();
+      expect(fenced).toHaveBeenCalledTimes(2);
+      expect(fenced.mock.calls.at(-1)?.[1]).toBe(newer);
+    });
+
     it('should handle fire-and-forget rejection while flush reports it', async () => {
       vi.mocked(jsonl.writeLine).mockRejectedValueOnce(new Error('disk full'));
       const unhandled: unknown[] = [];
