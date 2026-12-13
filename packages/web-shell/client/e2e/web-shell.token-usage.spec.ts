@@ -189,8 +189,14 @@ for (const { width, language, theme } of [
       );
       const zh = language === 'zh-CN';
       const ar = language === 'ar';
+      if (width === 390) {
+        await page
+          .getByTestId('chat-context-header')
+          .getByRole('button', { name: zh ? '更多操作' : 'More actions' })
+          .tap();
+      }
       await page
-        .getByRole('button', {
+        .getByRole(width === 390 ? 'menuitem' : 'button', {
           name: ar
             ? 'استخدام الجلسة ووقتها'
             : zh
