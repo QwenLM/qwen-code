@@ -369,6 +369,7 @@ describe('no-AK integration CI wiring', () => {
       'cli/qwen-serve-channel-workers.test.ts': 'Runtime budget',
       'cli/qwen-serve-client-mcp.test.ts': 'Runtime budget',
       'cli/qwen-serve-live-journal-recovery.test.ts': 'Runtime budget',
+      'cli/qwen-serve-transcript-native-select.test.ts': 'Runtime budget',
       'cli/qwen-serve-web-shell-live-journal-recovery.test.ts':
         'Runtime budget',
       'cli/read_many_files.test.ts': 'Real model required',

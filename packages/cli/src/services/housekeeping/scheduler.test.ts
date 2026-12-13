@@ -90,6 +90,8 @@ describe('_needsCatchUpForTesting', () => {
 
   it('returns false when marker mtime is within threshold', async () => {
     fs.writeFileSync(markerPath, '');
+    const fresh = new Date(Date.now());
+    fs.utimesSync(markerPath, fresh, fresh);
     expect(await _needsCatchUpForTesting(markerPath)).toBe(false);
   });
 
@@ -135,6 +137,54 @@ describe('_runHousekeepingForTesting', () => {
     expect(
       fs.existsSync(path.join(qwenHome, _FILE_HISTORY_MARKER_FOR_TESTING)),
     ).toBe(true);
+  });
+
+  it('keeps the file-history marker for retry when its root cannot be read', async () => {
+    // A regular file where the root belongs makes readdir fail with ENOTDIR:
+    // the sweep never ran, so the daily marker must not advance.
+    fs.writeFileSync(fileHistoryRoot, 'not-a-directory');
+
+    await _runHousekeepingForTesting(
+      makeConfig('current-session'),
+      makeSettings(30),
+    );
+
+    expect(
+      fs.existsSync(path.join(qwenHome, _FILE_HISTORY_MARKER_FOR_TESTING)),
+    ).toBe(false);
+  });
+
+  it('keeps the debug-logs marker for retry when its root cannot be read', async () => {
+    fs.writeFileSync(path.join(qwenHome, DEBUG_DIR), 'not-a-directory');
+
+    await _runHousekeepingForTesting(
+      makeConfig('current-session'),
+      makeSettings(30),
+    );
+
+    expect(
+      fs.existsSync(
+        _getDebugLogsMarkerPathForTesting(
+          qwenHome,
+          path.join(qwenHome, DEBUG_DIR),
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps the subagent marker for retry when its root cannot be read', async () => {
+    const projectDir = path.join(qwenHome, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.writeFileSync(path.join(projectDir, 'subagents'), 'not-a-directory');
+
+    await _runHousekeepingForTesting(
+      makeConfig('current-session', projectDir),
+      makeSettings(30),
+    );
+
+    expect(
+      fs.existsSync(_getSubagentMarkerPathForTesting(qwenHome, projectDir)),
+    ).toBe(false);
   });
 
   it('sweeps old subagent transcripts under <projectDir>/subagents, protecting the current session', async () => {
@@ -248,8 +298,12 @@ describe('_runHousekeepingForTesting (openai-logs cleanup)', () => {
   let logDir: string;
 
   beforeEach(() => {
-    qwenHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-scheduler-test-'));
-    logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-openai-logs-'));
+    qwenHome = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-scheduler-test-')),
+    );
+    logDir = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-openai-logs-')),
+    );
     vi.stubEnv('QWEN_HOME', qwenHome);
     // getFirstPassDelay keys the debug-logs marker on
     // Storage.getGlobalDebugDir(), which prefers QWEN_RUNTIME_DIR — keep the
@@ -394,8 +448,8 @@ describe('_runHousekeepingForTesting (openai-logs cleanup)', () => {
   });
 
   it('throttles OpenAI log cleanup independently for different directories', async () => {
-    const otherLogDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'qwen-openai-logs-other-'),
+    const otherLogDir = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-openai-logs-other-')),
     );
     try {
       const first = mkOpenAILog(10);

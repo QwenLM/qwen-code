@@ -5,6 +5,7 @@ import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -82,6 +83,11 @@ import { ManagedSessionProgress } from './ManagedSessionProgress';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
+import {
+  ManagedGatewayContext,
+  ManagedStandaloneSidebar,
+} from './ManagedStandaloneSidebar';
+import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import {
@@ -457,6 +463,8 @@ function ManagedSessionsContent({
   const diagnosticsText = useManagedDiagnosticsText();
   const recoveryText = useManagedRecoveryText();
   const home = hostSessionOnly || navigationTarget !== undefined;
+  const gateway = useContext(ManagedGatewayContext) && !home;
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
     [provider.storageKey],
@@ -622,7 +630,7 @@ function ManagedSessionsContent({
     'unarchived' | 'archived'
   >('unarchived');
   const archiveState = home ? 'unarchived' : standaloneArchiveState;
-  const [titleQuery, setTitleQuery] = useState('');
+  const [titleQuery, setTitleQuery] = useState<string>();
   const [confirmation, setConfirmation] = useState<{
     session: ManagedAgentSessionSummary;
     action: ManagedLifecycleAction;
@@ -1363,8 +1371,9 @@ function ManagedSessionsContent({
   const listTitleQuery = provider.titleSearch
     ? home
       ? navigationSearch
-      : titleQuery
+      : (titleQuery ?? '')
     : '';
+  const searching = gateway && Boolean(listTitleQuery);
   const navigationSessions = listTitleQuery ? sessions : navigationSummaries;
   useEffect(() => {
     if (hostSessionOnly) return;
@@ -1425,14 +1434,21 @@ function ManagedSessionsContent({
       return;
     setSessions((rows) => {
       const previous = rows.find((row) => row.sessionId === current.sessionId);
-      if (previous === current) return rows;
+      if (previous === current || (searching && !previous)) return rows;
       return previous
         ? rows.map((row) =>
             row.sessionId === current.sessionId ? current : row,
           )
         : [...rows, current];
     });
-  }, [detail.summary, sessionId, sessions, provider.lifecycle, archiveState]);
+  }, [
+    detail.summary,
+    sessionId,
+    sessions,
+    provider.lifecycle,
+    archiveState,
+    searching,
+  ]);
 
   const backgroundSessionIds = JSON.stringify(
     sessions
@@ -2200,7 +2216,22 @@ function ManagedSessionsContent({
 
   discardPendingRef.current = discardPending;
 
+  function newSession() {
+    onSelectSession(undefined);
+    setText('');
+    setError(undefined);
+    if (gateway) {
+      setSidebarOpen(false);
+      setTitleQuery(undefined);
+      setArchiveState('unarchived');
+    }
+  }
+
   function openSession(id: string, targetWorkspaceId?: string) {
+    if (gateway) {
+      setSidebarOpen(false);
+      setTitleQuery(undefined);
+    }
     const open = onOpenSession ?? onSelectSession;
     if (targetWorkspaceId) open(id, targetWorkspaceId);
     else open(id);
@@ -2208,12 +2239,13 @@ function ManagedSessionsContent({
     setError(undefined);
   }
 
+  const grouped = (home || gateway) && !searching && provider.workspaceBinding;
   const navigation = (
     <nav
       ref={sessionsNavRef}
       tabIndex={-1}
       aria-label={t('managed.sessions')}
-      className={`flex min-h-0 flex-col gap-1 overflow-y-auto ${home ? '' : 'max-h-48 md:max-h-none'}`}
+      className={`flex min-h-0 flex-col gap-1 overflow-y-auto ${home || gateway ? '' : 'max-h-48 md:max-h-none'}`}
     >
       {!interactive && error && (
         <p
@@ -2310,12 +2342,12 @@ function ManagedSessionsContent({
           ))}
         </div>
       )}
-      {!home && provider.titleSearch && (
+      {!home && !gateway && provider.titleSearch && (
         <label className="px-2 py-1">
           <span className="sr-only">{t('managed.titleSearch')}</span>
           <Input
             type="search"
-            value={titleQuery}
+            value={titleQuery ?? ''}
             maxLength={512}
             placeholder={t('managed.titleSearchPlaceholder')}
             aria-label={t('managed.titleSearch')}
@@ -2353,7 +2385,7 @@ function ManagedSessionsContent({
           </Button>
         </div>
       )}
-      {home && provider.workspaceBinding ? (
+      {grouped ? (
         <ManagedWorkspaceNavigation
           provider={provider}
           clientId={clientId}
@@ -2390,7 +2422,7 @@ function ManagedSessionsContent({
           .map((session) => {
             const current =
               summary?.sessionId === session.sessionId ? summary : session;
-            if (home) {
+            if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow
                   key={session.sessionId}
@@ -2453,9 +2485,9 @@ function ManagedSessionsContent({
         !listError &&
         !sessions.length &&
         !listLoading &&
-        !(home && provider.workspaceBinding) && (
+        !grouped && (
           <p className="p-2 text-sm text-muted-foreground">
-            {t('managed.empty')}
+            {t(searching ? 'sidebar.searchEmpty' : 'managed.empty')}
           </p>
         )}
       {listLoading && (
@@ -2464,14 +2496,13 @@ function ManagedSessionsContent({
         </p>
       )}
       {nextCursor && (
-        <Button
-          variant="ghost"
-          aria-label={`${t('managed.more')} ${t('managed.sessions')}`}
-          disabled={listLoading}
+        <ListLoadMore
+          ghost
+          ariaLabel={`${t('managed.more')} ${t('managed.sessions')}`}
+          loading={listLoading}
           onClick={() => void loadMore()}
-        >
-          {t('managed.more')}
-        </Button>
+          label={t('managed.more')}
+        />
       )}
     </nav>
   );
@@ -2533,7 +2564,7 @@ function ManagedSessionsContent({
         </div>
       </div>
     ) : null;
-  return (
+  const page = (
     <div
       ref={pageRef}
       tabIndex={-1}
@@ -2595,22 +2626,14 @@ function ManagedSessionsContent({
           onClose={rename.close}
         />
       )}
-      {home && (
+      {(home || gateway) && (
         <div className="flex justify-end">
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
-      {!home && (
+      {!home && !gateway && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            variant="outline"
-            onClick={() => {
-              onSelectSession(undefined);
-              setText('');
-              setError(undefined);
-            }}
-            disabled={busy}
-          >
+          <Button variant="outline" onClick={newSession} disabled={busy}>
             {t('managed.new')}
           </Button>
           <div className="flex flex-wrap items-center gap-2">
@@ -2650,18 +2673,19 @@ function ManagedSessionsContent({
         </div>
       )}
       <div
-        className={`grid min-h-0 flex-1 gap-4 ${home ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
+        className={`grid min-h-0 flex-1 gap-4 ${home || gateway ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
           taskPanelOpen && wideTasks
             ? {
-                gridTemplateColumns: home
-                  ? 'minmax(0,1fr) 360px'
-                  : 'minmax(180px,240px) minmax(0,1fr) 360px',
+                gridTemplateColumns:
+                  home || gateway
+                    ? 'minmax(0,1fr) 360px'
+                    : 'minmax(180px,240px) minmax(0,1fr) 360px',
               }
             : undefined
         }
       >
-        {hostSessionOnly
+        {hostSessionOnly || gateway
           ? null
           : home
             ? navigationTarget
@@ -3888,5 +3912,22 @@ function ManagedSessionsContent({
           )}
       </div>
     </div>
+  );
+  return gateway ? (
+    <ManagedStandaloneSidebar
+      navigation={navigation}
+      busy={busy}
+      onNew={newSession}
+      onRefresh={refresh}
+      query={titleQuery}
+      onSearch={provider.titleSearch ? setTitleQuery : undefined}
+      loading={listLoading}
+      open={sidebarOpen}
+      onOpenChange={setSidebarOpen}
+    >
+      {page}
+    </ManagedStandaloneSidebar>
+  ) : (
+    page
   );
 }
