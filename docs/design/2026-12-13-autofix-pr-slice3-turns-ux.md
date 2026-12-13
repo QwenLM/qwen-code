@@ -388,6 +388,7 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    case passing `--no-resolve` alone, where `reply` reaches its resolve phase,
    asserting the reply was posted while the thread stayed open.
 3. Core tool & skill tests (`packages/core/src/tools/autofix-pr.test.ts`,
+   `packages/core/src/tools/autofix-pr.round-helpers.test.ts`,
    `packages/core/src/tools/autofix-pr-watch-check.test.ts`,
    `packages/core/src/skills/bundled/autofix-pr/SKILL.test.ts`,
    `packages/core/src/config/autofix-pr-tool-activation.test.ts`):
@@ -405,8 +406,13 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
    quiet refusal shape, the `autoDiscarded` report, the four hooks-clone
    helpers, and the safety contracts; the shared watch-state scan is pinned on
    the same planted shapes for both readers (preflight defers, inspection
-   denies, absence stays absence), and `reply.test.ts` stamps a both-attempts
-   502 resolve failure `transient: true` at its producer.
+   denies, absence stays absence), and `reply.resolve-transient.test.ts`
+   stamps a both-attempts 502 resolve failure `transient: true` at its
+   producer. The composite tool-layer suite lives in
+   `autofix-pr.round-helpers.test.ts` and the transient stamp in
+   `reply.resolve-transient.test.ts`, both siblings reusing the existing
+   fixtures, so `autofix-pr.test.ts` and `reply.test.ts` stay under the
+   test-size ceiling.
 4. Web Shell regression verification (`WebShellSidebar.bind-pr.test.tsx`,
    `SessionDetailsTooltip.test.tsx`, `AutofixPrActionButton.test.tsx`).
 5. Full repository build, typecheck, lint, format check, and size-ratchet check.

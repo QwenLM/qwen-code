@@ -2424,68 +2424,6 @@ describe('runReply', () => {
     expect(recoveredCleanly.resolveSkipped).toEqual([]);
   });
 
-  it('stamps a resolve failure transient when both 502 attempts fail, so the round can retry', () => {
-    const ROUND_ID = 'round-502-both';
-    const liveComments = [comment('PRRC_101', 'alice', 'COLLABORATOR')];
-    writeState(paths.statePath, {
-      ...state(),
-      pushedShas: [HEAD],
-      lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
-    });
-    writeFileSync(
-      paths.snapshotPath,
-      JSON.stringify({
-        headSha: '0'.repeat(40),
-        roundId: ROUND_ID,
-        events: [],
-      }),
-    );
-    mocks.fetchPrData.mockImplementation(() => ({
-      pr: prData({
-        reviewThreads: {
-          pageInfo: { hasNextPage: false },
-          nodes: [thread('T1', [...liveComments])],
-        },
-      }),
-      viewer: 'me',
-    }));
-    let liveReads = 0;
-    let mutations = 0;
-    mocks.gh.mockImplementation(() => {
-      liveReads += 1;
-      return liveThreadResponse(thread('T1', [...liveComments]));
-    });
-    mocks.ghWithInput.mockImplementation((input, ...args) => {
-      if (args[3] === 'graphql') {
-        mutations += 1;
-        throw new Error('gh: HTTP 502: Bad Gateway');
-      }
-      const id = nextId++;
-      const parsed = JSON.parse(input) as { body: string };
-      liveComments.push({
-        ...comment(`POSTED_${id}`, 'me', 'OWNER'),
-        body: parsed.body,
-      });
-      return JSON.stringify({
-        node_id: `POSTED_${id}`,
-        html_url: `https://github.com/o/r/pull/7#posted-${id}`,
-      });
-    });
-
-    const outcome = reply({
-      replies: [
-        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
-      ],
-    });
-
-    expect(liveReads).toBe(2);
-    expect(mutations).toBe(2);
-    expect(outcome.resolvedThreads).toEqual([]);
-    expect(outcome.resolveSkipped).toEqual([
-      { replyTo: 101, reason: 'request_failed', transient: true },
-    ]);
-  });
-
   it('resolves on a second run of the same plan once a transient head_mismatch settles, without reposting', () => {
     const ROUND_ID = 'round-lag';
     const liveComments = [comment('PRRC_101', 'alice', 'COLLABORATOR')];
