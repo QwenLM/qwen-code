@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -171,17 +171,17 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     return { b, url: await listen(app) };
   }
 
-  async function heldTarget() {
+  async function heldTarget(binding = BINDING) {
     const streams: http.ServerResponse[] = [];
     const url = await listen((req, res) => {
       if (req.url?.endsWith('/resolve')) {
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ protocolVersion: 1, ...BINDING }));
+        res.end(JSON.stringify({ protocolVersion: 1, ...binding }));
         return;
       }
       res.setHeader('Content-Type', 'text/event-stream');
       res.write(
-        `event: accepted\ndata: ${JSON.stringify({ sessionId: `child-${streams.length + 1}`, ...BINDING })}\n\n`,
+        `event: accepted\ndata: ${JSON.stringify({ sessionId: `child-${streams.length + 1}`, ...binding })}\n\n`,
       );
       streams.push(res);
     });
@@ -597,6 +597,44 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       launcherB.stop();
     },
   );
+
+  it('hides an untrusted linked record even inside the bound workspace', async () => {
+    // Same workspace as the caller, so only the `!task.daemonLink` conjunct
+    // can hide it — the workspace comparison alone would keep it visible.
+    const { url } = await heldTarget({
+      workspaceId: 'ws-a',
+      workspaceCwd: WS_A,
+      workspaceGeneration: 'generation-a',
+    });
+    const { launcherA, setTrusted } = linkedCaller(url);
+    await launcherA.launch({
+      ...launchInfo('sent'),
+      workspace: WS_A,
+      workspaceGeneration: 'generation-a',
+    });
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')).toHaveLength(1),
+    );
+    expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
+      daemonLink: 'devbox',
+      workspaceCwd: WS_A,
+    });
+    const signal = new AbortController().signal;
+    setTrusted(false);
+    await expect(
+      launcherA.queryOutgoing({ callerSessionId: 'caller' }, signal),
+    ).resolves.toEqual({ tasks: [], timedOut: false });
+    await expect(
+      launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: ['child-1'], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toEqual({
+      tasks: [{ taskId: 'child-1', status: 'unavailable' }],
+      timedOut: false,
+    });
+    launcherA.stop();
+  });
 
   it.each([true, false])(
     'gates a linked record on caller trust (trusted=%s)',

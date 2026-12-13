@@ -72,6 +72,7 @@ import {
 } from './branch-worktree-preparation.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import { DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS } from '@qwen-code/qwen-code-core/subSessionConstants';
+import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -237,12 +238,7 @@ export interface SubSessionLauncher {
    */
   listOutgoing(callerSessionId: string): OutgoingSubSessionTask[];
   queryOutgoing(
-    info: {
-      callerSessionId: string;
-      taskIds?: string[];
-      mode?: 'all' | 'any';
-      timeoutMs?: number;
-    },
+    info: { callerSessionId: string } & SubSessionQuery,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>>;
   /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. */
@@ -2886,9 +2882,19 @@ export function createSubSessionLauncher(
   const waiters = new Map<string, Set<() => void>>();
   const activeOutgoing = new Map<string, number>();
   const activeFirstTurn = new Map<string, number>();
-  const trimOutgoing = (list: OutgoingSubSessionTask[]) => {
+  const trimOutgoing = (
+    list: OutgoingSubSessionTask[],
+    keep?: OutgoingSubSessionTask,
+  ) => {
     while (list.length > MAX_OUTGOING_PER_CALLER) {
-      const settled = list.findIndex((entry) => entry.status !== 'running');
+      // `keep` is the record whose own settlement is trimming: running sent
+      // and first-turn launches are capped separately, so a caller can hold
+      // more than MAX_OUTGOING_PER_CALLER running rows and this row can be the
+      // only trimmable one. Evicting it here would drop the result before any
+      // waiter re-snapshots, reporting a completed task as unavailable.
+      const settled = list.findIndex(
+        (entry) => entry.status !== 'running' && entry !== keep,
+      );
       if (settled === -1) break;
       results.delete(list[settled]!);
       list.splice(settled, 1);
@@ -3052,7 +3058,7 @@ export function createSubSessionLauncher(
           results.set(record, truncateUtf16(result, MAX_QUERY_RESULT_CHARS));
         }
         const list = outgoing.get(key);
-        if (list) trimOutgoing(list);
+        if (list) trimOutgoing(list, record);
         if (results.size > MAX_QUERY_RESULTS) {
           results.delete(results.keys().next().value!);
         }

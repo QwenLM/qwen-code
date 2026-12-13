@@ -13,6 +13,7 @@ import type {
   SubSessionSpawner,
   SubSessionWorkspaceResolver,
 } from './sub-session-spawner.js';
+import type { SubSessionQuery } from '../tools/sub-session-constants.js';
 
 import { resolveProviderProtocol } from '../models/modelRegistry.js';
 import {
@@ -2286,7 +2287,7 @@ export type {
 } from './sub-session-spawner.js';
 
 export type SubSessionQuerier = (
-  query: { taskIds?: string[]; mode?: 'all' | 'any'; timeoutMs?: number },
+  query: SubSessionQuery,
   signal: AbortSignal,
 ) => Promise<Record<string, unknown>>;
 

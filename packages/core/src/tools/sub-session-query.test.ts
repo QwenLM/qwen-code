@@ -1,5 +1,6 @@
 /**
  * @license
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -29,6 +30,8 @@ describe('sub-session queries', () => {
     const res = await list.build({}).execute(signal);
     expect(query).toHaveBeenCalledWith({}, signal);
     expect(res.llmContent).toBe('{"tasks":[{"taskId":"a"}]}');
+    // A list is bounded metadata, so its display keeps every field.
+    expect(res.returnDisplay).toBe(res.llmContent);
   });
 
   it('forwards wait defaults, snapshot mode and cancellation signal', async () => {
@@ -44,6 +47,57 @@ describe('sub-session queries', () => {
     const snapshot = { taskIds, mode: 'any' as const, timeoutMs: 0 };
     await wait.build(snapshot).execute(signal);
     expect(query).toHaveBeenLastCalledWith(snapshot, signal);
+  });
+
+  it('keeps the display compact while the model still gets the full payload', async () => {
+    const big = 'x'.repeat(8000);
+    const snapshot = {
+      timedOut: false,
+      tasks: [
+        { taskId: 'a', status: 'completed', result: big },
+        { taskId: 'b', status: 'running' },
+        { taskId: 'c', status: 'unavailable' },
+      ],
+    };
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => snapshot)),
+    )
+      .build({ taskIds: ['a', 'b', 'c'] })
+      .execute(signal);
+    expect(res.llmContent).toBe(JSON.stringify(snapshot));
+    expect(res.returnDisplay).toBe(
+      'a: completed\nb: running\nc: unavailable\n1 result(s)',
+    );
+    expect(String(res.returnDisplay)).not.toContain(big);
+  });
+
+  it('counts an empty-string reply as a result', async () => {
+    // A sub-session that finished with no text still reported a result; only
+    // an absent `result` (running, or resultUnavailable) is not one.
+    const res = await new WaitSubSessionsTool(
+      config(
+        vi.fn(async () => ({
+          tasks: [
+            { taskId: 'quiet', status: 'completed', result: '' },
+            { taskId: 'evicted', status: 'completed', resultUnavailable: true },
+          ],
+        })),
+      ),
+    )
+      .build({ taskIds: ['quiet', 'evicted'] })
+      .execute(signal);
+    expect(res.returnDisplay).toBe(
+      'quiet: completed\nevicted: completed\n1 result(s)',
+    );
+  });
+
+  it('marks a timed-out display and handles an empty task list', async () => {
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => ({ timedOut: true, tasks: [] }))),
+    )
+      .build({ taskIds: ['a'] })
+      .execute(signal);
+    expect(res.returnDisplay).toBe('0 result(s) (timed out)');
   });
 
   it('accepts inclusive upper bounds', () => {

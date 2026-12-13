@@ -1,5 +1,6 @@
 /**
  * @license
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -27,6 +28,24 @@ interface WaitParams {
   timeoutMs?: number;
 }
 
+/**
+ * A wait can name 20 tasks whose cached results are each capped at 8000 UTF-16
+ * units, so its payload is far too large for the UI display path. The model
+ * still gets the full JSON; the display keeps one line per task.
+ */
+function summarizeSnapshot(snapshot: Record<string, unknown>): string {
+  const tasks = Array.isArray(snapshot['tasks']) ? snapshot['tasks'] : [];
+  const lines = tasks.map((task) => {
+    const { taskId, status } = (task ?? {}) as Record<string, unknown>;
+    return `${String(taskId)}: ${String(status)}`;
+  });
+  const results = tasks.filter(
+    (task) => (task as Record<string, unknown>)?.['result'] !== undefined,
+  ).length;
+  const suffix = snapshot['timedOut'] === true ? ' (timed out)' : '';
+  return `${lines.join('\n')}${lines.length ? '\n' : ''}${results} result(s)${suffix}`;
+}
+
 class QueryInvocation<
   T extends ListParams | WaitParams,
 > extends BaseToolInvocation<T, ToolResult> {
@@ -47,8 +66,13 @@ class QueryInvocation<
     try {
       const query = this.config.getSubSessionQuerier();
       if (!query) throw new Error('Sub-session queries require qwen serve.');
-      const text = JSON.stringify(await query(this.params, signal));
-      return { llmContent: text, returnDisplay: text };
+      const snapshot = await query(this.params, signal);
+      const text = JSON.stringify(snapshot);
+      return {
+        llmContent: text,
+        // A list carries only bounded metadata, so it stays readable as-is.
+        returnDisplay: this.params.taskIds ? summarizeSnapshot(snapshot) : text,
+      };
     } catch (error) {
       if (signal.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);

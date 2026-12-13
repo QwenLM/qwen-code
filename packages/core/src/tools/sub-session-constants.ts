@@ -27,3 +27,14 @@ export const DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS = 30_000;
 
 /** Blocking queries one bridge connection may hold at once. */
 export const MAX_CONCURRENT_SUB_SESSION_QUERIES = 32;
+
+/**
+ * The query shape shared by the core tool, the bridge callback and the
+ * launcher. Absent `taskIds` means a metadata-only list; the bridge stamps the
+ * caller's own identity, never the model.
+ */
+export interface SubSessionQuery {
+  taskIds?: string[];
+  mode?: 'all' | 'any';
+  timeoutMs?: number;
+}

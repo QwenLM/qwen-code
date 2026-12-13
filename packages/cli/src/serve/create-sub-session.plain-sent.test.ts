@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -296,6 +296,55 @@ describe('plain sent sub-session launches', () => {
       ),
     ).resolves.toMatchObject({
       tasks: [{ taskId: sessionId, status: 'completed', result: 'keep-me' }],
+    });
+    launcher.stop();
+  });
+
+  it('keeps a just-settled result readable when running rows overflow the list', async () => {
+    // Held `/send` rows stay listed and running, so the list exceeds
+    // MAX_OUTGOING_PER_CALLER while this sent row is its only settled entry —
+    // the one a trim would otherwise evict before any waiter re-snapshots.
+    const opts: {
+      blockAfterEvents: boolean;
+      events: (pid: string) => Array<ReturnType<typeof chunk>>;
+    } = { blockAfterEvents: true, events: () => [] };
+    const fake = makeFakeBridge(opts);
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 2,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 2,
+    });
+    await Promise.all(
+      Array.from({ length: MAX_OUTGOING_PER_CALLER }, (_, i) =>
+        launcher.launchForPerson({
+          prompt: `person ${i}`,
+          callerSessionId: 'parent-1',
+        }),
+      ),
+    );
+    opts.blockAfterEvents = false;
+    opts.events = (pid) => [chunk('the answer'), turnComplete(pid)];
+    const sent = await launcher.launch({
+      prompt: 'model work',
+      completion: 'sent',
+      callerSessionId: 'parent-1',
+    });
+    const signal = new AbortController().signal;
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId: 'parent-1', taskIds: [sent.sessionId] },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      timedOut: false,
+      tasks: [
+        {
+          taskId: sent.sessionId,
+          status: 'completed',
+          result: 'the answer',
+        },
+      ],
     });
     launcher.stop();
   });
