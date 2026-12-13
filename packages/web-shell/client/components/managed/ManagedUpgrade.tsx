@@ -168,11 +168,13 @@ export function ManagedUpgrade({
         expected.current = next.target;
         setResult('pending');
       } else if (!expected.current) {
-        // A remount after the job finished must still report the completion.
+        // A remount after the job finished must still report the completion,
+        // unless a newer release is already staged and offerable.
         if (
           next?.phase === 'succeeded' &&
           next.target &&
-          next.current === next.target
+          next.current === next.target &&
+          !next.available
         ) {
           setResult('success');
           return;

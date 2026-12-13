@@ -205,6 +205,14 @@ it('reports a completion that finished before this mount', async () => {
   expect(button(apply)).toBeUndefined();
 });
 
+it('offers a newer staged release instead of a stale completion banner', async () => {
+  request.mockResolvedValue(Response.json({ ...succeeded, available: '3' }));
+  await open();
+  expect(portal.textContent).not.toContain('Refresh the page');
+  expect(button(apply)).toBeDefined();
+  expect(portal.textContent).toContain('3');
+});
+
 it('bounds polling during a sustained status outage', async () => {
   request
     .mockResolvedValueOnce(
