@@ -17,6 +17,7 @@ import {
   createSessionStatusReadCoordinator,
   SESSION_CONTEXT_CACHE_TTL_MS,
   SESSION_SOURCES_CACHE_TTL_MS,
+  SessionStatusReadCache,
 } from './session-status-read-cache.js';
 import {
   BridgeTimeoutError,
@@ -153,7 +154,7 @@ function makeStatsStatus(
 }
 
 describe('bridge session status read cache (context, stats, sources)', () => {
-  it('invalidates stats on the same event bus when a branch settles', async () => {
+  it('invalidates context and stats on the same event bus when a branch settles', async () => {
     const actualFactoryModule = await import('./session-status-read-cache.js');
     const handle = makeChannel({
       extMethodImpl: async (method) =>
@@ -168,11 +169,12 @@ describe('bridge session status read cache (context, stats, sources)', () => {
       .spyOn(actualFactoryModule, 'createSessionStatusReadCoordinator')
       .mockImplementation((deps) => {
         readEventBus = (sessionId) => deps.getEntry(sessionId)?.events;
+        const cache = (deps.cache ??= new SessionStatusReadCache());
         const coordinator = actualFactory(deps);
-        const actualInvalidate = coordinator.invalidate;
-        coordinator.invalidate = (key, kinds) => {
+        const actualInvalidate = cache.invalidate;
+        cache.invalidate = (key, kinds) => {
           invalidations.push([key, kinds]);
-          actualInvalidate.call(coordinator, key, kinds);
+          actualInvalidate.call(cache, key, kinds);
         };
         return coordinator;
       });
@@ -188,7 +190,12 @@ describe('bridge session status read cache (context, stats, sources)', () => {
 
       expect(
         invalidations.some(
-          ([key, kinds]) => key === eventBus && kinds === 'stats',
+          ([key, kinds]) =>
+            key === eventBus &&
+            Array.isArray(kinds) &&
+            kinds.length === 2 &&
+            kinds.includes('context') &&
+            kinds.includes('stats'),
         ),
       ).toBe(true);
     } finally {
