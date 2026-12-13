@@ -88,6 +88,47 @@
   cursor: pointer;
 }
 
+.compactAction[data-web-shell-session-pr-summary]:has(
+    [data-autofix-pr-badge-state]
+  ) {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  grid-template-rows: 15px 12px;
+  width: 34px;
+  padding-inline: 1px;
+  align-content: center;
+  justify-items: center;
+  align-items: center;
+}
+
+.compactAction[data-web-shell-session-pr-summary]:has(
+    [data-autofix-pr-badge-state]
+  )
+  svg {
+  width: 12px;
+  height: 12px;
+}
+
+.compactAction [data-autofix-pr-badge-state] {
+  display: contents;
+}
+
+.compactAction [data-autofix-pr-badge-state] span {
+  grid-column: 1 / -1;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 9px;
+  line-height: 11px;
+  letter-spacing: -0.25px;
+}
+
+.compactAction:has([data-autofix-pr-badge-state]) .attentionDot {
+  inset-inline-start: 12px;
+  inset-inline-end: auto;
+  top: 1px;
+}
+
 .compactAction:hover,
 .compactAction:focus-visible,
 .compactAction[aria-expanded='true'] {

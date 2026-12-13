@@ -362,6 +362,15 @@ describe('GitHubPrsContent', () => {
       buttons[0]!.click();
       await Promise.resolve();
     });
+    expect(onActionTriggered).toHaveBeenCalledTimes(1);
+    expect(openWatch).not.toHaveBeenCalled();
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-details"] [data-testid="autofix-pr-watch"] button',
+        )!
+        .click(),
+    );
     expect(onActionTriggered).toHaveBeenCalledTimes(2);
     expect(openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'watching' }),

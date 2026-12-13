@@ -662,6 +662,21 @@ describe.skipIf(process.platform === 'win32')(
       expect(await gate(gateCommand)).toMatchObject([
         { action: 'stop', events: [{ type: 'merged' }] },
       ]);
+      expect(await cli('status', '7')).toMatchObject([
+        {
+          watches: [
+            {
+              activity: {
+                events: [
+                  { kind: 'scheduled' },
+                  { kind: 'pushed' },
+                  { kind: 'merged' },
+                ],
+              },
+            },
+          ],
+        },
+      ]);
       expect(await cli('cleanup', '7')).toMatchObject([{ removed: true }]);
       expect(existsSync(worktree)).toBe(false);
       expect(run(clone, 'worktree', 'list')).not.toContain(worktree);
@@ -781,7 +796,21 @@ describe.skipIf(process.platform === 'win32')(
       ]);
       expect(await gate(gateCommand)).toEqual([]);
       expect(await cli('status', '7')).toMatchObject([
-        { watches: [{ pushes: 0, needsHuman: [{ sha: head }] }] },
+        {
+          watches: [
+            {
+              pushes: 0,
+              needsHuman: [{ sha: head }],
+              activity: {
+                events: [
+                  { kind: 'scheduled' },
+                  { kind: 'ciFailed' },
+                  { kind: 'needsHuman' },
+                ],
+              },
+            },
+          ],
+        },
       ]);
       // The user stops the watch (the skill's Section "Stop").
       expect(await cli('cleanup', '7')).toMatchObject([{ removed: true }]);
@@ -934,6 +963,19 @@ describe.skipIf(process.platform === 'win32')(
       // the second head's result.
       expect(await gate(gateCommand)).toMatchObject([
         { action: 'fix', events: [{ type: 'issue_comment', id: 'IC_2' }] },
+      ]);
+      expect(await cli('status', '7')).toMatchObject([
+        {
+          watches: [
+            {
+              activity: {
+                events: expect.arrayContaining([
+                  expect.objectContaining({ kind: 'review' }),
+                ]),
+              },
+            },
+          ],
+        },
       ]);
       await cli('sync', '7', '--task', id);
       expect((await snapshot('--task', id)).events).toMatchObject([

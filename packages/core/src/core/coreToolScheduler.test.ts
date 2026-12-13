@@ -353,12 +353,26 @@ vi.mock('../telemetry/session-tracing.js', () => ({
       name: string,
       attrs?: Record<string, string | number | boolean>,
       description?: string,
+      promptId?: string,
     ) =>
       createMockToolSpan(`tool.${name}`, {
         tool_name: name,
         ...attrs,
+        ...(promptId ? { 'qwen-code.prompt_id': promptId } : {}),
         ...(description ? { 'gen_ai.tool.description': description } : {}),
       }),
+  ),
+  setToolSpanApproval: vi.fn(
+    (
+      span: ToolSpanRecord & ReturnType<typeof createMockToolSpan>,
+      outcome: string,
+      source?: string,
+    ) => {
+      span.spanAttributes['tool.approval.outcome'] = outcome;
+      if (source !== undefined) {
+        span.spanAttributes['tool.approval.source'] = source;
+      }
+    },
   ),
   endToolSpan: vi.fn(
     (
@@ -15777,11 +15791,22 @@ describe('CoreToolScheduler telemetry spans', () => {
       }),
     ]);
     expect(
-      toolSpanRecords.filter(
-        (record) =>
-          record.name === 'tool.mockTool' || record.name === 'tool.execution',
-      ),
+      toolSpanRecords.filter((record) => record.name === 'tool.execution'),
     ).toEqual([]);
+    const cancelledToolSpan = toolSpanRecords.find(
+      (record) => record.name === 'tool.mockTool',
+    );
+    expect(cancelledToolSpan?.ended).toBe(true);
+    expect(cancelledToolSpan?.attributes).toMatchObject({
+      'qwen-code.prompt_id': 'prompt-pre-aborted',
+      'tool.call_id': 'pre-aborted-call',
+    });
+    expect(cancelledToolSpan?.spanAttributes).toMatchObject({
+      success: false,
+      'tool.failure_kind': 'cancelled',
+      'tool.approval.outcome': 'aborted',
+      'tool.approval.source': 'system',
+    });
   });
 
   it('validated pre-execution cancellation keeps the parent span UNSET', async () => {

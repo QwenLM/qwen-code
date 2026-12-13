@@ -929,7 +929,10 @@ function skippedResponse(
   };
 }
 
-/** One `CoreToolScheduler` for the whole batch. */
+/**
+ * One `CoreToolScheduler` for the whole batch. Validation retry counts carry
+ * over from batch to batch, as a long-lived scheduler keeps them.
+ */
 export function createSchedulerExecutor(
   config: Config,
   options: Partial<SchedulerOptions> &
@@ -940,6 +943,7 @@ export function createSchedulerExecutor(
     getPendingToolSettlement,
     onToolResultFullTurnModel,
     onManagedRuntimeOutcomeUnknown,
+    validationRetryCounts = new Map<string, number>(),
     ...schedulerOptions
   } = options;
   return {
@@ -958,6 +962,7 @@ export function createSchedulerExecutor(
           onEditorClose: () => {},
           ...schedulerOptions,
           config,
+          validationRetryCounts,
           ...(onManagedRuntimeOutcomeUnknown && {
             onManagedRuntimeOutcomeUnknown: (error, callId) => {
               managedBatchFailed = true;

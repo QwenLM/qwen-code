@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
@@ -25,10 +26,16 @@ public class WakeRecovery {
     private final ChildResultRelayStore records;
     private final String defaultWorkspace;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+    private volatile ManagedMetrics metrics = ManagedMetrics.NOOP;
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    @Autowired(required = false)
+    public void configureMetrics(ManagedMetrics value) {
+        this.metrics = value == null ? ManagedMetrics.NOOP : value;
     }
 
     public WakeRecovery(WakeRecoveryStore store, HarnessConnector harness,
@@ -83,7 +90,9 @@ public class WakeRecovery {
                         .start()) {
                     try {
                         harness.recoverForWake(candidate.tenantId(), candidate.sessionId());
+                        metrics.recordRecovery("wake", "ok");
                     } catch (RuntimeException failure) {
+                        metrics.recordRecovery("wake", "deferred");
                         span.recordError(failure);
                         throw failure;
                     }
