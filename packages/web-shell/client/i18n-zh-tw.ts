@@ -3893,6 +3893,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'reasoning.effort.max': '最高',
   'reasoning.updateFailed': '更新思考選項失敗',
   'model.setFast': '設定 Fast Model',
+  'model.setCompaction': '設定壓縮模型',
   'model.setVoice': '設定語音模型',
   'auth.purpose.label': '模型用途',
   'auth.purpose.chat': '對話',
@@ -6272,9 +6273,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
   'settings.models.saved': '已儲存',
   'settings.label.advisorModel': '顧問模型',
+  'settings.label.compactionModel': '壓縮模型',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',
   'settings.description.advisorModel': '用於複查近期對話進展，預設使用主模型。',
+  'settings.description.compactionModel':
+    '用於壓縮對話上下文，留空則使用主模型（推薦，優先共用提示詞快取）。',
   'settings.description.imageModel':
     '用於生成圖片。新增自定義模型時選擇“生圖”用途，再在這裡選擇。',
   'settings.description.voiceModel':
