@@ -5,6 +5,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import {
+  WebShellCustomizationProvider,
+  type WebShellCustomization,
+} from '../../customization';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -39,6 +43,7 @@ function artifact(
 
 function mount(
   props: Partial<Parameters<typeof ArtifactsListPanel>[0]> = {},
+  customization: WebShellCustomization = {},
 ): HTMLDivElement {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -46,7 +51,9 @@ function mount(
   act(() => {
     root!.render(
       <I18nProvider language="en">
-        <ArtifactsListPanel artifacts={[]} {...props} />
+        <WebShellCustomizationProvider value={customization}>
+          <ArtifactsListPanel artifacts={[]} {...props} />
+        </WebShellCustomizationProvider>
       </I18nProvider>,
     );
   });
@@ -113,5 +120,56 @@ describe('ArtifactsListPanel', () => {
     expect(
       view.querySelector('[data-testid="artifacts-list-empty"]'),
     ).toBeNull();
+  });
+
+  it('applies pure-data resolveMeta overrides and routes clicks through artifact.onClick', () => {
+    const onOpenArtifact = vi.fn();
+    const onClick = vi.fn((item) => item.id === 'a1');
+    const view = mount(
+      {
+        sessionId: 'sess-1',
+        artifacts: [
+          artifact({ id: 'a1', title: 'raw-1' }),
+          artifact({ id: 'a2', title: 'raw-2' }),
+          artifact({ id: 'a3', title: 'raw-3' }),
+        ],
+        onOpenArtifact,
+      },
+      {
+        artifact: {
+          resolveMeta: (item) =>
+            item.id === 'a1'
+              ? { title: 'Resolved Issue', badge: 'Issue', subtitle: 'iss_1' }
+              : item.id === 'a3'
+                ? { title: 'Readonly Item', clickable: false }
+                : undefined,
+          onClick,
+        },
+      },
+    );
+
+    const buttons = Array.from(
+      view.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="artifacts-list"] button',
+      ),
+    );
+    expect(buttons).toHaveLength(3);
+    expect(buttons[0]?.textContent).toContain('Resolved Issue');
+    expect(buttons[0]?.textContent).toContain('Issue');
+    expect(buttons[0]?.getAttribute('title')).toBe('Resolved Issue — iss_1');
+    expect(buttons[2]?.disabled).toBe(true);
+
+    act(() => buttons[0]?.click());
+    expect(onClick).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'a1' }),
+      expect.objectContaining({ sourceSessionId: 'sess-1' }),
+    );
+    expect(onOpenArtifact).not.toHaveBeenCalled();
+
+    act(() => buttons[1]?.click());
+    expect(onOpenArtifact).toHaveBeenCalledWith('a2');
+
+    act(() => buttons[2]?.click());
+    expect(onClick).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,12 +1,14 @@
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
+import { useWebShellCustomization } from '../../customization';
 import { useI18n } from '../../i18n';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { Skeleton } from '../ui/skeleton';
 import { artifactDisplayName } from './artifactUtils';
+import type { WebShellSessionArtifact } from './session-artifact-contract';
 import styles from './ArtifactsListPanel.module.css';
 
 interface ArtifactsListPanelProps {
-  artifacts: readonly DaemonSessionArtifact[];
+  artifacts: readonly WebShellSessionArtifact[];
+  sessionId?: string;
   loading?: boolean;
   onOpenArtifact?: (artifactId: string) => void;
 }
@@ -18,10 +20,14 @@ interface ArtifactsListPanelProps {
  */
 export function ArtifactsListPanel({
   artifacts,
+  sessionId,
   loading = false,
   onOpenArtifact,
 }: ArtifactsListPanelProps) {
   const { t } = useI18n();
+  const { artifact: artifactCustomization } = useWebShellCustomization();
+  const resolveMeta = artifactCustomization?.resolveMeta;
+  const onHostArtifactClick = artifactCustomization?.onClick;
 
   if (loading) {
     return (
@@ -52,14 +58,30 @@ export function ArtifactsListPanel({
   return (
     <ul className={styles.files} data-testid="artifacts-list">
       {artifacts.map((artifact) => {
-        const displayName = artifactDisplayName(artifact);
+        const hookContext = {
+          turnId: artifact.turnId,
+          sourceSessionId: artifact.sessionId ?? sessionId,
+        };
+        const resolvedMeta = resolveMeta?.(artifact, hookContext) ?? undefined;
+        const displayName =
+          resolvedMeta?.title?.trim() || artifactDisplayName(artifact);
+        const clickable = resolvedMeta?.clickable !== false;
+        const subtitle = resolvedMeta?.subtitle?.trim();
+        const badge = resolvedMeta?.badge?.trim();
         return (
           <li key={artifact.id}>
             <button
               type="button"
               className={styles.file}
-              title={displayName}
-              onClick={() => onOpenArtifact?.(artifact.id)}
+              title={subtitle ? `${displayName} — ${subtitle}` : displayName}
+              disabled={!clickable}
+              onClick={() => {
+                if (!clickable) return;
+                if (onHostArtifactClick?.(artifact, hookContext) === true) {
+                  return;
+                }
+                onOpenArtifact?.(artifact.id);
+              }}
             >
               <FileTypeIcon
                 name={artifact.workspacePath ?? artifact.title}
@@ -70,6 +92,14 @@ export function ArtifactsListPanel({
                 aria-hidden
               />
               <span className={styles.artifactFileName}>{displayName}</span>
+              {badge ? (
+                <span
+                  data-testid="artifact-list-badge"
+                  className="ml-auto shrink-0 text-[11px] opacity-70"
+                >
+                  {badge}
+                </span>
+              ) : null}
             </button>
           </li>
         );

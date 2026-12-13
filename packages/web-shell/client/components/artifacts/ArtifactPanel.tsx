@@ -105,6 +105,7 @@ import {
   artifactKindLabel,
   canPreviewWorkspaceArtifact,
   downloadWorkspaceFile,
+  fileExtensionLabel,
   formatArtifactSize,
   getArtifactFreshnessKey,
   getArtifactLocation,
@@ -137,6 +138,11 @@ import {
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
+import {
+  getDeliverableDetailFields,
+  isArtifactContentReadBlocked,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract';
 import { ArtifactIcon } from './ArtifactIcon';
 import DocxPreview from './DocxPreview';
 import { SubagentDetail } from './SubagentDetail';
@@ -1766,6 +1772,7 @@ export function ArtifactPanel({
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel
             key={activeTab.id}
+            sessionId={activeTab.sessionId}
             artifacts={sessionArtifacts ?? artifacts}
             loading={loading}
             onOpenArtifact={onOpenArtifact}
@@ -3849,25 +3856,6 @@ function fileName(value: string) {
   return parts.at(-1) ?? value;
 }
 
-function fileExtensionLabel(value: string) {
-  const name = fileName(value);
-  const extension = name.includes('.')
-    ? name.split('.').pop()?.toLowerCase()
-    : '';
-  if (!extension) return 'FILE';
-  const labels: Record<string, string> = {
-    css: 'CSS',
-    html: 'HTML',
-    js: 'JS',
-    json: 'JSON',
-    jsx: 'JSX',
-    md: 'MD',
-    ts: 'TS',
-    tsx: 'TSX',
-  };
-  return labels[extension] ?? extension.slice(0, 3).toUpperCase();
-}
-
 export function ArtifactDetail({
   artifact,
   sourceSessionId,
@@ -3887,7 +3875,9 @@ export function ArtifactDetail({
   const safeUrl = isSafeHref(artifact.url) ? artifact.url : undefined;
   const isAutomationSnapshot = isAutomationSnapshotArtifact(artifact);
   const isCodeReview = isCodeReviewArtifact(artifact);
-  const canPreviewWorkspaceFile = canPreviewWorkspaceArtifact(artifact);
+  const canPreviewWorkspaceFile =
+    !isArtifactContentReadBlocked(artifact as WebShellSessionArtifact) &&
+    canPreviewWorkspaceArtifact(artifact);
   const imageMimeType = getArtifactImageMimeType(artifact);
 
   if (isWebPreviewSnapshotArtifact(artifact)) {
@@ -4007,6 +3997,15 @@ export function ArtifactDetail({
               label={t('artifact.field.toolCall')}
               value={artifact.toolCallId}
             />
+          )}
+          {getDeliverableDetailFields(artifact as WebShellSessionArtifact).map(
+            (field) => (
+              <Field
+                key={field.label}
+                label={field.label}
+                value={field.value}
+              />
+            ),
           )}
         </div>
       </div>
