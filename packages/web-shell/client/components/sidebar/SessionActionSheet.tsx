@@ -1,31 +1,20 @@
-import type { CSSProperties } from 'react';
 import type {
   DaemonSessionGroupColor,
   DaemonSessionGroupPresetColor,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import {
-  ArchiveIcon,
-  ArchiveRestoreIcon,
-  CheckIcon,
-  Columns2Icon,
-  DownloadIcon,
-  EyeIcon,
-  FolderInputIcon,
-  FolderSymlinkIcon,
-  GitPullRequestIcon,
-  PencilIcon,
-  PinIcon,
-  PlusIcon,
-  RotateCwIcon,
-  Trash2Icon,
-  WrenchIcon,
-} from 'lucide-react';
+import { CheckIcon, PlusIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
   SidebarActionSheet,
   type SidebarSheetAction,
 } from '../../sidebar-core/SidebarActionSheet';
+import {
+  ActionIcon,
+  getGroupDotClass,
+  getGroupDotStyle,
+  sessionActionGroups,
+} from './SessionActionMenuItems';
 import {
   SessionDetailsContent,
   type SessionDetailsContentProps,
@@ -34,6 +23,7 @@ import {
 import styles from './WebShellSidebar.module.css';
 
 export type SessionActionSheetItemId =
+  | 'copyLink'
   | 'pin'
   | 'rename'
   | 'bindPr'
@@ -52,6 +42,7 @@ export interface SessionActionSheetItem
   extends Omit<SidebarSheetAction, 'icon' | 'opensSubpage'> {
   id: SessionActionSheetItemId;
   opensGroupSubpage?: boolean;
+  trailingColor?: DaemonSessionGroupColor;
 }
 
 export interface SessionActionSheetGroupItem {
@@ -91,69 +82,6 @@ export interface SessionActionSheetProps {
   returnFocusEl?: HTMLElement | null;
 }
 
-function getGroupDotClass(color: DaemonSessionGroupColor): string | undefined {
-  if (color.startsWith('#')) return styles.groupColorCustom;
-  switch (color) {
-    case 'red':
-      return styles.groupColorRed;
-    case 'orange':
-      return styles.groupColorOrange;
-    case 'yellow':
-      return styles.groupColorYellow;
-    case 'green':
-      return styles.groupColorGreen;
-    case 'blue':
-      return styles.groupColorBlue;
-    case 'purple':
-      return styles.groupColorPurple;
-    default:
-      return undefined;
-  }
-}
-
-function getGroupDotStyle(
-  color: DaemonSessionGroupColor,
-): CSSProperties | undefined {
-  return color.startsWith('#') ? { backgroundColor: color } : undefined;
-}
-
-function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
-  switch (id) {
-    case 'pin':
-      return <PinIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'rename':
-      return <PencilIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'bindPr':
-      return (
-        <GitPullRequestIcon className="size-4 shrink-0" aria-hidden="true" />
-      );
-    case 'autofixOpen':
-      return <EyeIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'autofixResume':
-      return <RotateCwIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'autofixStart':
-      return <WrenchIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'group':
-      return <FolderInputIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'move':
-      return (
-        <FolderSymlinkIcon className="size-4 shrink-0" aria-hidden="true" />
-      );
-    case 'archive':
-      return <ArchiveIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'unarchive':
-      return (
-        <ArchiveRestoreIcon className="size-4 shrink-0" aria-hidden="true" />
-      );
-    case 'export':
-      return <DownloadIcon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'split':
-      return <Columns2Icon className="size-4 shrink-0" aria-hidden="true" />;
-    case 'delete':
-      return <Trash2Icon className="size-4 shrink-0" aria-hidden="true" />;
-  }
-}
-
 export function SessionActionSheet({
   open,
   onOpenChange,
@@ -178,6 +106,27 @@ export function SessionActionSheet({
     groupPicker.selectedGroupId === null &&
     groupPicker.selectedColor === null;
 
+  const toSheetAction = ({
+    opensGroupSubpage,
+    trailingColor,
+    ...item
+  }: SessionActionSheetItem): SidebarSheetAction => ({
+    ...item,
+    icon: <ActionIcon id={item.id} />,
+    opensSubpage: opensGroupSubpage,
+    trailingIcon: trailingColor ? (
+      <span
+        className={`${styles.groupMenuDot} ${getGroupDotClass(trailingColor) ?? ''}`}
+        style={getGroupDotStyle(trailingColor)}
+        data-web-shell-action-trailing-color={trailingColor}
+        aria-hidden="true"
+      />
+    ) : undefined,
+  });
+  const actionGroups = sessionActionGroups(actions).map((group) =>
+    group.map(toSheetAction),
+  );
+
   return (
     <SidebarActionSheet
       open={open && session !== null}
@@ -185,11 +134,9 @@ export function SessionActionSheet({
       targetId={session?.sessionId}
       label={label}
       returnFocusEl={returnFocusEl}
-      actions={actions.map(({ opensGroupSubpage, ...item }) => ({
-        ...item,
-        icon: <ActionIcon id={item.id} />,
-        opensSubpage: opensGroupSubpage,
-      }))}
+      actions={actionGroups.flat()}
+      actionGroups={actionGroups}
+      disabledReasonFallback={t('sidebar.actionBusy')}
       details={
         showDetails &&
         session && (
