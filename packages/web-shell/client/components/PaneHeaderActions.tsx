@@ -203,6 +203,7 @@ export function PaneHeaderActions({
     const header = rootRef.current?.parentElement;
     if (!header) return;
 
+    let observedReorderHandle: HTMLElement | null = null;
     const update = () => {
       if (metaRef.current) {
         preferredMetaWidthRef.current = metaRef.current.scrollWidth;
@@ -244,7 +245,13 @@ export function PaneHeaderActions({
         '[data-testid="pane-drag-handle"]',
       );
       const reorderHandleWidth = reorderHandle?.offsetWidth ?? 0;
-      if (reorderHandle) observer.observe(reorderHandle);
+      if (observedReorderHandle !== reorderHandle) {
+        if (observedReorderHandle) {
+          observer.unobserve(observedReorderHandle);
+        }
+        observedReorderHandle = reorderHandle;
+        if (reorderHandle) observer.observe(reorderHandle);
+      }
       const available =
         header.clientWidth -
         padding -

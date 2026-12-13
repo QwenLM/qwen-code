@@ -1079,7 +1079,8 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(startInNewSession).not.toHaveBeenCalled();
   });
 
-  it('lists a touch ActionSheet Focus pane item for sessions open in Split View and calls onFocusSplitPane without loading single chat', async () => {
+  it('hands off focus from a touch ActionSheet without loading single chat', async () => {
+    vi.useFakeTimers();
     setTouchMedia(true);
     active.sessions = [
       makeSession('alpha', {
@@ -1091,7 +1092,12 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
         workspaceCwd: '/tmp/project',
       }),
     ];
-    const onFocusSplitPane = vi.fn();
+    const paneFocusTarget = document.createElement('button');
+    paneFocusTarget.textContent = 'Target pane';
+    document.body.appendChild(paneFocusTarget);
+    const onFocusSplitPane = vi.fn(() => {
+      paneFocusTarget.focus({ preventScroll: true });
+    });
     const onAddSessionToSplitView = vi.fn();
     const portalRoot = document.createElement('div');
     document.body.appendChild(portalRoot);
@@ -1140,11 +1146,17 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       b.textContent?.includes('Focus pane 2'),
     );
     expect(focusAction).toBeDefined();
-    act(() => {
+    await act(async () => {
       click(focusAction!);
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.runAllTimers();
     });
     expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('beta');
+    expect(document.activeElement).toBe(paneFocusTarget);
     expect(loadSession).not.toHaveBeenCalled();
+    paneFocusTarget.remove();
     portalRoot.remove();
   });
 });

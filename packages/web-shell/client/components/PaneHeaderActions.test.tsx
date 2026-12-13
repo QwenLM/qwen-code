@@ -224,6 +224,51 @@ describe('PaneHeaderActions', () => {
     ).toBeNull();
   });
 
+  it('releases replaced DOM observation targets', async () => {
+    const observed = new Set<Element>();
+    vi.spyOn(globalThis, 'ResizeObserver').mockImplementation((callback) => {
+      resizeCallback = callback;
+      return {
+        observe(target) {
+          observed.add(target);
+        },
+        unobserve(target) {
+          observed.delete(target);
+        },
+        disconnect() {
+          observed.clear();
+        },
+      };
+    });
+    render(
+      <header>
+        <SplitPaneDragHandle title="Observed pane" onMove={vi.fn()} />
+        <PaneHeaderActions>
+          <button type="button">Host action</button>
+        </PaneHeaderActions>
+      </header>,
+    );
+    stubWidths({ header: 400, hostActions: 80 });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    const previous = container!.querySelector<HTMLElement>(
+      '[data-testid="pane-drag-handle"]',
+    )!;
+    expect(observed.has(previous)).toBe(true);
+
+    await act(async () => {
+      previous.replaceWith(previous.cloneNode(true));
+    });
+
+    const replacement = container!.querySelector<HTMLElement>(
+      '[data-testid="pane-drag-handle"]',
+    )!;
+    expect(replacement).not.toBe(previous);
+    expect(observed.has(replacement)).toBe(true);
+    expect(observed.has(previous)).toBe(false);
+  });
+
   it('collapses host actions into an overflow menu with menuitems', async () => {
     const onShare = vi.fn();
     render(

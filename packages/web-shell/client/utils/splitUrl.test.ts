@@ -26,13 +26,13 @@ describe('buildSplitUrl', () => {
     ).toBe('https://host:7777/?x=1&split=a%2Cb');
   });
 
-  it('preserves the daemon/token query a dev deployment relies on', () => {
+  it('preserves the daemon target but removes query credentials', () => {
     const url = buildSplitUrl(
       ['s1', 's2'],
       'http://localhost:5173/?daemon=http://localhost:9000&token=secret',
     );
     expect(url).toContain('daemon=http');
-    expect(url).toContain('token=secret');
+    expect(url).not.toContain('token=secret');
     expect(url).toContain('split=s1%2Cs2');
   });
 

@@ -77,6 +77,8 @@ export function buildSidebarSplitActionSheetItems({
       id: 'split',
       label: t('sidebar.focusSplitPane', { index: paneIndex + 1 }),
       disabled: busy,
+      // Finish the sheet's close/focus restore before focusing the target pane.
+      opensDialog: true,
       onSelect: () => onFocusSplitPane(sessionId),
     });
   }

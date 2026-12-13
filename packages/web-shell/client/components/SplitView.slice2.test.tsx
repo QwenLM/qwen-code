@@ -598,6 +598,33 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     expect(document.activeElement).toBe(paneSlots()[3]);
   });
 
+  it('releases replaced DOM observation targets', async () => {
+    const observed = new Set<Element>();
+    vi.spyOn(globalThis, 'ResizeObserver').mockImplementation(() => ({
+      observe(target) {
+        observed.add(target);
+      },
+      unobserve(target) {
+        observed.delete(target);
+      },
+      disconnect() {
+        observed.clear();
+      },
+    }));
+    renderSplit({ sessionIds: ['s1', 's2'] });
+    const previous = paneSlots()[0]!;
+    expect(observed.has(previous)).toBe(true);
+
+    await act(async () => {
+      previous.replaceWith(previous.cloneNode(true));
+    });
+
+    const replacement = paneSlots()[0]!;
+    expect(replacement).not.toBe(previous);
+    expect(observed.has(replacement)).toBe(true);
+    expect(observed.has(previous)).toBe(false);
+  });
+
   it('focuses and switches maximized target when focusPaneRequest arrives from sidebar', () => {
     renderSplit({ sessionIds: ['s1', 's2', 's3'] });
     // Maximize s1 first.

@@ -142,6 +142,13 @@ describe('SplitShareControls', () => {
     const [url, target, features] = openSpy.mock.calls[0]!;
     expect(String(url)).toContain('split=s1%2Cs2');
     expect(String(url)).toContain('#token=super-secret-daemon-token');
+    const opened = new URL(String(url));
+    expect(
+      [...opened.searchParams.keys()].filter(
+        (key) => key.toLowerCase() === 'token',
+      ),
+    ).toEqual([]);
+    expect(String(url)).not.toContain('query-secret');
     expect(target).toBe('_blank');
     expect(features).toBe('noopener,noreferrer');
   });

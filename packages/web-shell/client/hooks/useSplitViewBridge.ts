@@ -91,6 +91,12 @@ export function useSplitViewBridge({
     sidebarProps: {
       onFocusSplitPane: mainView === 'split' ? focusSplitPane : undefined,
     },
-    paneProps: { focusPaneRequest, overloadPaused },
+    paneProps: {
+      focusPaneRequest,
+      overloadPaused,
+      canAcceptNewPanes:
+        !externalSplitControlled ||
+        onSplitSessionIdsChangeRef.current !== undefined,
+    },
   };
 }

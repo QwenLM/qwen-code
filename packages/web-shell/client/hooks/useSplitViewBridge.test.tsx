@@ -106,6 +106,17 @@ describe('useSplitViewBridge', () => {
     expect(onSplitSessionIdsChange).toHaveBeenCalledWith(['a']);
   });
 
+  it('does not offer creation to a read-only externally controlled host', () => {
+    const readOnly = mount({
+      externalSplitControlled: true,
+      onSplitSessionIdsChangeRef: { current: undefined },
+    });
+    expect(readOnly.latest().paneProps.canAcceptNewPanes).toBe(false);
+
+    const writable = mount({ externalSplitControlled: true });
+    expect(writable.latest().paneProps.canAcceptNewPanes).toBe(true);
+  });
+
   it('keeps onPanesChange stable so SplitView reporting cannot loop', () => {
     const { latest, rerender } = mount();
     const first = latest().onPanesChange;

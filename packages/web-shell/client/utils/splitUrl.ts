@@ -28,7 +28,7 @@ export type SplitLayoutMode = 'columns' | 'grid';
 /**
  * Build an absolute URL that opens the app straight into the split view for the
  * given sessions. Derived from the current location so it inherits the origin
- * and any `?daemon=`/`?token=` query a dev deployment relies on; the trailing
+ * and any `?daemon=` query a dev deployment relies on; the trailing
  * `/session/<id>` deep-link is stripped while preserving any deployment base
  * path, so no single session competes with the split.
  */
@@ -40,6 +40,13 @@ export function buildSplitUrl(
   const url = new URL(currentHref);
   url.pathname = buildSessionPathname(url.pathname, undefined);
   url.searchParams.set(SPLIT_PARAM, sessionIds.join(','));
+  // Never forward a query credential into the new document's HTTP request.
+  // Controlled authentication, when available, is carried only in the fragment.
+  for (const key of Array.from(url.searchParams.keys())) {
+    if (key.toLowerCase() === 'token') {
+      url.searchParams.delete(key);
+    }
+  }
   // The current tab already stripped the daemon token from its URL, so carry it
   // into the new tab's fragment (never sent to the server / logs) — otherwise a
   // token-auth (`serve --open`) deployment opens the split tab unauthenticated.
@@ -59,11 +66,6 @@ export function buildShareableSplitUrl(
   currentHref: string,
 ): string {
   const url = new URL(buildSplitUrl(sessionIds, currentHref));
-  for (const key of Array.from(url.searchParams.keys())) {
-    if (key.toLowerCase() === 'token') {
-      url.searchParams.delete(key);
-    }
-  }
   if (url.hash) {
     const rawHash = url.hash.slice(1);
     // Hash routers carry their query after the route (`#/session/s1?token=x`),

@@ -185,9 +185,14 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     root = createRoot(container);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    vi.useRealTimers();
     vi.restoreAllMocks();
-    act(() => root.unmount());
     container.remove();
     sessionStorage.clear();
   });
@@ -303,6 +308,23 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(paneOrder()).toEqual(['s1', 's2']);
   });
 
+  it('fails closed when a controlled pane list has no change handler', () => {
+    renderSplit({ sessionIds: ['s1', 's2'] });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe(
+      'This controlled pane list cannot accept new panes.',
+    );
+    act(() => {
+      trigger.disabled = false;
+      trigger.click();
+    });
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
+  });
+
   it('offers only trusted non-live workspaces in multi-workspace new-session menu, defers Escape while maximized, and spawns in chosen cwd', async () => {
     connectionState = {
       sessionId: 's1',
@@ -401,6 +423,10 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       expect.any(String),
     );
     expect(onPanesChange).toHaveBeenCalledWith(['s1', 's2', 's-backend']);
+    renderSplit({ sessionIds: ['s1', 's2', 's-backend'], onPanesChange });
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(reloadOtherMock).toHaveBeenCalled();
   });
 
@@ -412,7 +438,7 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       }),
     );
 
-    renderSplit({ sessionIds: ['s1', 's2'] });
+    renderSplit();
     act(() => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
@@ -495,7 +521,11 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     const createErr = new Error('daemon overloaded');
     workspaceClient.createOrAttachSession.mockRejectedValueOnce(createErr);
     const onError = vi.fn();
-    renderSplit({ sessionIds: ['s1', 's2'], onError });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      onError,
+    });
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
@@ -505,7 +535,11 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(onError).toHaveBeenCalledWith(createErr, 'Failed to create session');
     expect(paneOrder()).toEqual(['s1', 's2']);
 
-    renderSplit({ sessionIds: ['s1', 's2'], overloadPaused: true });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      overloadPaused: true,
+    });
     expect(
       container.querySelector<HTMLButtonElement>(
         '[data-testid="split-new-session"]',
@@ -527,7 +561,11 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
         ],
       },
     };
-    renderSplit({ sessionIds: ['s1', 's2'], overloadPaused: false });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      overloadPaused: false,
+    });
     expect(
       container.querySelector<HTMLButtonElement>(
         '[data-testid="split-new-session"]',
@@ -535,7 +573,7 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     ).toBe(true);
   });
 
-  it('allows a locked trusted workspace from the merged list before the capability snapshot includes it', () => {
+  it('allows a locked trusted workspace from the merged list before the capability snapshot includes it', async () => {
     connectionState.capabilities.workspaces = [
       {
         id: 'stale-snapshot',
@@ -546,6 +584,7 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     ];
     renderSplit({
       sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
       workspaceCwd: '/repo/locked',
       workspaces: [
         {
@@ -564,7 +603,10 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       sessionId: 's-locked',
       workspaceCwd: '/repo/locked',
     });
-    act(() => createBtn.click());
+    await act(async () => {
+      createBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     expect(
       workspaceClient.createOrAttachSession,
     ).toHaveBeenCalledExactlyOnceWith(
@@ -583,7 +625,11 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     const error = new Error('workspace unavailable');
     const onError = vi.fn();
     workspaceClient.createOrAttachSession.mockRejectedValue(error);
-    renderSplit({ sessionIds: ['s1', 's2'], onError });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      onError,
+    });
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-testid="split-new-session"]',
     )!;
@@ -633,7 +679,11 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
         ],
       },
     };
-    renderSplit({ sessionIds: ['s1', 's2'], workspaceCwd: '/repo/locked' });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      workspaceCwd: '/repo/locked',
+    });
     const createBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="split-new-session"]',
     )!;
@@ -646,6 +696,7 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
   it('does not treat an explicitly empty merged list as the legacy fallback', () => {
     renderSplit({
       sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
       workspaceCwd: '/repo/locked',
       workspaces: [],
     });
@@ -655,6 +706,120 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(createBtn.disabled).toBe(true);
     act(() => createBtn.click());
     expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+  });
+
+  it('detaches a controlled creation that is never accepted and on unmount', async () => {
+    vi.useFakeTimers();
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-timeout',
+      clientId: 'timeout-client',
+      workspaceCwd: '/repo/primary',
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      onError,
+    });
+    const trigger = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="split-new-session"]',
+      )!;
+    await act(async () => {
+      trigger().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(trigger().disabled).toBe(true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(29_999);
+      expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-timeout',
+      'timeout-client',
+    );
+    expect(onError).toHaveBeenCalledOnce();
+    expect(trigger().disabled).toBe(false);
+    expect(paneOrder()).toEqual(['s1', 's2']);
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's-abandoned',
+      clientId: 'abandoned-client',
+      workspaceCwd: '/repo/primary',
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+    });
+    await act(async () => {
+      trigger().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledTimes(2);
+    expect(workspaceClient.detachSession).toHaveBeenLastCalledWith(
+      's-abandoned',
+      'abandoned-client',
+    );
+  });
+
+  it('does not let a late creation steal focus or cancel a later maximize', async () => {
+    let resolveCreate!: (value: unknown) => void;
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+    const onPanesChange = vi.fn();
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+
+    act(() => {
+      paneSlots()[0]!.focus();
+      paneSlots()[0]!
+        .querySelector<HTMLButtonElement>('[data-testid="pane-maximize"]')!
+        .click();
+    });
+    expect(paneSlots()[1]!.hasAttribute('data-pane-hidden')).toBe(true);
+    const focused = document.activeElement;
+
+    await act(async () => {
+      resolveCreate({
+        sessionId: 's-focus',
+        clientId: 'focus-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2', 's-focus'],
+      onPanesChange,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(paneSlots()[0]!.hasAttribute('data-pane-hidden')).toBe(false);
+    expect(paneSlots()[1]!.hasAttribute('data-pane-hidden')).toBe(true);
+    expect(paneSlots()[2]!.hasAttribute('data-pane-hidden')).toBe(true);
+    expect(document.activeElement).toBe(focused);
+    expect(document.activeElement).not.toBe(paneSlots()[2]);
   });
 
   it('preserves create-time clientId across an intermediate controlled-mode rerender before parent appends the new id', async () => {
@@ -681,6 +846,9 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
 
     renderSplit({ sessionIds: ['s1'], onPanesChange });
     renderSplit({ sessionIds: ['s1', 's-delayed'], onPanesChange });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     const provider = container.querySelector(
       '[data-provider-session="s-delayed"]',
     )!;

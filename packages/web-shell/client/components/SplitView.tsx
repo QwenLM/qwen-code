@@ -87,6 +87,14 @@ import styles from './SplitView.module.css';
 
 const MAX_PANES = MAX_SPLIT_PANES;
 const SPLIT_PANE_DRAG_MIME = 'application/x-qwen-split-pane';
+const CONTROLLED_PANE_ADOPTION_TIMEOUT_MS = 30_000;
+
+interface PendingControlledPaneAdoption {
+  sessionId: string;
+  timeoutId: number;
+  abandon: () => void;
+  resolve: (accepted: boolean) => void;
+}
 
 // A deterministic 409 that is not the not-found answer: the daemon knows the
 // id but refuses to serve it as a standalone session (a session-id case
@@ -172,6 +180,8 @@ export interface SplitViewProps {
    * each render would re-fire the reporting effect and loop.
    */
   onPanesChange?: (sessionIds: string[]) => void;
+  /** Whether an externally controlled host can accept newly created panes. */
+  canAcceptNewPanes?: boolean;
   /** Report the resolved owners of mounted panes for the app-level poller. */
   onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
   onAssistantTurnSettled?: (event: WebShellAssistantTurnSettledEvent) => void;
@@ -248,6 +258,7 @@ export function SplitView({
   sessionIds,
   showSessionDetails = true,
   onPanesChange,
+  canAcceptNewPanes = true,
   onPaneWorkspacesChange,
   onAssistantTurnSettled,
   onPendingPanesChange,
@@ -619,6 +630,23 @@ export function SplitView({
   const [creatingPane, setCreatingPane] = useState(false);
   const creatingPaneRef = useRef(false);
   const createSeqRef = useRef(0);
+  const paneInteractionEpochRef = useRef(0);
+  const pendingPaneFocusEpochsRef = useRef(new Map<string, number>());
+  const pendingControlledPaneAdoptionRef =
+    useRef<PendingControlledPaneAdoption | null>(null);
+  const [pendingControlledPaneId, setPendingControlledPaneId] = useState<
+    string | null
+  >(null);
+  const settleControlledPane = useCallback((accepted: boolean) => {
+    const pending = pendingControlledPaneAdoptionRef.current;
+    if (!pending) return;
+    window.clearTimeout(pending.timeoutId);
+    pendingControlledPaneAdoptionRef.current = null;
+    setPendingControlledPaneId(null);
+    if (!accepted) pending.abandon();
+    pending.resolve(accepted);
+  }, []);
+  useEffect(() => () => settleControlledPane(false), [settleControlledPane]);
   // Newly created pane metadata: preserve the create-time clientId (so the
   // newly mounted provider reuses the same attachment without a cold restart),
   // workspaceCwd (for frame-1 multi-workspace key stability), and temporary
@@ -632,6 +660,12 @@ export function SplitView({
 
   const paneIdsRef = useRef(paneIds);
   paneIdsRef.current = paneIds;
+
+  useEffect(() => {
+    if (pendingControlledPaneId && paneIds.includes(pendingControlledPaneId)) {
+      settleControlledPane(true);
+    }
+  }, [paneIds, pendingControlledPaneId, settleControlledPane]);
 
   const prevCleanupPaneIdsRef = useRef<Set<string>>(new Set(paneIds));
   useEffect(() => {
@@ -667,6 +701,7 @@ export function SplitView({
     if (lastFocusNonceRef.current === focusPaneRequest.nonce) return;
     lastFocusNonceRef.current = focusPaneRequest.nonce;
     if (!paneIdsRef.current.includes(focusPaneRequest.sessionId)) return;
+    paneInteractionEpochRef.current += 1;
     setActivePaneId(focusPaneRequest.sessionId);
     setMaximizedPaneId((current) =>
       current !== null ? focusPaneRequest.sessionId : null,
@@ -685,9 +720,22 @@ export function SplitView({
     );
     prevControlledIdsRef.current = normalizedSessionIds;
     if (addedSessionId) {
-      setMaximizedPaneId(null);
-      setActivePaneId(addedSessionId);
-      setPaneFocusId(addedSessionId);
+      const creationEpoch =
+        pendingPaneFocusEpochsRef.current.get(addedSessionId);
+      pendingPaneFocusEpochsRef.current.delete(addedSessionId);
+      if (
+        creationEpoch === undefined ||
+        creationEpoch === paneInteractionEpochRef.current
+      ) {
+        setMaximizedPaneId(null);
+        setActivePaneId(addedSessionId);
+        setPaneFocusId(addedSessionId);
+      }
+    }
+    for (const pendingId of pendingPaneFocusEpochsRef.current.keys()) {
+      if (normalizedSessionIds.includes(pendingId)) {
+        pendingPaneFocusEpochsRef.current.delete(pendingId);
+      }
     }
   }, [normalizedSessionIds, sessionIdsControlled]);
 
@@ -863,6 +911,7 @@ export function SplitView({
       const currentPaneIds = paneIdsRef.current;
       const next = reorderPaneIds(currentPaneIds, fromIndex, toIndex);
       if (next === currentPaneIds) return;
+      paneInteractionEpochRef.current += 1;
       if (sessionIdsControlled) {
         onPanesChange?.(next);
       } else {
@@ -913,10 +962,17 @@ export function SplitView({
     sessionAdapter,
   ]);
 
+  const readOnlyPaneList =
+    !canAcceptNewPanes || (sessionIdsControlled && !onPanesChange);
+  useEffect(() => {
+    if (readOnlyPaneList) settleControlledPane(false);
+  }, [readOnlyPaneList, settleControlledPane]);
+
   const createNewPaneSession = useCallback(
     (requestedWorkspaceCwd?: string) => {
       if (
         sessionAdapter ||
+        readOnlyPaneList ||
         creatingPaneRef.current ||
         overloadPaused ||
         !canCreateInTrustedWorkspace
@@ -924,6 +980,7 @@ export function SplitView({
         return false;
       }
       if (paneIdsRef.current.length >= MAX_PANES) return false;
+      const creationEpoch = paneInteractionEpochRef.current;
       const targetCwd =
         workspaceCwd ?? requestedWorkspaceCwd ?? workspace.workspaceCwd;
       const paneClientId = `split-pane:${instanceId}:new:${++createSeqRef.current}`;
@@ -939,17 +996,27 @@ export function SplitView({
           paneClientId,
         )
         .then(
-          (created) => {
+          async (created) => {
             const attachedClientId = created.clientId ?? paneClientId;
+            let detached = false;
+            const detachCreated = () => {
+              if (detached) return;
+              detached = true;
+              void workspace.client
+                .detachSession(created.sessionId, attachedClientId)
+                .catch(() => undefined);
+              createdPaneClientIdsRef.current.delete(created.sessionId);
+              createdPaneWorkspacesRef.current.delete(created.sessionId);
+              pendingCreatedPaneIdsRef.current.delete(created.sessionId);
+              pendingPaneFocusEpochsRef.current.delete(created.sessionId);
+            };
             const currentPaneIds = paneIdsRef.current;
             if (
               !mountedRef.current ||
               currentPaneIds.length >= MAX_PANES ||
               currentPaneIds.includes(created.sessionId)
             ) {
-              void workspace.client
-                .detachSession(created.sessionId, attachedClientId)
-                .catch(() => undefined);
+              detachCreated();
               return false;
             }
             const resolvedCwd = created.workspaceCwd ?? targetCwd;
@@ -964,16 +1031,57 @@ export function SplitView({
               );
             }
             pendingCreatedPaneIdsRef.current.add(created.sessionId);
+            pendingPaneFocusEpochsRef.current.set(
+              created.sessionId,
+              creationEpoch,
+            );
             const next = [...currentPaneIds, created.sessionId];
-            setPickerOpen(false);
-            setMaximizedPaneId(null);
-            setActivePaneId(created.sessionId);
-            setPaneFocusId(created.sessionId);
             if (sessionIdsControlled) {
-              onPanesChange?.(next);
+              const adoption = new Promise<boolean>((resolve) => {
+                const timeoutId = window.setTimeout(
+                  () => settleControlledPane(false),
+                  CONTROLLED_PANE_ADOPTION_TIMEOUT_MS,
+                );
+                pendingControlledPaneAdoptionRef.current = {
+                  sessionId: created.sessionId,
+                  timeoutId,
+                  abandon: detachCreated,
+                  resolve,
+                };
+                setPendingControlledPaneId(created.sessionId);
+              });
+              try {
+                onPanesChange?.(next);
+              } catch (error) {
+                settleControlledPane(false);
+                detachCreated();
+                if (mountedRef.current) {
+                  onError?.(error, t('splitView.newSessionFailed'));
+                }
+                return false;
+              }
+              if (!(await adoption)) {
+                detachCreated();
+                if (mountedRef.current) {
+                  onError?.(
+                    new Error(t('splitView.newSessionNotAdopted')),
+                    t('splitView.newSessionFailed'),
+                  );
+                }
+                return false;
+              }
             } else {
               setStatePaneIds(next);
+              if (
+                mountedRef.current &&
+                creationEpoch === paneInteractionEpochRef.current
+              ) {
+                setMaximizedPaneId(null);
+                setActivePaneId(created.sessionId);
+                setPaneFocusId(created.sessionId);
+              }
             }
+            setPickerOpen(false);
             void reload().catch(() => undefined);
             if (resolvedCwd && resolvedCwd !== workspace.workspaceCwd) {
               void reloadOther().catch(() => undefined);
@@ -995,6 +1103,8 @@ export function SplitView({
     [
       canCreateInTrustedWorkspace,
       sessionAdapter,
+      readOnlyPaneList,
+      settleControlledPane,
       instanceId,
       onError,
       onPanesChange,
@@ -1255,11 +1365,13 @@ export function SplitView({
   ]);
 
   const toggleMaximize = useCallback((sessionId: string) => {
+    paneInteractionEpochRef.current += 1;
     setActivePaneId(sessionId);
     setMaximizedPaneId((current) => (current === sessionId ? null : sessionId));
   }, []);
 
   const selectMaximizedPane = useCallback((sessionId: string) => {
+    paneInteractionEpochRef.current += 1;
     setActivePaneId(sessionId);
     setMaximizedPaneId(sessionId);
     // Deliberately no pane focus hand-off: the tab strip is a tablist, so focus
@@ -1269,6 +1381,7 @@ export function SplitView({
   const restoreMaximize = useCallback(() => {
     // The tab strip unmounts with the focused tab inside it, so hand focus back
     // to the pane that was maximized instead of letting it fall to <body>.
+    paneInteractionEpochRef.current += 1;
     if (maximizedPaneId) setPaneFocusId(maximizedPaneId);
     setMaximizedPaneId(null);
   }, [maximizedPaneId]);
@@ -1279,6 +1392,7 @@ export function SplitView({
       pendingIds.find((id) => paneIds.indexOf(id) > activeIndex) ??
       pendingIds[0];
     if (!nextId) return;
+    paneInteractionEpochRef.current += 1;
     setActivePaneId(nextId);
     if (maximizedPaneId) setMaximizedPaneId(nextId);
     setPaneFocusId(nextId);
@@ -1293,6 +1407,7 @@ export function SplitView({
         (baseIndex + direction + paneIds.length) % paneIds.length;
       const nextId = paneIds[nextIndex];
       if (!nextId) return;
+      paneInteractionEpochRef.current += 1;
       setActivePaneId(nextId);
       if (maximizedPaneId) setMaximizedPaneId(nextId);
       setPaneFocusId(nextId);
@@ -1435,6 +1550,7 @@ export function SplitView({
     }
     const row = paneRowElement;
     if (!row) return;
+    let observedPanes = new Set<HTMLElement>();
     const updateWidths = () => {
       const panes = Array.from(
         row.querySelectorAll<HTMLElement>('[data-pane-session-id]'),
@@ -1446,7 +1562,12 @@ export function SplitView({
           ? current
           : next,
       );
-      panes.forEach((pane) => observer.observe(pane));
+      const nextPanes = new Set(panes);
+      for (const previous of observedPanes) {
+        if (!nextPanes.has(previous)) observer.unobserve(previous);
+      }
+      nextPanes.forEach((pane) => observer.observe(pane));
+      observedPanes = nextPanes;
     };
     const observer = new ResizeObserver(updateWidths);
     const mutationObserver = new MutationObserver(updateWidths);
@@ -1553,13 +1674,16 @@ export function SplitView({
               !canAdd ||
               creatingPane ||
               overloadPaused ||
+              readOnlyPaneList ||
               !canCreateInTrustedWorkspace
             }
             creating={creatingPane}
             disabledTitle={
               sessionAdapter
                 ? t('splitView.newSessionUnsupportedHost')
-                : undefined
+                : readOnlyPaneList
+                  ? t('splitView.newSessionControlledReadonly')
+                  : undefined
             }
             onCreateSession={createNewPaneSession}
           />
@@ -1649,6 +1773,7 @@ export function SplitView({
                   onDragLeave={(event) => handlePaneDragLeave(sessionId, event)}
                   onDrop={(event) => handlePaneDrop(sessionId, event)}
                   onPointerDownCapture={(event) => {
+                    paneInteractionEpochRef.current += 1;
                     if (event.currentTarget.contains(event.target as Node)) {
                       setActivePaneId(sessionId);
                       setPaneFocusId((pending) =>
@@ -1657,6 +1782,7 @@ export function SplitView({
                     }
                   }}
                   onFocusCapture={(event) => {
+                    paneInteractionEpochRef.current += 1;
                     if (event.currentTarget.contains(event.target as Node)) {
                       setActivePaneId(sessionId);
                       setPaneFocusId((pending) =>
