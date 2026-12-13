@@ -693,13 +693,15 @@ ManagedStandaloneSidebar 7 = 28）。全仓 `npm run build`（`0`）与
 单行（`G1`）、多行 import（`G2`）、多行 re-export（`G3`）全部击杀；行注释（`G4`）
 与块注释（`G5`）的回边正确保持绿。本轮合计 **12 次变异运行，全部符合预期**。
 
-基于 merge-base `5a176891176e` 的真实浏览器 A/B 双引擎零失败：真实 Chromium
+基于 merge-base `2b4c3bed86b6` 的真实浏览器 A/B 双引擎零失败：真实 Chromium
 **46 observations / 406 checks**、容器 `hooks19964-wk:r6` 真实 Playwright WebKit
 **32 observations / 294 checks**，两者运行的 `packages/web-shell` 代码 diff sha256
-同为 `b181f0fc82a5bd88cd68037e0dcb476387ce395fe3e63755646f1fc04b6eaf5c`，与提交携带
+同为 `48181a6ce5637ebc72087fb8f98bacf2d94e83c919a301805009d4c8ebb53367`，与提交携带
 的代码 diff 一致（跑完后仅编辑本设计记录）。两引擎仍在独立壳默认底栏的明文 HTTP
 移动端格渲染含 `Chrome 132+ on Android` 与 `iOS browsers do not support directory
-access` 的指引、0 个 SSH 按钮以及 tooltip `Local files — Unavailable here`。
+access` 的指引、0 个 SSH 按钮以及 tooltip `Local files — Unavailable here`。导出
+文档渲染器实测 2,198,643 字节，对 main 重新测定的 2,197,844 基线（警告 2,198,557、
+上限 2,199,557）：超警告 86、距上限 914，构建退出 0；裁剪使本 PR 自身贡献保持零字节。
 
 **harness 需要一处适配，且首轮的红不是本 PR 回归。** main 已把手机端 rail 的底栏
 移入 _Main navigation_ 抽屉（`data-web-shell-navigation-trigger`），harness 旧的
@@ -709,3 +711,20 @@ access` 的指引、0 个 SSH 按钮以及 tooltip `Local files — Unavailable 
 dump 证实抽屉渲染的是 `_railLayout_`，在导航抽屉打开前不存在
 `[data-web-shell-sidebar-footer]`。harness 现在在手机布局下点击导航触发器，此后
 两引擎全绿。
+
+**`96bdf8ba0c55` 的 CI：一个根因、两处级联。** `Lint & Static` 失败在
+`check-lint-gate-freshness`，**不是**棘轮——棘轮步骤日志为
+`passed: 4329 production files measured, 35 pinned`。该门报告 `eslint.config.js`
+在本分支上次并入 main 之后又变更（`270bb760acf6`，`#20220`），要求合并。
+`Test (ubuntu-latest)` 与 `Integration Tests (no-AK)` 纯属级联：两者日志均为
+`BUILD_RESULT: success` 且 `SHARDS_RESULT: skipped`，即分片根本没跑。已合并
+`origin/main` `2b4c3bed86b6`（16 提交，干净、无冲突）；`eslint.config.js`、
+`.oxlintrc.json` 与 `.github/workflows/ci.yml` 现与 main 逐字节一致，`App.tsx`
+同样保持逐字节一致（31,210 行），棘轮仍通过。
+
+该合并还引入了新工作区包 `@qwen-code/sdk-protocol`。合并后首次构建在
+`sdk-typescript` 报约 40 条 `TS2305`/`TS2459`/`TS2307`——而这些文件**全部与 main
+逐字节一致**，据此把原因定位到 diff 之外：本 worktree 的 `node_modules` 早于该包，
+`@qwen-code/sdk-protocol` 根本没有被链接。执行
+`corepack pnpm install --frozen-lockfile` 恢复链接后，全仓 build 与 typecheck 均
+退出 0。无需也未做任何源码改动。

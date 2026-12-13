@@ -870,15 +870,19 @@ and strictly stronger. Five forms re-verified, **5/5 as expected**: single-line
 line-commented (`G4`) and block-commented (`G5`) back-edges correctly leave it
 green. Total for the round: **12 mutation runs, all as expected**.
 
-Real-browser A/B against merge-base `5a176891176e` passes zero failures on both
+Real-browser A/B against merge-base `2b4c3bed86b6` passes zero failures on both
 engines: real Chromium **46 observations / 406 checks** and container
 `hooks19964-wk:r6` real Playwright WebKit **32 observations / 294 checks**, both
 on the exact `packages/web-shell` code diff sha256
-`b181f0fc82a5bd88cd68037e0dcb476387ce395fe3e63755646f1fc04b6eaf5c` that the commit
+`48181a6ce5637ebc72087fb8f98bacf2d94e83c919a301805009d4c8ebb53367` that the commit
 carries (only this design record was edited after the runs). Both engines still
 render the standalone default-footer plain-HTTP mobile panel with the
 `Chrome 132+ on Android` and `iOS browsers do not support directory access`
-guidance, 0 SSH buttons and tooltip `Local files — Unavailable here`.
+guidance, 0 SSH buttons and tooltip `Local files — Unavailable here`. The
+exported document renderer measures 2,198,643 bytes against main's re-tracked
+2,197,844 baseline (warning 2,198,557, ceiling 2,199,557): 86 over the warning,
+914 under the ceiling, build exits 0. The prune keeps this PR's own contribution
+at zero bytes.
 
 **The harness needed one adaptation, and the first run's red was not a PR
 regression.** Main moved the phone rail's footer into the _Main navigation_
@@ -891,3 +895,23 @@ make the base arm fail harder. A DOM dump confirmed the drawer renders
 `_railLayout_` with no `[data-web-shell-sidebar-footer]` until the navigation
 drawer opens. The harness now clicks the navigation trigger on phone layouts;
 after that both engines are fully green.
+
+**CI at `96bdf8ba0c55`: one root cause, two cascades.** `Lint & Static` failed on
+`check-lint-gate-freshness`, not on the ratchet — the ratchet step logged
+`passed: 4329 production files measured, 35 pinned`. The gate reported that
+`eslint.config.js` had changed on main (`270bb760acf6`, `#20220`) after this
+branch last incorporated it, and asked for a merge. `Test (ubuntu-latest)` and
+`Integration Tests (no-AK)` were pure cascades: both logged
+`BUILD_RESULT: success` with `SHARDS_RESULT: skipped`, i.e. the shards never ran.
+Merged `origin/main` `2b4c3bed86b6` (16 commits, clean, no conflicts);
+`eslint.config.js`, `.oxlintrc.json` and `.github/workflows/ci.yml` are now
+byte-identical to main, `App.tsx` stays byte-identical too (31,210 lines), and the
+ratchet still passes.
+
+That merge also introduced a new workspace package, `@qwen-code/sdk-protocol`.
+The first post-merge build failed with ~40 `TS2305`/`TS2459`/`TS2307` errors in
+`sdk-typescript` — every one of them in a file byte-identical to main, which
+located the cause outside the diff: the worktree's `node_modules` predated the
+package, so `@qwen-code/sdk-protocol` was simply not linked.
+`corepack pnpm install --frozen-lockfile` restored the link and the full build and
+typecheck then exited 0. No source change was needed or made.
