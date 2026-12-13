@@ -1987,7 +1987,10 @@ describe('TokenUsagePanel', () => {
     await openSpeedDetails(container);
     const trend = container.querySelector('[data-testid="token-usage-trend"]')!;
 
-    expect(trend.querySelector('h3')?.textContent).toBe('Speed over time');
+    expect(trend.querySelector('h3')).toBeNull();
+    expect(
+      section(container, 'speed').querySelector('summary h3')?.textContent,
+    ).toBe('Speed trend');
     // Every sample has a speed, the 50 ms window included; colors follow
     // the model cards.
     expect(seriesDots(container)).toEqual(['0', '0', '0', '0', '1', '1']);
@@ -2010,7 +2013,7 @@ describe('TokenUsagePanel', () => {
       trend.querySelector('svg[role="img"]')?.getAttribute('aria-label'),
     ).toBe('Generation speed');
     expect(seriesDots(container)).toEqual(['0', '0', '0', '0', '1', '1']);
-    expect(trend.textContent).toContain('seconds');
+    expect(trend.textContent).toContain('0 – 1.5s');
 
     const legendButtons = Array.from(
       trend.querySelectorAll<HTMLButtonElement>('ul button'),
@@ -2057,6 +2060,7 @@ describe('TokenUsagePanel', () => {
     );
     const tooltip = trend.querySelector('[role="tooltip"]');
     expect(tooltip?.textContent).toContain('qwen-plus::hybrid');
+    expect(tooltip?.textContent).not.toContain('qwen-max::auto');
     expect(tooltip?.textContent).toContain('33.3 tok/s');
     expect(tooltip?.textContent).toContain('First token 1.0s');
     expect(tooltip?.textContent).toContain('100 output tokens in 3.0s');
@@ -2136,8 +2140,7 @@ describe('TokenUsagePanel', () => {
     expect(speedSpread(container, '1')).toBe('p50 97 · p10–p90 89–105 tok/s');
     expect(max?.textContent).not.toContain('失败：');
     expect(
-      container.querySelector('[data-testid="token-usage-trend"] h3')
-        ?.textContent,
+      section(container, 'speed').querySelector('summary h3')?.textContent,
     ).toBe('速度趋势');
   });
 

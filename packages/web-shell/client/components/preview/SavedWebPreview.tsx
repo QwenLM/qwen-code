@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DownloadIcon } from 'lucide-react';
+import { CheckIcon, DownloadIcon, RefreshCwIcon } from 'lucide-react';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import {
   useConnection,
@@ -16,6 +16,8 @@ import {
   isSessionNotFoundArtifactError,
 } from '../artifacts/artifactUtils';
 import { Button } from '../ui/button';
+
+const DOWNLOAD_CONFIRMED_MS = 1500;
 
 export function SavedWebPreview({
   artifact,
@@ -36,12 +38,29 @@ export function SavedWebPreview({
   onSessionNotFoundRef.current = onSessionNotFound;
   const [attempt, setAttempt] = useState(0);
   const [frameRevision, setFrameRevision] = useState(0);
+  const [downloaded, setDownloaded] = useState(false);
+  const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   const [result, setResult] = useState<{
     key: string;
     html?: string;
     failed?: 'unavailable' | 'request';
   }>();
   const key = `${sessionId}:${artifact.id}:${attempt}`;
+  useEffect(() => {
+    setDownloaded((prev) => (prev ? false : prev));
+    if (confirmTimerRef.current !== undefined) {
+      clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = undefined;
+    }
+    return () => {
+      if (confirmTimerRef.current !== undefined) {
+        clearTimeout(confirmTimerRef.current);
+        confirmTimerRef.current = undefined;
+      }
+    };
+  }, [key]);
   useEffect(() => {
     const controller = new AbortController();
     if (!sessionId) {
@@ -104,8 +123,9 @@ export function SavedWebPreview({
         {current?.failed !== 'unavailable' && (
           <div className="flex shrink-0 items-center gap-1">
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
+              className="[@media(any-pointer:coarse)]:h-8"
               onClick={() => {
                 if (current?.html !== undefined) {
                   setFrameRevision((value) => value + 1);
@@ -114,23 +134,38 @@ export function SavedWebPreview({
                 }
               }}
             >
+              <RefreshCwIcon aria-hidden="true" />
               {t(current?.failed ? 'common.retry' : 'webPreview.refresh')}
             </Button>
             {current?.html !== undefined && (
               <Button
-                variant="ghost"
+                variant="outline"
                 size="sm"
+                className="[@media(any-pointer:coarse)]:h-8"
+                data-downloaded={downloaded ? 'true' : undefined}
                 aria-label={t('artifact.downloadFile', { name: downloadName })}
-                onClick={() =>
+                onClick={() => {
                   triggerBlobDownload(
                     new Blob([current.html!], {
                       type: 'text/html; charset=utf-8',
                     }),
                     downloadName,
-                  )
-                }
+                  );
+                  setDownloaded(true);
+                  if (confirmTimerRef.current !== undefined) {
+                    clearTimeout(confirmTimerRef.current);
+                  }
+                  confirmTimerRef.current = setTimeout(() => {
+                    confirmTimerRef.current = undefined;
+                    setDownloaded(false);
+                  }, DOWNLOAD_CONFIRMED_MS);
+                }}
               >
-                <DownloadIcon aria-hidden="true" />
+                {downloaded ? (
+                  <CheckIcon aria-hidden="true" />
+                ) : (
+                  <DownloadIcon aria-hidden="true" />
+                )}
                 {t('common.download')}
               </Button>
             )}

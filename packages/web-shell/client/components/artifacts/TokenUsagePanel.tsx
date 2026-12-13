@@ -273,8 +273,10 @@ function TokenUsageBody({
   );
   if (!entries.length) {
     return (
-      <div key="boards" className={styles.boards}>
-        {timeline}
+      <div key="boards" className={styles.boardsSingle}>
+        <div key="secondary" className={styles.secondaryColumn}>
+          {timeline}
+        </div>
       </div>
     );
   }
@@ -319,48 +321,49 @@ function TokenUsageBody({
   ];
 
   return (
-    <>
-      <div className={styles.heroMeta}>
-        <button
-          type="button"
-          className={styles.refreshButton}
-          aria-label={t('tokenUsage.refresh')}
-          title={t('tokenUsage.refresh')}
-          onClick={onRefresh}
-        >
-          <RefreshCwIcon size={14} aria-hidden="true" />
-        </button>
-        {lastUpdated > 0 && (
-          <span className={styles.updatedAt}>
-            {t('tokenUsage.updatedAt', {
-              time: new Date(lastUpdated).toLocaleTimeString(),
-            })}
-          </span>
-        )}
-      </div>
-      <dl className={styles.hero} data-testid="token-usage-hero">
-        {figures.map(({ label, value, wide }) => (
-          <div key={label} data-wide={wide}>
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-
-      <div key="boards" className={styles.boards}>
+    <div key="boards" className={styles.boards}>
+      <div key="primary" className={styles.primaryColumn}>
+        <div className={styles.heroMeta}>
+          <button
+            type="button"
+            className={styles.refreshButton}
+            aria-label={t('tokenUsage.refresh')}
+            title={t('tokenUsage.refresh')}
+            onClick={onRefresh}
+          >
+            <RefreshCwIcon size={14} aria-hidden="true" />
+          </button>
+          {lastUpdated > 0 && (
+            <span className={styles.updatedAt}>
+              {t('tokenUsage.updatedAt', {
+                time: new Date(lastUpdated).toLocaleTimeString(),
+              })}
+            </span>
+          )}
+        </div>
+        <dl className={styles.hero} data-testid="token-usage-hero">
+          {figures.map(({ label, value, wide }) => (
+            <div key={label} data-wide={wide}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
         <TrendSection
           sessionId={status.sessionId}
           entries={entries}
           legacySpeed={totals.legacySpeed}
         />
         <TokenSection status={status} entries={entries} totals={totals} />
+      </div>
+      <div key="secondary" className={styles.secondaryColumn}>
         <UsageHistory key={`history:${status.sessionId}`} status={status} />
         <TimeSection time={time} />
         {timeline}
         <PerformanceSection entries={entries} totals={totals} />
         <ToolSection status={status} />
       </div>
-    </>
+    </div>
   );
 }
 
