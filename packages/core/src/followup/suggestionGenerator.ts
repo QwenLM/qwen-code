@@ -172,8 +172,9 @@ function truncateContext(
 }
 
 /**
- * Strips well-formed `<system-reminder>...</system-reminder>` pairs while
- * leaving unmatched literal tags in user or tool prose intact.
+ * Strips well-formed `<system-reminder>...</system-reminder>` pairs, keeping
+ * text after a tag with no following close tag. A literal tag preceding a
+ * closed pair is consumed with it, matching the shared helper's scan.
  */
 function stripClosedSystemReminderBlocks(text: string): string {
   let out = '';
