@@ -244,6 +244,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/qwen-serve-routes.test.ts',
       './cli/qwen-serve-restart-recovery.test.ts',
       './cli/qwen-serve-liveness-grace.test.ts',
+      './cli/qwen-serve-linked-followup.test.ts',
       './cli/qwen-serve-scheduled-task-delete.test.ts',
       './cli/qwen-serve-session-cd.test.ts',
       './cli/qwen-serve-session-scheduled-tasks.test.ts',
@@ -552,7 +553,12 @@ describe('no-AK integration CI wiring', () => {
       "path: 'trusted-ci-classifier'",
     );
     expect(trustedClassifierCheckout).toContain(
-      "sparse-checkout: '.github/scripts/ci'",
+      'sparse-checkout-cone-mode: false',
+    );
+    expect(trustedClassifierCheckout).toContain('/.github/scripts/ci/');
+    expect(trustedClassifierCheckout).toContain('/packages/**/package.json');
+    expect(trustedClassifierCheckout).toContain(
+      '/integrations/**/package.json',
     );
     expect(trustedClassifierCheckout).toContain('persist-credentials: false');
     expect(trustedClassifierCheckout).not.toContain('head.sha');

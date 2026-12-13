@@ -434,6 +434,10 @@ export function sanitizeCwd(cwd: string): string {
   return normalizedCwd.replace(/[^a-zA-Z0-9]/g, '-');
 }
 
+export function sanitizeFilenameComponent(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
 /**
  * Checks if a path is a subpath of another path.
  * @param parentPath The parent path.

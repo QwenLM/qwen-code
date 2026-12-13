@@ -6944,11 +6944,8 @@ export function WebShellSidebar({
           <CalendarClockIcon aria-label={t('sidebar.scheduledTasks')} />
         </span>
       ) : null;
-      // One openable binding is enough to know the badge renders; the badge's
-      // deduplicating helper is not needed for this boolean.
-      const hasPrBadge = Boolean(
-        session.prs?.some((pr) => isExternalOpenUrl(pr.url)),
-      );
+      const hasPrBadge =
+        session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
       const worktreeLabel =
         session.worktree?.branch || session.worktree?.slug || undefined;
       const prBadge = (
