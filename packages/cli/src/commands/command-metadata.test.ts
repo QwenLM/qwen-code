@@ -103,26 +103,30 @@ const expected = [
   },
 ];
 
+// Top-level await: the first transform of these heavy command modules must
+// finish during collect, not inside the timed test body, or a loaded machine
+// blows the test timeout on import alone.
+const originals = await Promise.all([
+  import('./mcp.js').then((module) => module.mcpCommand),
+  import('./memory.js').then((module) => module.memoryCommand),
+  import('./extensions.js').then((module) => module.extensionsCommand),
+  import('./auth.js').then((module) => module.authCommand),
+  import('./hooks.js').then((module) => module.hooksCommand),
+  import('./channel.js').then((module) => module.channelCommand),
+  import('./board.js').then((module) => module.boardCommand),
+  import('./serve.js').then((module) => module.serveCommand),
+  import('./daemon.js').then((module) => module.daemonCommand),
+  import('./attach.js').then((module) => module.attachCommand),
+  import('./sessions.js').then((module) => module.sessionsCommand),
+  import('./agents.js').then((module) => module.agentsCommand),
+  import('./batch.js').then((module) => module.batchCommand),
+  import('./update.js').then((module) => module.updateCommand),
+  import('./sandbox.js').then((module) => module.sandboxCommand),
+]);
+
 describe('top-level command metadata contract', () => {
   it('matches all original registrations and keeps update as a getter', async () => {
     await initializeI18n('en');
-    const originals = await Promise.all([
-      import('./mcp.js').then((module) => module.mcpCommand),
-      import('./memory.js').then((module) => module.memoryCommand),
-      import('./extensions.js').then((module) => module.extensionsCommand),
-      import('./auth.js').then((module) => module.authCommand),
-      import('./hooks.js').then((module) => module.hooksCommand),
-      import('./channel.js').then((module) => module.channelCommand),
-      import('./board.js').then((module) => module.boardCommand),
-      import('./serve.js').then((module) => module.serveCommand),
-      import('./daemon.js').then((module) => module.daemonCommand),
-      import('./attach.js').then((module) => module.attachCommand),
-      import('./sessions.js').then((module) => module.sessionsCommand),
-      import('./agents.js').then((module) => module.agentsCommand),
-      import('./batch.js').then((module) => module.batchCommand),
-      import('./update.js').then((module) => module.updateCommand),
-      import('./sandbox.js').then((module) => module.sandboxCommand),
-    ]);
     expect(Object.keys(commandMetadata)).toEqual(
       expected.map((row) => row.key),
     );
