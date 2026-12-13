@@ -321,8 +321,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.result.emptyStream': 'مخرجات فارغة (0 بايت)',
   'managed.result.close': 'إغلاق المخرجات',
   'managed.result.refresh': 'تحديث المخرجات',
+  // `المخرجات` is already the panel title (`environment.artifacts`), so reuse
+  // the `workflow.deliverables.title` term to keep the two headings apart.
   'managed.deliverables.groupDeliverables': (v) =>
-    `المخرجات (${v?.count ?? 0})`,
+    `مخرجات الجلسة (${v?.count ?? 0})`,
   'managed.deliverables.groupReferences': (v) => `المراجع (${v?.count ?? 0})`,
   'managed.deliverables.truncatedNotice': (v) =>
     `عرض أول ${v?.count ?? 0} مخرجات؛ تم إخفاء العناصر الأقدم.`,

@@ -2336,3 +2336,73 @@ describe('splitView slice 1 catalog parity', () => {
     }
   });
 });
+
+const MANAGED_DELIVERABLE_KEYS = [
+  'managed.deliverables.groupDeliverables',
+  'managed.deliverables.groupReferences',
+  'managed.deliverables.truncatedNotice',
+  'managed.deliverables.previewTooLarge',
+  'managed.deliverables.noticeOversized',
+  'managed.deliverables.noticeUnavailable',
+  'managed.deliverables.noticeManaged',
+  'managed.deliverables.field.id',
+  'managed.deliverables.field.path',
+  'managed.deliverables.field.managedId',
+  'managed.deliverables.field.turn',
+  'managed.deliverables.turnHistory',
+] as const;
+
+// `ID` is an acronym, so three catalogs legitimately keep the English form;
+// the guard asserts their presence instead of demanding a different string.
+const MANAGED_DELIVERABLE_INVARIANT_KEYS = new Set<string>([
+  'managed.deliverables.field.id',
+]);
+
+describe('managed deliverables catalog parity', () => {
+  const vars = { count: 2 };
+
+  it.each(['zh-CN', 'zh-TW', 'ru', 'ar'] as const)(
+    'carries every managed.deliverables key in the %s catalog without simplified-only glyphs in zh-TW',
+    async (language) => {
+      // getTranslator's `messages[key] ?? EN[key] ?? key` fallback lets the
+      // English entry satisfy a presence assertion, so read the production
+      // lazy catalog's own keys.
+      const { lazyCatalogs } =
+        await vi.importActual<typeof import('./i18n-catalogs.js')>(
+          './i18n-catalogs.js',
+        );
+      const catalog = await lazyCatalogs.get(language)?.();
+      expect(
+        MANAGED_DELIVERABLE_KEYS.filter(
+          (key) => !catalog || !Object.hasOwn(catalog, key),
+        ),
+      ).toEqual([]);
+
+      const en = getTranslator('en');
+      const t = getTranslator(language);
+      for (const key of MANAGED_DELIVERABLE_KEYS) {
+        const value = t(key, vars);
+        expect(value).not.toBe(key);
+        if (!MANAGED_DELIVERABLE_INVARIANT_KEYS.has(key)) {
+          expect(value).not.toBe(en(key, vars));
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${value}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    },
+  );
+
+  it('keeps the Arabic deliverables heading distinct from the panel title above it', () => {
+    const ar = getTranslator('ar');
+    const heading = ar('managed.deliverables.groupDeliverables', vars);
+    // ManagedDeliverablePanel renders `${t('environment.artifacts')} (${n})`
+    // as its title directly above this heading, so compare the composed
+    // strings — a bare-label comparison stays green even when both collapse
+    // to the same word and only the counts differ.
+    for (const label of ['environment.artifacts', 'managed.result.outputs']) {
+      expect(heading).not.toBe(`${ar(label)} (${vars.count})`);
+    }
+    expect(ar('managed.deliverables.groupReferences', vars)).not.toBe(heading);
+  });
+});
