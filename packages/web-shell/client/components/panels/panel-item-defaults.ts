@@ -34,6 +34,7 @@ export const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelI
     'environment',
     'sources',
     'subagents',
+    'subSessions',
     'backgroundTasks',
     'scheduledTasks',
     'artifacts',

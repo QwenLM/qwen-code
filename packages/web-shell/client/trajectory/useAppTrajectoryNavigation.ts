@@ -34,6 +34,9 @@ export function useAppTrajectoryNavigation({
   client: Parameters<typeof createTrajectoryPageLoader>[0];
   open: boolean;
   activeTabId: string | undefined;
+  /** Stable getter: openFromChat lists it as a dependency, and an inline
+   * arrow at the call site would republish the context and defeat the
+   * transcript memo. */
   currentSessionId: () => string | undefined;
   messages: () => DaemonMessage[];
   transcript: () => MessageListHandle | null;
