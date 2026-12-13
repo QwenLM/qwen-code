@@ -7,7 +7,10 @@
 import express from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchGitLog, fetchGitCommitDetail } from '@qwen-code/qwen-code-core';
+import {
+  fetchGitLog,
+  fetchGitCommitDetail,
+} from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
@@ -20,11 +23,16 @@ import {
   registerWorkspaceQualifiedGitLogRoutes,
 } from './workspace-git-log.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  fetchGitLog: vi.fn(),
-  fetchGitCommitDetail: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/gitDiff.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/gitDiff.js')
+    >()),
+    fetchGitLog: vi.fn(),
+    fetchGitCommitDetail: vi.fn(),
+  }),
+);
 
 const fetchGitLogMock = vi.mocked(fetchGitLog);
 const fetchGitCommitDetailMock = vi.mocked(fetchGitCommitDetail);
