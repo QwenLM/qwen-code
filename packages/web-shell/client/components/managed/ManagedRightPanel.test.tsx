@@ -602,6 +602,36 @@ describe('ManagedRightPanel', () => {
     expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(true);
   });
 
+  it('selects the nearest surviving neighbour when a same-task batch closes a preceding tab and the active tab', async () => {
+    for (let i = 1; i <= 6; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    const active = [...document.body.querySelectorAll('[role="tab"]')].find(
+      (tab) => tab.textContent?.endsWith('item-4'),
+    )!;
+    await act(async () => {
+      active.click();
+      await flush();
+    });
+    const close1 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-1"]',
+    )!;
+    const close4 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-4"]',
+    )!;
+    await act(async () => {
+      close1.click();
+      close4.click();
+      await flush();
+    });
+    // The fallback index must come from the mirror too: reading it from
+    // render-time state would skip the immediate neighbour (item-5).
+    const selected = document.body.querySelector(
+      '[role="tab"][aria-selected="true"]',
+    );
+    expect(selected?.textContent?.endsWith('item-5')).toBe(true);
+  });
+
   it('resets drawer fullscreen when transitioning back to docked', async () => {
     await render('session-1', undefined, 1, true);
     const fullscreenButton = buttonByName('Fullscreen');
