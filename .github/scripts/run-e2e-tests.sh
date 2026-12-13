@@ -135,9 +135,22 @@ bulk_args=(
   --shard="$shard"
 )
 
+# The isolated maxForks=1 re-run keeps child-process-heavy suites out of the
+# three-fork bulk batch. qwen-serve-liveness-grace is a host-only harness
+# (spawns raw node -e children and reads /proc, never launches a sandboxed
+# CLI), so the container lane excludes it via containerSandboxExcludes
+# (integration-tests/vitest.config.ts) and it must not be re-listed there:
+# vitest drops a positional filter that matches an exclude during discovery,
+# so the re-run would silently collect nothing. qwen-serve-routes stays — it
+# spawns the real daemon and exercises the container sandbox.
+serial_suites=(sdk-typescript cli/qwen-serve-routes.test.ts)
+if [ "$sandbox" != 'sandbox:docker' ]; then
+  serial_suites+=(cli/qwen-serve-liveness-grace.test.ts)
+fi
+
 run_shard() {
   run_vitest "${bulk_args[@]}" &&
-    run_vitest sdk-typescript cli/qwen-serve-routes.test.ts cli/qwen-serve-liveness-grace.test.ts --poolOptions.forks.maxForks=1
+    run_vitest "${serial_suites[@]}" --poolOptions.forks.maxForks=1
 }
 
 if [ "$sandbox" = 'sandbox:docker' ]; then

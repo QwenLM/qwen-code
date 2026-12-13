@@ -2,14 +2,17 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.adapters.event.LiteTopicEventTransport;
 import com.alibaba.qwen.code.managedagent.adapters.event.LiteTopicPublicEventTransport;
+import com.alibaba.qwen.code.managedagent.adapters.event.RocketMqEventClients;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.event.JournalEventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.event.EventTransportConsumer;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
 import com.alibaba.qwen.code.managedagent.event.TransportWakeActivator;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcTransportConsumerStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.rocketmq.client.apis.ClientConfiguration;
 import org.apache.rocketmq.client.apis.ClientException;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
 import org.apache.rocketmq.client.apis.consumer.LitePushConsumer;
@@ -17,16 +20,35 @@ import org.apache.rocketmq.client.apis.consumer.LitePushConsumerBuilder;
 import org.apache.rocketmq.client.apis.message.Message;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.apis.producer.ProducerBuilder;
+import org.apache.rocketmq.client.java.exception.ForbiddenException;
+import org.apache.rocketmq.client.java.exception.InternalErrorException;
+import org.apache.rocketmq.client.java.exception.LiteSubscriptionQuotaExceededException;
+import org.apache.rocketmq.client.java.exception.LiteTopicQuotaExceededException;
+import org.apache.rocketmq.client.java.exception.ProxyTimeoutException;
+import org.apache.rocketmq.client.java.exception.TooManyRequestsException;
+import org.apache.rocketmq.client.java.exception.UnauthorizedException;
+import org.apache.rocketmq.shaded.io.grpc.Status;
+import org.apache.rocketmq.shaded.io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import javax.net.ssl.SSLHandshakeException;
+
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -128,6 +150,7 @@ class EventTransportConfigurationTest {
                         JdbcTransportConsumerStore.class);
                 assertThat(started).doesNotHaveBean(
                         EventTransportConfiguration.class);
+                assertThat(started).doesNotHaveBean(HealthIndicator.class);
             });
         }
     }
@@ -148,6 +171,11 @@ class EventTransportConfigurationTest {
             assertThat(started.getBeansOfType(com.alibaba.qwen.code.managedagent.contracts.event.EventSubscriptions.class))
                     .containsOnlyKeys("eventTransportOwnerConsumer",
                             "eventTransportWakeBootstrapConsumer");
+            Health health = started.getBean("eventTransportHealthIndicator",
+                    HealthIndicator.class).health();
+            assertThat(health.getStatus()).isEqualTo(
+                    org.springframework.boot.actuate.health.Status.UP);
+            assertThat(health.getDetails()).containsEntry("state", "CONNECTED");
         });
         verify(probe).subscribeLite("capability-probe");
         verify(probe).unsubscribeLite("capability-probe");
@@ -222,5 +250,187 @@ class EventTransportConfigurationTest {
                 .getFailure().hasStackTraceContaining(
                         "qwen-managed-wake-bootstrap could not subscribe"));
         verify(bootstrap).close();
+    }
+
+    @Test
+    void aTlsMismatchDuringStartupStillFailsFast() throws Exception {
+        when(probeBuilder.build()).thenThrow(new IllegalStateException(
+                "Expected the service to be RUNNING",
+                new ExecutionException(new StatusRuntimeException(
+                        Status.UNAVAILABLE.withCause(
+                                new SSLHandshakeException("not an SSL record"))))));
+
+        enabled().run(started -> assertThat(started).hasFailed()
+                .getFailure().hasStackTraceContaining("capability probe failed"));
+        verify(provider, never()).newProducerBuilder();
+    }
+
+    @Test
+    void anUnreachableBrokerStartsDegradedAndReconnectsInBackground() throws Exception {
+        LitePushConsumerBuilder unreachableProbe = mock(LitePushConsumerBuilder.class, RETURNS_SELF);
+        when(unreachableProbe.build()).thenThrow(new IllegalStateException(
+                "Expected the service to be RUNNING",
+                new ExecutionException(new StatusRuntimeException(
+                        Status.DEADLINE_EXCEEDED.withDescription("waiting_for_connection")))));
+        AtomicBoolean brokerReachable = new AtomicBoolean(false);
+        AtomicInteger recoveryBuilders = new AtomicInteger();
+        List<LitePushConsumerBuilder> healthyBuilders = List.of(
+                probeBuilder, ownerBuilder, bootstrapBuilder);
+        when(provider.newLitePushConsumerBuilder()).thenAnswer(invocation -> {
+            if (!brokerReachable.get()) {
+                return unreachableProbe;
+            }
+            return healthyBuilders.get(recoveryBuilders.getAndIncrement());
+        });
+        when(producer.sendAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
+
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.owner-reconcile-interval=25ms")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    HealthIndicator indicator = started.getBean(
+                            "eventTransportHealthIndicator", HealthIndicator.class);
+                    RocketMqEventClients clients = started.getBean(RocketMqEventClients.class);
+                    Health initial = indicator.health();
+                    assertThat(initial.getStatus().getCode()).isEqualTo("DEGRADED");
+                    assertThat(initial.getDetails())
+                            .containsEntry("state", "DEGRADED_UNREACHABLE")
+                            .containsEntry("endpoints", "127.0.0.1:8081");
+
+                    // Publishing while degraded drops without throwing or calling an unbuilt producer.
+                    byte[] journalLine = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                            + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-1\","
+                            + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                            + "\"kind\":\"wake.requested\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
+                            .getBytes(StandardCharsets.UTF_8);
+                    started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
+                    started.getBean(LiteTopicPublicEventTransport.class).publish(List.of(
+                            new EventRecord("t1", "s1", 1, "evt-pub-1", "turn-1", "turn.started",
+                                    Map.of(), false, null, 1_760_000_000_001L)));
+                    verify(producer, never()).sendAsync(any());
+
+                    // Bring the broker online and wait for the background scheduler to reconnect.
+                    brokerReachable.set(true);
+                    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+                    while (!clients.isConnected() && System.nanoTime() < deadline) {
+                        Thread.sleep(25);
+                    }
+                    assertThat(clients.isConnected()).isTrue();
+                    assertThat(indicator.health().getStatus()).isEqualTo(
+                            org.springframework.boot.actuate.health.Status.UP);
+
+                    started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
+                    verify(producer, org.mockito.Mockito.atLeastOnce()).sendAsync(any());
+                });
+        verify(probe).subscribeLite("capability-probe");
+        verify(probe).unsubscribeLite("capability-probe");
+        verify(bootstrap).subscribeLite("qwen-wake-bootstrap");
+        verify(owner).close();
+        verify(bootstrap).close();
+        verify(producer).close();
+    }
+
+    @Test
+    void bindsNamespaceSslToggleAndAclCredentialsWithoutExposingSecretsInHealth() throws Exception {
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.namespace=rmq-ns-1",
+                "qwen.managed-agent.event-transport.ssl-enabled=false",
+                "qwen.managed-agent.event-transport.access-key=ak-secret-id",
+                "qwen.managed-agent.event-transport.secret-key=sk-secret-value")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    Health health = started.getBean("eventTransportHealthIndicator",
+                            HealthIndicator.class).health();
+                    assertThat(health.getStatus()).isEqualTo(
+                            org.springframework.boot.actuate.health.Status.UP);
+                    assertThat(health.getDetails().toString())
+                            .doesNotContain("ak-secret-id")
+                            .doesNotContain("sk-secret-value");
+                });
+        ArgumentCaptor<ClientConfiguration> captor = ArgumentCaptor.forClass(ClientConfiguration.class);
+        verify(probeBuilder).setClientConfiguration(captor.capture());
+        ClientConfiguration cfg = captor.getValue();
+        assertThat(cfg.getNamespace()).isEqualTo("rmq-ns-1");
+        assertThat(cfg.isSslEnabled()).isFalse();
+        assertThat(cfg.getCredentialsProvider()).isPresent();
+        assertThat(cfg.getCredentialsProvider().get().getSessionCredentials().getAccessKey())
+                .isEqualTo("ak-secret-id");
+        assertThat(cfg.getCredentialsProvider().get().getSessionCredentials().getAccessSecret())
+                .isEqualTo("sk-secret-value");
+    }
+
+    @Test
+    void halfConfiguredAclFailsStartup() {
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.access-key=ak-only")
+                .run(started -> assertThat(started).hasFailed()
+                        .getFailure().hasStackTraceContaining("access-key and secret-key"));
+    }
+
+    @Test
+    void aclAndQuotaRefusalsOnCapabilityProbeNameCredentialsInsteadOfLiteTopicRemedy() throws Exception {
+        for (ClientException refusal : List.of(
+                new UnauthorizedException(40100, "req-acl", "invalid secret"),
+                new ForbiddenException(40300, "req-forbid", "forbidden"),
+                new TooManyRequestsException(42900, "req-limit", "too many requests"),
+                new LiteTopicQuotaExceededException(42901, "req-lite", "lite topic quota"),
+                new LiteSubscriptionQuotaExceededException(42902, "req-sub", "sub quota"))) {
+            setUp();
+            doThrow(refusal).when(probe).subscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
+            enabled().withPropertyValues(
+                    "qwen.managed-agent.event-transport.access-key=ak-bad",
+                    "qwen.managed-agent.event-transport.secret-key=sk-bad")
+                    .run(started -> assertThat(started).hasFailed()
+                            .getFailure()
+                            .hasStackTraceContaining("ACL credentials")
+                            .satisfies(failure -> {
+                                String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                                assertThat(trace).doesNotContain("enableLmq").doesNotContain("mqadmin");
+                            }));
+        }
+    }
+
+    @Test
+    void brokerStoreErrorsOnCapabilityProbeNameStoreHealthInsteadOfLiteTopicRemedy() throws Exception {
+        for (ClientException storeError : List.of(
+                new InternalErrorException(50001, "req-disk", "disk full"),
+                new ProxyTimeoutException(50400, "req-timeout", "proxy timeout"))) {
+            setUp();
+            doThrow(storeError).when(probe).subscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
+            enabled().run(started -> assertThat(started).hasFailed()
+                    .getFailure()
+                    .hasStackTraceContaining("disk space, message store and HA")
+                    .satisfies(failure -> {
+                        String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                        assertThat(trace).doesNotContain("enableLmq").doesNotContain("mqadmin");
+                    }));
+        }
+    }
+
+    @Test
+    void wakeBootstrapSubscriptionRefusalsNameAclOrStoreInsteadOfLiteGroupRemedy() throws Exception {
+        for (ClientException refusal : List.of(
+                new UnauthorizedException(40100, "req-wake-acl", "denied"),
+                new LiteSubscriptionQuotaExceededException(42902, "req-wake-quota", "sub quota"))) {
+            setUp();
+            doThrow(refusal).when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+            enabled().run(started -> assertThat(started).hasFailed()
+                    .getFailure()
+                    .hasStackTraceContaining("ACL credentials, quota and flow control")
+                    .satisfies(failure -> {
+                        String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                        assertThat(trace).doesNotContain("mqadmin updateSubGroup");
+                    }));
+        }
+        setUp();
+        doThrow(new ProxyTimeoutException(50400, "req-wake-timeout", "proxy timeout"))
+                .when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+        enabled().run(started -> assertThat(started).hasFailed()
+                .getFailure()
+                .hasStackTraceContaining("disk space, message store and HA")
+                .satisfies(failure -> {
+                    String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                    assertThat(trace).doesNotContain("mqadmin updateSubGroup");
+                }));
     }
 }

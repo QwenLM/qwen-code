@@ -34,6 +34,7 @@ export type {
   DaemonChannelEventList,
   DaemonWorkspaceActions,
   DaemonWorkspaceContextValue,
+  DaemonInitialCapabilities,
   DaemonWorkspaceProviderProps,
   DaemonWorkspaceStatus,
   DaemonArtifactLibraryMemberError,

@@ -43,7 +43,7 @@ import {
   reviewSourceRoots,
   reviewSourcesDigest,
 } from '../../packages/cli/src/commands/review/lib/stale-bundle.js';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..');
 

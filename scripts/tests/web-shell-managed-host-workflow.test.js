@@ -67,6 +67,8 @@ describe('managed host build lane', () => {
       'packages/acp-bridge/src/**',
       'packages/core/package.json',
       'packages/core/src/**',
+      'packages/sdk-protocol/package.json',
+      'packages/sdk-protocol/src/**',
       'packages/sdk-typescript/package.json',
       'packages/sdk-typescript/src/**',
       'packages/web-shell/client/**',
@@ -117,6 +119,12 @@ describe('managed host build lane', () => {
     // hosted 20. The trust terms are spelled exactly as runs-on spells them.
     expect(job['timeout-minutes']).toBe(
       "${{ (github.repository == 'QwenLM/qwen-code' && github.event_name == 'pull_request' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && !(github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.pull_request.author_association))) && 90 || 20 }}",
+    );
+    // Key pushes by commit SHA so queued post-merge runs cannot displace each
+    // other: GitHub keeps only one pending run per concurrency group regardless
+    // of cancel-in-progress.
+    expect(workflow.concurrency.group).toBe(
+      "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
     );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",

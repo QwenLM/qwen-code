@@ -14,10 +14,12 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const actions = vi.hoisted(() => ({
   loadSettingsStatus: vi.fn(),
   setWorkspaceSetting: vi.fn(),
+  unsetWorkspaceSetting: vi.fn(),
 }));
 const scopedHandle = vi.hoisted(() => ({
   workspaceSettings: vi.fn(),
   setWorkspaceSetting: vi.fn(),
+  unsetWorkspaceSetting: vi.fn(),
 }));
 const client = vi.hoisted(() => ({
   workspaceByCwd: vi.fn(() => scopedHandle),
@@ -86,6 +88,64 @@ describe('useDaemonSettings', () => {
       'general.vimMode',
       false,
     );
+
+    scopedHandle.unsetWorkspaceSetting.mockResolvedValue({
+      key: 'general.vimMode',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    actions.unsetWorkspaceSetting.mockResolvedValue({
+      key: 'general.vimMode',
+      scope: 'user',
+      unset: true,
+      requiresRestart: false,
+    });
+
+    await hook!.unsetValue('workspace', 'general.vimMode');
+    expect(scopedHandle.unsetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'general.vimMode',
+    );
+    expect(actions.unsetWorkspaceSetting).not.toHaveBeenCalled();
+
+    await hook!.unsetValue('user', 'general.vimMode');
+    expect(actions.unsetWorkspaceSetting).toHaveBeenCalledWith(
+      'user',
+      'general.vimMode',
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('routes primary workspace unsetValue through primary actions when workspaceCwd is omitted', async () => {
+    actions.loadSettingsStatus.mockResolvedValue({ v: 1, settings: [] });
+    actions.unsetWorkspaceSetting.mockResolvedValue({
+      key: 'ui.theme',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+
+    let hook: ReturnType<typeof useDaemonSettings> | undefined;
+    function Probe() {
+      hook = useDaemonSettings({ autoLoad: true });
+      return null;
+    }
+
+    const root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root.render(<Probe />);
+    });
+
+    await hook!.unsetValue('workspace', 'ui.theme');
+    expect(actions.unsetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'ui.theme',
+    );
+    expect(client.workspaceByCwd).not.toHaveBeenCalled();
 
     await act(async () => {
       root.unmount();

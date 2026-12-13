@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -209,13 +210,14 @@ public final class ExternalShellWorkerFixture implements AutoCloseable {
             bytes.writeBytes(block);
             boolean eof = (Boolean) answer.get("eof");
             eofs.add(eof);
-            assertEquals(block.length == 0, eof, "Only the EOF carries no bytes");
+            if (!eof) {
+                assertTrue(block.length > 0, "Only the EOF may carry no bytes");
+            }
             if (eof) {
-                // Re-read the EOF sequence with the ack that covers it: the
-                // shipped worker's `stop-drained` requires every stream's EOF
-                // to be acknowledged, and an EOF arrives as its own sequence.
-                transport.externalPublicationRead(lease, request, seed, revision,
-                        channel, stream, sequence, sequence).toCompletableFuture().join();
+                transport.externalPublicationAck(lease, request, seed, revision,
+                        channel,
+                        "stdout".equals(stream) ? sequence : -1,
+                        "stderr".equals(stream) ? sequence : -1).toCompletableFuture().join();
                 return new Copied(bytes.toString(StandardCharsets.UTF_8), eofs);
             }
             acked = sequence;
