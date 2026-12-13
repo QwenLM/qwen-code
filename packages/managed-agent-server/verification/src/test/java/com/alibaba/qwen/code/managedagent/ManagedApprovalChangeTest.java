@@ -1055,6 +1055,9 @@ class ManagedApprovalChangeTest {
         assertThat(change("actor", "auto", "auto", 0).approvalMode()).isEqualTo("auto");
         when(harness.supportsAutoApproval()).thenReturn(false);
         assertThat(service.getWebShellSession(tenant, "actor", session).capabilities().workspaceTurns()).isFalse();
+        // Readback keeps the withdrawn effective mode listed for the WebShell selector; change still refuses it.
+        assertUnsupportedMode(() -> change("actor", "auto-withdrawn", "auto", 1),
+                List.of("default", "auto-edit", "yolo"));
         assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).approvalMode()).isEqualTo("auto");
         assertThat(service.queryWebShellSessionApproval(tenant, "actor", session).availableApprovalModes())
                 .containsExactly("default", "auto", "auto-edit", "yolo");
@@ -1116,7 +1119,7 @@ class ManagedApprovalChangeTest {
     }
 
     @Test
-    void extensionEnabledPinnedDefinitionsKeepConsistentReadbackRejectionAndTurnRecovery() throws Exception {
+    void extensionEnabledPinnedDefinitionsKeepConsistentReadbackRejectionAndTurnSelection() throws Exception {
         var shellDef = defineWithExtensions("hosted-workspace-shell/1", "auto-edit");
         var shellOptions = service.queryWebShellSessionOptions(tenant, "actor", shellDef.agentId());
         assertThat(shellOptions.approvalMode()).isEqualTo("auto-edit");
