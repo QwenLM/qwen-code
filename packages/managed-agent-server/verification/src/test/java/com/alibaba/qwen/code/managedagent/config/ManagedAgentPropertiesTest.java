@@ -639,8 +639,8 @@ public class ManagedAgentPropertiesTest {
     @Test
     public void materializeIntervalDrivesTheScheduledCadence() throws java.io.IOException {
         // The typed field is the cadence's only driving source:
-        // ManagedArtifactConfiguration.messageMaterializerTask schedules
-        // the pass with it on the dedicated single-thread scheduler, and a
+        // ManagedArtifactConfiguration.messageMaterializerTrigger spaces
+        // passes by it on the dedicated single-thread scheduler, and a
         // property-less boot keeps the shipped 100 ms default.
         assertThat(new ManagedAgentProperties().getEvents()
                 .getMaterializeInterval())

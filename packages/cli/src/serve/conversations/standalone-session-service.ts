@@ -45,21 +45,25 @@ import {
   withPrimedTranscriptTailUuid,
 } from '../prompt-terminal-ledger.js';
 import {
-  createDebugLogger,
-  readSessionPrs,
   SessionIdCaseConflictError,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
+} from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
   SessionTranscriptChangedError,
   SessionWriterError,
   SessionWriterLostError,
   SessionWriterUnavailableError,
-  type ApprovalMode,
-  type SessionArchiveState,
-  type SessionListItem,
-  type SessionService,
-  type SessionWriterErrorKind,
-  type SessionWriterLease,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import type {
+  ApprovalMode,
+  SessionArchiveState,
+  SessionListItem,
+  SessionService,
+  SessionWriterErrorKind,
+  SessionWriterLease,
 } from '@qwen-code/qwen-code-core';
 import {
   AcpChildCapacityExceededError,

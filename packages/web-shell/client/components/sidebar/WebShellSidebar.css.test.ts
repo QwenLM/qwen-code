@@ -694,3 +694,28 @@ describe('session tree toggle cascade', () => {
     expect(Object.values(resolved)).toContain('28px');
   });
 });
+
+describe('WebShellSidebar reorder glide layering stylesheet', () => {
+  it('gives gliding rows an opaque backing below .currentSession and raises promoted rows', () => {
+    const glideIndex = sidebarCss.indexOf(
+      '.sessionRow:where([data-session-reorder])',
+    );
+    const currentIndex = sidebarCss.indexOf('.currentSession {');
+    expect(glideIndex).toBeGreaterThan(-1);
+    expect(currentIndex).toBeGreaterThan(glideIndex);
+    expect(
+      declsOf('.sessionRow:where([data-session-reorder])').get('background'),
+    ).toBe('var(--session-reorder-bg, var(--sidebar-background))');
+    expect(
+      declsOf(".sessionRow:where([data-session-reorder='promoted'])").get(
+        'z-index',
+      ),
+    ).toBe('1');
+    expect(
+      declsOf('.collapsedSessionPopover').get('--session-reorder-bg'),
+    ).toBe('var(--popover)');
+    expect(sidebarCss).toContain(
+      ".detailedRow:not(.currentSession, [data-session-reorder='promoted']):has(",
+    );
+  });
+});
