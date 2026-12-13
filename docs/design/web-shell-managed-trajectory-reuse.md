@@ -304,3 +304,39 @@ Measured with S2 `cdb21027fea6` merged into this branch:
 None outstanding. Row identity landed in S2 (`cd95b7728e2`); the historical
 execution-start boundary is maintained by S2 until the server records starts
 (see Risks and limitations).
+
+## Neutral protocol package (confinement resolution, 2026-12-13)
+
+The managed-host zero-daemon ratchet (`chat-core/boundary.test.ts`) counts any
+`@qwen-code/sdk/*` value import reachable from `managed-host.tsx`. Reusing the
+daemon trajectory panel therefore introduced five daemon value-import edges
+(attribution arm: removing the S3 contribution import and array entry makes the
+guard pass 6/6; restoring reproduces the five edges). Resolution approved by the
+maintainer: a neutral single-source package `@qwen-code/sdk-protocol` owns the
+pure protocol values; the SDK keeps thin re-exports at the old paths.
+
+- Moved verbatim in four batches: ui helpers + execution/tool/hook lifecycle
+  reducers + the timing meta type; ui types + tool preview + session-agent meta
+  - shell-result wrapper; normalizer + transcript reducer + event guards + pure
+    session-PR guards + error-kind taxonomy + background-turn parsing; then the
+    web-shell consumers switch to the neutral package (tool-call content uses the
+    existing neutral shell-result wrapper).
+- Types stay single-source in the SDK; neutral modules reference them type-only
+  (erased at runtime, outside the ratchet), resolved through tsconfig `paths`
+  because the neutral package builds before the SDK in dependency order.
+- The two client-facing session-PR fetchers stay in the SDK; only pure guards
+  move.
+- Workspace links use `link:` — under `node-linker=hoisted`, `file:` deps are
+  copied honoring `files`, which snapshots a stale dist of a new package.
+- The SDK dts bundler inlines the neutral package (`--external-inlines`); the
+  `daemon/transcript` public bundle still falls back to separate `.d.ts` files
+  (the pre-existing tolerated path) because neutral type-only back-references
+  to SDK wire types cannot be inlined into that bundle.
+- The document runtime budget is re-tracked to 2,198,751 measured bytes (+2,662
+  from re-export indirection), preserving the 713/1,713-byte margins.
+- Verification at `6856baa0cf02`: root build/typecheck green; web-shell union
+  29 files 623/623; boundary 6/6 (zero edges); routed+real+S1-container E2E and
+  the daemon trajectory regression re-run (see the verification report comment).
+- Residual: the Linux unit shard 1/2 red is main-inherited (#20179 changed
+  `ci-build-cache.mjs` without updating the `hosted-process-ci.test.js`
+  source-text guard), attributed only; mobile-webkit remains CI-owned.

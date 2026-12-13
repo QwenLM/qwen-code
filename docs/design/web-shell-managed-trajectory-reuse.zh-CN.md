@@ -246,3 +246,32 @@ sessionId 键控面板，跨会话 id 不冲突）。菜单项与空态动作由
 
 无待决项。行身份已由 S2 落地（`cd95b7728e2`）；历史执行起点边界由 S2 维持
 至服务端记录起点（见风险与限制）。
+
+## 中性协议包（confinement 决议，2026-12-13）
+
+managed-host 的 zero-daemon 棘轮（`chat-core/boundary.test.ts`）把任何可从
+`managed-host.tsx` 可达的 `@qwen-code/sdk/*` 值导入计为越界。复用 daemon 轨迹
+面板因此引入 5 条 daemon value-import 边（归因臂：摘掉 S3 贡献项 import 与数组
+项后守卫 6/6 绿，还原复现 5 边）。经维护者批准的决议：中性单源包
+`@qwen-code/sdk-protocol` 持有纯协议值；SDK 旧路径留薄重导出。
+
+- 四批逐字迁移：ui helpers＋execution/tool/hook lifecycle reducers＋timing meta
+  类型；ui types＋tool preview＋session-agent meta＋shell-result 包装；
+  normalizer＋transcript reducer＋事件 guard 层＋纯 session-PR guards＋错误 kind
+  分类＋background-turn 解析；随后 web-shell 消费点改引中性包（tool-call 内容
+  改用已有中性 shell-result 包装）。
+- 类型单源留 SDK；中性模块以 type-only 反引（运行时擦除、棘轮之外），经 tsconfig
+  `paths` 解析——中性包在依赖序中先于 SDK 构建。
+- 两个面向 client 的 session-PR fetcher 留 SDK；只迁纯 guard。
+- workspace 链接用 `link:`——`node-linker=hoisted` 下 `file:` 依赖按 `files`
+  字段拷贝，会把新包的 dist 快照成陈旧副本。
+- SDK dts bundler 以 `--external-inlines` 内联中性包；`daemon/transcript` 公共
+  bundle 仍回退独立 `.d.ts`（既有容忍路径），因中性对 SDK wire 类型的 type-only
+  反引无法内联进该 bundle。
+- 文档运行时体积门 re-track 到实测 2,198,751 字节（重导出间接 +2,662），保留
+  713/1,713 字节余量。
+- `6856baa0cf02` 验证：整仓 build/typecheck 绿；web-shell 并集 29 文件 623/623；
+  boundary 6/6（零边）；路由+真实+S1 容器 E2E 与 daemon 轨迹回归复跑（见验证
+  报告评论）。
+- 残余：Linux unit shard 1/2 红为 main 继承（#20179 改 `ci-build-cache.mjs`
+  未同步 `hosted-process-ci.test.js` 源码文本守卫），只归因；mobile-webkit 归 CI。
