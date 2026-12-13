@@ -24,7 +24,16 @@
 // pnpm-workspace.yaml"), so these tests read `package.json` only.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -611,4 +620,133 @@ describe('desktop_shell CI job — the crate path agrees with itself', () => {
       "${{ steps.filter.outputs.changed == 'true' && runner.os == 'Linux' }}",
     );
   });
+
+  it('notarizes, staples, and verifies the macOS DMG after app signature verification and before artifact collection', () => {
+    const { steps } = release.jobs.build;
+    const verifyApp = steps.find(
+      (step) => step.name === 'Verify macOS signature',
+    );
+    const notarizeDmg = steps.find(
+      (step) => step.name === 'Notarize, staple, and verify macOS DMG',
+    );
+    const collect = steps.find((step) => step.name === 'Collect artifacts');
+    expect(verifyApp).toBeDefined();
+    expect(notarizeDmg).toBeDefined();
+    expect(collect).toBeDefined();
+    expect(notarizeDmg.if).toBe(verifyApp.if);
+    expect(notarizeDmg.run).toContain('.github/scripts/notarize-macos-dmg.sh');
+    expect(steps.indexOf(verifyApp)).toBeLessThan(steps.indexOf(notarizeDmg));
+    expect(steps.indexOf(notarizeDmg)).toBeLessThan(steps.indexOf(collect));
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'notarize-macos-dmg.sh submits, staples, and Gatekeeper-verifies the DMG and dumps the notary log on rejection',
+    () => {
+      const work = mkdtempSync(join(tmpdir(), 'qwen-notarize-dmg-'));
+      try {
+        const binDir = join(work, 'bin');
+        const dmgDir = join(work, 'dmg');
+        const logFile = join(work, 'calls.log');
+        const keyFile = join(work, 'AuthKey_TEST.p8');
+        const dmgFile = join(dmgDir, 'Qwen Code Desktop_0.29.10_aarch64.dmg');
+        mkdirSync(binDir, { recursive: true });
+        mkdirSync(dmgDir, { recursive: true });
+        writeFileSync(keyFile, 'FAKE-KEY');
+        writeFileSync(dmgFile, 'FAKE-DMG');
+
+        const stub = (name, body) => {
+          const p = join(binDir, name);
+          writeFileSync(p, `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`);
+          chmodSync(p, 0o755);
+        };
+        stub(
+          'xcrun',
+          `echo "xcrun $*" >> "$STUB_LOG"
+if [ "$1" = "notarytool" ] && [ "$2" = "submit" ]; then
+  printf '{"id":"sub-123","status":"%s"}\\n' "$STUB_STATUS"
+  exit "\${STUB_SUBMIT_EXIT:-0}"
+fi
+if [ "$1" = "notarytool" ] && [ "$2" = "log" ]; then
+  echo "notary-log-details-for-$3"
+  exit 0
+fi`,
+        );
+        stub('codesign', 'echo "codesign $*" >> "$STUB_LOG"');
+        stub('spctl', 'echo "spctl $*" >> "$STUB_LOG"');
+
+        const script = join(
+          root,
+          '.github',
+          'scripts',
+          'notarize-macos-dmg.sh',
+        );
+        const baseEnv = {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          APPLE_API_KEY_PATH: keyFile,
+          APPLE_API_KEY: 'KEYID123',
+          APPLE_API_ISSUER: 'ISSUER456',
+          STUB_LOG: logFile,
+        };
+
+        const ok = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'Accepted' },
+        });
+        expect(ok.status, ok.stderr).toBe(0);
+        const okCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(okCalls).toEqual([
+          `xcrun notarytool submit ${dmgFile} --key ${keyFile} --key-id KEYID123 --issuer ISSUER456 --wait --timeout 20m --output-format json`,
+          `xcrun stapler staple ${dmgFile}`,
+          `codesign --verify --strict --verbose=2 ${dmgFile}`,
+          `xcrun stapler validate ${dmgFile}`,
+          `spctl --assess --type open --context context:primary-signature --verbose=2 ${dmgFile}`,
+        ]);
+
+        writeFileSync(logFile, '');
+        const bad = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'Invalid' },
+        });
+        expect(bad.status).not.toBe(0);
+        expect(bad.stderr).toContain('notary-log-details-for-sub-123');
+        const badCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(badCalls.some((c) => c.startsWith('xcrun stapler staple'))).toBe(
+          false,
+        );
+        expect(
+          badCalls.some((c) => c.startsWith('xcrun notarytool log sub-123')),
+        ).toBe(true);
+
+        // `In Progress` is a documented status, and it contains a space: the
+        // submission id must survive it or the fetched log names nothing.
+        writeFileSync(logFile, '');
+        const pending = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'In Progress' },
+        });
+        expect(pending.status).not.toBe(0);
+        expect(pending.stderr).toContain('status=In Progress, id=sub-123');
+        const pendingCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(
+          pendingCalls.some((c) =>
+            c.startsWith('xcrun notarytool log sub-123'),
+          ),
+        ).toBe(true);
+
+        writeFileSync(logFile, '');
+        const submitFailed = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'Accepted', STUB_SUBMIT_EXIT: '1' },
+        });
+        expect(submitFailed.status).not.toBe(0);
+        const submitCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(
+          submitCalls.some((c) => c.startsWith('xcrun stapler staple')),
+        ).toBe(false);
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    },
+  );
 });

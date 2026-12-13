@@ -2266,7 +2266,9 @@ describe('CSS contracts for streaming table and landscape fullscreen', () => {
     expect(normalFullscreenDecls['padding-right']).toBe(
       'env(safe-area-inset-right, 0px)',
     );
-    expect(normalFullscreenDecls['max-height']).toContain('100dvh');
+    expect(normalFullscreenDecls['max-height']).toBe(
+      'calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px))',
+    );
 
     // No dead --table-column-max-width custom property left in EnhancedMarkdownTable.module.css
     const deadMaxWidthProps: string[] = [];
