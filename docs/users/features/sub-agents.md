@@ -412,7 +412,7 @@ disallowedTools:
 
 If both `tools` and `disallowedTools` are set, the allowlist is applied first, then the blocklist removes from that set.
 
-**MCP tools** follow the same rules. If a subagent has no `tools` list, it inherits all MCP tools from the parent session. If a subagent has an explicit `tools` list, it only gets MCP tools that are explicitly named in that list.
+**MCP tools** follow the same access rules. A fresh built-in `general-purpose` worker can [discover deferred MCP tools on demand](context-cost.md#when-a-fresh-subagent-starts-with-a-large-prompt) in `direct` mode. Custom subagents that omit `tools` or use `tools: ["*"]` still receive the inherited MCP schemas up front. With an explicit allowlist, only the named MCP tools are available.
 
 The `disallowedTools` field supports MCP server-level patterns:
 
