@@ -35,7 +35,11 @@ not touch UI files (`App.tsx`, `ArtifactPanel.tsx`, `ManagedSessionsPage.tsx`,
    `HarnessEventProjector.java`).** Harness source events become public events.
    Tool events keep only an allowlist of scalars (`kind`, `toolCallId`,
    `callId`, `title`, `titleIsMachine`, `status`, `name`, `sourceSequence`,
-   `itemId`). **`_meta.timing` and `_meta.usage` telemetry frames are not
+   `itemId`) plus one bounded exception: `todoSnapshot` — model-authored free
+   text copied only for a committed `todo_write` completion whose snapshot
+   fits 16 KiB (`safeToolData`, pinned by
+   `HarnessEventProjectorTest.forwardsOnlyBoundedCommittedTodoSnapshots`).
+   **`_meta.timing` and `_meta.usage` telemetry frames are not
    retained**; `turn.completed` keeps only `stopReason`. The transcript
    therefore carries no per-request timing or per-round tokens.
 3. **Durable bounded projections (persistence).**
@@ -48,18 +52,29 @@ not touch UI files (`App.tsx`, `ArtifactPanel.tsx`, `ManagedSessionsPage.tsx`,
      `requestedAt`, admission/execution/delivery states, and
      `measurements.executionDurationMs` (executor-measured, string-encoded
      int64, nullable). Coverage envelope: `availability`, `coverageReasons`,
-     `coverageStartSequence`, `coveredThroughSequence`, `measurementStartSequence`.
+     `coverageStartSequence`, `coveredThroughSequence`, `startedAt`.
+     (`measurementStartSequence` exists only on the statistics response, not
+     on the activity pages.)
 4. **Read routes (all tenant+actor gated by `requireReadableSession`).**
    - `POST /api/agent/web-shell/v1/transcript/query` — backward page of
      materialized items + their turn events; **limit 1..100 items**, 8 MiB per
      page; returns `olderCursor`, `hasMore`, `coveredSequence`. Stale cursor →
      `400 invalid_message_cursor`; unprojected tail → `503
-message_projection_pending`; replay-floor expiry → `ReplayCursorExpired`.
-   - `POST /api/agent/web-shell/v1/events/stream` — SSE after a sequence;
-     resync required frame when the replay floor passed the cursor.
-   - `POST /api/agent/web-shell/v1/session-activity-stats/query` and the
-     activity list (`kind: 'tools' | 'files' | 'skills'`, limit ≤ 100, opaque
-     cursor) — newest-first invocation facts with the coverage envelope.
+message_projection_pending`; projection generation moved under the
+     cursor → `409 message_projection_changed`. Replay-floor expiry
+     (`ReplayCursorExpired`) is never raised by this route.
+   - `POST /api/agent/web-shell/v1/events/stream` — SSE after a sequence; a
+     cursor below the replay floor raises `ReplayCursorExpired`
+     (`ManagedAgentService.replayableEvents`, caught in the SSE loop), which
+     surfaces as the resync-required frame.
+   - `POST /api/agent/web-shell/v1/session-activity-stats/query` — the
+     activity statistics aggregate (`ManagedDiagnosticActivityStats`:
+     coverage envelope + `statistics`, the only response carrying
+     `measurementStartSequence`); not the per-call page.
+   - `POST /api/agent/web-shell/v1/session-activity/query` — the per-call
+     page (`kind: 'tools' | 'files' | 'skills'`, limit ≤ 100, opaque cursor):
+     newest-first invocation facts with `functionCallId`, `measurements`,
+     `hasMore`/`nextCursor`, and the coverage envelope.
    - `POST /api/agent/web-shell/v1/session-stats/query` — the latest model
      statistics snapshot (`ManagedDiagnosticStats`).
 5. **TS provider (`java-managed-agent-provider.ts`).** `getTranscript` projects
@@ -146,33 +161,54 @@ sequence the live stream resumes after.
   `tool_call_update` (`completed`/`failed`/`cancelled`). `tool_result_updated`,
   `user_shell`, lifecycle and context events produce no block frames (result
   text is S6's surface; shell is S8's; turn boundaries derive from user rows).
+- **Attachment-only prompts still open their turn.** When any image/resource
+  block is present, the server stores the raw normalized input as
+  `attributes.inputAttachments` and the TS projector hands that array over
+  verbatim as the prompt — an image-only or file-only prompt therefore carries
+  no text block. For a prompt with no text block the adapter emits one label
+  frame per recorded attachment (`[image]`; `[file: <name>]` decoded from the
+  `managed-input:///` resource URI, or `[file]` when the name is absent or
+  undecodable), each with its own positional segment. Labels name recorded
+  attachments; they never invent prompt text. When a prompt mixes text and
+  attachments, the text blocks stay authoritative and no labels are emitted.
 - **Row identity**: text frames stamp `_meta['qwen.session.recordId']` from
   the materialized `itemId` and `_meta.qwenTranscript` with
-  `segmentId = contentPartId` (falling back to `itemId`) and
-  `sourceRecordIds = [itemId]`, mirroring the daemon's record/segment stamps.
-  The reducer merges deltas only within a segment and the trajectory keys
-  rows by `segmentId ?? sourceRecordIds[0] ?? block.id`, so prepending older
-  pages keeps row keys — and selection/collapse state — stable. Prompt blocks
-  of one accepted message share the record id with per-block segments, which
-  the reducer merges into one user row with newline separation. Tool rows are
-  keyed by `toolCallId` and need no stamp.
+  `sourceRecordIds = [itemId]`. The segment depends on the frame kind:
+  assistant/thought deltas use `segmentId = contentPartId` (falling back to
+  `itemId` — materialized history items carry no `contentPartId`), while
+  prompt blocks of one accepted message use positional segments
+  `${itemId}#${index}` (the projector never gives prompt blocks a
+  `contentPartId`). The trajectory keys rows by
+  `segmentId ?? sourceRecordIds[0] ?? block.id`, so prepending older pages
+  keeps row keys — and selection/collapse state — stable. The reducer's merge
+  predicate (`canMergeTextDelta`) normally requires the same segment, but
+  deliberately skips the segment check when both sides are recorded user
+  blocks (non-empty `sourceRecordIds` on both) and inserts a `\n` separator
+  when the segments differ — that cross-segment merge is exactly what folds
+  one accepted prompt's per-block segments into a single user row with newline
+  separation. Tool rows are keyed by `toolCallId` and need no stamp.
 - **Tool timing frames**: when `toolTiming` is available, walks
   `diagnostics.listActivity('tools')` newest-first within a bounded page budget
   (default 4 pages × 100) to cover the page's `toolCallId`s, joins on
   `functionCallId`, and emits `_meta.timing` frames
   (`kind: 'tool'`, `callId`, `durationMs`, `toolStatus`, `toolName`) only when
   `measurements.availability === 'available'` and `executionDurationMs` parses
-  to a finite non-negative integer. Frames are inserted after the tool's last
+  to a finite non-negative integer. The walk stops once every call has been
+  _seen_ in the activity pages, measurable or not — a pending, denied or
+  out-of-scope call cannot acquire a measurement on an older page, so it must
+  not spend the remaining budget. Frames are inserted after the tool's last
   event in the page; `buildTrajectory` pairs them to tool rows by `callId`.
   `startedAt` is never derived. Activity read failures degrade to "no timing
   frames" — the transcript page itself stays complete and is never marked
   `partial` because of a diagnostics failure.
 - **No request timing or usage frames** (boundary above).
 - Error mapping reuses the window hook's existing failure semantics:
-  `invalid_message_cursor`, replay-floor expiry (`cursor_expired`), and
-  `message_projection_changed` (the projection version moved under the
-  cursor) are rethrown with `body.code = 'invalid_transcript_cursor'`
-  (→ `expired`, return to latest); `message_projection_pending` with
+  `invalid_message_cursor` and `message_projection_changed` (the projection
+  version moved under the cursor) are rethrown with
+  `body.code = 'invalid_transcript_cursor'` (→ `expired`, return to latest);
+  `cursor_expired` is mapped the same way defensively, although the transcript
+  route itself never raises it (replay-floor expiry belongs to
+  `/events/stream`). `message_projection_pending` is rethrown with
   `body.code = 'transcript_projection_pending'` (→ `unreadable`, retryable).
   Other errors propagate unchanged.
 
@@ -192,6 +228,16 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   `executionDurationMs` from the measurement). Frames that would violate
   `endedAt ≥ startedAt` are dropped, never adjusted. Without a measurement the
   overlay settles through the window refresh S3 triggers on `onTurnSettled`.
+  A failed settlement read degrades the same way: no ended frames, the feed
+  stays alive, and `onTurnSettled` still fires. Observed starts are consumed
+  when a turn settles regardless of the read outcome — a call completed in
+  this feed is not completed again by a well-formed stream, and retaining
+  starts across failed reads would leak one entry per call.
+- The feed links the caller's `request.signal`: aborting it aborts the SSE
+  subscription and ends the feed; an already-aborted signal refuses the
+  subscription. `onAlive` is forwarded to `subscribeEvents` verbatim.
+  Concurrent `next()` calls are legal (a FIFO waiter queue keeps every caller
+  reachable).
 - `stream_gap` → `state_resync_required` (the live store invalidates; S3
   reloads the transcript and resumes after `coveredSequence`). The provider
   also projects `stream.reconciled` (Harness recovery retracted earlier
@@ -213,7 +259,10 @@ readManagedTrajectoryToolCoverage(provider, sessionId, request): Promise<Managed
 - Tool coverage returns the activity envelope's coverage fields
   (`availability`, `coverageReasons`, `coverageStartSequence`,
   `coveredThroughSequence`, `startedAt`) from a bounded `limit: 1` read, so S3
-  can name what the timing column does not cover.
+  can name what the timing column does not cover. `undefined` when the
+  provider has no activity list, the read fails, or the answer is not a tools
+  page — the same degradation the sibling reads apply; a failed coverage read
+  never fails the panel.
 - Session-level model statistics are deliberately not carried here. They are
   a session aggregate with no turn identity, so they cannot be attributed to
   trajectory rows; the usage panel reads `diagnostics.getStatistics` itself.
@@ -223,9 +272,11 @@ readManagedTrajectoryToolCoverage(provider, sessionId, request): Promise<Managed
 - Every read goes through `ManagedAgentProvider`'s authenticated transport;
   tenant/actor authorization stays server-side (`requireReadableSession` on
   each route). The adapter adds no routes and no credential handling.
-- Tool payloads are already server-side allowlisted scalars; the adapter
-  carries no raw tool arguments or results. Anything it does carry passes the
-  SDK normalizer's existing redaction boundary.
+- Tool events are server-side allowlisted: scalars plus the bounded
+  `todoSnapshot` exception (committed `todo_write`, ≤16 KiB of model-authored
+  text). The adapter's frames copy only `toolCallId`, `toolName`, `title`, and
+  status — no raw tool arguments, results, or todo snapshots. Anything it does
+  carry passes the SDK normalizer's existing redaction boundary.
 - Statistics and activity reads are bounded server-side projections (≤20
   samples, ≤100 items/page, byte budgets); the adapter adds its own page
   budgets on top.

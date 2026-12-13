@@ -35,6 +35,7 @@ import {
 const SESS = '11111111-1111-4111-8111-111111111111';
 const RESYNC_SESS = '22222222-2222-4222-8222-222222222222';
 const RECONCILE_SESS = '33333333-3333-4333-8333-333333333333';
+const ATTACH_SESS = '44444444-4444-4444-8444-444444444444';
 const PREFIX = '/api/agent/web-shell/v1';
 const TENANT = 'tenant-1';
 const REQUEST = { clientId: 'real-link-client' };
@@ -143,6 +144,42 @@ const olderPage = {
   olderCursor: null,
 };
 
+// An attachment-only prompt: materializeInput creates no input_text part for
+// image/resource blocks and stores the raw normalized input as
+// attributes.inputAttachments, which projectJavaAgentItem hands over verbatim.
+const attachPage = {
+  items: [
+    item({
+      itemId: 'umsg_20',
+      turnId: 'turn-20',
+      type: 'message',
+      role: 'user',
+      content: [],
+      attributes: {
+        inputAttachments: [
+          { type: 'image', data: 'aGk=', mimeType: 'image/png' },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'managed-input:///notes.md',
+              mimeType: 'text/markdown',
+              text: 'file body',
+            },
+          },
+        ],
+      },
+      firstSequence: 20,
+      lastSequence: 20,
+    }),
+    assistantItem('turn-20', 22, 'attachment answer'),
+  ],
+  events: [],
+  coveredSequence: 22,
+  lastSequence: 22,
+  hasMore: false,
+  olderCursor: null,
+};
+
 const invocation = (callId: string, durationMs: string) => ({
   invocationId: `inv-${callId}`,
   assistantMessageId: 'msg-1',
@@ -184,65 +221,6 @@ const activityPage = {
   items: [invocation('call-1', '1234'), invocation('call-2', '77')],
   hasMore: false,
   nextCursor: null,
-};
-
-const bucket = (total: number) => ({
-  requests: { total, success: total, error: 0, cancelled: 0, interrupted: 0 },
-  tokens: { prompt: 100, candidates: 20, total: 120, cached: 40, thoughts: 5 },
-  usageKnown: {
-    prompt: 100,
-    candidates: 20,
-    total: 120,
-    cached: 40,
-    thoughts: 5,
-  },
-  latencyMs: 900,
-  timing: {
-    ttftCount: total,
-    totalTtftMs: 120,
-    generationCount: total,
-    totalGenerationMs: 700,
-    throughputOutputTokens: 20,
-  },
-  failures: { http: 0, transport: 0, timeout: 0, other: 0 },
-  backoffRetries: 0,
-});
-
-const stats = {
-  schemaVersion: 1,
-  sessionId: SESS,
-  readRevision: '9',
-  availability: 'available',
-  coverageReasons: [],
-  sourceSequence: '9',
-  statistics: {
-    version: 1,
-    snapshotRevision: 4,
-    observedAt: 1_004,
-    coverage: { gaps: [] },
-    totals: bucket(2),
-    sources: { main: bucket(2), hook: bucket(0), compression: bucket(0) },
-    models: [],
-    overflow: bucket(0),
-    recent: [
-      {
-        executionId: 'exec-1',
-        source: 'main',
-        modelKey: 'k',
-        at: 1_003,
-        outcome: 'success',
-        durationMs: 450,
-        ttftMs: 60,
-        generationMs: 390,
-        outputTokens: 20,
-        failureKind: null,
-        statusCode: null,
-        backoffRetryOrdinal: 0,
-      },
-    ],
-    modelBreakdownOmitted: false,
-    samplesTruncated: false,
-  },
 };
 
 const liveEvent = (sequence: number, status: string) => ({
@@ -321,15 +299,15 @@ describe('managed trajectory real link', () => {
             });
             return;
           }
+          if (parsed.sessionId === ATTACH_SESS) {
+            json(200, attachPage);
+            return;
+          }
           json(200, parsed.cursor === 'older-page' ? olderPage : latestPage);
           return;
         }
         if (url === `${PREFIX}/session-activity/query`) {
           json(200, activityPage);
-          return;
-        }
-        if (url === `${PREFIX}/session-stats/query`) {
-          json(200, stats);
           return;
         }
         if (url === `${PREFIX}/events/stream`) {
@@ -500,10 +478,31 @@ describe('managed trajectory real link', () => {
     );
     expect(entry?.status).toBe('success');
     expect(
-      entry?.event.phase === 'ended' && entry.event.executionDurationMs,
+      entry?.event.phase === 'ended' &&
+        entry.event.executionStatus !== 'not_started' &&
+        entry.event.executionDurationMs,
     ).toBe(77);
     expect(snapshot.requests.entries.size).toBe(0);
   }, 10_000);
+
+  it('opens the turn for an attachment-only prompt through the real projector', async () => {
+    const client = createManagedTrajectoryTranscriptClient(
+      provider(),
+      REQUEST,
+      { toolTiming: false },
+    );
+    const page = await client.getSessionTranscriptPage(ATTACH_SESS, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    expect(trajectory.rows.map((row) => row.kind)).toEqual(['user', 'message']);
+    const user = trajectory.rows[0];
+    expect(user?.kind === 'user' && user.block.text).toBe(
+      '[image]\n[file: notes.md]',
+    );
+    expect(trajectory.turns).toHaveLength(1);
+    expect(trajectory.rows[1]?.turnIndex).toBe(user?.turnIndex);
+  }, 5_000);
 
   it('invalidates the store on a resync frame', async () => {
     const feed = createManagedTrajectoryLiveFeed(provider(), RESYNC_SESS, {
