@@ -4177,6 +4177,8 @@ export const ZH: Messages = {
   'trajectory.turnPartial': (v) => `第 ${v?.index ?? 0} 轮（接上文）`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} 次请求 · ${v?.tools ?? 0} 次工具 · 主模型累计 ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} 次工具 · 主模型累计 ${v?.duration ?? ''}`,
   'trajectory.request': '模型请求',
   'trajectory.requestFailed': '请求失败',
   'trajectory.toolFailed': '工具失败',

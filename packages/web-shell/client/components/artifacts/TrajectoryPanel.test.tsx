@@ -3461,3 +3461,38 @@ it('refreshRevision re-reads the window when idle and defers while loading', asy
   await act(async () => {});
   expect(loadPage.mock.calls.length).toBeGreaterThan(baseline);
 });
+
+it('renders turn header and detail steps as not recorded without request records', async () => {
+  const loadPage = vi.fn(async () =>
+    page([
+      userText('Read note.txt', 'rec-1'),
+      toolCall('call-1', 'read_file', 'Read note.txt', 'rec-2'),
+    ]),
+  );
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <TrajectoryLiveContext.Provider value={null}>
+          <TrajectoryPanel
+            loadPage={loadPage}
+            requestRecordsAvailable={false}
+          />
+        </TrajectoryLiveContext.Provider>
+      </I18nProvider>,
+    );
+  });
+  await act(async () => {});
+  const header = container.querySelector('[class*="turnHeader"]');
+  expect(header?.textContent).toContain('—');
+  expect(header?.textContent).not.toContain('0 requests');
+  await act(async () => {
+    (header as HTMLElement).click();
+  });
+  await act(async () => {});
+  expect(container.textContent).toContain('Steps—');
+  expect(container.textContent).not.toContain('Steps0');
+});

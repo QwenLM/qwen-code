@@ -33,8 +33,7 @@
       "require": "./dist/daemon/transports.cjs"
     },
     "./daemon/types": {
-      "types": "./dist/daemon/types.d.ts",
-      "import": "./dist/daemon/types.js"
+      "types": "./dist/daemon/types.d.ts"
     },
     "./daemon/transcript": {
       "types": "./dist/daemon/transcript.d.ts",

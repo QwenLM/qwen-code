@@ -1558,6 +1558,7 @@ export function TrajectoryPanel({
   const inspectorHidden = inspectorRow && !inspectorTurn;
   const detail = selectedExecution ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       key={selectedExecution.key}
       presentation={detailPresentation}
       execution={selectedExecution}
@@ -1581,6 +1582,7 @@ export function TrajectoryPanel({
     inspectorSelection !== undefined &&
     inspectorSelection.loader === loadPage ? (
     <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
       presentation={detailPresentation}
       row={inspectorRow}
       turn={inspectorTurn}
@@ -1874,6 +1876,7 @@ export function TrajectoryPanel({
                         >
                           {entry.kind === 'turn' ? (
                             <TurnHeaderRow
+                              requestRecordsAvailable={requestRecordsAvailable}
                               turn={entry.turn}
                               prompt={
                                 entry.turn.userRowKey
@@ -1992,6 +1995,7 @@ function TurnHeaderRow({
   onToggle,
   selected,
   onSelect,
+  requestRecordsAvailable,
 }: {
   turn: TrajectoryTurn;
   prompt?: TrajectoryRow;
@@ -2000,6 +2004,7 @@ function TurnHeaderRow({
   onToggle: () => void;
   selected: boolean;
   onSelect: () => void;
+  requestRecordsAvailable?: boolean;
 }) {
   const { t } = useI18n();
   // A click selects the turn and opens its details, as on every other row,
@@ -2038,12 +2043,17 @@ function TurnHeaderRow({
         </span>
       )}
       <span className={styles.turnSummary}>
-        {t('trajectory.turnSummary', {
-          requests: turn.requestCount,
-          tools: turn.toolCount,
-          duration:
-            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
-        })}
+        {requestRecordsAvailable === false
+          ? t('trajectory.turnSummaryNoRequests', {
+              tools: turn.toolCount,
+              duration: '—',
+            })
+          : t('trajectory.turnSummary', {
+              requests: turn.requestCount,
+              tools: turn.toolCount,
+              duration:
+                turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
+            })}
       </span>
     </div>
   );
