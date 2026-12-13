@@ -232,6 +232,21 @@ describe('qwen hooks remove', () => {
     expect(out).toContain('still defined in system settings');
   });
 
+  it('does not report a workspace name entry when removing a user hook', () => {
+    const key = keyOf('echo user-named');
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo user-named', { name: 'shared-guard' }),
+      ]),
+    });
+    fixture.writeWorkspace({ hooks: { disabled: ['shared-guard'] } });
+    handleRemove({ target: key });
+    expect(state.out.join('\n')).not.toContain('Kept the name entry');
+    expect(
+      (fixture.readWorkspace()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual(['shared-guard']);
+  });
+
   it('reports a post-write readback failure after the definition was saved', () => {
     const key = keyOf('echo drop');
     const proto = Object.getPrototypeOf(loadSettings()) as {

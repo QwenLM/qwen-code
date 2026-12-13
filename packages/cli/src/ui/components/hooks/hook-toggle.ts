@@ -45,8 +45,15 @@ function isRunnableExtensionHook(cfg: HookConfig): boolean {
   }
 }
 
+/**
+ * Runtime extension/session identities, or `undefined` when there is no Config
+ * to enumerate them from. The distinction is load-bearing: an empty array is a
+ * completed enumeration and lets a shared name alias be pruned, while
+ * `undefined` means the alias may still disable a hook nobody can see.
+ */
 export function nonSettingsHookTargets(config: Config | undefined) {
-  const hookSystem = config?.getHookSystem();
+  if (!config) return undefined;
+  const hookSystem = config.getHookSystem();
   const registryHooks =
     hookSystem
       ?.getRegistry?.()
@@ -171,15 +178,17 @@ export async function toggleHookFromDialog(
           ? 'workspace'
           : 'user';
     persisted = true;
-    // With every hook paused there is no HookSystem to reload and the switch is
-    // only read at session init, so report the persisted state rather than
-    // failing a reload that cannot succeed.
-    if (settings.merged.disableAllHooks === true) {
-      return t('All hooks are disabled by disableAllHooks.');
-    }
-    if (config) {
+    const allDisabled = settings.merged.disableAllHooks === true;
+    // With no HookSystem and every hook paused there is nothing to reload and
+    // the switch is only read at session init. An active HookSystem must still
+    // reload, or its registry keeps a stale disabled list that runs again as
+    // soon as the all-hooks switch is cleared.
+    if (config && !(allDisabled && !config.getHookSystem())) {
       const reloadError = await reloadHooksFromSettings(config, settings, true);
       if (reloadError) throw reloadError;
+    }
+    if (allDisabled) {
+      return t('All hooks are disabled by disableAllHooks.');
     }
     if (!disabled) {
       if (target.configDisabled) {

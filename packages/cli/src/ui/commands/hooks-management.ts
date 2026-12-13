@@ -13,6 +13,7 @@ import {
   HookSettingsReadbackError,
   addDisabledEntry,
   collectManagedHooks,
+  disabledCleanupScopes,
   isWorkspaceEffective,
   ownDisabledHookEntries,
   readDisabledEntries,
@@ -287,7 +288,7 @@ export async function runHooksManagementSubcommand(
   const additionalTargets = nonSettingsHookTargets(
     context.services.config ?? undefined,
   );
-  const allCandidates = [...candidates, ...additionalTargets];
+  const allCandidates = [...candidates, ...(additionalTargets ?? [])];
 
   try {
     if (request.action === 'remove') {
@@ -377,17 +378,17 @@ export async function runHooksManagementSubcommand(
         },
         additionalTargets,
       );
+      const removedName = hook.name;
       if (
-        hook.name !== undefined &&
-        hook.name !== '' &&
-        (readDisabledEntries(settings, SettingScope.User).includes(hook.name) ||
-          readDisabledEntries(settings, SettingScope.Workspace).includes(
-            hook.name,
-          ))
+        removedName !== undefined &&
+        removedName !== '' &&
+        disabledCleanupScopes(settings, hook.scope).some((scope) =>
+          readDisabledEntries(settings, scope).includes(removedName),
+        )
       ) {
         summary += `\n${t(
           'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.',
-          { name: sanitizeText(hook.name) },
+          { name: sanitizeText(removedName) },
         )}`;
       }
       if (
@@ -417,16 +418,21 @@ export async function runHooksManagementSubcommand(
           return message(t('No broken hooks found.'));
         }
         const disabledNow = readDisabledEntries(settings, scope);
-        const alreadyDisabled = new Set(
-          brokenHooks
-            .filter((hook) =>
-              ownDisabledHookEntries(hook).some((entry) =>
-                disabledNow.includes(entry),
-              ),
-            )
-            .map((hook) => hook.key),
-        );
-        const added = brokenKeys.filter((key) => !alreadyDisabled.has(key));
+        // Decide per row, not per key: a same-key sibling disabled by its own
+        // name does not disable this row, and only the keys actually added are
+        // written and reported.
+        const added = [
+          ...new Set(
+            brokenHooks
+              .filter(
+                (hook) =>
+                  !ownDisabledHookEntries(hook).some((entry) =>
+                    disabledNow.includes(entry),
+                  ),
+              )
+              .map((hook) => hook.key),
+          ),
+        ];
         if (added.length === 0) {
           return message(
             t(
@@ -436,7 +442,7 @@ export async function runHooksManagementSubcommand(
           );
         }
         let entries = readRawDisabledEntries(settings, scope);
-        for (const key of brokenKeys) {
+        for (const key of added) {
           entries = addDisabledEntry(entries, key);
         }
         summary =
@@ -458,10 +464,15 @@ export async function runHooksManagementSubcommand(
         if ('error' in picked) return message(picked.error, true);
         const resolved = resolveTarget(picked.target, hooks);
         if ('error' in resolved) return message(resolved.error, true);
+        const disabledNow = readDisabledEntries(settings, scope);
         if (
-          ownDisabledHookEntries(resolved.hook).some((entry) =>
-            readDisabledEntries(settings, scope).includes(entry),
-          )
+          hooks
+            .filter((candidate) => candidate.key === resolved.hook.key)
+            .every((candidate) =>
+              ownDisabledHookEntries(candidate).some((entry) =>
+                disabledNow.includes(entry),
+              ),
+            )
         ) {
           return message(
             t('Already disabled in user settings: {{key}}.', {
@@ -500,7 +511,11 @@ export async function runHooksManagementSubcommand(
         const resolved = resolveTarget(picked.target, hooks);
         if ('error' in resolved) return message(resolved.error, true);
         const hook = resolved.hook;
-        const removable = removableDisabledHookEntries(allCandidates, hook);
+        const removable = removableDisabledHookEntries(
+          allCandidates,
+          hook,
+          additionalTargets !== undefined,
+        );
         const wasDisabled = scopesStillDisabling(settings, hook).length > 0;
         // A workspace entry can disable this project hook too, so enabling
         // clears every effective writable scope, exactly like the dialog. A
@@ -547,6 +562,10 @@ export async function runHooksManagementSubcommand(
                   scopes: changedScopes.map(scopeName).join(', '),
                 })} ${remainingMessage}`
               : remainingMessage;
+        } else if (hook.disabledByConfig) {
+          summary = t('Changed hooks.disabled in {{scopes}} settings.', {
+            scopes: changedScopes.map(scopeName).join(', '),
+          });
         } else {
           summary = t('Hook enabled in {{scopes}} settings.', {
             scopes: changedScopes.map(scopeName).join(', '),

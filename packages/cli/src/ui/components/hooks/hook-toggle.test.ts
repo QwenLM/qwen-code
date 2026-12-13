@@ -96,6 +96,30 @@ describe('toggleHookFromDialog', () => {
     expect(disabledOf(fixture.readUser())).toEqual([key]);
   });
 
+  it('still reloads an active hook system when every hook is paused', async () => {
+    fixture.writeUser({
+      disableAllHooks: true,
+      hooks: hookBlock('Stop', [commandHook('echo user', { name: 'named' })]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const active = {
+      ...config(),
+      getDisableAllHooks: () => true,
+    } as unknown as Config;
+    const notice = await toggleHookFromDialog(active, settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toBe('All hooks are disabled by disableAllHooks.');
+    // Skipping the reload here would leave the registry holding the stale
+    // disabled list, which runs again once the all-hooks switch is cleared.
+    expect(reload).toHaveBeenCalledOnce();
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+
   it('reports a persisted write when scope readback fails', async () => {
     const readback = vi
       .spyOn(settings, 'reloadScopesFromDiskAtomically')

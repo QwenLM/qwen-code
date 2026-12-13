@@ -134,7 +134,17 @@ describe('/hooks management subcommands', () => {
       skipLoadEnvironment: true,
       workspaceTrusted: true,
     });
-    const result = await run('remove drop-name --scope user');
+    const ctx = context();
+    // A completed enumeration with no runtime hooks: the orphaned name alias
+    // is safe to prune. Without a Config the command must keep it instead.
+    ctx.services.config = {
+      getHookSystem: () => undefined,
+      getExtensions: () => [],
+    } as unknown as Config;
+    const request = parseHooksManagementRequest(
+      'remove drop-name --scope user',
+    )!;
+    const result = await runHooksManagementSubcommand(ctx, request, reload);
     expect(result).toMatchObject({ type: 'message', messageType: 'info' });
     expect((result as { content: string }).content).toContain(
       'Hook definitions reloaded',
@@ -779,5 +789,79 @@ describe('/hooks management subcommands', () => {
     );
     expect(fixture.readUser()).toEqual(before);
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('disable --broken writes the key when a same-key sibling is disabled only by name', async () => {
+    const key = keyOf('/Deps/dev/no-tool');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('/Deps/dev/no-tool', { name: 'a' }),
+          commandHook('/Deps/dev/no-tool', { name: 'b' }),
+        ]),
+        disabled: ['a'],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const result = (await run('disable --broken')) as { content: string };
+    expect(result.content).toContain('Disabled 1 broken hook(s)');
+    expect(disabledOf(fixture.readUser())).toEqual(['a', key]);
+  });
+
+  it('enable reports a definition-level disable instead of claiming an enable', async () => {
+    const off = { ...commandHook('echo off'), enabled: false };
+    const key = computeHookKey(
+      off as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      hooks: { ...hookBlock('PreToolUse', [off]), disabled: [key] },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const result = (await run(`enable ${JSON.stringify(key)}`)) as {
+      content: string;
+    };
+    expect(result.content).toContain(
+      'Changed hooks.disabled in user settings.',
+    );
+    expect(result.content).not.toContain('Hook enabled in');
+    expect(result.content).toContain('"enabled": false');
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
+
+  it('keeps a name alias when no Config can enumerate the runtime hooks', async () => {
+    const removed = commandHook('echo drop', { name: 'drop-name' });
+    const key = computeHookKey(
+      removed as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [removed]),
+        disabled: [key, 'drop-name'],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const ctx = context();
+    ctx.services.config = null;
+    const request = parseHooksManagementRequest(
+      `remove ${JSON.stringify(key)} --scope user`,
+    )!;
+    const result = await runHooksManagementSubcommand(ctx, request, reload);
+    expect((result as { content: string }).content).toContain(
+      'Kept the name entry',
+    );
+    expect(disabledOf(fixture.readUser())).toEqual(['drop-name']);
   });
 });

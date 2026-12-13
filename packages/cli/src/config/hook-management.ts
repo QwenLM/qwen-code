@@ -832,6 +832,20 @@ export function writeDisableAllHooks(
 }
 
 /**
+ * Scopes whose disabled list an orphan cleanup after removing a hook at
+ * `scope` may edit. A notice about a surviving entry must scan exactly these,
+ * never a scope the cleanup does not govern.
+ */
+export function disabledCleanupScopes(
+  settings: LoadedSettings,
+  scope: SettingScope,
+): SettingScope[] {
+  return scope === SettingScope.Workspace && isWorkspaceEffective(settings)
+    ? [SettingScope.User, SettingScope.Workspace]
+    : [SettingScope.User];
+}
+
+/**
  * Flips one hook's persisted switch and returns whether it remains disabled.
  * Disabling always writes the user scope, which is writable in an untrusted
  * folder. Enabling removes the identity from the user and workspace files;
@@ -840,12 +854,17 @@ export function writeDisableAllHooks(
 export function toggleHookDisabled(
   settings: LoadedSettings,
   target: Pick<ManagedHook, 'key' | 'name'> & { source?: HooksConfigSource },
-  additionalTargets: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>> = [],
+  /** Omitted means the runtime identities are unknown, not empty. */
+  additionalTargets?: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>>,
   onSavedScope?: (scope: SettingScope) => void,
 ): boolean {
   const { candidates: settingsCandidates } = collectManagedHooks(settings);
-  const candidates = [...settingsCandidates, ...additionalTargets];
-  const identities = removableDisabledHookEntries(candidates, target);
+  const candidates = [...settingsCandidates, ...(additionalTargets ?? [])];
+  const identities = removableDisabledHookEntries(
+    candidates,
+    target,
+    additionalTargets !== undefined,
+  );
   const wasDisabled = scopesStillDisabling(settings, target).length > 0;
   if (wasDisabled) {
     const workspaceApplies =
@@ -958,10 +977,7 @@ export function removeHookFromSettings(
           candidate.key === identity || candidate.name === identity,
       ),
   );
-  const cleanupScopes =
-    scope === SettingScope.Workspace && isWorkspaceEffective(settings)
-      ? [SettingScope.User, SettingScope.Workspace]
-      : [SettingScope.User];
+  const cleanupScopes = disabledCleanupScopes(settings, scope);
   for (const targetScope of cleanupScopes) {
     removeDisabledEntriesFromSettings(settings, targetScope, orphaned);
   }

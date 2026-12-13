@@ -8,6 +8,7 @@ import type { Argv, CommandModule } from 'yargs';
 import { SettingScope } from '../../config/settings.js';
 import {
   collectManagedHooks,
+  disabledCleanupScopes,
   readDisabledEntries,
   removableDefinitionConflict,
   removeHookFromSettings,
@@ -108,14 +109,16 @@ export function handleRemove(argv: RemoveArgs): void {
   writeStdoutLine(
     `Removed ${sanitizeText(hook.key)} from ${scopeLabel(hook.scope)} settings.`,
   );
+  const removedName = hook.name;
   if (
-    hook.name !== undefined &&
-    hook.name !== '' &&
-    (readDisabledEntries(settings, SettingScope.User).includes(hook.name) ||
-      readDisabledEntries(settings, SettingScope.Workspace).includes(hook.name))
+    removedName !== undefined &&
+    removedName !== '' &&
+    disabledCleanupScopes(settings, hook.scope).some((scope) =>
+      readDisabledEntries(settings, scope).includes(removedName),
+    )
   ) {
     writeStdoutLine(
-      `Kept the name entry ${sanitizeText(hook.name)} in hooks.disabled: it may also disable extension or session hooks this command cannot see.`,
+      `Kept the name entry ${sanitizeText(removedName)} in hooks.disabled: it may also disable extension or session hooks this command cannot see.`,
     );
   }
   if (

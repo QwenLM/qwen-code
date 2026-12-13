@@ -358,15 +358,15 @@ describe('hook management with real settings files', () => {
     const { hooks } = collectManagedHooks(settings);
     const hook = hooks[0]!;
     expect(hook.disabled).toBe(true);
-    expect(toggleHookDisabled(settings, { key: hook.key, name: 'named' })).toBe(
-      false,
-    );
+    expect(
+      toggleHookDisabled(settings, { key: hook.key, name: 'named' }, []),
+    ).toBe(false);
     expect(
       (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
     ).toBeUndefined();
-    expect(toggleHookDisabled(settings, { key: hook.key, name: 'named' })).toBe(
-      true,
-    );
+    expect(
+      toggleHookDisabled(settings, { key: hook.key, name: 'named' }, []),
+    ).toBe(true);
     expect(
       (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
     ).toEqual([hook.key]);
@@ -379,9 +379,23 @@ describe('hook management with real settings files', () => {
       key: 'v1:SessionStart:*:extension',
       name: 'extension-alias',
     };
-    expect(toggleHookDisabled(settings, target)).toBe(false);
+    expect(toggleHookDisabled(settings, target, [])).toBe(false);
     expect(fixture.readUser()['hooks']).toBeUndefined();
-    expect(fixture.readUser()['hooks']).toBeUndefined();
+  });
+
+  it('keeps a name alias when the runtime identities were never enumerated', () => {
+    fixture.writeUser({ hooks: { disabled: ['extension-alias'] } });
+    const settings = settingsOf(fixture);
+    const target = {
+      key: 'v1:SessionStart:*:extension',
+      name: 'extension-alias',
+    };
+    // The alias survives, so the row remains disabled and the caller reports
+    // the surviving scope instead of claiming an enable.
+    expect(toggleHookDisabled(settings, target)).toBe(true);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual(['extension-alias']);
   });
 
   it('keeps resolved disabled state after writing raw placeholders', () => {
@@ -442,14 +456,16 @@ describe('hook management with real settings files', () => {
     const hook = hooks[0]!;
     expect(hook.disabled).toBe(true);
 
-    expect(toggleHookDisabled(settings, { key, name: 'named' })).toBe(false);
+    expect(toggleHookDisabled(settings, { key, name: 'named' }, [])).toBe(
+      false,
+    );
     const enabled = fixture.readUser()['hooks'] as Record<string, unknown>;
     expect(enabled['disabled']).toEqual([
       '${HOOK_DISABLE_UNRELATED}',
       'external-entry',
     ]);
 
-    expect(toggleHookDisabled(settings, { key, name: 'named' })).toBe(true);
+    expect(toggleHookDisabled(settings, { key, name: 'named' }, [])).toBe(true);
     const disabled = fixture.readUser()['hooks'] as Record<string, unknown>;
     expect(disabled['disabled']).toEqual([
       '${HOOK_DISABLE_UNRELATED}',

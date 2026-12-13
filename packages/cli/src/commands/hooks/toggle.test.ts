@@ -504,6 +504,61 @@ describe('qwen hooks disable/enable', () => {
     expect(output).toContain('Workspace is untrusted');
   });
 
+  it('disable --broken writes the key when a same-key sibling is disabled only by name', () => {
+    const key = keyOf('/Deps/dev/no-tool');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('/Deps/dev/no-tool', { name: 'a' }),
+          commandHook('/Deps/dev/no-tool', { name: 'b' }),
+        ]),
+        disabled: ['a'],
+      },
+    });
+    fixture.writeWorkspace({});
+    handleDisable({ broken: true });
+    expect(disabledOf(fixture.readUser())).toEqual(['a', key]);
+    expect(state.out.join('\n')).toContain('Disabled 1 broken hook(s)');
+  });
+
+  it('disable --broken writes and reports only the keys it adds', () => {
+    const alreadyKey = keyOf('/Deps/dev/already-no-tool');
+    const freshKey = keyOf('/Deps/dev/fresh-no-tool');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('/Deps/dev/already-no-tool', { name: 'already' }),
+          commandHook('/Deps/dev/fresh-no-tool'),
+        ]),
+        disabled: ['already'],
+      },
+    });
+    fixture.writeWorkspace({});
+    handleDisable({ broken: true });
+    expect(disabledOf(fixture.readUser())).toEqual(['already', freshKey]);
+    const out = state.out.join('\n');
+    expect(out).toContain('Disabled 1 broken hook(s)');
+    expect(out).toContain(freshKey);
+    expect(out).not.toContain(alreadyKey);
+  });
+
+  it('disable by full key still writes when a same-key sibling is enabled', () => {
+    const key = keyOf('/bin/echo same-key');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('/bin/echo same-key', { name: 'a' }),
+          commandHook('/bin/echo same-key', { name: 'b' }),
+        ]),
+        disabled: ['a'],
+      },
+    });
+    fixture.writeWorkspace({});
+    handleDisable({ target: key });
+    expect(disabledOf(fixture.readUser())).toEqual(['a', key]);
+    expect(state.out.join('\n')).toContain('Added');
+  });
+
   it('disable --broken is idempotent and does not rewrite an unchanged list', () => {
     fixture.writeUser({
       hooks: hookBlock('PreToolUse', [commandHook('/Deps/dev/no-tool')]),

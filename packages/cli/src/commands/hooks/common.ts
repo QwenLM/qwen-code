@@ -103,7 +103,12 @@ function powerShellQuote(value: string): string {
     else if (char === '"') escaped += '`"';
     else if (char === '$') escaped += '`$';
     else if (isTerminalControl(code) || isPowerShellSpecialQuote(code)) {
-      escaped += `$([char]0x${code.toString(16)})`;
+      // [char] is a 16-bit System.Char: an astral control needs both UTF-16
+      // units, exactly as terminalSafeJson emits them.
+      escaped +=
+        code > 0xffff
+          ? `$([char]0x${char.charCodeAt(0).toString(16)})$([char]0x${char.charCodeAt(1).toString(16)})`
+          : `$([char]0x${code.toString(16)})`;
     } else escaped += char;
   }
   return `"${escaped}"`;

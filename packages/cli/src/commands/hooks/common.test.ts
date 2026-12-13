@@ -120,6 +120,10 @@ describe('hook command arguments', () => {
       expect(JSON.parse(json)).toBe(key);
     }
     expect(terminalSafeJson(keyOf('\u{e0001}'))).toContain('\\udb40\\udc01');
+    // [char] is 16-bit: an astral control must be emitted as both UTF-16 units.
+    const ps = commandArgument(keyOf('\u{e0001}'), 'powershell')!;
+    expect(ps).toContain('$([char]0xdb40)$([char]0xdc01)');
+    expect(ps).not.toContain('0xe0001');
   });
 
   it('escapes Unicode smart quotes for PowerShell and fails closed on unsafe cmd quotes/backslashes', () => {

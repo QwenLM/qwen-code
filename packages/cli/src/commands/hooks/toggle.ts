@@ -92,25 +92,30 @@ export function handleDisable(argv: DisableArgs): void {
       writeStdoutLine('No broken hooks found.');
       return;
     }
-    let next = existing;
-    for (const key of brokenKeys) next = addDisabledEntry(next, key);
     const disabledNow = readDisabledEntries(settings, scope);
-    const alreadyDisabled = new Set(
-      brokenCandidates
-        .filter((hook) =>
-          ownDisabledHookEntries(hook).some((entry) =>
-            disabledNow.includes(entry),
-          ),
-        )
-        .map((hook) => hook.key),
-    );
-    const added = brokenKeys.filter((key) => !alreadyDisabled.has(key));
+    // Decide per row, not per key: a same-key sibling disabled by its own name
+    // does not disable this row, and only the keys actually added are written
+    // and reported.
+    const added = [
+      ...new Set(
+        brokenCandidates
+          .filter(
+            (hook) =>
+              !ownDisabledHookEntries(hook).some((entry) =>
+                disabledNow.includes(entry),
+              ),
+          )
+          .map((hook) => hook.key),
+      ),
+    ];
     if (added.length === 0) {
       writeStdoutLine(
         `All ${brokenKeys.length} broken hook(s) are already disabled in ${label} settings.`,
       );
       return;
     }
+    let next = existing;
+    for (const key of added) next = addDisabledEntry(next, key);
     runWrite(() => writeDisabledEntries(settings, scope, next));
     writeStdoutLine(
       `Disabled ${added.length} broken hook(s) in ${label} settings:`,
@@ -140,10 +145,17 @@ export function handleDisable(argv: DisableArgs): void {
       'workspace hooks.disabled only applies to workspace hooks; use --scope user for user or system hooks.',
     );
   }
+  // The key addresses every definition sharing it, so only report "already
+  // disabled" when each of those rows is disabled by its own key or name.
+  const disabledNow = readDisabledEntries(settings, scope);
   if (
-    ownDisabledHookEntries(hook).some((entry) =>
-      readDisabledEntries(settings, scope).includes(entry),
-    )
+    hooks
+      .filter((candidate) => candidate.key === hook.key)
+      .every((candidate) =>
+        ownDisabledHookEntries(candidate).some((entry) =>
+          disabledNow.includes(entry),
+        ),
+      )
   ) {
     writeStdoutLine(
       `Already disabled in ${label} settings: ${sanitizeText(hook.key)}`,
