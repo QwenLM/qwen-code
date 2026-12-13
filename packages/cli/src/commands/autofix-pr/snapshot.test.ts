@@ -561,6 +561,7 @@ describe('buildSnapshot', () => {
         check: 'Test ubuntu',
         url: 'https://github.com/o/r/actions/runs/123/job/456',
         runId: 123,
+        jobId: 1,
         key: `Test ubuntu@${HEAD}@#1`,
       },
       {

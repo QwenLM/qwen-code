@@ -50,7 +50,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
   gh: mocks.gh,
-  currentUser: () => 'me',
   ensureLocalAuth: () => {},
 }));
 
@@ -93,6 +92,7 @@ vi.mock('./worktree.js', async (importOriginal) => {
   };
 });
 
+import { REVIEW_IDENTITY_ENV } from '../review/lib/gh.js';
 import {
   eligibilityError,
   pushUrl,
@@ -243,6 +243,29 @@ describe('runPrepare (real git)', () => {
   let savedSession: string | undefined;
   let savedHost: string | undefined;
   let savedServe: string | undefined;
+  let savedIdentity: string | undefined;
+
+  const graphqlPrepare = (
+    pr: PrView | null,
+    repo: {
+      viewerPermission: string | null;
+      defaultBranchRef: { name: string } | null;
+    } = writable,
+    viewer = 'me',
+  ) =>
+    JSON.stringify({
+      data: {
+        viewer: { login: viewer },
+        repository: {
+          viewerPermission: repo.viewerPermission,
+          defaultBranchRef: repo.defaultBranchRef,
+          pullRequest: pr,
+        },
+      },
+    });
+
+  const isGraphql = (args: string[]) =>
+    args[0] === 'api' && args[1] === 'graphql';
 
   // The runner may have no git identity of its own: a commit the test
   // makes in a repository it configures none for (a submodule's checkout)
@@ -277,9 +300,8 @@ describe('runPrepare (real git)', () => {
     run(dir, 'clone', '-q', bare, clone);
 
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr')
-        return JSON.stringify(prView({ headRefOid: headSha }));
-      if (args[0] === 'repo') return JSON.stringify(writable);
+      if (isGraphql(args))
+        return graphqlPrepare(prView({ headRefOid: headSha }));
       if (args[0] === 'config') return 'https';
       throw new Error(`unexpected gh ${args.join(' ')}`);
     });
@@ -303,6 +325,8 @@ describe('runPrepare (real git)', () => {
     // non-daemon tests: each daemon test sets it explicitly.
     savedServe = process.env['QWEN_CODE_SERVE'];
     delete process.env['QWEN_CODE_SERVE'];
+    savedIdentity = process.env[REVIEW_IDENTITY_ENV];
+    delete process.env[REVIEW_IDENTITY_ENV];
     process.chdir(clone);
   });
 
@@ -315,6 +339,8 @@ describe('runPrepare (real git)', () => {
     else process.env['GH_HOST'] = savedHost;
     if (savedServe === undefined) delete process.env['QWEN_CODE_SERVE'];
     else process.env['QWEN_CODE_SERVE'] = savedServe;
+    if (savedIdentity === undefined) delete process.env[REVIEW_IDENTITY_ENV];
+    else process.env[REVIEW_IDENTITY_ENV] = savedIdentity;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -754,8 +780,8 @@ describe('runPrepare (real git)', () => {
       owner === 'o' ? ['origin'] : [],
     );
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') {
-        return JSON.stringify(
+      if (isGraphql(args)) {
+        return graphqlPrepare(
           prView({
             headRefOid: headSha,
             isCrossRepository: true,
@@ -764,7 +790,6 @@ describe('runPrepare (real git)', () => {
           }),
         );
       }
-      if (args[0] === 'repo') return JSON.stringify(writable);
       if (args[0] === 'config') return 'ssh';
       throw new Error(`unexpected gh ${args.join(' ')}`);
     });
@@ -812,8 +837,8 @@ describe('runPrepare (real git)', () => {
       remoteV.includes('\n') ? (owner === 'o' ? ['origin'] : ['fork']) : null,
     );
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') {
-        return JSON.stringify(
+      if (isGraphql(args)) {
+        return graphqlPrepare(
           prView({
             headRefOid: headSha,
             isCrossRepository: true,
@@ -822,7 +847,6 @@ describe('runPrepare (real git)', () => {
           }),
         );
       }
-      if (args[0] === 'repo') return JSON.stringify(writable);
       if (args[0] === 'config') return 'https';
       throw new Error(`unexpected gh ${args.join(' ')}`);
     });
@@ -929,10 +953,9 @@ describe('runPrepare (real git)', () => {
     run(other, 'push', '-q', 'origin', 'feat');
     run(join(dir, 'bare.git'), 'update-ref', 'refs/pull/7/head', elsewhere);
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') {
-        return JSON.stringify(prView({ headRefOid: elsewhere }));
+      if (isGraphql(args)) {
+        return graphqlPrepare(prView({ headRefOid: elsewhere }));
       }
-      if (args[0] === 'repo') return JSON.stringify(writable);
       if (args[0] === 'config') return 'https';
       throw new Error(`unexpected gh ${args.join(' ')}`);
     });
@@ -1021,10 +1044,9 @@ describe('runPrepare (real git)', () => {
     // GitHub moves the PR head with the branch.
     run(join(dir, 'bare.git'), 'update-ref', 'refs/pull/7/head', pushed);
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') {
-        return JSON.stringify(prView({ headRefOid: pushed }));
+      if (isGraphql(args)) {
+        return graphqlPrepare(prView({ headRefOid: pushed }));
       }
-      if (args[0] === 'repo') return JSON.stringify(writable);
       if (args[0] === 'config') return 'https';
       throw new Error(`unexpected gh ${args.join(' ')}`);
     });
@@ -1038,29 +1060,32 @@ describe('runPrepare (real git)', () => {
   it('resumes in the owning session without touching the worktree', () => {
     runPrepare({ pr: 7, repo: 'o/r' });
     const answer = mocks.gh.getMockImplementation()!;
-    // A resume asks GitHub only about the PR's author and head repository.
+    mocks.gh.mockClear();
+    // A resume sends a single narrow GraphQL query (no repo viewerPermission/defaultBranchRef).
     mocks.gh.mockImplementation((...args: string[]) => {
+      const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
       if (
-        args[0] !== 'pr' ||
-        args.at(-1) !== 'author,headRepository,headRepositoryOwner,headRefOid'
+        !isGraphql(args) ||
+        queryArg.includes('viewerPermission') ||
+        queryArg.includes('defaultBranchRef')
       ) {
         throw new Error(`a resume must not call gh ${args.join(' ')}`);
       }
       return answer(...args);
     });
     runPrepare({ pr: 7, repo: 'o/r' });
+    expect(mocks.gh).toHaveBeenCalledTimes(1);
     expect(lastReport()).toMatchObject({ resumed: true, headSha });
   });
 
   it('leaves nothing behind when it cannot ask GitHub who may push', () => {
     const paths = autofixPrPaths(clone, 7);
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') {
-        return JSON.stringify(
+      if (isGraphql(args)) {
+        return graphqlPrepare(
           prView({ headRefOid: headSha, author: { login: 'collab' } }),
         );
       }
-      if (args[0] === 'repo') return JSON.stringify(writable);
       if (args[0] === 'config') return 'https';
       throw Object.assign(new Error('Command failed: gh api'), {
         stderr: 'gh: API rate limit exceeded (HTTP 403)',
@@ -1078,8 +1103,8 @@ describe('runPrepare (real git)', () => {
     runPrepare({ pr: 7, repo: 'o/r' });
     const answer = mocks.gh.getMockImplementation()!;
     mocks.gh.mockImplementation((...args: string[]) =>
-      args[0] === 'pr'
-        ? JSON.stringify(
+      isGraphql(args)
+        ? graphqlPrepare(
             prView({
               headRefOid: headSha,
               headRepository: null,
@@ -1129,12 +1154,11 @@ describe('runPrepare (real git)', () => {
     const paths = autofixPrPaths(clone, 7);
     let permission: () => string = () => 'write';
     const answer = (...args: string[]) => {
-      if (args[0] === 'pr') {
-        return JSON.stringify(
+      if (isGraphql(args)) {
+        return graphqlPrepare(
           prView({ headRefOid: headSha, author: { login: 'collab' } }),
         );
       }
-      if (args[0] === 'repo') return JSON.stringify(writable);
       if (args[0] === 'config') return 'https';
       if (args[0] === 'api') return permission();
       throw new Error(`unexpected gh ${args.join(' ')}`);
@@ -1156,7 +1180,7 @@ describe('runPrepare (real git)', () => {
     // A take-over that cannot ask GitHub leaves the watch where it was.
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') throw new Error('connection reset');
+      if (isGraphql(args)) throw new Error('connection reset');
       return answer(...args);
     });
     expect(() => runPrepare({ pr: 7, repo: 'o/r', takeOver: true })).toThrow(
@@ -1178,12 +1202,11 @@ describe('runPrepare (real git)', () => {
   it('asks GitHub again whether the author can push, whatever the state file says', () => {
     const paths = autofixPrPaths(clone, 7);
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') {
-        return JSON.stringify(
+      if (isGraphql(args)) {
+        return graphqlPrepare(
           prView({ headRefOid: headSha, author: { login: 'outsider' } }),
         );
       }
-      if (args[0] === 'repo') return JSON.stringify(writable);
       if (args[0] === 'config') return 'https';
       if (args[0] === 'api') return 'read';
       throw new Error(`unexpected gh ${args.join(' ')}`);
@@ -1345,12 +1368,11 @@ describe('runPrepare (real git)', () => {
     restart();
     let permission = 'read';
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') {
-        return JSON.stringify(
+      if (isGraphql(args)) {
+        return graphqlPrepare(
           prView({ headRefOid: headSha, author: { login: 'outsider' } }),
         );
       }
-      if (args[0] === 'repo') return JSON.stringify(writable);
       if (args[0] === 'config') return 'https';
       if (args[0] === 'api') {
         expect(args[1]).toBe('repos/o/r/collaborators/outsider/permission');
@@ -1476,9 +1498,8 @@ describe('runPrepare (real git)', () => {
     const prHead = run(src, 'rev-parse', 'HEAD');
     run(src, 'push', '-q', join(dir, 'bare.git'), `+HEAD:refs/pull/7/head`);
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr')
-        return JSON.stringify(prView({ headRefOid: prHead }));
-      if (args[0] === 'repo') return JSON.stringify(writable);
+      if (isGraphql(args))
+        return graphqlPrepare(prView({ headRefOid: prHead }));
       if (args[0] === 'config') return 'https';
       throw new Error(`unexpected gh ${args.join(' ')}`);
     });
@@ -1523,8 +1544,8 @@ describe('runPrepare (real git)', () => {
       owner === 'o' ? ['origin'] : [],
     );
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') {
-        return JSON.stringify(
+      if (isGraphql(args)) {
+        return graphqlPrepare(
           prView({
             headRefOid: headSha,
             headRefName: 'feat',
@@ -1533,7 +1554,6 @@ describe('runPrepare (real git)', () => {
           }),
         );
       }
-      if (args[0] === 'repo') return JSON.stringify(writable);
       if (args[0] === 'config') return 'https';
       throw new Error(`unexpected gh ${args.join(' ')}`);
     });
@@ -1666,7 +1686,7 @@ describe('runPrepare (real git)', () => {
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     const answer = mocks.gh.getMockImplementation()!;
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') return JSON.stringify(prView({ state: 'MERGED' }));
+      if (isGraphql(args)) return graphqlPrepare(prView({ state: 'MERGED' }));
       return answer(...args);
     });
     // A refusal leaves the watch with the session that has it, whose gate
@@ -1689,7 +1709,7 @@ describe('runPrepare (real git)', () => {
     run(clone, 'worktree', 'remove', '--force', paths.worktreePath);
     const answer = mocks.gh.getMockImplementation()!;
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') {
+      if (isGraphql(args)) {
         // Another session takes the watch over while this one reads the PR.
         writeState(paths.statePath, {
           ...readState(paths.statePath)!,
@@ -1717,8 +1737,13 @@ describe('runPrepare (real git)', () => {
 
   it('refuses an open PR it may not push to as failed, not pr_closed', () => {
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') return JSON.stringify(prView());
-      return JSON.stringify({ ...writable, viewerPermission: 'READ' });
+      if (isGraphql(args)) {
+        return graphqlPrepare(prView(), {
+          ...writable,
+          viewerPermission: 'READ',
+        });
+      }
+      throw new Error(`unexpected gh ${args.join(' ')}`);
     });
     expect(() => runPrepare({ pr: 7, repo: 'o/r' })).toThrow(
       refused('failed', /cannot push to this repository \(permission: READ\)/),
@@ -1728,8 +1753,8 @@ describe('runPrepare (real git)', () => {
 
   it('refuses an ineligible PR before creating anything', () => {
     mocks.gh.mockImplementation((...args: string[]) => {
-      if (args[0] === 'pr') return JSON.stringify(prView({ state: 'MERGED' }));
-      return JSON.stringify(writable);
+      if (isGraphql(args)) return graphqlPrepare(prView({ state: 'MERGED' }));
+      throw new Error(`unexpected gh ${args.join(' ')}`);
     });
     expect(() => runPrepare({ pr: 7, repo: 'o/r' })).toThrow(
       refused('pr_closed', /is merged/),
@@ -1902,8 +1927,8 @@ describe('runPrepare (real git)', () => {
 
     it('refuses a URL push target with an actionable named-remote message', () => {
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr')
-          return JSON.stringify(
+        if (isGraphql(args))
+          return graphqlPrepare(
             prView({
               headRefOid: headSha,
               isCrossRepository: true,
@@ -1911,7 +1936,6 @@ describe('runPrepare (real git)', () => {
               headRepositoryOwner: { login: 'contributor' },
             }),
           );
-        if (args[0] === 'repo') return JSON.stringify(writable);
         if (args[0] === 'config') return 'https';
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
@@ -1930,7 +1954,7 @@ describe('runPrepare (real git)', () => {
       const answer = mocks.gh.getMockImplementation()!;
       let injected = false;
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr' && !injected) {
+        if (isGraphql(args) && !injected) {
           injected = true;
           // A full in-place start completes while the classic call is
           // between its first state read and its lock.
@@ -2079,11 +2103,10 @@ describe('runPrepare (real git)', () => {
     it('refuses resuming an in-place watch when the PR is closed (pr_closed)', () => {
       runPrepare({ pr: 7, repo: 'o/r', inPlace: true });
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr')
-          return JSON.stringify(
+        if (isGraphql(args))
+          return graphqlPrepare(
             prView({ state: 'MERGED', headRefOid: headSha }),
           );
-        if (args[0] === 'repo') return JSON.stringify(writable);
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
       let caught: unknown;
@@ -2123,8 +2146,8 @@ describe('runPrepare (real git)', () => {
       run(clone, 'branch', '-m', 'feat', 'feat2');
       run(clone, 'branch', '-u', 'origin/feat2', 'feat2');
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr') {
-          return JSON.stringify(
+        if (isGraphql(args)) {
+          return graphqlPrepare(
             prView({
               headRefName: 'feat2',
               baseRefName: 'main2',
@@ -2132,7 +2155,6 @@ describe('runPrepare (real git)', () => {
             }),
           );
         }
-        if (args[0] === 'repo') return JSON.stringify(writable);
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
 
@@ -2172,12 +2194,11 @@ describe('runPrepare (real git)', () => {
       expect(readState(statePath())!.inPlaceWatch).toBe(true);
       // PR author is now an external contributor without write access.
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr') {
-          return JSON.stringify(
+        if (isGraphql(args)) {
+          return graphqlPrepare(
             prView({ author: { login: 'outsider' }, headRefOid: headSha }),
           );
         }
-        if (args[0] === 'repo') return JSON.stringify(writable);
         if (
           args[0] === 'api' &&
           args[1]?.includes('/collaborators/outsider/permission')
@@ -2206,7 +2227,7 @@ describe('runPrepare (real git)', () => {
       const mainStatePath = autofixPrPaths(clone, 7).statePath;
       let planted = false;
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr') {
+        if (isGraphql(args)) {
           if (!planted) {
             planted = true;
             // Another process starts a watch in the main worktree mid-flight.
@@ -2233,9 +2254,8 @@ describe('runPrepare (real git)', () => {
               postedCommentIds: [],
             });
           }
-          return JSON.stringify(prView({ headRefOid: headSha }));
+          return graphqlPrepare(prView({ headRefOid: headSha }));
         }
-        if (args[0] === 'repo') return JSON.stringify(writable);
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
       try {
@@ -2340,9 +2360,8 @@ describe('runPrepare (real git)', () => {
       run(clone, 'push', '-q', 'origin', 'feat');
       run(bare, 'update-ref', 'refs/pull/7/head', trackedSha);
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr')
-          return JSON.stringify(prView({ headRefOid: trackedSha }));
-        if (args[0] === 'repo') return JSON.stringify(writable);
+        if (isGraphql(args))
+          return graphqlPrepare(prView({ headRefOid: trackedSha }));
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
 
@@ -2378,9 +2397,8 @@ describe('runPrepare (real git)', () => {
       run(other, 'push', '-q', 'origin', 'feat');
       run(bare, 'update-ref', 'refs/pull/7/head', newHead);
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr')
-          return JSON.stringify(prView({ headRefOid: newHead }));
-        if (args[0] === 'repo') return JSON.stringify(writable);
+        if (isGraphql(args))
+          return graphqlPrepare(prView({ headRefOid: newHead }));
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
 
@@ -2424,9 +2442,8 @@ describe('runPrepare (real git)', () => {
       run(clone, 'push', '-q', 'origin', 'feat');
       run(bare, 'update-ref', 'refs/pull/7/head', sha1);
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr')
-          return JSON.stringify(prView({ headRefOid: sha1 }));
-        if (args[0] === 'repo') return JSON.stringify(writable);
+        if (isGraphql(args))
+          return graphqlPrepare(prView({ headRefOid: sha1 }));
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
 
@@ -2455,9 +2472,8 @@ describe('runPrepare (real git)', () => {
         run(clone, 'push', '-q', 'origin', 'feat');
         run(bare, 'update-ref', 'refs/pull/7/head', sha);
         mocks.gh.mockImplementation((...args: string[]) => {
-          if (args[0] === 'pr')
-            return JSON.stringify(prView({ headRefOid: sha }));
-          if (args[0] === 'repo') return JSON.stringify(writable);
+          if (isGraphql(args))
+            return graphqlPrepare(prView({ headRefOid: sha }));
           throw new Error(`unexpected gh ${args.join(' ')}`);
         });
         mocks.gh.mockClear();
@@ -2483,9 +2499,8 @@ describe('runPrepare (real git)', () => {
       run(clone, 'push', '-q', 'origin', 'feat');
       run(bare, 'update-ref', 'refs/pull/7/head', sha2);
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr')
-          return JSON.stringify(prView({ headRefOid: sha2 }));
-        if (args[0] === 'repo') return JSON.stringify(writable);
+        if (isGraphql(args))
+          return graphqlPrepare(prView({ headRefOid: sha2 }));
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
 
@@ -2510,9 +2525,8 @@ describe('runPrepare (real git)', () => {
       run(other, 'push', '-q', 'origin', 'feat');
       run(bare, 'update-ref', 'refs/pull/7/head', forgedHead);
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr')
-          return JSON.stringify(prView({ headRefOid: forgedHead }));
-        if (args[0] === 'repo') return JSON.stringify(writable);
+        if (isGraphql(args))
+          return graphqlPrepare(prView({ headRefOid: forgedHead }));
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
 
@@ -2571,17 +2585,16 @@ describe('runPrepare (real git)', () => {
       const before = readState(statePath())!;
       let staged = false;
       mocks.gh.mockImplementation((...args: string[]) => {
-        if (args[0] === 'pr') {
+        if (isGraphql(args)) {
           if (!staged) {
             staged = true;
             // After the early check passed, stage the state file mid-flight.
             run(clone, 'add', '-f', '.qwen/tmp/autofix-pr-7-state.json');
           }
-          return JSON.stringify(
+          return graphqlPrepare(
             prView({ baseRefName: 'retargeted', headRefOid: headSha }),
           );
         }
-        if (args[0] === 'repo') return JSON.stringify(writable);
         throw new Error(`unexpected gh ${args.join(' ')}`);
       });
 
@@ -2590,6 +2603,98 @@ describe('runPrepare (real git)', () => {
       );
       // State was not updated inside the lock after the mid-flight stage.
       expect(readState(statePath())!.baseRefName).toBe(before.baseRefName);
+    });
+  });
+
+  describe('batched GraphQL prepare queries', () => {
+    it('completes fresh worktree prepare for the viewer own PR with a single gh GraphQL call', () => {
+      mocks.gh.mockClear();
+      runPrepare({ pr: 7, repo: 'o/r' });
+      expect(mocks.gh).toHaveBeenCalledTimes(1);
+      expect(mocks.gh.mock.calls[0]?.slice(0, 2)).toEqual(['api', 'graphql']);
+      expect(lastReport()).toMatchObject({
+        viewer: 'me',
+        prAuthor: 'me',
+        authorCanPush: true,
+      });
+    });
+
+    it('completes in-place prepare for the viewer own PR with a single gh GraphQL call', () => {
+      mocks.gh.mockClear();
+      runPrepare({ pr: 7, repo: 'o/r', inPlace: true });
+      expect(mocks.gh).toHaveBeenCalledTimes(1);
+      expect(mocks.gh.mock.calls[0]?.slice(0, 2)).toEqual(['api', 'graphql']);
+      expect(lastReport()).toMatchObject({
+        inPlace: true,
+        viewer: 'me',
+        authorCanPush: true,
+      });
+    });
+
+    it('skips REST collaborator permission lookup when author matches viewer case-insensitively', () => {
+      mocks.gh.mockClear();
+      mocks.gh.mockImplementation((...args: string[]) => {
+        if (isGraphql(args)) {
+          return graphqlPrepare(
+            prView({ headRefOid: headSha, author: { login: 'ME' } }),
+            writable,
+            'me',
+          );
+        }
+        throw new Error(`unexpected gh ${args.join(' ')}`);
+      });
+      runPrepare({ pr: 7, repo: 'o/r' });
+      expect(mocks.gh).toHaveBeenCalledTimes(1);
+      expect(lastReport()).toMatchObject({ authorCanPush: true });
+    });
+
+    it('honors REVIEW_IDENTITY_ENV and omits viewer from the GraphQL query', () => {
+      process.env[REVIEW_IDENTITY_ENV] = 'ci-reviewer';
+      mocks.gh.mockClear();
+      mocks.gh.mockImplementation((...args: string[]) => {
+        if (isGraphql(args)) {
+          const query = args.find((a) => a.startsWith('query=')) ?? '';
+          expect(query).not.toContain('viewer {');
+          return JSON.stringify({
+            data: {
+              repository: {
+                viewerPermission: writable.viewerPermission,
+                defaultBranchRef: writable.defaultBranchRef,
+                pullRequest: prView({
+                  headRefOid: headSha,
+                  author: { login: 'ci-reviewer' },
+                }),
+              },
+            },
+          });
+        }
+        throw new Error(`unexpected gh ${args.join(' ')}`);
+      });
+      runPrepare({ pr: 7, repo: 'o/r' });
+      expect(mocks.gh).toHaveBeenCalledTimes(1);
+      expect(lastReport()).toMatchObject({
+        viewer: 'ci-reviewer',
+        authorCanPush: true,
+      });
+    });
+
+    it('fails closed on GraphQL errors or missing pullRequest without writing state', () => {
+      mocks.gh.mockImplementation(() =>
+        JSON.stringify({
+          data: { repository: null },
+          errors: [{ message: 'Could not resolve to a Repository' }],
+        }),
+      );
+      expect(() => runPrepare({ pr: 7, repo: 'o/r' })).toThrow(
+        /Could not resolve to a Repository/,
+      );
+      expect(existsSync(autofixPrPaths(clone, 7).statePath)).toBe(false);
+
+      mocks.gh.mockImplementation(() => graphqlPrepare(null));
+      expect(() => runPrepare({ pr: 7, repo: 'o/r' })).toThrow(
+        /PR #7 was not found/,
+      );
+      expect(existsSync(autofixPrPaths(clone, 7).statePath)).toBe(false);
     });
   });
 });

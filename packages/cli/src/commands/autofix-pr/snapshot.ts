@@ -415,6 +415,10 @@ export type SnapshotEvent =
       check: string;
       url: string | null;
       runId: number | null;
+      /** Actions job id (`CheckRun.databaseId`), when the check is a GitHub
+       * Actions job: lets `ci-log --job-ids` fetch its log directly without
+       * paginating every job of the run. */
+      jobId?: number;
       /** Prepared mode only: the attempt's key, which `reply` records for a
        * failure handled without a push. */
       key?: string;
@@ -694,16 +698,22 @@ export function checkEvents(
     if (ctx.__typename === 'CheckRun') {
       if (ctx.status !== 'COMPLETED') pending.push(ctx.name);
       else if (ctx.conclusion && FAILED_CONCLUSIONS.has(ctx.conclusion)) {
+        const runId = runIdFrom(
+          ctx.detailsUrl,
+          runsPrefix,
+          Boolean(ctx.checkSuite?.workflowRun),
+        );
         failed.push({
           event: {
             type: 'ci_failed',
             check: ctx.name,
             url: ctx.detailsUrl,
-            runId: runIdFrom(
-              ctx.detailsUrl,
-              runsPrefix,
-              Boolean(ctx.checkSuite?.workflowRun),
-            ),
+            runId,
+            ...(runId !== null &&
+            Number.isSafeInteger(ctx.databaseId) &&
+            ctx.databaseId > 0
+              ? { jobId: ctx.databaseId }
+              : {}),
           },
           attempt: checkRunAttempt(ctx, pr.headRefOid, rerun),
           identity: checkIdentity(ctx),
