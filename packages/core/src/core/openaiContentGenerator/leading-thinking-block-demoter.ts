@@ -45,12 +45,39 @@ function parseFenceRun(line: string): FenceRun | null {
   const match = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
   if (!match) return null;
   const run = match[1]!;
-  return { char: run[0] as '`' | '~', length: run.length, rest: match[2]! };
+  const rest = match[2]!;
+  if (run[0] === '`' && rest.includes('`')) return null;
+  return { char: run[0] as '`' | '~', length: run.length, rest };
 }
 
 /** True while a partial line can still grow into a fence marker. */
 function isPotentialFenceLine(line: string): boolean {
   return /^ {0,3}[`~]*$/.test(line);
+}
+
+function isIndentedCodeLine(line: string): boolean {
+  return /^(?: {4,}|\t)/.test(line);
+}
+
+function findBacktickRun(
+  text: string,
+): { index: number; length: number } | null {
+  const match = /`+/.exec(text);
+  return match ? { index: match.index, length: match[0].length } : null;
+}
+
+function findClosingBacktickRun(
+  text: string,
+  length: number,
+): { index: number; length: number } | null {
+  const pattern = /`+/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text))) {
+    if (match[0].length === length) {
+      return { index: match.index, length };
+    }
+  }
+  return null;
 }
 
 export class LeadingThinkingBlockDemoter {
@@ -87,6 +114,10 @@ export class LeadingThinkingBlockDemoter {
   private fence: { char: '`' | '~'; length: number } | null = null;
   /** Whether the first byte of `pending` sits at the start of a line. */
   private atLineStart = false;
+  /** Whether the current line is inside an indented code block. */
+  private inIndentedCode = false;
+  /** Whether the previously consumed line was blank. */
+  private previousLineBlank = false;
 
   /**
    * Demotes a leading balanced block sequence only once a visible answer
@@ -135,6 +166,11 @@ export class LeadingThinkingBlockDemoter {
 
   hasUnclosedBlock(): boolean {
     return this.unclosed;
+  }
+
+  /** True when a final parse leaves a leak that must be raised, not delivered. */
+  shouldLeak(): boolean {
+    return this.unclosed && !this.releasedPrefix;
   }
 
   /** True once the buffer has reached a verdict. */
@@ -191,6 +227,8 @@ export class LeadingThinkingBlockDemoter {
     this.whitespaceRun = [];
     this.leadingWhitespace = [];
     this.fence = null;
+    this.inIndentedCode = false;
+    this.previousLineBlank = false;
     this.atLineStart = false;
     this.decided = true;
     debugLogger.debug(
@@ -210,6 +248,8 @@ export class LeadingThinkingBlockDemoter {
     this.pending = '';
     this.whitespaceRun = [];
     this.fence = null;
+    this.inIndentedCode = false;
+    this.previousLineBlank = false;
     this.atLineStart = false;
     this.decided = true;
     debugLogger.debug(
@@ -270,7 +310,9 @@ export class LeadingThinkingBlockDemoter {
         this.depth = 1;
         this.currentThought = [];
         this.fence = null;
-        this.atLineStart = false;
+        this.inIndentedCode = false;
+        this.previousLineBlank = false;
+        this.atLineStart = true;
         continue;
       }
 
@@ -311,9 +353,17 @@ export class LeadingThinkingBlockDemoter {
   private scanBlock(final: boolean): 'complete' | 'need-more' | 'unclosed' {
     for (;;) {
       if (this.atLineStart) {
+        if (this.inIndentedCode) {
+          const code = this.scanIndentedCodeLine(final);
+          if (code === 'need-more') return 'need-more';
+          if (code === 'consumed') continue;
+        }
         const fenceLine = this.scanFenceLine(final);
         if (fenceLine === 'need-more') return 'need-more';
         if (fenceLine === 'consumed') continue;
+        const codeLine = this.scanIndentedCodeLine(final);
+        if (codeLine === 'need-more') return 'need-more';
+        if (codeLine === 'consumed') continue;
       }
 
       if (this.fence) {
@@ -326,15 +376,60 @@ export class LeadingThinkingBlockDemoter {
           this.atLineStart = false;
           return final ? 'unclosed' : 'need-more';
         }
-        this.currentThought.push(this.pending.slice(0, newline + 1));
-        this.pending = this.pending.slice(newline + 1);
-        this.atLineStart = true;
+        this.consumeLineAsBody();
         continue;
       }
 
+      const backtick = findBacktickRun(this.pending);
       THINKING_TAG_GLOBAL_PATTERN.lastIndex = 0;
       const tag = THINKING_TAG_GLOBAL_PATTERN.exec(this.pending);
       const newline = this.pending.indexOf('\n');
+
+      if (
+        backtick &&
+        (tag === null || backtick.index < tag.index) &&
+        (newline === -1 || backtick.index < newline)
+      ) {
+        const runEnd = backtick.index + backtick.length;
+        if (runEnd === this.pending.length) {
+          if (!final) {
+            if (backtick.index > 0) {
+              this.currentThought.push(this.pending.slice(0, backtick.index));
+            }
+            this.pending = this.pending.slice(backtick.index);
+            this.atLineStart = false;
+            return 'need-more';
+          }
+          this.currentThought.push(this.pending.slice(0, runEnd));
+          this.pending = this.pending.slice(runEnd);
+          this.atLineStart = false;
+          continue;
+        }
+
+        const tail = this.pending.slice(runEnd);
+        const closing = findClosingBacktickRun(tail, backtick.length);
+        if (!closing) {
+          this.currentThought.push(this.pending.slice(0, runEnd));
+          this.pending = this.pending.slice(runEnd);
+          this.atLineStart = false;
+          continue;
+        }
+
+        const spanEnd = runEnd + closing.index + closing.length;
+        if (spanEnd === this.pending.length && !final) {
+          if (backtick.index > 0) {
+            this.currentThought.push(this.pending.slice(0, backtick.index));
+          }
+          this.pending = this.pending.slice(backtick.index);
+          this.atLineStart = false;
+          return 'need-more';
+        }
+        this.currentThought.push(this.pending.slice(0, spanEnd));
+        this.pending = this.pending.slice(spanEnd);
+        this.atLineStart = false;
+        continue;
+      }
+
       if (tag && (newline === -1 || tag.index < newline)) {
         const body = this.pending.slice(0, tag.index);
         if (body) this.currentThought.push(body);
@@ -348,9 +443,7 @@ export class LeadingThinkingBlockDemoter {
       }
 
       if (newline !== -1) {
-        this.currentThought.push(this.pending.slice(0, newline + 1));
-        this.pending = this.pending.slice(newline + 1);
-        this.atLineStart = true;
+        this.consumeLineAsBody();
         continue;
       }
 
@@ -371,6 +464,31 @@ export class LeadingThinkingBlockDemoter {
       this.atLineStart = false;
       return 'need-more';
     }
+  }
+
+  private scanIndentedCodeLine(
+    final: boolean,
+  ): 'consumed' | 'not-code' | 'need-more' {
+    const newline = this.pending.indexOf('\n');
+    const complete = newline !== -1;
+    const rawLine = complete ? this.pending.slice(0, newline) : this.pending;
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (this.inIndentedCode) {
+      if (!isIndentedCodeLine(line) && /\S/.test(line)) {
+        this.inIndentedCode = false;
+        return 'not-code';
+      }
+      if (!complete && !final) return 'need-more';
+      this.consumeLineAsBody();
+      return 'consumed';
+    }
+    if (!isIndentedCodeLine(line) || !this.previousLineBlank) {
+      return 'not-code';
+    }
+    if (!complete && !final) return 'need-more';
+    this.consumeLineAsBody();
+    this.inIndentedCode = true;
+    return 'consumed';
   }
 
   /**
@@ -395,6 +513,8 @@ export class LeadingThinkingBlockDemoter {
       if (sameFence && (complete || final)) {
         this.consumeLineAsBody();
         this.fence = null;
+        this.inIndentedCode = false;
+        this.previousLineBlank = false;
         return 'consumed';
       }
       if (!complete && !final) {
@@ -421,6 +541,13 @@ export class LeadingThinkingBlockDemoter {
 
   private consumeLineAsBody(): void {
     const newline = this.pending.indexOf('\n');
+    const lineText =
+      newline === -1 ? this.pending : this.pending.slice(0, newline);
+    const normalized = lineText.endsWith('\r')
+      ? lineText.slice(0, -1)
+      : lineText;
+    this.previousLineBlank = !/\S/.test(normalized);
+
     if (newline === -1) {
       if (this.pending) this.currentThought.push(this.pending);
       this.pending = '';
@@ -439,6 +566,24 @@ export class LeadingThinkingBlockDemoter {
   }
 
   private settle(): Part[] {
+    if (this.unclosed && !this.releasedPrefix) {
+      const dropped = this.rawLength;
+      this.rawSegments = [];
+      this.rawLength = 0;
+      this.pending = '';
+      this.whitespaceRun = [];
+      this.leadingWhitespace = [];
+      this.thoughts = [];
+      this.fence = null;
+      this.inIndentedCode = false;
+      this.previousLineBlank = false;
+      this.atLineStart = false;
+      debugLogger.debug(
+        `leading thinking block: dropped ${dropped} chars (unclosed)`,
+      );
+      return [];
+    }
+
     if (this.unclosed || !this.demote) {
       const released = this.rawSegments.join('');
       const length = this.rawLength;
@@ -449,6 +594,8 @@ export class LeadingThinkingBlockDemoter {
       this.leadingWhitespace = [];
       this.thoughts = [];
       this.fence = null;
+      this.inIndentedCode = false;
+      this.previousLineBlank = false;
       this.atLineStart = false;
       debugLogger.debug(
         `leading thinking block: released ${length} chars verbatim` +
@@ -487,6 +634,8 @@ export class LeadingThinkingBlockDemoter {
     this.leadingWhitespace = [];
     this.thoughts = [];
     this.fence = null;
+    this.inIndentedCode = false;
+    this.previousLineBlank = false;
     this.atLineStart = false;
     debugLogger.debug(
       `leading thinking block: demoted ${blockCount} block(s), ` +

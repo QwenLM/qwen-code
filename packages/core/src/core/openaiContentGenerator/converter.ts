@@ -1352,12 +1352,13 @@ function convertOpenAITextToParts(
         filter.sanitizedTagName = undefined;
       }
       if (demoteLeadingThinking) {
-        return (requestContext.leadingThinkingBlockDemoter ??=
-          new LeadingThinkingBlockDemoter()).parse(
-          text,
-          final,
-          blockOnlyIsReasoning,
-        );
+        const demoter = (requestContext.leadingThinkingBlockDemoter ??=
+          new LeadingThinkingBlockDemoter());
+        const parts = demoter.parse(text, final, blockOnlyIsReasoning);
+        if (final && demoter.shouldLeak()) {
+          throwProtocolTagLeak(requestContext);
+        }
+        return parts;
       }
       const demoter = requestContext.leadingThinkingBlockDemoter;
       if (demoter) {

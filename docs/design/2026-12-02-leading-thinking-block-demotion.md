@@ -25,7 +25,7 @@ The rule is deliberately narrow:
 - block-only responses stay visible, except a tool-call finish, where
   completed blocks are reasoning;
 - tags after visible prose are not parsed;
-- tags inside fenced code are not parsed, in the leading block and in the answer;
+- tags inside fenced code, indented code, and inline code spans are not parsed, in the leading block and in the answer;
 - an unclosed block at the start of the sequence is a `PROTOCOL_TAG_LEAK`;
 - an unresolved opening prefix before the first block is a leak at a clean end
   and in non-streaming, while a finish chunk keeps the converter's existing
@@ -47,12 +47,12 @@ rescanning the whole buffer on every delta:
 
 The parser keeps the raw deltas for a verbatim release and records each block
 body separately. Only the unconsumed tail is scanned, so a block body is not
-rescanned; consumed body bytes leave the scan buffer. A partial tag or a
-partial fence line at the end is held until more bytes arrive; only an
+rescanned; consumed body bytes leave the scan buffer. A partial tag, fence
+line, or backtick run at the end is held until more bytes arrive; only an
 unresolved opening prefix before the
 first block is capped (128 bytes, mirroring the converter's quarantine cap). A
 confirmed opening tag is held until it closes or the stream ends, matching the
-converter's own candidate handling for production leaks. Fenced code blocks inside a block are tracked, so a tag inside a fence stays body text; a fence marker split across deltas is held with the tail.
+converter's own candidate handling for production leaks. Fenced code blocks (including on the opening tag's line), indented code blocks, and inline code spans are tracked, so a tag inside any of them stays body text; a fence marker or backtick run split across deltas is held with the tail.
 
 ## Release outcomes
 
@@ -65,7 +65,7 @@ the buffer instead:
 2. **block-only** — balanced blocks with no answer: the original bytes are
    released verbatim and stay visible.
 3. **unclosed** — a block at the start of the sequence never balances: the
-   original bytes are released and the caller raises `PROTOCOL_TAG_LEAK`. A
+   original bytes are dropped and the caller raises `PROTOCOL_TAG_LEAK`. A
    short unresolved prefix before the first block is a leak at a clean end and
    in non-streaming, but a finish chunk may release it; a later block or prefix
    truncated after a balanced one is released verbatim without a leak.

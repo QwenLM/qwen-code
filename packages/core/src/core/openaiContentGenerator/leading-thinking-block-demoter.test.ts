@@ -88,7 +88,7 @@ describe('LeadingThinkingBlockDemoter', () => {
 
     expect(demoter.parse(content, false)).toEqual([]);
     expect(demoter.flush()).toEqual({
-      parts: [textPart(content)],
+      parts: [],
       unclosed: true,
     });
   });
@@ -290,11 +290,60 @@ describe('LeadingThinkingBlockDemoter', () => {
     ]);
   });
 
+  it('keeps an inline code span inside the block body', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content =
+      '<thinking>quote `</thinking>` inline code</thinking>Answer';
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart('quote `</thinking>` inline code'),
+      textPart('Answer'),
+    ]);
+  });
+
+  it('treats a fence on the opening tag line as a literal region', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content =
+      '<thinking>```python\nprint("hi")\n```\nreasoning</thinking>\nAnswer';
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart('```python\nprint("hi")\n```\nreasoning'),
+      textPart('\nAnswer'),
+    ]);
+  });
+
+  it('rejects a backtick fence whose info string contains a backtick', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content = '<thinking>plan\n```bash```\n</thinking>\nAnswer';
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart('plan\n```bash```\n'),
+      textPart('\nAnswer'),
+    ]);
+  });
+
+  it('keeps an indented code line inside the block body', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const nl = String.fromCharCode(10);
+    const content = [
+      '<thinking>plan',
+      '',
+      '    </thinking>',
+      'more</thinking>',
+      'Answer',
+    ].join(nl);
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart(['plan', '', '    </thinking>', 'more'].join(nl)),
+      textPart(nl + 'Answer'),
+    ]);
+  });
+
   it('rejects an unclosed fence at the end of the block', () => {
     const demoter = new LeadingThinkingBlockDemoter();
     const content = '<thinking>plan\n```html\n</thinking>';
 
-    expect(demoter.parse(content, true)).toEqual([textPart(content)]);
+    expect(demoter.parse(content, true)).toEqual([]);
     expect(demoter.flush().unclosed).toBe(true);
   });
 

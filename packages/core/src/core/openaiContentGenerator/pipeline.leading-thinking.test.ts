@@ -273,6 +273,27 @@ describe('ContentGenerationPipeline leading thinking blocks', () => {
       expect(visibleText(items)).toBe('');
     }));
 
+  it('drops an unclosed leading block before a parked finish is yielded', async () =>
+    withRealChunkConverter(async () => {
+      const usageChunk = {
+        id: 'usage',
+        choices: [],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      } as unknown as OpenAI.Chat.ChatCompletionChunk;
+      const { items, error } = await settle(
+        await streamFrom(
+          streamOf(
+            chunkOf({ content: '<thinking>plan' }),
+            chunkOf({}, 'stop'),
+            usageChunk,
+          ),
+        ),
+      );
+
+      expect(error).toMatchObject({ type: 'PROTOCOL_TAG_LEAK' });
+      expect(visibleText(items)).toBe('');
+    }));
+
   it('rejects an unresolved leading block at a clean end after the guard states', async () =>
     withRealChunkConverter(async () => {
       const { items, error } = await settle(
