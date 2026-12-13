@@ -398,6 +398,11 @@ branch is only reachable through a transient spawn failure after a served
 lifetime, which the current fixtures cannot construct. It is reported as a
 coverage residual rather than removed.
 
+This increment brings the suites to `cargo test` **126** (124 at the merge plus
+the queued-cancel and force-shutdown tests), core worker suites **23** (10
+lifecycle + 13 adversarial, three consecutive green runs), and the real-daemon
+integration suite **2/2**.
+
 ### Real-Daemon Integration Verification
 
 `integration-tests/cli/qwen-serve-session-scan-worker.test.ts` drives actual

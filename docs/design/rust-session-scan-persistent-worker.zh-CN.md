@@ -192,6 +192,8 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 `recordCrash` 中的 `stableWindowMs` 宽恕分支作为防御性代码保留：已服务过的生命周期在每次健康完成时都会清零连击，因此该分支只能经由「已服务生命周期之后的瞬时 spawn 失败」到达，现有夹具构造不出。按覆盖残余如实报告，不删除。
 
+本次增量后各套件计数：`cargo test` **126**（合并时 124，加排队 cancel 与 force 关闭两条），core worker 两套 **23**（10 生命周期 + 13 对抗，三连跑各全绿），真实 daemon 集成 **2/2**。
+
 ### 真实 Daemon 集成验证
 
 `integration-tests/cli/qwen-serve-session-scan-worker.test.ts` 以隔离存储驱动真实 `qwen serve` 进程走 HTTP，并对真实进程树断言：8 路多工作区并发突发期间复用同一 worker、关闭 worker 的对照 daemon 返回逐字段一致的行且零 worker 进程、存活 worker 被 `SIGKILL` 后由 one-shot 承接冷工作区 listing、退避窗口过后以新 pid 懒重启，以及 daemon 优雅退出与被 `SIGKILL` 两条路径均零孤儿 worker。
