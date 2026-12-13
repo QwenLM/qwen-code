@@ -39,10 +39,12 @@ the maintainer team can approve a PR with any of these conditions:
   defaulting to `qwen-code-review-bot`.
 - The bot's latest submitted review ledger on the current head lists a
   body-only Critical. This covers findings moved into the body after a
-  GitHub 422. When a no-op sync preserves an approval and the new head has
-  no ledger, check the ledger on every revision carrying the same diff, not
-  only the approved commit — consecutive syncs can leave the finding on a
-  revision that never received an approval.
+  GitHub 422 or recorded without a path (`(unknown)`). A literal file with
+  either placeholder name carries `k: 1` and uses thread resolution.
+  Dismissing a review does not erase its ledger. When the current head has
+  no ledger, check earlier revisions with the same diff for both fresh
+  and preserved approvals. If an earlier Critical cannot be compared,
+  require a maintainer.
   A new ledger on the current head can clear these findings. An incomplete or
   unreadable ledger requires a maintainer, including a finding record missing
   its severity or path. Plain review prose is never a signal.

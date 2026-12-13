@@ -727,11 +727,11 @@ describe('runGate', () => {
       body: '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(body)"}]} -->',
       submitted_at: '2026-12-12T01:00:00Z',
     };
-    reviews.push(
-      { ...blocker, commit_id: OLD },
-      { ...blocker, user: { login: 'someone' } },
-    );
+    reviews.push({ ...blocker, user: { login: 'someone' } });
     assert.equal(withTeams(fx).state, 'success');
+    // Without a base SHA we cannot rule out an equivalent older diff.
+    reviews.push({ ...blocker, commit_id: OLD });
+    assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
     reviews.push(blocker);
     assert.equal(withTeams(fx).description, '0/1 maintainer team approvals');
     // Dismissing the bot's ledger review must not erase its body-only Critical.
@@ -766,7 +766,11 @@ describe('runGate', () => {
     ledger.body =
       '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"src/helper.ts","line":3}]} -->';
     assert.equal(withTeams(fx).state, 'success');
+    ledger.body =
+      '<!-- qwen-review-ledger {"v":1,"findings":[{"sev":"C","file":"(unknown)","k":1}]} -->';
+    assert.equal(withTeams(fx).state, 'success');
     for (const findings of [
+      '[{"sev":"C","file":"(unknown)"}]',
       '[{"sev":"C"}]',
       '[{"file":"(body)"}]',
       '[{"sev":"C","file":"(body)","k":"yes"}]',

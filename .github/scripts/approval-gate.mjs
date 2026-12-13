@@ -587,7 +587,9 @@ function hasBodyCritical(reviews, headSha, reviewBot) {
       ledger.findings.some(
         (f) =>
           !isCompleteFinding(f) ||
-          (f.sev === 'C' && f.file === '(body)' && f.k !== 1),
+          (f.sev === 'C' &&
+            (f.file === '(body)' || f.file === '(unknown)') &&
+            f.k !== 1),
       )
     );
   } catch {
@@ -651,7 +653,7 @@ function carriesBodyCritical({
     changedFiles <= 0 ||
     changedFiles > MAX_COMPARE_DIFF_FILES
   ) {
-    return false;
+    return true;
   }
 
   const headHash = readDiffHash({
