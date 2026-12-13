@@ -14,6 +14,7 @@ import { I18nProvider } from '../../i18n';
 import {
   WorkspaceMenu,
   hasWorkspaceMenuActions,
+  resolveWorkspaceManagementTargets,
   type WorkspaceMenuActions,
 } from './WorkspaceMenu';
 
@@ -433,5 +434,43 @@ describe('WorkspaceMenu', () => {
     expect(removeItem?.textContent).toContain(
       'Primary workspace cannot be removed',
     );
+  });
+});
+
+describe('resolveWorkspaceManagementTargets', () => {
+  it('keeps every primary target, including skills and channels', () => {
+    expect(
+      resolveWorkspaceManagementTargets(true, {
+        splitSkillsEnabled: false,
+        channelManagementEnabled: false,
+      }),
+    ).toEqual(['mcp', 'skills', 'extensions', 'channels', 'settings']);
+  });
+
+  it('gates secondary skills and channels on their own capability flags', () => {
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: true,
+        channelManagementEnabled: true,
+      }),
+    ).toEqual(['mcp', 'skills', 'extensions', 'channels', 'settings']);
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: false,
+        channelManagementEnabled: true,
+      }),
+    ).toEqual(['mcp', 'extensions', 'channels', 'settings']);
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: true,
+        channelManagementEnabled: false,
+      }),
+    ).toEqual(['mcp', 'skills', 'extensions', 'settings']);
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: false,
+        channelManagementEnabled: false,
+      }),
+    ).toEqual(['mcp', 'extensions', 'settings']);
   });
 });
