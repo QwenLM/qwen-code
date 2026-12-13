@@ -6,6 +6,8 @@
 
 Proposed and implemented in `packages/web-shell` as Slice 3 of [#19819](https://github.com/QwenLM/qwen-code/issues/19819) (tracked in [#19918](https://github.com/QwenLM/qwen-code/issues/19918)), targeting `dev/managed-agent` (after [#19889](https://github.com/QwenLM/qwen-code/pull/19889)) while remaining strictly additive and backward-compatible with `qwen serve` (`main` and [#19872](https://github.com/QwenLM/qwen-code/pull/19872)).
 
+Landed on `main` via [#20336](https://github.com/QwenLM/qwen-code/pull/20336): the backend-agnostic slice only — the artifact contract, turn-attribution precedence in `getArtifactsByTurn`, the optional `artifactsProvider` and pure-data host hooks, and their tests. The Managed Agent slices described below (`managed-deliverables-adapter.ts`, `use-managed-deliverables.ts`, `ManagedDeliverablePanel`, the `/deliverables/*` endpoints, and `artifact.*` event projection) remain on `dev/managed-agent` and are not on `main`.
+
 ## Problem Statement
 
 Today `packages/web-shell` has three gaps across `qwen serve`, `ManagedAgentWebShell`, and embedded hosts:
