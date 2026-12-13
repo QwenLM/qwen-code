@@ -271,6 +271,8 @@ export const SystemMessage = memo(function SystemMessage({
       .join(' · ');
     // A reply from another session opens that session, not task details.
     const fromSession = backgroundTask?.fromSession;
+    const isPeer = turn?.kind === 'peer';
+    const isTeammate = turn?.kind === 'teammate';
     const openFromSession =
       openSession && turn && typeof fromSession?.sessionId === 'string'
         ? () =>
@@ -322,9 +324,9 @@ export const SystemMessage = memo(function SystemMessage({
         </span>
         <span className="shrink-0 text-muted-foreground">
           {t(
-            turn?.kind === 'peer' || backgroundTask?.fromSession
+            isPeer || fromSession
               ? 'background.peer'
-              : turn?.kind === 'teammate'
+              : isTeammate
                 ? 'background.teammate'
                 : turn?.kind === 'agent'
                   ? 'background.agent'
@@ -360,10 +362,7 @@ export const SystemMessage = memo(function SystemMessage({
           )}
           {/* Message turns have no task behind them to show the details of. */}
           {(openFromSession ||
-            (backgroundDetails &&
-              detailsTurn &&
-              detailsTurn.kind !== 'peer' &&
-              detailsTurn.kind !== 'teammate')) && (
+            (backgroundDetails && detailsTurn && !isPeer && !isTeammate)) && (
             <Button
               type="button"
               variant="ghost"

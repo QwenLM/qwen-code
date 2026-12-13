@@ -10510,13 +10510,9 @@ describe('DingtalkChannel outbound file delivery', () => {
     };
     seedSessionTarget(channel, 'session-1', target);
     const pushProactive = vi
-      .spyOn(
-        channel as unknown as {
-          pushProactive(target: SessionTarget, text: string): Promise<void>;
-        },
-        'pushProactive',
-      )
+      .fn<DingtalkChannelInstance['pushProactive']>()
       .mockResolvedValue(undefined);
+    Object.assign(channel, { pushProactive });
 
     await channel.dispatchBackgroundResponse('session-1', 'Leader reply.', {
       taskId: 'team-report',

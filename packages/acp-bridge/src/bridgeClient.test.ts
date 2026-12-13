@@ -5857,13 +5857,10 @@ describe('background execution ownership', () => {
   it('admits a teammate turn and publishes its background execution identity', async () => {
     const publish = vi.fn().mockReturnValue(true);
     const entry = { sessionId: 'session', events: { publish } };
-    const client = new BridgeClient(
-      ((id: string) => (id === entry.sessionId ? entry : undefined)) as never,
-      () => undefined,
-      { request: vi.fn() } as never,
-      0,
-      Infinity,
-    );
+    const client = makeClient(undefined, {
+      resolveEntry: (id) => (id === entry.sessionId ? entry : undefined),
+      handler: vi.fn(),
+    });
     const backgroundTurn = {
       turnId: 'notification-1',
       taskId: 'team-report',
@@ -5878,17 +5875,13 @@ describe('background execution ownership', () => {
         source: 'background_notification',
       }),
     ).resolves.toEqual({ accepted: true });
-    expect(publish).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        type: 'session_update',
-        promptId: backgroundTurn.turnId,
-        data: expect.objectContaining({
-          update: expect.objectContaining({
-            _meta: expect.objectContaining({ backgroundTurn }),
-          }),
-        }),
-      }),
-    );
+    expect(publish).toHaveBeenCalledOnce();
+    const event = publish.mock.calls[0]?.[0];
+    expect(event).toMatchObject({
+      type: 'session_update',
+      promptId: backgroundTurn.turnId,
+    });
+    expect(event.data.update._meta.backgroundTurn).toEqual(backgroundTurn);
   });
 
   it('keeps explicit updates and permission requests off a preadmitted user prompt', async () => {

@@ -709,6 +709,7 @@ describe('Session', () => {
     });
 
     it('accepts a direct report once interrupted admission returns its slot', async () => {
+      mockChat.sendMessageStream = vi.fn(async () => createEmptyStream());
       const registration = vi.spyOn(manager, 'setLeaderMessageCallback');
       const changeTeam = vi.mocked(mockConfig.onTeamManagerChange).mock
         .calls[0]![0]!;
