@@ -64,6 +64,7 @@ jobs:
         run: |-
           set -euo pipefail
           if [[ -z "${RUN_HEAD_SHA}" || -z "${RUN_STARTED_AT}" ]]; then
+            echo '::warning::Missing the head SHA or run start time; deferring to the resolver.'
             exit 0
           fi
           if eligible="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RUN_HEAD_SHA}/pulls?per_page=100" |

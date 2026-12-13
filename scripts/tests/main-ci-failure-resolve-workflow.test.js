@@ -67,6 +67,14 @@ describe('main CI failure resolver', () => {
     expect(checkPr.permissions).toEqual({ 'pull-requests': 'read' });
     expect(checkPr.concurrency).toBeUndefined();
     expect(checkPr.outputs.eligible).toBe('${{ steps.pr.outputs.eligible }}');
+    // The replay harness supplies its own env, so only this pin sees the
+    // workflow's wiring: a rebound RUN_STARTED_AT silently voids the gate.
+    const checkStep = checkPr.steps.find((step) => step.id === 'pr');
+    expect(checkStep.env).toEqual({
+      GH_TOKEN: '${{ github.token }}',
+      RUN_HEAD_SHA: '${{ github.event.workflow_run.head_sha }}',
+      RUN_STARTED_AT: '${{ github.event.workflow_run.run_started_at }}',
+    });
     expect(job.needs).toBe('check_pr');
   });
 
@@ -132,6 +140,7 @@ describe('main CI failure resolver', () => {
     greenJobs,
     runEvent = 'push',
     runHeadSha = '',
+    runStartedAt = '2026-11-26T12:00:00Z',
     prAssociation = true,
     scriptToRun = script,
   }) {
@@ -149,6 +158,8 @@ describe('main CI failure resolver', () => {
     writeFileSync(issuesFile, JSON.stringify(issues));
     writeFileSync(scriptPath, scriptToRun, { mode: 0o755 });
     writeFileSync(output, '');
+    // A replay that defers before any lookup leaves the stub no log to create.
+    writeFileSync(ghLog, '');
     for (const [number, view] of Object.entries(views)) {
       writeFileSync(
         join(viewDir, `issue-${number}.json`),
@@ -190,7 +201,7 @@ describe('main CI failure resolver', () => {
           CONFIGURED_BOT_LOGIN: 'qwen-code-dev-bot',
           REPO: 'QwenLM/qwen-code',
           RUN_ID: '12345',
-          RUN_STARTED_AT: '2026-11-26T12:00:00Z',
+          RUN_STARTED_AT: runStartedAt,
           RUN_URL: 'https://github.example/run/12345',
           RUN_HEAD_SHA: runHeadSha,
           RUN_EVENT: runEvent,
@@ -242,6 +253,34 @@ describe('main CI failure resolver', () => {
       ).toBe('eligible=false');
       expect(check([merged])).toBe('eligible=true');
       expect(check(null)).toBe('');
+    },
+  );
+
+  it.skipIf(!replayable)(
+    'defers without a lookup when the run inputs are missing',
+    () => {
+      const { result, calls, output } = runResolver({
+        scriptToRun: checkPr.steps.find((step) => step.id === 'pr').run,
+        issues: [],
+        views: {},
+        greenJobs: [],
+        runEvent: 'pull_request',
+        runHeadSha: 'tested-head',
+        runStartedAt: '',
+        // A merged head, so losing the guard would write eligible=false
+        // ('merged_at < ""' is false for every timestamp) and skip resolve.
+        prAssociation: JSON.stringify([
+          {
+            base: { ref: 'main' },
+            head: { sha: 'tested-head' },
+            merged_at: '2026-11-26T11:59:59Z',
+          },
+        ]),
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(output.trim()).toBe('');
+      expect(calls.trim()).toBe('');
+      expect(result.stdout).toContain('Missing the head SHA or run start time');
     },
   );
 
