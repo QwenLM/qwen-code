@@ -348,6 +348,104 @@ Managed UI. For an external TLS ingress, configure the exact browser origin in
 `web.allowOrigins`, for example `[https://agent.example.com]`; the chart itself
 does not create an ingress.
 
+## Enable external RocketMQ EventTransport (optional)
+
+For multi-replica control-plane deployments (`server.replicas > 1`), you can
+optionally connect server Pods to an external RocketMQ 5.5.0+ broker with
+LiteTopic support (`enableLmq=true`, `enableMultiDispatch=true`, and the RocksDB
+message store). EventTransport
+accelerates cross-replica cold Session wakes (`wake.requested`) and message
+materialization notices (`public_event`). MySQL remains the durable source of
+truth for every commit, and cross-replica SSE streaming continues to use SQL
+tail polling (`EventTailPoller`). The chart connects only to an external broker
+and does not deploy RocketMQ itself.
+
+Before enabling `eventTransport.enabled: true`, pre-create the LITE parent topic
+and all three LITE consumer groups on the RocketMQ cluster (adjust names if you
+override the defaults in [values.yaml](chart/values.yaml)):
+
+```bash
+mqadmin updateTopic -c <cluster> -t qwen-managed-events -a +message.type=LITE
+mqadmin updateSubGroup -c <cluster> -g qwen-managed-journal-capability-probe -o true --attributes +lite.bind.topic=qwen-managed-events
+mqadmin updateSubGroup -c <cluster> -g qwen-managed-wake-bootstrap -o true --attributes +lite.bind.topic=qwen-managed-events
+mqadmin updateSubGroup -c <cluster> -g qwen-managed-session-owner -o true --attributes +lite.bind.topic=qwen-managed-events
+```
+
+If the RocketMQ proxy requires ACL authentication (for example, a managed cloud
+RocketMQ instance), create a Secret in the release namespace containing
+`access-key` and `secret-key` instead of placing credentials in `values.yaml`:
+
+```bash
+kubectl -n qwen-managed-agent create secret generic rocketmq-acl \
+  --from-literal=access-key=<rocketmq-access-key> \
+  --from-literal=secret-key=<rocketmq-secret-key>
+```
+
+Rotating `access-key` or `secret-key` in `eventTransport.existingSecret` takes
+effect only after restarting the server Deployment
+(`kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`),
+because Kubernetes reads `secretKeyRef` environment variables at container
+start.
+
+Enable EventTransport in your values file (start with `server.replicas: 1` for
+the initial empty-database Flyway V1 install, then scale `server.replicas` to
+`2` or more once ready):
+
+```yaml
+server:
+  # Keep 1 for the initial empty-database Flyway V1 install, then scale to 2+ once Ready.
+  replicas: 1
+harness:
+  replicas: 2
+eventTransport:
+  enabled: true
+  endpoints: rocketmq-proxy.messaging.svc.cluster.local:8081
+  topic: qwen-managed-events
+  # Optional RocketMQ 5.x namespace (e.g., an Aliyun RocketMQ instance namespace).
+  namespace: ''
+  # TLS is enabled by default; set false only for plaintext internal proxies on trusted networks.
+  sslEnabled: true
+  # Optional existing Secret with access-key and secret-key (uncomment only after creating it).
+  # existingSecret: rocketmq-acl
+```
+
+Set `eventTransport.existingSecret` only after creating that Secret, omit it
+when the proxy does not require ACL, and remove it if you later set
+`eventTransport.enabled: false`. When connected to the cluster, Helm checks that `eventTransport.existingSecret`
+contains both `access-key` and `secret-key`; offline `helm template` cannot
+inspect external Secrets, and Kubernetes still requires both keys before
+starting the `server` container.
+
+- **Container isolation**: `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_*` environment
+  variables and ACL `secretKeyRef` references are injected only into the
+  `server` container — never into the `web` sidecar or `<release>-harness` Pods.
+- **Soft-degrade startup and readiness isolation**: `eventTransport` is
+  intentionally excluded from `MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE`
+  (`readinessState,db,harnessContract`). If the RocketMQ proxy is unreachable
+  during a Pod start or rolling upgrade, the server Pod still boots cleanly in
+  soft-degraded mode (logging `event-transport broker unreachable at ...` and
+  reporting `DEGRADED` on the optional `eventTransport` Actuator health
+  component while `/actuator/health` stays HTTP 200), continues serving Turns
+  via SQL fallback, and reconnects automatically in the background after
+  re-running capability probes once the broker returns. A reachable broker that
+  refuses LiteTopics, the LITE topic type, or the required LITE groups still
+  fails Pod startup fast.
+
+To verify multi-replica EventTransport behavior in a real cluster:
+
+1. Deploy with `server.replicas: 2`, `harness.replicas: 2`, and
+   `eventTransport.enabled: true`, verify `smoke.mjs` completes across server
+   Pods, and confirm server logs report clean startup with no EventTransport
+   warnings (or inspect `/actuator/health` via `port-forward` if health details
+   are enabled).
+2. Verify broker-outage resilience by blocking server Pod egress to the
+   RocketMQ proxy (for example with a temporary `NetworkPolicy`), running
+   `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`,
+   confirming new server Pods become `Ready` with
+   `event-transport broker unreachable` in server logs while `smoke.mjs` still
+   completes Turns, then removing the egress block and confirming server logs
+   report `event-transport connected to broker` without restarting Pods.
+
 ## Verify a Session
 
 Forward the API in one terminal:
@@ -489,4 +587,10 @@ unified Pull (P6):
 [简体中文](../../docs/design/2026-12-02-managed-harness-pull-remove-push.zh-CN.md);
 multi-replica Helm chart:
 [English](../../docs/design/2026-12-03-managed-agent-helm-multi-replica.md) |
-[简体中文](../../docs/design/2026-12-03-managed-agent-helm-multi-replica.zh-CN.md).
+[简体中文](../../docs/design/2026-12-03-managed-agent-helm-multi-replica.zh-CN.md);
+EventTransport soft-degrade startup:
+[English](../../docs/design/2026-12-12-managed-agent-event-transport-soft-degrade.md) |
+[简体中文](../../docs/design/2026-12-12-managed-agent-event-transport-soft-degrade.zh-CN.md);
+Helm EventTransport integration:
+[English](../../docs/design/2026-12-12-managed-agent-event-transport-helm.md) |
+[简体中文](../../docs/design/2026-12-12-managed-agent-event-transport-helm.zh-CN.md).

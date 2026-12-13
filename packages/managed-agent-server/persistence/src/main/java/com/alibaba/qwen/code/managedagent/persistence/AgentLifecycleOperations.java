@@ -91,7 +91,8 @@ final class AgentLifecycleOperations {
                         // against the creator-keyed facts alone.
                         AgentStoreRows.hasColumn(result, "actor_id")
                                 ? actorBytes(result.getString("actor_id")) : null,
-                        AgentStoreRows.additiveString(result, "task_id"));
+                        AgentStoreRows.additiveString(result, "task_id"),
+                        AgentStoreRows.readTraceContext(result));
         this.operationTargetMapper = (result, row) -> new OperationTarget(
                         result.getString("tenant_id"),
                         result.getString("session_id"),
@@ -473,9 +474,9 @@ final class AgentLifecycleOperations {
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
                     + " actor_digest, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, receipt_id, available_at,"
-                    + " gmt_create, gmt_modified, completed_at, lifecycle_protocol_version) VALUES"
-                    + " (?, 'SESSION', ?, 'SESSION', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'JAVA_DURABLE',"
-                    + " ?, ?, ?, ?, ?, ?, ?, ?)",
+                    + " gmt_create, gmt_modified, completed_at, lifecycle_protocol_version,"
+                    + " traceparent, tracestate) VALUES (?, 'SESSION', ?, 'SESSION', ?, ?, ?, ?, ?, ?, ?,"
+                    + " ?, ?, ?, ?, ?, 'JAVA_DURABLE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(
                         AgentStoreRows.sessionOperationKey(tenantId, sessionId, kind, operationId)),
                 ManagedSchemaKeys.identity(sessionId),
@@ -510,7 +511,8 @@ final class AgentLifecycleOperations {
                 now,
                 now,
                 archive ? now : null,
-                protocolVersion);
+                protocolVersion,
+                storeRows.traceparent(), storeRows.tracestate());
         if (resumed && WorkspaceToolProfiles.lifecycleProtocol(protocolVersion)) {
             // failOperation kept the fence row and released the dead
             // operation's claim on it, so the re-admitted operation rebinds
@@ -586,8 +588,7 @@ final class AgentLifecycleOperations {
                         operationId));
     }
 
-    List<OperationTarget> findDeliverableOperations(long now, int limit) {
-        now = storeRows.lifecycleDatabaseTime();
+    List<OperationTarget> findDeliverableOperations(int limit) {
         List<OperationTarget> targets =
                 new ArrayList<>(
                         jdbc.query(
@@ -603,9 +604,9 @@ final class AgentLifecycleOperations {
                                     + " operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE',"
                                     + " 'CWD_CHANGE') AND state IN ('PENDING', 'RUNNING',"
                                     + " 'RECOVERY_BLOCKED') AND delivery_state IN ('PENDING',"
-                                    + " 'BLOCKED') AND available_at <= ? ORDER BY available_at LIMIT ?",
+                                    + " 'BLOCKED') AND available_at <= " + ManagedSchemaTime.SQL_NOW
+                                    + " ORDER BY available_at LIMIT ?",
                                 operationTargetMapper,
-                                now,
                                 limit));
         if (targets.size() < limit) {
             targets.addAll(

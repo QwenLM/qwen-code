@@ -2,10 +2,12 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WakeStamp;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
@@ -26,6 +28,8 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.sdk.trace.data.SpanData;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -85,6 +89,7 @@ class RuntimeObservationPullerTest {
     private String harnessSessionId;
     private String runtimeSessionId;
     private long writerGeneration;
+    private ManagedTracer tracer = ManagedTracer.NOOP;
 
     private final AtomicBoolean workerAttached = new AtomicBoolean(true);
     private final AtomicLong workerAckedThrough = new AtomicLong();
@@ -341,6 +346,43 @@ class RuntimeObservationPullerTest {
         waitUntil(() -> stageStore.highestStagedSequence("call-1") == 1L);
     }
 
+    @Test
+    void eachPollIsARootSpanLinkedToTheAdmissionOfTheRunItPulls() throws Exception {
+        SpanRecorder spans = new SpanRecorder();
+        tracer = spans.tracer;
+        bindingRepo.configureTracer(tracer);
+        RuntimeBrokerService owner = newBroker("broker-owner");
+        owner.configureStageStore(stageStore, Duration.ofSeconds(30), Duration.ofHours(1), 50, 100L);
+        HttpResponse<String> acquired = postBroker(newHttpServer(owner), "/tool-sessions:acquire", Map.of(
+                "protocolVersion", 1,
+                "requestId", "acq-1",
+                "harnessSessionId", harnessSessionId,
+                "runtimeSessionId", runtimeSessionId,
+                "turnKind", "bootstrap"));
+        assertThat(acquired.statusCode()).isEqualTo(200);
+        var binding = bindingRepo.findActive(new com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest(
+                scope, null, "static"));
+        String admission = tracer.spanBuilder("admission").call(span -> {
+            seedBackgroundRun(binding.getBindingId(), binding.getGeneration(), "call-1");
+            return span.traceContext().orElseThrow().spanId();
+        });
+        workerOutbox.add(outputEntry("call-1", 1L, "seg-1", "page-1", "man-1", "bg-out\n"));
+        workerAttached.set(false);
+
+        owner.runObservationScanOnce().toCompletableFuture().join();
+        waitUntil(() -> stageStore.highestStagedSequence("call-1") == 1L);
+
+        SpanData pull = spans.spans("managed_agent.runtime.observation_pull").stream()
+                .filter(span -> Long.valueOf(1).equals(span.getAttributes()
+                        .get(AttributeKey.longKey("managed_agent.observation.entry_count"))))
+                .findFirst().orElseThrow();
+        assertThat(pull.getParentSpanContext().isValid()).isFalse();
+        assertThat(SpanRecorder.links(pull)).containsExactly(admission);
+        assertThat(SpanRecorder.attribute(pull, "managed_agent.execution_call_id")).isEqualTo("call-1");
+        assertThat(spans.spans("managed_agent.runtime.worker_call"))
+                .anySatisfy(call -> assertThat(call.getParentSpanId()).isEqualTo(pull.getSpanId()));
+    }
+
     private RuntimeBrokerService newBroker(String ownerId) {
         return newBroker(ownerId, true);
     }
@@ -366,7 +408,7 @@ class RuntimeObservationPullerTest {
                 return false;
             }
         };
-        HttpRuntimeTransport httpTransport = new HttpRuntimeTransport(httpClient);
+        HttpRuntimeTransport httpTransport = new HttpRuntimeTransport(httpClient).withTracer(tracer);
         RuntimeTransport transport = new ForwardingV3Transport(httpTransport);
         HarnessSessionResolver resolver = new HarnessSessionResolver() {
             @Override
@@ -392,6 +434,7 @@ class RuntimeObservationPullerTest {
                 null);
         service.configureStageStore(
                 stageStore, Duration.ofSeconds(30), Duration.ofMillis(200), 50, 100L);
+        service.configureTracer(tracer);
         openServices.add(service);
         return service;
     }

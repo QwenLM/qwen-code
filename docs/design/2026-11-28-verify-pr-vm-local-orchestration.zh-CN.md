@@ -36,7 +36,7 @@ Phase 3B 将上述既有组件接成一条 fail-closed 的本地一键工作流�
 
 ### 3.1 `verify-pr-prepare.mjs --execution microvm`
 
-- `EXECUTION_MODES` 扩展为 `['container', 'microvm', 'vm', 'host']`；省略 `--execution` 仍默认 `'container'`。
+- `EXECUTION_MODES` 扩展为 `['container', 'bwrap', 'microvm', 'vm', 'host']`；省略 `--execution` 仍默认 `'container'`。
 - `--execution microvm` 拒绝所有 waiver/approval 参数（`--trust-pr-head`、`--approval`、`--state-root`、`--round`、`--reason`、`--attestation`），因为 `verify-pr-check.mjs` 要求 `mode: "microvm"` 由宿主持有的 `execution-record.json` 认证，且与宿主 `executionApproval` 互斥。
 - `--execution microvm` 强制要求 PR clone 外部的 `--context-out <host-snapshot-path>`，向宿主快照写入 `trustClassification`（不含 `executionApproval`），清除旧重试残留的 `boundary.json`，并打印后续 `verify-pr-vm-local.mjs --skip-prepare --context ... --context-sha256 ...` 执行命令。
 

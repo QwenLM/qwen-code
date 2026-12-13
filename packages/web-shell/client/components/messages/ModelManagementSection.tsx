@@ -3,16 +3,50 @@ import { useEffect, useId, useState } from 'react';
 import type {
   DaemonModelConfiguration,
   DaemonModelConfigurationUpdateResult,
+  DaemonModelPreferenceRow,
+  DaemonModelPreferenceScope,
 } from '@qwen-code/sdk/daemon';
+import { ChevronRightIcon, MoreHorizontalIcon } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { Badge } from '../ui/badge';
 import { Field, FieldLabel, FieldDescription } from '../ui/field';
-import type {
-  DaemonWorkspaceProviderModel,
-  DaemonWorkspaceProviderStatus,
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '../ui/collapsible';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../ui/dropdown-menu';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '../ui/alert-dialog';
+import {
+  useWorkspace,
+  type DaemonWorkspaceProviderModel,
+  type DaemonWorkspaceProviderStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { isDiscontinuedSettingsModel } from '../../utils/composerModels';
+import {
+  ModelDefaultsEditor,
+  useDefaultsSummary,
+  useModelDefaults,
+  useWorkspaceModelDefaults,
+  type ModelDefaults,
+  type ModelDefaultsState,
+} from './ModelPreferencesSection';
 import styles from './ModelManagementSection.module.css';
 
 export interface ModelDeleteTarget {
@@ -38,6 +72,26 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
   onSelectModel: (modelId: string) => void;
   onDeleteModel: (target: ModelDeleteTarget) => void;
   onAddModel: () => void;
+  /** Per-model defaults, when the workspace can edit them. */
+  defaults?: ModelDefaultsState;
+}
+
+/** Rows past which the list offers a filter field. */
+const FILTER_THRESHOLD = 8;
+
+interface ModelEntry {
+  rowKey: string;
+  name: string;
+  modelId: string;
+  group: string;
+  host?: string;
+  current: boolean;
+  contextLimit?: number;
+  provider?: DaemonWorkspaceProviderStatus;
+  model?: DaemonWorkspaceProviderModel;
+  configuration?: DaemonModelConfiguration;
+  canSelect: boolean;
+  preferences?: DaemonModelPreferenceRow;
 }
 
 function rowKeyFor(
@@ -45,6 +99,19 @@ function rowKeyFor(
   model: DaemonWorkspaceProviderModel,
 ): string {
   return `${provider.authType}:${model.modelId}:${model.baseUrl ?? ''}`;
+}
+
+function hostOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).host;
+  } catch {
+    return undefined;
+  }
+}
+
+function preferenceHost(row: DaemonModelPreferenceRow | undefined) {
+  return row?.provider?.split(' · ', 1)[0];
 }
 
 /**
@@ -74,38 +141,12 @@ function findCurrentRowKey(
   return flagged ? rowKeyFor(flagged.provider, flagged.model) : undefined;
 }
 
-export function ModelManagementSection({
-  allowAdd = true,
-  allowDelete = true,
-  providers,
-  configurations = [],
-  onUpdateContextWindow,
-  currentModelId,
-  loading,
-  error,
-  busy,
-  onSelectModel,
-  onDeleteModel,
-  onAddModel,
-}: ModelManagementProps) {
-  const { t } = useI18n();
-  const [confirmKey, setConfirmKey] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!allowDelete) setConfirmKey(null);
-  }, [allowDelete]);
-
-  // Escape dismisses the inline delete confirmation — the conventional gesture,
-  // so keyboard users don't have to Tab to Cancel.
-  useEffect(() => {
-    if (confirmKey === null) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setConfirmKey(null);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [confirmKey]);
-
+function buildEntries(
+  providers: DaemonWorkspaceProviderStatus[],
+  configurations: DaemonModelConfiguration[],
+  currentModelId: string | undefined,
+  preferences: DaemonModelPreferenceRow[],
+): ModelEntry[] {
   const displayProviders = providers.map((provider) => ({
     ...provider,
     models: [...provider.models],
@@ -155,221 +196,494 @@ export function ModelManagementSection({
       (model) => !isDiscontinuedSettingsModel(provider, model),
     );
   }
-  const hasModels = displayProviders.some((p) => p.models.length > 0);
   const currentRowKey = findCurrentRowKey(providers, currentModelId);
+  const byKey = new Map(preferences.map((row) => [row.key, row]));
+  // Daemons that predate `preferenceKey` cannot be joined; leave defaults off
+  // rather than list every model twice.
+  const joinable = providers.some((provider) =>
+    provider.models.some((model) => model.preferenceKey),
+  );
+  const entries: ModelEntry[] = [];
+  for (const provider of displayProviders) {
+    for (const model of provider.models) {
+      const candidates = configurations.filter(
+        (config) => config.key === model.configurationKey,
+      );
+      const rowKey = rowKeyFor(provider, model);
+      const canSelect = providers.some((source) =>
+        source.models.includes(model),
+      );
+      let preferenceRow = model.preferenceKey
+        ? byKey.get(model.preferenceKey)
+        : undefined;
+      if (preferenceRow) {
+        // The ACP selector can change when another route for this ID is removed.
+        const sameRoute =
+          preferenceRow.registryRouteKey && model.registryRouteKey
+            ? preferenceRow.registryRouteKey === model.registryRouteKey
+            : !preferenceRow.providerModelId ||
+              preferenceRow.providerModelId === model.modelId;
+        if (!sameRoute) preferenceRow = undefined;
+      }
+      // Refreshed subscription rows can be matched by their ACP model ID.
+      if (
+        joinable &&
+        canSelect &&
+        provider.authType === 'qwen-subscription' &&
+        !model.preferenceKey &&
+        !model.configurationKey &&
+        !model.isRuntime
+      ) {
+        const matches = preferences.filter(
+          (row) =>
+            row.authType === provider.authType &&
+            (row.providerModelId ?? `${row.modelId}(${row.authType})`) ===
+              model.modelId,
+        );
+        if (matches.length === 1) preferenceRow = byKey.get(matches[0].key);
+      }
+      if (preferenceRow) byKey.delete(preferenceRow.key);
+      const host = model.endpointHost ?? hostOf(model.baseUrl);
+      entries.push({
+        rowKey,
+        name: model.name || model.baseModelId,
+        modelId: model.baseModelId,
+        group: host ?? provider.authType,
+        host,
+        current: rowKey === currentRowKey,
+        contextLimit: model.contextLimit,
+        provider,
+        model,
+        configuration: candidates.length === 1 ? candidates[0] : undefined,
+        canSelect,
+        preferences: preferenceRow,
+      });
+    }
+  }
+  if (joinable) {
+    for (const row of byKey.values()) {
+      const host = preferenceHost(row);
+      entries.push({
+        rowKey: `preference:${row.key}`,
+        name: row.name,
+        modelId: row.modelId,
+        group: host ?? row.authType,
+        host,
+        current: row.isCurrent && currentRowKey === undefined,
+        contextLimit: row.contextLimit,
+        canSelect: false,
+        preferences: row,
+      });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Settings → Models with the workspace's per-model defaults attached. Keyed by
+ * daemon and workspace so a switch never shows another workspace's drafts.
+ */
+export function WorkspaceModelSettings({
+  workspaceCwd,
+  scope,
+  ...props
+}: ModelManagementProps & {
+  workspaceCwd: string;
+  scope: DaemonModelPreferenceScope;
+}) {
+  const { client, baseUrl } = useWorkspace();
+  return (
+    <ScopedModelSettings
+      key={`${baseUrl}:${workspaceCwd}`}
+      client={client}
+      workspaceCwd={workspaceCwd}
+      scope={scope}
+      {...props}
+    />
+  );
+}
+
+function ScopedModelSettings({
+  client,
+  workspaceCwd,
+  scope,
+  ...props
+}: ModelManagementProps & {
+  client: ReturnType<typeof useWorkspace>['client'];
+  workspaceCwd: string;
+  scope: DaemonModelPreferenceScope;
+}) {
+  const defaults = useWorkspaceModelDefaults(client, workspaceCwd, scope);
+  return <ModelManagementSection {...props} defaults={defaults} />;
+}
+
+export function ModelManagementSection({
+  allowAdd = true,
+  allowDelete = true,
+  providers,
+  configurations = [],
+  onUpdateContextWindow,
+  currentModelId,
+  loading,
+  error,
+  busy,
+  onSelectModel,
+  onDeleteModel,
+  onAddModel,
+  defaults: defaultsState,
+}: ModelManagementProps) {
+  const { t, language } = useI18n();
+  const filterId = useId();
+  const [filter, setFilter] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<{
+    label: string;
+    target: ModelDeleteTarget;
+  } | null>(null);
+  const defaults = useModelDefaults(defaultsState);
+  const summarize = useDefaultsSummary();
+
+  useEffect(() => {
+    if (!allowDelete) setPendingDelete(null);
+  }, [allowDelete]);
+
+  const entries = buildEntries(
+    providers,
+    configurations,
+    currentModelId,
+    defaultsState ? defaults.rows : [],
+  );
+  const showFilter = entries.length > FILTER_THRESHOLD;
+  useEffect(() => {
+    if (!showFilter) setFilter('');
+  }, [showFilter]);
+
+  const current = entries.find((entry) => entry.current);
+  const query = showFilter ? filter.trim().toLowerCase() : '';
+  const visible = query
+    ? entries.filter((entry) =>
+        [entry.name, entry.modelId, entry.host ?? '']
+          .join('\n')
+          .toLowerCase()
+          .includes(query),
+      )
+    : entries;
+  const groups = new Map<string, ModelEntry[]>();
+  for (const entry of visible) {
+    groups.set(entry.group, [...(groups.get(entry.group) ?? []), entry]);
+  }
+  const compact = new Intl.NumberFormat(language, { notation: 'compact' });
+  const defaultsError = defaultsState?.error;
 
   return (
     <div className={styles.section} data-testid="model-management">
       <div className={styles.header}>
-        <span className={styles.title}>{t('settings.models.title')}</span>
+        <div className={styles.heading}>
+          <span className={styles.title}>{t('settings.models.title')}</span>
+          {entries.length > 0 && (
+            <span className={styles.subtitle}>
+              {[
+                t('settings.models.count', { count: entries.length }),
+                current
+                  ? t('settings.models.currentSummary', { model: current.name })
+                  : undefined,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          )}
+        </div>
         {allowAdd && (
-          <button
+          <Button
             type="button"
-            className={styles.addButton}
+            variant="outline"
+            size="sm"
             disabled={busy}
             onClick={onAddModel}
           >
             {t('settings.models.add')}
-          </button>
+          </Button>
         )}
       </div>
 
-      {error && <div className={styles.hint}>{error.message}</div>}
-      {loading && !hasModels && (
-        <div className={styles.hint}>{t('settings.models.loading')}</div>
-      )}
-      {!loading && !hasModels && !error && (
-        <div className={styles.empty}>{t('settings.models.empty')}</div>
+      {showFilter && (
+        <div className={styles.filter}>
+          <Input
+            id={filterId}
+            type="search"
+            value={filter}
+            placeholder={t('settings.models.filter')}
+            aria-label={t('settings.models.filter')}
+            onChange={(event) => setFilter(event.currentTarget.value)}
+          />
+        </div>
       )}
 
-      {displayProviders.map((provider, providerIndex) =>
-        provider.models.length === 0 ? null : (
-          // Include the index: two providers can share an authType (e.g. two
-          // OpenAI-compatible endpoints), which would collide on authType alone.
-          <div
-            className={styles.provider}
-            key={`${provider.authType}:${providerIndex}`}
+      {error && <div className={styles.hint}>{error.message}</div>}
+      {(defaultsError || defaults.needsReload) && (
+        <div className={styles.notice}>
+          <span role="alert">
+            {defaultsError?.message ??
+              t('settings.modelPreferences.catalogChanged')}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={defaultsState?.onReload}
+            disabled={defaultsState?.loading}
           >
-            <div className={styles.providerName}>{provider.authType}</div>
-            {provider.models.map((model) => {
-              const candidates = configurations.filter(
-                (config) => config.key === model.configurationKey,
-              );
-              const configuration =
-                candidates.length === 1 ? candidates[0] : undefined;
-              const canSelect = providers.some((source) =>
-                source.models.includes(model),
-              );
-              const rowKey = rowKeyFor(provider, model);
-              const current = rowKey === currentRowKey;
-              const confirming = confirmKey === rowKey;
-              // Screen-reader label so identically-named row actions are
-              // distinguishable by which model they target.
-              const modelLabel = model.name || model.baseModelId;
-              return (
-                <div className={styles.modelRow} key={rowKey}>
-                  <div className={styles.modelInfo}>
-                    <span className={styles.modelName}>
-                      {model.name && model.name !== model.baseModelId ? (
-                        model.name
-                      ) : (
-                        <bdi dir="ltr">{model.baseModelId}</bdi>
-                      )}
-                    </span>
-                    {current && (
-                      <span className={styles.currentBadge}>
-                        {t('settings.models.current')}
-                      </span>
-                    )}
-                    {model.isRuntime && (
-                      <span className={styles.runtimeBadge}>
-                        {t('settings.models.runtime')}
-                      </span>
-                    )}
-                    {!canSelect && (
-                      <span className={styles.runtimeBadge}>
-                        {t('settings.models.savedConfiguration')}
-                      </span>
-                    )}
-                    {model.name && model.name !== model.baseModelId && (
-                      <bdi className={styles.modelId} dir="ltr">
-                        {model.baseModelId}
-                      </bdi>
-                    )}
-                    {model.description && (
-                      <div className={styles.modelDescription}>
-                        {model.description}
-                      </div>
-                    )}
-                    {model.baseUrl && (
-                      <bdi className={styles.modelBaseUrl} dir="ltr">
-                        {model.baseUrl.split(/[?#]/)[0]}
-                      </bdi>
-                    )}
-                    {(model.contextLimit ||
-                      model.modalities ||
-                      model.envKey) && (
-                      <div className={styles.modelDetails}>
-                        {model.contextLimit !== undefined &&
-                          model.contextLimit > 0 && (
-                            <span>
-                              {t('settings.models.context', {
-                                tokens: model.contextLimit.toLocaleString(),
-                              })}
-                            </span>
-                          )}
-                        {(
-                          [
-                            ['image', 'auth.advanced.modalityImage'],
-                            ['video', 'auth.advanced.modalityVideo'],
-                            ['audio', 'auth.advanced.modalityAudio'],
-                            ['pdf', 'auth.advanced.modalityPdf'],
-                          ] as const
-                        ).map(([key, label]) =>
-                          model.modalities?.[key] ? (
-                            <span className={styles.capability} key={key}>
-                              {t(label)}
-                            </span>
-                          ) : null,
-                        )}
-                        {model.envKey && (
-                          <span>
-                            {t('settings.models.credentialEnv')}:{' '}
-                            <code>{model.envKey}</code>
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    {configuration && (
-                      <>
-                        {configuration.purpose !== 'chat' && (
-                          <span className={styles.capability}>
-                            {t(`auth.purpose.${configuration.purpose}`)}
-                          </span>
-                        )}
-                        {configuration.canEditContextWindow === false && (
-                          <div className={styles.modelDescription}>
-                            {t('settings.models.ambiguousWindow')}
-                          </div>
-                        )}
-                        {onUpdateContextWindow &&
-                          configuration.canEditContextWindow !== false && (
-                            <ModelWindowEditor
-                              configuration={configuration}
-                              busy={busy}
-                              onSave={onUpdateContextWindow}
-                            />
-                          )}
-                      </>
-                    )}
-                  </div>
-                  <div className={styles.modelActions}>
-                    {!current && canSelect && (
-                      <button
-                        type="button"
-                        className={styles.actionButton}
-                        disabled={busy}
-                        aria-label={`${t('settings.models.setCurrent')} ${modelLabel}`}
-                        onClick={() => onSelectModel(model.modelId)}
-                      >
-                        {t('settings.models.setCurrent')}
-                      </button>
-                    )}
-                    {allowDelete &&
-                      !model.isRuntime &&
-                      (confirming ? (
-                        <>
-                          <button
-                            type="button"
-                            className={styles.confirmButton}
-                            disabled={busy}
-                            aria-label={`${t('settings.models.confirmDelete')} ${modelLabel}`}
-                            onClick={() => {
-                              if (!allowDelete) return;
-                              setConfirmKey(null);
-                              onDeleteModel({
-                                ...(model.configurationKey
-                                  ? { key: model.configurationKey }
-                                  : {}),
-                                authType: provider.authType,
-                                modelId: model.baseModelId,
-                                ...(model.baseUrl
-                                  ? { baseUrl: model.baseUrl }
-                                  : {}),
-                              });
-                            }}
-                          >
-                            {t('settings.models.confirmDelete')}
-                          </button>
-                          <button
-                            type="button"
-                            className={styles.actionButton}
-                            disabled={busy}
-                            aria-label={`${t('settings.models.cancel')} ${modelLabel}`}
-                            onClick={() => setConfirmKey(null)}
-                          >
-                            {t('settings.models.cancel')}
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className={styles.deleteButton}
-                          disabled={busy}
-                          aria-label={`${t('settings.models.delete')} ${modelLabel}`}
-                          onClick={() => setConfirmKey(rowKey)}
-                        >
-                          {t('settings.models.delete')}
-                        </button>
-                      ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ),
+            {t(
+              defaults.needsReload
+                ? 'settings.modelPreferences.reload'
+                : 'settings.modelPreferences.retry',
+            )}
+          </Button>
+        </div>
       )}
+      {loading && entries.length === 0 && (
+        <div className={styles.hint}>{t('settings.models.loading')}</div>
+      )}
+      {!loading && entries.length === 0 && !error && (
+        <div className={styles.hint}>{t('settings.models.empty')}</div>
+      )}
+      {entries.length > 0 && visible.length === 0 && (
+        <div className={styles.hint}>{t('settings.models.noMatches')}</div>
+      )}
+
+      {[...groups].map(([group, rows]) => (
+        <div className={styles.group} key={group}>
+          <div className={styles.groupName}>
+            <bdi dir="ltr">{group}</bdi>
+          </div>
+          {rows.map((entry) => (
+            <ModelRow
+              key={entry.rowKey}
+              entry={entry}
+              compact={compact}
+              summary={
+                entry.preferences
+                  ? summarize(entry.preferences, defaults.scope)
+                  : ''
+              }
+              defaults={defaultsState ? defaults : undefined}
+              busy={busy}
+              allowDelete={allowDelete}
+              onUpdateContextWindow={onUpdateContextWindow}
+              onSelect={() => entry.model && onSelectModel(entry.model.modelId)}
+              onDelete={() => {
+                const { model, provider } = entry;
+                if (!model || !provider) return;
+                setPendingDelete({
+                  label: entry.name,
+                  target: {
+                    ...(model.configurationKey
+                      ? { key: model.configurationKey }
+                      : {}),
+                    authType: provider.authType,
+                    modelId: model.baseModelId,
+                    ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
+                  },
+                });
+              }}
+            />
+          ))}
+        </div>
+      ))}
+
+      <AlertDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('settings.models.deleteTitle', {
+                model: pendingDelete?.label ?? '',
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('settings.models.deleteDescription')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('settings.models.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={busy}
+              onClick={() => {
+                if (pendingDelete && allowDelete)
+                  onDeleteModel(pendingDelete.target);
+                setPendingDelete(null);
+              }}
+            >
+              {t('settings.models.delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
+  );
+}
+
+const MODALITIES = [
+  ['image', 'auth.advanced.modalityImage'],
+  ['video', 'auth.advanced.modalityVideo'],
+  ['audio', 'auth.advanced.modalityAudio'],
+  ['pdf', 'auth.advanced.modalityPdf'],
+] as const;
+
+function ModelRow({
+  entry,
+  compact,
+  summary,
+  defaults,
+  busy,
+  allowDelete,
+  onUpdateContextWindow,
+  onSelect,
+  onDelete,
+}: {
+  entry: ModelEntry;
+  compact: Intl.NumberFormat;
+  summary: string;
+  defaults: ModelDefaults | undefined;
+  busy: boolean;
+  allowDelete: boolean;
+  onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
+  onSelect: () => void;
+  onDelete: () => void;
+}) {
+  const { t } = useI18n();
+  const [hasOpened, setHasOpened] = useState(false);
+  const { model, configuration } = entry;
+  const canSetCurrent = !entry.current && entry.canSelect;
+  const canDelete = allowDelete && model !== undefined && !model.isRuntime;
+  const capabilities = MODALITIES.filter(([key]) => model?.modalities?.[key]);
+  const details = [
+    entry.modelId,
+    entry.contextLimit
+      ? t('settings.models.contextShort', {
+          tokens: compact.format(entry.contextLimit),
+        })
+      : undefined,
+    ...capabilities.map(([, label]) => t(label)),
+  ].filter(Boolean);
+
+  return (
+    <Collapsible
+      className={styles.row}
+      onOpenChange={(open) => {
+        if (open) setHasOpened(true);
+      }}
+    >
+      <div className={styles.rowHeader}>
+        <CollapsibleTrigger className={styles.rowToggle}>
+          <ChevronRightIcon className={styles.chevron} aria-hidden="true" />
+          <span className={styles.rowMain}>
+            <span className={styles.modelName}>
+              <span className={styles.nameText}>{entry.name}</span>
+              {entry.current && (
+                <Badge variant="secondary">
+                  {t('settings.models.current')}
+                </Badge>
+              )}
+              {model?.isRuntime && (
+                <Badge variant="outline">{t('settings.models.runtime')}</Badge>
+              )}
+              {model && !entry.canSelect && (
+                <Badge variant="outline">
+                  {t('settings.models.savedConfiguration')}
+                </Badge>
+              )}
+            </span>
+            <span className={styles.modelDetails}>
+              <bdi className={styles.modelId} dir="ltr">
+                {details[0]}
+              </bdi>
+              {details.slice(1).map((detail) => ` · ${detail}`)}
+            </span>
+          </span>
+          {summary && (
+            <span className={styles.summary}>
+              <span className={styles.dot} aria-hidden="true" />
+              <span className={styles.summaryText}>{summary}</span>
+            </span>
+          )}
+        </CollapsibleTrigger>
+        {(canSetCurrent || canDelete) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                disabled={busy}
+                aria-label={`${t('settings.models.actions')} · ${entry.name}`}
+              >
+                <MoreHorizontalIcon aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {canSetCurrent && (
+                <DropdownMenuItem onSelect={onSelect}>
+                  {t('settings.models.setCurrent')}
+                </DropdownMenuItem>
+              )}
+              {canDelete && (
+                <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+                  {t('settings.models.delete')}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+      <CollapsibleContent
+        className={styles.rowBody}
+        forceMount={hasOpened || undefined}
+      >
+        {entry.preferences && defaults && (
+          <ModelDefaultsEditor
+            model={entry.preferences}
+            label={entry.name}
+            defaults={defaults}
+          />
+        )}
+        <div className={styles.note}>
+          {model?.description && <span>{model.description}</span>}
+          {model?.baseUrl && (
+            <span>
+              {t('settings.models.endpoint')}{' '}
+              <bdi className={styles.modelBaseUrl} dir="ltr">
+                {model.baseUrl.split(/[?#]/)[0]}
+              </bdi>
+            </span>
+          )}
+          {model?.envKey && (
+            <span>
+              {t('settings.models.credentialEnv')} <code>{model.envKey}</code>
+            </span>
+          )}
+          {configuration && configuration.purpose !== 'chat' && (
+            <span>{t(`auth.purpose.${configuration.purpose}`)}</span>
+          )}
+          {configuration?.canEditContextWindow === false && (
+            <span>{t('settings.models.ambiguousWindow')}</span>
+          )}
+        </div>
+        {configuration &&
+          onUpdateContextWindow &&
+          configuration.canEditContextWindow !== false && (
+            <ModelWindowEditor
+              configuration={configuration}
+              busy={busy}
+              onSave={onUpdateContextWindow}
+            />
+          )}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -382,7 +696,7 @@ function ModelWindowEditor({
   busy: boolean;
   onSave: NonNullable<ModelManagementProps['onUpdateContextWindow']>;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const id = useId();
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState('');
@@ -396,10 +710,15 @@ function ModelWindowEditor({
       Number(value) <= 10_000_000);
   if (!editing)
     return (
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      <div className={styles.windowLimit}>
+        <span>
+          {t('settings.models.editWindow')}{' '}
+          {configuration.contextWindowSize?.toLocaleString(language) ??
+            t('common.auto')}
+        </span>
         <Button
-          size="sm"
-          variant="outline"
+          size="xs"
+          variant="ghost"
           disabled={busy}
           aria-label={`${t('settings.models.editWindow')} ${configuration.name || configuration.modelId}`}
           onClick={() => {
@@ -409,10 +728,10 @@ function ModelWindowEditor({
             setEditing(true);
           }}
         >
-          {t('settings.models.editWindow')}
+          {t('settings.models.edit')}
         </Button>
         {notice && (
-          <span role="status" className="text-xs text-muted-foreground">
+          <span role="status" className={styles.windowNotice}>
             {notice}
           </span>
         )}

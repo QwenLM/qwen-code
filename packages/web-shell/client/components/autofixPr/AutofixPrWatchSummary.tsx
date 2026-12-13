@@ -8,6 +8,7 @@ import type { DaemonAutofixPrWatch } from '../../daemon/workspace/types';
 import { useI18n } from '../../i18n';
 import { watchPhase } from '../../utils/autofixPrWatches';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { AutofixPrWatchActivity } from './AutofixPrWatchActivity';
 import styles from './AutofixPrWatchSummary.module.css';
 
 export interface AutofixPrWatchAction {
@@ -24,6 +25,7 @@ interface AutofixPrWatchSummaryProps {
   /** Show the PR as a link heading (the PR watches page); a scheduled-task
    * card names it in its own title. */
   showPr?: boolean;
+  expanded?: boolean;
   /** Open the session that owns the watch; absent when it is no session of
    * this Web Shell. */
   onOpenSession?: () => void;
@@ -51,6 +53,7 @@ export function AutofixPrWatchSummary({
   watch,
   stale = false,
   showPr = false,
+  expanded = false,
   onOpenSession,
   primaryAction,
   onStop,
@@ -95,6 +98,7 @@ export function AutofixPrWatchSummary({
         return t('autofixPrWatches.phase.idle');
     }
   })();
+  const config = watch.watch ?? watch.lastWatch;
   const facts = [
     t('autofixPrWatches.pushes', {
       count: watch.pushes,
@@ -134,13 +138,13 @@ export function AutofixPrWatchSummary({
         >
           {phaseText}
         </span>
-        <span className={styles.facts}>{facts.join(' · ')}</span>
+        {!expanded && <span className={styles.facts}>{facts.join(' · ')}</span>}
       </div>
       {stale && (
         <div className={styles.stale}>{t('autofixPrWatches.staleTask')}</div>
       )}
       {watch.needsHuman.length > 0 && (
-        <details className={styles.needsHuman}>
+        <details open={expanded} className={styles.needsHuman}>
           <summary>
             {t('autofixPrWatches.needsHuman', {
               count: watch.needsHuman.length,
@@ -154,6 +158,23 @@ export function AutofixPrWatchSummary({
             ))}
           </ul>
         </details>
+      )}
+      {expanded && (
+        <div className={styles.facts}>
+          <div>{facts.join(' · ')}</div>
+          {[
+            watch.inPlace
+              ? t('watchManagement.inPlace')
+              : t('watchManagement.worktree'),
+            config && t('watchManagement.interval', { minutes: config.every }),
+            config &&
+              `${t('watchManagement.reply')}: ${t(config.reply ? 'watchManagement.on' : 'watchManagement.off')}`,
+            config?.resolve !== undefined &&
+              `${t('watchManagement.resolve')}: ${t(config.resolve ? 'watchManagement.on' : 'watchManagement.off')}`,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </div>
       )}
       {(onOpenSession || primaryAction || onStop) && (
         <div className={styles.actions}>
@@ -195,6 +216,7 @@ export function AutofixPrWatchSummary({
       {outsideDaemon && (
         <div className={styles.hint}>{t('autofixPrWatches.outsideDaemon')}</div>
       )}
+      <AutofixPrWatchActivity activity={watch.activity} />
     </div>
   );
 }

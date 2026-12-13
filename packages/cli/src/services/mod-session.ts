@@ -41,9 +41,11 @@ import type {
   ModCommandPresentation,
   ModHostReads,
   ModLog,
+  ModMessagesRange,
   ModPromptSubmit,
   ModQueuedPrompt,
   ModSessionFacts,
+  ModSessionMessage,
   ModTurnComplete,
   ModTurnStart,
   ModTurnUsage,
@@ -82,6 +84,7 @@ import { flushOutput } from '../utils/flush-output.js';
 import { projectJsonStringToByteBudget } from '../utils/json-string-byte-projection.js';
 import { completeModModel, modModelUsage } from './mod-model.js';
 import { modHostReads } from './mod-host-reads.js';
+import { transcriptRows } from './mod-session-messages.js';
 import {
   ModRows,
   type ModRowAuthorization,
@@ -216,6 +219,7 @@ export class ModSession implements ICommandLoader {
   private adoptedAt = Date.now();
   private startedAt?: number;
   private recorder?: ChatRecordingService;
+  private endingSession = false;
   private context = { tokens: 0, window: 0 };
   private turn?: RunningTurn;
   // Prompts the Mods submitted, each waiting for the session to be idle.
@@ -300,8 +304,9 @@ export class ModSession implements ICommandLoader {
       extensions: boolean;
       translation?: DisplayTranslationTarget;
     } = { extensions: true },
-    // What Mods read of the environment and settings; absent, neither.
-    private readonly reads?: ModHostReads,
+    // What Mods read of the environment and settings; absent, neither, and
+    // no transcript either.
+    private readonly reads?: Omit<ModHostReads, 'messages'>,
   ) {
     this.sessionId = config.getSessionId();
     allowTelemetryListener(1);
@@ -539,7 +544,10 @@ export class ModSession implements ICommandLoader {
             ),
           new ModStore(path.join(Storage.getGlobalQwenDir(), 'mods', 'store')),
           !this.acp,
-          this.reads,
+          this.reads && {
+            ...this.reads,
+            messages: (range) => this.messages(range),
+          },
           isDebugLogFileEnabled,
         );
         this.mods.push(
@@ -1494,6 +1502,10 @@ export class ModSession implements ICommandLoader {
       root: this.config.getProjectRoot(),
       model: this.config.getModel(),
       turns: this.recorder?.getUserTurnCount() ?? 0,
+      identity: {
+        kind: identityKind(this.config.getContentGeneratorConfig()?.authType),
+        isVerified: false,
+      },
       usage: {
         startedAt,
         context: {
@@ -1508,6 +1520,25 @@ export class ModSession implements ICommandLoader {
     };
   }
 
+  // The main conversation's rows, from the transcript the session keeps.
+  private async messages(
+    range: ModMessagesRange,
+  ): Promise<ModSessionMessage[] | { deny: string }> {
+    const recorder = runOutsideAgentContext(() =>
+      this.config.getSessionId() === this.sessionId
+        ? this.config.getChatRecordingService()
+        : this.endingSession
+          ? this.recorder
+          : undefined,
+    );
+    // A session that has written no record yet has no transcript to load.
+    const records =
+      recorder && recorder.getTranscriptCursor().recordId !== null
+        ? await recorder.readActiveTranscriptChain()
+        : [];
+    return transcriptRows(records, range);
+  }
+
   private active(): boolean {
     const extensions = this.config.getExtensions();
     return this.mods.every((mod) =>
@@ -1519,6 +1550,7 @@ export class ModSession implements ICommandLoader {
 
   private async end(reason: 'clear' | 'resume' | 'other'): Promise<void> {
     if (!this.allowed() || !this.active()) return;
+    this.endingSession = true;
     try {
       await this.runtime?.end(
         this.sessionId,
@@ -1527,6 +1559,8 @@ export class ModSession implements ICommandLoader {
       );
     } catch (error) {
       logger.warn(`Mod session.end: ${String(error)}`);
+    } finally {
+      this.endingSession = false;
     }
   }
 
@@ -1601,4 +1635,21 @@ function fitTurnText(text: string): { text: string; truncated: boolean } {
     '\n[... truncated for Mods ...]\n',
   );
   return { text: fitted, truncated: fitted !== text };
+}
+
+// How the session is authenticated, in the contract's kinds where one fits.
+function identityKind(authType: string | undefined): string {
+  switch (authType) {
+    case undefined:
+      return 'none';
+    case 'openai':
+    case 'openai-responses':
+    case 'anthropic':
+    case 'gemini':
+      return 'api-key';
+    case 'vertex-ai':
+      return 'vertex';
+    default:
+      return authType;
+  }
 }

@@ -93,9 +93,25 @@ Shell 执行。卡片区分执行、捕获与交付状态，面板按固定版�
 支持 `showSaveFilePicker` 的浏览器默认把下载流直接写入用户选择的文件。其他宿主
 可提供 `saveArtifact(artifact, { signal, openStream })` 回调，在用户操作中取得
 可写目标后调用 `openStream()`，再用带 `signal` 的 `pipeTo` 保存。导出的
-`ManagedArtifactSave` 定义这一接口。回调必须传播取消和失败，并保持背压；不要用
-`blob()`/`arrayBuffer()` 聚合完整下载，也不要把 token 放进 URL。没有流式保存能力
-时只提供有界读取，并明确显示下载不可用。
+`ManagedArtifactSave` 定义这一接口。自定义宿主回调必须传播取消和失败，并保持背压；
+不要用 `blob()`/`arrayBuffer()` 聚合无界下载，也不要把 token 放进 URL。在不支持
+`showSaveFilePicker` 且未提供自定义 `saveArtifact` 的浏览器中，Web Shell 仅对不超过
+16 MiB（`MAX_MANAGED_BROWSER_BLOB_DOWNLOAD_BYTES`）的产物提供受长度校验与取消控制的
+内存 Blob 回退下载；超过 16 MiB 的产物会保留分页阅读并提示需要流式保存能力。没有任意
+浏览器/宿主保存能力时则继续明确显示下载不可用。
+
+## 最近会话排序
+
+本地 daemon 宣告 `session_recency_sort` 时，未设置排序偏好的侧栏默认请求
+`sortBy: 'recencyAt'`，按新一轮执行开始时间排序。后续回复、工具结果、恢复和普通
+写盘不会再次顶起旧会话；日期分组和搜索的最近顺序也使用这个时间。显式保存的
+“最近活动” (`updatedAt`) 或“最近提问”偏好继续保留，归档页的“更新时间”排序
+保持不变。旧 daemon 不接收新排序参数，继续使用既有更新时间排序；多主机列表
+按每个主机自己的能力和偏好选择。
+
+主机宣告 `session_created_at_sort` 时，可选择按创建时间倒序排列 (`createdAt`)。
+给已有会话发消息只更新状态，不改变它的位置。连接不支持该选项的主机时，
+侧栏保留已保存的偏好，并临时使用该主机的默认排序。
 
 ## 更新
 
@@ -498,10 +514,11 @@ export function QwenCodePanel() {
 ```
 
 嵌入宿主可以通过 `sessionAdapter` 接管独立会话的创建、恢复和常规 prompt 提交。
+工作区会话由宿主传入工作区选择器和显式声明 `supportsWorkspace: true` 的 `WebShellWorkspaceSessionAdapter`。
 适配器客户端必须提供 `capabilities()`，可按需提供品牌。宿主通过实时事件和恢复历史
 提供已受理的用户消息，并在最后一批会话事件发出后结束 `completion`。导航离开后的
-提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，工作区会话沿用
-daemon 路由。详见[独立会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
+提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，未启用适配器的工作区会话沿用
+daemon 路由。详见[会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
 
 ### 2. 共享 Provider 接入（纯消费者）
 
@@ -1151,7 +1168,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 `WebShellSettingsOptions.includeItems` 与 `excludeItems` 接受 `WebShellSettingItemId` 值。可导入 `WEB_SHELL_SETTING_ITEM_IDS` 获取受支持的只读列表。这些 ID 是经过整理的别名，而不是 daemon 的配置路径：`setting:language` 对应语言控件（界面语言），`setting:output-language` 对应模型输出语言（用户作用域，仅用户标签页显示），`setting:fast-model` 对应快速模型选择器。即使内部 schema 路径变化，别名也保持稳定。未知的运行时 ID 不匹配任何条目；配置白名单后，尚无公开别名的字段也会隐藏。
 
-前端内置块有自己的 ID：`builtin:chat-width`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
+前端内置块有自己的 ID：`builtin:chat-width`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
 
 归档会话管理位于 **设置 → 归档会话**，直接展示现有归档列表及工作区分组；侧边栏不再常驻“已归档”区块。只有进入该分类时才加载归档，离开后停止相关订阅。该分类沿用原有侧边栏归档功能的能力限制，禁用侧边栏的嵌入宿主不展示此分类；可通过 `builtin:archived-sessions` 控制其设置入口。嵌入宿主需在 `sidebar.footer.items` 中提供 `settings`，使用设置白名单时需加入 `builtin:archived-sessions`；既有白名单升级后不会自动加入该入口，隐藏设置入口或排除此分类会隐藏归档管理界面，底层归档 API 不受影响。支持来源元数据时，归档页内可独立切换任务／频道，不改变侧边栏活跃会话的筛选。
 

@@ -49,10 +49,27 @@ import {
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
 }));
+vi.mock('../server/worktree-retention-claims.js', () => ({
+  persistRemovedWorkspaceRetentionClaims: vi.fn(async () => ({
+    rollback: vi.fn().mockResolvedValue(undefined),
+  })),
+  clearRemovedWorkspaceRetentionClaimsForWorkspace: vi.fn(async () => {}),
+}));
 
 // Use the canonical tmpdir so the test path matches what
 // realpathSync.native resolves (e.g. /tmp → /private/tmp on macOS).
 const REAL_DIR = realpathSync.native(tmpdir());
+const ownedTempDirs: string[] = [];
+const makeOwnedDir = async (p: string) => {
+  const dir = await mkdtemp(join(REAL_DIR, p));
+  ownedTempDirs.push(dir);
+  return dir;
+};
+afterEach(async () => {
+  while (ownedTempDirs.length)
+    await rm(ownedTempDirs.pop()!, { recursive: true, force: true });
+});
+
 function createMockRegistry(
   runtimes: WorkspaceRuntime[] = [],
 ): WorkspaceRegistry {
@@ -82,6 +99,15 @@ function createMockRegistry(
       return runtime && !draining.has(runtime) ? runtime : undefined;
     },
     getManagedByWorkspaceId: (id: string) => byId.get(id),
+    getManagedEntryByWorkspaceCwd: (cwd: string) => {
+      const runtime = byCwd.get(cwd);
+      return runtime
+        ? {
+            state: draining.has(runtime) ? 'draining' : 'active',
+            current: { runtime },
+          }
+        : undefined;
+    },
     syncRuntimeMetadata: vi.fn((runtime: WorkspaceRuntime) => {
       const current = byCwd.get(runtime.workspaceCwd);
       if (!current || current === runtime) return;
@@ -169,15 +195,12 @@ function createRemovalController(
 describe('owned workspace runtime publication', () => {
   it('allows only the daemon-owned Live runtime to nest under the primary workspace', async () => {
     const registry = createMockRegistry([
-      makeRuntime('/Users/test', { primary: true }),
+      makeRuntime(REAL_DIR, { primary: true }),
     ]);
-    const runtime = makeRuntime(
-      '/Users/test/Documents/Qwen Code/Conversations',
-      {
-        provenance: 'live-conversation',
-        removable: false,
-      },
-    );
+    const runtime = makeRuntime(await makeOwnedDir('qws-live-conv-'), {
+      provenance: 'live-conversation',
+      removable: false,
+    });
     const runtimeRemoval = createRemovalController();
     const { handle } = createApp({
       workspaceRegistry: registry,
@@ -253,7 +276,7 @@ describe('owned workspace runtime publication', () => {
     const registry = createMockRegistry([
       makeRuntime('/primary', { primary: true }),
     ]);
-    const runtime = makeRuntime('/owned-live', {
+    const runtime = makeRuntime(await makeOwnedDir('qws-owned-live-'), {
       provenance: 'live-conversation',
       removable: false,
     });
@@ -278,6 +301,7 @@ describe('owned workspace runtime publication', () => {
     expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
     expect(runtimeRemoval.runtimeAdded).toHaveBeenCalledWith(runtime);
     expect(runtimeRemoval.disposeRuntime).not.toHaveBeenCalled();
+    expect(writeStderrLine).not.toHaveBeenCalled();
   });
 
   it('immediately disposes a candidate rejected before publication', async () => {
@@ -390,7 +414,7 @@ describe('owned workspace runtime publication', () => {
     const registry = createMockRegistry([
       makeRuntime('/primary', { primary: true }),
     ]);
-    const runtime = makeRuntime('/owned-pending-validation', {
+    const runtime = makeRuntime(await makeOwnedDir('qws-owned-validation-'), {
       provenance: 'live-conversation',
       removable: false,
     });
@@ -516,7 +540,7 @@ describe('owned Conversations runtime quarantine', () => {
       runtimes.push(makeRuntime(`/user-${index}`));
     }
     const registry = createMockRegistry(runtimes);
-    const runtime = makeRuntime('/owned-live-at-limit', {
+    const runtime = makeRuntime(await makeOwnedDir('qws-owned-limit-'), {
       provenance: 'live-conversation',
       removable: false,
     });
@@ -730,10 +754,13 @@ describe('POST /workspaces', () => {
     for (let index = 1; index <= 254; index++) {
       runtimes.push(makeRuntime(`/user-${index}`));
     }
-    const ownedRuntime = makeRuntime('/owned-live-inflight', {
-      provenance: 'live-conversation',
-      removable: false,
-    });
+    const ownedRuntime = makeRuntime(
+      await makeOwnedDir('qws-owned-inflight-'),
+      {
+        provenance: 'live-conversation',
+        removable: false,
+      },
+    );
     let releaseCreation: ((runtime: WorkspaceRuntime) => void) | undefined;
     const createWorkspaceRuntime = vi.fn().mockImplementation((cwd: string) =>
       cwd === ownedRuntime.workspaceCwd
@@ -2538,7 +2565,7 @@ describe('DELETE /workspaces/:workspace', () => {
     ).toBeUndefined();
   });
 
-  it('does not reactivate a runtime when cleanup fails after persistence commits', async () => {
+  it('retries committed cleanup without reactivating the runtime or removing persistence twice', async () => {
     const runtime = makeRuntime(REAL_DIR);
     Object.assign(runtime.bridge, { sessionCount: 1 });
     const runtimeRemoval = createRemovalController();
@@ -2562,12 +2589,13 @@ describe('DELETE /workspaces/:workspace', () => {
         throw new Error('mount cleanup failed');
       }),
     };
+    const removeByIds = vi.fn().mockResolvedValue(1);
     const { app, deps } = createApp({
       workspaceRegistry: createMockRegistry([runtime]),
       runtimeRemoval,
       getAcpHandle: () => acpHandle as never,
       workspaceRegistrationStore: {
-        removeByIds: vi.fn().mockResolvedValue(1),
+        removeByIds,
       } as unknown as WorkspaceRegistrationStore,
     });
 
@@ -2575,17 +2603,37 @@ describe('DELETE /workspaces/:workspace', () => {
       .delete(`/workspaces/${encodeURIComponent(runtime.workspaceId)}`)
       .send({ force: true });
 
-    expect(res.status).toBe(200);
-    expect(res.body.forced).toBe(true);
+    expect(res.status).toBe(500);
+    expect(res.body.code).toBe('workspace_runtime_removal_failed');
     expect(runtimeRemoval.disposeRuntime).toHaveBeenCalledWith(
       runtime,
       'workspace_removed',
     );
     expect(runtimeRemoval.cancelDrain).not.toHaveBeenCalled();
-    expect(runtimeRemoval.completeDrain).toHaveBeenCalledWith(runtime);
+    expect(runtimeRemoval.completeDrain).not.toHaveBeenCalled();
     expect(acpHandle.cancelWorkspaceDrain).not.toHaveBeenCalled();
-    expect(runtime.bridge.killAllSync).toHaveBeenCalledOnce();
+    expect(acpHandle.disposeWorkspace).toHaveBeenCalledWith(
+      runtime.workspaceId,
+    );
     expect(deps.workspaceRegistry.cancelDrain).not.toHaveBeenCalled();
+    expect(
+      deps.workspaceRegistry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBe(runtime);
+
+    const retry = await request(app).delete(
+      `/workspaces/${encodeURIComponent(runtime.workspaceId)}`,
+    );
+
+    expect(retry.status).toBe(200);
+    expect(retry.body).toMatchObject({
+      removed: true,
+      forced: true,
+      persistedRegistrationRemoved: true,
+    });
+    expect(removeByIds).toHaveBeenCalledOnce();
+    expect(deps.workspaceRegistry.beginDrain).toHaveBeenCalledOnce();
+    expect(runtimeRemoval.disposeRuntime).toHaveBeenCalledTimes(2);
+    expect(runtimeRemoval.completeDrain).toHaveBeenCalledOnce();
     expect(
       deps.workspaceRegistry.getManagedByWorkspaceId(runtime.workspaceId),
     ).toBeUndefined();

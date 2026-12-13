@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.workspace;
 
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGitTest;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceException;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
@@ -128,6 +129,23 @@ class ChildWorkspaceServiceTest {
             jdbc.update("UPDATE ma_workspace SET finish_request = NULL WHERE tenant_id = ? AND workspace_kind = 'CHILD_GIT'", tenant);
             jdbc.update("UPDATE ma_operation SET claim_until = ?, available_at = ? WHERE tenant_id = ? AND operation_kind = 'CHILD_WORKSPACE'", System.currentTimeMillis() + 86_400_000, Long.MAX_VALUE, tenant);
         }
+    }
+
+    @Test
+    void everyGitStepIsOneSpanThatKeepsGitOutputOut() throws Exception {
+        SpanRecorder recorder = new SpanRecorder();
+        service.configureTracer(recorder.tracer);
+        var parent = createSession("project");
+        service.prepare(parent.tenantId(), parent.sessionId(), "run-traced");
+        plain(project, "config", "filter.private.clean", "cat");
+        service.finish(parent.tenantId(), parent.sessionId(), "run-traced", JdbcChildWorkspaceStore.MERGE);
+        var spans = recorder.spans("managed_agent.child_workspace.git");
+        assertThat(spans).extracting(span -> SpanRecorder.attribute(span, "managed_agent.child_workspace_state"))
+                .containsExactly(JdbcChildWorkspaceStore.PREPARING, JdbcChildWorkspaceStore.MERGING);
+        assertThat(spans).extracting(span -> SpanRecorder.attribute(span, "error.type"))
+                .containsExactly(null, "ChildWorkspaceException");
+        assertThat(spans.get(1).getEvents()).isEmpty();
+        assertThat(spans.get(1).getStatus().getDescription()).isEmpty();
     }
 
     @Test

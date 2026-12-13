@@ -93,6 +93,7 @@ describe('mcp list command', () => {
   let mockExtensionManager: {
     refreshCache: Mock;
     getLoadedExtensions: Mock;
+    getRuntimeMcpServers: Mock;
   };
 
   beforeEach(() => {
@@ -108,6 +109,7 @@ describe('mcp list command', () => {
     mockExtensionManager = {
       refreshCache: vi.fn().mockResolvedValue(undefined),
       getLoadedExtensions: vi.fn().mockReturnValue([]),
+      getRuntimeMcpServers: vi.fn(),
     };
 
     mockedCreateMcpClient.mockReturnValue(mockClient);
@@ -146,6 +148,84 @@ describe('mcp list command', () => {
       expect.objectContaining({
         isWorkspaceTrusted: false,
       }),
+    );
+  });
+
+  it('keeps the extension manager untrusted when workspace trust is undecided', async () => {
+    mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+    mockedIsWorkspaceTrusted.mockReturnValue({
+      isTrusted: undefined,
+      source: undefined,
+    });
+
+    await listMcpServers();
+
+    expect(MockedExtensionManager).toHaveBeenCalledWith(
+      expect.objectContaining({
+        isWorkspaceTrusted: false,
+      }),
+    );
+  });
+
+  it('prints the authored placeholder instead of the hydrated secret', async () => {
+    mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+    mockExtensionManager.getLoadedExtensions.mockReturnValue([
+      {
+        isActive: true,
+        config: {
+          name: 'secret-extension',
+          mcpServers: {
+            'secret-server': {
+              command: '/ext/server',
+              args: ['--token', '${TOKEN}'],
+            },
+          },
+        },
+      },
+    ]);
+    // What a live session would probe with: the Keychain reference resolved.
+    mockExtensionManager.getRuntimeMcpServers.mockReturnValue({
+      'secret-server': {
+        command: '/ext/server',
+        args: ['--token', 'hunter2'],
+      },
+    });
+    mockClient.connect.mockResolvedValue(undefined);
+
+    await listMcpServers();
+
+    const printed = mockWriteStdoutLine.mock.calls
+      .map(([line]) => String(line))
+      .join('\n');
+    expect(printed).toContain('${TOKEN}');
+    expect(printed).not.toContain('hunter2');
+  });
+
+  it('lists active extension servers without probing when workspace is untrusted', async () => {
+    mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+    mockedIsWorkspaceTrusted.mockReturnValue({
+      isTrusted: false,
+      source: 'file',
+    });
+    mockExtensionManager.getLoadedExtensions.mockReturnValue([
+      {
+        isActive: true,
+        config: {
+          name: 'ext-untrusted',
+          mcpServers: {
+            'ext-server': { command: '/ext/server', args: ['--serve'] },
+          },
+        },
+      },
+    ]);
+
+    await listMcpServers();
+
+    expect(mockedCreateTransport).not.toHaveBeenCalled();
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'ext-server: /ext/server --serve (stdio) - Untrusted workspace',
+      ),
     );
   });
 

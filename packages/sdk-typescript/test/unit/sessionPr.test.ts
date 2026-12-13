@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_SESSION_PR_APPROVED_BY,
   MAX_SESSION_PR_FAILING_CHECKS,
   isDaemonSessionPrInfo,
 } from '../../src/daemon/session-pr.js';
@@ -84,11 +85,17 @@ describe('isDaemonSessionPrInfo', () => {
       observedAt: '2026-12-01T10:00:00Z',
       commentsObservedAt: '2026-12-01T10:00:00Z',
       headSha: 'a'.repeat(40),
+      isDraft: false,
       mergeable: 'conflicting' as const,
+      mergeStateStatus: 'blocked' as const,
       checks: 'failing' as const,
       reviewDecision: 'changes_requested' as const,
       failingChecks: ['CI / unit'],
       failingChecksTotal: 8,
+      pendingChecks: ['CI / e2e'],
+      pendingChecksTotal: 3,
+      unresolvedReviewThreads: 3,
+      unresolvedReviewThreadsTruncated: true,
       latestComment: {
         id: 'PRRC_1',
         createdAt: '2026-12-01T09:59:00Z',
@@ -96,6 +103,73 @@ describe('isDaemonSessionPrInfo', () => {
       },
     };
     expect(isDaemonSessionPrInfo({ ...valid, activity })).toBe(true);
+    for (const status of [
+      'behind',
+      'blocked',
+      'clean',
+      'dirty',
+      'draft',
+      'has_hooks',
+      'unknown',
+      'unstable',
+    ] as const) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: {
+            observedAt: activity.observedAt,
+            mergeStateStatus: status,
+          },
+        }),
+      ).toBe(true);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          observedAt: activity.observedAt,
+          unresolvedReviewThreads: 3,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, isDraft: 'yes' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, mergeStateStatus: 'ready' },
+      }),
+    ).toBe(false);
+    for (const badCount of [0, -1, 1.5, 10_001]) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, unresolvedReviewThreads: badCount },
+        }),
+      ).toBe(false);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          observedAt: activity.observedAt,
+          unresolvedReviewThreadsTruncated: true,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          unresolvedReviewThreadsTruncated: false,
+        },
+      }),
+    ).toBe(false);
     expect(
       isDaemonSessionPrInfo({
         ...valid,
@@ -183,6 +257,26 @@ describe('isDaemonSessionPrInfo', () => {
         }),
       ).toBe(false);
     }
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          pendingChecks: Array.from(
+            { length: MAX_SESSION_PR_FAILING_CHECKS + 1 },
+            (_, i) => `pending-${i + 1}`,
+          ),
+        },
+      }),
+    ).toBe(false);
+    for (const badTotal of [0, -1, 1.5, 10_001]) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, pendingChecksTotal: badTotal },
+        }),
+      ).toBe(false);
+    }
     for (const badAuthor of ['', 'x'.repeat(101), 'bad\nuser']) {
       expect(
         isDaemonSessionPrInfo({
@@ -195,6 +289,45 @@ describe('isDaemonSessionPrInfo', () => {
               author: badAuthor,
             },
           },
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it('validates approvedBy and approvedByTotal bounds', () => {
+    expect(MAX_SESSION_PR_APPROVED_BY).toBe(5);
+    const activity = {
+      observedAt: '2026-12-11T02:41:50Z',
+      reviewDecision: 'approved' as const,
+      approvedBy: ['yiliang114', 'qwen-code-review-bot'],
+      approvedByTotal: 6,
+    };
+    expect(isDaemonSessionPrInfo({ ...valid, activity })).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          approvedBy: Array.from(
+            { length: MAX_SESSION_PR_APPROVED_BY + 1 },
+            (_, i) => `reviewer-${i + 1}`,
+          ),
+        },
+      }),
+    ).toBe(false);
+    for (const badLogin of ['', 'x'.repeat(101), 'bad\nuser']) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, approvedBy: [badLogin] },
+        }),
+      ).toBe(false);
+    }
+    for (const badTotal of [0, -1, 1.5, 10_001]) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, approvedByTotal: badTotal },
         }),
       ).toBe(false);
     }

@@ -124,7 +124,7 @@ export function StreamingStatus({
 
   return (
     <>
-      <div className={styles.status}>
+      <div className={styles.status} data-web-shell-streaming-status="">
         <span className={styles.spinner}>{spinnerChar}</span>
         {backgroundLabel && (
           <span className={styles.label}>

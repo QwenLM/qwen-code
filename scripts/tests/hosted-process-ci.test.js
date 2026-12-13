@@ -321,7 +321,13 @@ describe('Hosted real-process gates', () => {
       ci.jobs.test_build.steps.find((step) => step.name === 'Build').run,
     ).toBe('node scripts/ci-build-cache.mjs build .qwen-build-cache');
     const buildCache = read('scripts/ci-build-cache.mjs');
-    expect(buildCache).toContain("run('npm run build')");
+    // #20179 added the test-tree env argument to the build invocation. Pin that
+    // exact shape: a looser command-only pin would also accept a different
+    // argument object and stop constraining the axis #20179 introduced.
+    expect(buildCache).toContain("run('npm run build', testTreeEnv)");
+    // Pin the env value too: the exact call shape alone still accepts a wrong
+    // QWEN_CI_TEST_TREE, which is the other half of the same axis.
+    expect(buildCache).toContain("QWEN_CI_TEST_TREE: '1'");
     expect(buildCache).toContain("run('npm run bundle')");
     const run = job.steps.find(
       (step) => step.name === 'Run required no-AK integration gate',
@@ -1681,11 +1687,14 @@ describe('Hosted real-process gates', () => {
   // provisionally reserves 200s (141s measured on one macOS host), so it
   // becomes 10748s until CI measures it. The ACP end-to-end fixture
   // provisionally reserves 180s (its 120s method ceiling plus 60s for
-  // process/context cleanup), so it becomes 10928s until CI measures it. The
-  // largest ceiling (900s) plus that healthy sum still fits the fork. A
-  // larger ceiling lets failsafe kill the fork mid-run, and the classes left
-  // unrun never report, failing the gate undiagnosably (#13780).
-  const hostedForkHealthySeconds = 10928;
+  // process/context cleanup), so it becomes 10928s until CI measures it.
+  // HostedCleanupRetentionMySqlIT expanded to 21 cases in #19397 and measured
+  // 146.5s on Linux CI (run 47820205631, runtime-relay shard); moving its
+  // booking from 60s to 300s (~2x measured) adds 240s, bringing the healthy
+  // sum to 11168s. The largest ceiling (900s) plus that healthy sum still fits
+  // the fork. A larger ceiling lets failsafe kill the fork mid-run, and the
+  // classes left unrun never report, failing the gate undiagnosably (#13780).
+  const hostedForkHealthySeconds = 11168;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')

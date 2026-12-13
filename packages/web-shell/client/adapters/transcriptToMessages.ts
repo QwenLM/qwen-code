@@ -15,7 +15,7 @@ import {
   parseDaemonBackgroundTurn,
   parseQwenAgentMessageMeta,
   QWEN_AGENT_MESSAGE_META_KEY,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk-protocol';
 import type {
   DaemonBackgroundTurn,
   DaemonLoopStop,
@@ -188,8 +188,8 @@ function collectBackgroundTaskUpdates(
 
 function isIgnoredWebShellStatus(text: string): boolean {
   // `model.changed` projects to a `status` block, not a `debug` one, so this
-  // stays text-keyed. The Web Shell renders its own richer model-switch
-  // summary (dispatched as a client-side `debug` event) instead.
+  // stays text-keyed. Web Shell suppresses SDK `model.changed` status noise
+  // because the active model is reflected in the composer picker.
   return text.startsWith('Model switched: ');
 }
 

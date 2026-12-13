@@ -5,6 +5,7 @@
  */
 
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { isWebShellSessionSource } from '../../constants/sessions';
 
 // Sidebar search matches git context beyond the label: PR number and the
 // numbers of the issues a bound PR closes (with or without '#'), branch name,
@@ -39,13 +40,12 @@ export function sessionMatchesGitQuery(
  * no filter lists everything.
  */
 export function sessionMatchesSource(
-  session: DaemonSessionSummary,
+  session: Pick<DaemonSessionSummary, 'sourceType'>,
   source: string | undefined,
 ): boolean {
   if (source === 'default') {
     return (
-      session.sourceType === undefined ||
-      session.sourceType === 'default' ||
+      isWebShellSessionSource(session.sourceType) ||
       session.sourceType === 'qwen-live'
     );
   }

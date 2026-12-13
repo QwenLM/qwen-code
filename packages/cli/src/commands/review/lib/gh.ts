@@ -9,6 +9,9 @@
 // and escaping is consistent across macOS, Linux, and Windows.
 
 import { execFileSync } from 'node:child_process';
+import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
+
+export { HOSTNAME_RE };
 
 // ---------------------------------------------------------------------------
 // Transient-error retry
@@ -80,12 +83,6 @@ function execGhWithRetry(
 }
 
 let ghHost: string | undefined;
-
-// First char must be alphanumeric: without it the class admits flag-shaped
-// values like `--help`/`-x`, which are interpolated into CLI invocations
-// downstream and misparsed as options (measured: a tampered plan carrying
-// host "--help" turned the welded issue-context call into a help print).
-export const HOSTNAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?$/;
 
 // A leading dash makes the value flag-shaped on the command line
 // (`--repo -evil/repo` misparses as flags). Only the OWNER half bans it:
@@ -433,6 +430,62 @@ export function currentUser(): string {
   return gh('api', 'user', '--jq', '.login');
 }
 
+export const GH_NOT_AUTHENTICATED_MESSAGE =
+  'gh CLI is not authenticated. Run `gh auth login` and retry.';
+
+const GH_AUTH_ERROR_RE =
+  /\(HTTP 401\)|\bHTTP 401\b|Bad credentials|To get started with GitHub CLI, please run:\s*gh auth login|not logged into any GitHub hosts|no oauth token found/i;
+
+export function isGhAuthError(err: unknown): boolean {
+  const stderr =
+    typeof (err as { stderr?: unknown } | null)?.stderr === 'string'
+      ? (err as { stderr: string }).stderr
+      : '';
+  const msg = err instanceof Error ? err.message : '';
+  return GH_AUTH_ERROR_RE.test(stderr) || GH_AUTH_ERROR_RE.test(msg);
+}
+
+function isDotComOrGheCom(normalizedHost: string): boolean {
+  return normalizedHost === 'github.com' || normalizedHost.endsWith('.ghe.com');
+}
+
+function hasLocalAuthEnv(normalizedHost: string): boolean {
+  const keys = isDotComOrGheCom(normalizedHost)
+    ? ['GH_TOKEN', 'GITHUB_TOKEN']
+    : ['GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
+  return keys.some((key) => (process.env[key]?.trim() ?? '') !== '');
+}
+
+/**
+ * Local, zero-network authentication check for hot-path helpers (`autofix-pr`).
+ * Accepts host-appropriate token environment variables without spawning `gh`,
+ * or falls back to `gh auth token --hostname <host>` with stdout discarded so
+ * credentials never enter Node memory. Expired/revoked tokens are caught when
+ * the subsequent `gh` call returns HTTP 401.
+ */
+export function ensureLocalAuth(): void {
+  const rawHost =
+    getGhHost() ?? (process.env['GH_HOST']?.trim() || 'github.com');
+  const host = normalizeGhHostForUrl(rawHost);
+  if (hasLocalAuthEnv(host)) return;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      execFileSync('gh', ['auth', 'token', '--hostname', host], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        env: ghEnv(),
+        timeout: 10_000,
+      });
+      return;
+    } catch (err) {
+      if (attempt === 0 && (err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        sleepSync(2_000);
+        continue;
+      }
+      throw new Error(GH_NOT_AUTHENTICATED_MESSAGE);
+    }
+  }
+}
+
 /**
  * Verify `gh` is installed and authenticated. Throws a clear error if not —
  * subcommands call this first so missing-auth failures don't show up as
@@ -453,9 +506,7 @@ export function ensureAuthenticated(): void {
         sleepSync(2_000);
         continue;
       }
-      throw new Error(
-        'gh CLI is not authenticated. Run `gh auth login` and retry.',
-      );
+      throw new Error(GH_NOT_AUTHENTICATED_MESSAGE);
     }
   }
 }

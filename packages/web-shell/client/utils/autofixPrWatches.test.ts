@@ -20,6 +20,7 @@ import {
   normalizePrUrlKey,
   parseAutofixPrInput,
   parseAutofixPrTick,
+  resolveSessionAutofixPrAction,
   resumeCommand,
   stopCommand,
   summarizeAutofixPrWatches,
@@ -223,13 +224,32 @@ describe('buildAutofixPrStartCommand', () => {
           watch: {
             every: 30,
             reply: false,
+            resolve: false,
             instructions: 'keep public API stable',
             task: 'feedc0ffee12',
           },
         }),
       ),
     ).toBe(
-      '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch --every 30 --no-reply keep public API stable',
+      '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch --every 30 --no-reply --no-resolve keep public API stable',
+    );
+    // Real cleanup-ended shape: `watch: null` with saved settings in `lastWatch`.
+    expect(
+      buildAutofixPrRestartCommand(
+        watch({
+          inPlace: false,
+          watch: null,
+          ended: { at: '2026-12-06T00:00:00Z', reason: 'branch held' },
+          lastWatch: {
+            every: 10,
+            reply: false,
+            resolve: false,
+            instructions: 'keep api',
+          },
+        }),
+      ),
+    ).toBe(
+      '/autofix-pr https://github.com/o/r/pull/12 --every 10 --no-reply --no-resolve keep api',
     );
     expect(nonEmptyCwd('  ')).toBeUndefined();
     expect(nonEmptyCwd('/w/a')).toBe('/w/a');
@@ -519,5 +539,470 @@ describe('indexAutofixPrWatches and helpers', () => {
         { url: 'https://GITHUB.com/O/R/pull/12/', state: 'open' },
       ]),
     ).toEqual({ status: 'needsHuman', needsHumanCount: 2 });
+  });
+
+  it('pins every adjacent SESSION_PRIORITY edge, clone order determinism, and terminal wins', () => {
+    const mk = (n: number, over: Partial<DaemonAutofixPrWatch> = {}) =>
+      watch({ pr: n, url: `https://github.com/o/r/pull/${n}`, ...over });
+    const pending = mk(10, { checkedRecently: false, lastCheck: null });
+    const watching = mk(11);
+    const fixing = mk(12, {
+      fix: { fresh: true, attempt: '0123456789ab', startedAt: null },
+    });
+    const overdue = mk(13, {
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const retrying = mk(14, {
+      fix: { fresh: false, attempt: null, startedAt: null },
+    });
+    const needsHuman = mk(15, {
+      needsHuman: [{ sha: 'a', at: 'now', text: 'inspect' }],
+    });
+    const pairStatus = (a: DaemonAutofixPrWatch, b: DaemonAutofixPrWatch) =>
+      summarizeSessionPrWatchStatus(
+        indexAutofixPrWatches(
+          new Map([['m', { available: true, root: '/a', watches: [a, b] }]]),
+        ),
+        [a, b],
+      )?.status;
+    // Pin every adjacent edge: needsHuman > retrying > overdue > fixing > watching > pending.
+    expect(pairStatus(retrying, needsHuman)).toBe('needsHuman');
+    expect(pairStatus(overdue, retrying)).toBe('retrying');
+    expect(pairStatus(fixing, overdue)).toBe('overdue');
+    expect(pairStatus(watching, fixing)).toBe('fixing');
+    expect(pairStatus(pending, watching)).toBe('watching');
+
+    const twoClones = (a: DaemonAutofixPrWatch, b: DaemonAutofixPrWatch) =>
+      [
+        [a, b],
+        [b, a],
+      ].map(([x, y]) =>
+        indexAutofixPrWatches(
+          new Map([
+            ['w1', { available: true, root: '/c1', watches: [x!] }],
+            ['w2', { available: true, root: '/c2', watches: [y!] }],
+          ]),
+        ),
+      );
+    // Two idle clones of one PR yield overdue in either lists order.
+    const idleOverdue = mk(20, {
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const idlePending = mk(20, { checkedRecently: false, lastCheck: null });
+    for (const idx of twoClones(idleOverdue, idlePending)) {
+      expect(summarizeSessionPrWatchStatus(idx, [idlePending])).toEqual({
+        status: 'overdue',
+        needsHumanCount: 0,
+      });
+    }
+    // Non-idle clones (ended / one-off) must not poison an idle pending watch.
+    const freshPending = mk(21, { checkedRecently: false, lastCheck: null });
+    const endedOld = mk(21, {
+      ended: { at: '2026-01-01T00:00:00Z', reason: 'stopped' },
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const onceOld = mk(21, {
+      watch: null,
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    for (const nonIdle of [endedOld, onceOld]) {
+      for (const idx of twoClones(nonIdle, freshPending)) {
+        expect(summarizeSessionPrWatchStatus(idx, [freshPending])).toEqual({
+          status: 'pending',
+          needsHumanCount: 0,
+        });
+      }
+    }
+    // Terminal clone suppresses overdue and clears idleCheckedOnce in either order.
+    const closedClone = { ...idleOverdue, stopped: 'closed' as const };
+    for (const idx of twoClones(closedClone, idleOverdue)) {
+      expect(findWatchForPr(idx, idleOverdue.url)?.idleCheckedOnce).toBe(false);
+      expect(summarizeSessionPrWatchStatus(idx, [idleOverdue])).toBeNull();
+    }
+    // Linked checkouts share root (deduplicated); distinct clones sum needsHumanCount.
+    const lists = new Map([
+      ['c1', { available: true, root: '/c', watches: [needsHuman] }],
+      ['c2', { available: true, root: '/c', watches: [needsHuman] }],
+      ['d1', { available: true, root: '/d', watches: [needsHuman] }],
+    ]);
+    expect(
+      summarizeSessionPrWatchStatus(indexAutofixPrWatches(lists), [needsHuman]),
+    ).toEqual({ status: 'needsHuman', needsHumanCount: 2 });
+  });
+
+  it('resolves session-owned autofix actions consistently across fresh start, resume, restart, ownership, and unavailable rows', () => {
+    const url = 'https://github.com/o/r/pull/12';
+    const emptyList = { available: true, watches: [] };
+    const emptyIndex = indexAutofixPrWatches(new Map([['', emptyList]]));
+
+    // Fresh start on an open PR sends --in-place --watch.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: `${url}/files?w=1`,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toEqual({
+      kind: 'start',
+      prompt: `/autofix-pr ${url} --in-place --watch`,
+    });
+
+    // Empty / whitespace sessionId fails closed instead of letting dispatch
+    // fall back to whichever chat is active.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: '   ',
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+
+    // Unready watch state or unavailable workspace withholds fresh start.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: false,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: false,
+      }),
+    ).toBeNull();
+
+    // Unavailable session (archived or worktreeRemoved) withholds start/resume,
+    // keeps active status jump for a different live owner, and hides active
+    // status jump when this unavailable session itself owns the watch.
+    const activeOther = watch({ session: 'sess-live-owner' });
+    const activeOtherList = { available: true, watches: [activeOther] };
+    const activeOtherIndex = indexAutofixPrWatches(
+      new Map([['', activeOtherList]]),
+    );
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-unavailable',
+        sessionUnavailable: true,
+        watchIndex: activeOtherIndex,
+        sessionWatchList: activeOtherList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeOther } });
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-live-owner',
+        sessionUnavailable: true,
+        watchIndex: activeOtherIndex,
+        sessionWatchList: activeOtherList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-unavailable',
+        sessionUnavailable: true,
+        watchIndex: emptyIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+
+    // Idle watch: owner gets resume; sibling / moved session gets null.
+    const idleOwn = watch({ session: 'sess-own', checkedRecently: false });
+    const idleList = { available: true, watches: [idleOwn] };
+    const idleIndex = indexAutofixPrWatches(new Map([['', idleList]]));
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: idleIndex,
+        sessionWatchList: idleList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toEqual({
+      kind: 'resume',
+      watch: idleOwn,
+      prompt: '/autofix-pr resume 12',
+    });
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-sibling',
+        watchIndex: idleIndex,
+        sessionWatchList: idleList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    // Moved session: index holds the watch in clone A, but this session's new
+    // workspace list does not have it -> withheld.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: idleIndex,
+        sessionWatchList: emptyList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+
+    // Real cleanup-ended watch has `watch: null` and keeps restart settings in
+    // `lastWatch`: preserve every, --no-reply, --no-resolve, and instructions.
+    const endedWorktree = watch({
+      session: 'sess-own',
+      inPlace: false,
+      checkedRecently: false,
+      watch: null,
+      ended: { at: '2026-12-06T00:00:00Z', reason: 'branch held' },
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep api',
+      },
+    });
+    const endedWorktreeList = { available: true, watches: [endedWorktree] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: indexAutofixPrWatches(new Map([['', endedWorktreeList]])),
+        sessionWatchList: endedWorktreeList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toEqual({
+      kind: 'start',
+      prompt: `/autofix-pr ${url} --every 10 --no-reply --no-resolve keep api`,
+    });
+
+    const endedInPlace = watch({
+      session: 'sess-own',
+      inPlace: true,
+      checkedRecently: false,
+      watch: null,
+      ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' },
+    });
+    const endedInPlaceList = { available: true, watches: [endedInPlace] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: indexAutofixPrWatches(new Map([['', endedInPlaceList]])),
+        sessionWatchList: endedInPlaceList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toEqual({
+      kind: 'start',
+      prompt: `/autofix-pr ${url} --in-place --watch`,
+    });
+
+    // P2: composite session identity (sessionId + clone root / workspace cwd).
+    // Clone A holds an active watch owned by session 'S'; an archived session
+    // with the same id 'S' in independent clone B (empty watch list) still gets
+    // the read-only jump to A, while A's actual archived owner (and a linked
+    // worktree sharing clone A's root) hides it.
+    const activeCloneA = watch({ session: 'S' });
+    const cloneAList = {
+      available: true,
+      root: '/clones/a',
+      watches: [activeCloneA],
+    };
+    const cloneBList = {
+      available: true,
+      root: '/clones/b',
+      watches: [],
+    };
+    const crossCloneIndex = indexAutofixPrWatches(
+      new Map([
+        ['', cloneAList],
+        ['b', cloneBList],
+      ]),
+      new Map([
+        ['', '/clones/a'],
+        ['b', '/clones/b'],
+      ]),
+    );
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/clones/b',
+        sessionUnavailable: true,
+        watchIndex: crossCloneIndex,
+        sessionWatchList: cloneBList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeCloneA } });
+    // Actual archived owner in clone A is withheld.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/clones/a',
+        sessionUnavailable: true,
+        watchIndex: crossCloneIndex,
+        sessionWatchList: cloneAList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    // Archived owner in a linked worktree sharing clone A's root is also withheld.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/clones/a-wt2',
+        sessionUnavailable: true,
+        watchIndex: crossCloneIndex,
+        sessionWatchList: cloneAList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+
+    // P3: non-git workspace (`available: false`) withholds fresh in-place start
+    // but preserves jumping to an active watch running in another workspace.
+    const nonGitList = { available: false, watches: [] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-no-git',
+        sessionWorkspaceCwd: '/tmp/not-a-git-repo',
+        watchIndex: indexAutofixPrWatches(new Map([['', nonGitList]])),
+        sessionWatchList: nonGitList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-no-git',
+        sessionWorkspaceCwd: '/tmp/not-a-git-repo',
+        watchIndex: crossCloneIndex,
+        sessionWatchList: nonGitList,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeCloneA } });
+  });
+
+  it('pins the cwd-equality fallback of unavailable-row owner matching when the two sides do not both carry a clone root', () => {
+    const url = 'https://github.com/o/r/pull/12';
+    // The daemon roots every available list (`buildWatchesView`: root =
+    // worktrees[0]) and emits a root-less view only when unavailable
+    // ({ available: false, watches: [] }). So the cwd-equality tier is reachable
+    // ONE-SIDED in production: the elected entry is rooted while the hovered
+    // session's own workspace list is absent or unavailable. The rooted-pair
+    // cases above never reach this tier.
+    const activeA = watch({ session: 'S' });
+    // Distinct headSha so the open-jump assertion pins the ELECTED owner
+    // (activeA) rather than the hovered session's own clone entry (activeB).
+    const activeB = watch({ session: 'S', headSha: 'b'.repeat(40) });
+    const rootedA = { available: true, root: '/ws/a', watches: [activeA] };
+    const index = indexAutofixPrWatches(
+      new Map([['', rootedA]]),
+      new Map([['', '/ws/a']]),
+    );
+    const elected = [...index.values()][0]!;
+    expect(elected.listRoot).toBe('/ws/a');
+    expect(elected.workspaceCwd).toBe('/ws/a');
+
+    // Daemon-reachable one-sided shape: the session's own list is unavailable
+    // (root-less, no own watch), so the root tier is skipped and cwd equality
+    // decides. Same cwd -> this unavailable row IS the elected owner -> hide.
+    const unavailable = { available: false, watches: [] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/ws/a',
+        sessionUnavailable: true,
+        watchIndex: index,
+        sessionWatchList: unavailable,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+    // Different cwd -> the elected owner lives in another cwd -> keep the jump.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/ws/b',
+        sessionUnavailable: true,
+        watchIndex: index,
+        sessionWatchList: unavailable,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeA } });
+
+    // Unit-level isolation of the tier with a root-less session list that still
+    // owns an active watch — a synthetic shape (the daemon roots available
+    // lists), used because this is the direction that kills dropping the cwd
+    // tier: the ownEntry-active branch below would otherwise hide the jump.
+    // activeB's distinct headSha pins that the jump targets the elected owner.
+    const rootlessB = { available: true, watches: [activeB] };
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/ws/b',
+        sessionUnavailable: true,
+        watchIndex: index,
+        sessionWatchList: rootlessB,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeA } });
   });
 });
