@@ -1753,6 +1753,19 @@ CREATE TABLE ma_acp_control_request (
 CREATE INDEX idx_ma_acp_control_request_conn ON ma_acp_control_request (connection_hash, id);
 CREATE INDEX idx_ma_acp_control_request_session ON ma_acp_control_request (connection_hash, stream_scope, session_id, id);
 
+CREATE TABLE ma_acp_ticket (
+    ticket_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the single-use ACP WebSocket upgrade ticket, never the plaintext.',
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    actor_id VARCHAR(256) NOT NULL COMMENT 'Authenticated actor identity admitted when the ticket was issued.',
+    expires_at BIGINT UNSIGNED NOT NULL COMMENT 'Ticket deadline in Unix epoch milliseconds.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_acp_ticket_business_key UNIQUE (ticket_hash),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_acp_ticket_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Short-lived single-use ACP WebSocket upgrade tickets, stored by hash only.';
+
+CREATE INDEX idx_ma_acp_ticket_expiry ON ma_acp_ticket (expires_at);
+
 CREATE TABLE ma_hosted_cleanup_retry (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity scoping this cleanup retry lease.',
     session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity owning the cleanup debt.',

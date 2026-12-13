@@ -329,6 +329,9 @@ public final class ApiModels {
     public record WebShellTerminalTicket(String ticket, long expiresInSeconds) {
     }
 
+    public record WebShellAcpTicket(String ticket, long expiresInSeconds) {
+    }
+
     public record WebShellUserShellRequest(
             @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,64}") String sessionId,
             @NotBlank @Size(max = 8192) String command) {

@@ -26,6 +26,8 @@ public enum SurfaceRegistry {
     PUBLIC_ACP_POST(Method.POST, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
     PUBLIC_ACP_STREAM(Method.GET, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
     PUBLIC_ACP_CLOSE(Method.DELETE, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    WEBSHELL_ACP_TICKET(Method.POST, "/api/agent/web-shell/v1/acp/ticket",
+            Surface.WEBSHELL, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
     PUBLIC_SIDE_QUERY_CREATE(Method.POST, "/v1/agents/sessions/{sessionId}/side-queries",
             Surface.PUBLIC, RuleClass.SIDE_QUERY_OPERATOR, EnumSet.of(Capability.SIDE_QUERY_CREATE)),
     WEBSHELL_SIDE_QUERY_CREATE(Method.POST, "/api/agent/web-shell/v1/session-side-queries/create",

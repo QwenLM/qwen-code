@@ -285,6 +285,11 @@ class ManagedAgentAcpIntegrationTest {
                 next(output);
                 assertThat(next(output).path("method").asText()).isEqualTo("session/request_permission");
                 events.add(event(3, null, "stream.reconciled", null, Map.of(), false));
+                JsonNode resync = next(output);
+                assertThat(resync.path("method").asText()).isEqualTo("_qwen/notify");
+                assertThat(resync.at("/params/kind").asText()).isEqualTo("state_resync_required");
+                assertThat(resync.at("/params/data/sessionId").asText()).isEqualTo(SESSION);
+                assertThat(resync.at("/params/data/reason").asText()).isEqualTo("stream_reconciled");
                 assertThatThrownBy(() -> next(output)).hasRootCauseMessage("ACP stream ended before the next frame.");
             }
         } finally {
@@ -2896,6 +2901,7 @@ class ManagedAgentAcpIntegrationTest {
             // Force the WS session pump to exit on a transient 503 poll error while the SQL binding stays open.
             failNextPoll.set(true);
             awaitCondition(() -> pollFailures.get() == 1 && countActiveSessionPumps() == 0);
+            assertThat(collector.nextJson(json).at("/params/kind").asText()).isEqualTo("stream_error");
 
             // 1. Direct JSON-RPC permission reply frame (no method) re-attaches the detached pump and completes Turn 1.
             ws.sendText("""
@@ -2909,6 +2915,7 @@ class ManagedAgentAcpIntegrationTest {
             // 2. Force another transient pump exit, then send session/set_mode -> pump re-attaches and delivers reply.
             failNextPoll.set(true);
             awaitCondition(() -> pollFailures.get() == 2 && countActiveSessionPumps() == 0);
+            assertThat(collector.nextJson(json).at("/params/kind").asText()).isEqualTo("stream_error");
 
             ws.sendText("""
                     {"jsonrpc":"2.0","id":10,"method":"session/set_mode",

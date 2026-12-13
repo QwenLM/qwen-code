@@ -309,7 +309,9 @@ public class ManagedAcpController {
     }
 
     ObjectNode initializeResult() {
-        return ManagedAcpFrames.initializeResult(userShellProvider.getIfAvailable() != null);
+        return ManagedAcpFrames.initializeResult(
+                userShellProvider.getIfAvailable() != null,
+                settings.getClientFiles().isEnabled());
     }
 
     private ResponseEntity<JsonNode> initialize(TenantContext tenant, JsonNode id, JsonNode params) {
@@ -1811,6 +1813,8 @@ public class ManagedAcpController {
                 for (PublicEvent event : page.data()) {
                     long seq = event.sequence();
                     if ("stream.reconciled".equals(event.type())) {
+                        sendSyntheticQuietly(sink,
+                                ManagedAcpFrames.stateResyncRequiredNotify(sessionId, "stream_reconciled"));
                         store.closeSessionStream(connHash, sessionId, gen);
                         return;
                     }
@@ -1830,7 +1834,14 @@ public class ManagedAcpController {
                     lastSentId = maybeReplayCompletedPromptError(tenant, sessionId, binding,
                             lastSentId, seqStartId, sink);
                     lastSentId = handleSessionEvent(tenant, sessionId, event, lastSentId, sink);
-                    if ("action.updated".equals(event.type()) && binding.promptTurnId() != null) {
+                    if ("session.deleted".equals(event.type())) {
+                        if (lastSentId > batchStartId) {
+                            store.recordSessionEmittedId(connHash, sessionId, gen, lastSentId);
+                        }
+                        revoked = true;
+                        return;
+                    }
+                    if ("action.updated".equals(event.type())) {
                         lastSentId = handleActionEvent(tenant, connHash, sessionId, binding, event,
                                 lastSentId, seenTools, presentedActions, sink);
                     }
@@ -1938,6 +1949,8 @@ public class ManagedAcpController {
                 }
             }
         } catch (ReplayCursorExpired expired) {
+            sendSyntheticQuietly(sink,
+                    ManagedAcpFrames.stateResyncRequiredNotify(sessionId, "replay_cursor_expired"));
             store.closeSessionStream(connHash, sessionId, gen);
         } catch (ManagedAgentException failure) {
             if (isSessionRevocation(failure)) {
@@ -1945,11 +1958,17 @@ public class ManagedAcpController {
                 LOG.debug("ACP session stream access revoked");
             } else {
                 LOG.debug("ACP session stream interrupted by transient error: {}", failure.getCode());
+                sendSyntheticQuietly(sink,
+                        ManagedAcpFrames.streamErrorNotify(sessionId, safeStreamErrorMessage(failure)));
             }
         } catch (IOException disconnected) {
             LOG.debug("ACP session stream closed before completing delivery");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+        } catch (RuntimeException failure) {
+            LOG.warn("ACP session stream failed unexpectedly for {}", sessionId, failure);
+            sendSyntheticQuietly(sink,
+                    ManagedAcpFrames.streamErrorNotify(sessionId, "The ACP session stream was interrupted."));
         } finally {
             if (revoked) {
                 store.closeSessionStream(connHash, sessionId, gen);
@@ -2133,14 +2152,26 @@ public class ManagedAcpController {
     private long handleActionEvent(TenantContext tenant, String connHash, String sessionId, SessionBinding binding,
             PublicEvent event, long lastSentId, Set<String> seenTools, Set<String> presentedActions,
             FrameSink sink) throws IOException {
-        if (!(event.data().get("actionId") instanceof String actionId)) {
+        if (!(event.data().get("actionId") instanceof String actionId) || actionId.isBlank()) {
             return lastSentId;
         }
-        if (!"requested".equals(event.data().get("state"))) {
+        String state = event.data().get("state") instanceof String text ? text : null;
+        if (!"requested".equals(state)) {
             presentedActions.remove(actionId);
             if (binding.promptKey() != null) {
                 store.removeAnsweredAction(connHash, sessionId, binding.promptKey(), actionId);
             }
+            if (StringUtils.isNotBlank(state)) {
+                long resolvedId = event.sequence() * SESSION_STRIDE;
+                if (resolvedId > lastSentId) {
+                    requireReadable(tenant, sessionId);
+                    sink.send(resolvedId, ManagedAcpFrames.permissionResolvedNotify(sessionId, actionId, state));
+                    return resolvedId;
+                }
+            }
+            return lastSentId;
+        }
+        if (binding.promptTurnId() == null) {
             return lastSentId;
         }
         JsonNode action = actions.get(tenant.tenantId(), tenant.actorId(), sessionId, actionId, true);
@@ -2204,6 +2235,8 @@ public class ManagedAcpController {
             for (PublicEvent event : page.data()) {
                 long seq = event.sequence();
                 if ("stream.reconciled".equals(event.type())) {
+                    sendSyntheticQuietly(sink,
+                            ManagedAcpFrames.stateResyncRequiredNotify(sessionId, "stream_reconciled"));
                     store.closeSessionStream(connection.hash(), sessionId, gen);
                     return new DrainResult(seq, lastSentId, true);
                 }
@@ -2538,6 +2571,11 @@ public class ManagedAcpController {
             }
 
             @Override
+            public void sendSynthetic(JsonNode frame) throws IOException {
+                writeSseSyntheticFrame(output, frame);
+            }
+
+            @Override
             public void keepalive() throws IOException {
                 output.write(KEEPALIVE);
                 output.flush();
@@ -2551,6 +2589,29 @@ public class ManagedAcpController {
         output.write('\n');
         output.write('\n');
         output.flush();
+    }
+
+    private void writeSseSyntheticFrame(OutputStream output, JsonNode frame) throws IOException {
+        output.write("data: ".getBytes(StandardCharsets.UTF_8));
+        output.write(mapper.writeValueAsBytes(frame));
+        output.write('\n');
+        output.write('\n');
+        output.flush();
+    }
+
+    private static void sendSyntheticQuietly(FrameSink sink, JsonNode frame) {
+        try {
+            sink.sendSynthetic(frame);
+        } catch (IOException ignored) {
+            LOG.debug("ACP session stream closed before synthetic notification could be sent");
+        }
+    }
+
+    private static String safeStreamErrorMessage(ManagedAgentException failure) {
+        if (failure.getStatus() < 500 && StringUtils.isNotBlank(failure.getMessage())) {
+            return failure.getMessage();
+        }
+        return "The ACP session stream was interrupted.";
     }
 
     SessionRecord requireReadable(TenantContext tenant, String sessionId) {
@@ -2676,6 +2737,16 @@ public class ManagedAcpController {
                         && metadata.get("title") instanceof String title) {
                     frames.add(ManagedAcpFrames.sessionInfoUpdate(sessionId, title, event.createdAt()));
                 }
+            }
+            case "session.closed" -> frames.add(ManagedAcpFrames.sessionClosedNotify(sessionId, "closed"));
+            case "session.archived" -> frames.add(ManagedAcpFrames.sessionClosedNotify(sessionId, "archived"));
+            case "session.deleted" -> {
+                long deletedId = event.sequence() * SESSION_STRIDE;
+                if (deletedId > lastSentId) {
+                    sink.send(deletedId, ManagedAcpFrames.sessionClosedNotify(sessionId, "deleted"));
+                    return deletedId;
+                }
+                return lastSentId;
             }
             default -> {
                 return lastSentId;
@@ -2969,6 +3040,10 @@ public class ManagedAcpController {
 
     interface FrameSink {
         void send(long id, JsonNode frame) throws IOException;
+
+        default void sendSynthetic(JsonNode frame) throws IOException {
+            send(0L, frame);
+        }
 
         void keepalive() throws IOException;
 

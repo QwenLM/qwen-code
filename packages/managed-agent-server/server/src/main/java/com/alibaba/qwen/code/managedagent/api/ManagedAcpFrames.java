@@ -82,6 +82,10 @@ final class ManagedAcpFrames {
     }
 
     static ObjectNode initializeResult(boolean shellEnabled) {
+        return initializeResult(shellEnabled, false);
+    }
+
+    static ObjectNode initializeResult(boolean shellEnabled, boolean clientMcpOverWs) {
         ObjectNode capabilities = object().put("protocolVersion", 1);
         ObjectNode agent = capabilities.putObject("agentCapabilities");
         agent.put("loadSession", true);
@@ -90,13 +94,55 @@ final class ManagedAcpFrames {
         ObjectNode sessionCaps = agent.putObject("sessionCapabilities");
         sessionCaps.putObject("list");
         sessionCaps.putObject("resume");
-        ArrayNode vendorMethods = agent.putObject("_meta").putObject("qwen").putArray("methods");
+        ObjectNode qwenMeta = agent.putObject("_meta").putObject("qwen");
+        ArrayNode vendorMethods = qwenMeta.putArray("methods");
         for (String method : QWEN_VENDOR_METHODS) {
             if (shellEnabled || !METHOD_SESSION_SHELL.equals(method)) {
                 vendorMethods.add(method);
             }
         }
+        if (clientMcpOverWs) {
+            qwenMeta.put("clientMcpOverWs", true);
+        }
         return capabilities;
+    }
+
+    static ObjectNode qwenNotify(String kind, ObjectNode data) {
+        ObjectNode params = object().put("kind", kind);
+        if (data != null) {
+            params.set("data", data);
+        }
+        return method("_qwen/notify", params);
+    }
+
+    static ObjectNode permissionResolvedNotify(String sessionId, String actionId, String state) {
+        ObjectNode data = object()
+                .put("requestId", actionId)
+                .put("sessionId", sessionId)
+                .put("state", state);
+        return qwenNotify("permission_resolved", data);
+    }
+
+    static ObjectNode sessionClosedNotify(String sessionId, String reason) {
+        ObjectNode data = object()
+                .put("sessionId", sessionId)
+                .put("reason", reason);
+        return qwenNotify("session_closed", data);
+    }
+
+    static ObjectNode stateResyncRequiredNotify(String sessionId, String reason) {
+        ObjectNode data = object()
+                .put("sessionId", sessionId)
+                .put("reason", reason);
+        return qwenNotify("state_resync_required", data);
+    }
+
+    static ObjectNode streamErrorNotify(String sessionId, String error) {
+        ObjectNode params = object()
+                .put("kind", "stream_error")
+                .put("sessionId", sessionId)
+                .put("error", error);
+        return method("_qwen/notify", params);
     }
 
     private static ObjectNode method(String method, ObjectNode params) {
