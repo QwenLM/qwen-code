@@ -28,7 +28,6 @@ import type {
   DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
 import type {
-  ToolGroupMessage as DaemonToolGroupMessage,
   ThinkingMessage as DaemonThinkingMessage,
   Message,
   ACPToolCall,
@@ -37,7 +36,6 @@ import type {
 import type { PermissionRequest } from '../adapters/types';
 import {
   groupParallelAgents as groupParallelAgentsBase,
-  isAgentOnlyToolGroup,
   type ParallelAgentDisplayItem,
 } from '../adapters/parallelAgentGrouping';
 import {
