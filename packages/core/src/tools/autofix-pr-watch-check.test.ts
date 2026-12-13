@@ -181,9 +181,18 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
   });
 
   it('keeps the compromise wording for a forged worktree gitfile', async () => {
+    // A real repository, so the submodule scan still succeeds: the gitfile
+    // containment check is then the only thing that can refuse this watch.
     const rogue = path.join(fx.tmpRoot, 'rogue-gitdir');
     fs.mkdirSync(rogue, { recursive: true });
-    fs.writeFileSync(path.join(fx.worktree, '.git'), `gitdir: ${rogue}\n`);
+    git(rogue, 'init', '-q', '-b', 'main');
+    git(rogue, 'config', 'user.email', 't@example.com');
+    git(rogue, 'config', 'user.name', 't');
+    git(rogue, 'commit', '-q', '--allow-empty', '-m', 'rogue');
+    fs.writeFileSync(
+      path.join(fx.worktree, '.git'),
+      `gitdir: ${path.join(rogue, '.git')}\n`,
+    );
     const forged = await inspectConfirmedWatch(
       makeConfig(),
       preparedBase(),
@@ -285,9 +294,52 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
     ).toEqual({ ok: true });
   });
 
+  it('fails closed when a linked in-place checkout carries an embedded .git directory', async () => {
+    // Pins the anchor step: an embedded `.git` makes git report the checkout
+    // as its own clone, so the anchor keyed by the real clone no longer
+    // resolves. Measured, not assumed — `untrustedCheckoutGit` is reached
+    // only after that, and is defence in depth for this input.
+    const sibling = path.join(fx.tmpRoot, 'in-place-checkout');
+    // Retire the classic worktree so the main root's state is the stale one
+    // and the live in-place watch is the root the gate selects.
+    git(fx.dir, 'worktree', 'remove', '--force', fx.worktree);
+    git(
+      fx.dir,
+      'worktree',
+      'add',
+      '-q',
+      '-b',
+      'feat-in-place',
+      sibling,
+      'HEAD',
+    );
+    writeWatchState({ inPlace: true, worktreePath: sibling }, sibling, 12);
+    const cfg = makeConfig({ getTargetDir: () => sibling });
+    const inPlace = {
+      ...preparedBase(),
+      targetDir: sibling,
+      worktree: sibling,
+      inPlace: true,
+    };
+    expect((await inspectConfirmedWatch(cfg, inPlace, signal())).ok).toBe(true);
+
+    const dotGit = path.join(sibling, '.git');
+    fs.rmSync(dotGit);
+    fs.cpSync(path.join(fx.dir, '.git'), dotGit, { recursive: true });
+    // Same clone identity, so the anchor still resolves; only the checkout's
+    // own git directory is now one the anchor never vouched for.
+    expect((await inspectConfirmedWatch(cfg, inPlace, signal())).ok).toBe(
+      false,
+    );
+  });
+
   it.each(['symlink', 'foreign-gitdir'] as const)(
     'fails closed when an in-place checkout .git is a %s to another clone',
     async (kind) => {
+      // Pins clone scoping: redirecting the checkout's `.git` makes
+      // `git worktree list` report the other clone, so this clone's watch
+      // state is no longer found. The git-trust arms below it are defence in
+      // depth for this input, not the guard that fires.
       // A second, unrelated clone the anchor never vouched for.
       const other = path.join(fx.tmpRoot, 'other-clone');
       fs.mkdirSync(other);

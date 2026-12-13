@@ -103,7 +103,7 @@
 
 以下证据测于本分支已合入 `main`（切片 1 已落地）之后；上游新增用例会顶掉这些计数，换基线后请重跑而不是直接引用。
 
-- 单元测试与集成测试：core 侧 `autofix-pr` 工具、进程内 watch 门禁、内置 skill 与 tool-surface-budget 四个套件 **269 / 269 通过**；`packages/cli/src/commands/autofix-pr/` 全部套件加 `packages/cli/src/commands/review/lib/gh.test.ts` 共 **27 个文件、778 通过、1 项既有 skip、0 失败**。
+- 单元测试与集成测试：core 侧 `autofix-pr` 工具、进程内 watch 门禁、内置 skill 与 tool-surface-budget 四个套件 **270 / 270 通过**；`packages/cli/src/commands/autofix-pr/` 全部套件加 `packages/cli/src/commands/review/lib/gh.test.ts` 共 **27 个文件、778 通过、1 项既有 skip、0 失败**。
 - 测试布局：新增套件放在同目录 sibling —— `autofix-pr-watch-check.test.ts`、`prepare.graphql.test.ts`、`watch-state-roundtrip.test.ts` —— 共享 `autofix-pr.test-helpers.ts`，因此 `node .github/scripts/check-test-file-size.mjs` 无需 `large-test-approved` 旁路即通过。往返套件用真实 CLI 的 `writeState`/`writeAnchor` 喂给 core 读取器，单侧字段改名会直接失败，而不是让所有 watch 静默变成 `unconfirmed`。
 - 本地实测（基于构建产物 dist）：`status <pr> --no-work` 子进程冷启动平均 `880.90 ms` vs 进程内 `inspectConfirmedWatch` 平均 `33.80 ms`（**26.1x 加速**）；`hooksMayRunPrCode` 冷启动 `13.08 ms` vs 缓存命中 `0.10 ms`（**0 次 git spawn**）。
 - 4 臂变异见证（跳过 `.qwen/tmp` 软链校验、绕过信任锚点、强行退回 `CI_LOG_CONCURRENCY = 1`、忽略 GraphQL `errors`）：4 臂全部被对应测试捕获（`killed=True`）。
