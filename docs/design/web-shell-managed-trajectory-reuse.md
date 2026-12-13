@@ -336,9 +336,13 @@ pure protocol values; the SDK keeps thin re-exports at the old paths.
   node collides) and `dist/daemon/transcript.d.ts` with `--external-inlines
 @qwen-code/sdk-protocol`, inlines protocol `.d.ts` bodies in place over the
   SDK's shim `.d.ts` files (keeping a 1:1 `src/` ↔ `dist/` map for composite
-  project references), removes the temporary self-check tsconfig, and fails the
-  build if a post-emit `skipLibCheck: false` check fails or any emitted `.d.ts`
-  references `@qwen-code/sdk-protocol`. `projectHistoricalLifecycle` carries an explicit
+  project references), splices the four `acp-bridge/daemonEventTypes` string
+  literal declarations into `dist/daemon/events.d.ts`, drops the
+  compile-time-only `dist/daemon/types-sync.d.ts`, removes the temporary
+  self-check tsconfig, and fails the build if a post-emit `skipLibCheck: false`
+  check fails or any emitted `.d.ts` imports a repo-only workspace package
+  (`@qwen-code/sdk-protocol`, `@qwen-code/acp-bridge`,
+  `@qwen-code/qwen-code-core`). `projectHistoricalLifecycle` carries an explicit
   return type from `@qwen-code/sdk/daemon` (type-only) so
   `packages/web-shell/scripts/verify-publish-artifacts.mjs` passes with zero
   repo-only declaration leaks.

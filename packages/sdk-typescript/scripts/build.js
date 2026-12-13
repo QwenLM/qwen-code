@@ -148,7 +148,7 @@ try {
 }
 
 assertTranscriptDeclaration(join(rootDir, 'dist', 'daemon', 'transcript.d.ts'));
-assertNoPrivateProtocolDeclarations(join(rootDir, 'dist'));
+assertNoPrivateWorkspaceDeclarations(join(rootDir, 'dist'));
 
 await esbuild.build({
   entryPoints: [join(rootDir, 'src', 'index.ts')],
@@ -524,9 +524,40 @@ function inlineProtocolDeclarations(pkgRoot) {
     ['ui/transcript.d.ts', '../types.js'],
   ];
   for (const [relPath, daemonTypesTarget] of pureShims) {
-    const body = readProtocolDts(pkgRoot, relPath, daemonTypesTarget);
+    let body = readProtocolDts(pkgRoot, relPath, daemonTypesTarget);
+    if (relPath === 'events.d.ts') {
+      // `acp-bridge` is private to the workspace; splice the four string
+      // literal declarations from its built `daemonEventTypes.d.ts` so
+      // published consumers with `skipLibCheck: false` resolve `daemon/events`
+      // without needing `@qwen-code/acp-bridge`.
+      const bridgeEventsPath = join(
+        pkgRoot,
+        '..',
+        'acp-bridge',
+        'dist',
+        'daemonEventTypes.d.ts',
+      );
+      const literalDecls = readFileSync(bridgeEventsPath, 'utf8')
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('export declare const '))
+        .join('\n');
+      const bridgeEventsRe =
+        /import \{[^}]*\} from ['"]@qwen-code\/acp-bridge\/daemonEventTypes['"];\r?\nexport \{[^}]*\};/;
+      if (!bridgeEventsRe.test(body) || !literalDecls) {
+        throw new Error(
+          'Unexpected dist/daemon/events.d.ts shape during daemonEventTypes inlining',
+        );
+      }
+      body = body.replace(bridgeEventsRe, literalDecls);
+    }
     writeFileSync(join(daemonDir, relPath), `${body}\n`);
   }
+
+  // `types-sync.ts` is a compile-time parity check against repo-only workspace
+  // packages (already verified by `tsc --build` above) and is not a public
+  // export; drop its declaration so the tarball never ships repo-only imports.
+  rmSync(join(daemonDir, 'types-sync.d.ts'), { force: true });
+  rmSync(join(daemonDir, 'types-sync.d.ts.map'), { force: true });
 
   // `session-pr.d.ts` already imports `DaemonSessionPrInfo` from `./types.js`
   // and keeps the two client-facing fetchers below the protocol guards.
@@ -573,12 +604,15 @@ function walkDtsFiles(dir) {
   return files;
 }
 
-function assertNoPrivateProtocolDeclarations(distDir) {
+function assertNoPrivateWorkspaceDeclarations(distDir) {
+  const privateImportRe =
+    /(?:from\s+|import\s*\(\s*)(['"])@qwen-code\/(sdk-protocol|acp-bridge|qwen-code-core)(?:\/[^'"]*)?\1/;
   for (const filePath of walkDtsFiles(distDir)) {
     const contents = readFileSync(filePath, 'utf8');
-    if (contents.includes('@qwen-code/sdk-protocol')) {
+    const match = contents.match(privateImportRe);
+    if (match) {
       throw new Error(
-        `Declaration ${relative(distDir, filePath)} leaks private @qwen-code/sdk-protocol`,
+        `Declaration ${relative(distDir, filePath)} leaks private workspace package ${match[0]}`,
       );
     }
   }

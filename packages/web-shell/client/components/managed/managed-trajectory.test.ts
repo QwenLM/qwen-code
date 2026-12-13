@@ -607,7 +607,7 @@ describe('tool timing join', () => {
     listActivity: NonNullable<
       ManagedAgentProvider['diagnostics']
     >['listActivity'],
-    options: { toolTiming?: boolean; activityPageBudget?: number } = {},
+    options: { toolTiming?: boolean } = {},
   ) {
     const client = createManagedTrajectoryTranscriptClient(
       fakeProvider({
@@ -1637,6 +1637,49 @@ describe('createManagedTrajectoryLiveFeed', () => {
     );
     expect(b.done).toBe(true);
     await iterator.return!();
+  });
+
+  it('keeps a partial executor measurement on the live settle', async () => {
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+      ],
+      vi.fn(async () =>
+        toolsPage([
+          measured('call-1', '1234', {
+            measurements: {
+              sourceSequence: '9',
+              availability: 'partial',
+              executionDurationMs: '1234',
+              file: null,
+            },
+          }),
+        ]),
+      ),
+    );
+    const frames = (await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    )) as Array<{ data?: { update?: Record<string, unknown> } }>;
+    const ended = frames
+      .map((frame) =>
+        frame.data?.update ? extractToolLifecycle(frame.data.update) : null,
+      )
+      .filter((entry) => entry?.phase === 'ended');
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({
+      callId: 'call-1',
+      executionDurationMs: 1234,
+    });
   });
 });
 

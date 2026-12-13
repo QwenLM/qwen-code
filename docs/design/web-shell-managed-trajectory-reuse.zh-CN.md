@@ -272,8 +272,11 @@ managed-host 的 zero-daemon 棘轮（`chat-core/boundary.test.ts`）把任何�
   `dist/index.d.ts`（打包期把 `@qwen-code/sdk/daemon/types` 映射回源码以消除重名
   碰撞）与 `dist/daemon/transcript.d.ts`，将协议 `.d.ts` 正文原地内联覆盖各
   SDK shim `.d.ts`（保持 `src/` ↔ `dist/` 1:1 映射以满足 composite 项目引用），
-  清理临时自检配置，并在发射后用 `skipLibCheck: false` 校验全部公开声明与零私
-  有包引用断言（任一失败即阻断构建）。
+  把 `acp-bridge/daemonEventTypes` 的四个字面量声明内联进 `dist/daemon/events.d.ts`
+  并清理纯编译期对齐文件 `dist/daemon/types-sync.d.ts` 与临时自检配置，发射后用
+  `skipLibCheck: false` 校验全部公开声明，并以零私有包断言阻断任何指向
+  `@qwen-code/sdk-protocol`、`@qwen-code/acp-bridge` 或 `@qwen-code/qwen-code-core`
+  的导入。
   `projectHistoricalLifecycle` 显式标注来自 `@qwen-code/sdk/daemon` 的纯类型返回
   值，使 `packages/web-shell/scripts/verify-publish-artifacts.mjs` 零泄漏通过。
 - 合入 `8c305194997d` 后，文档运行时实测 2,197,561 字节（低于 main 基线
