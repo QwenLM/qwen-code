@@ -158,7 +158,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_089;
+// The trajectory occurrence-identity plumbing (carrying `sourceRecordIds`
+// through compact tool-group folding and the tool-row link props) is
+// transcript-reachable: the export renders compact groups through the same
+// merge, while the interactive trajectory links stay stubbed. The trajectory
+// branch merged with main 99c39a4a6d0d measures 2,197,988 injected JS bytes,
+// +1,899 over the 2,196,089 baseline; the forbidden-input guard passes and the
+// third-party input mix is unchanged. Retain the derived 713 / 1,713 byte
+// warning and ceiling margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_988;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
