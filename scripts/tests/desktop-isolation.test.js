@@ -441,8 +441,12 @@ describe('desktop rpm clean-container installation', () => {
       {
         target: 'CentOS Stream 10',
         artifact: 'desktop-linux-x64-rpm-rhel10',
-        image:
-          'quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe',
+        // The stream10 digest is renewed automatically; the build-root parity
+        // and composite-action parity tests pin all three sites to the same
+        // digest without requiring every renewal PR to churn this test file.
+        image: expect.stringMatching(
+          /^quay\.io\/centos\/centos@sha256:[0-9a-f]{64}$/,
+        ),
         root: 'rhel10',
       },
     ]);
