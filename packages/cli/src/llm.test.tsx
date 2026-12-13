@@ -304,11 +304,7 @@ vi.mock('./acp-integration/acpAgent.js', () => ({
   runAcpAgent: (...args: unknown[]) => mockRunAcpAgent(...args),
 }));
 
-const standbyBindStub = vi.hoisted(() => ({
-  value: undefined as
-    | import('./acp-integration/acp-standby-handoff.js').AcpStandbyBindResult
-    | undefined,
-}));
+const standbyBindStub = vi.hoisted(() => ({ value: undefined as unknown }));
 vi.mock('./acp-integration/acp-standby-handoff.js', () => ({
   maybeAwaitAcpStandbyBind: async () => standbyBindStub.value,
 }));
@@ -922,25 +918,6 @@ describe('llm.tsx main function', () => {
       }
     },
   );
-
-  it('accepts a Managed engine host whose capability arrived in the standby bind', async () => {
-    const { parseArguments } = await import('./config/parse-arguments.js');
-    vi.mocked(parseArguments).mockResolvedValue(
-      managedHost as unknown as CliArgs,
-    );
-    standbyBindStub.value = {
-      privateParentCapability: 'bind-capability',
-      conversationsRuntime: false,
-    };
-    try {
-      const error = await main().catch((e: unknown) => e);
-      expect(String((error as Error | undefined)?.message ?? '')).not.toContain(
-        'reserved for hosts spawned by qwen serve',
-      );
-    } finally {
-      standbyBindStub.value = undefined;
-    }
-  });
 
   it('rejects a Conversations marker whose value is not the exact enable value', async () => {
     const processExitSpy = vi
@@ -3286,6 +3263,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
   });
 
   afterEach(() => {
+    standbyBindStub.value = undefined;
     for (const listener of process.listeners('SIGINT')) {
       if (
         !initialSigintListeners.includes(listener as NodeJS.SignalsListener)
@@ -3449,6 +3427,29 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       expect(mockConstructExtensionFileWatcher).not.toHaveBeenCalled();
     },
   );
+
+  it('forwards standby-bind guard flags and refuses a Conversations bind', async () => {
+    await interactiveMainSetup(false, 'acp');
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new MockProcessExitError(code);
+    });
+    const bind = {
+      privateParentCapability: 'bind-capability',
+      externalToolGuard: EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
+      externalToolGuardProvider: 'attached-v1',
+    };
+    standbyBindStub.value = bind;
+    await expect(main()).rejects.toBeInstanceOf(MockProcessExitError);
+    expect(mockRunAcpAgent.mock.calls.at(-1)?.[3]).toMatchObject({
+      externalToolGuardRequired: true,
+      externalToolGuardProviderAttached: true,
+    });
+    const parse = await import('./config/parse-arguments.js');
+    const managed = { acp: true, acpExecutionEngine: 'managed' } as never;
+    vi.mocked(parse.parseArguments).mockResolvedValue(managed);
+    standbyBindStub.value = { ...bind, conversationsRuntime: true };
+    await expect(main()).rejects.toThrow('reserved for hosts spawned');
+  });
 
   it.each(['acp', 'experimentalAcp'] as const)(
     'does not register the process-wide exit usage persist hook in %s mode',

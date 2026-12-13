@@ -27,7 +27,13 @@ export function buildMockAppTranscriptSummary(
       failedPromptRetryIsCurrent: Boolean(
         opts.failedPromptRetryMatches?.(blocks),
       ),
-      latestUserBlockForFailedPrompt: getLatestUserBlock(blocks),
+      // Mirror the real hook's null gate: with no failed prompt, production
+      // supplies undefined, so an App that dereferences this unguarded must
+      // fail here too instead of only in production.
+      latestUserBlockForFailedPrompt:
+        opts.failedPromptMessageId !== null
+          ? getLatestUserBlock(blocks)
+          : undefined,
       settledAgentRunsKey: settledAgentRunKey(blocks),
       attachmentActivityKey: String(blocks.length),
       toolActivityMessages: messages,
