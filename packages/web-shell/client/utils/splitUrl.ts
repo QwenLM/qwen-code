@@ -14,6 +14,136 @@ import { buildSessionPathname } from './sessionPath';
  */
 
 const SPLIT_PARAM = 'split';
+const MAX_NESTED_PARSE_DEPTH = 4;
+const NESTED_VALUE_SYNTAX = /[%?#=&]|^[a-z][a-z\d+.-]*:|^\//i;
+const URL_SCHEME = /^[a-z][a-z\d+.-]*:/i;
+
+/** Null rejects a key whose bounded decoding is malformed or over-depth. */
+function isTokenParamKey(key: string, depth: number): boolean | null {
+  if (key.toLowerCase() === 'token') return true;
+  // A raw percent sign with no hex escape is opaque, not a decoding failure.
+  if (!/%[\da-f]{2}/i.test(key)) return false;
+  if (depth >= MAX_NESTED_PARSE_DEPTH) return null;
+  try {
+    const decoded = decodeURIComponent(key);
+    return decoded === key ? false : isTokenParamKey(decoded, depth + 1);
+  } catch {
+    return null;
+  }
+}
+
+/** Remove credentials without serializing untouched, opaque values. */
+function sanitizeParams(params: URLSearchParams, depth: number): boolean {
+  let changed = false;
+  for (const key of Array.from(new Set(params.keys()))) {
+    if (isTokenParamKey(key, depth) !== false) {
+      params.delete(key);
+      changed = true;
+      continue;
+    }
+    const original = params.getAll(key);
+    const cleaned: string[] = [];
+    for (const value of original) {
+      const nested = sanitizeNestedValue(value, depth);
+      if (nested === null) {
+        params.delete(key);
+        changed = true;
+        break;
+      }
+      cleaned.push(nested);
+    }
+    if (cleaned.length !== original.length) continue;
+    if (cleaned.some((value, index) => value !== original[index])) {
+      params.delete(key);
+      for (const value of cleaned) params.append(key, value);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function sanitizeFragment(raw: string, depth: number): string {
+  if (raw.startsWith('//') || (raw.startsWith('/') && raw.includes('#'))) {
+    return sanitizeUrlReference(raw, depth) ?? '';
+  }
+  // A hash router has a path before its query, unlike a bare `#token=x` hash.
+  if (raw.startsWith('/')) {
+    const queryIndex = raw.indexOf('?');
+    if (queryIndex === -1) return raw;
+    const params = new URLSearchParams(raw.slice(queryIndex + 1));
+    if (!sanitizeParams(params, depth + 1)) return raw;
+    const rest = params.toString();
+    return `${raw.slice(0, queryIndex)}${rest ? `?${rest}` : ''}`;
+  }
+  const queryPrefix = raw.startsWith('?') ? '?' : '';
+  const params = new URLSearchParams(raw.slice(queryPrefix.length));
+  if (sanitizeParams(params, depth + 1)) {
+    const rest = params.toString();
+    return rest ? `${queryPrefix}${rest}` : '';
+  }
+  if (!raw.startsWith('?') && (URL_SCHEME.test(raw) || /[?#]/.test(raw))) {
+    return sanitizeUrlReference(raw, depth) ?? '';
+  }
+  return raw;
+}
+
+function sanitizeUrlReference(value: string, depth: number): string | null {
+  let url: URL;
+  try {
+    url = new URL(value, 'https://split.invalid/base/');
+  } catch {
+    return null;
+  }
+  const rawHash = url.hash.slice(1);
+  const searchChanged = sanitizeParams(url.searchParams, depth + 1);
+  const cleanHash = rawHash ? sanitizeFragment(rawHash, depth + 1) : rawHash;
+  if (!searchChanged && cleanHash === rawHash) return value;
+  const boundary = value.search(/[?#]/);
+  const prefix = boundary === -1 ? value : value.slice(0, boundary);
+  return `${prefix}${url.search}${cleanHash ? `#${cleanHash}` : ''}`;
+}
+
+/** A null result drops the containing parameter when parsing is not safe. */
+function sanitizeNestedValue(value: string, depth: number): string | null {
+  if (!NESTED_VALUE_SYNTAX.test(value)) return value;
+  if (depth >= MAX_NESTED_PARSE_DEPTH) return null;
+
+  // Parse ordinary URLs before decoding their individual percent escapes;
+  // otherwise a normal `/a%20b` path would turn into an extra encoding layer.
+  const boundary = value.search(/[?#]/);
+  let directlyStructured = false;
+  let direct: string | null = value;
+  if (value.startsWith('#')) {
+    directlyStructured = true;
+    direct = `#${sanitizeFragment(value.slice(1), depth + 1)}`;
+  } else if (
+    URL_SCHEME.test(value) ||
+    value.startsWith('/') ||
+    boundary !== -1
+  ) {
+    directlyStructured = true;
+    direct = sanitizeUrlReference(value, depth);
+  } else if (/[=&]/.test(value)) {
+    directlyStructured = true;
+    const params = new URLSearchParams(value);
+    direct = sanitizeParams(params, depth + 1) ? params.toString() : value;
+  }
+  if (direct === null || direct !== value) return direct;
+
+  if (!/%[\da-f]{2}/i.test(value)) return value;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+  const cleaned = sanitizeNestedValue(decoded, depth + 1);
+  if (cleaned === null) return null;
+  if (cleaned === decoded) return value;
+  // A partially structured value with ambiguous encoding is safer to drop;
+  // wholly encoded values retain their original number of encoding layers.
+  return directlyStructured ? null : encodeURIComponent(cleaned);
+}
 
 /**
  * Max sessions shown side by side in the split view. Each pane is a full
@@ -39,74 +169,28 @@ export function buildSplitUrl(
 ): string {
   const url = new URL(currentHref);
   url.pathname = buildSessionPathname(url.pathname, undefined);
+  // Credentials must not enter the new document request, including inside a
+  // nested callback URL. Set our controlled split value only after sanitizing.
+  sanitizeParams(url.searchParams, 0);
   url.searchParams.set(SPLIT_PARAM, sessionIds.join(','));
-  // Never forward a query credential into the new document's HTTP request.
-  // Controlled authentication, when available, is carried only in the fragment.
-  for (const key of Array.from(url.searchParams.keys())) {
-    if (key.toLowerCase() === 'token') {
-      url.searchParams.delete(key);
-    }
-  }
-  // The current tab already stripped the daemon token from its URL, so carry it
-  // into the new tab's fragment (never sent to the server / logs) — otherwise a
-  // token-auth (`serve --open`) deployment opens the split tab unauthenticated.
+  // The current tab already stripped the daemon token from its URL, so carry a
+  // controlled token into the new fragment, never the server request or logs.
   if (token) {
     url.hash = new URLSearchParams({ token }).toString();
+  } else if (url.hash) {
+    const rawHash = url.hash.slice(1);
+    const cleanHash = sanitizeFragment(rawHash, 0);
+    if (cleanHash !== rawHash) url.hash = cleanHash ? `#${cleanHash}` : '';
   }
   return url.toString();
 }
 
-/**
- * Build a shareable split URL safe to copy into the clipboard. Reuses
- * {@link buildSplitUrl} and strips any bearer token from both query parameters
- * and fragment so credentials in the current location can never leak.
- */
+/** Build a split URL with no bearer token in its query or fragment. */
 export function buildShareableSplitUrl(
   sessionIds: readonly string[],
   currentHref: string,
 ): string {
-  const url = new URL(buildSplitUrl(sessionIds, currentHref));
-  if (url.hash) {
-    const rawHash = url.hash.slice(1);
-    // Hash routers carry their query after the route (`#/session/s1?token=x`),
-    // so the whole fragment is not itself a query string: URLSearchParams would
-    // key it as `/session/s1?token` and the token check would never match.
-    // Strip the routed query separately, and never re-serialize a hash that
-    // held no token (benign links stay byte-identical).
-    const routeQueryIndex = rawHash.startsWith('/') ? rawHash.indexOf('?') : -1;
-    if (routeQueryIndex !== -1) {
-      const routeParams = new URLSearchParams(
-        rawHash.slice(routeQueryIndex + 1),
-      );
-      let routeRemoved = false;
-      for (const key of Array.from(routeParams.keys())) {
-        if (key.toLowerCase() === 'token') {
-          routeParams.delete(key);
-          routeRemoved = true;
-        }
-      }
-      if (routeRemoved) {
-        const rest = routeParams.toString();
-        url.hash = `#${rawHash.slice(0, routeQueryIndex)}${
-          rest ? `?${rest}` : ''
-        }`;
-        return url.toString();
-      }
-    }
-    const hashParams = new URLSearchParams(rawHash);
-    let removed = false;
-    for (const key of Array.from(hashParams.keys())) {
-      if (key.toLowerCase() === 'token') {
-        hashParams.delete(key);
-        removed = true;
-      }
-    }
-    if (removed) {
-      const rest = hashParams.toString();
-      url.hash = rest ? `#${rest}` : '';
-    }
-  }
-  return url.toString();
+  return buildSplitUrl(sessionIds, currentHref);
 }
 
 /** Read the session ids from a `?split=a,b,c` query string (empty when absent). */

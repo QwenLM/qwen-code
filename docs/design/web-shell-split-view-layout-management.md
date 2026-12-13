@@ -240,6 +240,20 @@ The first floor-on-add approach applied `enforcePaneWidthFloor` only in the rend
 
 - A selected touch Focus rechecks the latest pane-id membership and actual pane cwd at deferred execution, against the workspace resolved from the row at selection time. Unknown or changed ownership, removal from the pane list, or a withdrawn focus handler cancels that action and takes the normal close-and-return-focus path instead of applying stale authorization. Other deferred actions keep their existing behavior.
 
+### 3.24 Bounded Nested URL Redaction
+
+- Sharing and new-tab URLs use the same sanitization path before adding the split session ids. Query tokens are forbidden, and a provided controlled token is carried only in the fragment. Without a controlled token, legacy fragment credentials are sanitized rather than forwarded. Deploy targets, base paths, split ids, and benign routes remain intact.
+- Recognizable absolute, relative, protocol-relative, and slash-routed URL queries are handled recursively, including additional percent-encoding and mixed-case or percent-encoded token keys. Non-sensitive components are not reserialized merely for normalization, so benign anchors survive unchanged. Token parameters are recognized by key, not by deleting arbitrary token substrings in opaque values or session ids. Token-key decoding is itself bounded: additional encoded token names are unwrapped only up to the same depth ceiling, with malformed or unsupported encodings rejected rather than forwarded unchecked.
+- Protocol-relative URIs and relative URIs with a nested fragment are interpreted as references before any slash-router shortcut. Bare-fragment query sanitization precedes generic URI interpretation, so token values containing `?` or `#` cannot be misclassified as path content and silently preserved. Safe slash-router prefixes and other benign values remain untouched.
+
+- Nested parsing is deliberately bounded. Beyond the supported depth, or for malformed/unsupported structured values, the affected unsafe parameter is removed instead of being emitted unchecked. This is fail-closed sanitization for recognizable URI/query nesting, not a promise that arbitrary opaque strings or every custom encoding can be classified safely.
+
+### 3.25 Current-Intent Admission Before Native Creation
+
+- The existing external-intent ref is also exposed internally as `pendingIntentIdsRef`. Admission reads that live snapshot rather than relying on a parent applying the host callback, so selecting a sixth pending pane synchronously disables further creates even when props still describe five panes. A daemon attachment for a seventh intent must not be created in that window.
+- On creation completion, the currently created id is excluded from the unrelated-pending count before applying the cap. A legitimate sixth create may therefore be accepted normally, while one external picker intent plus the new daemon id cannot produce seven projected panes. Manual `pendingPaneCount` remains a fallback for direct component callers without the shared ref.
+- Abandon, rollback, classification rejection, and tombstone-converged deletion still update the same intent through the bridge rather than adding a second count that could drift. Writer-handler withdrawal remains a separate read-only prohibition. Reordering and unrelated pending ids are not dropped to recover from an overflow; the create itself, or the value being adopted, must lose instead.
+
 ## 4. Accessibility, i18n, and CSS Conventions
 
 - All new UI labels, tooltips, and `aria-label`s live in `split-view-messages.ts` across all 5 shipped Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`), are stubbed in the document-export transcript build to preserve its byte budget, and are verified by `i18n.test.ts` and the split-view-specific catalog suite.

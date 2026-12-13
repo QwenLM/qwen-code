@@ -188,6 +188,8 @@ export interface SplitViewProps {
   onPaneCreationAbandoned?: (sessionId: string) => void;
   /** Count requested panes, including external ids awaiting classification. */
   pendingPaneCount?: number;
+  /** Current intent even when the host has not applied or acknowledged it yet. */
+  pendingIntentIdsRef?: { readonly current: readonly string[] | undefined };
   /** Externally acknowledged ids, rather than just unacknowledged proposals. */
   externallyAcceptedPaneIds?: readonly string[];
   /** Report the resolved owners of mounted panes without changing poll wiring. */
@@ -272,6 +274,7 @@ export function SplitView({
   canAcceptNewPanes = true,
   onPaneCreationAbandoned,
   pendingPaneCount,
+  pendingIntentIdsRef,
   externallyAcceptedPaneIds,
   onPaneWorkspacesChange,
   onAssistantTurnSettled,
@@ -505,7 +508,8 @@ export function SplitView({
   // it directly (a state mirror synced by an effect could lag a commit) keeps
   // the derived state and the async prune continuation on the same set.
   const paneIds = sessionIdsControlled ? normalizedSessionIds : statePaneIds;
-  const paneAdmissionCount = pendingPaneCount ?? paneIds.length;
+  const paneAdmissionCount =
+    pendingIntentIdsRef?.current?.length ?? pendingPaneCount ?? paneIds.length;
   const paneAdmissionCountRef = useRef(paneAdmissionCount);
   paneAdmissionCountRef.current = paneAdmissionCount;
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -906,7 +910,8 @@ export function SplitView({
       const currentPaneIds = paneIdsRef.current;
       if (
         currentPaneIds.includes(sessionId) ||
-        paneAdmissionCountRef.current >= MAX_PANES
+        (pendingIntentIdsRef?.current?.length ??
+          paneAdmissionCountRef.current) >= MAX_PANES
       ) {
         setPickerOpen(false);
         return;
@@ -924,7 +929,7 @@ export function SplitView({
       }
       setPickerOpen(false);
     },
-    [onPanesChange, sessionIdsControlled],
+    [onPanesChange, sessionIdsControlled, pendingIntentIdsRef],
   );
 
   // Closing the last pane is a natural "I'm done" gesture — return to the
@@ -1029,7 +1034,12 @@ export function SplitView({
       ) {
         return false;
       }
-      if (paneAdmissionCountRef.current >= MAX_PANES) return false;
+      if (
+        (pendingIntentIdsRef?.current?.length ??
+          paneAdmissionCountRef.current) >= MAX_PANES
+      ) {
+        return false;
+      }
       const creationEpoch = paneInteractionEpochRef.current;
       const targetCwd =
         workspaceCwd ?? requestedWorkspaceCwd ?? workspace.workspaceCwd;
@@ -1063,10 +1073,13 @@ export function SplitView({
               pendingPaneFocusEpochsRef.current.delete(created.sessionId);
             };
             const currentPaneIds = paneIdsRef.current;
+            const otherPendingCount = (
+              pendingIntentIdsRef?.current ?? currentPaneIds
+            ).filter((id) => id !== created.sessionId).length;
             if (
               !mountedRef.current ||
               readOnlyPaneListRef.current ||
-              paneAdmissionCountRef.current >= MAX_PANES ||
+              otherPendingCount >= MAX_PANES ||
               currentPaneIds.includes(created.sessionId)
             ) {
               detachCreated();
@@ -1166,6 +1179,7 @@ export function SplitView({
       onPanesChange,
       onPaneCreationAbandoned,
       overloadPaused,
+      pendingIntentIdsRef,
       reload,
       reloadOther,
       sessionIdsControlled,

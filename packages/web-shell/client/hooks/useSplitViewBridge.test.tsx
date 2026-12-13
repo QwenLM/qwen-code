@@ -245,6 +245,22 @@ describe('useSplitViewBridge', () => {
     ]);
   });
 
+  it('updates the intent ref synchronously while the host leaves props unsettled', () => {
+    const { latest } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a'],
+    });
+    act(() => latest().onPanesChange(['a', 'picker-sixth']));
+    expect(latest().paneProps.pendingIntentIdsRef?.current).toEqual([
+      'a',
+      'picker-sixth',
+    ]);
+    expect(latest().paneProps.pendingPaneCount).toBe(1);
+
+    act(() => latest().paneProps.onPaneCreationAbandoned('picker-sixth'));
+    expect(latest().paneProps.pendingIntentIdsRef?.current).toEqual(['a']);
+  });
+
   it('rejects an append that would overflow pending intent without dropping ids', () => {
     const initial = ['a', 'b'];
     const { latest, rerender } = mount({

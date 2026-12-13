@@ -87,9 +87,9 @@ vi.mock('../hooks/useOtherWorkspaceSessions', () => ({
       new Set(otherSessionsState.map((s) => s.workspaceCwd)),
     ),
     notReadyCwds: [],
-    reload: async () => {
+    reload: React.useCallback(async () => {
       reloadOtherMock();
-    },
+    }, []),
   }),
 }));
 
@@ -983,7 +983,54 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it('keeps a sixth in-flight creation writable through parent capacity rerenders', async () => {
+  it('rejects a seventh native create when an unsettled picker intent already fills capacity', async () => {
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const onSplitSessionIdsChange = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 'seventh-created',
+      clientId: 'seventh-created-client',
+      workspaceCwd: '/repo/primary',
+    });
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={paneIds}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+        />,
+      ),
+    );
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!
+        .click();
+    });
+    const choice = container.querySelector<HTMLElement>(
+      '[role="option"][aria-label="Six"]',
+    );
+    expect(choice).not.toBeNull();
+    act(() => choice!.click());
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+      ...paneIds,
+      's6',
+    ]);
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="split-new-session"]',
+      )?.disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(paneIds);
+  });
+
+  it('keeps a sixth in-flight creation writable through parent capacity renders', async () => {
     const paneIds = ['s1', 's2', 's3', 's4', 's5'];
     const onSplitSessionIdsChange = vi.fn();
     const onError = vi.fn();

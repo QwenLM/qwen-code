@@ -240,6 +240,20 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 
 - 选中的触摸 Focus 在 ActionSheet 延迟关闭之后、实际执行之前，依据点击时行解析出的 cwd，复核最新窗格 ID 成员关系与实际 pane cwd。归属未知或已改变、pane 离开列表、Focus handler 被移除时，取消该动作并沿用正常关闭和触发按钮焦点恢复流程，不应用已经过期的授权。其它 deferred action 维持既有行为。
 
+### 3.24 有界的嵌套 URL 凭据清理
+
+- 分享与新标签页链接在写入窗格 ID 之前共用同一条清理路径：query 不允许携带 token；存在受控 token 时只放在 fragment；未提供受控 token 时清理旧 fragment 中的凭据，而不是直接转发。部署目标、基础路径、分屏 ID 与非敏感路由保持可用。
+- 对可识别的绝对、相对、协议相对及 slash-routed URL/query 做有限递归处理，覆盖额外 percent-encoding、大小写与编码后的 token key。非敏感部分不会为了规范化而重新序列化，非敏感 anchor 保持原样。凭据按 key 识别，不按 token 子串删除普通值或合法 session ID。参数名的额外编码层也只在相同深度预算内解码；无法确定或超出支持的编码按不安全参数拒绝，而不是未检查就输出。
+- 协议相对 URI 与包含内嵌 fragment 的相对 URI 先按 URI reference 处理，不直接落到 slash-router 快捷分支；裸 fragment 先做参数清理，再做通用 URL 解释。即使 token 值中含 `?` 或 `#`，也不会被误判成路径内容而原样保留。安全的 slash-router 前缀及其他非敏感值保持原样。
+
+- 嵌套解析有明确上限。超出深度、编码畸形或无法确定的结构化值，删除所在的不安全参数，而不是原样输出。这里的 fail-closed 处理适用于可识别的 URI/query 嵌套，不声称能够绝对判定任意不透明字符串或所有自定义编码。
+
+### 3.25 创建之前的即时意图 Admission
+
+- bridge 现在内部提供同一个即时意图列表 `pendingIntentIdsRef`。Admission 读取当前意图快照，而不是等待父级应用宿主回调；选择第六个待处理 pane 后，即使 props 仍显示五格，也会同步禁止继续创建，不允许在这个窗口里产出第七个 daemon attachment。
+- 创建结果返回时，先从其他 pending 的计数中排除本次创建 ID，再判断是否超限。合法的第六个创建仍可正常接纳；另一个 picker intent 与新建 daemon ID 不能合计成七个投影 pane。没有共享 ref 的直接组件调用仍回退到 `pendingPaneCount`。
+- 放弃、回滚、分类剔除与 tombstone 收敛的删除依旧更新同一个 intent，不引入第二份可能漂移的计数。writer handler 撤销仍是独立的只读禁止条件。发生溢出时不能通过丢弃重排或无关 pending pane 名额外放行，必须由本次创建或待接纳值承担拒绝与清理。
+
 ## 4. 无障碍、i18n 与 CSS 规范
 
 - 新增文案集中在 `split-view-messages.ts`，覆盖 Web Shell 全部 5 种内置语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），并在导出文档 transcript 构建中替换为空 stub 以守住字节预算，由 `i18n.test.ts` 与独立的 Split View 目录一致性套件共同验证。

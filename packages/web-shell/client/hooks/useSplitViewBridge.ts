@@ -224,6 +224,9 @@ export function useSplitViewBridge({
       pendingPaneCount: externalSplitControlled
         ? (externalIntentIdsRef.current ?? splitSessionIdsRef.current).length
         : undefined,
+      pendingIntentIdsRef: externalSplitControlled
+        ? externalIntentIdsRef
+        : undefined,
       externallyAcceptedPaneIds: externalSplitControlled
         ? (externalSplitRequestedIds ?? []).filter((id) =>
             externalIntentIdsRef.current?.includes(id),

@@ -63,6 +63,35 @@ describe('buildSplitUrl', () => {
   it('adds no fragment when no token is given', () => {
     expect(buildSplitUrl(['a'], 'https://host/')).not.toContain('#');
   });
+
+  it('removes nested and routed credentials when no controlled token is available', () => {
+    const nested =
+      'https://daemon.example/callback?token=nested-secret&view=compact';
+    const url = new URL(
+      buildSplitUrl(
+        ['s1', 's2'],
+        `https://host/sub/session/s1?daemon=http%3A%2F%2Flocalhost%3A4170&next=${encodeURIComponent(nested)}#/session/s1?token=route-secret&view=grid`,
+      ),
+    );
+    expect(url.pathname).toBe('/sub');
+    expect(url.searchParams.get('daemon')).toBe('http://localhost:4170');
+    expect(url.searchParams.get('next')).toBe(
+      'https://daemon.example/callback?view=compact',
+    );
+    expect(url.hash).toBe('#/session/s1?view=grid');
+  });
+
+  it('uses only the controlled token in the new fragment', () => {
+    const url = new URL(
+      buildSplitUrl(
+        ['s1'],
+        'https://host/?token=old-query&Token=duplicate#/session/s1?token=old-fragment&view=grid',
+        'controlled-secret',
+      ),
+    );
+    expect(url.search).toBe('?split=s1');
+    expect(url.hash).toBe('#token=controlled-secret');
+  });
 });
 
 describe('parseSplitSessionIds', () => {
@@ -259,6 +288,231 @@ describe('buildShareableSplitUrl', () => {
         'https://host:7777/#/session/s1?view=grid&next=a%20b',
       ),
     ).toBe('https://host:7777/?split=s1#/session/s1?view=grid&next=a%20b');
+  });
+
+  it('strips tokens from nested URLs and their routed fragments', () => {
+    const nested =
+      'https://daemon.example/callback?token=one&%74oken=two&Token=THREE&view=grid#/session/s1?token=route-secret&next=a%20b';
+    const url = new URL(
+      buildShareableSplitUrl(
+        ['s1'],
+        `https://host:7777/sub/session/s1?next=${encodeURIComponent(nested)}`,
+      ),
+    );
+    const next = new URL(url.searchParams.get('next')!);
+    expect(url.pathname).toBe('/sub');
+    expect(next.search).toBe('?view=grid');
+    expect(next.hash).toBe('#/session/s1?next=a+b');
+  });
+
+  it('strips a token from a URI with an additional encoding layer', () => {
+    const nested = 'https://daemon.example/?token=double-secret&view=compact';
+    const url = new URL(
+      buildShareableSplitUrl(
+        ['s1'],
+        `https://host/session/s1?next=${encodeURIComponent(encodeURIComponent(nested))}`,
+      ),
+    );
+    const encoded = url.searchParams.get('next')!;
+    const next = new URL(decodeURIComponent(encoded));
+    expect(next.search).toBe('?view=compact');
+  });
+
+  it('does not re-encode an ordinary nested URL while removing its token', () => {
+    const nested = 'https://daemon.example/a%20b?token=secret&view=a%20b';
+    const url = new URL(
+      buildShareableSplitUrl(
+        ['s1'],
+        `https://host/session/s1?next=${encodeURIComponent(nested)}`,
+      ),
+    );
+    expect(url.searchParams.get('next')).toBe(
+      'https://daemon.example/a%20b?view=a+b',
+    );
+  });
+
+  it('strips credentials from relative and protocol-relative nested URLs', () => {
+    const cases = [
+      ['/callback?token=relative-secret&view=grid', '/callback?view=grid'],
+      ['session/s1?token=path-secret&view=grid', 'session/s1?view=grid'],
+      [
+        '//daemon.example/callback?token=protocol-secret&view=grid',
+        '//daemon.example/callback?view=grid',
+      ],
+    ] as const;
+    for (const [nested, expected] of cases) {
+      const url = new URL(
+        buildShareableSplitUrl(
+          ['s1'],
+          `https://host/session/s1?next=${encodeURIComponent(nested)}`,
+        ),
+      );
+      expect(url.searchParams.get('next')).toBe(expected);
+    }
+  });
+
+  it('fails closed for deep, malformed, or unparseable nested values', () => {
+    let deep = 'https://daemon.example/?token=deep-secret&view=grid';
+    for (let i = 0; i < 6; i++) deep = encodeURIComponent(deep);
+    const deepUrl = new URL(
+      buildShareableSplitUrl(
+        ['s1'],
+        `https://host/session/s1?keep=deployment&next=${deep}`,
+      ),
+    );
+    expect(deepUrl.searchParams.get('keep')).toBe('deployment');
+    expect(deepUrl.searchParams.has('next')).toBe(false);
+
+    const malformed = 'https%3A%2F%2Fdaemon.example%2F%3Ftoken%3Dsecret%ZZ';
+    const malformedUrl = new URL(
+      buildShareableSplitUrl(
+        ['s1'],
+        `https://host/session/s1?next=${encodeURIComponent(malformed)}`,
+      ),
+    );
+    expect(malformedUrl.searchParams.has('next')).toBe(false);
+
+    const invalidUrl = new URL(
+      buildShareableSplitUrl(
+        ['s1'],
+        `https://host/session/s1?next=${encodeURIComponent('https://[::1/?token=invalid-url-secret')}`,
+      ),
+    );
+    expect(invalidUrl.searchParams.has('next')).toBe(false);
+  });
+
+  it('keeps repeated non-token values and benign token substrings', () => {
+    const nested =
+      'https://daemon.example/callback?view=one&view=two&token=secret&opaque=tokenized';
+    const url = new URL(
+      buildShareableSplitUrl(
+        ['token-report', 's2'],
+        `https://host/session/s1?tag=one&tag=two&next=${encodeURIComponent(nested)}#/session/token-session?view=grid&next=a%20b`,
+      ),
+    );
+    expect(url.searchParams.get('split')).toBe('token-report,s2');
+    expect(url.searchParams.getAll('tag')).toEqual(['one', 'two']);
+    const next = new URL(url.searchParams.get('next')!);
+    expect(next.searchParams.getAll('view')).toEqual(['one', 'two']);
+    expect(next.searchParams.get('opaque')).toBe('tokenized');
+    expect(url.hash).toBe('#/session/token-session?view=grid&next=a%20b');
+  });
+});
+
+describe('encoded token keys', () => {
+  it('unwraps a token key in a direct query without touching benign metadata', () => {
+    const currentHref =
+      'https://host:7777/app/session/original' +
+      '?daemon=http%3A%2F%2Flocalhost%3A4170&%2574oken=query-secret' +
+      '&tokenized=kept&label=tokenized&page=2';
+    const expected =
+      'https://host:7777/app?daemon=http%3A%2F%2Flocalhost%3A4170' +
+      '&tokenized=kept&label=tokenized&page=2&split=token-report%2Cs2';
+    expect(buildShareableSplitUrl(['token-report', 's2'], currentHref)).toBe(
+      expected,
+    );
+    expect(buildSplitUrl(['token-report', 's2'], currentHref)).toBe(expected);
+  });
+
+  it('unwraps a token key in a raw fragment', () => {
+    const currentHref =
+      'https://host/session/original' +
+      '#%2574oken=fragment-secret&view=grid&page=2&tokenized=kept';
+    const expected =
+      'https://host/?split=token-report%2Cs2' +
+      '#view=grid&page=2&tokenized=kept';
+    expect(buildShareableSplitUrl(['token-report', 's2'], currentHref)).toBe(
+      expected,
+    );
+    expect(buildSplitUrl(['token-report', 's2'], currentHref)).toBe(expected);
+  });
+
+  it('unwraps a token key inside a nested callback URI', () => {
+    const nested =
+      'https://daemon.example/callback?%2574oken=nested-secret' +
+      '&view=grid&tokenized=kept';
+    const url = new URL(
+      buildShareableSplitUrl(
+        ['s1', 's2'],
+        `https://host/session/s1?next=${encodeURIComponent(nested)}`,
+      ),
+    );
+    expect(url.searchParams.get('split')).toBe('s1,s2');
+    const next = new URL(url.searchParams.get('next')!);
+    expect(next.search).toBe('?view=grid&tokenized=kept');
+  });
+
+  it('fails closed for over-depth or ambiguous encoded keys but preserves opaque percent text', () => {
+    let deepKey = '%74oken';
+    for (let i = 0; i < 8; i++) deepKey = encodeURIComponent(deepKey);
+    const url = new URL(
+      buildShareableSplitUrl(
+        ['s1'],
+        `https://host/session/s1?${deepKey}=deep-secret` +
+          '&%2574oken%ZZ=ambiguous-secret&safe%ZZ=raw-percent' +
+          '&page%2531=7&page=2',
+      ),
+    );
+    expect(url.toString()).not.toContain('deep-secret');
+    expect(url.toString()).not.toContain('ambiguous-secret');
+    expect(Array.from(url.searchParams.keys())).toEqual([
+      'safe%ZZ',
+      'page%31',
+      'page',
+      'split',
+    ]);
+    expect(url.searchParams.get('safe%ZZ')).toBe('raw-percent');
+    expect(url.searchParams.get('page%31')).toBe('7');
+    expect(url.searchParams.get('page')).toBe('2');
+    expect(url.searchParams.get('split')).toBe('s1');
+  });
+});
+
+describe('fragment credential boundaries', () => {
+  it.each([
+    ['#token=secret?view=grid', ''],
+    ['#token=secret#anchor', ''],
+    [
+      '#//daemon.example/callback#token=route-secret',
+      '#//daemon.example/callback',
+    ],
+    ['#/login#token=route-secret', '#/login'],
+  ])('does not forward credentials in %s', (fragment, expectedHash) => {
+    const shared = buildShareableSplitUrl(
+      ['s1'],
+      `https://host/session/s1${fragment}`,
+    );
+    expect(shared).toBe(`https://host/?split=s1${expectedHash}`);
+
+    const newTab = buildSplitUrl(['s1'], `https://host/session/s1${fragment}`);
+    expect(newTab).toBe(`https://host/?split=s1${expectedHash}`);
+  });
+
+  it('keeps daemon targets and benign params while removing query and nested fragment tokens', () => {
+    const currentHref =
+      'https://host:7777/app/session/original' +
+      '?daemon=http%3A%2F%2Flocalhost%3A4170&tag=one&tag=two' +
+      '#//daemon.example/callback?view=grid&token=query-secret' +
+      '#token=hash-secret&mode=split';
+    const expected =
+      'https://host:7777/app?daemon=http%3A%2F%2Flocalhost%3A4170' +
+      '&tag=one&tag=two&split=token-report%2Cs2' +
+      '#//daemon.example/callback?view=grid#mode=split';
+    const shared = buildShareableSplitUrl(['token-report', 's2'], currentHref);
+    expect(shared).toBe(expected);
+    expect(shared).not.toContain('query-secret');
+    expect(shared).not.toContain('hash-secret');
+    expect(shared).not.toContain('split.invalid');
+    expect(buildSplitUrl(['token-report', 's2'], currentHref)).toBe(expected);
+  });
+
+  it('still replaces all legacy hash credentials when a controlled token is supplied', () => {
+    const url = buildSplitUrl(
+      ['s1'],
+      'https://host/session/s1#token=old#anchor',
+      'controlled-token',
+    );
+    expect(url).toBe('https://host/?split=s1#token=controlled-token');
   });
 });
 
