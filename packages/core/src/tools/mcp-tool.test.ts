@@ -22,6 +22,8 @@ import { SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
 import { ToolErrorType } from './tool-error.js';
 import { MCP_APP_RESOURCE_TIMEOUT_DEFAULT_MS } from './mcp-app-resource-limits.js';
 import {
+  _resetNonJsonRpcCapturesForTest,
+  _setNonJsonRpcCaptureForTest,
   MCP_DEFAULT_TIMEOUT_MSEC,
   MCPServerStatus,
   removeMCPServerStatus,
@@ -2433,6 +2435,30 @@ describe('DiscoveredMCPTool', () => {
       mkTool({ trust: true, annotations: idempotentAnnotations, ...o });
     const okClient = (): McpDirectClient => ({
       callTool: vi.fn().mockResolvedValueOnce(textResult('OK')),
+    });
+
+    it('surfaces a captured non-JSON-RPC response instead of the raw Zod dump', async () => {
+      // The compatibility fetch records the gateway's HTTP 200 +
+      // application/json body against the server's configured URL; the tool
+      // invocation knows only the server name, so the capture lookup must
+      // fall back across that server's keys.
+      _setNonJsonRpcCaptureForTest(
+        serverName,
+        { status: 200, contentType: 'application/json', code: '401' },
+        { httpUrl: 'http://gateway.invalid/mcp' },
+      );
+      try {
+        const zodError = Object.assign(new Error('invalid_union'), {
+          issues: [{ code: 'invalid_union' }],
+        });
+        await expect(
+          exec(mkTool({ client: failing(zodError) })),
+        ).rejects.toThrow(
+          /non-JSON-RPC response \(HTTP 200, application\/json, code=401\)/,
+        );
+      } finally {
+        _resetNonJsonRpcCapturesForTest();
+      }
     });
     const callable = (callTool: Mock) =>
       ({ tool: vi.fn(), callTool }) as unknown as Mocked<CallableTool>;
