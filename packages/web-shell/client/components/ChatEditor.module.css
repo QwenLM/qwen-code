@@ -2805,6 +2805,29 @@
   transform: scale(0.96);
 }
 
+.editorShell:not(.welcome)[data-web-shell-composer-variant='default'] {
+  & :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn) .toolBtnText {
+    color: color-mix(in srgb, var(--foreground) 76%, var(--background));
+  }
+
+  & .sendBtn:not(.sendBtnRunning) {
+    border-radius: 50%;
+    background-color: var(--foreground);
+    color: var(--background);
+    box-shadow: none;
+
+    &:disabled {
+      background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
+      color: var(--muted-foreground);
+    }
+  }
+
+  &[data-web-shell-mobile-composer] .sendBtn:not(.sendBtnRunning) {
+    border: 4px solid transparent;
+    background-clip: padding-box;
+  }
+}
+
 .sendBtnRunning,
 .sendBtnRunning:not(:disabled) {
   border: none;
@@ -3848,6 +3871,36 @@
       > svg {
       width: 15px;
       height: 15px;
+    }
+  }
+}
+
+@container (min-width: 270px) {
+  .editorShell
+    .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) {
+    align-self: flex-end;
+    position: relative;
+    margin: 4px 0 -48px;
+    padding: 0;
+    height: 44px;
+    flex: none;
+
+    & .mobileEditingKeys > button:not([data-web-shell-mobile-history]),
+    & .mobileKeyboardPlaceholder {
+      display: none;
+    }
+
+    & .mobileEditingActionBtn {
+      min-width: 44px;
+    }
+
+    & ~ .inputRow .editorArea {
+      margin-inline-end: 140px;
+
+      & .mobileTextarea::placeholder {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
     }
   }
 }

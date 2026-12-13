@@ -1245,6 +1245,46 @@ test('keeps a persisted wide sidebar inside the mobile drawer and exposes close'
     .toBeCloseTo(420, 0);
 });
 
+test('idle chat keeps reading actions beside the input without moving Send @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent('Hello', { id: 1 }),
+      assistantTextEvent('Hi', { id: 2 }),
+    ],
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+  const input = page.locator(COMPOSER_TEXTAREA);
+  const send = page.locator('[data-web-shell-composer-submit]');
+  const surface = page.locator('[data-web-shell-composer-surface]');
+  const up = page.locator('[data-web-shell-mobile-caret-up]');
+  for (const width of [320, 390, 820]) {
+    await page.setViewportSize({ width, height: 844 });
+    await input.blur();
+    await expect(up).toBeHidden();
+    await input.tap({ trial: true });
+    const idle = (await surface.boundingBox())!;
+    const target = (await send.boundingBox())!;
+    const box = (await input.boundingBox())!;
+    expect(target).toMatchObject({ width: 44, height: 44 });
+    await expect(send).toHaveCSS('border-radius', '50%');
+    for (const name of ['Input history', 'Hide input', 'Expand editor']) {
+      const action = page.getByRole('button', { name, exact: true });
+      await action.tap({ trial: true });
+      expect((await action.boundingBox())!.x).toBeGreaterThanOrEqual(
+        box.x + box.width,
+      );
+    }
+    await input.tap();
+    await expect(up).toBeVisible();
+    expect((await surface.boundingBox())!.height).toBeGreaterThan(idle.height);
+    expect((await input.boundingBox())!.y).toBe(box.y);
+    expect(await send.boundingBox()).toEqual(target);
+  }
+});
+
 test('tap, type, and Send submit through the shared prompt pipeline', async ({
   page,
 }, testInfo) => {
@@ -1472,6 +1512,8 @@ test('mobile @ shortcut opens the reference menu at the selection @smoke', async
     .locator('[data-web-shell-mobile-editing-actions]')
     .getByRole('button', { name: 'Insert @', exact: true });
 
+  await expect(insertAt).toBeHidden();
+  await textarea.tap();
   await insertAt.tap();
   await expect(textarea).toHaveValue('@');
   await expect(textarea).toBeFocused();
@@ -2752,8 +2794,6 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await expect(messageList).toContainText('Detailed answer 12');
 
-  const expandedListHeight = (await messageList.boundingBox())!.height;
-
   // Focus textarea -> slot 6 shows Hide keyboard.
   await textarea.fill('unsent reading draft');
   const hideKeyboard = page.getByRole('button', {
@@ -2787,6 +2827,7 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   });
 
   // Second tap collapses the composer to reclaim reading height.
+  const expandedListHeight = (await messageList.boundingBox())!.height;
   await collapseButton.tap();
   await expect(composer).toBeHidden();
   const expandButton = page.locator(
