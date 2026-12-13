@@ -448,6 +448,16 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **658 通过 / 0 失败 / 0 跳过**（claims 27 → 30）；真实隔离 `qwen serve` rig 在重建 dist 上 **4/4 链 exit 0**，且跑前已确认新谓词存在于产物；棘轮 **4278 生产文件 / 35 pin**；diff-scoped `check-test-file-size` **red = []**；两个改动文件 Prettier 与 ESLint 均净；`hosted-process-ci.test.js` **103/103**。第三次 main 同步（`origin/main` `c25990053efc`，11 提交 / 140 文件）合并干净，委托与 `7339 → 7324` pin 编辑完整、hunk 不相交。**零余量披露**：合并树上 `sessionService.ts` 实测 **7324** 行对 **7324** pin——通过但无余量，因上游自 R9 测量（7323）后又加一行。本 PR 在缩减该文件，不是成因；但合入前上游再加一行会让合并引用棘轮独立于本 PR 转红。
 - **报告未重测的遗留行：** round-12 表把 R5-14 与 R5-15 列为「推断」/「无 pin」，因为该轮是承接；§5.11 记录了取代这些标签的实测（`R9-5` 钉住退役与评估的零 spawn；`N3` 为承重的兄弟纳入打红五条具名用例）。R5-12 的双 SIGTERM 重试仍由真实 `--retry-signal` 链覆盖而非进程内；§5.11 的 `core.worktree` 残余不变——新谓词证明的是仓库结构，不是 git 配置语义。
 
+### 5.14 R10 补记 — 谓词自身的 trim 是一处过度接受（`19a3e1b0de22` 历史快照）
+
+对 §5.13 的修复做对抗审计时发现：采纳的谓词用 `.trim()` 读 `HEAD` 与 `commondir`，而 git 对两者都从偏移 0 读。在真实 linked worktree 上用真实 git 探九种形态，只隔离出唯一一处错误接受：带前导空白的 `HEAD` 内容（`  ref: refs/heads/main`）被 git 以 128 拒绝，却被 trim 后的匹配接受。大写 sha 的分歧属安全方向（拒绝 → 回退给 git）。`commondir` 有同样暴露，因为 git 也把它当从偏移 0 起的路径读。
+
+- **修法：** 两处读取只剥尾部 `\r?\n`。不接受任何不能证明的形态；权威的 `runGit` 回退未改动，因此唯一的过度拒绝只多付两次 `rev-parse`。
+- **两条新夹具：** `R9-9`（结构完整、HEAD 带前导空白）与 `R9-10`（结构完整、commondir 带前导空白），各断言真实 git 拒绝、采集拒绝、不发布 claim 目录。claims 32/32；claims + residue + orphan-cleanup 83 passed (claims 32, residue 8, orphan-cleanup 43 on this tmpfs lane; the verification lane measures 42 + 1 platform-gated skip for the same file)。
+- **变异见证 — 最终代码上 10 行全部击杀**，逐行字节还原并校验 SHA-256：§5.13 的八行加 `Q1`（HEAD 读取还原 `.trim()` → 仅 R9-9）与 `Q2`（commondir 读取还原 `.trim()` → 仅 R9-10）。逐子句归属：P2 → R9-8/R9-9，P3 → R9-6/R9-7/R9-10，P4 → R7-S5/R9-5，P5 → R9-4，P7 → 六个文件臂夹具，P8 → R9-2/R9-7。
+- **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **660 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig 在重建 dist 上 **4/4 链 exit 0**，跑前已确认 `isProvableGitDir` 存在；棘轮 **4278 生产文件 / 35 pin**；diff-scoped `check-test-file-size` **red = []**；两个改动文件 Prettier 与 ESLint 均净；`hosted-process-ci.test.js` **103/103**。§5.13 的 `sessionService.ts` 零余量状态不变（7324 对 7324 pin）。
+- **残余不变：** §5.11 的 `core.worktree` 配置覆盖分歧仍成立（谓词证明的是仓库结构，不是 git 配置语义）；R5-12 的双 SIGTERM 重试仍由真实 `--retry-signal` 链覆盖。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不
