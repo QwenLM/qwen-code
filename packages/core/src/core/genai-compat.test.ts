@@ -92,6 +92,24 @@ describe('genai compatibility values', () => {
     expect(compatExtra.data).toBe(sdkExtra.data);
     expect(compatExtra.executableCode).toBe(sdkExtra.executableCode);
     expect(compatExtra.codeExecutionResult).toBe(sdkExtra.codeExecutionResult);
+
+    // The SDK drops parts whose functionCall is null, not merely undefined.
+    for (const parts of [
+      [
+        { functionCall: { name: 'read_file', args: { file_path: 'a' } } },
+        { functionCall: null },
+      ],
+      [{ functionCall: null }],
+    ]) {
+      const candidates = [{ content: { role: 'model', parts } }];
+      const compatNull = Object.assign(new GenerateContentResponse(), {
+        candidates,
+      });
+      const sdkNull = Object.assign(new SdkGenerateContentResponse(), {
+        candidates,
+      });
+      expect(compatNull.functionCalls).toEqual(sdkNull.functionCalls);
+    }
   });
 
   it.each([

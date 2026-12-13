@@ -153,7 +153,7 @@ export class GenerateContentResponse implements GenAiGenerateContentResponse {
     }
     const functionCalls = parts
       .map((part) => part.functionCall)
-      .filter((fc): fc is FunctionCall => fc !== undefined);
+      .filter((fc): fc is FunctionCall => Boolean(fc));
     return functionCalls.length > 0 ? functionCalls : undefined;
   }
 
