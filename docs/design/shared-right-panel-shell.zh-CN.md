@@ -188,6 +188,13 @@ export interface ManagedRightPanelHost {
 - **Managed 保留切会话即关闭。** Daemon 跨切换携带会话级标签状态（LRU 20、
   持久化）。在 Managed 复刻会改动超出 S1 所需的行为；现有重置已保证隔离。
   携带/持久化是统一工程的后续项，不是回归。
+- **Managed 会话内保活标签上限 20（LRU）。** 每个打开的标签体都保持挂载，长会话
+  否则会在会话内无界累积产物列表与分页字节。超过 20 个打开标签时淘汰最久未使用的
+  非活动标签（打开与选中时更新最近使用序）；活动标签永不淘汰。这是 Daemon 跨会话
+  LRU 20 的会话内对应物，不引入跨会话携带。
+- **停靠 grid 在 home/gateway 下省去侧栏轨。** 侧栏 grid 子节点在 home 与 gateway
+  模式渲染 null，故停靠右栏模板在这两种模式用两轨——与 floating 分支既有规则一致。
+  三轨模板会把对话挤进 180–240px 侧栏轨（standalone gateway 入口）。
 - **按作用域一个标签，而非按产物一个标签。** S1 按作用域（`all` 或条目 id）
   开工具结果标签，对齐对话框语义；更细的按产物标签行为归 S6。
 - **空态动作加 `min-width: 0`。** grid 子项默认 `min-width: auto`，长 nowrap

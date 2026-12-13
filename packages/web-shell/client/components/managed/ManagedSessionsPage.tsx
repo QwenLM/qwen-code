@@ -2723,9 +2723,13 @@ function ManagedSessionsContent({
               }
             : rightPanelDocked
               ? {
-                  gridTemplateColumns: home
-                    ? 'minmax(0,1fr) minmax(320px,420px)'
-                    : 'minmax(180px,240px) minmax(0,1fr) minmax(320px,420px)',
+                  // The sidebar grid child renders null for home/gateway, so
+                  // the docked template must drop its track too (same rule as
+                  // the floating branch above).
+                  gridTemplateColumns:
+                    home || gateway
+                      ? 'minmax(0,1fr) minmax(320px,420px)'
+                      : 'minmax(180px,240px) minmax(0,1fr) minmax(320px,420px)',
                 }
               : undefined
         }

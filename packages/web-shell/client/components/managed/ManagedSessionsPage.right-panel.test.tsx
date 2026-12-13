@@ -62,6 +62,7 @@ vi.mock('../ChatEditor', async () => {
 });
 
 import { ManagedSessionsPage } from './ManagedSessionsPage';
+import { ManagedGatewayContext } from './ManagedStandaloneSidebar';
 
 function makeSummary(
   sessionId = 's1',
@@ -255,6 +256,43 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(restoredAside?.className).not.toContain('panelDrawer');
     expect(grid.style.gridTemplateColumns).toContain('minmax(320px,420px)');
     expect(document.activeElement).toBe(tasksButton);
+  });
+
+  it('drops the sidebar track from the docked template in gateway mode', async () => {
+    const provider = makeProvider();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedGatewayContext.Provider value={true}>
+            <ManagedSessionsPage
+              sessionId="s1"
+              onSelectSession={vi.fn()}
+              managedAgentProvider={provider}
+            />
+          </ManagedGatewayContext.Provider>
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const outputsButton = buttonByText('Outputs');
+    expect(outputsButton).toBeTruthy();
+    await act(async () => {
+      outputsButton!.click();
+      await flush();
+    });
+
+    const aside = document.body.querySelector(
+      'aside[aria-label="Right panel"]',
+    );
+    expect(aside).toBeTruthy();
+    const grid = aside!.parentElement as HTMLElement;
+    // Gateway renders no sidebar grid child, so the docked template must carry
+    // only two tracks; a three-track template crushes the chat to 180-240px.
+    expect(grid.style.gridTemplateColumns).toBe(
+      'minmax(0,1fr) minmax(320px,420px)',
+    );
+    expect(grid.children.length).toBe(2);
   });
 
   it('keeps the right panel docked when the task panel is a narrow dialog (wideTasks is false)', async () => {

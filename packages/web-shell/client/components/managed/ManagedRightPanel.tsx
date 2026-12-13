@@ -107,6 +107,17 @@ export function ManagedRightPanel({
   const [tabs, setTabs] = useState<ManagedRightPanelTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  // Every open tab body stays mounted (keep-alive), so bound how many a single
+  // session can accumulate: past the cap, evict the least-recently-used
+  // inactive tab. Daemon bounds cross-session tab state at LRU 20; this is the
+  // in-session analogue for mounted artifact lists and paged bytes.
+  const maxOpenTabs = 20;
+  const tabRecencyRef = useRef(new Map<string, number>());
+  const recencySeqRef = useRef(0);
+  const touchTab = useCallback((id: string) => {
+    recencySeqRef.current += 1;
+    tabRecencyRef.current.set(id, recencySeqRef.current);
+  }, []);
   // Autofocus the drawer only when the panel genuinely opened as a drawer,
   // not on a docked -> floating hand-over triggered by opening the task panel.
   const mountedAsDrawerRef = useRef(!canDock);
@@ -172,14 +183,37 @@ export function ManagedRightPanel({
       const contribution = contributions.find((entry) => entry.kind === kind);
       if (!contribution) return;
       const id = contribution.tabId(itemId);
-      setTabs((current) =>
-        current.some((tab) => tab.id === id)
+      touchTab(id);
+      setTabs((current) => {
+        const next = current.some((tab) => tab.id === id)
           ? current
-          : [...current, { id, kind, itemId }],
-      );
+          : [...current, { id, kind, itemId }];
+        if (next.length <= maxOpenTabs) return next;
+        let evictId: string | undefined;
+        let oldest = Infinity;
+        for (const tab of next) {
+          if (tab.id === id) continue;
+          const recency = tabRecencyRef.current.get(tab.id) ?? 0;
+          if (recency < oldest) {
+            oldest = recency;
+            evictId = tab.id;
+          }
+        }
+        if (evictId === undefined) return next;
+        tabRecencyRef.current.delete(evictId);
+        return next.filter((tab) => tab.id !== evictId);
+      });
       setActiveTabId(id);
     },
-    [contributions],
+    [contributions, touchTab, maxOpenTabs],
+  );
+
+  const selectTab = useCallback(
+    (id: string) => {
+      touchTab(id);
+      setActiveTabId(id);
+    },
+    [touchTab],
   );
 
   // Open on mount, when the requested scope changes, or when the host issues a
@@ -206,6 +240,7 @@ export function ManagedRightPanel({
   const closeTab = (tabId: string) => {
     const index = tabs.findIndex((tab) => tab.id === tabId);
     const next = tabs.filter((tab) => tab.id !== tabId);
+    tabRecencyRef.current.delete(tabId);
     setTabs(next);
     if (activeTabId === tabId) {
       setActiveTabId(
@@ -251,7 +286,7 @@ export function ManagedRightPanel({
     <RightPanelShell
       tabs={tabDescriptors}
       activeTabId={activeTabId}
-      onSelectTab={setActiveTabId}
+      onSelectTab={selectTab}
       onCloseTab={closeTab}
       menuEntries={menuEntries}
       emptyActions={emptyActions}

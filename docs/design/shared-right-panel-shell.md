@@ -237,6 +237,17 @@ and any gating input must join the list's `useMemo` dependencies. Rules:
   would change more behavior than S1 needs; the existing reset already
   guarantees isolation. Carry-over/persistence is a follow-up for the
   initiative, not a regression.
+- **Managed bounds mounted keep-alive tabs at 20 (in-session LRU).** Every open
+  tab body stays mounted, so a long session could otherwise accumulate artifact
+  lists and paged bytes without bound. Past 20 open tabs the least-recently-used
+  inactive tab is evicted (recency is touched on open and on select); the active
+  tab is never evicted. This is the in-session analogue of Daemon's
+  cross-session LRU 20 and adds no cross-session carry-over.
+- **The docked grid drops the sidebar track for home/gateway.** The sidebar grid
+  child renders null in home and gateway modes, so the docked right-panel
+  template uses two tracks there — the same rule the floating branch already
+  applies. A three-track template would crush the conversation into the
+  180–240px sidebar track in the standalone gateway entry.
 - **One tab per scope, not per artifact.** S1 opens a tool-results tab per
   scope (`all` or an item id), matching the dialog's semantics; richer
   per-artifact tab behavior belongs to S6.

@@ -505,6 +505,32 @@ describe('ManagedRightPanel', () => {
     expect(restoreFocus).toHaveBeenCalledTimes(1);
   });
 
+  it('caps mounted keep-alive tabs at 20 and evicts the least-recently-used inactive tab', async () => {
+    const tabNames = () =>
+      [...document.body.querySelectorAll('[role="tab"]')].map(
+        (tab) => tab.textContent ?? '',
+      );
+    for (let i = 1; i <= 21; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    expect(tabNames().length).toBe(20);
+    expect(tabNames().some((name) => name.endsWith('item-1'))).toBe(false);
+    expect(tabNames().some((name) => name.endsWith('item-21'))).toBe(true);
+    // Touch item-2 so it is no longer the least recent, then open item-22:
+    // FIFO would drop item-2, LRU must drop item-3 instead.
+    const item2 = [...document.body.querySelectorAll('[role="tab"]')].find(
+      (tab) => tab.textContent?.endsWith('item-2'),
+    )!;
+    await act(async () => {
+      item2.click();
+      await flush();
+    });
+    await render('session-1', 'item-22', 22);
+    expect(tabNames().length).toBe(20);
+    expect(tabNames().some((name) => name.endsWith('item-2'))).toBe(true);
+    expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(false);
+  });
+
   it('resets drawer fullscreen when transitioning back to docked', async () => {
     await render('session-1', undefined, 1, true);
     const fullscreenButton = buttonByName('Fullscreen');

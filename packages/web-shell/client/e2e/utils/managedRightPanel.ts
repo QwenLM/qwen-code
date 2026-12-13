@@ -19,7 +19,7 @@ function summary(sessionId: string, title: string): JavaAgentSession {
     capabilities: {
       actions: false,
       artifacts: true,
-      tasks: false,
+      tasks: true,
       workspaceTurns: false,
       inputAttachments: false,
     },
@@ -120,6 +120,10 @@ export async function mockManagedRightPanelRoutes(page: Page) {
         },
       });
     }
+    if (path.endsWith('/tasks/query'))
+      return route.fulfill({ json: { data: [], hasMore: false } });
+    if (path.endsWith('/tasks/get'))
+      return route.fulfill({ status: 404, json: { error: 'task not found' } });
     return route.fulfill({
       status: 500,
       json: { error: `Unexpected request: ${path}` },
