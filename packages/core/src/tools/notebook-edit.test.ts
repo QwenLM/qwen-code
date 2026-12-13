@@ -457,6 +457,33 @@ describe('NotebookEditTool', () => {
     );
   });
 
+  it('preserves exact numeric literals when inserting before a code cell', () => {
+    const raw = `{
+      "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+      "cells": [{
+        "id": "results", "cell_type": "code", "source": "display(samples)",
+        "metadata": {"run_id": 9007199254740993}, "execution_count": 1,
+        "outputs": [{
+          "output_type": "display_data", "metadata": {},
+          "data": {"application/json": [-0, 0.1234567890123456789]}
+        }]
+      }]
+    }`;
+
+    const { updatedContent } = applyNotebookEdit(raw, {
+      notebook_path: '/tmp/measurements.ipynb',
+      edit_mode: 'insert',
+      cell_type: 'markdown',
+      new_source: '# Measurements',
+    });
+
+    expect(JSON.parse(updatedContent).cells[1].id).toBe('results');
+    expect(updatedContent).toMatch(/"run_id":\s*9007199254740993\s*}/);
+    expect(updatedContent).toMatch(
+      /"application\/json":\s*\[\s*-0,\s*0\.1234567890123456789\s*\]/,
+    );
+  });
+
   it('preserves notebook JSON indentation and trailing newline style on edit', () => {
     const raw = JSON.stringify(
       nb45([cell('markdown', 'intro', '# Intro')]),

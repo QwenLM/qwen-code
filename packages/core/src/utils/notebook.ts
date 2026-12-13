@@ -96,10 +96,40 @@ export function normalizeSource(source: string | string[]): string {
   return Array.isArray(source) ? source.join('') : source;
 }
 
-export function parseNotebook(content: string): NotebookContent {
+type NotebookNumberSources = WeakMap<object, Map<string, string>>;
+
+export function parseNotebook(
+  content: string,
+  numberSources?: NotebookNumberSources,
+): NotebookContent {
   const jsonContent =
     content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
-  const parsed = JSON.parse(jsonContent) as unknown;
+  const parsed = JSON.parse(
+    jsonContent,
+    numberSources &&
+      function (
+        this: object,
+        key: string,
+        value: unknown,
+        context?: { source?: string },
+      ) {
+        const source = context?.source;
+        if (
+          typeof value === 'number' &&
+          source !== undefined &&
+          source !== String(value)
+        ) {
+          // Track the containing object so inserting or deleting cells cannot shift the mapping.
+          let fields = numberSources.get(this);
+          if (!fields) {
+            fields = new Map();
+            numberSources.set(this, fields);
+          }
+          fields.set(key, source);
+        }
+        return value;
+      },
+  ) as unknown;
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Invalid notebook: expected a JSON object');
   }
@@ -135,8 +165,20 @@ export function inferNotebookJsonFormat(content: string): NotebookJsonFormat {
 export function serializeNotebook(
   notebook: NotebookContent,
   format: NotebookJsonFormat = { indent: 1, trailingNewline: true },
+  numberSources?: NotebookNumberSources,
 ): string {
-  const serialized = JSON.stringify(notebook, null, format.indent);
+  const { rawJSON } = JSON as JSON & { rawJSON(source: string): unknown };
+  const serialized = JSON.stringify(
+    notebook,
+    numberSources &&
+      function (this: object, key: string, value: unknown) {
+        const source = numberSources.get(this)?.get(key);
+        return source !== undefined && Object.is(value, Number(source))
+          ? rawJSON(source)
+          : value;
+      },
+    format.indent,
+  );
   return format.trailingNewline ? `${serialized}\n` : serialized;
 }
 
