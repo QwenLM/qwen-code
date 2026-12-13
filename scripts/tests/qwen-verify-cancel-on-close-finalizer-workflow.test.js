@@ -328,6 +328,24 @@ process.exit(0);
         '<!-- qwen-triage:verify-verdict=incomplete:cancelled -->',
       ]);
       expect(body).toContain('<!-- qwen-triage:verify-run=3001 -->');
+      // R1-3: the finalized receipt must also be invisible to the sweep's
+      // Source 2 filter — the third parser of the same header grammar.
+      const source2Jq = doc.jobs['cancel-verify'].steps[0].run.match(
+        /jq -sr --arg bot "\$VERIFY_BOT_LOGIN"\s*\\\s*'([\s\S]*?)'/,
+      )?.[1];
+      expect(source2Jq).toBeTruthy();
+      const source2Res = spawnSync(
+        'jq',
+        ['-sr', '--arg', 'bot', 'qwen-code-review-bot', source2Jq],
+        {
+          input: JSON.stringify([
+            { id: 1, user: { login: 'qwen-code-review-bot' }, body },
+          ]),
+          encoding: 'utf8',
+        },
+      );
+      expect(source2Res.status, source2Res.stderr).toBe(0);
+      expect(source2Res.stdout.trim()).toBe('');
       expect(body).toContain(
         '[workflow run](https://github.com/QwenLM/qwen-code/actions/runs/3001)',
       );
