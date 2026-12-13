@@ -4727,6 +4727,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'environment.history': 'Commit history',
   'environment.agents': 'Subagents',
   'environment.unnamedAgent': (v) => `Agent (${v?.index ?? 0})`,
+  'environment.subSessions': 'Sub-sessions',
   'workflow.open': 'Open agent workflow',
   'workflow.mainAgent': 'Main agent',
   'workflow.empty': 'No subagents in this workflow',
