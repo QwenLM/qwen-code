@@ -13846,13 +13846,16 @@ export function App({
   type PreparationOwner = {
     retainOnNavigation: boolean;
     retainAttachedSession: boolean;
-    showInSidebar?: (title?: string) => void;
+    showInSidebar?: (title?: string, token?: symbol) => void;
   };
   const sessionPreparationOwnersRef = useRef(
     new WeakMap<object, PreparationOwner>(),
   );
   const { begin: beginSidebarCreation, creations } = useSidebarCreations(
     workspace.client,
+    sidebarSwitchingSessionId === null
+      ? activePendingWelcomePrompt?.token
+      : undefined,
   );
   const ensureSessionForPrompt = useCallback(
     (
@@ -13861,6 +13864,7 @@ export function App({
       options?: {
         retainOnNavigation?: boolean;
         retainAttachedSession?: boolean;
+        welcomeToken?: symbol;
       },
     ) => {
       const retainOnNavigation = options?.retainOnNavigation ?? true;
@@ -13878,7 +13882,7 @@ export function App({
           if (owner && retainOnNavigation) owner.retainOnNavigation = true;
           if (owner && options?.retainAttachedSession) {
             owner.retainAttachedSession = true;
-            owner.showInSidebar?.(initialTitle);
+            owner.showInSidebar?.(initialTitle, options.welcomeToken);
           }
           return createSessionPromiseRef.current;
         }
@@ -13988,7 +13992,7 @@ export function App({
           | undefined;
         if (catalogWorkspaceCwd && !managedModeRef.current) {
           const source = sessionSourceTypeRef.current;
-          preparationOwner.showInSidebar = (title) => {
+          preparationOwner.showInSidebar = (title, token) => {
             if (sidebarCreation) return;
             sidebarCreation = beginSidebarCreation(
               catalogWorkspaceCwd,
@@ -13996,13 +14000,14 @@ export function App({
               pendingManualTitle?.displayName ||
                 title ||
                 t('sidebar.untitledSession'),
+              token,
             );
             if (allocatedSessionId) {
               sidebarCreation.allocated(allocatedSessionId);
             }
           };
           if (options?.retainAttachedSession) {
-            preparationOwner.showInSidebar(initialTitle);
+            preparationOwner.showInSidebar(initialTitle, options.welcomeToken);
           }
         }
         const draftProviders = connectionRef.current.providers;
@@ -14835,7 +14840,7 @@ export function App({
           opts?.suppressSessionTitle
             ? undefined
             : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
-          { retainAttachedSession: true },
+          { retainAttachedSession: true, welcomeToken: pendingWelcomeToken },
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;

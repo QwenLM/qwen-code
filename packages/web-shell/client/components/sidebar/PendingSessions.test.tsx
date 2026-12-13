@@ -27,6 +27,50 @@ function useRows({ client, cwd, source, catalog }: typeof initialProps) {
   return { begin, ...useWorkspaceCreations(creations, cwd, source, catalog) };
 }
 
+it('tracks the current submission without making pending rows actionable', () => {
+  vi.useFakeTimers();
+  const token = Symbol();
+  const { result, rerender } = renderHook(
+    (active: symbol | undefined) => {
+      const { begin, creations } = useSidebarCreations(
+        initialProps.client,
+        active,
+      );
+      const { pending } = useWorkspaceCreations(
+        creations,
+        '/project',
+        'default',
+        [],
+        true,
+      );
+      return { begin, pending };
+    },
+    { initialProps: token as symbol | undefined },
+  );
+  act(() => {
+    result.current.begin('/project', 'default', 'Same', token);
+    result.current.begin('/project', 'default', 'Same', Symbol());
+  });
+  const view = render(<>{result.current.pending}</>);
+  const [other, current] = view.getAllByRole('status');
+  expect(other?.hasAttribute('aria-current')).toBe(false);
+  expect(current?.getAttribute('aria-current')).toBe('page');
+  expect(current?.hasAttribute('tabindex')).toBe(false);
+  expect(view.queryByRole('button')).toBeNull();
+  act(() => {
+    vi.advanceTimersByTime(249);
+  });
+  expect(view.container.querySelector('svg')).toBeNull();
+  rerender(undefined);
+  view.rerender(<>{result.current.pending}</>);
+  expect(view.container.querySelector('[aria-current]')).toBeNull();
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(view.container.querySelectorAll('svg')).toHaveLength(2);
+  view.unmount();
+});
+
 it('replaces a disabled placeholder before the catalog catches up', () => {
   const { result, rerender } = renderHook(useRows, { initialProps });
   let request!: ReturnType<typeof result.current.begin>;

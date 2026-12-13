@@ -1168,6 +1168,10 @@ button.livePendingSession:hover {
   cursor: pointer;
 }
 
+.sessionRow[role='status'] {
+  pointer-events: none;
+}
+
 .sessionRow[data-pressing='true'] {
   background: var(--sidebar-accent);
   transform: scale(0.99);
