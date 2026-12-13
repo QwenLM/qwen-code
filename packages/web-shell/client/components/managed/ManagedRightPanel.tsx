@@ -239,8 +239,11 @@ export function ManagedRightPanel({
   }, [openTab, initialItemId, openRequestId]);
 
   const closeTab = (tabId: string) => {
-    const index = tabs.findIndex((tab) => tab.id === tabId);
-    const next = tabs.filter((tab) => tab.id !== tabId);
+    // Read the mirror, not the render-time state: two closes dispatched in one
+    // task must compose, not resurrect the first closed tab.
+    const current = tabsRef.current;
+    const index = current.findIndex((tab) => tab.id === tabId);
+    const next = current.filter((tab) => tab.id !== tabId);
     tabsRef.current = next;
     tabRecencyRef.current.delete(tabId);
     setTabs(next);

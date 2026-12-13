@@ -578,6 +578,30 @@ describe('ManagedRightPanel', () => {
     expect(tabNames().some((name) => name.endsWith('item-4'))).toBe(false);
   });
 
+  it('composes two closes dispatched in the same task without resurrecting a tab', async () => {
+    const tabNames = () =>
+      [...document.body.querySelectorAll('[role="tab"]')].map(
+        (tab) => tab.textContent ?? '',
+      );
+    for (let i = 1; i <= 3; i++) {
+      await render('session-1', `item-${i}`, i);
+    }
+    const close1 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-1"]',
+    )!;
+    const close2 = document.body.querySelector(
+      'button[aria-label="Close Outputs · item-2"]',
+    )!;
+    await act(async () => {
+      close1.click();
+      close2.click();
+      await flush();
+    });
+    expect(tabNames().some((name) => name.endsWith('item-1'))).toBe(false);
+    expect(tabNames().some((name) => name.endsWith('item-2'))).toBe(false);
+    expect(tabNames().some((name) => name.endsWith('item-3'))).toBe(true);
+  });
+
   it('resets drawer fullscreen when transitioning back to docked', async () => {
     await render('session-1', undefined, 1, true);
     const fullscreenButton = buttonByName('Fullscreen');
