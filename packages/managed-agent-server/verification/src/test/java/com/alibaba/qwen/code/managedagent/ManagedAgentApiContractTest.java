@@ -485,6 +485,16 @@ class ManagedAgentApiContractTest {
             assertThat(envelope.at("/error/retryable").booleanValue()).isFalse();
             ((ObjectNode) envelope.required("error")).put("retryable", true);
             assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isEmpty();
+            ((ObjectNode) envelope.required("error"))
+                    .putArray("availableApprovalModes")
+                    .add("default")
+                    .add("auto-edit");
+            assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isEmpty();
+            ((ObjectNode) envelope.required("error"))
+                    .putArray("availableApprovalModes")
+                    .add("invalid");
+            assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isNotEmpty();
+            ((ObjectNode) envelope.required("error")).remove("availableApprovalModes");
             ((ObjectNode) envelope.required("error")).put("retryable", "true");
             assertThat(CONTRACT.validate("/components/schemas/ErrorEnvelope", envelope)).isNotEmpty();
         }

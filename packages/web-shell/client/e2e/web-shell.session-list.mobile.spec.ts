@@ -138,6 +138,15 @@ test('Detailed session rows keep PR actions and time on one metadata line @smoke
     }),
   ).toBe(true);
   expect(
+    await meta.evaluate((el) => {
+      const badge = el.querySelector('[data-web-shell-session-worktree]')!;
+      const time = el.querySelector('time')!;
+      return (
+        time.getBoundingClientRect().left - badge.getBoundingClientRect().right
+      );
+    }),
+  ).toBeGreaterThanOrEqual(6);
+  expect(
     await meta
       .locator('time')
       .evaluate((el) => el.scrollWidth <= el.clientWidth),
