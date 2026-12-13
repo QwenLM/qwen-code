@@ -2112,6 +2112,28 @@ button.livePendingSession:hover {
   padding-block: 1px;
 }
 
+.detailedRow:not(.currentSession):has(
+    + .detailedRow:not(.currentSession)
+  )::before {
+  content: '';
+  position: absolute;
+  grid-column: 1 / -1;
+  inset-inline: 0 8px;
+  bottom: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--sidebar-foreground) 10%, transparent);
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .detailedRow:not(.currentSession):is(
+      :hover,
+      :has(+ .detailedRow:hover)
+    )::before {
+    content: none;
+  }
+}
+
 .detailedRow .sessionMetaSlot {
   grid-column: 3;
   height: 26px;

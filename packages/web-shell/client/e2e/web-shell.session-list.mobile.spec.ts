@@ -86,6 +86,14 @@ test('Detailed session rows keep PR actions and time on one metadata line @smoke
     branch: 'feat/'.repeat(50),
   };
   session.needsContinuation = true;
+  for (const id of ['second', 'third']) {
+    scenario.sessions.push({
+      sessionId: id,
+      workspaceCwd: session.workspaceCwd,
+      displayName: id,
+      updatedAt: '2026-07-02T00:00:00.000Z',
+    });
+  }
   await page.addInitScript(() =>
     localStorage.setItem('web-shell:session-layout', 'detailed'),
   );
@@ -115,6 +123,26 @@ test('Detailed session rows keep PR actions and time on one metadata line @smoke
   const pr = meta.locator('[data-web-shell-pr-badge]');
   await expect(pr).toHaveCSS('height', '36px');
   await expect(row).toHaveCSS('height', '56px');
+  const titles = page.locator(
+    '[data-sidebar-workspace] [data-web-shell-session-title]:visible',
+  );
+  await expect(titles).toHaveCount(3);
+  expect(
+    await titles.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const sessionRow = node.parentElement!;
+        const line = getComputedStyle(sessionRow, '::before');
+        return [
+          sessionRow.offsetHeight,
+          line.height === '1px' && line.content !== 'none',
+        ];
+      }),
+    ),
+  ).toEqual([
+    [56, false],
+    [56, true],
+    [56, false],
+  ]);
   expect(
     await meta.evaluate((el) => [
       el.scrollWidth <= el.clientWidth,
