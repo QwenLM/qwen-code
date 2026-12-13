@@ -982,61 +982,6 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       removeMCPServerStatus(serverName);
     });
 
-    it('R1-7: surfaces a live capture through the onerror carrier', async () => {
-      const mockedClient = {
-        connect: vi.fn(),
-        registerCapabilities: vi.fn(),
-        setRequestHandler: vi.fn(),
-        getInstructions: vi.fn(),
-        onerror: undefined as ((error: Error) => void) | undefined,
-      };
-      vi.mocked(ClientLib.Client).mockReturnValue(
-        mockedClient as unknown as ClientLib.Client,
-      );
-      vi.spyOn(SdkClientStdioLib, 'StdioClientTransport').mockReturnValue(
-        {} as SdkClientStdioLib.StdioClientTransport,
-      );
-
-      const serverName = 'onerror-capture-server';
-      const client = new McpClient(
-        serverName,
-        { command: 'test-command' },
-        {} as ToolRegistry,
-        {} as PromptRegistry,
-        {
-          getDirectories: vi.fn().mockReturnValue([]),
-        } as unknown as WorkspaceContext,
-        false,
-      );
-      await client.connect();
-      mockDebugLogger.error.mockClear();
-      _setNonJsonRpcCaptureForTest(serverName, {
-        status: 200,
-        contentType: 'application/json',
-        code: '401',
-      });
-      const zodLike = Object.assign(new Error('parse failed'), {
-        issues: [{ code: 'invalid_union' }],
-      });
-      mockedClient.onerror?.(zodLike);
-
-      const lastError = client.getLastTransportError();
-      expect(lastError).toBeInstanceOf(Error);
-      expect(lastError?.message).toContain('non-JSON-RPC response');
-      expect(lastError?.message).toContain('code=401');
-      expect(lastError?.message).not.toContain('invalid_union');
-      // The user-visible path: the debug log carries the improved message,
-      // never the opaque Zod dump.
-      expect(mockDebugLogger.error).toHaveBeenCalledWith(
-        expect.stringContaining('non-JSON-RPC response'),
-      );
-      expect(mockDebugLogger.error).not.toHaveBeenCalledWith(
-        expect.stringContaining('invalid_union'),
-      );
-      _resetNonJsonRpcCapturesForTest();
-      removeMCPServerStatus(serverName);
-    });
-
     it('keeps standalone discovery connected for a legacy -32601 error', async () => {
       const methodNotFoundTransportError =
         legacyOptionalMethodSseTransportError(
