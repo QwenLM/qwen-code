@@ -3683,12 +3683,15 @@ describe('AppContainer State Management', () => {
 
     const wtNotice = 'Active worktree: "wt-1" at /tmp/wt-1.';
     const wtReminder = `<system-reminder>\n${wtNotice}\n</system-reminder>\n\n`;
+    const btw = '?btw side question';
     it.each([
-      ['idle', [], [`${wtReminder}?btw side question`, 'continue']],
-      ['responding', ['?btw side question'], [`${wtReminder}continue`]],
+      ['idle', false, false, [], [wtReminder + btw, 'continue']],
+      ['responding', false, false, [btw], [`${wtReminder}continue`]],
+      ['responding', true, false, [], [wtReminder + btw, 'continue']],
+      ['responding', false, true, [btw], [wtReminder + btw, 'continue']],
     ] as const)(
-      'applies the worktree reminder to a ?btw sent while %s unless it forks',
-      async (streamingState, submitted, queued) => {
+      'sends the worktree reminder with the main turn (%s, deferred %s, refused %s)',
+      async (streamingState, deferUntilIdle, refused, submitted, queued) => {
         vi.spyOn(
           mockConfig,
           'consumePendingStartupWorktreeNotice',
@@ -3698,9 +3701,9 @@ describe('AppContainer State Management', () => {
           streamingState,
         );
         await flushConfigInitialization();
-        for (const text of ['?btw side question', 'continue']) {
-          capturedUIActions.handleFinalSubmit(text, { submittedPrompt: text });
-        }
+        capturedUIActions.handleFinalSubmit(btw, { deferUntilIdle });
+        if (refused) submitQuery.mock.calls[0][3].onAdmissionFailed();
+        capturedUIActions.handleFinalSubmit('continue', {});
         expect(submitQuery.mock.calls.map((c) => c[0])).toEqual(submitted);
         expect(addMessage.mock.calls.map((c) => c[0])).toEqual(queued);
       },
