@@ -8,7 +8,15 @@
 // `gh` reads, the fields it must select, and how a GraphQL failure reaches
 // the user. Split out of `prepare.test.ts` so neither crosses the size gate.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  afterAll,
+  vi,
+} from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
@@ -130,6 +138,7 @@ describe('batched GraphQL prepare queries (real git)', () => {
   const gitHome = mkdtempSync(join(tmpdir(), 'autofix-gql-git-'));
   const gitConfig = join(gitHome, 'config');
   writeFileSync(gitConfig, '[user]\n\tname = t\n\temail = t@example.com\n');
+  afterAll(() => rmSync(gitHome, { recursive: true, force: true }));
   const run = (cwd: string, ...args: string[]) =>
     execFileSync('git', args, {
       cwd,
