@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
 import {
   useActions,
@@ -20,6 +20,7 @@ export function useSubSessionTasks(
   sessionId: string | undefined,
   enabled: boolean,
   refreshKey = 0,
+  lockedWorkspaceCwd?: string,
 ): DaemonSessionSubSessionTaskStatus[] {
   const actions = useActions();
   const ownerGuard = useDaemonSessionOwnerGuard();
@@ -67,5 +68,12 @@ export function useSubSessionTasks(
     return () => clearInterval(timer);
   }, [running]);
 
-  return tasks;
+  // A locked workspace may not list launches into another one.
+  return useMemo(
+    () =>
+      lockedWorkspaceCwd
+        ? tasks.filter((task) => task.workspaceCwd === lockedWorkspaceCwd)
+        : tasks,
+    [lockedWorkspaceCwd, tasks],
+  );
 }
