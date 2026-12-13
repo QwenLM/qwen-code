@@ -775,20 +775,30 @@ function InlineCode({ children }: { children: ReactNode }) {
   );
 }
 
-function PlainMarkdownTable({ children }: { children?: ReactNode }) {
-  return (
-    <div className={styles.tableWrapper}>
-      <table className={styles.table}>{children}</table>
-    </div>
-  );
-}
-
 // Carries the streaming flag to CodeBlock via context instead of a closure, so
 // the `code` renderer below can be a single stable reference. Toggling
 // isStreaming then no longer changes the `code` element type, so React reuses
 // the same CodeBlock instance across the streaming→settled transition
 // (preserving its highlighted `html` state) instead of remounting it.
 const IsStreamingContext = createContext(false);
+
+function PlainMarkdownTable({ children }: { children?: ReactNode }) {
+  const isStreaming = useContext(IsStreamingContext);
+  return (
+    <div className={styles.tableWrapper}>
+      <table
+        className={
+          isStreaming
+            ? `${styles.table} ${styles.tableStreaming}`
+            : styles.table
+        }
+        data-streaming-table={isStreaming ? 'true' : undefined}
+      >
+        {children}
+      </table>
+    </div>
+  );
+}
 const MarkdownSourceContext = createContext<MarkdownContentSource | undefined>(
   undefined,
 );
