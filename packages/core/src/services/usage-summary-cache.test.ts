@@ -1286,7 +1286,9 @@ it('logs a non-regular file at the ledger path instead of staying silent', async
   ).toBe(true);
 });
 
-function stubNativeDiscovery(frames: Array<Record<string, unknown>>): () => number {
+function stubNativeDiscovery(
+  frames: Array<Record<string, unknown>>,
+): () => number {
   let calls = 0;
   setUsageScannerSpawnForTesting(((
     cmd: string,
@@ -1576,5 +1578,49 @@ it.skipIf(!native)(
     );
     const loaded = await readPersistedUsageSummaryCache(root);
     expect([...loaded.keys()]).toEqual([goodKey]);
+  },
+);
+
+it.skipIf(!native)(
+  'resumes a single small append in Rust and keeps its fingerprint below the batch threshold',
+  async () => {
+    // Match production defaults: 20 transcripts clear the 16-file initial batch
+    // gate so every file earns a Rust checkpoint, yet stay below the 32-entry
+    // native-discovery threshold. A later 1-file small append then has
+    // candidates.length=1 < 16 and totalBytes < 1 MiB, so only bypassing the
+    // threshold when incrementalBase is present keeps delta resume alive.
+    vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '32');
+    vi.stubEnv('QWEN_USAGE_REPLAY_MIN_FILES', '16');
+    vi.stubEnv('QWEN_USAGE_REPLAY_MIN_BYTES', String(1024 * 1024));
+    const chats = path.dirname(file);
+    const files: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      const sid = `s${i}`;
+      const p = path.join(chats, `${sid}.jsonl`);
+      fs.writeFileSync(
+        p,
+        header.replaceAll('"s"', `"${sid}"`) +
+          row(`a${i}`, 10).replaceAll('"s"', `"${sid}"`),
+      );
+      files.push(p);
+    }
+    expect((await load()).length).toBe(20);
+    const beforeEntry = (await readPersistedUsageSummaryCache(root)).get(
+      files[0]!,
+    );
+    expect(beforeEntry?.rawRustData?.prefixFingerprint).toBeDefined();
+    const fpBefore = beforeEntry!.rawRustData!.fpSize!;
+
+    fs.appendFileSync(files[0]!, row('extra', 25).replaceAll('"s"', '"s0"'));
+    _resetReplayCacheForTest();
+    const wire = trace();
+    const after = await load();
+    expect(after.length).toBe(20);
+    expect(wire()).toContain('"status":"delta"');
+    const afterEntry = (await readPersistedUsageSummaryCache(root)).get(
+      files[0]!,
+    );
+    expect(afterEntry?.rawRustData?.prefixFingerprint).toBeDefined();
+    expect(afterEntry!.rawRustData!.fpSize!).toBeGreaterThan(fpBefore);
   },
 );

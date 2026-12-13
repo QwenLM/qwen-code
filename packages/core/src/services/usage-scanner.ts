@@ -1261,9 +1261,14 @@ export async function summarizeUsageTranscriptsWithRust(
   if (!binary) return null;
 
   let totalBytes = 0;
-  for (const c of candidates) totalBytes += c.size;
+  let hasIncrementalBase = false;
+  for (const c of candidates) {
+    totalBytes += c.size;
+    if (c.incrementalBase !== undefined) hasIncrementalBase = true;
+  }
   if (
     !options?.completingDiscovery &&
+    !hasIncrementalBase &&
     candidates.length < getRustUsageReplayMinFiles() &&
     totalBytes < getRustUsageReplayMinBytes()
   ) {
