@@ -142,7 +142,14 @@ function buildFixture(): Fixture {
   };
 }
 
-/** utime+stime ticks of a live worker, read from /proc (POSIX only). */
+/**
+ * utime+stime ticks of a live worker. procfs is Linux-only: macOS is POSIX but
+ * has no `/proc`, and its `ps -o time=` resolves to whole seconds — too coarse
+ * to witness a sub-second burst. The CPU witness therefore runs on Linux only;
+ * worker reuse, row parity and the orphan checks below run on every POSIX host.
+ */
+const hasProcfs = process.platform === 'linux';
+
 function workerCpuTicks(pid: number): number {
   const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
   const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
@@ -340,7 +347,7 @@ describe.skipIf(
     // a warm workspace is served from the persisted session-list snapshot and
     // performs no native scan at all, so it cannot witness worker concurrency.
     const [burstA, burstB] = activeFixture.coldBurst;
-    const cpuBefore = workerCpuTicks(reusedPid);
+    const cpuBefore = hasProcfs ? workerCpuTicks(reusedPid) : 0;
     const burstRows = await Promise.all([
       listSessionsWhenReady(workerDaemon, burstA),
       listSessionsWhenReady(workerDaemon, burstB),
@@ -357,7 +364,9 @@ describe.skipIf(
     expect(workerPids(workerDaemon.daemon.pid!)).toEqual([reusedPid]);
     // The reused worker must actually have done the scanning: a regression that
     // serialised or bypassed worker-mode concurrency would leave CPU flat.
-    expect(workerCpuTicks(reusedPid)).toBeGreaterThan(cpuBefore);
+    if (hasProcfs) {
+      expect(workerCpuTicks(reusedPid)).toBeGreaterThan(cpuBefore);
+    }
 
     const controlDaemon = await startDaemon(activeFixture.warm, {
       QWEN_DISABLE_RUST_SESSION_SCAN_WORKER: '1',
