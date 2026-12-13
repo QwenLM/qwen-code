@@ -22,7 +22,7 @@ import { addCronTask } from '../services/cronTasksFile.js';
 import {
   autofixPrWatchGateSession,
   forgetConfirmedWatch,
-  isAutofixPrWatchGate,
+  autofixPrWatchGate,
   recordConfirmedWatch,
   recordWatchTask,
   resetUnattendedFixGrantsForTests,
@@ -490,11 +490,13 @@ describe('bundled autofix-pr skill listing gate', () => {
       `${WATCH_GATE}; echo pwn`,
     );
 
-    expect(isAutofixPrWatchGate(WATCH_GATE)).toBe(true);
-    expect(isAutofixPrWatchGate('echo autofix-pr snapshot 7 --gate')).toBe(
+    expect(autofixPrWatchGate(WATCH_GATE) !== undefined).toBe(true);
+    expect(
+      autofixPrWatchGate('echo autofix-pr snapshot 7 --gate') !== undefined,
+    ).toBe(false);
+    expect(autofixPrWatchGate(`${WATCH_GATE}; echo pwn`) !== undefined).toBe(
       false,
     );
-    expect(isAutofixPrWatchGate(`${WATCH_GATE}; echo pwn`)).toBe(false);
     expect(autofixPrWatchGateSession(WATCH_GATE)).toBe('sess');
     expect(
       autofixPrWatchGateSession('echo autofix-pr snapshot 7 --gate'),
@@ -568,7 +570,9 @@ describe('bundled autofix-pr skill listing gate', () => {
     config.startNewSession('sess-after-clear');
     const jobs = config.getCronScheduler().list();
     expect(
-      jobs.some((job) => isAutofixPrWatchGate(job.gate) && !job.durable),
+      jobs.some(
+        (job) => autofixPrWatchGate(job.gate) !== undefined && !job.durable,
+      ),
     ).toBe(false);
     expect(jobs.some((job) => job.id === 'durablewatch' && job.durable)).toBe(
       true,
@@ -604,7 +608,7 @@ describe('bundled autofix-pr skill listing gate', () => {
       config
         .getCronScheduler()
         .list()
-        .some((job) => isAutofixPrWatchGate(job.gate)),
+        .some((job) => autofixPrWatchGate(job.gate) !== undefined),
     ).toBe(true);
 
     config.startNewSession('sess-a');
@@ -612,7 +616,7 @@ describe('bundled autofix-pr skill listing gate', () => {
       config
         .getCronScheduler()
         .list()
-        .some((job) => isAutofixPrWatchGate(job.gate)),
+        .some((job) => autofixPrWatchGate(job.gate) !== undefined),
     ).toBe(true);
     expect(await listedNames(config)).toContain('autofix-pr');
     expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(

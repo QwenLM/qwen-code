@@ -212,6 +212,9 @@ export async function handleResumeSession(
       );
     }
     uiSwapped = true;
+    // Past the commit point: a failed switch rolls back before here,
+    // so the session it returns to keeps its watch tasks.
+    config.dropSessionWatchTasks(oldSessionId);
     flushRunUsageOnSessionSwap(config, oldSessionId);
     config.getLlmClient()?.commitTelemetrySwap?.();
     await getInteractiveModSession(config)?.syncSession('resume');
@@ -409,6 +412,9 @@ export async function handleBranchSession(
       projectHistoryToStreamEvents(uiHistoryItems, { config }),
     );
     uiSwapped = true;
+    // Past the commit point: a failed switch rolls back before here,
+    // so the session it returns to keeps its watch tasks.
+    config.dropSessionWatchTasks(oldSessionId);
     // The UI re-key commits the swap: from here on a failure keeps the
     // replay — it belongs to the session the user is on.
     flushRunUsageOnSessionSwap(config, oldSessionId);

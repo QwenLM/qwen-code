@@ -113,13 +113,17 @@ command. The successor is refused the skill, so the round that would delete a
 task whose watch is no longer this session's never runs; left armed, the probe
 would keep firing into a session that cannot act on it until the task expired.
 
-The drop is **not** part of `startNewSession()`. A watch belongs to its session
-id, and `/resume` and `/branch` return to one — including the rollback that
-restores the id when a switch fails — so a rotation must leave its tasks armed;
-sweeping on every rotation silently stopped the watch of the session the user
-returned to. Durable tasks stay in every case: `cancelSessionCron` refuses
-them, and they are project-level — another session or a restart may still own
-them, and a daemon watch ends with `/autofix-pr stop`.
+The drop is **not** part of `startNewSession()`, which cannot tell a forward
+switch from a rollback. `/resume` and `/branch` call it too, but only **past
+their commit point** (the UI re-key): a failed switch rolls back before that to
+the session that owns the watch, so its tasks survive; a committed one leaves
+the conversation for good, and its probe must not keep delivering rounds into
+a session this gate refuses — the round that would delete the task can no
+longer run there. Sweeping on every rotation instead silently stopped the
+watch of the session a failed switch returned to. Durable tasks stay in every
+case: `cancelSessionCron` refuses them, and they are project-level — another
+session or a restart may still own them, and a daemon watch ends with
+`/autofix-pr stop`.
 
 In `SkillTool.validateToolParams()`:
 
@@ -269,7 +273,7 @@ liveOnly = true)` here handles both transitions without needing a
     session's session-only watch task out of `list()` while an unrelated job
     and a durable watch of that same session stay, and the successor is
     refused;
-  - a session switch and its rollback → the watch task stays armed through
+  - a core rotation and its rollback → the watch task stays armed through
     both legs, and the returned session is offered the skill again through
     its state file;
   - a state path that is no regular file (POSIX only) → a FIFO, a symlink to a
@@ -304,6 +308,9 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
 - `packages/cli/src/ui/commands/clearCommand.test.ts`: `/clear` calls
   `dropSessionWatchTasks` with the departing session id, once, before
   `startNewSession` — the wiring that keeps the drop off the rotation path.
+- `packages/cli/src/ui/opentui/session-switch.test.ts`: a committed resume
+  drops the departing session's watch tasks; a resume whose client
+  initialization fails rolls back to it and drops nothing.
 - Mutation witnesses, each run against the test it is meant to protect and
   restored: dropping gate-session ownership, dropping the helper-provenance
   check, dropping the `/clear` job sweep, dropping `targetDir` scoping, dropping
@@ -318,8 +325,9 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   `knownSkills` shadow spread, reading the state file through a plain blocking
   `openSync`, opening it non-blocking but without `O_NOFOLLOW`, dropping the
   regular-file and size guard, putting the sweep back on every rotation,
-  removing the `/clear` call, and letting the live gate answer a disabled
-  skill — each reddens its own named test. A rotation that deletes durable
+  removing the `/clear` call, removing the drop at the resume commit point,
+  and letting the live gate answer a disabled skill — each reddens its own
+  named test. A rotation that deletes durable
   watch tasks reddens the `/clear` case; removing the loop's `durable` skip
   alone cannot, because `cancelSessionCron` refuses durable jobs itself, so
   that skip is not carried as a separate guard. Likewise the live gate's
@@ -358,8 +366,8 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   that is the blocker.
 - After `/clear`, the departing session's session-only watch task is gone from
   `getCronScheduler().list()`, while unrelated and durable tasks stay. A
-  `/resume` or `/branch` switch and its rollback keep it: returning to a
-  session restores its watch.
+  committed `/resume` or `/branch` drops it too; a switch that fails and rolls
+  back keeps it, so returning to a session restores its watch.
 - All targeted core/CLI unit tests, mutation witnesses, typecheck, lint, and
   local real-environment checks pass.
 

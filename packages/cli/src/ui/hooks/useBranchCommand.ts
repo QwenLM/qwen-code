@@ -296,6 +296,9 @@ export function useBranchCommand(
           computeResumedUserTurnCount(resumed.conversation.messages),
         );
         uiSwapped = true;
+        // Past the commit point: a failed switch rolls back before here,
+        // so the session it returns to keeps its watch tasks.
+        config.dropSessionWatchTasks(oldSessionId);
         flushRunUsageOnSessionSwap(config, oldSessionId);
         config.getLlmClient()?.commitTelemetrySwap?.();
         await getInteractiveModSession(config)?.syncSession('resume');

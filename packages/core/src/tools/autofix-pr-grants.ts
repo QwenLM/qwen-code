@@ -146,11 +146,6 @@ export function autofixPrWatchGate(
   };
 }
 
-/** Whether `gate` is a watch probe printed by `qwen autofix-pr schedule`. */
-export function isAutofixPrWatchGate(gate: string | undefined): boolean {
-  return autofixPrWatchGate(gate) !== undefined;
-}
-
 /** The session a watch probe names, or undefined when `gate` is not one. */
 export function autofixPrWatchGateSession(
   gate: string | undefined,

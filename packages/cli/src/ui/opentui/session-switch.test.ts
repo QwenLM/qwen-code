@@ -79,6 +79,7 @@ interface FakeConfigCalls {
   swapBegin: number;
   swapCommit: number;
   swapAbort: number;
+  droppedWatchTasks: string[];
 }
 
 function createFakeConfig(options?: {
@@ -95,6 +96,7 @@ function createFakeConfig(options?: {
     swapBegin: 0,
     swapCommit: 0,
     swapAbort: 0,
+    droppedWatchTasks: [],
   };
   // Stable registry objects so tests can flip their behavior live.
   const backgroundTaskRegistry = {
@@ -158,6 +160,9 @@ function createFakeConfig(options?: {
     }),
     startNewSession: (sessionId: string, sessionData?: unknown) => {
       calls.startNewSession.push([sessionId, sessionData]);
+    },
+    dropSessionWatchTasks: (sessionId: string) => {
+      calls.droppedWatchTasks.push(sessionId);
     },
     getDebugLogger: () => ({ warn: () => {} }),
     getSessionService: () => ({
@@ -731,4 +736,41 @@ describe('failed switch Mod ownership recovery', () => {
       }
     },
   );
+});
+
+describe('watch tasks across a session switch', () => {
+  beforeEach(() => {
+    vi.spyOn(
+      SessionService.prototype,
+      'assertLegacySessionExecution',
+    ).mockImplementation(() => {});
+    vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
+      emptySession() as never,
+    );
+    vi.spyOn(SessionService.prototype, 'getSessionTitle').mockReturnValue('T');
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('drops the departing session watch tasks once the switch commits', async () => {
+    // Left armed, the probe would keep delivering rounds into a session the
+    // listing gate refuses, and the round that would delete it never runs.
+    const { config, calls } = createFakeConfig();
+    const host = createFakeHost(config);
+
+    await handleResumeSession(host, 'target-session');
+
+    expect(calls.droppedWatchTasks).toEqual(['old-session']);
+  });
+
+  it('keeps them when the switch rolls back to the departing session', async () => {
+    // The rollback returns to the session that owns the watch: dropping at
+    // the core swap would silently stop it.
+    const { config, calls } = createFakeConfig({ failClientInitialize: true });
+    const host = createFakeHost(config);
+
+    await handleResumeSession(host, 'target-session');
+
+    expect(calls.startNewSession.at(-1)?.[0]).toBe('old-session');
+    expect(calls.droppedWatchTasks).toEqual([]);
+  });
 });

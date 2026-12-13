@@ -6355,11 +6355,12 @@ export class Config {
    * this session's never runs; left armed, the probe would keep firing into a
    * session that cannot act on it until the task expired.
    *
-   * Not part of `startNewSession`: a watch belongs to its session id, and
-   * `/resume` and `/branch` return to one — including the rollback that
-   * restores the id when a switch fails — so their rotations must leave its
-   * tasks armed. Durable tasks stay in every case: `cancelSessionCron`
-   * refuses them, and they are project-level.
+   * `/resume` and `/branch` call it too, but only **past their commit
+   * point**: a failed switch rolls back to the session that owns the watch,
+   * and dropping at the core swap would silently stop it. It is not part of
+   * `startNewSession`, which cannot tell a forward switch from that rollback.
+   * Durable tasks stay in every case: `cancelSessionCron` refuses them, and
+   * they are project-level.
    */
   dropSessionWatchTasks(sessionId: string): void {
     if (!this.cronScheduler) return;
@@ -6462,9 +6463,9 @@ export class Config {
       forgetAutofixPrSession(previousSessionId);
       forgetAutofixPrSession(nextSessionId);
       this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
-      // Its scheduled watch tasks stay: a rotation may be a `/resume` or a
-      // rollback to a session that still owns them. Only `/clear` drops them,
-      // through `dropSessionWatchTasks`.
+      // Its scheduled watch tasks stay here: this rotation may be the
+      // rollback of a failed switch. The caller drops them through
+      // `dropSessionWatchTasks` once the switch commits, or on `/clear`.
       // The web search budget belongs to the session, like the grants above.
       this.webSearchSessionUsage.calls = 0;
       // So does the Advisor budget, reset in place for the same reason the

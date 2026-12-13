@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   autofixPrWatchGateSession,
-  isAutofixPrWatchGate,
+  autofixPrWatchGate,
   watchStateConfirmsTask,
 } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
 import { runSchedule, scheduledTask } from './schedule.js';
@@ -406,7 +406,7 @@ describe('runSchedule', () => {
 
   it('prints a gate that core recognizes as an autofix-pr watch gate', () => {
     const scheduled = runSchedule({ pr: 7 });
-    expect(isAutofixPrWatchGate(scheduled.gate)).toBe(true);
+    expect(autofixPrWatchGate(scheduled.gate) !== undefined).toBe(true);
   });
 
   it('prints gates core recognizes for every shape the producer emits', () => {
@@ -435,7 +435,7 @@ describe('runSchedule', () => {
         const written = state();
         return [
           name,
-          isAutofixPrWatchGate(printed.gate),
+          autofixPrWatchGate(printed.gate) !== undefined,
           autofixPrWatchGateSession(printed.gate),
           watchStateConfirmsTask(
             repo,
