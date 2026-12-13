@@ -25,7 +25,6 @@ import {
   managedTrajectoryCapabilities,
   managedTrajectoryLiveFrames,
   readManagedTrajectoryBootstrap,
-  readManagedTrajectoryToolCoverage,
 } from './managed-trajectory';
 
 type Schemas = components['schemas'];
@@ -608,7 +607,7 @@ describe('tool timing join', () => {
     listActivity: NonNullable<
       ManagedAgentProvider['diagnostics']
     >['listActivity'],
-    options: { toolTiming?: boolean; activityPageBudget?: number } = {},
+    options: { toolTiming?: boolean } = {},
   ) {
     const client = createManagedTrajectoryTranscriptClient(
       fakeProvider({
@@ -646,17 +645,6 @@ describe('tool timing join', () => {
   });
 
   it.each([
-    [
-      'unavailable measurement',
-      measured('call-1', '1234', {
-        measurements: {
-          sourceSequence: '9',
-          availability: 'partial',
-          executionDurationMs: '1234',
-          file: null,
-        },
-      }),
-    ],
     ['null duration', measured('call-1', null)],
     ['non-numeric duration', measured('call-1', 'soon')],
     ['foreign call id', measured('call-other', '1234')],
@@ -796,17 +784,39 @@ describe('tool timing join', () => {
     }
   });
 
-  it('stops at the page budget even when calls remain uncovered', async () => {
+  it('keeps the executor-measured duration on a partial measurement', async () => {
     const listActivity = vi.fn(async () =>
-      toolsPage([measured('call-other', '5')], {
-        hasMore: true,
-        nextCursor: 'next',
-      }),
+      toolsPage([
+        measured('call-1', '1234', {
+          measurements: {
+            sourceSequence: '9',
+            availability: 'partial',
+            executionDurationMs: '1234',
+            file: null,
+          },
+        }),
+      ]),
     );
-    const page = await readPageWithTimings(listActivity, {
-      activityPageBudget: 2,
-    });
-    expect(listActivity).toHaveBeenCalledTimes(2);
+    const page = await readPageWithTimings(listActivity);
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(1234);
+  });
+
+  it('drops an unavailable measurement that carries no duration', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([
+        measured('call-1', null, {
+          measurements: {
+            sourceSequence: '9',
+            availability: 'unavailable',
+            executionDurationMs: null,
+            file: null,
+          },
+        }),
+      ]),
+    );
+    const page = await readPageWithTimings(listActivity);
     const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
@@ -830,19 +840,6 @@ describe('tool timing join', () => {
     const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
-  });
-
-  it('clamps a zero page budget to one read', async () => {
-    const listActivity = vi.fn(async () =>
-      toolsPage([measured('call-1', '12')]),
-    );
-    const page = await readPageWithTimings(listActivity, {
-      activityPageBudget: 0,
-    });
-    expect(listActivity).toHaveBeenCalledTimes(1);
-    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
-    const tool = trajectory.rows.find((row) => row.kind === 'tool');
-    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(12);
   });
 });
 
@@ -1482,28 +1479,6 @@ describe('createManagedTrajectoryLiveFeed', () => {
     ).toBe(false);
   });
 
-  it('forwards onAlive to the subscription', async () => {
-    const onAlive = vi.fn();
-    let captured: (() => void) | undefined;
-    const provider = fakeProvider({
-      async *subscribeEvents(_sessionId, opts) {
-        captured = opts.onAlive;
-        opts.onEstablished?.();
-        yield event(11, 'completed', {});
-      },
-    });
-    const frames = await collect(
-      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
-        request: REQUEST,
-        onAlive,
-      }),
-    );
-    expect(captured).toBe(onAlive);
-    captured!();
-    expect(onAlive).toHaveBeenCalledTimes(1);
-    expect(frames[0]!.type).toBe('replay_complete');
-  });
-
   it('consumes observed starts even when the settlement read fails', async () => {
     const listActivity = vi
       .fn()
@@ -1663,67 +1638,48 @@ describe('createManagedTrajectoryLiveFeed', () => {
     expect(b.done).toBe(true);
     await iterator.return!();
   });
-});
 
-describe('coverage reads', () => {
-  it('returns undefined without a diagnostics surface', async () => {
-    const provider = fakeProvider();
-    expect(
-      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
-    ).toBeUndefined();
-  });
-
-  it('reads only the coverage envelope from a bounded activity read', async () => {
-    const listActivity = vi.fn(async () =>
-      toolsPage([measured('call-1', '5')], {
-        availability: 'partial',
-        coverageReasons: ['history_before_collection'],
-        coverageStartSequence: '40',
-        coveredThroughSequence: '100',
-        startedAt: 500,
-      }),
-    );
-    const provider = fakeProvider({ listActivity });
-    expect(
-      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
-    ).toEqual({
-      availability: 'partial',
-      coverageReasons: ['history_before_collection'],
-      coverageStartSequence: '40',
-      coveredThroughSequence: '100',
-      startedAt: 500,
-    });
-    expect(listActivity).toHaveBeenCalledWith(SESSION_ID, {
-      ...REQUEST,
-      kind: 'tools',
-      limit: 1,
-    });
-  });
-
-  it('degrades to undefined when the activity read fails', async () => {
-    const provider = fakeProvider({
-      listActivity: vi.fn(async () => {
-        throw Object.assign(new Error('forbidden'), { status: 403 });
-      }),
-    });
-    expect(
-      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
-    ).toBeUndefined();
-  });
-
-  it('refuses a non-tools activity page', async () => {
-    const provider = fakeProvider({
-      listActivity: vi.fn(
-        async (): Promise<Schemas['ManagedDiagnosticActivityPage']> => ({
-          ...toolsPage([]),
-          kind: 'files',
-          items: [],
+  it('keeps a partial executor measurement on the live settle', async () => {
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
         }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+      ],
+      vi.fn(async () =>
+        toolsPage([
+          measured('call-1', '1234', {
+            measurements: {
+              sourceSequence: '9',
+              availability: 'partial',
+              executionDurationMs: '1234',
+              file: null,
+            },
+          }),
+        ]),
       ),
+    );
+    const frames = (await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    )) as Array<{ data?: { update?: Record<string, unknown> } }>;
+    const ended = frames
+      .map((frame) =>
+        frame.data?.update ? extractToolLifecycle(frame.data.update) : null,
+      )
+      .filter((entry) => entry?.phase === 'ended');
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({
+      callId: 'call-1',
+      executionDurationMs: 1234,
     });
-    expect(
-      await readManagedTrajectoryToolCoverage(provider, SESSION_ID, REQUEST),
-    ).toBeUndefined();
   });
 });
 
