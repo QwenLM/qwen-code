@@ -397,6 +397,66 @@ describe('WebShellSidebar session grouping', () => {
     expect(localStorage.getItem(key)).toBe('compact');
   });
 
+  it('displays the active sort timestamp in detailed rows instead of hardcoding updatedAt', async () => {
+    const now = Date.now();
+    const ago = (minutes: number) =>
+      new Date(
+        now - minutes * 60_000 - (minutes > 0 ? 5_000 : 0),
+      ).toISOString();
+    connection.capabilities = {
+      ...capabilities,
+      features: [
+        ...capabilities.features,
+        'session_recency_sort',
+        'session_created_at_sort',
+        'session_last_user_prompt_sort',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    localStorage.setItem('web-shell:session-layout', 'detailed');
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'createdAt',
+    );
+    active.sessions = [
+      activityEntry('alpha', '/tmp/project', {
+        createdAt: ago(3 * 24 * 60),
+        updatedAt: ago(0),
+        recencyAt: ago(15),
+        lastUserPromptAt: ago(45),
+      }).session,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const rowTime = () =>
+      container.querySelector('[data-web-shell-session-secondary-meta] time')
+        ?.textContent;
+    expect(rowTime()).toBe('3d ago');
+
+    // Switching sort to Recent follows recencyAt rather than updatedAt.
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'recencyAt',
+    );
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderSidebar();
+    await flushSidebar();
+    expect(rowTime()).toBe('15 min ago');
+
+    // Switching sort to Last question follows lastUserPromptAt.
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'lastUserPromptAt',
+    );
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderSidebar();
+    await flushSidebar();
+    expect(rowTime()).toBe('45 min ago');
+  });
+
   it('renders cross-workspace date groups with full rows and preserves search and outer sections', async () => {
     connection.capabilities = {
       ...capabilities,
