@@ -46,9 +46,16 @@ with `N`:
 
 ## Goals
 
-- Reduce global settings disk reads across `N` workspaces during daemon boot
-  from `O(3N)` to `O(1)` per phase while keeping default `loadSettings()` and
-  `loadServeFastPathSettings()` hot-read semantics completely unchanged.
+- Reduce redundant boot-time reads of the `system`, `system-defaults`, and
+  user settings files across `N` workspaces from `O(3N)` to `O(1)` per phase,
+  using an explicitly passed boot snapshot. Calls without an explicitly passed
+  global snapshot retain the usual hot-read behavior of `loadSettings()` and
+  `loadServeFastPathSettings()`.
+- Limit cross-call global-layer snapshot reuse to collaboration/capabilities,
+  where a global stat fingerprint validates it. Per-workspace settings remain
+  fresh. Both home `.env` files remain fresh for `loadSettings()` and
+  `loadServeFastPathSettings()` and are not covered by the `O(1)` goal; the
+  collaboration-specific reader deliberately skips `loadEnvironment`.
 - Eliminate idle session reaper timers and repeated startup logs across empty
   workspaces (`0` timers and `0` reaper startup logs when idle, at most `1`
   shared daemon timer when one or more workspaces hold active sessions).
@@ -233,6 +240,12 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
     registrations via `startScheduledTaskKeepaliveForWorkspace` use
     `initialDelayMs = 0`.
 
+**Discovery remains a safety boundary.** Only the immediate dynamic
+registration is eligible for that early sweep. Registry-wide scope discovery
+still occurs when it is needed to prove shared-root, trust and containment
+ownership (including non-active entries), and this part is not claimed to be
+constant-time. Avoiding startup sweeps must not bypass those ownership checks.
+
 ### 4. Background `recoverBranchWorktreePreparations` with In-Flight Guard
 
 - **Add `packages/cli/src/serve/branch-worktree-recovery-tracker.ts`:**
@@ -289,11 +302,14 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
 - **Mutable state sharing across `LoadedSettings`:** `readSettingsLayers`
   clones pre-resolved global scope objects with `structuredClone` per workspace
   so mutations cannot bleed across workspaces.
-- **Race between deferred branch recovery and incoming branch requests:** Every
-  branch/worktree creation, reset, restore, and retention entry point awaits
-  `runtime.waitForBranchWorktreeRecovery?.()` before accessing journals or
-  worktrees, and the returned barrier lazily triggers unstarted recovery if a
-  request wins the race against `startPending()`.
+- **Race between deferred branch recovery and incoming branch requests:** The
+  creation, reset, restore, branch and retention paths that consume preparations
+  await `runtime.waitForBranchWorktreeRecovery?.()` before accessing journals or
+  worktrees; the returned barrier lazily triggers unstarted recovery if a
+  request wins the race against `startPending()`. Worktree handoff instead
+  generates an auto slug inside the existing session's ownership operation. It
+  does not consume a prepared journal, so that distinct path is not described
+  as needing the same recovery barrier.
 - **File-size ratchet regression:** New cohesive helper modules
   (`shared-session-reaper.ts`, `lazy-workspace-providers.ts`,
   `branch-worktree-recovery-tracker.ts`, `retention-stop-tracker.ts`) keep
@@ -321,6 +337,11 @@ reaper in that controller. The two mechanisms must remain separate:
   exits that timer without activating another workspace. Removing the last
   active participant stops the timer, and a later new session may start it
   again. Each bridge remains independently unregistered on shutdown.
+- Direct shared-API integrations reject non-finite and out-of-range positive
+  intervals while retaining the `<= 0` disable sentinel. Rescaling preserves
+  each participant's elapsed wait. The private fallback also treats `stop()`
+  as terminal, so late close/channel cleanup after bridge teardown cannot
+  re-create an `unref()` interval.
 - The non-injected/default factory retains its private `.start()` lifecycle,
   including direct-sweep semantics and `unref()`, with an idempotency guard so
   its synchronization cannot create duplicate private timers. Only an explicit
@@ -386,8 +407,8 @@ cleanup calls do not.
 
 ## Measured A/B Results
 
-Re-measured on Linux x86_64 against the current merge-base `c1fe73cca83a`,
-with executable head `fa8d175fc3eb`, using compiled bundles
+Historical measurements on Linux x86_64 against merge-base `c1fe73cca83a`,
+with historical executable head `fa8d175fc3eb`, using compiled bundles
 (`npm run build && npm run bundle`) in an isolated temporary `HOME` with
 default `qwen serve` CLI startup, comparing 1 vs 23 persisted git workspaces
 (each with `.qwen/settings.json`, `.gitignore`, `worktree.maxRetained: 15`,
@@ -455,8 +476,7 @@ scopes. Every deterministic counter below was **identical in all 5 rounds**.
 
 **Measurement caveats.** On a shared host with warm OS page cache and small
 local JSON files, cold Node/V8 startup wall-clock variance dominates the timing
-rows (base `processToListenMs` ranged 383–669 ms across the four cells here,
-and 362–1429 ms across earlier merge-bases), so the
+rows (raw samples, not the cells' medians in this table), so the
 timing rows are **not a speed claim** and this branch is not claimed to boot
 faster. The load-bearing result is the deterministic counters: reads of **all three
 global settings files** stop scaling with the workspace count (`257 → 34`, and 34 at N=23 is the
@@ -474,8 +494,11 @@ this fixture, not guaranteed completion times.
 `loadSettings()` load, so its reads still scale: 42 at N=1 versus 176 at N=23
 (base 40 and 260). The percentage describes only that older comparison's N=23
 observation; it is not a guarantee of monotone savings at every input size or
-later baseline. The change removes roughly a third of those reads in that
-comparison, not all of them. Freezing
+later baseline. The aggregate per-PID counter does not attribute the extra two
+`.env` reads at N=1 to a distinct additional cache consumer. They are an
+explicit boundary on the claim, not proof of a constant-time fallback or a
+uniform improvement for all global inputs. The change removes roughly a third
+of those reads in that comparison, not all of them. Freezing
 the fallback into the snapshot would make it O(1) but is deliberately not
 done — see the reuse-scope note above.
 
@@ -512,7 +535,7 @@ temporary `HOME` / `QWEN_HOME` environments (zero mocks):
    startup repo, whose worktrees all remained intact. The probe deliberately
    does not assert the eviction count: the planted checkouts were preserved by
    an upstream ownership gate (`session archive location is not unique`), so
-   the cap itself is witnessed by `worktree-retention-scheduler.test.ts`
+   the cap itself is witnessed by the `worktree-retention*.test.ts` suites
    instead of by this probe.
 3. **Background crash-recovery of branch-worktree journal:** A pre-planted
    stale crashed branch-worktree preparation journal and orphan git worktree in
@@ -523,7 +546,7 @@ temporary `HOME` / `QWEN_HOME` environments (zero mocks):
 
 Every load-bearing predicate was witnessed by deleting or neutralising it and
 re-running its own suite, restoring the file byte-exactly (sha256-checked)
-after each run. The initial baseline matrix was **14/14 killed**: snapshot reuse ignored,
+after each run. The initial baseline matrix was **11/14 killed**, followed by the three witness additions below: snapshot reuse ignored,
 home `.env` fallback frozen, trust seed not recomputed, each of the three
 channel/boot snapshot spreads dropped, shared reaper ignored, idle participant
 not evicted on tick, retention backoff ignored, manual trigger keeping the
@@ -547,8 +570,8 @@ before the matrix was re-run:
 
 **Follow-up round (restore decision ordering + the two review deferral lists).**
 The follow-up matrix caught **22/22 mutants** across the initial run and
-focused reruns. Seven cases came from the previous round. The fifteen added
-cover: draining recovery before reading restore busy state, lazy wrappers
+focused reruns. Seven cases came from the previous round. The added follow-up
+cases cover: draining recovery before reading restore busy state, lazy wrappers
 returning the inner result, the reaper tick
 continuing past a throwing participant, unregister keeping the shared timer
 alive for a survivor, `stop()` resyncing the backoff timer, the backoff
@@ -559,7 +582,7 @@ daemon-status call site staying lazy, the hosted profile skipping local
 recovery, the primary barrier assignment, and reuse re-applying theme
 normalization.
 
-The fifteenth case removes the per-generation drain during disposal. The
+The originally deferred per-generation disposal case removes the drain. The
 final global drain masked this omission in the original shutdown test. The
 test now holds recovery open and checks that disposal drains the scheduled
 workspace with the identical generation guard before global shutdown cleanup.
@@ -592,7 +615,10 @@ At executable head `e42f3a8e39bf2fd631abbf2d662dc8ca9b3d2f2c` (the same exact `c
 - The one observed CI-only bun+ink dialog-layout failure was not reproduced locally with Bun 1.4.4: exact base passed **3/3**, head passed **4/4**. No unrelated UI code or assertions were weakened; this is a recorded reproduction boundary, not a claim that CI has gone green.
 - The preflight metadata failure is inherited independently of this PR. Exact main base run `49011588846`, job `150759876608`, has the same repeated literal-call assertion as the PR's shard and its retry. Neither the base assertion nor its history is hidden or weakened here. The old broker-review blocker is covered by upstream #20056 and a fresh **10/10** execution of its gate in this head.
 
-### Latest Synchronized-Merge Verification
+### Synchronized-Merge Verification at `f8aa4f0a9a1e` (historical snapshot)
+
+This is a head-scoped historical result, not the current head's CI verdict.
+Later measurements below belong to their own named base/head revisions.
 
 For the synchronized tree containing upstream idle eviction, capacity admission,
 housekeeping, and the latest module-graph slimming, exact executable head
@@ -694,5 +720,7 @@ startup A/B and not a wall-clock speedup claim.
   production daemon startup unless manually triggered or dynamically added.
 - `runtimeReady` resolves without blocking on `recoverBranchWorktreePreparations`,
   while incoming branch/worktree operations still wait for settlement.
-- All quality gates, unit/integration suites, and A/B benchmarks pass and
-  results are documented in both languages and the PR description.
+- Run every required project check at the identified revision and record its
+  result verbatim in both languages and the PR description. Inherited failures
+  need an independently reproduced base control; unrun CI jobs and historical
+  measurements must never be described as passing at the current head.

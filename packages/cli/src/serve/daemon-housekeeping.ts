@@ -66,6 +66,7 @@ export interface DaemonHousekeepingOptions {
       skipLoadEnvironment: boolean;
       skipWorkspaceSettings?: boolean;
       preserveInvalidWorkspaceSettings?: boolean;
+      globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
     },
   ) => LoadedSettings;
 }

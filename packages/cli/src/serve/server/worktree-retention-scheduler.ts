@@ -77,6 +77,7 @@ interface SharedRetentionScheduler<
   readonly hooks: SharedSchedulerHooks<TScope>;
   timer: ReturnType<typeof setInterval> | undefined;
   initialDelayTimer: ReturnType<typeof setTimeout> | undefined;
+  initialDelayTimerAt?: number;
   effectiveIntervalMs: number;
   inFlightCycle: Promise<void> | undefined;
   initialMicrotaskQueued: boolean;
@@ -130,6 +131,7 @@ function clearInitialDelayTimer<
   TScope extends RetentionScopeDescriptor,
   TBackoff,
 >(scheduler: SharedRetentionScheduler<TScope, TBackoff>): void {
+  scheduler.initialDelayTimerAt = undefined;
   if (scheduler.initialDelayTimer !== undefined) {
     clearTimeout(scheduler.initialDelayTimer);
     scheduler.initialDelayTimer = undefined;
@@ -154,10 +156,17 @@ function syncInitialDelayTimer<
     clearInitialDelayTimer(scheduler);
     return;
   }
-  if (scheduler.initialDelayTimer === undefined) {
+  if (
+    scheduler.initialDelayTimer === undefined ||
+    (scheduler.initialDelayTimerAt !== undefined &&
+      earliestFuture < scheduler.initialDelayTimerAt)
+  ) {
+    clearInitialDelayTimer(scheduler);
     const targetScheduler = scheduler;
+    targetScheduler.initialDelayTimerAt = earliestFuture;
     targetScheduler.initialDelayTimer = setTimeout(
       () => {
+        targetScheduler.initialDelayTimerAt = undefined;
         targetScheduler.initialDelayTimer = undefined;
         reconcileSchedulerTimer(targetScheduler);
         scheduleSchedulerCycle(targetScheduler, { coalesceIfBusy: true });

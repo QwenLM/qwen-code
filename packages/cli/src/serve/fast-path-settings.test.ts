@@ -30,6 +30,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  getOperatorSettingsPaths,
+  readOperatorSandboxSettings,
+} from '../config/execution-sandbox-settings.js';
+import {
   loadServeFastPathSettings,
   readServeFastPathGlobalScopesSnapshot,
   resetServeFastPathHomeEnvBootstrapForTesting,
@@ -87,8 +91,15 @@ describe('loadServeFastPathSettings globalScopesSnapshot reuse', () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
-  it('produces identical settings across N workspaces while reading global user settings only once', () => {
+  it('reuses all three global layers once across N workspaces', () => {
     const userSettingsPath = path.join(qwenHome, 'settings.json');
+    const operatorPaths = getOperatorSettingsPaths();
+    expect(operatorPaths.length).toBe(3);
+    for (const file of operatorPaths) {
+      expect(file.startsWith(`${tmpRoot}${path.sep}`)).toBe(true);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ $version: 3 }));
+    }
     fs.writeFileSync(
       userSettingsPath,
       JSON.stringify({
@@ -122,30 +133,41 @@ describe('loadServeFastPathSettings globalScopesSnapshot reuse', () => {
       JSON.stringify(trustedRules),
     );
 
-    const countUserReads = () =>
-      readFilePaths.filter((p) => p === userSettingsPath).length;
+    const globalPaths = new Set([userSettingsPath, ...operatorPaths]);
+    expect(globalPaths.size).toBe(3);
+    const countGlobalReads = () =>
+      Object.fromEntries(
+        [...globalPaths].map((file) => [
+          file,
+          readFilePaths.filter((p) => p === file).length,
+        ]),
+      );
 
-    // Baseline without snapshot: reads user settings for every workspace.
+    // Baseline without snapshot: each global file is read for every workspace.
     readFilePaths.length = 0;
     const withoutSnapshot = workspaces.map((ws) =>
       loadServeFastPathSettings(ws),
     );
-    const readsWithoutSnapshot = countUserReads();
-    expect(readsWithoutSnapshot).toBeGreaterThanOrEqual(workspaces.length);
+    for (const reads of Object.values(countGlobalReads())) {
+      expect(reads).toBeGreaterThanOrEqual(workspaces.length);
+    }
 
     // With shared global snapshot: reads user settings once inside
     // readServeFastPathGlobalScopesSnapshot(), then zero additional global
     // reads across all N workspaces.
+    const operator = { ...readOperatorSandboxSettings() };
     readFilePaths.length = 0;
-    const globalScopesSnapshot = readServeFastPathGlobalScopesSnapshot();
-    const readsAfterSnapshot = countUserReads();
+    const globalScopesSnapshot = readServeFastPathGlobalScopesSnapshot({
+      operator,
+    });
     const withSnapshot = workspaces.map((ws) =>
       loadServeFastPathSettings(ws, { globalScopesSnapshot }),
     );
-    const readsAfterAllWorkspaces = countUserReads();
 
-    expect(readsAfterAllWorkspaces).toBe(readsAfterSnapshot);
-    expect(readsAfterAllWorkspaces).toBeLessThan(readsWithoutSnapshot);
+    expect(globalScopesSnapshot.operator).toBe(operator);
+    for (const reads of Object.values(countGlobalReads())) {
+      expect(reads).toBe(1);
+    }
     expect(withSnapshot).toEqual(withoutSnapshot);
     // Untrusted workspace (i = 1) falls back to user context.fileName resolved
     // from QWEN_HOME/.env (not process.env), pinning homeEnvFallback propagation.
@@ -169,5 +191,41 @@ describe('loadServeFastPathSettings globalScopesSnapshot reuse', () => {
       JSON.stringify({ $version: 3, serve: { maxSessions: 9 } }),
     );
     expect(loadServeFastPathSettings(ws).serve?.maxSessions).toBe(9);
+  });
+
+  it('freezes home-env only inside an explicitly supplied boot snapshot', () => {
+    const userSettingsPath = path.join(qwenHome, 'settings.json');
+    fs.writeFileSync(
+      userSettingsPath,
+      JSON.stringify({
+        $version: 3,
+        context: { fileName: '$FP_SNAP_DEMO_VAR' },
+      }),
+    );
+    const workspace = path.join(tmpRoot, 'ws-env-freeze');
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ $version: 3 }),
+    );
+    fs.writeFileSync(path.join(qwenHome, 'trustedFolders.json'), '{}');
+
+    const globalScopesSnapshot = readServeFastPathGlobalScopesSnapshot();
+    expect(
+      loadServeFastPathSettings(workspace, { globalScopesSnapshot }).context
+        ?.fileName,
+    ).toBe('resolved-from-home-dotenv');
+
+    fs.writeFileSync(
+      path.join(qwenHome, '.env'),
+      'FP_SNAP_DEMO_VAR=edited-after-snapshot\n',
+    );
+    expect(
+      loadServeFastPathSettings(workspace, { globalScopesSnapshot }).context
+        ?.fileName,
+    ).toBe('resolved-from-home-dotenv');
+    expect(loadServeFastPathSettings(workspace).context?.fileName).toBe(
+      'edited-after-snapshot',
+    );
   });
 });

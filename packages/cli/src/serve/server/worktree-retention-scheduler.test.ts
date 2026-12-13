@@ -1039,4 +1039,66 @@ describe('worktree retention startup initialDelayMs backoff', () => {
       await regB.stop();
     }
   });
+
+  it('re-arms an existing delayed timer for an earlier registration deadline', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-rearm-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-rearm-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [],
+      logSignature: 'empty',
+    }));
+    const sweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 60_000,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 600 },
+    );
+    const regB = registerWorkspaceRetention(
+      registry,
+      registration(runtimeB, sweepB),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 200 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+      expect(sweepA).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(400);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).toHaveBeenCalledTimes(2);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
+  });
 });

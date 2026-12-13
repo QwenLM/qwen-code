@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import express from 'express';
@@ -24,7 +24,11 @@ import {
 } from '../workspace-registry.js';
 import { registerCapabilitiesRoutes } from './capabilities.js';
 
-const globalLayersCapture = vi.hoisted(() => ({ calls: 0, failures: 0 }));
+const globalLayersCapture = vi.hoisted(() => ({
+  calls: 0,
+  failures: 0,
+  snapshots: [] as unknown[],
+}));
 
 // Count captures without replacing them: the reader only takes the snapshot
 // path when its loader is the real `loadSettings`, so the wrapper must keep
@@ -34,13 +38,16 @@ vi.mock('../../config/settings.js', async (importOriginal) => {
     await importOriginal<typeof import('../../config/settings.js')>();
   return {
     ...actual,
+    loadSettings: vi.fn(actual.loadSettings),
     readGlobalSettingsLayersSnapshot: () => {
       globalLayersCapture.calls += 1;
       if (globalLayersCapture.failures > 0) {
         globalLayersCapture.failures -= 1;
         throw new Error('synthetic global settings read failure');
       }
-      return actual.readGlobalSettingsLayersSnapshot();
+      const snapshot = actual.readGlobalSettingsLayersSnapshot();
+      globalLayersCapture.snapshots.push(snapshot);
+      return snapshot;
     },
   };
 });
@@ -520,7 +527,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
           file,
           JSON.stringify({
             $version: SETTINGS_VERSION,
-            security: { executionSandbox: { enabled: true } },
+            tools: { executionSandbox: { enabled: true } },
           }),
         );
         const future = new Date(Date.now() + 2_000 + expectedCalls * 1_000);
@@ -571,9 +578,24 @@ describe('GET /capabilities caching and ETag / 304', () => {
     try {
       // Default loader: this is the only arm that exercises the snapshot path.
       const readCollab = createAgentCollaborationSettingsReader();
+      const loaderSpy = vi.mocked(loadSettings);
+      loaderSpy.mockClear();
       globalLayersCapture.calls = 0;
+      globalLayersCapture.snapshots.length = 0;
       expect(readCollab(wsA)).toBe(false);
       expect(globalLayersCapture.calls).toBe(1);
+      expect(globalLayersCapture.snapshots).toHaveLength(1);
+      const options = loaderSpy.mock.calls.find(
+        ([, candidate]) =>
+          typeof candidate === 'object' &&
+          candidate !== null &&
+          candidate.globalLayersSnapshot !== undefined,
+      )?.[1];
+      expect(
+        options && typeof options !== 'boolean'
+          ? options.globalLayersSnapshot
+          : undefined,
+      ).toBe(globalLayersCapture.snapshots[0]);
 
       // A second workspace reuses the capture instead of re-reading the global
       // files; re-capturing per workspace is the regression this pins.
@@ -821,6 +843,52 @@ describe('GET /capabilities caching and ETag / 304', () => {
       expect(repairedPass(badA)).toBe(true);
       expect(globalLayersCapture.calls).toBe(0);
     } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('stats the workspace-invariant trust store once per evaluation pass', () => {
+    const tmp = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qws-collab-trust-stat-'),
+    );
+    const home = path.join(tmp, 'home');
+    const workspaces = ['a', 'b', 'c'].map((id) => path.join(tmp, id));
+    const trusted: Record<string, string> = {};
+    fs.mkdirSync(home, { recursive: true });
+    for (const workspace of workspaces) {
+      const file = path.join(workspace, '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          experimental: { agentCollaboration: true },
+        }),
+      );
+      trusted[workspace] = 'TRUST_FOLDER';
+    }
+    const trustedFile = path.join(home, 'trustedFolders.json');
+    fs.writeFileSync(trustedFile, JSON.stringify(trusted));
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    const statSpy = vi.spyOn(fs, 'statSync');
+    const statCount = () =>
+      statSpy.mock.calls.filter(([target]) => target === trustedFile).length;
+    try {
+      const readCollab = createAgentCollaborationSettingsReader();
+      for (let passNumber = 0; passNumber < 2; passNumber++) {
+        statSpy.mockClear();
+        const pass = readCollab.forPass();
+        for (const workspace of workspaces) expect(pass(workspace)).toBe(true);
+        expect(statCount()).toBe(1);
+      }
+    } finally {
+      statSpy.mockRestore();
       if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = prevQwenHome;
       resetHomeEnvBootstrapForTesting();

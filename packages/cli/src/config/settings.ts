@@ -1244,10 +1244,13 @@ export interface GlobalSettingsScopeSnapshot {
 }
 
 /**
- * Reusable snapshot of the workspace-independent settings layers (`system`,
- * `systemDefaults`, `user`, operator sandbox, home env fallback, and redirect
- * warning). Intended strictly for a single multi-workspace startup/validation
- * pass; default `loadSettings()` without this option keeps fresh disk reads.
+ * A capture of workspace-independent settings layers and their original values.
+ * It is reused for a startup/validation batch, or by the collaboration reader
+ * with a per-pass global stat fingerprint. Reuse rebuilds each workspace from
+ * the original scope settings, current home-env fallback, and a fresh trust
+ * merge; the captured resolved settings, home-env fallback, and initial trust
+ * merge are intermediate representations, not cached answers for later loads.
+ * Ordinary `loadSettings()` without this snapshot keeps fresh disk reads.
  */
 export interface GlobalSettingsLayersSnapshot {
   readonly operatorSandboxSettings: ReturnType<

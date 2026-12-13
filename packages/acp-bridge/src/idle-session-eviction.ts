@@ -170,6 +170,7 @@ export function createIdleSessionReaper<
   T extends IdleEvictionCandidateSnapshot,
 >(deps: IdleSessionReaperDeps<T>): { start(): void; stop(): void } {
   let timer: ReturnType<typeof setInterval> | undefined;
+  let stopped = false;
 
   const reapIdleSessions = (): void => {
     if (deps.isStopped()) return;
@@ -204,7 +205,9 @@ export function createIdleSessionReaper<
 
   return {
     start() {
-      if (timer !== undefined || deps.sessionReapIntervalMs <= 0) return;
+      if (stopped || timer !== undefined || deps.sessionReapIntervalMs <= 0) {
+        return;
+      }
       deps.writeLog(
         `qwen serve: session reaper started ` +
           `(interval ${deps.sessionReapIntervalMs}ms, ` +
@@ -214,6 +217,7 @@ export function createIdleSessionReaper<
       timer.unref();
     },
     stop() {
+      stopped = true;
       if (timer !== undefined) {
         clearInterval(timer);
         timer = undefined;

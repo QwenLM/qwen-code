@@ -5,6 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createIdleSessionReaper } from './idle-session-eviction.js';
 import { createAcpSessionBridge } from './bridge.js';
 import {
   makeChannel,
@@ -173,7 +174,7 @@ describe('createSharedSessionReaper', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('starts standalone local reaper on demand, logs failures, and stops cleanly on unregister', async () => {
+  it('starts standalone shared reaper on demand, logs failures, and stops cleanly on unregister', async () => {
     vi.useFakeTimers();
     const logs: string[] = [];
     let count = 0;
@@ -183,9 +184,11 @@ describe('createSharedSessionReaper', () => {
     const controller = createBridgeSessionReaperController({
       intervalMs: 500,
       idleTimeoutMs: 1_000,
+      sharedReaper: createSharedSessionReaper({
+        writeLine: (line) => logs.push(line),
+      }),
       hasSessions: () => count > 0,
       reap,
-      writeLine: (line) => logs.push(line),
     });
 
     expect(vi.getTimerCount()).toBe(0);
@@ -479,33 +482,139 @@ describe('createSharedSessionReaper', () => {
     }
   });
 
-  it('stops the local interval both before reaping and after the last session is reaped', async () => {
+  it('preserves elapsed wait when rescaling to a longer active interval', async () => {
     vi.useFakeTimers();
-    let count = 0;
-    const reap = vi.fn(() => {
-      count = 0;
+    let fastActive = false;
+    let slowActive = true;
+    const fastReap = vi.fn();
+    const slowReap = vi.fn(() => {
+      slowActive = false;
     });
-    const controller = createBridgeSessionReaperController({
-      intervalMs: 500,
+    const reaper = createSharedSessionReaper({ writeLine: () => {} });
+    const fast: SessionReaperParticipant = {
+      intervalMs: 1_000,
       idleTimeoutMs: 1_000,
-      hasSessions: () => count > 0,
-      reap,
-      writeLine: () => {},
+      hasSessions: () => fastActive,
+      reap: fastReap,
+    };
+    const slow: SessionReaperParticipant = {
+      intervalMs: 60_000,
+      idleTimeoutMs: 1_000,
+      hasSessions: () => slowActive,
+      reap: slowReap,
+    };
+    try {
+      reaper.register(fast);
+      reaper.register(slow);
+      fastActive = true;
+      reaper.notifyActive(fast);
+      reaper.notifyActive(slow);
+      await vi.advanceTimersByTimeAsync(59_000);
+      reaper.notifyIdle(fast);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(slowReap).toHaveBeenCalledTimes(1);
+      expect(fastReap).toHaveBeenCalledTimes(59);
+      expect(reaper.timerActive).toBe(false);
+    } finally {
+      reaper.dispose();
+    }
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])(
+    'rejects an invalid reaper interval without arming a timer: %s',
+    (intervalMs) => {
+      const reaper = createSharedSessionReaper({ writeLine: () => {} });
+      const participant: SessionReaperParticipant = {
+        intervalMs,
+        idleTimeoutMs: 1_000,
+        hasSessions: () => true,
+        reap: vi.fn(),
+      };
+      expect(() => reaper.register(participant)).toThrow(RangeError);
+      expect(reaper.activeCount).toBe(0);
+      expect(reaper.timerActive).toBe(false);
+      reaper.dispose();
+    },
+  );
+
+  it('revalidates an interval at activation after the participant input changes', () => {
+    const reaper = createSharedSessionReaper({ writeLine: () => {} });
+    const participant: SessionReaperParticipant = {
+      intervalMs: 1_000,
+      idleTimeoutMs: 1_000,
+      hasSessions: () => true,
+      reap: vi.fn(),
+    };
+    reaper.register(participant);
+    Reflect.set(participant, 'intervalMs', Number.POSITIVE_INFINITY);
+    expect(() => reaper.notifyActive(participant)).toThrow(RangeError);
+    expect(reaper.activeCount).toBe(0);
+    expect(reaper.timerActive).toBe(false);
+    reaper.dispose();
+  });
+
+  it("keeps the private fallback's eager interval until an explicit stop", async () => {
+    vi.useFakeTimers();
+    const logs: string[] = [];
+    const entries = new Map<
+      string,
+      {
+        sessionId: string;
+        createdAt: string;
+        lastSubscriberLeftAt: number;
+      }
+    >();
+    const reap = vi.fn(() => entries.clear());
+    const reaper = createIdleSessionReaper({
+      sessionReapIntervalMs: 500,
+      sessionIdleTimeoutMs: 1,
+      isStopped: () => false,
+      getEntries: () => entries,
+      isAutoCloseCandidate: () => true,
+      onReap: reap,
+      writeLog: (line) => logs.push(line),
     });
 
-    count = 1;
-    controller.sync();
-    count = 0;
+    reaper.start();
+    reaper.start();
+    expect(vi.getTimerCount()).toBe(1);
+    expect(logs).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(500);
     expect(reap).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
 
-    count = 1;
-    controller.sync();
+    entries.set('idle', {
+      sessionId: 'idle',
+      createdAt: new Date().toISOString(),
+      lastSubscriberLeftAt: Date.now(),
+    });
     await vi.advanceTimersByTimeAsync(500);
     expect(reap).toHaveBeenCalledTimes(1);
+    expect(entries.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(reap).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    reaper.stop();
     expect(vi.getTimerCount()).toBe(0);
-    controller.stop();
+  });
+
+  it('does not start the private fallback again after stop', () => {
+    vi.useFakeTimers();
+    const reaper = createIdleSessionReaper({
+      sessionReapIntervalMs: 500,
+      sessionIdleTimeoutMs: 5_000,
+      isStopped: () => false,
+      getEntries: () => [],
+      isAutoCloseCandidate: () => true,
+      onReap: vi.fn(),
+      writeLog: () => {},
+    });
+    reaper.start();
+    expect(vi.getTimerCount()).toBe(1);
+    reaper.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    reaper.start();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('unrefs every armed interval so an idle daemon can still exit', () => {
@@ -535,17 +644,19 @@ describe('createSharedSessionReaper', () => {
 
       unref.mockClear();
       si.mockClear();
-      const controller = createBridgeSessionReaperController({
-        intervalMs: 1_000,
-        idleTimeoutMs: 5_000,
-        hasSessions: () => true,
-        reap: vi.fn(),
-        writeLine: () => {},
+      const privateReaper = createIdleSessionReaper({
+        sessionReapIntervalMs: 1_000,
+        sessionIdleTimeoutMs: 5_000,
+        isStopped: () => false,
+        getEntries: () => [],
+        isAutoCloseCandidate: () => true,
+        onReap: vi.fn(),
+        writeLog: () => {},
       });
-      controller.sync();
+      privateReaper.start();
       expect(si).toHaveBeenCalledTimes(1);
       expect(unref).toHaveBeenCalledTimes(1);
-      controller.stop();
+      privateReaper.stop();
     } finally {
       si.mockRestore();
       ci.mockRestore();

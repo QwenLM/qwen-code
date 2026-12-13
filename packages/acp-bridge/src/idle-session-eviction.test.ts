@@ -2310,6 +2310,73 @@ describe('maxSessions LRU idle session eviction', () => {
     }
   });
 
+  it('does not re-arm a private reaper when a close finishes after bridge teardown', async () => {
+    vi.useRealTimers();
+    const closeStarted = deferred<void>();
+    const closeFinish = deferred<void>();
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeStarted.resolve();
+          await closeFinish.promise;
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    let closing!: Promise<void>;
+    const kill = handle.channel.kill;
+    handle.channel.kill = async () => {
+      await closing;
+      return kill();
+    };
+    const liveReaperIntervals = new Set<unknown>();
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    const setIntervalSpy = vi
+      .spyOn(globalThis, 'setInterval')
+      .mockImplementation((handler, ms) => {
+        const timer = realSetInterval(handler, ms);
+        if (ms === 60_000) liveReaperIntervals.add(timer);
+        return timer;
+      });
+    const clearIntervalSpy = vi
+      .spyOn(globalThis, 'clearInterval')
+      .mockImplementation((timer) => {
+        liveReaperIntervals.delete(timer);
+        return realClearInterval(timer);
+      });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 1,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 60_000,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(liveReaperIntervals.size).toBe(1);
+      closing = bridge.closeSession(
+        session.sessionId,
+        { clientId: session.clientId },
+        { requireAgentClose: true },
+      );
+      await closeStarted.promise;
+      const shutdown = bridge.shutdown();
+      expect(liveReaperIntervals.size).toBe(0);
+
+      closeFinish.resolve();
+      await closing;
+      expect(liveReaperIntervals.size).toBe(0);
+      await shutdown;
+    } finally {
+      closeFinish.resolve();
+      await bridge.shutdown();
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+    }
+  });
+
   it('folds case in the lookup helper while enumerating ids exactly as registered', async () => {
     const handle = makeChannel({
       newSessionImpl: async () => ({ sessionId: 'ABC-Case-Fold' }),

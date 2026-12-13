@@ -27,6 +27,15 @@ export interface BridgeSessionReaperController {
   stop(): void;
 }
 
+function assertReaperIntervalMs(intervalMs: number): void {
+  if (intervalMs <= 0) return;
+  if (!Number.isFinite(intervalMs) || intervalMs > 2_147_483_647) {
+    throw new RangeError(
+      `session reaper intervalMs must be finite and <= 2147483647ms, got ${intervalMs}`,
+    );
+  }
+}
+
 export function createSharedSessionReaper(
   options: {
     writeLine?: (line: string) => void;
@@ -117,7 +126,16 @@ export function createSharedSessionReaper(
       clearInterval(timer);
     }
     currentIntervalMs = next.intervalMs;
-    timer = setInterval(tick, next.intervalMs);
+    const now = Date.now();
+    let delay = next.intervalMs;
+    for (const [participant, state] of active) {
+      // Rescaling must not restart a participant's elapsed wait.
+      delay = Math.min(
+        delay,
+        Math.max(0, participant.intervalMs - (now - state.lastTickAt)),
+      );
+    }
+    timer = setInterval(tick, delay);
     timer.unref?.();
     if (startingFromIdle) {
       writeLine(
@@ -133,6 +151,7 @@ export function createSharedSessionReaper(
       if (disposed || participant.intervalMs <= 0) {
         return () => {};
       }
+      assertReaperIntervalMs(participant.intervalMs);
       participants.add(participant);
       return () => {
         participants.delete(participant);
@@ -151,6 +170,7 @@ export function createSharedSessionReaper(
       ) {
         return;
       }
+      assertReaperIntervalMs(participant.intervalMs);
       if (!active.has(participant)) {
         active.set(participant, { lastTickAt: Date.now() });
         syncTimer();
@@ -183,10 +203,9 @@ export function createSharedSessionReaper(
 export function createBridgeSessionReaperController(opts: {
   intervalMs: number;
   idleTimeoutMs: number;
-  sharedReaper?: SharedSessionReaper;
+  sharedReaper: SharedSessionReaper;
   hasSessions: () => boolean;
   reap: () => void;
-  writeLine?: (line: string) => void;
 }): BridgeSessionReaperController {
   if (opts.intervalMs <= 0) {
     return {
@@ -195,77 +214,28 @@ export function createBridgeSessionReaperController(opts: {
     };
   }
 
-  if (opts.sharedReaper) {
-    const sharedReaper = opts.sharedReaper;
-    const participant: SessionReaperParticipant = {
-      intervalMs: opts.intervalMs,
-      idleTimeoutMs: opts.idleTimeoutMs,
-      hasSessions: opts.hasSessions,
-      reap: opts.reap,
-    };
-    let stopped = false;
-    const unregister = sharedReaper.register(participant);
-    return {
-      sync() {
-        if (stopped) return;
-        if (opts.hasSessions()) {
-          sharedReaper.notifyActive(participant);
-        } else {
-          sharedReaper.notifyIdle(participant);
-        }
-      },
-      stop() {
-        if (stopped) return;
-        stopped = true;
-        unregister();
-      },
-    };
-  }
-
-  const writeLine = opts.writeLine ?? writeStderrLine;
-  let localTimer: ReturnType<typeof setInterval> | undefined;
-  let stopped = false;
-
-  const stopLocal = (): void => {
-    if (localTimer !== undefined) {
-      clearInterval(localTimer);
-      localTimer = undefined;
-    }
+  const sharedReaper = opts.sharedReaper;
+  const participant: SessionReaperParticipant = {
+    intervalMs: opts.intervalMs,
+    idleTimeoutMs: opts.idleTimeoutMs,
+    hasSessions: opts.hasSessions,
+    reap: opts.reap,
   };
-
+  let stopped = false;
+  const unregister = sharedReaper.register(participant);
   return {
     sync() {
-      if (stopped || !opts.hasSessions()) {
-        stopLocal();
-        return;
+      if (stopped) return;
+      if (opts.hasSessions()) {
+        sharedReaper.notifyActive(participant);
+      } else {
+        sharedReaper.notifyIdle(participant);
       }
-      if (localTimer !== undefined) return;
-      writeLine(
-        `qwen serve: session reaper started ` +
-          `(interval ${opts.intervalMs}ms, ` +
-          `idle threshold ${opts.idleTimeoutMs}ms)`,
-      );
-      localTimer = setInterval(() => {
-        if (stopped || !opts.hasSessions()) {
-          stopLocal();
-          return;
-        }
-        try {
-          opts.reap();
-        } catch (error: unknown) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          writeLine(`qwen serve: session reaper failed: ${message}`);
-        }
-        if (!opts.hasSessions()) {
-          stopLocal();
-        }
-      }, opts.intervalMs);
-      localTimer.unref?.();
     },
     stop() {
+      if (stopped) return;
       stopped = true;
-      stopLocal();
+      unregister();
     },
   };
 }

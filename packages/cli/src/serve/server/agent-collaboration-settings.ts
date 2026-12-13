@@ -66,14 +66,20 @@ function globalSettingsFingerprint(): string | null {
   }
 }
 
+function trustedFoldersStatFingerprint(): string {
+  const path = getTrustedFoldersPath();
+  return `${path}=${statSig(path)}`;
+}
+
 function settingsFingerprint(
   workspaceCwd: string,
   globalFp: string | null,
+  trustedFoldersFingerprint: () => string,
 ): string | null {
   if (globalFp === null) return null;
   try {
     const paths = [
-      getTrustedFoldersPath(),
+      trustedFoldersFingerprint(),
       new Storage(workspaceCwd).getWorkspaceSettingsPath(),
     ];
     const ideTrust = ideContextStore.get()?.workspaceState?.isTrusted;
@@ -119,8 +125,16 @@ export function createAgentCollaborationSettingsReader(
   const cache = new Map<string, CachedSetting>();
   let cachedGlobal: CachedGlobalLayers | undefined;
 
-  const evaluate = (workspaceCwd: string, globalFp: string | null): boolean => {
-    const fingerprint = settingsFingerprint(workspaceCwd, globalFp);
+  const evaluate = (
+    workspaceCwd: string,
+    globalFp: string | null,
+    trustedFoldersFingerprint: () => string,
+  ): boolean => {
+    const fingerprint = settingsFingerprint(
+      workspaceCwd,
+      globalFp,
+      trustedFoldersFingerprint,
+    );
     if (fingerprint !== null) {
       const hit = cache.get(workspaceCwd);
       if (hit && hit.fingerprint === fingerprint) {
@@ -180,20 +194,28 @@ export function createAgentCollaborationSettingsReader(
 
   const readDirect = (workspaceCwd: string): boolean => {
     preResolveHomeEnvOverrides();
-    return evaluate(workspaceCwd, globalSettingsFingerprint());
+    return evaluate(
+      workspaceCwd,
+      globalSettingsFingerprint(),
+      trustedFoldersStatFingerprint,
+    );
   };
 
   return Object.assign(readDirect, {
     forPass: (): ((workspaceCwd: string) => boolean) => {
       let computed = false;
       let passGlobalFp: string | null = null;
+      let passTrustedFoldersFp: string | undefined;
       return (workspaceCwd: string): boolean => {
         if (!computed) {
           preResolveHomeEnvOverrides();
           passGlobalFp = globalSettingsFingerprint();
           computed = true;
         }
-        return evaluate(workspaceCwd, passGlobalFp);
+        return evaluate(workspaceCwd, passGlobalFp, () => {
+          passTrustedFoldersFp ??= trustedFoldersStatFingerprint();
+          return passTrustedFoldersFp;
+        });
       };
     },
   });
