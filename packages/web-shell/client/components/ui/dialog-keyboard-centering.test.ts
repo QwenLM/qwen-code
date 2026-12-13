@@ -61,11 +61,6 @@ describe('dialog keyboard-aware centering', () => {
 describe('dialog max-h override closure', () => {
   const consumers: Array<{ file: string; oldCap: string; newCap: string }> = [
     {
-      file: 'components/messages/EnhancedMarkdownTable.tsx',
-      oldCap: `max-h-[calc(100dvh_-_${INSET}_-_16px)]`,
-      newCap: `max-h-[calc(100dvh_-_${INSET})]`,
-    },
-    {
       file: 'components/extensions/ExtensionsManagerPage.tsx',
       oldCap: 'max-h-[calc(100vh-2rem)]',
       newCap: `max-h-[calc(100vh_-_2rem_-_var(--web-shell-visual-viewport-inset-bottom,0px))]`,

@@ -205,6 +205,13 @@
   gap: 12px;
 }
 
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .evidenceImage {
   display: block;
   max-width: 100%;
