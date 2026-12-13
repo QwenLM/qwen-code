@@ -2234,12 +2234,37 @@ button.livePendingSession:hover {
 }
 
 .detailedRow .sessionWorktreeBadge {
+  container-type: inline-size;
   order: 1;
   flex: 1 1 0;
   min-width: 0;
   padding: 0;
   overflow: hidden;
   background: none;
+}
+
+/* Clip from the start without reversing punctuation in the branch name. */
+.detailedRow .sessionWorktreeBadgeText {
+  direction: rtl;
+  text-align: left;
+}
+
+@container (max-width: 70px) {
+  .detailedRow .sessionWorktreeBadge > svg {
+    display: none;
+  }
+}
+
+@container (min-width: 100px) {
+  .sessionWorktreeBadgeText > bdi {
+    display: flex;
+  }
+
+  .branchTail {
+    direction: rtl;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .detailedRow time {

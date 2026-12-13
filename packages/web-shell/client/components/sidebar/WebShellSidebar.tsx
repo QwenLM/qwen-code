@@ -127,7 +127,7 @@ import {
   PopoverTrigger,
 } from '../ui/popover';
 import { formatDateTime } from '../../utils/formatDateTime';
-import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { relativeTimeLabels } from '../../utils/formatRelativeTime';
 import {
   BindSessionPrDialog,
   type BindSessionPrPayload,
@@ -7380,7 +7380,7 @@ export function WebShellSidebar({
       const details =
         detailed && !searchSnippet && !isEditing
           ? {
-              activity: formatRelativeTime(
+              activity: relativeTimeLabels(
                 session.updatedAt || session.createdAt || '',
                 t,
                 activityNow,
