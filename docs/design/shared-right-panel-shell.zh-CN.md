@@ -85,8 +85,11 @@ shell 的 Managed 消费者。Props：`reader`、`provider`、`capabilities?`、
 `onClose`、`restoreFocus?`、`floating?`。
 
 - 标签状态在组合模块内，按挂载的会话键控。S1 只注册一个标签贡献：工具结果。
-  打开具体条目时打开按该条目作用域的标签；头部入口打开「全部输出」标签。关闭
-  最后一个标签后面板停留在共享空态（Daemon 语义）；头部关闭按钮关闭面板。
+  打开具体条目时打开按该条目作用域的标签（带作用域后缀以区分多个已开条目）；
+  头部入口打开「全部输出」标签。每个已开标签的内容保持挂载（非活动标签隐藏），
+  切换标签不丢失分页与选中状态、不重发读取请求。关闭最后一个标签后面板停留在
+  共享空态（S1 Managed 刻意选择，方便用户直接从空态切换其它面板而无需重新打开；
+  Daemon 则关闭面板）；头部关闭按钮关闭面板并归还焦点。
 - 添加菜单与空态由已注册的贡献推导，未来切片新增贡献即自动获得菜单项与空态
   动作。
 - 布局对齐 Daemon：`useIsLargeScreen('(min-width: 1001px)')`（与 `App.tsx`
@@ -121,8 +124,11 @@ Outputs 按钮、工具调用的 `openResult(itemId)`。`outputTarget` 仍是开
 导出仍服务 `ManagedTaskPanel` 与 `ManagedArtifactLibraryPage`。宽任务面板打开
 期间页面传入 `floating`，右栏以覆盖层呈现而不加第四个 grid 列。
 
-`App.tsx` 无需改动：Daemon 接线不动，managed 模式经由 `ManagedSessionsPage`
-获得面板。
+`App.tsx` 仅导入 `RightPanelShell.tsx` 导出的两项共享抽屉类名常量
+（`RIGHT_PANEL_DRAWER_WIDTH_CLASSES` 与
+`RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES`），避免 Daemon 与 Managed 抽屉几何
+漂移；Daemon 接线、渲染类名与行为完全不变，managed 模式经由
+`ManagedSessionsPage` 获得面板。
 
 ## S3–S8 扩展契约
 
@@ -157,8 +163,9 @@ export interface ManagedRightPanelHost {
 门控输入必须加入列表 `useMemo` 的依赖。规则：
 
 - 按 capability/provider 字段门控，绝不按 `managedMode` 之类的宿主判断；不可用
-  的贡献不渲染标签、菜单项或空态动作。沿用现有惯例：可选 provider reader（如
-  `provider.toolResults`）加后端广告时的会话 capability 标志（如
+  的贡献不新增标签、菜单项或空态动作（贡献中途离开列表时退休已开标签由堆叠
+  S4 经 `visibleTabs` 承接，见「开放问题」）。沿用现有惯例：可选 provider
+  reader（如 `provider.toolResults`）加后端广告时的会话 capability 标志（如
   `capabilities.artifacts`）。
 - 标签 id 按 kind 命名空间化且会话作用域；组合模块按会话重挂载，贡献永远看不到
   别的会话的状态。
@@ -201,7 +208,8 @@ export interface ManagedRightPanelHost {
 - 新标签编排与对话框相似，S6 统一前可能分叉。缓解：共享展示导出与共享 i18n
   键；对话框仍是 S6 的参照。
 - Managed 的抽屉焦点/Escape 处理是重新实现的（Daemon 包装与 daemon 状态
-  纠缠）。缓解：镜像通用部分（IME 守卫、全屏收缩、焦点归还）并在 E2E 覆盖。
+  纠缠）。缓解：镜像通用部分（IME 守卫、全屏收缩、首次抽屉打开自动聚焦、仅
+  关闭时归还焦点）并在单测与移动 E2E 覆盖。
 
 ## 验证计划
 
@@ -230,9 +238,10 @@ export interface ManagedRightPanelHost {
 
 - Daemon 右栏渲染与行为完全一致（现有测试绿、DOM 不变）。
 - 两个 Managed 入口在共享容器打开工具结果：桌面停靠带标签条、移动抽屉；关闭
-  最后一个标签后出现空态；添加菜单可重新打开。
+  最后一个标签后出现空态；空态动作可重新打开。
 - 切会话绝不展示别的会话的标签或数据。
-- `ManagedToolResultPanel.tsx`、`App.tsx`、左栏零改动。
+- `ManagedToolResultPanel.tsx` 与左栏零改动；`App.tsx` 仅导入两项共享抽屉类名
+  常量，输出完全一致。
 - 双语设计文档与 E2E 报告随 PR 提交。
 
 ## 开放问题

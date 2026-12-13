@@ -87,12 +87,9 @@ function makeSummary(
   };
 }
 
-function makeTranscript(sessionId = 's1'): ManagedAgentSessionTranscript {
+function makeTranscript(): ManagedAgentSessionTranscript {
   return {
-    sessionId,
     events: [],
-    hasOlder: false,
-    nextBeforeEventId: undefined,
     lastEventId: 0,
   };
 }
@@ -128,7 +125,7 @@ function makeProvider(): ManagedAgentProvider {
       hasMore: false,
     }),
     getSession: vi.fn().mockResolvedValue(session),
-    getTranscript: vi.fn().mockResolvedValue(makeTranscript('s1')),
+    getTranscript: vi.fn().mockResolvedValue(makeTranscript()),
     subscribeEvents: vi.fn().mockReturnValue(() => {}),
     createSession: vi.fn(),
     submitPrompt: vi.fn(),
@@ -244,7 +241,9 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(grid.style.gridTemplateColumns).toContain('360px');
     expect(grid.style.gridTemplateColumns).not.toContain('minmax(320px,420px)');
 
-    // Closing the task panel hands the dock column back to the right panel.
+    // Closing the task panel hands the dock column back to the right panel
+    // without stealing focus from the tasks button back to the sessions nav.
+    tasksButton!.focus();
     await act(async () => {
       tasksButton!.click();
       await flush();
@@ -255,6 +254,165 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(restoredAside).toBeTruthy();
     expect(restoredAside?.className).not.toContain('panelDrawer');
     expect(grid.style.gridTemplateColumns).toContain('minmax(320px,420px)');
+    expect(document.activeElement).toBe(tasksButton);
+  });
+
+  it('keeps the right panel docked when the task panel is a narrow dialog (wideTasks is false)', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 1050,
+      height: 900,
+      top: 0,
+      left: 0,
+      bottom: 900,
+      right: 1050,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const provider = makeProvider();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    await act(async () => {
+      buttonByText('Outputs')!.click();
+      await flush();
+    });
+    await act(async () => {
+      buttonByText('Session tasks')!.click();
+      await flush();
+    });
+    const aside = document.body.querySelector(
+      'aside[aria-label="Right panel"]',
+    );
+    expect(aside).toBeTruthy();
+    expect(aside?.className).not.toContain('panelDrawer');
+    const grid = aside!.parentElement as HTMLElement;
+    expect(grid.style.gridTemplateColumns).toContain('minmax(320px,420px)');
+  });
+
+  it('omits inline dock grid columns below the 1001px dock breakpoint and restores drawer focus to the opener', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    );
+    const provider = makeProvider();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const openItem1 = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-item-1"]',
+    )!;
+    openItem1.focus();
+    await act(async () => {
+      openItem1.click();
+      await flush();
+    });
+
+    const aside = document.body.querySelector(
+      'aside[aria-label="Right panel"]',
+    );
+    expect(aside?.className).toContain('panelDrawer');
+    const grid = container.querySelector('div.grid') as HTMLElement;
+    expect(grid.style.gridTemplateColumns).toBe('');
+
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await flush();
+    });
+    expect(document.activeElement).toBe(openItem1);
+  });
+
+  it('preserves open tabs across transient interactive dips', async () => {
+    const provider = makeProvider();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+            interactive
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-item-1"]')!
+        .click();
+      await flush();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-item-2"]')!
+        .click();
+      await flush();
+    });
+    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(2);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+            interactive={false}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+            interactive
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(2);
   });
 
   it('re-focuses and reopens the same tool-result item when triggered again on a mounted panel', async () => {
@@ -312,13 +470,11 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     ).toBeTruthy();
 
     // Closing item-1 and re-clicking item-1 reopens its tab.
-    const closeButtons = [
-      ...document.body.querySelectorAll<HTMLButtonElement>(
-        'button[aria-label="Close Outputs"]',
-      ),
-    ];
+    const closeItem1 = document.body.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close Outputs · item-1"]',
+    )!;
     await act(async () => {
-      closeButtons[0]!.click();
+      closeItem1.click();
       await flush();
     });
     expect(document.body.querySelectorAll('[role="tab"]').length).toBe(1);

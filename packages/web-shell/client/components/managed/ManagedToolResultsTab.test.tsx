@@ -112,7 +112,7 @@ describe('ManagedToolResultsTab', () => {
     ).toBeTruthy();
   });
 
-  it('appends the next page and keeps the selection', async () => {
+  it('appends the next page, deduplicates overlapping artifact ids, and keeps the selection', async () => {
     const second = { ...artifact, id: 'artifact-2', byte_length: 6 };
     vi.mocked(reader.listArtifacts)
       .mockResolvedValueOnce({
@@ -121,6 +121,40 @@ describe('ManagedToolResultsTab', () => {
         nextCursor: 'page-2',
       })
       .mockResolvedValueOnce({
+        data: [
+          { artifact, access: { can_read_content: true } },
+          { artifact: second, access: { can_read_content: true } },
+        ],
+        hasMore: false,
+        nextCursor: null,
+      });
+    await render();
+    await click('Load more');
+    const artifactButtons = [
+      ...document.body.querySelectorAll('button[aria-pressed]'),
+    ];
+    expect(artifactButtons.map((node) => node.textContent)).toEqual([
+      'stdout · 5 B',
+      'stdout · 6 B',
+    ]);
+    expect(
+      document.body.querySelectorAll('button[aria-pressed="true"]').length,
+    ).toBe(1);
+    expect(
+      document.body.querySelector('button[aria-pressed="true"]')?.textContent,
+    ).toBe('stdout · 5 B');
+  });
+
+  it('keeps loaded artifacts and retries the failed cursor when loading the next page rejects', async () => {
+    const second = { ...artifact, id: 'artifact-2', byte_length: 6 };
+    vi.mocked(reader.listArtifacts)
+      .mockResolvedValueOnce({
+        data: [{ artifact, access: { can_read_content: true } }],
+        hasMore: true,
+        nextCursor: 'page-2',
+      })
+      .mockRejectedValueOnce(new Error('page 2 failed'))
+      .mockResolvedValueOnce({
         data: [{ artifact: second, access: { can_read_content: true } }],
         hasMore: false,
         nextCursor: null,
@@ -128,10 +162,15 @@ describe('ManagedToolResultsTab', () => {
     await render();
     await click('Load more');
     expect(document.body.textContent).toContain('stdout · 5 B');
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(
+      'page 2 failed',
+    );
+    await click('Load more');
     expect(document.body.textContent).toContain('stdout · 6 B');
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
     expect(
-      document.body.querySelector('button[aria-pressed="true"]')?.textContent,
-    ).toBe('stdout · 5 B');
+      vi.mocked(reader.listArtifacts).mock.calls.map((call) => call[1]?.cursor),
+    ).toEqual([undefined, 'page-2', 'page-2']);
   });
 
   it('refreshes the current scope', async () => {

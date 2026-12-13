@@ -105,9 +105,14 @@ The Managed consumer of the shell. Props: `reader`, `provider`,
 
 - Tab state lives in the composition, keyed by the mounted session. S1
   registers exactly one tab contribution: tool results. Opening a specific
-  item opens a tab scoped to that item; the header entry opens the
-  all-outputs tab. Closing the last tab leaves the panel open on the shared
-  empty state (Daemon semantics); the header close button closes the panel.
+  item opens a tab scoped to that item (labelled with its scope suffix so
+  multiple open scopes remain distinguishable); the header entry opens the
+  all-outputs tab. Each open tab's content stays mounted (hidden while
+  inactive) so switching tabs preserves pagination and selection without
+  re-fetching. Closing the last tab leaves the panel open on the shared
+  empty state (a deliberate S1 Managed choice so the user can pick another
+  panel from the empty state without reopening; Daemon closes the panel
+  instead); the header close button closes the panel and restores focus.
 - The add menu and empty state are derived from the registered contributions,
   so a future slice adding a contribution automatically gets its menu entry
   and empty action.
@@ -155,8 +160,12 @@ removed from this page; the component file stays for S6 and its
 passes `floating`, so the right panel overlays instead of adding a fourth
 grid column.
 
-`App.tsx` needs no change: Daemon wiring is untouched, and managed mode gets
-the panel through `ManagedSessionsPage`.
+`App.tsx` only imports the two shared drawer class constants
+(`RIGHT_PANEL_DRAWER_WIDTH_CLASSES` and
+`RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES`) from `RightPanelShell.tsx` so Daemon
+and Managed drawer geometry cannot drift; Daemon wiring, rendered classes, and
+behavior are unchanged, and managed mode gets the panel through
+`ManagedSessionsPage`.
 
 ## Extension contract for S3–S8
 
@@ -192,10 +201,12 @@ list, e.g. `...(provider.trajectory ? [trajectoryContribution] : [])` or
 and any gating input must join the list's `useMemo` dependencies. Rules:
 
 - Gate on capabilities/provider fields, never on `managedMode`-style host
-  checks; an unavailable contribution renders no tab, menu entry, or empty
-  action. Follow the existing convention: an optional provider reader (like
-  `provider.toolResults`) plus the session capability flag when the backend
-  advertises one (like `capabilities.artifacts`).
+  checks; an unavailable contribution adds no new tab, menu entry, or empty
+  action (retiring an already-open tab when a contribution leaves the list
+  mid-session lands in stacked S4 via `visibleTabs`, as noted under Open
+  questions). Follow the existing convention: an optional provider reader
+  (like `provider.toolResults`) plus the session capability flag when the
+  backend advertises one (like `capabilities.artifacts`).
 - Tab ids are namespaced by kind and session-scoped; the composition remounts
   per session, so contributions never see another session's state.
 - Contributions must not call daemon APIs or import daemon React SDK hooks;
@@ -252,7 +263,8 @@ and any gating input must join the list's `useMemo` dependencies. Rules:
   i18n keys; the dialog remains the reference for S6.
 - Drawer focus/Escape handling is re-implemented for Managed (the Daemon
   wrapper is entangled with daemon state). Mitigation: mirror the generic
-  parts (IME guard, fullscreen shrink, focus restore) and cover them in E2E.
+  parts (IME guard, fullscreen shrink, genuine-open autofocus, close-only
+  focus restore) and cover them in unit tests and mobile E2E.
 
 ## Validation plan
 
@@ -287,9 +299,10 @@ change):
   DOM unchanged).
 - Both Managed entries open tool results in the shared container: docked with
   a tab strip on desktop, drawer on mobile; empty state after closing the last
-  tab; add menu reopens it.
+  tab; the empty-state action reopens it.
 - Switching sessions never shows another session's tabs or data.
-- `ManagedToolResultPanel.tsx`, `App.tsx`, and the left sidebar are untouched.
+- `ManagedToolResultPanel.tsx` and the left sidebar are untouched; `App.tsx`
+  only imports the two shared drawer class constants with identical output.
 - Bilingual design doc and E2E report accompany the PR.
 
 ## Open questions

@@ -725,20 +725,31 @@ function ManagedSessionsContent({
   });
   const [pendingRestoreFailed, setPendingRestoreFailed] = useState(false);
   const outputRequestSeq = useRef(0);
+  const outputTriggerRef = useRef<HTMLElement | null>(null);
+  const captureOutputTrigger = useCallback(() => {
+    const activeEl = getShadowAwareActiveElement(pageRef.current);
+    outputTriggerRef.current =
+      activeEl instanceof HTMLElement ? activeEl : null;
+  }, []);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
     requestId: number;
   }>();
-  useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
+  useEffect(() => {
+    setOutputTarget(undefined);
+    outputTriggerRef.current = null;
+  }, [provider, sessionId]);
   useEffect(() => {
     if (detail.summary && !detail.summary.capabilities.artifacts)
       setOutputTarget(undefined);
   }, [detail.summary]);
   const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  // Keep the right panel mounted across transient `interactive` dips (opening
+  // a side panel or view switch), mirroring ManagedTerminalPanel so opened
+  // tabs survive; `interactive` is forwarded to close any portaled drawer.
   const outputPanelVisible = Boolean(
-    interactive &&
-      outputTarget &&
+    outputTarget &&
       outputTarget.sessionId === sessionId &&
       sessionId &&
       (!summary || summary.capabilities.artifacts) &&
@@ -774,14 +785,15 @@ function ManagedSessionsContent({
   }, [provider, sessionId, clientId, t]);
   const openResult = useCallback(
     (itemId: string) => {
-      if (sessionId)
-        setOutputTarget({
-          sessionId,
-          itemId,
-          requestId: ++outputRequestSeq.current,
-        });
+      if (!sessionId) return;
+      captureOutputTrigger();
+      setOutputTarget({
+        sessionId,
+        itemId,
+        requestId: ++outputRequestSeq.current,
+      });
     },
-    [sessionId],
+    [captureOutputTrigger, sessionId],
   );
   const pendingKey = `qwen-managed-pending:${provider.storageKey}:${clientId}${hostSessionOnly ? `:host:${sessionId ?? ''}` : ''}`;
   const [pending, setPending] = useState<PendingPrompt | undefined>(() =>
@@ -2761,16 +2773,17 @@ function ManagedSessionsContent({
                 rightPanelAvailable={Boolean(
                   summary.capabilities.artifacts && provider.toolResults,
                 )}
-                onToggleRightPanel={() =>
-                  setOutputTarget(
-                    outputTarget
-                      ? undefined
-                      : {
-                          sessionId: summary.sessionId,
-                          requestId: ++outputRequestSeq.current,
-                        },
-                  )
-                }
+                onToggleRightPanel={() => {
+                  if (outputTarget) {
+                    setOutputTarget(undefined);
+                    return;
+                  }
+                  captureOutputTrigger();
+                  setOutputTarget({
+                    sessionId: summary.sessionId,
+                    requestId: ++outputRequestSeq.current,
+                  });
+                }}
               />
             </div>
           )}
@@ -2837,12 +2850,13 @@ function ManagedSessionsContent({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() =>
+                  onClick={() => {
+                    captureOutputTrigger();
                     setOutputTarget({
                       sessionId: summary.sessionId,
                       requestId: ++outputRequestSeq.current,
-                    })
-                  }
+                    });
+                  }}
                 >
                   {t('managed.result.outputs')}
                 </Button>
@@ -3824,11 +3838,9 @@ function ManagedSessionsContent({
             }}
           />
         )}
-        {interactive &&
+        {outputPanelVisible &&
           outputTarget &&
-          outputTarget.sessionId === sessionId &&
           sessionId &&
-          (!summary || summary.capabilities.artifacts) &&
           provider.toolResults && (
             <ManagedRightPanel
               key={sessionId}
@@ -3842,9 +3854,13 @@ function ManagedSessionsContent({
               openRequestId={outputTarget.requestId}
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
-              restoreFocus={() =>
-                (sessionsNavRef.current ?? pageRef.current)?.focus()
-              }
+              interactive={interactive}
+              restoreFocus={() => {
+                const trigger = outputTriggerRef.current;
+                outputTriggerRef.current = null;
+                if (trigger?.isConnected) trigger.focus();
+                else (sessionsNavRef.current ?? pageRef.current)?.focus();
+              }}
             />
           )}
         {/* Keep the panel mounted while the user has it open, independent of

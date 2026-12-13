@@ -11,8 +11,8 @@ import {
   PlusIcon,
   ShrinkIcon,
 } from 'lucide-react';
-import { Fragment, type ReactNode } from 'react';
-import { useI18n } from '../../i18n';
+import { Fragment, useId, useRef, type ReactNode } from 'react';
+import { languageDirection, useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import {
   DropdownMenu,
@@ -31,6 +31,16 @@ import styles from '../artifacts/ArtifactPanel.module.css';
  * daemon hooks so the standalone Managed entry can render it without daemon
  * context.
  */
+
+/**
+ * Shared drawer geometry utilities for both Daemon (App.tsx) and Managed
+ * (ManagedRightPanel.tsx). Lives on a Tailwind-scanned client source path so
+ * the `data-[vaul-drawer-direction=…]` rules are emitted once for both surfaces.
+ */
+export const RIGHT_PANEL_DRAWER_WIDTH_CLASSES =
+  'shadow-2xl data-[vaul-drawer-direction=right]:w-[min(520px,calc(100vw-16px))] data-[vaul-drawer-direction=right]:sm:max-w-[520px] data-[vaul-drawer-direction=left]:w-[min(520px,calc(100vw-16px))] data-[vaul-drawer-direction=left]:sm:max-w-[520px]';
+export const RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES =
+  'data-[vaul-drawer-direction=right]:w-full data-[vaul-drawer-direction=right]:sm:max-w-none data-[vaul-drawer-direction=right]:rounded-none data-[vaul-drawer-direction=right]:border-0 data-[vaul-drawer-direction=right]:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=right]:pr-[env(safe-area-inset-right)] data-[vaul-drawer-direction=right]:pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=right]:pl-[env(safe-area-inset-left)] data-[vaul-drawer-direction=left]:w-full data-[vaul-drawer-direction=left]:sm:max-w-none data-[vaul-drawer-direction=left]:rounded-none data-[vaul-drawer-direction=left]:border-0 data-[vaul-drawer-direction=left]:pt-[env(safe-area-inset-top)] data-[vaul-drawer-direction=left]:pr-[env(safe-area-inset-right)] data-[vaul-drawer-direction=left]:pb-[env(safe-area-inset-bottom)] data-[vaul-drawer-direction=left]:pl-[env(safe-area-inset-left)]';
 
 export interface RightPanelTabDescriptor {
   id: string;
@@ -86,6 +96,12 @@ export interface RightPanelShellProps {
   variant?: 'docked' | 'drawer';
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  /**
+   * Opt in to complete WAI-ARIA tabs semantics (roving tabIndex, Arrow/Home/End
+   * navigation, aria-controls, role="tabpanel"). Off by default so the Daemon
+   * ArtifactPanel DOM stays byte-identical to main.
+   */
+  tabpanelAccessibility?: boolean;
   onClose: () => void;
   children?: ReactNode;
 }
@@ -125,12 +141,52 @@ export function RightPanelShell({
   variant = 'docked',
   fullscreen = false,
   onToggleFullscreen,
+  tabpanelAccessibility = false,
   onClose,
   children,
 }: RightPanelShellProps) {
-  const { t } = useI18n();
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const { language, t } = useI18n();
+  const idPrefix = useId();
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeIndex = Math.max(
+    0,
+    tabs.findIndex((tab) => tab.id === activeTabId),
+  );
+  const activeTab = tabs[activeIndex];
   const showAddMenu = Boolean(activeTab) && menuEntries.length > 0;
+  const panelId = tabpanelAccessibility ? `${idPrefix}-panel` : undefined;
+  const activeTabDomId =
+    tabpanelAccessibility && activeTab
+      ? `${idPrefix}-tab-${activeIndex}`
+      : undefined;
+
+  const handleTabKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (!tabpanelAccessibility || tabs.length < 2) return;
+    const isRtl = languageDirection(language) === 'rtl';
+    let nextIndex: number | undefined;
+    if (event.key === 'ArrowRight') {
+      nextIndex = isRtl
+        ? (index - 1 + tabs.length) % tabs.length
+        : (index + 1) % tabs.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = isRtl
+        ? (index + 1) % tabs.length
+        : (index - 1 + tabs.length) % tabs.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = tabs.length - 1;
+    }
+    if (nextIndex === undefined || nextIndex === index) return;
+    event.preventDefault();
+    const target = tabs[nextIndex];
+    if (!target) return;
+    onSelectTab(target.id);
+    tabRefs.current[nextIndex]?.focus();
+  };
 
   return (
     <aside
@@ -149,56 +205,73 @@ export function RightPanelShell({
             role="tablist"
             aria-label={t('common.rightPanel')}
           >
-            {tabs.map((tab) => (
-              <div
-                key={tab.id}
-                className={[
-                  styles.tabItem,
-                  tab.id === activeTab?.id ? styles.tabActive : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab.id === activeTab?.id}
-                  className={styles.tab}
-                  onClick={() => onSelectTab(tab.id)}
-                  onMouseEnter={(event) =>
-                    measureSessionTitleScroll(event.currentTarget)
-                  }
-                  onFocus={(event) =>
-                    measureSessionTitleScroll(event.currentTarget)
-                  }
-                  title={tab.title}
+            {tabs.map((tab, index) => {
+              const isActive = tab.id === activeTab?.id;
+              return (
+                <div
+                  key={tab.id}
+                  className={[styles.tabItem, isActive ? styles.tabActive : '']
+                    .filter(Boolean)
+                    .join(' ')}
                 >
-                  {tab.icon && (
-                    <span
-                      className={`${styles.tabIcon} ${tab.iconClassName ?? ''}`}
-                      aria-hidden="true"
-                    >
-                      {tab.icon}
-                    </span>
-                  )}
-                  <span
-                    className={styles.tabTitle}
-                    data-web-shell-session-title
+                  <button
+                    ref={(node) => {
+                      tabRefs.current[index] = node;
+                    }}
+                    type="button"
+                    role="tab"
+                    id={
+                      tabpanelAccessibility
+                        ? `${idPrefix}-tab-${index}`
+                        : undefined
+                    }
+                    aria-controls={panelId}
+                    tabIndex={
+                      tabpanelAccessibility ? (isActive ? 0 : -1) : undefined
+                    }
+                    aria-selected={isActive}
+                    className={styles.tab}
+                    onClick={() => onSelectTab(tab.id)}
+                    onKeyDown={
+                      tabpanelAccessibility
+                        ? (event) => handleTabKeyDown(event, index)
+                        : undefined
+                    }
+                    onMouseEnter={(event) =>
+                      measureSessionTitleScroll(event.currentTarget)
+                    }
+                    onFocus={(event) =>
+                      measureSessionTitleScroll(event.currentTarget)
+                    }
+                    title={tab.title}
                   >
-                    <span className={styles.tabTitleInner}>{tab.title}</span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={styles.tabCloseButton}
-                  onClick={() => onCloseTab(tab.id)}
-                  aria-label={t('artifact.closeTab', { title: tab.title })}
-                  title={t('artifact.closeTabTitle')}
-                >
-                  <CloseIcon />
-                </button>
-              </div>
-            ))}
+                    {tab.icon && (
+                      <span
+                        className={`${styles.tabIcon} ${tab.iconClassName ?? ''}`}
+                        aria-hidden="true"
+                      >
+                        {tab.icon}
+                      </span>
+                    )}
+                    <span
+                      className={styles.tabTitle}
+                      data-web-shell-session-title
+                    >
+                      <span className={styles.tabTitleInner}>{tab.title}</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.tabCloseButton}
+                    onClick={() => onCloseTab(tab.id)}
+                    aria-label={t('artifact.closeTab', { title: tab.title })}
+                    title={t('artifact.closeTabTitle')}
+                  >
+                    <CloseIcon />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
         <div className={styles.headerActions}>
@@ -278,7 +351,12 @@ export function RightPanelShell({
           {explain}
         </div>
       )}
-      <div className={`${styles.body} ${bodyClassName ?? ''}`.trim()}>
+      <div
+        id={activeTab ? panelId : undefined}
+        role={tabpanelAccessibility && activeTab ? 'tabpanel' : undefined}
+        aria-labelledby={activeTab ? activeTabDomId : undefined}
+        className={`${styles.body} ${bodyClassName ?? ''}`.trim()}
+      >
         {tabs.length === 0 ? (
           restoring ? (
             <div

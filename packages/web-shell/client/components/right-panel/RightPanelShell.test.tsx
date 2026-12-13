@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import styles from '../artifacts/ArtifactPanel.module.css';
 import { RightPanelShell, type RightPanelShellProps } from './RightPanelShell';
 
 describe('RightPanelShell', () => {
@@ -62,7 +63,9 @@ describe('RightPanelShell', () => {
 
   it('renders the tab strip and routes selection and close', async () => {
     await render();
-    const tabs = [...document.body.querySelectorAll('[role="tab"]')];
+    const tabs = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ];
     expect(tabs.map((tab) => tab.textContent)).toEqual([
       'First tab',
       'Second tab',
@@ -112,7 +115,9 @@ describe('RightPanelShell', () => {
       );
       await flush();
     });
-    const items = [...document.body.querySelectorAll('[role="menuitem"]')];
+    const items = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ];
     expect(items.map((item) => item.textContent)).toEqual(['Open A', 'Open B']);
     expect(items[1]?.getAttribute('data-disabled')).toBe('');
     await act(async () => {
@@ -242,5 +247,83 @@ describe('RightPanelShell', () => {
     expect(aside.style.flexBasis).toBe('480px');
     await render({ panelWidth: 480, fullscreen: true });
     expect(document.body.querySelector('aside')!.style.width).toBe('');
+  });
+
+  it('applies bodyClassName, iconClassName, and active-tab wrapper styling', async () => {
+    await render({
+      tabs: [
+        {
+          id: 'tab-1',
+          title: 'First tab',
+          icon: <svg />,
+          iconClassName: 'custom-icon-cls',
+        },
+        { id: 'tab-2', title: 'Second tab' },
+      ],
+      activeTabId: 'tab-2',
+      bodyClassName: 'custom-body-cls',
+    });
+    const tabs = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ];
+    expect(tabs[0]?.parentElement?.classList.contains(styles.tabActive)).toBe(
+      false,
+    );
+    expect(tabs[1]?.parentElement?.classList.contains(styles.tabActive)).toBe(
+      true,
+    );
+    const iconSpan = tabs[0]?.querySelector('span');
+    expect(iconSpan?.className).toContain('custom-icon-cls');
+    const body = document.body.querySelector(
+      '[data-testid="tab-content"]',
+    )?.parentElement;
+    expect(body?.className).toContain('custom-body-cls');
+    expect(buttonByName('Fullscreen')).toBeUndefined();
+    expect(buttonByName('Exit fullscreen')).toBeUndefined();
+    expect(document.body.querySelector('[role="tabpanel"]')).toBeNull();
+  });
+
+  it('omits the tablist when tabs are empty', async () => {
+    await render({ tabs: [], activeTabId: null });
+    expect(document.body.querySelector('[role="tablist"]')).toBeNull();
+  });
+
+  it('supports WAI-ARIA tabpanel semantics and arrow-key navigation when opted in', async () => {
+    await render({
+      activeTabId: 'tab-1',
+      tabpanelAccessibility: true,
+    });
+    const tabs = [
+      ...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ];
+    expect(tabs[0]?.tabIndex).toBe(0);
+    expect(tabs[1]?.tabIndex).toBe(-1);
+    const panel = document.body.querySelector('[role="tabpanel"]');
+    expect(panel).toBeTruthy();
+    expect(panel?.id).toBeTruthy();
+    expect(tabs[0]?.getAttribute('aria-controls')).toBe(panel?.id);
+    expect(panel?.getAttribute('aria-labelledby')).toBe(tabs[0]?.id);
+
+    await act(async () => {
+      tabs[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+      await flush();
+    });
+    expect(onSelectTab).toHaveBeenCalledWith('tab-2');
+    await act(async () => {
+      tabs[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'End', bubbles: true }),
+      );
+      await flush();
+    });
+    expect(onSelectTab).toHaveBeenCalledWith('tab-2');
+    await act(async () => {
+      tabs[1]!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+      );
+      await flush();
+    });
+    expect(onSelectTab).toHaveBeenCalledWith('tab-1');
   });
 });
