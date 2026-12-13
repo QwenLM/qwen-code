@@ -510,6 +510,7 @@ describe.skipIf(!hasLocalScanner)(
       const absentId = 'aaaaaaaa-9999-4999-8999-999999999999';
       const emptyId = 'bbbbbbbb-9999-4999-8999-999999999999';
       const overId = 'cccccccc-9999-4999-8999-999999999999';
+      const probeId = 'dddddddd-9999-4999-8999-999999999999';
       // Candidates are ordered by descending mtime, so the plain prompts must be
       // the oldest entries: only then are they examined after the at-cap heads
       // have spent the whole directory budget, which is this case's premise.
@@ -532,6 +533,17 @@ describe.skipIf(!hasLocalScanner)(
           baseMtime + 10 + i,
         );
       }
+      // At the per-entry cap, so only a failed reserve can demote it. Its mtime
+      // sits between the heads and the plain prompts, which makes "the budget is
+      // spent" an assertion rather than an assumption about fillerCount.
+      write(
+        probeId,
+        {
+          displayText: 'z'.repeat(capBytes - annotationBytes),
+          inputAnnotations: annotations,
+        },
+        baseMtime + 5,
+      );
       write(
         overId,
         {
@@ -545,7 +557,8 @@ describe.skipIf(!hasLocalScanner)(
       const byName = new Map(
         native?.entries.map((entry) => [entry.name, entry]),
       );
-      expect(native?.entries).toHaveLength(fillerCount + 3);
+      expect(native?.entries).toHaveLength(fillerCount + 4);
+      expect(byName.get(`${probeId}.jsonl`)?.status).toBe('fallback');
       for (const [sessionId, text] of [
         [absentId, 'PLAIN_ABSENT_KEY'],
         [emptyId, 'PLAIN_EMPTY_ARRAY'],
