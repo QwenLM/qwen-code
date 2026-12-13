@@ -172,6 +172,24 @@ describe('createWorkspaceProvidersStatusProvider', () => {
             key === getModelPreferenceKey('openai', 'shared', implicit),
         )?.contextLimit,
       ).toBe(200000);
+      const status = await createWorkspaceProvidersStatusProvider({
+        env: {
+          OPENAI_API_KEY: 'test-key',
+          ...(proxy ? { OPENAI_BASE_URL: proxy } : {}),
+        },
+      })(workspace, false);
+      const models = status.providers
+        .filter(({ authType }) => authType === 'openai')
+        .flatMap((provider) => provider.models);
+      expect(new Set(models.map((model) => model.preferenceKey))).toEqual(
+        new Set(rows.map(({ key }) => key)),
+      );
+      expect(
+        models.find(({ baseModelId }) => baseModelId === 'another'),
+      ).toMatchObject({
+        baseUrl: 'https://api.openai.com/v1',
+        endpointHost: new URL(implicit).host,
+      });
     },
   );
 
@@ -197,35 +215,66 @@ describe('createWorkspaceProvidersStatusProvider', () => {
 
   it('keeps current route metadata when an implicit endpoint matches an explicit one', async () => {
     const baseUrl = 'https://proxy.example/v1';
-    await writeUserSettings({
+    const explicit = {
+      id: 'shared',
+      name: 'Selected route',
+      baseUrl,
+      generationConfig: { contextWindowSize: 128000 },
+    };
+    const settings = {
       $version: 4,
       security: { auth: { selectedType: 'openai' } },
       model: { name: 'shared', baseUrl },
       modelProviders: {
         openai: [
           { id: 'shared', generationConfig: { contextWindowSize: 200000 } },
-          {
-            id: 'shared',
-            name: 'Selected route',
-            baseUrl,
-            generationConfig: { contextWindowSize: 128000 },
-          },
+          explicit,
         ],
       },
-    });
+    };
+    await writeUserSettings(settings);
+    const env = { OPENAI_BASE_URL: baseUrl };
     const rows = listWorkspacePreferenceModels(
       workspace,
       loadSettings(workspace, { skipLoadEnvironment: true }),
-      { OPENAI_BASE_URL: baseUrl },
+      env,
     ).filter(({ authType }) => authType === 'openai');
+    const provider = createWorkspaceProvidersStatusProvider({ env });
+    const status = await provider(workspace, false);
+    const models = status.providers.find(
+      ({ authType }) => authType === 'openai',
+    )?.models;
+    const selected = models?.find(({ name }) => name === 'Selected route');
+    const implicit = models?.find(({ name }) => name !== 'Selected route');
+    expect(selected?.modelId).toBeDefined();
+    expect(implicit?.preferenceKey).toBe(selected?.preferenceKey);
+    expect(implicit?.registryRouteKey).toBe(
+      getModelPreferenceKey('openai', 'shared', undefined),
+    );
     expect(rows).toEqual([
       expect.objectContaining({
         key: getModelPreferenceKey('openai', 'shared', baseUrl),
+        providerModelId: selected?.modelId,
+        registryRouteKey: selected?.registryRouteKey,
         name: 'Selected route',
         isCurrent: true,
         contextLimit: 128000,
       }),
     ]);
+
+    await writeUserSettings({
+      ...settings,
+      modelProviders: { openai: [explicit] },
+    });
+    const afterDelete = await provider(workspace, false);
+    const [remaining] = afterDelete.providers.find(
+      ({ authType }) => authType === 'openai',
+    )!.models;
+    expect(remaining.modelId).not.toBe(selected?.modelId);
+    expect(remaining).toMatchObject({
+      preferenceKey: selected?.preferenceKey,
+      registryRouteKey: getModelPreferenceKey('openai', 'shared', baseUrl),
+    });
   });
 
   it('keys an unregistered current model by its effective endpoint', async () => {
