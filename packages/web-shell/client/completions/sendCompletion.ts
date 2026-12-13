@@ -1,9 +1,13 @@
-import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import type {
   SlashArgumentCompleter,
   SlashCommandCompletionResult,
 } from './slashCompletion';
 import {
+  getSendWorkspace,
   resolveSendWorkspace,
   SEND_COMMAND_OPTIONS,
 } from '../utils/sendCommand';
@@ -57,6 +61,35 @@ export function sendWorkspaceChoices(
       };
     }),
   );
+}
+
+export function resolveSendCompletionCwd(
+  text: string,
+  workspaces: readonly DaemonWorkspaceCapability[],
+  callerCwd: string | null | undefined,
+  lockedCwd?: string,
+): string | undefined {
+  if (!/^\/send\s/.test(text)) return undefined;
+  const named = getSendWorkspace(text.slice('/send'.length));
+  if (named === null) return undefined;
+  const cwd = named ? resolveSendWorkspace(workspaces, named) : callerCwd;
+  if (!cwd || (lockedCwd && cwd !== lockedCwd)) return undefined;
+  return cwd === callerCwd || workspaces.some((entry) => entry.cwd === cwd)
+    ? cwd
+    : undefined;
+}
+
+export function sendSessionChoices(
+  sessions: readonly DaemonSessionSummary[] | undefined,
+  callerSessionId: string | null | undefined,
+): SendCompletionChoice[] | undefined {
+  return sessions
+    ?.filter((session) => session.sessionId !== callerSessionId)
+    .map(({ sessionId, displayName }) => ({
+      value: sessionId,
+      label: displayName?.trim() || sessionId.slice(0, 8),
+      detail: sessionId.slice(0, 8),
+    }));
 }
 
 const TOKEN = /"[^"]*"?|'[^']*'?|\S+/g;

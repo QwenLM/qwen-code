@@ -125,6 +125,15 @@ describe('linked follow-up ownership', () => {
     expect(launcher.listOutgoing('caller')).toMatchObject([
       { status: 'completed', waitingForInput: false },
     ]);
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: [taskId], timeoutMs: 0 },
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({
+      tasks: [{ taskId, status: 'unavailable' }],
+      timedOut: false,
+    });
   });
 
   it.each([

@@ -4,15 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
-  ExtensionManager,
-  redactUrlCredentials,
   getExtensionDisplayName,
   getExtensionDescription,
+} from '@qwen-code/qwen-code-core/extension/i18n.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import {
   resolveExtensionTelemetryProxy,
   resolveUsageStatisticsEnabled,
-  type Extension,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/config.js';
+import type { Extension } from '@qwen-code/qwen-code-core';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
   requestConsentOrFail,
