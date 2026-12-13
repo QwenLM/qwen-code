@@ -24,6 +24,11 @@ import { shouldShowRailNavigationHint } from '../components/sidebar/mobile-sideb
 import { useI18n } from '../i18n';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 import type { SidebarNavEntry } from './contract';
+import { useBrandName } from '../brandContext';
+import {
+  SidebarThemeButton,
+  type SidebarFooterThemeControl,
+} from './SidebarFooter';
 import {
   Drawer,
   DrawerContent,
@@ -141,7 +146,17 @@ function NavigationItems({ entries }: { entries: readonly SidebarNavEntry[] }) {
   ));
 }
 
+const integrations = new Set([
+  'agents',
+  'plugins',
+  'channels',
+  'channel-events',
+  'live',
+]);
+
 export function SidebarNavigationSheet({
+  versionLabel,
+  themeControl,
   entries,
   home,
   settingsActive,
@@ -156,9 +171,13 @@ export function SidebarNavigationSheet({
   diskInRail,
   healthStrips,
   collapseControl,
-}: SidebarRailProps) {
+}: SidebarRailProps & {
+  versionLabel?: string;
+  themeControl?: SidebarFooterThemeControl | null;
+}) {
   const { t } = useI18n();
-  const items: SidebarNavEntry[] = [
+  const brand = useBrandName();
+  const work: SidebarNavEntry[] = [
     {
       key: 'home',
       label: t('sidebar.home'),
@@ -166,17 +185,9 @@ export function SidebarNavigationSheet({
       active: home.active,
       onClick: home.onClick,
     },
-    ...entries,
+    ...entries.filter((entry) => !integrations.has(entry.key)),
   ];
-  if (settingsVisible) {
-    items.push({
-      key: 'settings',
-      label: t('sidebar.settings'),
-      icon: <SettingsIcon size={18} />,
-      active: settingsActive,
-      onClick: onSettingsClick,
-    });
-  }
+  const tools = entries.filter((entry) => integrations.has(entry.key));
   return (
     <>
       <Drawer open={moreOpen} onOpenChange={onMoreOpenChange} modal={false}>
@@ -197,8 +208,16 @@ export function SidebarNavigationSheet({
           }}
           onInteractOutside={keepPanelOpen}
         >
-          <div className="flex items-center justify-between ps-2">
-            <DrawerTitle>{t('sidebar.navigation')}</DrawerTitle>
+          <div className="flex shrink-0 items-center ps-2">
+            <DrawerTitle className="me-auto">
+              {t('sidebar.navigation')}
+            </DrawerTitle>
+            {themeControl && (
+              <SidebarThemeButton
+                className="grid size-11 shrink-0 place-items-center"
+                control={themeControl}
+              />
+            )}
             <button
               type="button"
               className="grid size-11 place-items-center"
@@ -213,9 +232,42 @@ export function SidebarNavigationSheet({
             aria-label={t('sidebar.navigation')}
           >
             {(overloadInRail || diskInRail) && healthStrips}
-            <NavigationItems entries={items} />
-            {hasBaseMoreContent && moreContent}
-            {collapseControl}
+            <div className={styles.navigationGroup}>
+              <NavigationItems entries={work} />
+            </div>
+            {tools.length > 0 && (
+              <div className={styles.navigationGroup}>
+                <NavigationItems entries={tools} />
+              </div>
+            )}
+            <div className={styles.navigationSystem}>
+              {hasBaseMoreContent && moreContent}
+              {settingsVisible && (
+                <button
+                  type="button"
+                  className={styles.footerButton}
+                  aria-label={t('sidebar.settings')}
+                  aria-current={settingsActive ? 'page' : undefined}
+                  onClick={onSettingsClick}
+                >
+                  <span className={styles.navIcon}>
+                    <SettingsIcon size={18} />
+                  </span>
+                  <span className={styles.footerButtonLabel}>
+                    {t('sidebar.settings')}
+                  </span>
+                  {versionLabel && (
+                    <span
+                      className={styles.version}
+                      title={`${brand} ${versionLabel}`}
+                    >
+                      {versionLabel}
+                    </span>
+                  )}
+                </button>
+              )}
+              {collapseControl}
+            </div>
           </nav>
         </DrawerContent>
       </Drawer>
