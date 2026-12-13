@@ -158,15 +158,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-// Main ecefebf8591f alone measures 2,197,615 JS bytes on Node 22.23.4 x64
-// (+1,526 above the previous 2,196,089 baseline, leaving 187 bytes of cap
-// headroom). ContextUsageMessage.tsx's neutral optional-field/window-known
-// guards add +100 bytes (2,197,715 on x64; 2,197,902 on arm64 verify run
-// 49093686474, +100 over the old 2,197,802 ceiling); Usage & Time and Managed
-// interactive message modules stay transcript-stubbed (0 bytes), CSS is
-// unchanged at 1,953,379, the forbidden-input guard passes, and the
-// third-party input mix is unchanged. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_715;
+// Merging main cdf97d1588be (#20300 Markdown.tsx streaming PlainMarkdownTable
+// and artifact downloads, #20205 linked sub-sessions) with our PR's
+// ContextUsageMessage.tsx neutral optional-field/window-known guards
+// (+100 bytes) measures 2,195,866 JS bytes on Node 22.23.4 x64 (component CSS
+// 1,956,655, separate); Usage & Time and Managed interactive message modules
+// stay transcript-stubbed (0 bytes), the forbidden-input guard passes, and
+// the third-party input mix is unchanged. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_866;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
