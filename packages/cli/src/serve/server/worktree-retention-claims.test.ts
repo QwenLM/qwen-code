@@ -44,7 +44,7 @@ import {
   makeRetainedSession,
   makeRetentionRepo,
 } from '../../test-utils/worktree-session-retention-fixtures.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 function snapshotFilesForSidecar(sidecarPath: string): string[] {
   const sessionId = path.basename(sidecarPath, '.worktree.json');
