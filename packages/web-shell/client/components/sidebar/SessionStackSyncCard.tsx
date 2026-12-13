@@ -210,6 +210,7 @@ function StackSyncPanel({
       </PopoverTrigger>
       <PopoverContent
         align="end"
+        collisionPadding={12}
         className={styles.panel}
         aria-label={t('sidebar.stackSync.action')}
         data-testid="session-stack-sync-panel"
