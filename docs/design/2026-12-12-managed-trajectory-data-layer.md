@@ -209,8 +209,9 @@ sequence the live stream resumes after.
   `cursor_expired` is mapped the same way defensively, although the transcript
   route itself never raises it (replay-floor expiry belongs to
   `/events/stream`). `message_projection_pending` is rethrown with
-  `body.code = 'transcript_projection_pending'` (→ `unreadable`, retryable).
-  Other errors propagate unchanged.
+  `body.code = 'transcript_projection_pending'` (→ `unreadable`, retryable —
+  the hook's generic arm; the hook does not key on this distinct code today,
+  which is carried for consumers that do). Other errors propagate unchanged.
 
 ### Live events
 
