@@ -12986,18 +12986,18 @@ export function App({
     ) => {
       const callerSessionId = connection.sessionId;
       const callerCwd = connection.workspaceCwd;
-      if (!callerSessionId || !callerCwd) return;
+      if (!callerSessionId || !callerCwd) return false;
       const workspaceCwd =
         command.workspace === undefined
           ? callerCwd
           : resolveSendWorkspace(sendWorkspaces, command.workspace);
       if (lockedWorkspaceCwd && workspaceCwd !== lockedWorkspaceCwd) {
         pushToast('error', t('send.workspaceLocked'));
-        return;
+        return false;
       }
       const owner = sessionOwnerGuard.capture();
       const key = JSON.stringify([callerCwd, callerSessionId]);
-      if (sendsInFlight.current.has(key)) return;
+      if (sendsInFlight.current.has(key)) return false;
       sendsInFlight.current.add(key);
       try {
         if (onSubmitBefore) {
@@ -13013,7 +13013,7 @@ export function App({
             isCurrentDraft?.() === false ||
             (currentLock && workspaceCwd !== currentLock)
           )
-            return;
+            return false;
         }
         if (
           command.sessionId === undefined &&
@@ -13024,7 +13024,7 @@ export function App({
             'warning',
             overloadDetailRef.current ?? t('sidebar.overloadPaused'),
           );
-          return;
+          return false;
         }
         const result = await workspace.client.sendToSubSession(
           callerSessionId,
@@ -13045,6 +13045,7 @@ export function App({
         if (owner.isCurrent()) {
           setSubSessionTasksRefresh((value) => value + 1);
         }
+        return true;
       } catch (error) {
         if (appMountedRef.current && isSystemOverloadedError(error)) {
           const message = extractErrorDetail(error);
@@ -13053,10 +13054,11 @@ export function App({
             expiresAt: Date.now() + OVERLOAD_REFUSAL_TTL_MS,
           });
           pushToast('warning', message);
-          return;
+          return false;
         }
         if (appMountedRef.current)
           pushToast('error', extractErrorDetail(error));
+        return false;
       } finally {
         sendsInFlight.current.delete(key);
       }
@@ -13074,6 +13076,19 @@ export function App({
       t,
       workspace.client,
     ],
+  );
+  // runSendCommand reports refusals as toasts, so the stack card needs the
+  // boolean to avoid claiming "sent" for a send that never left.
+  const sendStackSyncFollowUp = useCallback(
+    async (targetSessionId: string, prompt: string) => {
+      const sent = await runSendCommand({
+        ok: true,
+        sessionId: targetSessionId,
+        message: prompt,
+      });
+      if (!sent) throw new Error(t('sidebar.stackSync.refused'));
+    },
+    [runSendCommand, t],
   );
   const notifyControlledSplitClose = useCallback(() => {
     if (externalSplitControlled) {
@@ -28385,6 +28400,7 @@ export function App({
                             label={headerPrLabel}
                             compact={false}
                             onOpen={refreshCurrentSessionStatus}
+                            onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
                       }
@@ -28480,6 +28496,7 @@ export function App({
                                     compact
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
+                                    onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
                                 ) : null}
                                 {hasLeadingQrAction ? (

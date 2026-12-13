@@ -27,6 +27,8 @@ import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
 import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
+import * as sessionStackStub from './components/sidebar/session-stack-lifecycle-messages.transcript-stub';
+import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages';
 import * as daemonStatusControlsStub from './components/dialogs/daemon-status-controls-messages.transcript-stub';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages';
 import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
@@ -1743,6 +1745,48 @@ describe('PR attention catalog parity', () => {
       expect(sidebarLabel).toBe(expected);
       expect(dialogLabel).toBe(expected);
       expect(sidebarLabel).toBe(dialogLabel);
+    }
+  });
+});
+
+describe('session stack sync catalog parity', () => {
+  it('carries every stack sync key in all five shipped catalogs, preserves interpolation, and keeps the transcript stub empty', () => {
+    const keys = Object.keys(SESSION_STACK_MESSAGES_EN);
+    expect(keys.length).toBeGreaterThan(0);
+    expect(sessionStackStub.SESSION_STACK_MESSAGES_EN).toEqual({});
+    expect(sessionStackStub.SESSION_STACK_MESSAGES_ZH).toEqual({});
+    expect(sessionStackStub.SESSION_STACK_MESSAGES_ZH_TW).toEqual({});
+    expect(sessionStackStub.SESSION_STACK_MESSAGES_RU).toEqual({});
+    expect(sessionStackStub.SESSION_STACK_MESSAGES_AR).toEqual({});
+    const varsA = {
+      name: 'Downstream slice',
+      number: 42,
+      sha: 'abc1234',
+      error: 'boom',
+    };
+    const varsB = {
+      name: 'Other slice',
+      number: 43,
+      sha: 'def5678',
+      error: 'locked',
+    };
+    for (const key of keys) {
+      const enA = getTranslator('en')(key, varsA);
+      expect(enA).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const a = getTranslator(language)(key, varsA);
+        const b = getTranslator(language)(key, varsB);
+        expect(a).not.toBe(key);
+        expect(a).not.toBe(enA);
+        for (const param of ['name', 'number', 'sha', 'error'] as const) {
+          if (!enA.includes(String(varsA[param]))) continue;
+          expect(a).toContain(String(varsA[param]));
+          expect(b).toContain(String(varsB[param]));
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${a}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
     }
   });
 });
