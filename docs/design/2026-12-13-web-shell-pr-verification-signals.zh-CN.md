@@ -72,19 +72,19 @@ export interface SessionPrVerification {
 ### 2. Core 提取与解析模块（`packages/core/src/utils/pr-comment-insights.ts`）
 
 - **`extractCommentExcerpt(rawBody)`**：
-  - 采用无回溯线性扫描剔除 HTML 注释块（`<!-- ... -->`）。
-  - 存在块外正文时整块剥离 `<details>...</details>`；若整条评论均位于折叠块内，则回退为仅剥离 `<details>`/`<summary>` 标签，确保仍能提取 `<summary>` 语义行。
-  - 剥离 Markdown 链接 URL（`[label](url)` -> `label`）、图片、标题/引用/列表前缀、行内代码与加粗/斜体噪声，同时保留标识符内的下划线（如 `merge_ready`）。
-  - 取首条有效语义行，调用 `sanitizeBoundedText(line, 160)` 清洗控制符/bidi/零宽字符并按完整码点安全截断。
+  - 先以线性扫描跳过前导 HTML 注释（`<!-- ... -->`）与前导折叠 `<details>` 块，再截取有界前缀（`4,096` UTF-16 码元）交由 `marked` 的 CommonMark `Lexer` 解析，确保行内代码中提及 `<details>` 或 `<!--` 时原样保留，且恶意 65 KB 括号/反引号输入在毫秒级完成。
+  - 完全隔离折叠 `<details>` 正文；若块外无正文，**仅**回退提取显式 `<summary>` 文本（无 `<summary>` 时返回 `undefined`，绝不泄漏作者折叠的隐藏内容）。
+  - 剥离 Markdown 链接、图片、标题、引用块（含引用块内的围栏代码）、列表与强调格式噪声；在 `sanitizeBoundedText(line, 160)` **之前**执行单趟命名与数字 HTML 实体解码，确保 `&#7;`、`&#x202e;` 等数字实体被清洗剔除而不会绕过 sidecar 校验。
 - **`parseSandboxedVerificationFromComments(comments)`**：
   - 逆序扫描窗口内 PR 顶层评论（`comments(last: 15)`，最新优先）。
+  - 严格校验评论发布者白名单（`qwen-code-review-bot`、`qwen-code-review-bot[bot]`、`github-actions`、`github-actions[bot]`，忽略大小写），对 `author: null` 或任意非可信用户 fail-closed，杜绝普通 PR 评论者伪造或覆盖验证结论。
   - **仅读取正文第 0 行开始的连续单行 `<!-- ... -->` 注释头**，遇到首个非注释行即终止，从结构上免疫正文引用、代码块和展开验证报告中的伪造标记。
-  - 要求注释头内必须包含 `<!-- qwen-triage:verify -->`。
   - 判定优先级：
     1. `<!-- qwen-triage:verify-state=running -->` -> `status: 'running'`。
-    2. `<!-- qwen-triage:verify-verdict=<status>:<reason> -->`（严格校验 5 种非运行状态与 11 种原因）；若同时存在 `<!-- qwen-triage:verify-flaky -->`，保持抖动门单向降级权威，强制归为 `failed:flaky`。
-    3. 仅有 `<!-- qwen-triage:verify-flaky -->` -> `failed:flaky`。
+    2. `<!-- qwen-triage:verify-flaky -->` -> `failed:flaky`（保持抖动门单向降级权威）。
+    3. `<!-- qwen-triage:verify-verdict=<status>:<reason> -->`（严格校验 5 种非运行状态与 11 种原因，越界标记直接忽略并回退到标题解析）。
     4. 回退解析注释头后的首行固定英文标题（`**Sandboxed verification: ...**`）。
+  - **实质结论优先于 `incomplete` 通知轮次**：取消、超时、基础设施故障、跳过或结果不可用等 `incomplete` 通知仅作为回退——当同一 HEAD 已有较早的实质结论（或通知本身未归属 HEAD）时，保留该实质结论；若 `incomplete` 通知明确属于**更新的 HEAD**，则采用新 HEAD 的 `incomplete` 状态。
   - 读取 `<!-- qwen-triage:verify-head=<40hex> -->`（转小写），并仅在 `<details>`、`---` 与代码围栏之前的受控 CI 头部区域解析 `Scripted assertions: X passed · Y failed · Z total`。严格校验三项计数均为 `0..100_000` 的非负整数且 `passed + failed === total`。
   - `updatedAt` 优先取评论 `updatedAt`（无则回退 `createdAt`），确保 `publish-verify` 原地编辑 running 评论后能推进时间戳。
 
@@ -94,18 +94,19 @@ export interface SessionPrVerification {
 - **`packages/core/src/services/session-pr-service.ts`**：补齐 `excerpt`（1..160 长度、非空白、拒绝控制/bidi/零宽/孤立代理项）与 `verification`（封闭枚举、hex `headSha`、三联断言计数全有或全无且加和一致、合法 `updatedAt`、安全 `commentId`）校验器；更新 `sameSessionPrActivity`，使仅 `excerpt` 或 `verification` 变化也判为不等并触发 sidecar 写入与目录缓存失效。
 - **`packages/cli/src/serve/server/pr-watch-store.ts`**、**`pr-watch-observation.ts`**、**`session-pr-refresh.ts`**：
   - 复用 core 校验器持久化并读取 `verification` 与 `latestComment.excerpt`。
-  - 区分「评论查询成功但无验证评论」（`verification: null`，权威清除旧 `verification`）与「评论查询失败或未执行」（`verification: undefined`，在 watch 状态更新与新目录投影中均保留上一份快照）。
-- **Bridge、SDK 与 OpenAPI**：同步 `packages/acp-bridge/src/bridgeTypes.ts`、`packages/sdk-typescript/src/daemon/session-pr-types.ts`、`packages/sdk-typescript/src/daemon/session-pr.ts`（严格运行时守卫）、`docs/developers/daemon-rest-api.openapi.json` 及 `packages/cli/src/serve/rest-integration-docs-contract.catalog.test.ts`。
+  - 区分「评论查询成功但无验证评论」（`verification: null`，权威清除旧 `verification`）与「评论查询失败或未执行」（`verification: undefined`，保留上一份快照）。
+  - 在 `watchProjectionForBinding` 实施双向新鲜度守卫：当 watch 快照的 `commentsObservedAt` 缺失或严格早于 sidecar 时，整体保留 sidecar 的评论切片（`commentsObservedAt`、`latestComment`、`verification`、`unresolvedReviewThreads`），防止旧快照覆盖更新鲜的结论，也防止连续失败轮次用回退后的时间戳自证新鲜度而误删结论；仅在严格更新的 `commentsObservedAt` 下才允许清除。
+- **Bridge、SDK 与 OpenAPI**：同步 `packages/acp-bridge/src/bridgeTypes.ts`、`packages/sdk-typescript/src/daemon/session-pr-types.ts`、`packages/sdk-typescript/src/daemon/session-pr.ts`（由联合类型派生的运行时守卫并由跨包 Core ↔ SDK 一致性测试钉住）、`docs/developers/daemon-rest-api.openapi.json` 及 `packages/cli/src/serve/rest-integration-docs-contract.catalog.test.ts`。
 
 ### 4. Web Shell 状态合并与展示
 
 - **`use-session-pr-header-sync.ts`**：当 `other.commentsObservedAt` 严格晚于 `base.commentsObservedAt` 时，`mergePrActivity` 按与 `latestComment`/`unresolvedReviewThreads` 相同的口径搬运或清除 `verification`。
 - **`prAttention.ts`**：派生 `verification`、`verificationMatchesHead`（双方均存在时按 `headSha` 忽略大小写匹配）与 `hasFailingVerification`（`verificationMatchesHead && verification.status === 'failed'`）；保持既有 `hasNewComment` 确认逻辑与 `isMergeReady` 门禁不变。
-- **`SessionPrBadge.tsx` 与 `SessionPrBadge.module.css`**：
+- **`SessionPrBadge.tsx`**、**`SessionPrHeaderStatus.tsx`** 与 **`SessionPrBadge.module.css`**：
   - 仅在 `hasFailingVerification` 为真时在紧凑行渲染独立告警图标 `data-pr-signal="verification_failed"`（`FlaskConicalOffIcon`，危险红色）。
   - 在 `PRIMARY_ATTENTION_PRIORITY` 中将 `verification_failed` 置于 `changes_requested` 之后、`unresolved_threads` / `behind` / `merge_blocked` / `ci_pending` / `review_required` 之前。
   - 在 `PrAttentionDetailList` 中渲染沙箱验证行：当前 HEAD 按状态配色（`danger` / `warning` / `success` / `info` / `muted`）并展示原因与断言计数；旧 HEAD 降级为 `muted` 并标注旧提交短 SHA，不告警；无 `headSha` 的 `running` 状态以 `info` 展示且不虚构旧提交 SHA。
-  - 未读评论继续以 `comment`（`info`）高亮并附 `excerpt` 副行；已读/已建基线后保留一条 `latest_comment`（`muted`）行与 `excerpt` 副行，不亮侧栏蓝点，也不参与主结论槽竞争。
+  - 未读评论继续以 `comment`（`info`）高亮并附 `excerpt` 副行；已读/已建基线后保留一条 `latest_comment`（`muted`）行与 `excerpt` 副行，不亮侧栏蓝点，也不进入 `PRIMARY_ATTENTION_PRIORITY`、`ariaLabels` 或 `SessionPrHeaderStatus` 紧凑头部的 `statusLabels`。旧提交等 muted 被动 `verification` 行同样排除在 `SessionPrHeaderStatus` 无障碍名称之外，仅在详情视图可见。
 - **国际化**：新增文案集中放入 `pr-attention-messages.ts`（EN/ZH-CN/RU）、`i18n-zh-tw.ts` 与 `i18n/ar-interactive.ts`，保证 `pr-attention-messages.transcript-stub.ts` 为空且 `web-templates` 文档导出体积门不受影响。
 
 ## 设计决策与依据
@@ -117,7 +118,8 @@ export interface SessionPrVerification {
 
 ## 约束与风险
 
-- **15 条评论窗口**：若最新一条 `qwen-triage:verify` 评论之后又新增超过 15 条 PR 顶层评论，该验证评论将滑出 `comments(last: 15)` 窗口，下一次权威评论刷新会清除 `verification`。这是在零额外 API 请求约束下对窗口大小做的折中。
+- **可信发布者白名单**：仅接受 `qwen-code-review-bot`、`qwen-code-review-bot[bot]`、`github-actions`、`github-actions[bot]`（忽略大小写）发布的沙箱验证评论；任意普通 PR 参与者或 `author: null` 评论一律 fail-closed，杜绝通过普通评论伪造或覆盖结论。
+- **15 条评论窗口与 `incomplete` 回退规则**：若最新一条 `qwen-triage:verify` 评论之后又新增超过 15 条 PR 顶层评论，该验证评论将滑出 `comments(last: 15)` 窗口，下一次权威评论刷新会清除 `verification`。窗口内，同一 HEAD（或未归属 HEAD）的较新 `incomplete` 通知仅作为回退，不会遮蔽较早的实质结论；而明确指向更新提交的 `incomplete` 通知会取代旧提交结论。
 - **未归属 HEAD 的保守处理**：缺少 `verify-head` 的失败验证评论不会触发 `hasFailingVerification`，避免新推送提交后产生误报。
 - **包体积与文件规模门禁**：新文案全部位于交互式目录，不影响 `web-templates` 文档导出体积；新增单测拆分到独立的 `*.verification.test.ts(x)` 主题文件，遵守仓库 diff-scoped 测试体积门禁。
 

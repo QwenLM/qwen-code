@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Lexer, type Token, type Tokens } from 'marked';
+
 export const SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH = 160;
 export const SESSION_PR_VERIFICATION_ASSERTION_MAX = 100_000;
 
@@ -47,12 +49,29 @@ export interface SessionPrVerification {
   commentId?: string;
 }
 
+/**
+ * Trusted GitHub bot logins allowed to publish `qwen-triage:verify` comments
+ * (lowercased). Comments from any other user or with `author: null` are
+ * ignored (fail-closed) so arbitrary PR commenters cannot forge verdicts.
+ */
+export const TRUSTED_SANDBOXED_VERIFICATION_PUBLISHERS: ReadonlySet<string> =
+  new Set([
+    'qwen-code-review-bot',
+    'qwen-code-review-bot[bot]',
+    'github-actions',
+    'github-actions[bot]',
+  ]);
+
 export interface PrCommentInsightInput {
   id?: unknown;
   body?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
+  author?: unknown;
 }
+
+const MAX_EXCERPT_SCAN_CHARS = 4_096;
+const MAX_SUMMARY_SCAN_CHARS = 1_024;
 
 const VERIFY_MARKER = 'qwen-triage:verify';
 const VERIFY_RUNNING_MARKER = 'qwen-triage:verify-state=running';
@@ -71,25 +90,32 @@ const VERIFICATION_REASON_SET: ReadonlySet<string> = new Set(
   SESSION_PR_VERIFICATION_REASONS,
 );
 
-const HTML_TAG_RE =
-  /<\/?(?:details|summary|p|div|span|a|b|strong|i|em|code|pre|sub|sup|img|hr|table|thead|tbody|tr|th|td|ul|ol|li|h[1-6]|blockquote)\b[^>]*>/gi;
-const BR_TAG_RE = /<br\s*\/?>/gi;
-const FENCE_LINE_RE = /^(?:`{3,}|~{3,})/;
 const DIVIDER_LINE_RE = /^[-=*_~|:\s]+$/;
-const LINK_DEF_RE = /^\[[^\]]+\]:\s*\S+/;
-const LINE_PREFIX_RE =
-  /^(?:>+\s*|#{1,6}\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/;
-const DETAILS_TAG_RE = /<\/?details\b[^>]*>/gi;
-const SUMMARY_TAG_RE = /<\/?summary\b[^>]*>/gi;
-const ITALIC_UNDERSCORE_RE =
-  /(^|[\s([{"'])_([^_\s](?:[^_]*[^_\s])?)_(?=$|[\s)\]}'".,;:!?])/g;
-const ITALIC_ASTERISK_RE =
-  /(^|[\s([{"'])\*([^*\s](?:[^*]*[^*\s])?)\*(?=$|[\s)\]}'".,;:!?])/g;
-const BOLD_ASTERISK_RE = /\*{2,3}([^*]+?)\*{2,3}/g;
-const BOLD_UNDERSCORE_RE =
-  /(^|[\s([{"'])_{2,3}([^_\s](?:[^_]*[^_\s])?)_{2,3}(?=$|[\s)\]}'".,;:!?])/g;
-const STRIKETHROUGH_RE = /~~([^~]+?)~~/g;
-const INLINE_CODE_RE = /`+([^`\n]+?)`+/g;
+const FENCE_LINE_RE = /^(?:`{3,}|~{3,})/;
+const DETAILS_TAG_RE = /<(\/?)details\b[^>]*>/gi;
+const SUMMARY_BLOCK_RE = /<summary\b[^>]*>([\s\S]*?)<\/summary>/gi;
+const BR_TAG_RE = /<br\s*\/?>/gi;
+const KNOWN_HTML_TAG_RE =
+  /<\/?(?:details|summary|p|div|span|a|b|strong|i|em|code|pre|sub|sup|img|hr|table|thead|tbody|tr|th|td|ul|ol|li|h[1-6]|blockquote)\b[^>]*>/gi;
+const HTML_ENTITY_RE =
+  /&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|([a-zA-Z]{2,10}));/g;
+
+const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  mdash: '—',
+  ndash: '–',
+  middot: '·',
+  hellip: '…',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+};
 
 function isControlOrBidiCodePoint(code: number): boolean {
   // C0/C1 control characters, bidi overrides/isolates, zero-width marks, BOM,
@@ -150,7 +176,39 @@ function isValidTimestamp(value: unknown): value is string {
   );
 }
 
-function stripHtmlComments(raw: string): string {
+function decodeHtmlEntities(raw: string): string {
+  if (!raw.includes('&')) return raw;
+  return raw.replace(
+    HTML_ENTITY_RE,
+    (
+      match,
+      dec: string | undefined,
+      hex: string | undefined,
+      named: string | undefined,
+    ) => {
+      if (named !== undefined) {
+        return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? match;
+      }
+      const codePoint =
+        dec !== undefined
+          ? Number.parseInt(dec, 10)
+          : hex !== undefined
+            ? Number.parseInt(hex, 16)
+            : NaN;
+      if (
+        !Number.isSafeInteger(codePoint) ||
+        codePoint < 0 ||
+        codePoint > 0x10ffff ||
+        (codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ) {
+        return match;
+      }
+      return String.fromCodePoint(codePoint);
+    },
+  );
+}
+
+function stripHtmlCommentsLinear(raw: string): string {
   let out = '';
   let cursor = 0;
   while (cursor < raw.length) {
@@ -169,140 +227,288 @@ function stripHtmlComments(raw: string): string {
   return out;
 }
 
-function stripDetailsBlocks(raw: string): string {
-  const tagRe = /<(\/?)details\b[^>]*>/gi;
-  let out = '';
-  let cursor = 0;
-  let depth = 0;
+function collectSummaries(html: string, summaryFallbacks: string[]): void {
+  SUMMARY_BLOCK_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = tagRe.exec(raw)) !== null) {
-    const isClose = match[1] === '/';
-    if (!isClose) {
-      if (depth === 0) {
-        out += raw.slice(cursor, match.index);
-      }
-      depth += 1;
-    } else if (depth > 0) {
-      depth -= 1;
-      if (depth === 0) {
-        cursor = tagRe.lastIndex;
-      }
+  while ((match = SUMMARY_BLOCK_RE.exec(html)) !== null) {
+    if (match[1] !== undefined) {
+      summaryFallbacks.push(match[1]);
     }
   }
-  if (depth === 0) {
-    out += raw.slice(cursor);
-  }
-  return out;
 }
 
-function findMatchingBracket(line: string, openIndex: number): number {
+const SCRIPT_OR_STYLE_BLOCK_RE = /<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const LEADING_SCRIPT_OR_STYLE_RE = /^\s*<(?:script|style)\b/i;
+
+function findDetailsBlockEnd(rawBody: string, start: number): number {
   let depth = 0;
-  for (let i = openIndex; i < line.length; i += 1) {
-    if (line[i] === '\\' && i + 1 < line.length) {
-      i += 1;
+  let i = start;
+  while (i < rawBody.length) {
+    if (rawBody.startsWith('<!--', i)) {
+      const end = rawBody.indexOf('-->', i + 4);
+      if (end === -1) return rawBody.length;
+      i = end + 3;
       continue;
     }
-    if (line[i] === '[') depth += 1;
-    else if (line[i] === ']') {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-
-function unwrapMarkdownLinksAndImages(line: string, depth = 0): string {
-  if (depth > 4) return line;
-  let out = '';
-  let i = 0;
-  while (i < line.length) {
-    const isImage = line[i] === '!' && line[i + 1] === '[';
-    const bracketStart = isImage ? i + 1 : line[i] === '[' ? i : -1;
-    if (bracketStart === -1) {
-      out += line[i];
-      i += 1;
-      continue;
-    }
-    const bracketEnd = findMatchingBracket(line, bracketStart);
-    if (bracketEnd === -1) {
-      out += line[i];
-      i += 1;
-      continue;
-    }
-    const nextChar = line[bracketEnd + 1];
-    if (nextChar === '(') {
-      let parenDepth = 1;
-      let j = bracketEnd + 2;
-      while (j < line.length && parenDepth > 0) {
-        if (line[j] === '\\' && j + 1 < line.length) {
-          j += 2;
-          continue;
-        }
-        if (line[j] === '(') parenDepth += 1;
-        else if (line[j] === ')') parenDepth -= 1;
-        j += 1;
+    if (rawBody[i] === '`') {
+      let ticks = 0;
+      while (i + ticks < rawBody.length && rawBody[i + ticks] === '`') {
+        ticks += 1;
       }
-      if (parenDepth === 0) {
-        const label = line.slice(bracketStart + 1, bracketEnd);
-        out += unwrapMarkdownLinksAndImages(label, depth + 1);
-        i = j;
+      const fence = '`'.repeat(ticks);
+      const searchEnd =
+        ticks >= 3 ? rawBody.length : Math.min(rawBody.length, i + ticks + 512);
+      const close = rawBody.indexOf(fence, i + ticks);
+      if (close !== -1 && close < searchEnd) {
+        i = close + ticks;
+      } else {
+        i += ticks;
+      }
+      continue;
+    }
+    if (rawBody[i] === '<') {
+      const openMatch = /^<details\b[^>]*>/i.exec(rawBody.slice(i, i + 256));
+      if (openMatch) {
+        depth += 1;
+        i += openMatch[0].length;
         continue;
       }
-    } else if (nextChar === '[') {
-      const refEnd = line.indexOf(']', bracketEnd + 2);
-      if (refEnd !== -1) {
-        const label = line.slice(bracketStart + 1, bracketEnd);
-        out += unwrapMarkdownLinksAndImages(label, depth + 1);
-        i = refEnd + 1;
+      const closeMatch = /^<\/details\s*>/i.exec(rawBody.slice(i, i + 32));
+      if (closeMatch) {
+        depth -= 1;
+        i += closeMatch[0].length;
+        if (depth <= 0) return i;
         continue;
       }
     }
-    out += line[i];
     i += 1;
   }
+  return rawBody.length;
+}
+
+/**
+ * Advances past leading HTML comments and leading top-level `<details>` blocks
+ * in linear time before handing a bounded prefix to the Markdown lexer, so a
+ * large collapsed preamble cannot starve the excerpt scan window.
+ */
+function skipLeadingCommentsAndDetails(
+  rawBody: string,
+  summaryFallbacks: string[],
+): string {
+  let cursor = 0;
+  while (cursor < rawBody.length) {
+    while (cursor < rawBody.length && /\s/.test(rawBody[cursor]!)) {
+      cursor += 1;
+    }
+    if (rawBody.startsWith('<!--', cursor)) {
+      const end = rawBody.indexOf('-->', cursor + 4);
+      if (end === -1) return '';
+      cursor = end + 3;
+      continue;
+    }
+    if (/^<details\b[^>]*>/i.test(rawBody.slice(cursor, cursor + 256))) {
+      const blockEnd = findDetailsBlockEnd(rawBody, cursor);
+      collectSummaries(rawBody.slice(cursor, blockEnd), summaryFallbacks);
+      cursor = blockEnd;
+      continue;
+    }
+    break;
+  }
+  return rawBody.slice(cursor);
+}
+
+function sliceSafePrefix(raw: string, maxChars: number): string {
+  if (raw.length <= maxChars) return raw;
+  const lastCode = raw.charCodeAt(maxChars - 1);
+  // Avoid splitting a UTF-16 surrogate pair at the slice boundary.
+  const end =
+    lastCode >= 0xd800 && lastCode <= 0xdbff ? maxChars - 1 : maxChars;
+  return raw.slice(0, end);
+}
+
+function finalizeCandidateLine(raw: string): string | undefined {
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const collapsed = rawLine.replace(/[ \t]+/g, ' ').trim();
+    if (collapsed.length === 0 || DIVIDER_LINE_RE.test(collapsed)) {
+      continue;
+    }
+    const sanitized = sanitizeBoundedText(
+      collapsed,
+      SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+    ).trim();
+    if (sanitized.length > 0 && !DIVIDER_LINE_RE.test(sanitized)) {
+      return sanitized;
+    }
+  }
+  return undefined;
+}
+
+function extractInlineTokensText(tokens: readonly Token[]): string {
+  let out = '';
+  for (const token of tokens) {
+    switch (token.type) {
+      case 'text': {
+        const textToken = token as Tokens.Text;
+        if (textToken.tokens && textToken.tokens.length > 0) {
+          out += extractInlineTokensText(textToken.tokens);
+        } else {
+          out += decodeHtmlEntities(textToken.text);
+        }
+        break;
+      }
+      case 'escape':
+        out += decodeHtmlEntities((token as Tokens.Escape).text);
+        break;
+      case 'codespan':
+        // marked 15 keeps codespan.text unescaped; preserve literal code text.
+        out += (token as Tokens.Codespan).text;
+        break;
+      case 'strong':
+      case 'em':
+      case 'del':
+      case 'link': {
+        const container = token as { tokens?: Token[]; text?: string };
+        if (container.tokens && container.tokens.length > 0) {
+          out += extractInlineTokensText(container.tokens);
+        } else if (typeof container.text === 'string') {
+          out += decodeHtmlEntities(container.text);
+        }
+        break;
+      }
+      case 'image': {
+        const img = token as Tokens.Image;
+        if (img.tokens && img.tokens.length > 0) {
+          out += extractInlineTokensText(img.tokens);
+        } else if (img.text) {
+          out += decodeHtmlEntities(img.text);
+        }
+        break;
+      }
+      case 'br':
+        out += '\n';
+        break;
+      case 'html': {
+        const htmlRaw = (token as Tokens.HTML).raw;
+        if (BR_TAG_RE.test(htmlRaw)) {
+          out += '\n';
+        }
+        BR_TAG_RE.lastIndex = 0;
+        break;
+      }
+      default:
+        break;
+    }
+  }
   return out;
 }
 
-function cleanExcerptLine(rawLine: string): string {
-  let line = rawLine.replace(BR_TAG_RE, ' ').replace(HTML_TAG_RE, '');
-  line = line.trim();
-  if (
-    line.length === 0 ||
-    FENCE_LINE_RE.test(line) ||
-    DIVIDER_LINE_RE.test(line) ||
-    LINK_DEF_RE.test(line)
-  ) {
-    return '';
-  }
-  let prev = '';
-  while (prev !== line) {
-    prev = line;
-    line = line.replace(LINE_PREFIX_RE, '').trim();
-  }
-  line = unwrapMarkdownLinksAndImages(line);
-  line = line
-    .replace(INLINE_CODE_RE, '$1')
-    .replace(BOLD_ASTERISK_RE, '$1')
-    .replace(BOLD_UNDERSCORE_RE, '$1$2')
-    .replace(STRIKETHROUGH_RE, '$1')
-    .replace(ITALIC_ASTERISK_RE, '$1$2')
-    .replace(ITALIC_UNDERSCORE_RE, '$1$2')
-    .replace(/[ \t]+/g, ' ')
-    .trim();
-  if (line.length === 0 || DIVIDER_LINE_RE.test(line)) {
-    return '';
-  }
-  return sanitizeBoundedText(
-    line,
-    SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
-  ).trim();
-}
+function extractFirstLineFromBlockTokens(
+  tokens: readonly Token[],
+  summaryFallbacks: string[],
+  state: { detailsDepth: number },
+): string | undefined {
+  for (const token of tokens) {
+    if (token.type === 'html') {
+      const raw = (token as Tokens.HTML).raw;
+      const hadDetails = state.detailsDepth > 0;
+      let sawDetailsTag = false;
+      DETAILS_TAG_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = DETAILS_TAG_RE.exec(raw)) !== null) {
+        sawDetailsTag = true;
+        if (match[1] === '/') {
+          state.detailsDepth = Math.max(0, state.detailsDepth - 1);
+        } else {
+          state.detailsDepth += 1;
+        }
+      }
+      if (hadDetails || sawDetailsTag || state.detailsDepth > 0) {
+        collectSummaries(raw, summaryFallbacks);
+        continue;
+      }
+      if (LEADING_SCRIPT_OR_STYLE_RE.test(raw)) {
+        continue;
+      }
+      const cleanedHtml = decodeHtmlEntities(
+        stripHtmlCommentsLinear(raw)
+          .replace(SCRIPT_OR_STYLE_BLOCK_RE, '')
+          .replace(BR_TAG_RE, '\n')
+          .replace(KNOWN_HTML_TAG_RE, ''),
+      );
+      const fromHtml = finalizeCandidateLine(cleanedHtml);
+      if (fromHtml !== undefined) return fromHtml;
+      continue;
+    }
 
-function pickFirstMeaningfulLine(text: string): string | undefined {
-  for (const rawLine of text.split(/\r?\n/)) {
-    const cleaned = cleanExcerptLine(rawLine);
-    if (cleaned.length > 0) {
-      return cleaned;
+    if (state.detailsDepth > 0) {
+      continue;
+    }
+
+    switch (token.type) {
+      case 'space':
+      case 'hr':
+      case 'def':
+        break;
+      case 'paragraph':
+      case 'heading': {
+        const block = token as Tokens.Paragraph | Tokens.Heading;
+        const text =
+          block.tokens && block.tokens.length > 0
+            ? extractInlineTokensText(block.tokens)
+            : decodeHtmlEntities(block.text);
+        const line = finalizeCandidateLine(text);
+        if (line !== undefined) return line;
+        break;
+      }
+      case 'text': {
+        const textToken = token as Tokens.Text;
+        const text =
+          textToken.tokens && textToken.tokens.length > 0
+            ? extractInlineTokensText(textToken.tokens)
+            : decodeHtmlEntities(textToken.text);
+        const line = finalizeCandidateLine(text);
+        if (line !== undefined) return line;
+        break;
+      }
+      case 'blockquote': {
+        const quote = token as Tokens.Blockquote;
+        const line = extractFirstLineFromBlockTokens(
+          quote.tokens,
+          summaryFallbacks,
+          state,
+        );
+        if (line !== undefined) return line;
+        break;
+      }
+      case 'list': {
+        const list = token as Tokens.List;
+        for (const item of list.items) {
+          const line = extractFirstLineFromBlockTokens(
+            item.tokens,
+            summaryFallbacks,
+            state,
+          );
+          if (line !== undefined) return line;
+        }
+        break;
+      }
+      case 'code': {
+        const line = finalizeCandidateLine((token as Tokens.Code).text);
+        if (line !== undefined) return line;
+        break;
+      }
+      case 'table': {
+        const table = token as Tokens.Table;
+        const headerLine = table.header
+          .map((cell) => extractInlineTokensText(cell.tokens).trim())
+          .filter(Boolean)
+          .join(' | ');
+        const line = finalizeCandidateLine(headerLine);
+        if (line !== undefined) return line;
+        break;
+      }
+      default:
+        break;
     }
   }
   return undefined;
@@ -310,25 +516,37 @@ function pickFirstMeaningfulLine(text: string): string | undefined {
 
 /**
  * Extracts a single-line, plain-text, bounded excerpt from a GitHub comment
- * body: strips HTML comments, collapsed `<details>` sections (falling back to
- * `<summary>` text when a comment has no body outside `<details>`), and
- * Markdown link/formatting noise, then sanitizes and truncates at 160 UTF-16
- * units without splitting astral code points.
+ * body using `marked`'s CommonMark lexer over a bounded input slice: skips
+ * HTML comments and collapsed `<details>` blocks (falling back only to
+ * explicit `<summary>` text when nothing exists outside `<details>`), preserves
+ * inline code spans verbatim, decodes HTML entities before sanitization, and
+ * truncates safely at 160 UTF-16 units without splitting astral code points.
  */
 export function extractCommentExcerpt(rawBody: string): string | undefined {
   if (typeof rawBody !== 'string' || rawBody.trim().length === 0) {
     return undefined;
   }
-  const withoutComments = stripHtmlComments(rawBody);
-  const withoutDetails = stripDetailsBlocks(withoutComments);
-  const primary = pickFirstMeaningfulLine(withoutDetails);
-  if (primary !== undefined) {
-    return primary;
+  const summaryFallbacks: string[] = [];
+  const remaining = skipLeadingCommentsAndDetails(rawBody, summaryFallbacks);
+  if (remaining.trim().length > 0) {
+    const bounded = sliceSafePrefix(remaining, MAX_EXCERPT_SCAN_CHARS);
+    const tokens = Lexer.lex(bounded);
+    const primary = extractFirstLineFromBlockTokens(tokens, summaryFallbacks, {
+      detailsDepth: 0,
+    });
+    if (primary !== undefined) {
+      return primary;
+    }
   }
-  const fallback = withoutComments
-    .replace(DETAILS_TAG_RE, '\n')
-    .replace(SUMMARY_TAG_RE, '\n');
-  return pickFirstMeaningfulLine(fallback);
+  for (const rawSummary of summaryFallbacks) {
+    const boundedSummary = sliceSafePrefix(rawSummary, MAX_SUMMARY_SCAN_CHARS);
+    const inlineText = extractInlineTokensText(Lexer.lexInline(boundedSummary));
+    const line = finalizeCandidateLine(inlineText);
+    if (line !== undefined) {
+      return line;
+    }
+  }
+  return undefined;
 }
 
 function extractLeadingHeader(body: string): {
@@ -357,6 +575,18 @@ function extractLeadingHeader(body: string): {
     markers,
     bodyAfterHeader: body.slice(cursor),
   };
+}
+
+function extractTrustedAuthorLogin(author: unknown): string | undefined {
+  if (author === null || typeof author !== 'object' || Array.isArray(author)) {
+    return undefined;
+  }
+  const login = (author as Record<string, unknown>)['login'];
+  if (typeof login !== 'string' || login.length === 0) return undefined;
+  const normalized = login.toLowerCase();
+  return TRUSTED_SANDBOXED_VERIFICATION_PUBLISHERS.has(normalized)
+    ? normalized
+    : undefined;
 }
 
 function parseHeadlineFallback(bodyAfterHeader: string):
@@ -480,17 +710,21 @@ function parseAssertionsFromTrustedHeader(bodyAfterHeader: string):
 
 /**
  * Scans a chronological window of PR issue comments in reverse (newest first)
- * for a `<!-- qwen-triage:verify -->` header and returns a closed-enum
- * sandboxed verification summary. Markers are read exclusively from the
- * contiguous line-0 HTML comment header so quoted text, code fences, and
- * embedded report bodies cannot forge verdicts.
+ * for trusted-publisher `<!-- qwen-triage:verify -->` headers and returns a
+ * closed-enum sandboxed verification summary. Markers are read exclusively from
+ * the contiguous line-0 HTML comment header, and notice-class `incomplete`
+ * rounds only serve as a fallback so a later cancelled/infra notice cannot mask
+ * an earlier substantive verdict for the same head.
  */
 export function parseSandboxedVerificationFromComments(
   comments: readonly PrCommentInsightInput[],
 ): SessionPrVerification | undefined {
+  let fallbackIncomplete: SessionPrVerification | undefined;
+
   for (let i = comments.length - 1; i >= 0; i -= 1) {
     const comment = comments[i];
     if (!comment || typeof comment.body !== 'string') continue;
+    if (!extractTrustedAuthorLogin(comment.author)) continue;
 
     const { markers, bodyAfterHeader } = extractLeadingHeader(comment.body);
     if (!markers.includes(VERIFY_MARKER)) continue;
@@ -576,7 +810,7 @@ export function parseSandboxedVerificationFromComments(
         ? undefined
         : parseAssertionsFromTrustedHeader(bodyAfterHeader);
 
-    return {
+    const entry: SessionPrVerification = {
       status,
       ...(reason ? { reason } : {}),
       ...(headSha ? { headSha } : {}),
@@ -584,6 +818,35 @@ export function parseSandboxedVerificationFromComments(
       updatedAt,
       ...(commentId ? { commentId } : {}),
     };
+
+    if (entry.status === 'incomplete') {
+      if (!fallbackIncomplete) {
+        fallbackIncomplete = entry;
+      }
+      continue;
+    }
+
+    if (!fallbackIncomplete) {
+      return entry;
+    }
+
+    // If the newer incomplete notice belongs to a different explicit commit,
+    // keep it rather than regressing to a prior commit's verdict.
+    if (
+      fallbackIncomplete.headSha &&
+      entry.headSha &&
+      fallbackIncomplete.headSha !== entry.headSha
+    ) {
+      return fallbackIncomplete;
+    }
+
+    // A substantive verdict beats a later same-head or unattributed incomplete
+    // notice; ignore an older stranded `running` marker behind an incomplete
+    // notice.
+    if (entry.status !== 'running') {
+      return entry;
+    }
   }
-  return undefined;
+
+  return fallbackIncomplete;
 }

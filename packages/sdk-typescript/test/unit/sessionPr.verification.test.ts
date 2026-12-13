@@ -6,7 +6,16 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  isValidSessionPrCommentActivity,
+  isValidSessionPrVerification,
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
+} from '@qwen-code/qwen-code-core';
+import {
   MAX_SESSION_PR_COMMENT_EXCERPT_LENGTH,
+  MAX_SESSION_PR_VERIFICATION_ASSERTIONS,
   isDaemonSessionPrInfo,
 } from '../../src/daemon/session-pr.js';
 
@@ -134,5 +143,100 @@ describe('isDaemonSessionPrInfo excerpt and verification guards', () => {
       ),
     ).toBe(false);
     expect(isDaemonSessionPrInfo(withVerification([]))).toBe(false);
+  });
+
+  it('stays in exact parity with core closed enums and caps so core payloads are never dropped by the SDK filter (R1-9)', () => {
+    expect(MAX_SESSION_PR_COMMENT_EXCERPT_LENGTH).toBe(
+      SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+    );
+    expect(MAX_SESSION_PR_VERIFICATION_ASSERTIONS).toBe(
+      SESSION_PR_VERIFICATION_ASSERTION_MAX,
+    );
+
+    for (const status of SESSION_PR_VERIFICATION_STATUSES) {
+      const verification = {
+        status,
+        headSha: HEAD_A,
+        updatedAt: '2026-12-13T01:00:00Z',
+      };
+      expect(isValidSessionPrVerification(verification)).toBe(true);
+      const pr = {
+        ...basePr,
+        activity: {
+          observedAt: '2026-12-13T01:00:00Z',
+          verification,
+        },
+      };
+      expect([pr].filter(isDaemonSessionPrInfo)).toHaveLength(1);
+    }
+
+    for (const reason of SESSION_PR_VERIFICATION_REASONS) {
+      const verification = {
+        status: 'failed' as const,
+        reason,
+        headSha: HEAD_A,
+        assertionsPassed: SESSION_PR_VERIFICATION_ASSERTION_MAX,
+        assertionsFailed: 0,
+        assertionsTotal: SESSION_PR_VERIFICATION_ASSERTION_MAX,
+        updatedAt: '2026-12-13T01:00:00Z',
+      };
+      expect(isValidSessionPrVerification(verification)).toBe(true);
+      const pr = {
+        ...basePr,
+        activity: {
+          observedAt: '2026-12-13T01:00:00Z',
+          verification,
+        },
+      };
+      expect([pr].filter(isDaemonSessionPrInfo)).toHaveLength(1);
+    }
+
+    const overAssertionCap = {
+      status: 'passed' as const,
+      assertionsPassed: SESSION_PR_VERIFICATION_ASSERTION_MAX + 1,
+      assertionsFailed: 0,
+      assertionsTotal: SESSION_PR_VERIFICATION_ASSERTION_MAX + 1,
+      updatedAt: '2026-12-13T01:00:00Z',
+    };
+    expect(isValidSessionPrVerification(overAssertionCap)).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...basePr,
+        activity: {
+          observedAt: '2026-12-13T01:00:00Z',
+          verification: overAssertionCap,
+        },
+      }),
+    ).toBe(false);
+
+    const maxComment = {
+      id: 'IC_max',
+      createdAt: '2026-12-13T01:00:00Z',
+      excerpt: 'a'.repeat(SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH),
+    };
+    const overComment = {
+      ...maxComment,
+      excerpt: 'a'.repeat(SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH + 1),
+    };
+    expect(isValidSessionPrCommentActivity(maxComment)).toBe(true);
+    expect(isValidSessionPrCommentActivity(overComment)).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...basePr,
+        activity: {
+          observedAt: '2026-12-13T01:00:00Z',
+          latestComment: maxComment,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...basePr,
+        activity: {
+          observedAt: '2026-12-13T01:00:00Z',
+          latestComment: overComment,
+        },
+      }),
+    ).toBe(false);
   });
 });

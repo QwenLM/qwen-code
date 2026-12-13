@@ -3354,8 +3354,12 @@ describe('GitHub PR comment activity', () => {
     // while reviewThreads stays bounded at last: 100 with first: 1 review-state probe.
     const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
     expect(queryArg).toContain('comments(last: 15)');
+    expect(queryArg).toContain(
+      'nodes { id createdAt updatedAt body author { login } }',
+    );
     expect(queryArg).toContain('reviews(last: 20)');
     expect(queryArg).toContain('comments(last: 10)');
+    expect(queryArg).toContain('nodes { id createdAt body author { login } }');
     expect(queryArg).toContain('reviewThreads(last: 100)');
     expect(queryArg).toContain('pageInfo { hasPreviousPage }');
     expect(queryArg).toContain('isResolved');

@@ -313,8 +313,14 @@ function buildVerificationDetailItem(
   const verification = attention.verification;
   if (!verification) return undefined;
   const statusLabel = t(VERIFICATION_STATUS_KEYS[verification.status]);
-  const isStaleHead =
-    !attention.verificationMatchesHead && Boolean(verification.headSha);
+  const isStaleHead = Boolean(
+    attention.headSha &&
+      verification.headSha &&
+      !attention.verificationMatchesHead,
+  );
+  const isUnattributedHead = Boolean(
+    !attention.headSha && verification.headSha,
+  );
   const isUnattributedRunning =
     !attention.verificationMatchesHead &&
     !verification.headSha &&
@@ -323,7 +329,9 @@ function buildVerificationDetailItem(
     ? `${statusLabel} · ${t('sidebar.sessionPrVerificationStaleHead', {
         sha: verification.headSha!.slice(0, 7),
       })}`
-    : statusLabel;
+    : isUnattributedHead
+      ? `${statusLabel} · ${verification.headSha!.slice(0, 7)}`
+      : statusLabel;
   const detailParts: string[] = [];
   if (verification.reason) {
     detailParts.push(t(VERIFICATION_REASON_KEYS[verification.reason]));

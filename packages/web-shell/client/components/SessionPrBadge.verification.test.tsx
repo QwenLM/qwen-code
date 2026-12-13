@@ -417,6 +417,31 @@ describe('SessionPrBadge verification signals and comment excerpts', () => {
       ).items.find((item) => item.kind === 'verification');
       expect(runningItem?.tone).toBe('info');
       expect(runningItem?.label).toBe('Sandboxed verification running');
+
+      // When PR headSha is unknown, a verification carrying headSha stays muted
+      // with its short SHA without falsely claiming "Previous commit".
+      const unknownPrHeadAttention = derivePrAttention(
+        's-unknown-head',
+        pr(20315, {
+          observedAt: '2026-12-13T10:10:00Z',
+          commentsObservedAt: '2026-12-13T10:10:00Z',
+          verification: {
+            status: 'failed',
+            reason: 'findings',
+            headSha: HEAD_A,
+            updatedAt: '2026-12-13T10:00:00Z',
+          },
+        }),
+      );
+      const unknownHeadItem = describePrAttention(
+        unknownPrHeadAttention,
+        getTranslator('en'),
+      ).items.find((item) => item.kind === 'verification');
+      expect(unknownHeadItem?.tone).toBe('muted');
+      expect(unknownHeadItem?.label).toBe(
+        'Sandboxed verification failed · aaaaaaa',
+      );
+      expect(unknownHeadItem?.label).not.toContain('Previous commit');
     } finally {
       act(() => root.unmount());
     }
@@ -445,6 +470,55 @@ describe('SessionPrBadge verification signals and comment excerpts', () => {
       expect(
         container.querySelector('[data-pr-signal="verification_failed"]'),
       ).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('omits passive latest_comment and stale muted verification labels from compact SessionPrHeaderStatus aria-label (R1-10)', () => {
+    const { container, root } = mountRoot();
+    const passivePr = pr(20314, {
+      observedAt: '2026-12-13T10:10:00Z',
+      commentsObservedAt: '2026-12-13T10:10:00Z',
+      headSha: HEAD_B,
+      checks: 'passing',
+      verification: {
+        status: 'failed',
+        reason: 'findings',
+        headSha: HEAD_A,
+        updatedAt: '2026-12-13T10:00:00Z',
+      },
+      latestComment: {
+        id: 'IC_baselined',
+        createdAt: '2026-12-13T10:00:00Z',
+        author: 'octocat',
+        excerpt: 'Baselined comment excerpt',
+      },
+    });
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrHeaderStatus
+              session={{
+                sessionId: 's-passive-header',
+                workspaceCwd: '/tmp/project',
+                prs: [passivePr],
+              }}
+              compact
+              onOpen={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      const trigger = container.querySelector(
+        '[data-web-shell-session-pr-summary]',
+      );
+      expect(trigger).not.toBeNull();
+      const ariaLabel = trigger?.getAttribute('aria-label') ?? '';
+      expect(ariaLabel).not.toContain('Latest comment');
+      expect(ariaLabel).not.toContain('Previous commit');
+      expect(ariaLabel).not.toContain('Sandboxed verification failed');
     } finally {
       act(() => root.unmount());
     }

@@ -11,6 +11,8 @@ import type {
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrVerification,
+  DaemonSessionPrVerificationReason,
+  DaemonSessionPrVerificationStatus,
   SessionMetadataResult,
 } from './types.js';
 
@@ -32,16 +34,16 @@ export const MAX_SESSION_PR_COMMENT_EXCERPT_LENGTH = 160;
 /** Upper bound for sandboxed verification assertion counts. */
 export const MAX_SESSION_PR_VERIFICATION_ASSERTIONS = 100_000;
 
-const VERIFICATION_STATUSES: ReadonlySet<string> = new Set([
+const VERIFICATION_STATUS_LIST = [
   'running',
   'passed',
   'passed_with_findings',
   'failed',
   'inconclusive',
   'incomplete',
-]);
+] as const satisfies readonly DaemonSessionPrVerificationStatus[];
 
-const VERIFICATION_REASONS: ReadonlySet<string> = new Set([
+const VERIFICATION_REASON_LIST = [
   'merge_ready',
   'findings',
   'blocked',
@@ -53,7 +55,27 @@ const VERIFICATION_REASONS: ReadonlySet<string> = new Set([
   'skipped',
   'unavailable',
   'inconclusive',
-]);
+] as const satisfies readonly DaemonSessionPrVerificationReason[];
+
+type MissingVerificationMember =
+  | Exclude<
+      DaemonSessionPrVerificationStatus,
+      (typeof VERIFICATION_STATUS_LIST)[number]
+    >
+  | Exclude<
+      DaemonSessionPrVerificationReason,
+      (typeof VERIFICATION_REASON_LIST)[number]
+    >;
+
+const VERIFICATION_STATUSES: ReadonlySet<string> = new Set(
+  VERIFICATION_STATUS_LIST satisfies MissingVerificationMember extends never
+    ? readonly string[]
+    : never,
+);
+
+const VERIFICATION_REASONS: ReadonlySet<string> = new Set(
+  VERIFICATION_REASON_LIST,
+);
 
 export interface SessionMetadataInput {
   displayName?: string;

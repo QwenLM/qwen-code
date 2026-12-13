@@ -72,19 +72,19 @@ export interface SessionPrVerification {
 ### 2. Core Extraction and Parsing (`packages/core/src/utils/pr-comment-insights.ts`)
 
 - **`extractCommentExcerpt(rawBody)`**:
-  - Strips HTML comment blocks (`<!-- ... -->`) linearly without backtracking regexes.
-  - Strips collapsed `<details>...</details>` blocks when meaningful text exists outside them, falling back to stripping `<details>`/`<summary>` tags so summary-only comments still yield an excerpt.
-  - Unwraps Markdown links (`[label](url)` -> `label`), images, headings, list/blockquote prefixes, inline code, and emphasis noise while preserving underscores inside identifiers (for example `merge_ready`).
-  - Selects the first meaningful line and applies `sanitizeBoundedText(line, 160)` (code-point safe truncation with control/bidi/zero-width stripping).
+  - Advances linearly past leading HTML comments (`<!-- ... -->`) and leading collapsed `<details>` blocks, then slices a bounded prefix (`4,096` UTF-16 units) and parses it with `marked`'s CommonMark `Lexer` so inline code spans mentioning `<details>` or `<!--` remain verbatim and pathological 65 KB inputs complete in milliseconds.
+  - Excludes collapsed `<details>` bodies completely; when no meaningful text exists outside `<details>`, falls back **only** to explicit `<summary>` text (returning `undefined` for summary-less collapsed blocks so hidden body text never leaks).
+  - Unwraps Markdown links, images, headings, blockquotes (including fenced code blocks inside blockquotes), lists, and emphasis noise; decodes named and numeric HTML entities **before** `sanitizeBoundedText(line, 160)` so numeric entities such as `&#7;` or `&#x202e;` cannot smuggle control or bidi characters past the sidecar validator.
 - **`parseSandboxedVerificationFromComments(comments)`**:
   - Scans the issue-comment window (`comments(last: 15)`) in reverse chronological order (newest first).
+  - Requires a trusted verification publisher login (`qwen-code-review-bot`, `qwen-code-review-bot[bot]`, `github-actions`, `github-actions[bot]`, case-insensitive), failing closed on `author: null` or arbitrary users so PR commenters cannot forge or overwrite verdicts.
   - Reads **only** the contiguous `<!-- ... -->` marker block starting at line 0 and stopping at the first non-comment line, preventing forgery from quoted text, code blocks, or unfolded verification reports.
-  - Requires `<!-- qwen-triage:verify -->` in that header.
   - Precedence:
     1. `<!-- qwen-triage:verify-state=running -->` -> `status: 'running'`.
-    2. `<!-- qwen-triage:verify-verdict=<status>:<reason> -->` (validated against the 5 non-running statuses and 11 reasons), with `<!-- qwen-triage:verify-flaky -->` retaining one-way demotion to `failed:flaky`.
-    3. Standalone `<!-- qwen-triage:verify-flaky -->` -> `failed:flaky`.
+    2. `<!-- qwen-triage:verify-flaky -->` -> `failed:flaky` (retaining one-way demotion authority over any verdict).
+    3. `<!-- qwen-triage:verify-verdict=<status>:<reason> -->` (validated against the 5 non-running statuses and 11 reasons; out-of-enum markers are ignored and fall back to the headline).
     4. Fallback to the fixed English top-level headline (`**Sandboxed verification: ...**`) immediately following the header block.
+  - **Substantive verdict over `incomplete` notice precedence**: Notice-class `incomplete` rounds (cancelled, timeout, infra error, skipped, unavailable) are retained only as a fallback when no earlier substantive verdict exists for the same head (or when the incomplete notice is unattributed). A later `incomplete` notice on a **different** explicit head supersedes an older commit's verdict.
   - Reads `<!-- qwen-triage:verify-head=<40hex> -->` (lowercased) and `Scripted assertions: X passed · Y failed · Z total` only from the trusted CI header region before `<details>`, `---`, or code fences. Assertion counts are accepted only when all three are non-negative integers within bounds (`<= 100_000`) and `passed + failed === total`.
   - Uses comment `updatedAt` (falling back to `createdAt`) so in-place edits by `publish-verify` advance `updatedAt`.
 
@@ -94,18 +94,19 @@ export interface SessionPrVerification {
 - **`packages/core/src/services/session-pr-service.ts`**: Validates `excerpt` (length `1..160`, non-blank, no control/bidi/zero-width/lone-surrogate characters) and `verification` (closed enums, hex `headSha`, all-or-none consistent assertion integers, valid `updatedAt`, safe `commentId`). Updates `sameSessionPrActivity` so edits that change only `latestComment.excerpt` or `verification` write through and invalidate the session catalog.
 - **`packages/cli/src/serve/server/pr-watch-store.ts`**, **`pr-watch-observation.ts`**, and **`session-pr-refresh.ts`**:
   - Persist and validate `verification` and `latestComment.excerpt` using the core validators.
-  - Distinguish authoritative empty observation (`verification: null`, which clears stale persisted `verification`) from a failed or skipped comment read (`verification: undefined`, which preserves the last snapshot across both watch-file updates and fresh-directory refresh projections).
-- **Bridge, SDK, and OpenAPI**: Mirror the fields in `packages/acp-bridge/src/bridgeTypes.ts`, `packages/sdk-typescript/src/daemon/session-pr-types.ts`, `packages/sdk-typescript/src/daemon/session-pr.ts` (strict runtime guards), `docs/developers/daemon-rest-api.openapi.json`, and `packages/cli/src/serve/rest-integration-docs-contract.catalog.test.ts`.
+  - Distinguish authoritative empty observation (`verification: null`, which clears stale persisted `verification`) from a failed or skipped comment read (`verification: undefined`, which preserves the last snapshot).
+  - Enforce a two-sided freshness guard in `watchProjectionForBinding`: when a watch snapshot carries an older or absent `commentsObservedAt` than the sidecar, the sidecar's comment slice (`commentsObservedAt`, `latestComment`, `verification`, `unresolvedReviewThreads`) is preserved atomically so neither an older watch verdict nor repeated failing-comment sweeps can overwrite or self-certify and drop a fresher verdict; clearing requires a strictly newer `commentsObservedAt`.
+- **Bridge, SDK, and OpenAPI**: Mirror the fields in `packages/acp-bridge/src/bridgeTypes.ts`, `packages/sdk-typescript/src/daemon/session-pr-types.ts`, `packages/sdk-typescript/src/daemon/session-pr.ts` (union-derived runtime guards pinned by cross-package Core ↔ SDK parity tests), `docs/developers/daemon-rest-api.openapi.json`, and `packages/cli/src/serve/rest-integration-docs-contract.catalog.test.ts`.
 
 ### 4. Web Shell State Merging and Presentation
 
 - **`use-session-pr-header-sync.ts`**: When `other.commentsObservedAt` is newer than `base.commentsObservedAt`, `mergePrActivity` carries or clears `verification` alongside `latestComment` and `unresolvedReviewThreads`.
 - **`prAttention.ts`**: Derives `verification`, `verificationMatchesHead` (case-insensitive `headSha` match when both are present), and `hasFailingVerification` (`verificationMatchesHead && verification.status === 'failed'`). Leaves `hasNewComment` acknowledgement and `isMergeReady` untouched.
-- **`SessionPrBadge.tsx` & `SessionPrBadge.module.css`**:
+- **`SessionPrBadge.tsx`**, **`SessionPrHeaderStatus.tsx`**, & **`SessionPrBadge.module.css`**:
   - Adds compact icon `data-pr-signal="verification_failed"` (`FlaskConicalOffIcon`, danger tone) only when `hasFailingVerification` is `true`.
   - Places `verification_failed` in `PRIMARY_ATTENTION_PRIORITY` after `changes_requested` and before `unresolved_threads`, `behind`, `merge_blocked`, `ci_pending`, and `review_required`.
   - Renders sandboxed verification in `PrAttentionDetailList` with status-matched tone (`danger` / `warning` / `success` / `info` / `muted`), reason, and assertion counts when head matches; demotes mismatched heads to `muted` with the previous commit's short SHA; treats unattributed `running` comments as `info` without fabricating a stale SHA.
-  - Keeps unread comments (`comment`, `info` tone) and read/baselined latest comments (`latest_comment`, `muted` tone, not in `PRIMARY_ATTENTION_PRIORITY` or compact signals) both displaying `latestComment.excerpt` as a subline.
+  - Keeps unread comments (`comment`, `info` tone) and read/baselined latest comments (`latest_comment`, `muted` tone, excluded from `PRIMARY_ATTENTION_PRIORITY`, `ariaLabels`, `PrAttentionSignals`, and `SessionPrHeaderStatus` compact `statusLabels`) both displaying `latestComment.excerpt` as a subline. Muted passive `verification` rows (such as stale-head verdicts) are likewise excluded from `SessionPrHeaderStatus`'s accessible name while remaining visible in detail views.
 - **i18n**: Places all new copy in `pr-attention-messages.ts` (EN/ZH-CN/RU), `i18n-zh-tw.ts`, and `i18n/ar-interactive.ts` so `pr-attention-messages.transcript-stub.ts` and the `web-templates` document export bundle size remain unaffected.
 
 ## Design Decisions and Rationale
@@ -117,7 +118,8 @@ export interface SessionPrVerification {
 
 ## Constraints and Risks
 
-- **15-comment window**: If more than 15 top-level issue comments are posted after the latest `qwen-triage:verify` comment, the verification comment scrolls out of `comments(last: 15)` and `verification` clears on the next authoritative comment observation. This keeps GraphQL cost bounded at zero extra requests.
+- **Trusted publisher allowlist**: Only `qwen-code-review-bot`, `qwen-code-review-bot[bot]`, `github-actions`, and `github-actions[bot]` (case-insensitive) are accepted as sandboxed verification publishers; comments from arbitrary PR participants or with `author: null` fail closed so verdicts cannot be spoofed via issue comments.
+- **15-comment window and `incomplete` fallback**: If more than 15 top-level issue comments are posted after the latest `qwen-triage:verify` comment, the verification comment scrolls out of `comments(last: 15)` and `verification` clears on the next authoritative comment observation. Within the window, a later `incomplete` notice on the same head (or without a pinned head) falls back to the newest substantive verdict for that head, whereas an `incomplete` notice pinned to a newer commit supersedes older-commit verdicts.
 - **Unattributed head**: A `running` or failed verification comment without `verify-head` never triggers `hasFailingVerification`, preventing false alarms after a new push.
 - **Bundle & ratchet budgets**: New i18n keys stay in interactive-only catalogs to preserve the `web-templates` document export budget; new test suites use dedicated topic `*.verification.test.ts(x)` files to respect the diff-scoped test file size gate.
 

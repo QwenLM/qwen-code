@@ -9,6 +9,10 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
   toSessionPrInfo,
   type SessionPr,
   type SessionPrActivity,
@@ -275,5 +279,22 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       Object.keys(verificationFields).sort(),
     );
     expect(verificationSchema.additionalProperties).toBe(false);
+    expect(
+      (commentSchema.properties!['excerpt'] as { maxLength?: number })
+        .maxLength,
+    ).toBe(SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH);
+    expect(
+      (verificationSchema.properties!['status'] as { enum?: string[] }).enum,
+    ).toEqual([...SESSION_PR_VERIFICATION_STATUSES]);
+    expect(
+      (verificationSchema.properties!['reason'] as { enum?: string[] }).enum,
+    ).toEqual([...SESSION_PR_VERIFICATION_REASONS]);
+    expect(
+      (
+        verificationSchema.properties!['assertionsTotal'] as {
+          maximum?: number;
+        }
+      ).maximum,
+    ).toBe(SESSION_PR_VERIFICATION_ASSERTION_MAX);
   });
 });

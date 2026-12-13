@@ -564,25 +564,74 @@ async function watchProjectionForBinding(
             activity.approvedByTotal = previousActivity.approvedByTotal;
           }
         }
-        // Verification rides the comment query: only a watch snapshot whose
-        // comment observation is at least as fresh as the sidecar's may clear
-        // a previously persisted verification.
+        // Verification rides the comment query alongside commentsObservedAt.
+        // Keep the entire comment slice at the sidecar's fresher stamp when the
+        // watch snapshot's comment observation is strictly older (or absent) so
+        // a stale verdict cannot overwrite a fresher one and a second sweep
+        // under continued comment-read failures cannot self-certify and drop it.
         const sidecarCommentsAt = previousActivity.commentsObservedAt
           ? Date.parse(previousActivity.commentsObservedAt)
           : NaN;
         const watchCommentsAt = activity.commentsObservedAt
           ? Date.parse(activity.commentsObservedAt)
           : NaN;
-        const watchHasCurrentComments =
+        const watchHasNewerComments =
           Number.isFinite(watchCommentsAt) &&
           (!Number.isFinite(sidecarCommentsAt) ||
-            watchCommentsAt >= sidecarCommentsAt);
-        if (
-          !watchHasCurrentComments &&
-          activity.verification === undefined &&
-          previousActivity.verification !== undefined
-        ) {
-          activity.verification = { ...previousActivity.verification };
+            watchCommentsAt > sidecarCommentsAt);
+        const watchHasOlderComments =
+          Number.isFinite(sidecarCommentsAt) &&
+          (!Number.isFinite(watchCommentsAt) ||
+            watchCommentsAt < sidecarCommentsAt);
+        if (watchHasOlderComments) {
+          activity.commentsObservedAt = previousActivity.commentsObservedAt;
+          if (previousActivity.latestComment !== undefined) {
+            activity.latestComment = { ...previousActivity.latestComment };
+          } else {
+            delete activity.latestComment;
+          }
+          if (previousActivity.verification !== undefined) {
+            activity.verification = { ...previousActivity.verification };
+          } else {
+            delete activity.verification;
+          }
+          if (previousActivity.unresolvedReviewThreads !== undefined) {
+            activity.unresolvedReviewThreads =
+              previousActivity.unresolvedReviewThreads;
+          } else {
+            delete activity.unresolvedReviewThreads;
+          }
+          if (previousActivity.unresolvedReviewThreadsTruncated !== undefined) {
+            activity.unresolvedReviewThreadsTruncated =
+              previousActivity.unresolvedReviewThreadsTruncated;
+          } else {
+            delete activity.unresolvedReviewThreadsTruncated;
+          }
+        } else if (!watchHasNewerComments) {
+          // Equal comment timestamps (or neither carries commentsObservedAt):
+          // require a strictly newer comment observation to clear a verdict,
+          // and keep the fresher verification.updatedAt when both exist.
+          if (
+            activity.verification === undefined &&
+            previousActivity.verification !== undefined
+          ) {
+            activity.verification = { ...previousActivity.verification };
+          } else if (
+            activity.verification !== undefined &&
+            previousActivity.verification !== undefined
+          ) {
+            const prevUpdatedAt = Date.parse(
+              previousActivity.verification.updatedAt,
+            );
+            const nextUpdatedAt = Date.parse(activity.verification.updatedAt);
+            if (
+              Number.isFinite(prevUpdatedAt) &&
+              Number.isFinite(nextUpdatedAt) &&
+              prevUpdatedAt > nextUpdatedAt
+            ) {
+              activity.verification = { ...previousActivity.verification };
+            }
+          }
         }
       }
       if (activity && previousActivity && preserveUnobservedComments) {

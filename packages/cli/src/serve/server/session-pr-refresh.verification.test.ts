@@ -253,7 +253,7 @@ describe('session-pr-refresh verification and excerpt projection', () => {
       VERIFICATION,
     );
 
-    // Watch snapshot with commentsObservedAt >= sidecar and no verification
+    // Watch snapshot with commentsObservedAt > sidecar and no verification
     // authoritatively clears the sidecar's verification.
     await writePrWatchState(watchDir, WATCH_IDENTITY, {
       pr: WATCH_IDENTITY,
@@ -265,6 +265,131 @@ describe('session-pr-refresh verification and excerpt projection', () => {
       checks: 'passing',
     });
     expect((await sweep('2026-12-13T02:11:00.000Z')).updated).toBe(1);
+    expect(
+      (await readSessionPrs(prPath))?.[0]?.activity?.verification,
+    ).toBeUndefined();
+  });
+
+  it('prevents an older watch verdict from overwriting a fresher sidecar failure and keeps the failure across repeated failing-comment sweeps (R1-5)', async () => {
+    const { runtime, watchDir, prPath } = await seedSession(
+      'verif-twosided-freshness',
+    );
+    const newerFailed: SessionPrVerification = {
+      status: 'failed',
+      reason: 'blocked',
+      headSha: HEAD_A,
+      updatedAt: '2026-12-13T01:35:00.000Z',
+      commentId: 'IC_new_fail',
+    };
+    const olderPassed: SessionPrVerification = {
+      status: 'passed',
+      reason: 'merge_ready',
+      headSha: HEAD_A,
+      updatedAt: '2026-12-13T01:05:00.000Z',
+      commentId: 'IC_old_pass',
+    };
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          PR_NUMBER,
+          {
+            url: PR_URL,
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-13T01:35:00.000Z',
+              commentsObservedAt: '2026-12-13T01:35:00.000Z',
+              headSha: HEAD_A,
+              checks: 'passing',
+              verification: newerFailed,
+            },
+          },
+        ],
+      ]),
+    );
+    githubMocks.fetchGitHubPullRequestIssues.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map(),
+    });
+
+    const sweep = (nowIso: string) =>
+      refreshWorkspaceSessionPrStates(
+        runtime,
+        async () => ({ kind: 'ok', pullRequests: [] }),
+        {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts: new Set(['github.com']),
+          },
+          now: () => Date.parse(nowIso),
+        },
+      );
+
+    // 1. Newer watch detail with an OLDER commentsObservedAt carrying an older
+    // `passed` verdict must NOT overwrite the sidecar's fresher `failed` verdict.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-13T01:40:00.000Z',
+      detailObservedAt: '2026-12-13T01:40:00.000Z',
+      commentsObservedAt: '2026-12-13T01:05:00.000Z',
+      headSha: HEAD_A,
+      checks: 'passing',
+      verification: olderPassed,
+    });
+    await sweep('2026-12-13T01:41:00.000Z');
+    const afterStaleVerdict = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(afterStaleVerdict?.verification).toEqual(newerFailed);
+    expect(afterStaleVerdict?.commentsObservedAt).toBe(
+      '2026-12-13T01:35:00.000Z',
+    );
+
+    // 2. Two consecutive sweeps where comments keep failing (watch stays at older
+    // commentsObservedAt=01:05 with verification absent) must preserve `failed`
+    // on BOTH ticks without self-certifying the older stamp.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-13T01:45:00.000Z',
+      detailObservedAt: '2026-12-13T01:45:00.000Z',
+      commentsObservedAt: '2026-12-13T01:05:00.000Z',
+      headSha: HEAD_A,
+      checks: 'passing',
+    });
+    await sweep('2026-12-13T01:46:00.000Z');
+    expect((await readSessionPrs(prPath))?.[0]?.activity?.verification).toEqual(
+      newerFailed,
+    );
+
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-13T01:50:00.000Z',
+      detailObservedAt: '2026-12-13T01:50:00.000Z',
+      commentsObservedAt: '2026-12-13T01:05:00.000Z',
+      headSha: HEAD_A,
+      checks: 'passing',
+    });
+    await sweep('2026-12-13T01:51:00.000Z');
+    const afterSecondSweep = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(afterSecondSweep?.verification).toEqual(newerFailed);
+    expect(afterSecondSweep?.commentsObservedAt).toBe(
+      '2026-12-13T01:35:00.000Z',
+    );
+
+    // 3. Only a strictly newer commentsObservedAt (> 01:35) with no verification
+    // authoritatively clears it.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-13T01:55:00.000Z',
+      detailObservedAt: '2026-12-13T01:55:00.000Z',
+      commentsObservedAt: '2026-12-13T01:55:00.000Z',
+      headSha: HEAD_A,
+      checks: 'passing',
+    });
+    await sweep('2026-12-13T01:56:00.000Z');
     expect(
       (await readSessionPrs(prPath))?.[0]?.activity?.verification,
     ).toBeUndefined();
