@@ -8,7 +8,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { z } from 'zod';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   parseLineTolerantWithIntegrity,
@@ -22,6 +21,7 @@ import {
 import {
   buildTranscriptSummaryFromRustData,
   usesReadlineUnicodeSeparators,
+  type RustUsageTranscriptData,
 } from './usage-scanner.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
 
@@ -38,164 +38,425 @@ export function setUsageSummaryCacheLimitsForTest(
   limits = { ...defaultLimits, ...overrides };
 }
 
-const id = z.string().regex(/^\d{1,20}$/);
-const number = z.number();
-const optionalTime = number.optional();
-const ids = z.array(z.string()).max(10_000).optional();
-const execution = {
-  requestExecutionIds: ids,
-  successfulRequestExecutionIds: ids,
+type JsonObject = Record<string, unknown>;
+
+const ID_RE = /^\d{1,20}$/;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+
+const isObj = (v: unknown): v is JsonObject =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+const isNum = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v);
+const isOptNum = (v: unknown): boolean => v === undefined || isNum(v);
+const isInt = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isSafeInteger(v);
+const isOptInt = (v: unknown): boolean => v === undefined || isInt(v);
+const isOptStr = (v: unknown): boolean =>
+  v === undefined || typeof v === 'string';
+const isOptBool = (v: unknown): boolean =>
+  v === undefined || typeof v === 'boolean';
+const isNullableStr = (v: unknown): boolean =>
+  v === null || typeof v === 'string';
+const isNullableNum = (v: unknown): boolean => v === null || isNum(v);
+const isId = (v: unknown): v is string =>
+  typeof v === 'string' && ID_RE.test(v);
+const isSafeName = (v: unknown): v is string =>
+  typeof v === 'string' &&
+  !Object.hasOwn(Object.prototype, v) &&
+  v !== 'prototype';
+const isIds = (v: unknown): boolean =>
+  v === undefined ||
+  (Array.isArray(v) &&
+    v.length <= 10_000 &&
+    v.every((item) => typeof item === 'string'));
+const onlyKeys = (o: JsonObject, allowed: ReadonlySet<string>): boolean => {
+  for (const key in o) {
+    if (Object.hasOwn(o, key) && !allowed.has(key)) return false;
+  }
+  return true;
 };
-const model = {
-  requests: number,
-  inputTokens: number,
-  outputTokens: number,
-  cachedTokens: number,
-  thoughtsTokens: number,
-  totalTokens: number,
-  totalLatencyMs: optionalTime,
-  errors: optionalTime,
-  errorLatencyMs: optionalTime,
-};
-const tool = {
-  count: number,
-  success: number,
-  fail: number,
-  totalDurationMs: optionalTime,
-};
-const totals = { totalCalls: number, totalSuccess: number, totalFail: number };
-const name = z
-  .string()
-  .refine((s) => !Object.hasOwn(Object.prototype, s) && s !== 'prototype');
-const record = z.strictObject({
-  version: z.literal(1),
-  sessionId: z.string(),
-  timestamp: number,
-  startTime: number,
-  project: z.string(),
-  durationMs: number,
-  totalLatencyMs: optionalTime,
-  models: z.record(name, z.strictObject(model)),
-  tools: z.strictObject({
-    ...totals,
-    byName: z.record(name, z.strictObject(tool)),
-  }),
-  skills: z
-    .strictObject({ ...totals, byName: z.record(name, z.strictObject(tool)) })
-    .optional(),
-  files: z.strictObject({ linesAdded: number, linesRemoved: number }),
-  runScoped: z.boolean().optional(),
-  transcriptRebuild: z.boolean().optional(),
-  transcriptSupplement: z.boolean().optional(),
-  ...execution,
-});
-const scope = {
-  projectKey: z.string().optional(),
-  beforeMs: optionalTime,
-  afterMs: optionalTime,
-  excludedRequestIdsKey: z.string().optional(),
-  futureOwnedRequestIdsKey: z.string().optional(),
-};
-const summary = z
-  .strictObject({
-    ...scope,
-    sessionId: z.string(),
-    maxObservedTime: optionalTime,
-    hasUnreadableTime: z.boolean().optional(),
-    record: record.nullable(),
-    supplements: z.array(record).optional(),
-  })
-  .nullable();
-const omitted = {
-  executionIdsOmitted: z.boolean().optional(),
-  hasRequestExecutionIds: z.boolean().optional(),
-};
-const raw = z.strictObject({
-  sessionId: z.string(),
-  cwd: z.string(),
-  headerTimestamp: z.string().nullable(),
-  endTimestamp: z.string().nullable(),
-  lastTsFallback: z.string().nullable(),
-  hasEvents: z.boolean(),
-  hasUnreadableTime: z.boolean(),
-  maxObservedTime: number.nullable(),
-  firstEventTime: number.nullable(),
-  latestEventTime: number.nullable(),
-  models: z.array(
-    z.strictObject({
-      ...model,
-      name,
-      errors: number,
-      errorLatencyMs: number,
-      totalLatencyMs: number,
-    }),
-  ),
-  toolTotalCalls: number,
-  toolTotalSuccess: number,
-  toolTotalFail: number,
-  toolsByName: z.array(
-    z.strictObject({ ...tool, name, totalDurationMs: number }),
-  ),
-  linesAdded: number,
-  linesRemoved: number,
-  ...omitted,
-  ...execution,
-  seenExecIdEvents: z.int().min(0).max(10000).optional(),
-  execIdsOverflowed: z.boolean().optional(),
-  // The writer serializes rawRustData verbatim and the reader rebuilds
-  // supplements from these events, so omitting the key would silently drop
-  // every compact checkpoint that carries post-run usage.
-  postRunApiEvents: z
-    .array(
-      z.strictObject({
-        isError: z.boolean(),
-        executionId: z.string(),
-        effectiveTime: number,
-        model: name,
-        durationMs: number,
-        inputTokens: number,
-        outputTokens: number,
-        cachedTokens: number,
-        thoughtsTokens: number,
-        totalTokens: number,
-      }),
-    )
-    .optional(),
-  prefixFingerprint: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/)
-    .optional(),
-  fpSize: z.int().positive().optional(),
-  fpDev: id.optional(),
-  fpIno: id.optional(),
-  fpMtimeSecs: z.int().optional(),
-  fpMtimeNanos: z.int().optional(),
-  floatInputAbs: z.int().nonnegative().optional(),
-});
-const diskEntry = z.strictObject({
-  ctime: z.string().optional(),
-  size: z.int().nonnegative(),
-  mtimeMs: number,
-  nativeMtimeSecs: z.int().optional(),
-  nativeMtimeNanos: z.int().optional(),
-  dev: id,
-  ino: id,
-  ...scope,
-  ...omitted,
-  lastAccessedAt: number,
-  summarized: summary.optional(),
-  rawRustData: raw.optional(),
-});
-export type PersistedUsageSummaryCacheEntry = Omit<
-  z.infer<typeof diskEntry>,
-  'summarized' | 'dev' | 'ino' | 'lastAccessedAt' | 'rawRustData'
-> & {
-  summarized: z.infer<typeof summary>;
+
+const MODEL_KEYS = new Set([
+  'requests',
+  'inputTokens',
+  'outputTokens',
+  'cachedTokens',
+  'thoughtsTokens',
+  'totalTokens',
+  'totalLatencyMs',
+  'errors',
+  'errorLatencyMs',
+]);
+const RAW_MODEL_KEYS = new Set([...MODEL_KEYS, 'name']);
+const TOOL_KEYS = new Set(['count', 'success', 'fail', 'totalDurationMs']);
+const RAW_TOOL_KEYS = new Set([...TOOL_KEYS, 'name']);
+const TOOL_GROUP_KEYS = new Set([
+  'totalCalls',
+  'totalSuccess',
+  'totalFail',
+  'byName',
+]);
+const FILES_KEYS = new Set(['linesAdded', 'linesRemoved']);
+const RECORD_KEYS = new Set([
+  'version',
+  'sessionId',
+  'timestamp',
+  'startTime',
+  'project',
+  'durationMs',
+  'totalLatencyMs',
+  'models',
+  'tools',
+  'skills',
+  'files',
+  'runScoped',
+  'transcriptRebuild',
+  'transcriptSupplement',
+  'requestExecutionIds',
+  'successfulRequestExecutionIds',
+]);
+const SUMMARY_KEYS = new Set([
+  'projectKey',
+  'beforeMs',
+  'afterMs',
+  'excludedRequestIdsKey',
+  'futureOwnedRequestIdsKey',
+  'sessionId',
+  'maxObservedTime',
+  'hasUnreadableTime',
+  'record',
+  'supplements',
+]);
+const POST_RUN_KEYS = new Set([
+  'isError',
+  'executionId',
+  'effectiveTime',
+  'model',
+  'durationMs',
+  'inputTokens',
+  'outputTokens',
+  'cachedTokens',
+  'thoughtsTokens',
+  'totalTokens',
+]);
+const RAW_KEYS = new Set([
+  'sessionId',
+  'cwd',
+  'headerTimestamp',
+  'endTimestamp',
+  'lastTsFallback',
+  'hasEvents',
+  'hasUnreadableTime',
+  'maxObservedTime',
+  'firstEventTime',
+  'latestEventTime',
+  'models',
+  'toolTotalCalls',
+  'toolTotalSuccess',
+  'toolTotalFail',
+  'toolsByName',
+  'linesAdded',
+  'linesRemoved',
+  'executionIdsOmitted',
+  'hasRequestExecutionIds',
+  'requestExecutionIds',
+  'successfulRequestExecutionIds',
+  'seenExecIdEvents',
+  'execIdsOverflowed',
+  'postRunApiEvents',
+  'prefixFingerprint',
+  'fpSize',
+  'fpDev',
+  'fpIno',
+  'fpMtimeSecs',
+  'fpMtimeNanos',
+  'floatInputAbs',
+]);
+const DISK_ENTRY_KEYS = new Set([
+  'ctime',
+  'size',
+  'mtimeMs',
+  'nativeMtimeSecs',
+  'nativeMtimeNanos',
+  'dev',
+  'ino',
+  'projectKey',
+  'beforeMs',
+  'afterMs',
+  'excludedRequestIdsKey',
+  'futureOwnedRequestIdsKey',
+  'executionIdsOmitted',
+  'hasRequestExecutionIds',
+  'lastAccessedAt',
+  'summarized',
+  'rawRustData',
+]);
+
+function isModel(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    onlyKeys(v, MODEL_KEYS) &&
+    isNum(v['requests']) &&
+    isNum(v['inputTokens']) &&
+    isNum(v['outputTokens']) &&
+    isNum(v['cachedTokens']) &&
+    isNum(v['thoughtsTokens']) &&
+    isNum(v['totalTokens']) &&
+    isOptNum(v['totalLatencyMs']) &&
+    isOptNum(v['errors']) &&
+    isOptNum(v['errorLatencyMs'])
+  );
+}
+
+function isRawModel(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    onlyKeys(v, RAW_MODEL_KEYS) &&
+    isSafeName(v['name']) &&
+    isNum(v['requests']) &&
+    isNum(v['inputTokens']) &&
+    isNum(v['outputTokens']) &&
+    isNum(v['cachedTokens']) &&
+    isNum(v['thoughtsTokens']) &&
+    isNum(v['totalTokens']) &&
+    isNum(v['totalLatencyMs']) &&
+    isNum(v['errors']) &&
+    isNum(v['errorLatencyMs'])
+  );
+}
+
+function isTool(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    onlyKeys(v, TOOL_KEYS) &&
+    isNum(v['count']) &&
+    isNum(v['success']) &&
+    isNum(v['fail']) &&
+    isOptNum(v['totalDurationMs'])
+  );
+}
+
+function isRawTool(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    onlyKeys(v, RAW_TOOL_KEYS) &&
+    isSafeName(v['name']) &&
+    isNum(v['count']) &&
+    isNum(v['success']) &&
+    isNum(v['fail']) &&
+    isNum(v['totalDurationMs'])
+  );
+}
+
+function isNamedMap(v: unknown, check: (item: unknown) => boolean): boolean {
+  if (!isObj(v)) return false;
+  for (const key in v) {
+    if (!Object.hasOwn(v, key)) continue;
+    if (!isSafeName(key) || !check(v[key])) return false;
+  }
+  return true;
+}
+
+function isToolGroup(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    onlyKeys(v, TOOL_GROUP_KEYS) &&
+    isNum(v['totalCalls']) &&
+    isNum(v['totalSuccess']) &&
+    isNum(v['totalFail']) &&
+    isNamedMap(v['byName'], isTool)
+  );
+}
+
+function isRecord(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    onlyKeys(v, RECORD_KEYS) &&
+    v['version'] === 1 &&
+    typeof v['sessionId'] === 'string' &&
+    isNum(v['timestamp']) &&
+    isNum(v['startTime']) &&
+    typeof v['project'] === 'string' &&
+    isNum(v['durationMs']) &&
+    isOptNum(v['totalLatencyMs']) &&
+    isNamedMap(v['models'], isModel) &&
+    isToolGroup(v['tools']) &&
+    (v['skills'] === undefined || isToolGroup(v['skills'])) &&
+    isObj(v['files']) &&
+    onlyKeys(v['files'], FILES_KEYS) &&
+    isNum(v['files']['linesAdded']) &&
+    isNum(v['files']['linesRemoved']) &&
+    isOptBool(v['runScoped']) &&
+    isOptBool(v['transcriptRebuild']) &&
+    isOptBool(v['transcriptSupplement']) &&
+    isIds(v['requestExecutionIds']) &&
+    isIds(v['successfulRequestExecutionIds'])
+  );
+}
+
+function hasValidScope(o: JsonObject): boolean {
+  return (
+    isOptStr(o['projectKey']) &&
+    isOptNum(o['beforeMs']) &&
+    isOptNum(o['afterMs']) &&
+    isOptStr(o['excludedRequestIdsKey']) &&
+    isOptStr(o['futureOwnedRequestIdsKey'])
+  );
+}
+
+function isSummary(v: unknown): boolean {
+  if (v === null) return true;
+  return (
+    isObj(v) &&
+    onlyKeys(v, SUMMARY_KEYS) &&
+    hasValidScope(v) &&
+    typeof v['sessionId'] === 'string' &&
+    isOptNum(v['maxObservedTime']) &&
+    isOptBool(v['hasUnreadableTime']) &&
+    (v['record'] === null || isRecord(v['record'])) &&
+    (v['supplements'] === undefined ||
+      (Array.isArray(v['supplements']) && v['supplements'].every(isRecord)))
+  );
+}
+
+function isPostRunApiEvent(v: unknown): boolean {
+  return (
+    isObj(v) &&
+    onlyKeys(v, POST_RUN_KEYS) &&
+    typeof v['isError'] === 'boolean' &&
+    typeof v['executionId'] === 'string' &&
+    isNum(v['effectiveTime']) &&
+    isSafeName(v['model']) &&
+    isNum(v['durationMs']) &&
+    isNum(v['inputTokens']) &&
+    isNum(v['outputTokens']) &&
+    isNum(v['cachedTokens']) &&
+    isNum(v['thoughtsTokens']) &&
+    isNum(v['totalTokens'])
+  );
+}
+
+function isRawRustData(v: unknown): boolean {
+  if (!isObj(v) || !onlyKeys(v, RAW_KEYS)) return false;
+  const seen = v['seenExecIdEvents'];
+  const fp = v['prefixFingerprint'];
+  const fpSize = v['fpSize'];
+  const floatAbs = v['floatInputAbs'];
+  return (
+    typeof v['sessionId'] === 'string' &&
+    typeof v['cwd'] === 'string' &&
+    isNullableStr(v['headerTimestamp']) &&
+    isNullableStr(v['endTimestamp']) &&
+    isNullableStr(v['lastTsFallback']) &&
+    typeof v['hasEvents'] === 'boolean' &&
+    typeof v['hasUnreadableTime'] === 'boolean' &&
+    isNullableNum(v['maxObservedTime']) &&
+    isNullableNum(v['firstEventTime']) &&
+    isNullableNum(v['latestEventTime']) &&
+    Array.isArray(v['models']) &&
+    v['models'].every(isRawModel) &&
+    isNum(v['toolTotalCalls']) &&
+    isNum(v['toolTotalSuccess']) &&
+    isNum(v['toolTotalFail']) &&
+    Array.isArray(v['toolsByName']) &&
+    v['toolsByName'].every(isRawTool) &&
+    isNum(v['linesAdded']) &&
+    isNum(v['linesRemoved']) &&
+    isOptBool(v['executionIdsOmitted']) &&
+    isOptBool(v['hasRequestExecutionIds']) &&
+    isIds(v['requestExecutionIds']) &&
+    isIds(v['successfulRequestExecutionIds']) &&
+    (seen === undefined || (isInt(seen) && seen >= 0 && seen <= 10_000)) &&
+    isOptBool(v['execIdsOverflowed']) &&
+    // The writer serializes rawRustData verbatim and the reader rebuilds
+    // supplements from these events, so omitting the key would silently drop
+    // every compact checkpoint that carries post-run usage.
+    (v['postRunApiEvents'] === undefined ||
+      (Array.isArray(v['postRunApiEvents']) &&
+        v['postRunApiEvents'].every(isPostRunApiEvent))) &&
+    (fp === undefined || (typeof fp === 'string' && HEX64_RE.test(fp))) &&
+    (fpSize === undefined || (isInt(fpSize) && fpSize > 0)) &&
+    (v['fpDev'] === undefined || isId(v['fpDev'])) &&
+    (v['fpIno'] === undefined || isId(v['fpIno'])) &&
+    isOptInt(v['fpMtimeSecs']) &&
+    isOptInt(v['fpMtimeNanos']) &&
+    (floatAbs === undefined || (isInt(floatAbs) && floatAbs >= 0))
+  );
+}
+
+interface DiskUsageSummaryCacheEntry {
+  ctime?: string;
+  size: number;
+  mtimeMs: number;
+  nativeMtimeSecs?: number;
+  nativeMtimeNanos?: number;
+  dev: string;
+  ino: string;
+  projectKey?: string;
+  beforeMs?: number;
+  afterMs?: number;
+  excludedRequestIdsKey?: string;
+  futureOwnedRequestIdsKey?: string;
+  executionIdsOmitted?: boolean;
+  hasRequestExecutionIds?: boolean;
+  lastAccessedAt: number;
+  summarized?: PersistedUsageSummary;
+  rawRustData?: RustUsageTranscriptData;
+}
+
+function isDiskEntry(v: unknown): v is DiskUsageSummaryCacheEntry {
+  return (
+    isObj(v) &&
+    onlyKeys(v, DISK_ENTRY_KEYS) &&
+    isOptStr(v['ctime']) &&
+    isInt(v['size']) &&
+    v['size'] >= 0 &&
+    isNum(v['mtimeMs']) &&
+    isOptInt(v['nativeMtimeSecs']) &&
+    isOptInt(v['nativeMtimeNanos']) &&
+    isId(v['dev']) &&
+    isId(v['ino']) &&
+    hasValidScope(v) &&
+    isOptBool(v['executionIdsOmitted']) &&
+    isOptBool(v['hasRequestExecutionIds']) &&
+    isNum(v['lastAccessedAt']) &&
+    (v['summarized'] === undefined || isSummary(v['summarized'])) &&
+    (v['rawRustData'] === undefined || isRawRustData(v['rawRustData']))
+  );
+}
+
+export type PersistedUsageSummary = {
+  sessionId: string;
+  projectKey?: string;
+  beforeMs?: number;
+  afterMs?: number;
+  excludedRequestIdsKey?: string;
+  futureOwnedRequestIdsKey?: string;
+  maxObservedTime?: number;
+  hasUnreadableTime?: boolean;
+  record: UsageSummaryRecord | null;
+  supplements?: UsageSummaryRecord[];
+} | null;
+
+export interface PersistedUsageSummaryCacheEntry {
+  ctime?: string;
+  size: number;
+  mtimeMs: number;
+  nativeMtimeSecs?: number;
+  nativeMtimeNanos?: number;
   dev?: string;
   ino?: string;
+  projectKey?: string;
+  beforeMs?: number;
+  afterMs?: number;
+  excludedRequestIdsKey?: string;
+  futureOwnedRequestIdsKey?: string;
+  executionIdsOmitted?: boolean;
+  hasRequestExecutionIds?: boolean;
   lastAccessedAt?: number;
-  rawRustData?: import('./usage-scanner.js').RustUsageTranscriptData;
-};
+  summarized: PersistedUsageSummary;
+  rawRustData?: RustUsageTranscriptData;
+}
 
 /** Normalized file stamps, so every gate compares the same fields. */
 export interface UsageFileStamp {
@@ -412,17 +673,16 @@ export async function readPersistedUsageSummaryCache(
       }
       if (!headerOk || entries.size >= limits.maxEntries) return;
       if (!line || Buffer.byteLength(line) > limits.maxEntryBytes) return;
-      const [key, value]: [string, z.infer<typeof diskEntry>] =
-        JSON.parse(line);
+      const tuple: unknown = JSON.parse(line);
+      if (!Array.isArray(tuple) || tuple.length !== 2) return;
+      const [key, value] = tuple;
       if (
         typeof key !== 'string' ||
         !key.startsWith(projectsPrefix) ||
         path.resolve(key) !== key
       )
         return;
-      const parsed = diskEntry.safeParse(value);
-      if (!parsed.success) return;
-      // Validation reconstructs objects in schema order, not replay wire order.
+      if (!isDiskEntry(value)) return;
       const entry = value;
       const r = entry.rawRustData;
       if (r) {

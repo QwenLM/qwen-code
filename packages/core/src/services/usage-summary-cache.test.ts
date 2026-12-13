@@ -6,10 +6,13 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
 import { resolveSessionScanner } from './session-scanner.js';
 
 const usageDebugLines = vi.hoisted(() => [] as string[]);
@@ -36,6 +39,7 @@ import {
   resetUsageScannerForTesting,
   setUsageScannerSpawnForTesting,
   mergeRustUsageDelta,
+  type RustUsageDeltaData,
   type RustUsageTranscriptData,
 } from './usage-scanner.js';
 import {
@@ -1281,3 +1285,296 @@ it('logs a non-regular file at the ledger path instead of staying silent', async
     ),
   ).toBe(true);
 });
+
+function stubNativeDiscovery(frames: Array<Record<string, unknown>>): () => number {
+  let calls = 0;
+  setUsageScannerSpawnForTesting(((
+    cmd: string,
+    args: string[],
+    options: Parameters<typeof spawn>[2],
+  ) => {
+    if (!args.includes('--projects-dir')) return spawn(cmd, args, options);
+    calls += 1;
+    const child = new EventEmitter() as EventEmitter & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+      kill: () => boolean;
+    };
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => true;
+    setImmediate(() => {
+      for (const frame of frames) {
+        child.stdout.write(`${JSON.stringify(frame)}\n`);
+      }
+      child.stdout.end();
+      child.stderr.end();
+      child.emit('close', 0, null);
+    });
+    return child;
+  }) as unknown as typeof spawn);
+  return () => calls;
+}
+
+it.skipIf(!native)(
+  'keeps the persisted entry when native discovery reports stat_err',
+  async () => {
+    fs.writeFileSync(file, header + row('a', 10));
+    expect((await load()).length).toBe(1);
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(1);
+    _resetReplayCacheForTest();
+    const calls = stubNativeDiscovery([
+      { type: 'header', version: 1 },
+      {
+        type: 'disc',
+        idx: 0,
+        path: file,
+        reg: true,
+        st: 'stat_err',
+        err: 'EACCES',
+      },
+      { type: 'done', discovered: 1 },
+    ]);
+    await load();
+    expect(calls()).toBe(1);
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(1);
+  },
+);
+
+it.skipIf(!native || process.platform === 'win32')(
+  'persists an updated ctime after chmod so the next cold start reuses the snapshot',
+  async () => {
+    fs.writeFileSync(file, header + row('a', 10));
+    expect((await load()).length).toBe(1);
+    const before = fs.statSync(file, { bigint: true });
+    fs.chmodSync(file, (before.mode & 0o777n) === 0o600n ? 0o644 : 0o600);
+    const after = fs.statSync(file, { bigint: true });
+    expect(after.ctimeNs).not.toBe(before.ctimeNs);
+    expect(after.mtimeNs).toBe(before.mtimeNs);
+    expect(after.size).toBe(before.size);
+
+    _resetReplayCacheForTest();
+    expect((await load()).length).toBe(1);
+    expect((await readPersistedUsageSummaryCache(root)).get(file)?.ctime).toBe(
+      after.ctimeNs.toString(),
+    );
+
+    _resetReplayCacheForTest();
+    const wire = trace();
+    expect((await load()).length).toBe(1);
+    expect(wire()).toContain('"st":"unchanged"');
+    expect(wire()).not.toContain('"status":"ok"');
+  },
+);
+
+it('refuses to merge a delta whose execution-ID omission mode disagrees', () => {
+  const base: RustUsageTranscriptData = {
+    sessionId: 's',
+    cwd: '/p',
+    headerTimestamp: session.timestamp,
+    endTimestamp: session.timestamp,
+    lastTsFallback: null,
+    hasEvents: true,
+    hasUnreadableTime: false,
+    maxObservedTime: 1,
+    firstEventTime: 1,
+    latestEventTime: 1,
+    models: [],
+    toolTotalCalls: 0,
+    toolTotalSuccess: 0,
+    toolTotalFail: 0,
+    toolsByName: [],
+    linesAdded: 0,
+    linesRemoved: 0,
+    floatInputAbs: 0,
+  };
+  const delta: RustUsageDeltaData = {
+    hasRows: true,
+    endTimestamp: session.timestamp,
+    lastTsFallback: null,
+    hasEvents: true,
+    hasUnreadableTime: false,
+    maxObservedTime: 2,
+    firstEventTime: 2,
+    latestEventTime: 2,
+    models: [],
+    toolTotalCalls: 0,
+    toolTotalSuccess: 0,
+    toolTotalFail: 0,
+    toolsByName: [],
+    linesAdded: 0,
+    linesRemoved: 0,
+    deltaFloatInputAbs: 0,
+  };
+  expect(
+    mergeRustUsageDelta(
+      { ...base, executionIdsOmitted: true },
+      { ...delta, executionIdsOmitted: false },
+    ),
+  ).toBeNull();
+  expect(
+    mergeRustUsageDelta(
+      { ...base, executionIdsOmitted: false },
+      { ...delta, executionIdsOmitted: true },
+    ),
+  ).toBeNull();
+  expect(
+    mergeRustUsageDelta(
+      { ...base, executionIdsOmitted: true },
+      { ...delta, executionIdsOmitted: true },
+    ),
+  ).not.toBeNull();
+});
+
+it.skipIf(!native)(
+  'retains persisted checkpoints when a chats directory cannot be read',
+  async () => {
+    const other = path.join(root, 'projects', 'p2', 'chats', 's2.jsonl');
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    fs.writeFileSync(file, header + row('a', 10));
+    fs.writeFileSync(
+      other,
+      header.replaceAll('"s"', '"s2"') + row('b', 20).replaceAll('"s"', '"s2"'),
+    );
+    expect((await load()).length).toBe(2);
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(2);
+
+    // JS discovery readdir error must suppress the disk prune.
+    vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '999');
+    _resetReplayCacheForTest();
+    const origReaddir = fs.promises.readdir;
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation(((
+      p: fs.PathLike,
+      opts?: unknown,
+    ) => {
+      if (String(p) === path.dirname(other)) {
+        return Promise.reject(
+          Object.assign(new Error('denied'), { code: 'EACCES' }),
+        );
+      }
+      return origReaddir(p, opts as never);
+    }) as typeof fs.promises.readdir);
+    await load();
+    readdirSpy.mockRestore();
+    expect((await readPersistedUsageSummaryCache(root)).has(other)).toBe(true);
+
+    // Native discovery dir_err must suppress the disk prune too.
+    vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '0');
+    _resetReplayCacheForTest();
+    const calls = stubNativeDiscovery([
+      { type: 'header', version: 1 },
+      { type: 'dir_err', dir: path.dirname(other), err: 'EACCES' },
+      { type: 'done', discovered: 0 },
+    ]);
+    await load();
+    expect(calls()).toBe(1);
+    expect((await readPersistedUsageSummaryCache(root)).has(other)).toBe(true);
+  },
+);
+
+it.skipIf(!native)(
+  'preserves uncached cold replay order when the durable ledger covers a session',
+  async () => {
+    const chats = path.join(new Storage('/p', root).getProjectDir(), 'chats');
+    fs.mkdirSync(chats, { recursive: true });
+    const make = (sid: string) => {
+      const h =
+        JSON.stringify({ ...session, sessionId: sid, type: 'user' }) + '\n';
+      const r = row(`${sid}-r`, 10).replaceAll(
+        '"sessionId":"s"',
+        `"sessionId":"${sid}"`,
+      );
+      fs.writeFileSync(path.join(chats, `${sid}.jsonl`), h + r);
+    };
+    make('s-alpha');
+    make('s-beta');
+
+    // Observe the filesystem discovery order first, then cover the first
+    // session in the durable ledger so the warm shortcut would move it last.
+    vi.stubEnv('QWEN_DISABLE_USAGE_SUMMARY_CACHE', '1');
+    const baseline = (await load()).map((r) => r.sessionId);
+    expect(baseline).toHaveLength(2);
+    const covered = baseline[0]!;
+    const laterTs = Date.parse('2026-01-02T00:00:00.000Z');
+    fs.writeFileSync(
+      path.join(root, 'usage_record.jsonl'),
+      JSON.stringify({
+        version: 1,
+        sessionId: covered,
+        project: '/p',
+        timestamp: laterTs,
+        startTime: laterTs - 1000,
+        durationMs: 1000,
+        models: {},
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+      }) + '\n',
+    );
+    _resetReplayCacheForTest();
+    const expectedOrder = (await load()).map((r) => r.sessionId);
+    expect(expectedOrder).toEqual(baseline);
+
+    vi.stubEnv('QWEN_DISABLE_USAGE_SUMMARY_CACHE', '0');
+    _resetReplayCacheForTest();
+    await load();
+    _resetReplayCacheForTest();
+    const hydratedOrder = (await load()).map((r) => r.sessionId);
+    expect(hydratedOrder).toEqual(expectedOrder);
+  },
+);
+
+it.skipIf(!native)(
+  'rejects malformed and prototype-polluting disk entries without zod',
+  async () => {
+    fs.writeFileSync(file, header + row('a', 10));
+    await load();
+    const lines = fs.readFileSync(cache, 'utf8').slice(65).split('\n');
+    const [goodKey, entry] = JSON.parse(lines[1]!);
+    const badExtra = JSON.stringify([
+      goodKey + '.extra',
+      { ...entry, extra: 1 },
+    ]);
+    const badProto = `["${goodKey}.proto",${JSON.stringify(entry).replace(
+      '"name":"m"',
+      '"name":"__proto__"',
+    )}]`;
+    const badSize = JSON.stringify([
+      goodKey + '.size',
+      { ...entry, size: 1.5 },
+    ]);
+    const badDev = JSON.stringify([goodKey + '.dev', { ...entry, dev: 'abc' }]);
+    const badFp = JSON.stringify([
+      goodKey + '.fp',
+      {
+        ...entry,
+        rawRustData: { ...entry.rawRustData, prefixFingerprint: 'not-hex' },
+      },
+    ]);
+    const badSeen = JSON.stringify([
+      goodKey + '.seen',
+      {
+        ...entry,
+        rawRustData: { ...entry.rawRustData, seenExecIdEvents: 10_001 },
+      },
+    ]);
+    const payload = [
+      lines[0],
+      badExtra,
+      badProto,
+      badSize,
+      badDev,
+      badFp,
+      badSeen,
+      lines[1],
+    ].join('\n');
+    fs.writeFileSync(
+      cache,
+      `${createHash('sha256').update(payload).digest('hex')}\n${payload}`,
+      { mode: 0o600 },
+    );
+    const loaded = await readPersistedUsageSummaryCache(root);
+    expect([...loaded.keys()]).toEqual([goodKey]);
+  },
+);

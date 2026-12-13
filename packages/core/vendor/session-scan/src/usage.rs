@@ -1728,6 +1728,12 @@ impl Read for UsageReadSource<'_> {
     }
 }
 
+#[cfg(unix)]
+struct InlinePrefixHash {
+    hasher: Sha256,
+    last_byte: Option<u8>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scan_usage_file_source(
     idx: usize,
@@ -1743,6 +1749,7 @@ fn scan_usage_file_source(
     readline_unicode_separators: bool,
     reject_forked_rows: bool,
     bytes_read_out: Option<&mut u64>,
+    #[cfg(unix)] mut inline_hash: Option<&mut InlinePrefixHash>,
 ) -> UsageFileResult {
     let mut source = match range {
         Some(range) => {
@@ -2006,6 +2013,11 @@ fn scan_usage_file_source(
             Err(_) => return UsageFileResult::Fallback { idx },
         };
         bytes_read = bytes_read.saturating_add(n as u64);
+        #[cfg(unix)]
+        if let Some(h) = inline_hash.as_deref_mut() {
+            h.hasher.update(&scratch.read_buf[..n]);
+            h.last_byte = Some(scratch.read_buf[n - 1]);
+        }
 
         let mut i = 0usize;
         if pending_cr {
@@ -2256,6 +2268,7 @@ fn scan_usage_file_mt_unix(
                     readline_unicode_separators,
                     false,
                     None,
+                    None,
                 );
                 match &result {
                     UsageFileResult::Ok {
@@ -2384,8 +2397,7 @@ fn same_meta_snapshot(meta: &fs::Metadata, expected: &UsageFileMeta) -> bool {
 // Sampling misses rewrites followed by growth. Retain the hash state so the
 // next checkpoint extends the verified prefix without a second prefix read.
 #[cfg(unix)]
-fn hash_usage_through(file: &File, mut hash: Sha256, end: u64) -> Option<Sha256> {
-    let mut buf = vec![0; USAGE_READ_BUF_SIZE];
+fn hash_usage_through(file: &File, mut hash: Sha256, end: u64, buf: &mut [u8]) -> Option<Sha256> {
     let mut last = None;
     while hash.total_len < end {
         let len = (end - hash.total_len).min(buf.len() as u64) as usize;
@@ -2401,8 +2413,9 @@ fn hash_usage_through(file: &File, mut hash: Sha256, end: u64) -> Option<Sha256>
 
 #[cfg(unix)]
 fn usage_prefix_fingerprint_unix(file: &File, prefix_size: u64) -> Option<String> {
+    let mut buf = vec![0; USAGE_READ_BUF_SIZE];
     Some(hex_encode(
-        &hash_usage_through(file, Sha256::new(), prefix_size)?.finalize(),
+        &hash_usage_through(file, Sha256::new(), prefix_size, &mut buf)?.finalize(),
     ))
 }
 
@@ -2413,6 +2426,7 @@ fn attach_usage_resume_meta_unix(
     expected_meta: Option<&UsageFileMeta>,
     scanned_size: u64,
     after_ms: Option<i64>,
+    prehashed: Option<InlinePrefixHash>,
     result: &mut UsageFileResult,
 ) {
     if after_ms.is_some() || scanned_size == 0 {
@@ -2438,15 +2452,23 @@ fn attach_usage_resume_meta_unix(
             return;
         }
     }
-    let Some(fp) = usage_prefix_fingerprint_unix(file, scanned_size) else {
-        return;
+    let (fp, fmeta_final) = if let Some(h) = prehashed {
+        if h.hasher.total_len != scanned_size || h.last_byte != Some(b'\n') {
+            return;
+        }
+        (hex_encode(&h.hasher.finalize()), fmeta_after)
+    } else {
+        let Some(fp) = usage_prefix_fingerprint_unix(file, scanned_size) else {
+            return;
+        };
+        let Ok(fmeta_final) = file.metadata() else {
+            return;
+        };
+        if !same_file_snapshot(fmeta_before, &fmeta_final) {
+            return;
+        }
+        (fp, fmeta_final)
     };
-    let Ok(fmeta_final) = file.metadata() else {
-        return;
-    };
-    if !same_file_snapshot(fmeta_before, &fmeta_final) {
-        return;
-    }
     let (Some(dev), Some(ino)) = file_dev_ino(&fmeta_final) else {
         return;
     };
@@ -2499,7 +2521,7 @@ fn try_scan_usage_file_incremental_unix(
             return None;
         }
     }
-    let prefix = hash_usage_through(file, Sha256::new(), inc.cached_size)?;
+    let prefix = hash_usage_through(file, Sha256::new(), inc.cached_size, &mut scratch.read_buf)?;
     if hex_encode(&prefix.clone().finalize()) != inc.prefix_fingerprint {
         return None;
     }
@@ -2508,6 +2530,10 @@ fn try_scan_usage_file_incremental_unix(
         start: inc.cached_size,
         end: end_size,
         is_first: false,
+    };
+    let mut tail_hash = InlinePrefixHash {
+        hasher: prefix,
+        last_byte: None,
     };
     let UsageFileResult::Ok {
         end_timestamp,
@@ -2530,6 +2556,7 @@ fn try_scan_usage_file_incremental_unix(
         readline_unicode_separators,
         true,
         None,
+        Some(&mut tail_hash),
     )
     else {
         return None;
@@ -2555,14 +2582,11 @@ fn try_scan_usage_file_incremental_unix(
     if !same_file_snapshot(fmeta_before, &fmeta_after) {
         return None;
     }
-    let new_fp = Some(hex_encode(
-        &hash_usage_through(file, prefix, end_size)?.finalize(),
-    ));
-    let fmeta_final = file.metadata().ok()?;
-    if !same_file_snapshot(fmeta_before, &fmeta_final) {
+    if tail_hash.hasher.total_len != end_size || tail_hash.last_byte != Some(b'\n') {
         return None;
     }
-    let stamp = file_stamp(&fmeta_final);
+    let new_fp = Some(hex_encode(&tail_hash.hasher.finalize()));
+    let stamp = file_stamp(&fmeta_after);
     Some(UsageFileResult::Delta {
         idx,
         end_timestamp,
@@ -2662,6 +2686,7 @@ fn scan_one_usage_file_with_base(
                         expected_meta,
                         expected_size,
                         after_ms,
+                        None,
                         &mut result,
                     );
                     return result;
@@ -2672,6 +2697,14 @@ fn scan_one_usage_file_with_base(
     #[cfg(not(unix))]
     let _ = partition_slots;
     let mut bytes_read = 0u64;
+    #[cfg(unix)]
+    let mut inline_hash = (after_ms.is_none()
+        && fmeta_before.len() > 0
+        && expected_meta.is_none_or(|expected| same_meta_snapshot(&fmeta_before, expected)))
+    .then(|| InlinePrefixHash {
+        hasher: Sha256::new(),
+        last_byte: None,
+    });
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut result = scan_usage_file_source(
         idx,
@@ -2687,6 +2720,8 @@ fn scan_one_usage_file_with_base(
         readline_unicode_separators,
         false,
         Some(&mut bytes_read),
+        #[cfg(unix)]
+        inline_hash.as_mut(),
     );
     #[cfg(unix)]
     attach_usage_resume_meta_unix(
@@ -2695,6 +2730,7 @@ fn scan_one_usage_file_with_base(
         expected_meta,
         bytes_read,
         after_ms,
+        inline_hash,
         &mut result,
     );
     #[cfg(not(unix))]
@@ -6169,6 +6205,126 @@ mod tests {
             ),
             UsageFileResult::Ok { .. }
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inline_prefix_hash_requires_trailing_newline_on_full_and_delta_scans() {
+        let dir = std::env::temp_dir().join(format!("qwen-usage-inline-lf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sess-lf.jsonl");
+        let header = r#"{"sessionId":"s-lf","cwd":"/p","timestamp":"2026-01-01T00:00:00.000Z","type":"user"}"#;
+        let api1 = r#"{"sessionId":"s-lf","cwd":"/p","timestamp":"2026-01-01T00:00:01.000Z","type":"system","subtype":"ui_telemetry","systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response","event.timestamp":"2026-01-01T00:00:01.000Z","execution_id":"e1","model":"m","duration_ms":5,"input_token_count":10,"output_token_count":2,"total_token_count":12,"cached_content_token_count":0,"thoughts_token_count":0}}}"#;
+        let api2 = r#"{"sessionId":"s-lf","cwd":"/p","timestamp":"2026-01-01T00:00:02.000Z","type":"system","subtype":"ui_telemetry","systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response","event.timestamp":"2026-01-01T00:00:02.000Z","execution_id":"e2","model":"m","duration_ms":5,"input_token_count":20,"output_token_count":3,"total_token_count":23,"cached_content_token_count":0,"thoughts_token_count":0}}}"#;
+        let stop = AtomicBool::new(false);
+        let slots = AtomicUsize::new(0);
+        let mut scratch = UsageWorkerScratch::new();
+        let path_str = path.to_str().unwrap();
+
+        // 1. Complete valid JSON line without a trailing LF must not emit a
+        //    resume fingerprint on the sequential inline-hash path.
+        let no_lf = format!("{header}\n{api1}");
+        fs::write(&path, &no_lf).unwrap();
+        let res_no_lf = scan_one_usage_file(
+            0,
+            path_str,
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut scratch,
+            false,
+            &slots,
+        );
+        assert!(matches!(
+            res_no_lf,
+            UsageFileResult::Ok {
+                resume_meta: None,
+                ..
+            }
+        ));
+
+        // Positive control: adding the trailing LF emits the exact fingerprint
+        // matching the standalone helper.
+        let with_lf = format!("{no_lf}\n");
+        fs::write(&path, &with_lf).unwrap();
+        let UsageFileResult::Ok {
+            resume_meta: Some(resume),
+            ..
+        } = scan_one_usage_file(
+            0,
+            path_str,
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut scratch,
+            false,
+            &slots,
+        )
+        else {
+            panic!("expected Ok with resume_meta");
+        };
+        let fp = resume.prefix_fingerprint.clone().unwrap();
+        let f = fs::File::open(&path).unwrap();
+        assert_eq!(
+            Some(fp.as_str()),
+            usage_prefix_fingerprint_unix(&f, resume.scanned_size).as_deref()
+        );
+
+        // 2. Appending a valid JSON line without a trailing LF must refuse a
+        //    delta (falls back to full Ok) rather than emitting a non-LF base.
+        {
+            let mut w = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            w.write_all(api2.as_bytes()).unwrap();
+        }
+        let base = IncrementalUsageBase {
+            cached_size: resume.scanned_size,
+            dev: resume.dev,
+            ino: resume.ino,
+            prefix_fingerprint: fp,
+            omit_exec_ids: false,
+            float_input_abs: resume.float_input_abs as f64,
+            seen_exec_id_events: 0,
+        };
+        let req = UsageScanRequest {
+            after_ms: None,
+            omit_exec_ids_default: false,
+            force_keep_exec_ids: false,
+            keep_exec_id_sessions: None,
+            expected_meta: None,
+            incremental_base: Some(&base),
+            readline_unicode_separators: false,
+        };
+        assert!(matches!(
+            scan_one_usage_file_with_base(0, path_str, &req, &stop, &mut scratch, &slots),
+            UsageFileResult::Ok {
+                resume_meta: None,
+                ..
+            }
+        ));
+
+        // Positive control: terminating the appended line with LF yields a Delta
+        // whose updated fingerprint matches the whole file.
+        {
+            let mut w = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            w.write_all(b"\n").unwrap();
+        }
+        let UsageFileResult::Delta { resume_meta, .. } =
+            scan_one_usage_file_with_base(0, path_str, &req, &stop, &mut scratch, &slots)
+        else {
+            panic!("expected Delta after terminating appended line with LF");
+        };
+        let f2 = fs::File::open(&path).unwrap();
+        assert_eq!(
+            resume_meta.prefix_fingerprint.as_deref(),
+            usage_prefix_fingerprint_unix(&f2, resume_meta.scanned_size).as_deref()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
