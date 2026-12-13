@@ -44,6 +44,7 @@ import {
   makeRetainedSession,
   makeRetentionRepo,
 } from '../../test-utils/worktree-session-retention-fixtures.js';
+import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
 
 function snapshotFilesForSidecar(sidecarPath: string): string[] {
   const sessionId = path.basename(sidecarPath, '.worktree.json');
@@ -1345,4 +1346,178 @@ describe('removed workspace retention claims', () => {
       fs.writeFileSync(commondirPath, original);
     }
   }, 60_000);
+
+  it('refuses an empty commondir file instead of guessing the gitdir (R9-11)', async () => {
+    const base = makeRetentionRepo(root, 'commondir-empty');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'commondir-empty',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    // A complete-looking .git directory whose commondir is empty: git fails to
+    // read it and refuses, so an empty value must not mean "main gitdir".
+    const dotGit = path.join(retained.worktreePath, '.git');
+    const original = fs.readFileSync(dotGit, 'utf8');
+    fs.rmSync(dotGit);
+    fs.mkdirSync(path.join(dotGit, 'objects'), { recursive: true });
+    fs.mkdirSync(path.join(dotGit, 'refs'), { recursive: true });
+    fs.writeFileSync(path.join(dotGit, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(dotGit, 'commondir'), '');
+    try {
+      let gitAnswer: string | undefined;
+      try {
+        gitAnswer = execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ).trim();
+      } catch {
+        gitAnswer = undefined;
+      }
+      expect(
+        gitAnswer === undefined ||
+          fs.realpathSync(gitAnswer) !== fs.realpathSync(dotGit),
+      ).toBe(true);
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(
+        fs.existsSync(path.join(dotGit, REMOVED_WORKSPACE_CLAIM_DIR)),
+      ).toBe(false);
+    } finally {
+      fs.rmSync(dotGit, { recursive: true, force: true });
+      fs.writeFileSync(dotGit, original);
+    }
+  }, 60_000);
+
+  it('refuses a commondir that is a directory (R9-12)', async () => {
+    const base = makeRetentionRepo(root, 'commondir-is-dir');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'commondir-is-dir',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const dotGit = path.join(retained.worktreePath, '.git');
+    const original = fs.readFileSync(dotGit, 'utf8');
+    fs.rmSync(dotGit);
+    fs.mkdirSync(path.join(dotGit, 'objects'), { recursive: true });
+    fs.mkdirSync(path.join(dotGit, 'refs'), { recursive: true });
+    fs.mkdirSync(path.join(dotGit, 'commondir'), { recursive: true });
+    fs.writeFileSync(path.join(dotGit, 'HEAD'), 'ref: refs/heads/main\n');
+    try {
+      let gitAnswer: string | undefined;
+      try {
+        gitAnswer = execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ).trim();
+      } catch {
+        gitAnswer = undefined;
+      }
+      expect(
+        gitAnswer === undefined ||
+          fs.realpathSync(gitAnswer) !== fs.realpathSync(dotGit),
+      ).toBe(true);
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(
+        fs.existsSync(path.join(dotGit, REMOVED_WORKSPACE_CLAIM_DIR)),
+      ).toBe(false);
+    } finally {
+      fs.rmSync(dotGit, { recursive: true, force: true });
+      fs.writeFileSync(dotGit, original);
+    }
+  }, 60_000);
+
+  it('refuses a whitespace-only commondir (R9-13)', async () => {
+    const base = makeRetentionRepo(root, 'commondir-whitespace');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'commondir-whitespace',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const gitDir = execFileSync(
+      'git',
+      ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+      { encoding: 'utf8' },
+    ).trim();
+    const commondirPath = path.join(gitDir, 'commondir');
+    const original = fs.readFileSync(commondirPath);
+    fs.writeFileSync(commondirPath, '  \n');
+    try {
+      expect(() =>
+        execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ),
+      ).toThrow();
+      await expect(
+        persistRemovedWorkspaceRetentionClaims(appA.runtime),
+      ).rejects.toThrow();
+      expect(
+        fs.existsSync(path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR)),
+      ).toBe(false);
+    } finally {
+      fs.writeFileSync(commondirPath, original);
+    }
+  }, 60_000);
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'refuses an unreadable commondir rather than guessing the gitdir (R9-14)',
+    async () => {
+      const base = makeRetentionRepo(root, 'commondir-unreadable');
+      const appA = makeRuntime(base, root, 'app-a', true);
+      const retained = await makeRetainedSession(appA, {
+        slug: 'commondir-unreadable',
+        dirty: true,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      // A complete-looking .git directory whose commondir cannot be read:
+      // lstat succeeds and the file is regular, so only the read error
+      // distinguishes it. Swallowing that error would guess `common = gitDir`,
+      // where the structure check passes, and accept a gitdir git refuses.
+      const dotGit = path.join(retained.worktreePath, '.git');
+      const original = fs.readFileSync(dotGit, 'utf8');
+      fs.rmSync(dotGit);
+      fs.mkdirSync(path.join(dotGit, 'objects'), { recursive: true });
+      fs.mkdirSync(path.join(dotGit, 'refs'), { recursive: true });
+      fs.writeFileSync(path.join(dotGit, 'HEAD'), 'ref: refs/heads/main\n');
+      const commondirPath = path.join(dotGit, 'commondir');
+      fs.writeFileSync(commondirPath, '../..\n');
+      fs.chmodSync(commondirPath, 0o000);
+      try {
+        let gitAnswer: string | undefined;
+        try {
+          gitAnswer = execFileSync(
+            'git',
+            ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+          ).trim();
+        } catch {
+          gitAnswer = undefined;
+        }
+        expect(
+          gitAnswer === undefined ||
+            fs.realpathSync(gitAnswer) !== fs.realpathSync(dotGit),
+        ).toBe(true);
+        await expect(
+          persistRemovedWorkspaceRetentionClaims(appA.runtime),
+        ).rejects.toThrow();
+        expect(
+          fs.existsSync(path.join(dotGit, REMOVED_WORKSPACE_CLAIM_DIR)),
+        ).toBe(false);
+      } finally {
+        fs.chmodSync(commondirPath, 0o600);
+        fs.rmSync(dotGit, { recursive: true, force: true });
+        fs.writeFileSync(dotGit, original);
+      }
+    },
+    60_000,
+  );
 });

@@ -91,13 +91,22 @@ async function isProvableGitDir(gitDir: string): Promise<boolean> {
     return false;
   }
   let common = gitDir;
+  let commondirFile: string | undefined;
   try {
-    const commondir = (
-      await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')
-    ).replace(/\r?\n$/, '');
-    if (commondir) common = path.resolve(gitDir, commondir);
-  } catch {
-    // A main repository's gitdir has no commondir file.
+    const stat = await fs.lstat(path.join(gitDir, 'commondir'));
+    if (!stat.isFile()) return false;
+    commondirFile = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8');
+  } catch (error) {
+    // Only a genuinely absent commondir means "main repository gitdir". An
+    // empty file, a directory or an unreadable one is a corrupt linked
+    // worktree, which git refuses — guessing `common = gitDir` there would
+    // accept a gitdir git rejects.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+  }
+  if (commondirFile !== undefined) {
+    const commondir = commondirFile.replace(/\r?\n$/, '');
+    if (!commondir || commondir !== commondir.trim()) return false;
+    common = path.resolve(gitDir, commondir);
   }
   try {
     const [objects, refs] = await Promise.all([
