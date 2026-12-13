@@ -5496,6 +5496,132 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn delta_checkpoint_feeds_a_second_delta_and_still_matches_a_full_scan() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!(
+            "qwen-usage-dd-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("sess-dd.jsonl");
+        let ps = p.to_str().unwrap();
+        let head = "{\"sessionId\":\"sess-dd\",\"cwd\":\"/proj\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}\n";
+        let ev = |id: &str, ts: &str, n: u32| {
+            format!(
+                "{{\"sessionId\":\"sess-dd\",\"cwd\":\"/proj\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"{ts}\",\"execution_id\":\"{id}\",\"model\":\"qwen-a\",\"duration_ms\":10,\"input_token_count\":{n},\"output_token_count\":1,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":{}}}}}}}\n",
+                n + 1
+            )
+        };
+        fs::write(
+            &p,
+            format!("{head}{}", ev("d1", "2026-12-01T10:00:01.000Z", 10)),
+        )
+        .unwrap();
+        let stop = AtomicBool::new(false);
+        let slots = AtomicUsize::new(1);
+        let mut scratch = UsageWorkerScratch::new();
+        let mut float_abs = 0u64;
+        let UsageFileResult::Ok {
+            resume_meta: Some(mut meta),
+            ..
+        } = scan_one_usage_file(
+            0,
+            ps,
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut scratch,
+            false,
+            &slots,
+        )
+        else {
+            panic!("clean prefix must yield a checkpoint");
+        };
+        float_abs += meta.float_input_abs;
+
+        // Two consecutive appends, each resumed from the previous Delta's own
+        // checkpoint: a broken hand-off would full-scan or undercount silently.
+        for (id, ts, n) in [
+            ("d2", "2026-12-01T10:00:02.000Z", 20u32),
+            ("d3", "2026-12-01T10:00:03.000Z", 30u32),
+        ] {
+            let base = IncrementalUsageBase {
+                cached_size: meta.scanned_size,
+                dev: meta.dev,
+                ino: meta.ino,
+                prefix_fingerprint: meta.prefix_fingerprint.clone().unwrap(),
+                omit_exec_ids: false,
+                float_input_abs: float_abs as f64,
+                seen_exec_id_events: 0,
+            };
+            {
+                let mut f = fs::OpenOptions::new().append(true).open(&p).unwrap();
+                f.write_all(ev(id, ts, n).as_bytes()).unwrap();
+            }
+            let UsageFileResult::Delta {
+                resume_meta: d_meta,
+                ..
+            } = scan_one_usage_file_with_base(
+                0,
+                ps,
+                &UsageScanRequest {
+                    after_ms: None,
+                    omit_exec_ids_default: false,
+                    force_keep_exec_ids: false,
+                    keep_exec_id_sessions: None,
+                    expected_meta: None,
+                    incremental_base: Some(&base),
+                    readline_unicode_separators: false,
+                },
+                &stop,
+                &mut scratch,
+                &slots,
+            )
+            else {
+                panic!("append {id} must resume from the previous delta checkpoint");
+            };
+            float_abs += d_meta.float_input_abs;
+            meta = d_meta;
+        }
+        // Independent oracle: a plain full scan of the same bytes. Guessing the
+        // float-abs total here would only pin this test's own arithmetic.
+        let UsageFileResult::Ok {
+            resume_meta: Some(full_meta),
+            ..
+        } = scan_one_usage_file(
+            0,
+            ps,
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut scratch,
+            false,
+            &slots,
+        )
+        else {
+            panic!("full scan of the appended file must succeed");
+        };
+        assert_eq!(
+            meta.scanned_size,
+            fs::metadata(&p).unwrap().len(),
+            "the last delta checkpoint must cover the whole file"
+        );
+        assert_eq!(meta.scanned_size, full_meta.scanned_size);
+        assert_eq!(float_abs, full_meta.float_input_abs);
+        assert_eq!(meta.prefix_fingerprint, full_meta.prefix_fingerprint);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn incremental_tail_scan_matches_full_scan_and_fails_closed_on_mutations() {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!(

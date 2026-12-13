@@ -520,7 +520,16 @@ async function discardCorruptSnapshot(
   stat: fs.BigIntStats,
 ): Promise<void> {
   const current = await fs.promises.lstat(target, { bigint: true });
-  if (current.dev === stat.dev && current.ino === stat.ino && current.isFile())
+  // The check and the unlink are not atomic against a concurrent writer's
+  // rename, so also require the content stamps to be unmoved: a snapshot that
+  // grew or was rewritten since the failed read is left for the next reader.
+  if (
+    current.dev === stat.dev &&
+    current.ino === stat.ino &&
+    current.isFile() &&
+    current.size === stat.size &&
+    current.mtimeNs === stat.mtimeNs
+  )
     await fs.promises.unlink(target);
 }
 

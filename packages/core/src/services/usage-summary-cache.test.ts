@@ -468,9 +468,24 @@ it.skipIf(!native)(
       goodKey + '.mismatch',
       { ...entry, projectKey: 'someone-else\u0000/other' },
     ]);
-    const payload = [lines[0], foreign, traversal, mismatched, lines[1]].join(
-      '\n',
-    );
+    // Reach the fp* stamp-consistency block: without a disagreeing stamp no
+    // row in this payload gets past the earlier arms.
+    expect(entry.rawRustData?.prefixFingerprint).toBeDefined();
+    const staleStamp = JSON.stringify([
+      goodKey + '.stale-stamp',
+      {
+        ...entry,
+        rawRustData: { ...entry.rawRustData, fpSize: entry.size - 1 },
+      },
+    ]);
+    const payload = [
+      lines[0],
+      foreign,
+      traversal,
+      mismatched,
+      staleStamp,
+      lines[1],
+    ].join('\n');
     fs.writeFileSync(
       cache,
       `${createHash('sha256').update(payload).digest('hex')}\n${payload}`,
@@ -1008,28 +1023,31 @@ it('accumulates appended tool, model and file-line statistics into the prefix', 
   expect(merged!.floatInputAbs).toBe(208);
   expect(merged!.endTimestamp).toBe('2026-01-01T00:01:00.000Z');
 });
-it('reads a symlinked authoritative ledger the way its writer opens it', async () => {
-  const target = path.join(root, 'real-usage_record.jsonl');
-  const record = (id: string) =>
-    JSON.stringify({
-      version: 1,
-      sessionId: id,
-      project: '/p',
-      timestamp: 1,
-      startTime: 1,
-    }) + '\n';
-  fs.writeFileSync(target, record('old-sess'));
-  const ledger = path.join(root, 'usage_record.jsonl');
-  fs.symlinkSync(target, ledger);
-  const before = fs.statSync(target).size;
-  const first = await loadUsageHistory();
-  expect(first.map((r) => r.sessionId)).toContain('old-sess');
-  await loadUsageHistory();
-  // A read policy stricter than the writer's would report zero history and
-  // append a rebuilt duplicate on every load.
-  expect(fs.statSync(target).size).toBe(before);
-  expect(fs.readFileSync(target, 'utf8').trim().split('\n')).toHaveLength(1);
-});
+it.skipIf(process.platform === 'win32')(
+  'reads a symlinked authoritative ledger the way its writer opens it',
+  async () => {
+    const target = path.join(root, 'real-usage_record.jsonl');
+    const record = (id: string) =>
+      JSON.stringify({
+        version: 1,
+        sessionId: id,
+        project: '/p',
+        timestamp: 1,
+        startTime: 1,
+      }) + '\n';
+    fs.writeFileSync(target, record('old-sess'));
+    const ledger = path.join(root, 'usage_record.jsonl');
+    fs.symlinkSync(target, ledger);
+    const before = fs.statSync(target).size;
+    const first = await loadUsageHistory();
+    expect(first.map((r) => r.sessionId)).toContain('old-sess');
+    await loadUsageHistory();
+    // A read policy stricter than the writer's would report zero history and
+    // append a rebuilt duplicate on every load.
+    expect(fs.statSync(target).size).toBe(before);
+    expect(fs.readFileSync(target, 'utf8').trim().split('\n')).toHaveLength(1);
+  },
+);
 
 it('logs the path when the authoritative ledger cannot be opened', async () => {
   const ledger = path.join(root, 'usage_record.jsonl');
@@ -1194,3 +1212,35 @@ it.skipIf(!native)(
     expect(wire()).toMatch(/"deltaFloatAbs"/);
   },
 );
+it('leaves a corrupt snapshot alone when its stamps moved under the read', async () => {
+  expect(
+    await writePersistedUsageSummaryCache(root, wideEntry(''), { force: true }),
+  ).toBe(true);
+  const open = fs.promises.open;
+  vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (String(args[0]).endsWith('usage-summary.v2.json')) {
+      const read = handle.read.bind(handle);
+      let touched = false;
+      handle.read = (async (...readArgs: Parameters<typeof read>) => {
+        const result = await read(...readArgs);
+        if (!touched) {
+          touched = true;
+          // Same inode, but a concurrent writer damaged the tail and appended:
+          // the checksum fails while the content stamps have moved on.
+          const w = fs.openSync(cache, 'r+');
+          fs.writeSync(w, Buffer.from('z'), 0, 1, fs.fstatSync(w).size - 100);
+          fs.closeSync(w);
+          fs.appendFileSync(cache, '\n');
+        }
+        return result;
+      }) as typeof handle.read;
+    }
+    return handle;
+  });
+  const sizeBefore = fs.statSync(cache).size;
+  expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
+  expect(fs.existsSync(cache)).toBe(true);
+  // Only the injected append changed it; the reader left the file alone.
+  expect(fs.statSync(cache).size).toBe(sizeBefore + 1);
+});
