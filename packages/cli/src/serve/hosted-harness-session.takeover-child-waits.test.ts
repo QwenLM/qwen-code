@@ -9,7 +9,6 @@ import {
   PROMPT_ID,
   SESSION_ID,
   app,
-  domainEnablement,
   headers,
   settleTimeoutMs,
   state,
@@ -28,7 +27,10 @@ import {
 } from './hosted-harness-session-takeover.test-helper.js';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { Part } from '@google/genai';
+import {
+  crashPublicationTurn,
+  resumePublicationTurn,
+} from './hosted-publication-recovery.test-helper.js';
 import supertest from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -1013,6 +1015,67 @@ describe('Hosted Harness Runtime turn takeover', () => {
     );
   }, 60_000);
 
+  async function expectBlockedResume(
+    promptId: string,
+    refuses: (body: string) => boolean,
+  ) {
+    const key = await crashPublicationTurn('task_create');
+    // Arm the journal fault only after the first harness has shut down.
+    const originalAppend =
+      LocalJsonlManagedSessionJournalHandle.prototype.appendTransaction;
+    const failing = vi
+      .spyOn(
+        LocalJsonlManagedSessionJournalHandle.prototype,
+        'appendTransaction',
+      )
+      .mockImplementation(async function (
+        this: LocalJsonlManagedSessionJournalHandle,
+        records: readonly unknown[],
+      ) {
+        if (!refuses(JSON.stringify(records)))
+          return originalAppend.call(this, records);
+        throw new ManagedSessionStoreHttpError(
+          503,
+          'synthetic-http-retry-exhaustion',
+          'synthetic 503 after HTTP retries are spent',
+        );
+      });
+    const { second, loaded } = await resumePublicationTurn();
+    try {
+      await vi.waitFor(
+        async () => {
+          const status = await headers(
+            supertest(second).get(`/session/${SESSION_ID}/status`),
+          ).set('X-Qwen-Client-Id', loaded.body.clientId as string);
+          expect(status.body.hasActivePrompt).toBe(false);
+          expect(status.body.recoveryBlocked).toBe(true);
+          expect(status.body.recoveryReason).toBe(
+            'managed_session_store_unavailable',
+          );
+        },
+        { timeout: 30_000 },
+      );
+    } finally {
+      failing.mockRestore();
+    }
+    // The uncertain-write constraint is preserved: the same block keeps
+    // refusing any further turn — the named failure only mirrors into
+    // memory and never claims a persisted terminal state.
+    const refusedPrompt = [{ type: 'text', text: 'hello' }];
+    const refused = await headers(
+      supertest(second).post(`/session/${SESSION_ID}/prompt`),
+    )
+      .set('X-Qwen-Client-Id', loaded.body.clientId as string)
+      .send({
+        prompt: refusedPrompt,
+        promptId,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(refusedPrompt)).digest('hex')}`,
+      });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('hosted_turn_recovery_required');
+    return { second, key };
+  }
+
   it('preserves the named store failure on session status when automatic bare-load recovery cannot settle', async () => {
     // The automatic bare-load resume drives the turn entirely inside
     // startHostedRecoveredTurn — it routes through neither the prompt
@@ -1023,320 +1086,21 @@ describe('Hosted Harness Runtime turn takeover', () => {
     // dies once with a simulated exhausted 503 — resumed.catch then
     // records the named failure in memory, surfaced by /session/:id/status
     // (#13800).
-    domainEnablement.childRun = true;
-    try {
-      const key = {
-        tenantId: 'tenant',
-        workspaceId: 'workspace',
-        sessionId: SESSION_ID,
-      };
-      const resources = LocalManagedSessionResourceStore.create({
-        runtimeBaseDir: state.root,
-        sessionKey: key,
-      });
-      const manifest = await resources.publish(
-        'managed-tool-result-manifest',
-        Buffer.from(
-          JSON.stringify({
-            toolResult: 'managed-tool-result/1',
-            type: 'manifest',
-            tenantId: key.tenantId,
-            sessionId: SESSION_ID,
-            turnId: PROMPT_ID,
-            executionCallId: 'shell-execution',
-            callId: 'model-shell-call',
-            invocationDigest: 'digest',
-            bindingGeneration: '1',
-            captureId: randomUUID(),
-            revision: 1,
-            executionStatus: 'success',
-            exitCode: 0,
-            signal: null,
-            captureScope: 'process_pipes',
-            capturePolicy: 'complete_required',
-            captureStatus: 'complete',
-            captureReason: null,
-            upstreamTruncated: false,
-            contents: ['stdout', 'stderr'].map((streamId) => ({
-              streamId,
-              role: streamId,
-              mimeType: 'application/octet-stream',
-              state: 'sealed',
-              byteLength: 0,
-              digest: createHash('sha256').update('').digest('hex'),
-              missingRanges: [],
-              body: { pages: [] },
-            })),
-          }),
-        ),
-      );
-      const envelope = {
-        executionStatus: 'success' as const,
-        responseParts: [{ text: 'hi' }],
-        capture: {
-          manifest,
-          captureStatus: 'complete' as const,
-          captureReason: null,
-          previewTruncated: false,
-          deliveryStatus: 'pending' as const,
-        },
-      };
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockResolvedValue();
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockImplementation(
-        async function (this: HostedWorkspaceBroker) {
-          this.runtime = {
-            bindingId: 'binding-1',
-            generation: '1',
-            workspaceGeneration: '1',
-          };
-        },
-      );
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'prepareV3').mockResolvedValue({
-        executionCallId: 'shell-execution',
-        runtimeBindingId: 'binding-1',
-        bindingGeneration: '1',
-      });
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'executeV3').mockResolvedValue(
-        envelope,
-      );
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'acknowledgeV3',
-      ).mockResolvedValue();
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'registerPublisher',
-      ).mockResolvedValue('1');
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
-      state.publicationRequest.mockImplementation(
-        async (
-          resourceStore: LocalManagedSessionResourceStore,
-          route: string,
-          body: unknown,
-        ) => {
-          if (route === '/grants') return { state: 'OPEN' };
-          if (route === '/receipts/verify') return body;
-          if (route.endsWith('/finished')) return { result: envelope };
-          if (route.endsWith('/admissions/prepare'))
-            return resourceStore.publish(
-              'managed-tool-outcome',
-              Buffer.from(JSON.stringify(body)),
-            );
-          throw new Error('Unexpected publication route ' + route);
-        },
-      );
-      const first = await app(true);
-      const created = await headers(supertest(first).post('/session')).send({
-        sessionId: SESSION_ID,
-        sessionScope: 'thread',
-        managedSessionStore: store(),
-        toolProfile: 'hosted-workspace-shell/1',
-        captureBytes: 1024 * 1024,
-      });
-      expect(created.status).toBe(200);
-      const clientId = created.body.clientId as string;
-      const originalWrite = ManagedSessionRecordSink.prototype.write;
-      let killed = false;
-      vi.spyOn(ManagedSessionRecordSink.prototype, 'write').mockImplementation(
-        async function (this: ManagedSessionRecordSink, item) {
-          if (
-            !killed &&
-            item.type === 'tool_result' &&
-            JSON.stringify(item.message).includes('"task_create"')
-          ) {
-            killed = true;
-            throw new Error('Harness killed');
-          }
-          return originalWrite.call(this, item);
-        },
-      );
-      const teamCall = [
-        {
-          name: 'team_create',
-          callId: 'call-0',
-          args: { team_name: 'review' },
-          isClientInitiated: false,
-          prompt_id: PROMPT_ID,
-        },
-      ];
-      const batch = [
-        {
-          name: 'run_shell_command',
-          callId: 'model-shell-call',
-          args: { command: 'printf hi' },
-          isClientInitiated: false,
-          prompt_id: PROMPT_ID,
-        },
-        {
-          name: 'task_create',
-          callId: 'call-2',
-          args: { subject: 'Audit the auth module', description: 'd' },
-          isClientInitiated: false,
-          prompt_id: PROMPT_ID,
-        },
-        // A team call after the crash point never runs: it commits nothing.
-        {
-          name: 'task_create',
-          callId: 'call-3',
-          args: { subject: 'Fix the auth module', description: 'f' },
-          isClientInitiated: false,
-          prompt_id: PROMPT_ID,
-        },
-      ];
-      state.model.mockImplementationOnce(async ({ toolTurn, signal }) => {
-        await toolTurn!.declarations(signal);
-        await toolTurn!.execute(
-          teamCall,
-          teamCall.map((call) => ({
-            functionCall: {
-              id: call.callId,
-              name: call.name,
-              args: call.args,
-            },
-          })),
-          'test-model',
-          signal,
-        );
-        const answers = await toolTurn!.execute(
-          batch,
-          batch.map((call) => ({
-            functionCall: {
-              id: call.callId,
-              name: call.name,
-              args: call.args,
-            },
-          })),
-          'test-model',
-          signal,
-        );
-        void answers;
-        return { text: 'done', model: 'test-model' };
-      });
-      const prompt = [{ type: 'text', text: 'shell then sibling' }];
-      await headers(supertest(first).post(`/session/${SESSION_ID}/prompt`))
-        .set('X-Qwen-Client-Id', clientId)
-        .send({
-          prompt,
-          promptId: PROMPT_ID,
-          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
-        })
-        .expect(202);
-      await vi.waitFor(
-        async () => {
-          const status = await headers(
-            supertest(first).get(`/session/${SESSION_ID}/status`),
-          ).set('X-Qwen-Client-Id', clientId);
-          expect(status.body.hasActivePrompt).toBe(false);
-          expect(status.body.recoveryBlocked).toBe(true);
-        },
-        { timeout: settleTimeoutMs() },
-      );
-      expect(killed).toBe(true);
-      vi.mocked(ManagedSessionRecordSink.prototype.write).mockRestore();
-      await headers(supertest(first).delete(`/session/${SESSION_ID}`));
-      // The injection arms only once the dead Harness is gone: every
-      // journal batch around the recovery still commits — receipt
-      // recovery, Runtime sibling answers, model records — and the 503
-      // hits only the batch that carries the turn's settled event.
-      const originalAppend =
-        LocalJsonlManagedSessionJournalHandle.prototype.appendTransaction;
-      let settlementAttempts = 0;
-      const failing = vi
-        .spyOn(
-          LocalJsonlManagedSessionJournalHandle.prototype,
-          'appendTransaction',
-        )
-        .mockImplementation(async function (
-          this: LocalJsonlManagedSessionJournalHandle,
-          records: readonly unknown[],
-        ) {
-          // The settlement commit is the only batch carrying a turn.settled
-          // event: the transcript records before it commit as
-          // message.committed and the whole turn_result record itself is
-          // published as a resource, so the literal only names the terminal
-          // write.
-          if (!JSON.stringify(records).includes('"turn.settled"')) {
-            return originalAppend.call(this, records);
-          }
-          settlementAttempts += 1;
-          throw new ManagedSessionStoreHttpError(
-            503,
-            'synthetic-http-retry-exhaustion',
-            'synthetic 503 after HTTP retries are spent',
-          );
-        });
-      let resumed: Part[] | undefined;
-      state.model.mockImplementationOnce(async (input) => {
-        resumed = [
-          ...((input as { resumeFromToolResults?: Part[] })
-            .resumeFromToolResults ?? []),
-        ];
-        return { text: 'resumed', model: 'test-model' };
-      });
-      const second = await app(true);
-      const loaded = await headers(
-        supertest(second).post(`/session/${SESSION_ID}/load`),
-      ).send({ managedSessionStore: store() });
-      try {
-        expect(loaded.status).toBe(200);
-        // The bare load really drove the round — the model answered
-        // against the journaled results — and only then did the
-        // settlement write die, so the status converges to the named
-        // failure rather than to a load refusal.
-        await vi.waitFor(() => expect(resumed).toBeDefined(), {
-          timeout: settleTimeoutMs(),
-        });
-        // An empty replay is defined too: pin that the load really passed
-        // the journaled siblings through, by the batch's own call ids.
-        for (const id of ['model-shell-call', 'call-2', 'call-3'])
-          expect(
-            resumed!.some((part) => part.functionResponse?.id === id),
-          ).toBe(true);
-        expect(
-          JSON.stringify(
-            resumed!.find((part) => part.functionResponse?.id === 'call-3')
-              ?.functionResponse?.response,
-          ),
-        ).toContain('The tool call never ran');
-        await vi.waitFor(
-          async () => {
-            const status = await headers(
-              supertest(second).get(`/session/${SESSION_ID}/status`),
-            ).set('X-Qwen-Client-Id', loaded.body.clientId as string);
-            expect(status.body.hasActivePrompt).toBe(false);
-            expect(status.body.recoveryBlocked).toBe(true);
-            expect(status.body.recoveryReason).toBe(
-              'managed_session_store_unavailable',
-            );
-          },
-          { timeout: 30_000 },
-        );
-      } finally {
-        failing.mockRestore();
-      }
-      // Only the recovered turn's own settlement reached the store; nothing
-      // on the bare-load path retried it past the stopped writer (#13800
-      // R2-9).
-      expect(settlementAttempts).toBe(1);
-      // The uncertain-write constraint is preserved: the same block keeps
-      // refusing any further turn — the named failure only mirrors into
-      // memory and never claims a persisted terminal state.
-      const refusedPrompt = [{ type: 'text', text: 'hello' }];
-      const refused = await headers(
-        supertest(second).post(`/session/${SESSION_ID}/prompt`),
-      )
-        .set('X-Qwen-Client-Id', loaded.body.clientId as string)
-        .send({
-          prompt: refusedPrompt,
-          promptId: '22222222-2222-4222-8222-222222222222',
-          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(refusedPrompt)).digest('hex')}`,
-        });
-      expect(refused.status).toBe(409);
-      expect(refused.body.code).toBe('hosted_turn_recovery_required');
-      await headers(supertest(second).delete(`/session/${SESSION_ID}`));
-    } finally {
-      domainEnablement.childRun = true;
-    }
+
+    let settlementAttempts = 0;
+    const { second } = await expectBlockedResume(
+      '22222222-2222-4222-8222-222222222222',
+      (body) => {
+        if (!body.includes('"turn.settled"')) return false;
+        settlementAttempts++;
+        return true;
+      },
+    );
+    // Only the recovered turn's own settlement reached the store; nothing
+    // on the bare-load path retried it past the stopped writer (#13800
+    // R2-9).
+    expect(settlementAttempts).toBe(1);
+    await headers(supertest(second).delete(`/session/${SESSION_ID}`));
   }, 60_000);
 
   it('preserves the named store failure computed by the turn when bare-load recovery cannot settle', async () => {
@@ -1348,335 +1112,44 @@ describe('Hosted Harness Runtime turn takeover', () => {
     // write latch — the helper's catch sees only
     // ManagedSessionWritesStoppedError and must keep the stopReason the
     // turn already computed (#13800).
-    domainEnablement.childRun = true;
-    try {
-      const key = {
-        tenantId: 'tenant',
-        workspaceId: 'workspace',
-        sessionId: SESSION_ID,
-      };
-      const resources = LocalManagedSessionResourceStore.create({
-        runtimeBaseDir: state.root,
-        sessionKey: key,
-      });
-      const manifest = await resources.publish(
-        'managed-tool-result-manifest',
-        Buffer.from(
-          JSON.stringify({
-            toolResult: 'managed-tool-result/1',
-            type: 'manifest',
-            tenantId: key.tenantId,
-            sessionId: SESSION_ID,
-            turnId: PROMPT_ID,
-            executionCallId: 'shell-execution',
-            callId: 'model-shell-call',
-            invocationDigest: 'digest',
-            bindingGeneration: '1',
-            captureId: randomUUID(),
-            revision: 1,
-            executionStatus: 'success',
-            exitCode: 0,
-            signal: null,
-            captureScope: 'process_pipes',
-            capturePolicy: 'complete_required',
-            captureStatus: 'complete',
-            captureReason: null,
-            upstreamTruncated: false,
-            contents: ['stdout', 'stderr'].map((streamId) => ({
-              streamId,
-              role: streamId,
-              mimeType: 'application/octet-stream',
-              state: 'sealed',
-              byteLength: 0,
-              digest: createHash('sha256').update('').digest('hex'),
-              missingRanges: [],
-              body: { pages: [] },
-            })),
-          }),
-        ),
-      );
-      const envelope = {
-        executionStatus: 'success' as const,
-        responseParts: [{ text: 'hi' }],
-        capture: {
-          manifest,
-          captureStatus: 'complete' as const,
-          captureReason: null,
-          previewTruncated: false,
-          deliveryStatus: 'pending' as const,
-        },
-      };
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockResolvedValue();
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockImplementation(
-        async function (this: HostedWorkspaceBroker) {
-          this.runtime = {
-            bindingId: 'binding-1',
-            generation: '1',
-            workspaceGeneration: '1',
-          };
-        },
-      );
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'prepareV3').mockResolvedValue({
-        executionCallId: 'shell-execution',
-        runtimeBindingId: 'binding-1',
-        bindingGeneration: '1',
-      });
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'executeV3').mockResolvedValue(
-        envelope,
-      );
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'acknowledgeV3',
-      ).mockResolvedValue();
-      vi.spyOn(
-        HostedWorkspaceBroker.prototype,
-        'registerPublisher',
-      ).mockResolvedValue('1');
-      vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
-      state.publicationRequest.mockImplementation(
-        async (
-          resourceStore: LocalManagedSessionResourceStore,
-          route: string,
-          body: unknown,
-        ) => {
-          if (route === '/grants') return { state: 'OPEN' };
-          if (route === '/receipts/verify') return body;
-          if (route.endsWith('/finished')) return { result: envelope };
-          if (route.endsWith('/admissions/prepare'))
-            return resourceStore.publish(
-              'managed-tool-outcome',
-              Buffer.from(JSON.stringify(body)),
-            );
-          throw new Error('Unexpected publication route ' + route);
-        },
-      );
-      const first = await app(true);
-      const created = await headers(supertest(first).post('/session')).send({
-        sessionId: SESSION_ID,
-        sessionScope: 'thread',
-        managedSessionStore: store(),
-        toolProfile: 'hosted-workspace-shell/1',
-        captureBytes: 1024 * 1024,
-      });
-      expect(created.status).toBe(200);
-      const clientId = created.body.clientId as string;
-      const originalWrite = ManagedSessionRecordSink.prototype.write;
-      let killed = false;
-      vi.spyOn(ManagedSessionRecordSink.prototype, 'write').mockImplementation(
-        async function (this: ManagedSessionRecordSink, item) {
-          if (
-            !killed &&
-            item.type === 'tool_result' &&
-            JSON.stringify(item.message).includes('"task_create"')
-          ) {
-            killed = true;
-            throw new Error('Harness killed');
-          }
-          return originalWrite.call(this, item);
-        },
-      );
-      const teamCall = [
-        {
-          name: 'team_create',
-          callId: 'call-0',
-          args: { team_name: 'review' },
-          isClientInitiated: false,
-          prompt_id: PROMPT_ID,
-        },
-      ];
-      const batch = [
-        {
-          name: 'run_shell_command',
-          callId: 'model-shell-call',
-          args: { command: 'printf hi' },
-          isClientInitiated: false,
-          prompt_id: PROMPT_ID,
-        },
-        {
-          name: 'task_create',
-          callId: 'call-2',
-          args: { subject: 'Audit the auth module', description: 'd' },
-          isClientInitiated: false,
-          prompt_id: PROMPT_ID,
-        },
-        // A team call after the crash point never runs: it commits nothing.
-        {
-          name: 'task_create',
-          callId: 'call-3',
-          args: { subject: 'Fix the auth module', description: 'f' },
-          isClientInitiated: false,
-          prompt_id: PROMPT_ID,
-        },
-      ];
-      state.model.mockImplementationOnce(async ({ toolTurn, signal }) => {
-        await toolTurn!.declarations(signal);
-        await toolTurn!.execute(
-          teamCall,
-          teamCall.map((call) => ({
-            functionCall: {
-              id: call.callId,
-              name: call.name,
-              args: call.args,
-            },
-          })),
-          'test-model',
-          signal,
-        );
-        const answers = await toolTurn!.execute(
-          batch,
-          batch.map((call) => ({
-            functionCall: {
-              id: call.callId,
-              name: call.name,
-              args: call.args,
-            },
-          })),
-          'test-model',
-          signal,
-        );
-        void answers;
-        return { text: 'done', model: 'test-model' };
-      });
-      const prompt = [{ type: 'text', text: 'shell then sibling' }];
-      await headers(supertest(first).post(`/session/${SESSION_ID}/prompt`))
-        .set('X-Qwen-Client-Id', clientId)
-        .send({
-          prompt,
-          promptId: PROMPT_ID,
-          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
-        })
-        .expect(202);
-      await vi.waitFor(
-        async () => {
-          const status = await headers(
-            supertest(first).get(`/session/${SESSION_ID}/status`),
-          ).set('X-Qwen-Client-Id', clientId);
-          expect(status.body.hasActivePrompt).toBe(false);
-          expect(status.body.recoveryBlocked).toBe(true);
-        },
-        { timeout: settleTimeoutMs() },
-      );
-      expect(killed).toBe(true);
-      vi.mocked(ManagedSessionRecordSink.prototype.write).mockRestore();
-      await headers(supertest(first).delete(`/session/${SESSION_ID}`));
-      // One shot, one commit earlier than the witness above: the batch that
-      // carries the model's own assistant record is the only one refused.
-      // Later batches pass through the injection again, but the armed write
-      // latch keeps the terminal write from ever reaching the store.
-      const originalAppend =
-        LocalJsonlManagedSessionJournalHandle.prototype.appendTransaction;
-      let armed = true;
-      const failing = vi
-        .spyOn(
-          LocalJsonlManagedSessionJournalHandle.prototype,
-          'appendTransaction',
+    // One shot, one commit earlier than the witness above: the batch that
+    // carries the model's own assistant record is the only one refused.
+    // Later batches pass through the injection again, but the armed write
+    // latch keeps the terminal write from ever reaching the store.
+
+    let armed = true;
+    const { second, key } = await expectBlockedResume(
+      '55555555-5555-4555-8555-555555555555',
+      (body) => {
+        if (
+          !armed ||
+          !body.includes('"message.committed"') ||
+          !body.includes('"role":"assistant"')
         )
-        .mockImplementation(async function (
-          this: LocalJsonlManagedSessionJournalHandle,
-          records: readonly unknown[],
-        ) {
-          const body = JSON.stringify(records);
-          if (
-            !armed ||
-            !body.includes('"message.committed"') ||
-            !body.includes('"role":"assistant"')
-          ) {
-            return originalAppend.call(this, records);
-          }
-          armed = false;
-          throw new ManagedSessionStoreHttpError(
-            503,
-            'synthetic-http-retry-exhaustion',
-            'synthetic 503 after HTTP retries are spent',
-          );
-        });
-      let resumed: Part[] | undefined;
-      state.model.mockImplementationOnce(async (input) => {
-        resumed = [
-          ...((input as { resumeFromToolResults?: Part[] })
-            .resumeFromToolResults ?? []),
-        ];
-        return { text: 'resumed', model: 'test-model' };
-      });
-      const second = await app(true);
-      const loaded = await headers(
-        supertest(second).post(`/session/${SESSION_ID}/load`),
-      ).send({ managedSessionStore: store() });
-      try {
-        expect(loaded.status).toBe(200);
-        // The bare load really drove the round — the model answered
-        // against the journaled results — and only then did the assistant
-        // commit die, so the named failure comes from the turn's own
-        // bookkeeping rather than from the latch marker.
-        await vi.waitFor(() => expect(resumed).toBeDefined(), {
-          timeout: settleTimeoutMs(),
-        });
-        // An empty replay is defined too: pin that the load really passed
-        // the journaled siblings through, by the batch's own call ids.
-        for (const id of ['model-shell-call', 'call-2', 'call-3'])
-          expect(
-            resumed!.some((part) => part.functionResponse?.id === id),
-          ).toBe(true);
-        expect(
-          JSON.stringify(
-            resumed!.find((part) => part.functionResponse?.id === 'call-3')
-              ?.functionResponse?.response,
-          ),
-        ).toContain('The tool call never ran');
-        await vi.waitFor(
-          async () => {
-            const status = await headers(
-              supertest(second).get(`/session/${SESSION_ID}/status`),
-            ).set('X-Qwen-Client-Id', loaded.body.clientId as string);
-            expect(status.body.hasActivePrompt).toBe(false);
-            expect(status.body.recoveryBlocked).toBe(true);
-            expect(status.body.recoveryReason).toBe(
-              'managed_session_store_unavailable',
-            );
-          },
-          { timeout: 30_000 },
-        );
-      } finally {
-        failing.mockRestore();
-      }
-      // The one shot really fired: the assistant batch met the store, not
-      // some later write (#13800 R2-9).
-      expect(armed).toBe(false);
-      // The uncertain-write constraint is preserved: the same block keeps
-      // refusing any further turn — the named failure only mirrors into
-      // memory and never claims a persisted terminal state.
-      const refusedPrompt = [{ type: 'text', text: 'hello' }];
-      const refused = await headers(
-        supertest(second).post(`/session/${SESSION_ID}/prompt`),
-      )
-        .set('X-Qwen-Client-Id', loaded.body.clientId as string)
-        .send({
-          prompt: refusedPrompt,
-          promptId: '55555555-5555-4555-8555-555555555555',
-          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(refusedPrompt)).digest('hex')}`,
-        });
-      expect(refused.status).toBe(409);
-      expect(refused.body.code).toBe('hosted_turn_recovery_required');
-      // The journal agrees: no turn.settled for the recovered turn landed.
-      // The transcript also carries the crashed first Harness's events, so
-      // the scan keys on the turn rather than on the kind alone (#13800
-      // R2-13).
-      const saved = await LocalJsonlManagedSessionJournalStore.read({
-        transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
-        runtimeBaseDir: state.root,
-        sessionKey: key,
-      });
-      expect(
-        saved.events.filter(
-          (event) =>
-            event.kind === 'turn.settled' &&
-            event.payload['turnId'] === PROMPT_ID,
-        ),
-      ).toEqual([]);
-      await headers(supertest(second).delete(`/session/${SESSION_ID}`));
-    } finally {
-      domainEnablement.childRun = true;
-    }
+          return false;
+        armed = false;
+        return true;
+      },
+    );
+    expect(armed).toBe(false);
+    // The journal agrees: no turn.settled for the recovered turn landed.
+    // The transcript also carries the crashed first Harness's events, so
+    // the scan keys on the turn rather than on the kind alone (#13800
+    // R2-13).
+    const saved = await LocalJsonlManagedSessionJournalStore.read({
+      transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
+      runtimeBaseDir: state.root,
+      sessionKey: key,
+    });
+    expect(saved.events.length).toBeGreaterThan(0);
+    expect(
+      saved.events.filter(
+        (event) =>
+          event.kind === 'turn.settled' &&
+          event.payload['turnId'] === PROMPT_ID,
+      ),
+    ).toEqual([]);
+    await headers(supertest(second).delete(`/session/${SESSION_ID}`));
   }, 60_000);
 
   it('settles the parked agent wait through the cancel route (R1-8)', async () => {

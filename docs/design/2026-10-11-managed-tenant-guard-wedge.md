@@ -2,8 +2,7 @@
 
 [English](2026-10-11-managed-tenant-guard-wedge.md) | [简体中文](2026-10-11-managed-tenant-guard-wedge.zh-CN.md)
 
-- Status: implemented in this change (witness: `ManagedSessionGuardConvoyIT`);
-  the lanes listed under Follow-ups keep unbounded acquisitions
+- Status: Implemented. D2 bounds individual statements. F2 distinguishes ordinary publication from guarded entries. See Follow-ups for unbounded waits.
 - Update 2026-11-03: Turn submit admission no longer takes the placement
   guard; see the [turn admission design](2026-11-03-managed-turn-admission-tenant-guard.md)
 - Update 2026-11-03: ordinary journal commits queue on their Session row
@@ -12,9 +11,7 @@
 - Issue: [#13800](https://github.com/QwenLM/qwen-code/issues/13800) — a
   `recovery_blocked` Session wedges later turns of other Sessions on the same
   daemon. This change does not implement that issue's W1 or W2; see Scope.
-- Related: acceptance report `docs/verification/13532-linux-h3/README.md`
-  (finding A2), reproduction report `.qwen/issues/issue-13800.md` (not
-  committed).
+- Evidence: [#13800](https://github.com/QwenLM/qwen-code/issues/13800) describes the cross-Session freeze and recovery. The [H3 report](../verification/13532-linux-h3/README.md) records a blocked foreground publication control.
 
 ## Problem
 
@@ -23,8 +20,7 @@ daemon → runtime workers), the presence of one Session marked
 `recovery_blocked` correlates with unrelated Sessions freezing: their journal
 stops after `hostedModelAttempt`, the model endpoint receives no further
 request, and the turn never finishes. Clearing the store rows restored normal
-behavior on the physical rig. The acceptance report recorded the correlation
-but not the mechanism.
+behavior on the physical rig. The #13800 report establishes correlation only.
 
 ### Scope
 
@@ -84,10 +80,7 @@ managed_session_writer_conflict` until the dead writer lease expires.
 
 ### Reproduction (guard-hold evidence)
 
-The full reproduction report with environment, commands, and raw logs lives in
-`.qwen/issues/issue-13800.md`. Summary of the decisive variants, run against a
-local MariaDB 10.11 + managed-agent-server + packaged hosted harness + fake
-model endpoint:
+The current guard-hold witness is in `ManagedSessionGuardConvoyIT`. The following historical runs used local MariaDB 10.11, managed-agent-server, a packaged hosted harness and a fake model endpoint.
 
 - **Guard-hold variant (positive).** An external transaction holds both guard
   rows (`UPDATE ... WHERE tenant_id = ?`). Outcomes:
@@ -115,13 +108,7 @@ model endpoint:
 The guard-hold variant does not explain the physical rig's wedge (see
 Scope). The demonstrated defect is the coupling itself: **on the lanes this
 change covers, no tenant-wide lock may gate the per-turn store traffic of
-Sessions it does not belong to.** Any long hold, whatever produces it, must
-leave other Sessions' turns on those lanes either completing or failing fast
-with a named reason. The lanes covered are the `ManagedSessionStore`
-operations in the matrix above, the publication lanes (F2) and the Turn
-submit admission (`ManagedAgentStore.insertTurnCommand`). The remaining
-`ManagedAgentStore` acquisitions of the placement row are listed under
-Follow-ups.
+Sessions it does not belong to.** The matrix above describes store operations. F2 covers publication, and the turn admission design covers submit. G2 distinguishes the store response from the caller's outcome.
 
 ## Why the guards exist (and must not simply be deleted)
 
@@ -159,20 +146,8 @@ The defect is therefore not the fences but their **placement and window**:
 - G1: Ordinary traffic no longer queues behind tenant-wide guard rows it
   does not need: renew, ordinary authorization and recovery state of a
   Session complete while another transaction holds the tenant's guard
-  rows. A turn also needs lanes that keep a guard (the ordinary record
-  commit's bounded placement, F4; Turn submit; writer acquisition), so it
-  **completes** only while the hold is shorter than the client's request
-  budget; for a longer hold those lanes fail fast and bounded with the
-  named 503 `tenant_guard_contended`, never a freeze.
-- G2: When a guard a covered hot path genuinely needs is contended beyond a
-  short budget, the call fails **fast with a named reason** instead of a
-  30 s client timeout. The name reaches the store client, which retries it
-  for the rest of its request budget and keeps it on the terminal error. A
-  turn whose contention outlasts that budget settles under the generic
-  `error` stop reason rather than as a silent freeze: the harness names
-  only transport and 5xx store failures (`managed_session_store_unavailable`)
-  in the settled turn result, and does not call a bounded tenant-guard
-  refusal a store outage.
+  rows. Ordinary journal commits without cleanup records (F4) and turn submission also avoid placement (see the November updates above). Writer acquisition still fences admission under D2.
+- G2: A covered guard statement that times out yields `tenant_guard_contended` at the store. When the adapter preserves that 503, the client retries within the shared request budget and retains the name on the terminal error (D2). Sustained contention can consume the full budget. A turn that settles then reports generic `error` because the harness excludes this refusal from `managed_session_store_unavailable` (acceptance criterion 3).
 - G3: The journal-wide `FOR UPDATE` scan in `requireIdleJournal` first runs
   unlocked and is trusted only when it reaches the locked head's revision;
   otherwise it is repeated as a locking read (D3). The lifecycle
@@ -219,7 +194,7 @@ In `ManagedSessionStore`:
 3. `findHeadForUpdate`/`requireHeadForUpdate` no longer route through
    `lockSessionHead` (which drags `lockTenant`); they lock the head row
    directly and keep `requireLive`. `lockSessionHead`/`lockTenant` remain for
-   publication-domain owners (publish, receipts, retirement, retention).
+   guarded retention operations. See F2 for ordinary publication.
 4. `blockRecovery` keeps its current shape minus the inherited tenant row.
 
 What admission paths keep: `authorizeLifecycle` (claim protocol),
@@ -229,11 +204,9 @@ taken explicitly and bounded by the caller) **and its publication tenant CAS
 row** — while a Session has no head row, that row is
 the only ordering point against an in-flight delete/retire of the same
 Session (the `writerAcquisitionAndRetirementSerializeEvenWithoutAnExistingHead`
-contract), so `acquireWriter` keeps both, bounded per D2 — and every
-publication-lane writer operation (`publishToolResult`, publication receipt
-commits, retirement).
+contract), so `acquireWriter` keeps both, bounded per D2. See F2 for subsequent changes to publication writers.
 
-### D2. Bound every remaining hot-path guard acquisition
+### D2. Bound individual guard statements on covered paths
 
 Admission paths that legitimately fence (`acquireWriter` migration
 admission, `authorizeLifecycle`, lifecycle-stamped commits/seals via
@@ -244,14 +217,8 @@ timeoutSeconds)` overload and an equivalent bounded variant for
 `ToolPublicationRetentionStore.lockTenant`:
 
 - **Guard acquisition budget: 5 s** per statement on hot paths.
-- A timeout surfaces as a fast data-access failure mapped to HTTP 503
-  `tenant_guard_contended` (lock wait), not a silent long wait.
-- The harness client's existing `uncertain` classification treats 5xx as
-  retryable; with server-side waits now ≤5 s, a 3-attempt retry fits in one
-  client budget for transient contention, and persistent contention degrades
-  to the named error instead of the 30 s freeze. On the covered lanes
-  `innodb_lock_wait_timeout` (50 s) no longer binds before the client
-  (30 s) does.
+- A placement wait followed by a publication CAS wait can approach 10 s across two statements (`JournalWriterLifecycle`). A timeout maps to `tenant_guard_contended` at the store. Only adapters that preserve the named 503 enable the following retry policy.
+- In `packages/core/src/managed-runtime/http-managed-session-store.ts`, the client waits 250 ms between guard attempts while more than 250 ms remains in the shared contention budget (default request timeout 30 s). It counts `guardRetries` separately from the three ordinary transient attempts. Persistent contention can consume the entire deadline.
 - The covered lanes include a CSI-pinned Session's continuation check, whose
   placement and publication acquisitions are the first tenant-wide waits on
   renew, commit and recovery state, and the Turn submit admission.
@@ -294,8 +261,7 @@ turn must end with a named reason instead of journal-frozen silence:
   via `/session/:id/status` (`recoveryBlocked` stays per-session; the
   existing behavior sets `session.blocked`), as the `recoveryReason` field of
   the same JSON payload while the block holds.
-- No change to the store client's timeout/retry budgets; the D2 change is
-  what makes those budgets meaningful again.
+- The request timeout stays unchanged. D2 adds separate retries for named contention within that deadline.
 
 ### D5. Witness integration test
 
@@ -313,10 +279,7 @@ schedule and on manual dispatch, so its mutation guarantee is manual.
    `acquireWriter` (migration-admission case) fails with the named error
    within one guard budget (asserted below a fixed 15 s ceiling, so raising
    the budget past it turns the witness red); `renewWriter`, `authorizeOrdinary`,
-   `blockRecovery` (D1-decoupled cases) complete normally, while the
-   ordinary record `commit` fails fast with the same named error (it
-   re-acquires the placement guard bounded since R2); the blocked row's
-   `recovery_status` is unchanged.
+   `blockRecovery` and ordinary journal commits complete while both guards remain held (F4). The blocked row's `recovery_status` is unchanged.
 4. Release the hold; the previously named-failing operation retries to
    success.
 5. The transitions the fix removes are inverted as mutation proof: restoring
@@ -344,11 +307,7 @@ witnessed.
   full lock set and claim checks; `authorizeLifecycle` unchanged in
   semantics. Covered by the existing lifecycle suites plus the witness's
   lifecycle arm.
-- **R3 — publication domain ordering.** D1 keeps publication-lane locking
-  via explicit `lockTenant` in the publication paths; the witness asserts
-  the publication commit lane is unaffected (`ToolPublicationStoreTest`
-  family must stay green; the publication commit goes through
-  `publicationRequest` → `ToolPublicationStore`'s own locks).
+- **R3 — publication ordering.** `ToolPublicationAdmissionStore.commitReceipt` advances history while both guards are held for ordinary native bindings. See `ManagedSessionGuardConvoyIT#heldTenantGuardsBoundPublicationLaneEntries` and F2.
 - **R4 — `requireIdleJournal` unlocked read shows a stale pending set.**
   Mitigated by comparing the scan's highest revision with the locked
   head's: a scan that stops short is repeated as a locking read, and only a
@@ -357,11 +316,7 @@ witnessed.
 - **R5 — MySQL/MariaDB dialect.** The bounded acquisition uses statement
   query timeouts (Connector/J), not `NOWAIT`/vendor clauses; measured on
   MariaDB 10.11.18 (the image of the scheduled CI lane) and MySQL 8.4.7.
-- **R6 — behaviour under pathological persistent holds.** A hold longer than
-  the retry budget still cannot complete (no design can without removing the
-  row); the contract this design ships is: transient contention → completes;
-  unrelenting contention → fast named failure, never a silent freeze, and
-  never a cross-Session queue on rows the Session does not own (D1).
+- **R6 — sustained contention.** A transient hold can clear during retries. A persistent hold can exhaust the shared budget on guarded paths (G2).
 
 ## Validation plan
 
@@ -377,9 +332,7 @@ witnessed.
 3. TypeScript: `packages/core` tests for the HTTP session store (existing),
    `packages/cli` hosted-harness suites; new unit tests for the named
    settle path.
-4. E2E re-run of the reproduction script (driver kept under
-   `.qwen/issues/13800-repro/`): guard-hold variant now yields named-fast
-   failures or successful turns, never the 30 s freeze.
+4. Run `ManagedSessionGuardConvoyIT` for the held-row cases in F2 and the contention cases in `http-managed-session-store.test.ts` for retry timing. Check the daemon mappings in `packages/cli/src/serve/hosted-harness-session/` against criterion 3.
 5. Physical-rig re-acceptance for #13532 stays an independent follow-up and
    belongs to #13800's W2 (#13816), not to this change.
 
@@ -390,9 +343,7 @@ witnessed.
    (mutation-checked during development).
 2. All existing managed-agent Java suites green (no semantic drift in
    lifecycle/publication/migration lanes).
-3. The reproduction E2E guard-hold variant no longer freezes a fresh
-   Session's create or turn on the covered lanes; failures, when they occur
-   under sustained holds, carry the named code.
+3. After sustained contention exhausts retries, a failed open returns 503 `managed_session_open_failed` (`session-open.ts`). A turn that settles reports generic `error`. The guard name remains diagnostic because `session-http.ts` excludes it from `namedStoreFailure` (G2).
 4. `recovery_blocked` marker remains narrated accurately: the blocked
    Session keeps reporting its own blocked state (witness step 3 assertion).
 
@@ -412,31 +363,13 @@ stale snapshot in `findTransactionByCommand` and fell into
 `managed_session_head_conflict` 409. `findHeadForUpdate` now executes the
 head `SELECT ... FOR UPDATE` first; the snapshot-dependent reads follow
 under the held lock. Witness:
-`ManagedSessionGuardConvoyIT#duplicateCommitReplaysOnceTheWinnerReleasesItsGuards`
-(renamed in R2 — the retry now parks at the commit's bounded placement
-guard before the head lock).
+`ManagedSessionGuardConvoyIT#duplicateCommitReplaysOnceTheWinnerReleasesItsGuards`.
 
 ### F2. Boundedness must sit at each lane's first acquisition, not downstream
 
-The publication lanes reach the tenant guard before
-`lockPublicationWriter`: `applyLocked` executed its own tenant
-INSERT/SELECT inline, `prepareAdmission` and `commitReceipt` each called
-their own lock helpers (and the receipt path first took the placement
-guard unbounded), and `grants.lockOriginalSettledResult` plus the
-retention read-lease opener touched the CAS row ahead of them. All first
-acquisitions on the apply/admission/receipt lanes and the lease opener
-(`lockSessionHead`) now run bounded with the shared
-`tenant_guard_contended` mapping. Witness:
-`ManagedSessionGuardConvoyIT#heldTenantGuardsBoundPublicationLaneEntries`.
+#14542 bounded producer and dispatch placement. The later [publication guard](2026-11-04-managed-publication-tenant-guards.md) and [placement](2026-11-04-managed-publication-placement.md) changes removed both tenant waits for ordinary native Workspace-shared and same-Session isolated bindings. `ManagedSessionGuardConvoyIT#heldTenantGuardsBoundPublicationLaneEntries` checks reserve, dispatch, finish, admission and receipt while both guards remain held.
 
-Native producer and dispatch entries also bound their first placement
-acquisition in `lockOriginal`, before locking the original binding and
-execution. They use the same transaction connection and named-failure mapping;
-the grant checks and CSI path retain their existing behavior. The witness
-holds placement while calling `verifyDispatch` and producer `finish`, then
-verifies both succeed after release. This closes #14393 A.1. The bound is per
-acquisition statement; the earlier lifecycle acquisition gap remains tracked in
-#14393 A.3.
+`ToolPublicationPlacement.lockEntry` takes the Session root when eligible. When placement is required it takes placement first with the D2 statement timeout. This bound does not cover the whole request.
 
 After acquiring the tenant row, `lockSessionHead` also bounds the root UPSERT,
 root locking read and head locking read to five seconds per statement. These
@@ -448,15 +381,7 @@ settings and deadlock mapping. The witness
 `ManagedSessionGuardConvoyIT#heldSessionRowsBoundRetentionReads` checks held root
 and head rows and successful reads after release. This covers #14393 A.2.
 
-The A.3 follow-up in #14393 bounds only the first publication CAS acquisition
-at the reported snapshot expiry, projection-body collection, tool-result
-claim/settlement, Session-resource claim/page and lifecycle completion sites.
-A timeout uses the existing `503 tenant_guard_contended` mapping and rolls
-back the current transaction. CSI checks, placement and Session/event-stream
-waits retain their existing behavior; this does not bound a whole operation.
-Lifecycle publication-entry witness:
-`ManagedSessionGuardConvoyIT#heldPublicationGuardBoundsLifecycleCompletion`.
-Collector-entry runtime witnesses remain pending.
+#14563 bounded the first publication CAS acquisition at the reported collector and lifecycle entries. `ManagedSessionGuardConvoyIT#heldPublicationGuardBoundsLifecycleCompletion` checks named failure, rollback and successful retry after release. It holds only the publication guard. The earlier placement wait remains in Follow-ups.
 
 ### F3. Writer acquisition keeps placement before the drain fence
 
@@ -478,26 +403,9 @@ reproduction at the pre-R1 head (`134ff291da`) shows all three failures
 trace to D1 itself rather than the R1 changes. The two mechanisms are
 fixed here and pinned by witnesses.
 
-### F4. Ordinary record commits still hold the bounded placement guard
+### F4. Ordinary journal commits now serialize on the Session
 
-D1 left `commit()` acquiring no guard at all: the ordinary branch of
-`checkLifecycleWriter` early-returns, and nothing else on the path
-touched `qwen_runtime_placement_guard`. That row is the only
-serialization point a lifecycle admission
-(`INSERT INTO qwen_runtime_placement_guard`) has against an in-flight
-record commit, so
-`ManagedAgentMySqlIT#serializesDeletionBehindTheRecordCommit` observed
-the DELETE admission race past a commit still parked on the record row.
-`commit()` now re-acquires the placement guard right after
-`checkLifecycleWriter`, through the same bounded wrapper — the
-serialization returns, and a held row still degrades to
-`tenant_guard_contended` within the hot-path budget. The convoy
-witness's `committed` arm flips with it:
-`heldTenantGuardsDoNotWedgeUnrelatedSessions` now expects that commit to
-fail fast with the named 503 inside the bound instead of completing.
-Holding the row through the record commit is exactly the serialization
-the fence needs; acquiring it bounded is what keeps a held guard a named
-failure instead of the original wedge.
+R2 restored bounded placement to prevent DELETE admission from racing past a parked commit. The November journal change moved that ordering to the Session root. In `JournalCommit.doCommit`, ordinary records carrying cleanup still require bounded placement, and lifecycle authority still requires both guards. `ManagedSessionGuardConvoyIT#heldTenantGuardsDoNotWedgeUnrelatedSessions` expects an ordinary commit without cleanup to complete during the hold.
 
 ### F5. `acquireWriter`'s first consistent read is pinned after the CAS wait
 
@@ -629,17 +537,10 @@ The review of `e1ba36ad4b` found:
 
 - Bound the lifecycle recovery transactions' guard window (snapshot-then-
   verify for `recoverEffects`/`saveEffects`/`verifyCompletion`).
-- Bound or scope the remaining `ManagedAgentStore` acquisitions of the
-  placement row (`WorkspaceMigrationAdmission.lockTenant` and
-  `WorkspaceLifecycleStore.lockPlacement` without a timeout): Session
-  creation and child Sessions, rename, mutation, close/archive/delete
-  admission, cwd change and task-cancel operations. None is per-turn; each
-  still waits up to `innodb_lock_wait_timeout` behind a long holder.
-- Bound the remaining `output_publication` acquisitions:
-  `ManagedAgentStore.beginLifecycle` (the close/archive/delete admission of a
-  lifecycle-protocol Session) and the o3-backfill pair in
-  `ManagedToolResultStore`. A user-facing close admission can still wait up to
-  `innodb_lock_wait_timeout` on a held `ma_tenant_guard` row.
+- `WorkspaceMigrationStore.lockAuthority` and `JdbcWorkspaceLifecycleStore.lock` still acquire placement and publication without statement bounds.
+- Review the unbounded two-argument `WorkspaceMigrationAdmission.lockTenant` calls in `AgentSessionAdmissions`, `ChildSessionAdmissions` and `AgentLifecycleOperations` for Session creation, child admission and lifecycle mutations.
+- In `AgentLifecycleOperations.completeOperation`, the two-argument `JdbcWorkspaceLifecycleStore.lockPlacement` still precedes the bounded publication acquisition. Lifecycle completion can wait up to `innodb_lock_wait_timeout` on placement.
+- Lifecycle admission in `AgentLifecycleOperations` still calls the two-argument `ToolPublicationRetentionStore.lockTenant`. Review these waits separately from ordinary publication.
 - Materializer gap tripwire quarantine (audit §B2; mark the poisoned
   consumer progress dead instead of a 10 Hz permanent exception).
 - Renewal-scheduler isolation baseline (reproduction hypothesis H2) —
