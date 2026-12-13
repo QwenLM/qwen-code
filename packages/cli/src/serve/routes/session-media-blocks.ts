@@ -1,10 +1,13 @@
 /**
  * @license
- * Copyright 2025 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
 import type { BridgePromptContentBlock } from '../acp-session-bridge.js';
+
+// Keep a single request from expanding an unbounded number of content blocks.
+export const MEDIA_CONTENT_MAX_BLOCKS = 256;
 
 // SVG is allowed as an ordinary file resource but never as an inline image.
 // Compare the normalized media type so spelling variants cannot bypass the
@@ -14,7 +17,7 @@ function isSvgMimeType(mimeType: string | undefined): boolean {
 }
 
 // Shared per-block validation for the prompt and mid-turn routes.
-export type MediaBlockParseResult =
+type MediaBlockParseResult =
   | { valid: true; block: BridgePromptContentBlock }
   | { valid: false; code: 'not-object' | 'invalid-shape' | 'svg' };
 
