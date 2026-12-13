@@ -127,6 +127,18 @@ test('Detailed session rows keep PR actions and time on one metadata line @smoke
     '[data-sidebar-workspace] [data-web-shell-session-title]:visible',
   );
   await expect(titles).toHaveCount(3);
+  const plainTitle = titles.nth(1);
+  const plainTime = plainTitle.locator('..').locator('time');
+  expect((await plainTime.boundingBox())!.x).toBe(
+    (await plainTitle.boundingBox())!.x,
+  );
+  const heading = (await title.boundingBox())!;
+  const badge = (await pr.boundingBox())!;
+  expect(heading.y + heading.height).toBeLessThanOrEqual(badge.y);
+  const time = (await meta.locator('time').boundingBox())!;
+  expect(time.y + time.height / 2 - heading.y - heading.height / 2).toBeCloseTo(
+    21,
+  );
   expect(
     await titles.evaluateAll((nodes) =>
       nodes.map((node) => {
