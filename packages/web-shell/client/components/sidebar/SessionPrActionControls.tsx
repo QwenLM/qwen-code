@@ -1,0 +1,347 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import {
+  GitPullRequestArrowIcon,
+  MoreHorizontalIcon,
+  ShieldCheckIcon,
+} from 'lucide-react';
+import { useI18n } from '../../i18n';
+import type { PrAttention } from '../../utils/prAttention';
+import { Button } from '../ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../ui/dropdown-menu';
+import { Spinner } from '../ui/spinner';
+import { DismissPrReviewDialog } from './DismissPrReviewDialog';
+import {
+  canPerformSessionPrActions,
+  extractPrActionErrorMessage,
+  type SessionPrActionHandlers,
+} from './session-pr-actions';
+
+export interface SessionPrRowActionsProps {
+  sessionId: string;
+  catalogPr: DaemonSessionPrInfo;
+  pr: DaemonSessionPrInfo;
+  attention: PrAttention;
+  prActions?: SessionPrActionHandlers;
+  readOnly?: boolean;
+  actionTabIndex?: number;
+  resetSignal?: boolean;
+  onPrUpdated: (
+    catalogPr: DaemonSessionPrInfo,
+    displayedPr: DaemonSessionPrInfo,
+    updatedPr: DaemonSessionPrInfo,
+  ) => void;
+}
+
+export interface SessionPrRowActionsSlots {
+  /** Overflow `···` menu trigger to place at the end of the PR header row. */
+  menuTrigger: React.ReactNode;
+  /** Contextual inline buttons, status feedback, and portaled dialogs. */
+  footer: React.ReactNode;
+  /** True while any portaled menu or dialog owned by this PR is open. */
+  overlayOpen: boolean;
+}
+
+export function useSessionPrRowActions({
+  sessionId,
+  catalogPr,
+  pr,
+  attention,
+  prActions,
+  readOnly = false,
+  actionTabIndex,
+  resetSignal = true,
+  onPrUpdated,
+}: SessionPrRowActionsProps): SessionPrRowActionsSlots {
+  const { t } = useI18n();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmUpdateOpen, setConfirmUpdateOpen] = useState(false);
+  const [dismissDialogOpen, setDismissDialogOpen] = useState(false);
+  const [updatingBranch, setUpdatingBranch] = useState(false);
+  const [feedback, setFeedback] = useState<
+    { kind: 'success' | 'error'; text: string } | undefined
+  >();
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    genRef.current += 1;
+    setMenuOpen(false);
+    setConfirmUpdateOpen(false);
+    setDismissDialogOpen(false);
+    setUpdatingBranch(false);
+    setFeedback(undefined);
+  }, [sessionId, catalogPr.url, resetSignal]);
+
+  const enabled =
+    !readOnly && Boolean(prActions) && canPerformSessionPrActions(pr);
+  const hasConflict = attention.hasConflict;
+  const isBehind = attention.isBehind && !hasConflict;
+  const hasChangesRequested = attention.reviewDecision === 'changes_requested';
+  const hasExistingApproval =
+    attention.reviewDecision === 'approved' || attention.approvedByCount > 0;
+
+  const runUpdateBranch = useCallback(async () => {
+    if (!prActions || updatingBranch || hasConflict) return;
+    const gen = genRef.current;
+    setUpdatingBranch(true);
+    setFeedback(undefined);
+    try {
+      const result = await prActions.updateBranch(pr);
+      if (genRef.current !== gen) return;
+      if (result.pr) {
+        onPrUpdated(catalogPr, pr, result.pr);
+      }
+      setFeedback({
+        kind: 'success',
+        text: t('sidebar.sessionPrUpdateBranchSucceeded'),
+      });
+    } catch (error) {
+      if (genRef.current !== gen) return;
+      setFeedback({
+        kind: 'error',
+        text: `${t('sidebar.sessionPrUpdateBranchFailed')} ${extractPrActionErrorMessage(error)}`,
+      });
+    } finally {
+      if (genRef.current === gen) {
+        setUpdatingBranch(false);
+      }
+    }
+  }, [catalogPr, hasConflict, onPrUpdated, pr, prActions, t, updatingBranch]);
+
+  const requestUpdateBranch = useCallback(() => {
+    if (updatingBranch || hasConflict) return;
+    if (hasExistingApproval) {
+      setConfirmUpdateOpen(true);
+      return;
+    }
+    void runUpdateBranch();
+  }, [hasConflict, hasExistingApproval, runUpdateBranch, updatingBranch]);
+
+  if (!enabled || !prActions) {
+    return { menuTrigger: null, footer: null, overlayOpen: false };
+  }
+
+  const overlayOpen = menuOpen || confirmUpdateOpen || dismissDialogOpen;
+
+  const menuTrigger = (
+    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          tabIndex={actionTabIndex}
+          aria-label={t('sidebar.sessionPrActionsMenuFor', {
+            number: pr.number,
+          })}
+          title={t('sidebar.sessionPrActionsMenu')}
+          className="shrink-0 max-md:min-h-11 max-md:min-w-11"
+          data-web-shell-session-pr-actions-trigger={pr.url}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <MoreHorizontalIcon className="size-3.5" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+10)] min-w-48"
+        data-web-shell-session-pr-actions-menu={pr.number}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <DropdownMenuItem
+          disabled={updatingBranch || hasConflict}
+          data-web-shell-pr-menu-update-branch={pr.number}
+          onSelect={() => {
+            setMenuOpen(false);
+            requestUpdateBranch();
+          }}
+        >
+          <GitPullRequestArrowIcon className="size-3.5" aria-hidden="true" />
+          <div className="flex flex-col">
+            <span>
+              {updatingBranch
+                ? t('sidebar.sessionPrUpdatingBranch')
+                : t('sidebar.sessionPrUpdateBranch')}
+            </span>
+            {hasConflict && (
+              <span className="text-[11px] text-muted-foreground">
+                {t('sidebar.sessionPrUpdateBranchConflictHint')}
+              </span>
+            )}
+          </div>
+        </DropdownMenuItem>
+        {hasChangesRequested && (
+          <DropdownMenuItem
+            data-web-shell-pr-menu-dismiss-review={pr.number}
+            onSelect={() => {
+              setMenuOpen(false);
+              setDismissDialogOpen(true);
+            }}
+          >
+            <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
+            <span>{t('sidebar.sessionPrDismissReviewMenu')}</span>
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const footer = (
+    <>
+      {(isBehind || hasChangesRequested) && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 pt-0.5"
+          data-web-shell-session-pr-quick-actions={pr.number}
+        >
+          {isBehind && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              tabIndex={actionTabIndex}
+              disabled={updatingBranch}
+              aria-busy={updatingBranch}
+              aria-label={t('sidebar.sessionPrUpdateBranchFor', {
+                number: pr.number,
+              })}
+              className="h-7 gap-1.5 px-2 text-xs max-md:min-h-11"
+              data-web-shell-session-pr-update-branch={pr.url}
+              onClick={(event) => {
+                event.stopPropagation();
+                requestUpdateBranch();
+              }}
+            >
+              {updatingBranch ? (
+                <Spinner className="size-3" />
+              ) : (
+                <GitPullRequestArrowIcon
+                  className="size-3.5"
+                  aria-hidden="true"
+                />
+              )}
+              <span>
+                {updatingBranch
+                  ? t('sidebar.sessionPrUpdatingBranch')
+                  : t('sidebar.sessionPrUpdateBranch')}
+              </span>
+            </Button>
+          )}
+          {hasChangesRequested && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              tabIndex={actionTabIndex}
+              className="h-7 gap-1.5 px-2 text-xs max-md:min-h-11"
+              data-web-shell-session-pr-dismiss-review={pr.url}
+              onClick={(event) => {
+                event.stopPropagation();
+                setDismissDialogOpen(true);
+              }}
+            >
+              <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
+              <span>{t('sidebar.sessionPrDismissReview')}</span>
+            </Button>
+          )}
+        </div>
+      )}
+
+      {feedback && (
+        <div
+          role="status"
+          className={
+            feedback.kind === 'error'
+              ? 'text-xs text-destructive [overflow-wrap:anywhere]'
+              : 'text-xs text-emerald-700 dark:text-emerald-400 [overflow-wrap:anywhere]'
+          }
+          data-web-shell-session-pr-action-feedback={feedback.kind}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      <Dialog
+        open={confirmUpdateOpen}
+        onOpenChange={(next) => !updatingBranch && setConfirmUpdateOpen(next)}
+      >
+        <DialogContent
+          className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+10)] sm:max-w-sm"
+          overlayProps={{
+            className:
+              'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+10)]',
+          }}
+          data-web-shell-update-branch-confirm-dialog={pr.number}
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {t('sidebar.sessionPrUpdateBranchConfirmTitle', {
+                number: pr.number,
+              })}
+            </DialogTitle>
+            <DialogDescription>
+              {t('sidebar.sessionPrUpdateBranchConfirmDesc')}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={updatingBranch}
+              className="max-md:min-h-11"
+              onClick={() => setConfirmUpdateOpen(false)}
+            >
+              {t('sidebar.sessionPrActionCancel')}
+            </Button>
+            <Button
+              type="button"
+              disabled={updatingBranch}
+              className="max-md:min-h-11"
+              data-web-shell-update-branch-confirm-submit=""
+              onClick={() => {
+                setConfirmUpdateOpen(false);
+                void runUpdateBranch();
+              }}
+            >
+              {t('sidebar.sessionPrUpdateBranchConfirmAction')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <DismissPrReviewDialog
+        open={dismissDialogOpen}
+        onOpenChange={setDismissDialogOpen}
+        pr={pr}
+        prActions={prActions}
+        onDismissed={({ dismissedCount, pr: updatedPr }) => {
+          if (updatedPr) {
+            onPrUpdated(catalogPr, pr, updatedPr);
+          }
+          setFeedback({
+            kind: 'success',
+            text: t('sidebar.sessionPrDismissReviewSucceeded', {
+              count: dismissedCount,
+            }),
+          });
+        }}
+      />
+    </>
+  );
+
+  return { menuTrigger, footer, overlayOpen };
+}

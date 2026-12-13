@@ -94,6 +94,10 @@ import {
   createSessionPrRefreshAction,
   resolveSessionPrWorkspaceScope,
 } from './sidebar/session-pr-refresh';
+import {
+  SESSION_PR_ACTIONS_FEATURE,
+  createSessionPrActions,
+} from './sidebar/session-pr-actions';
 import { isAbsolutePath } from './sidebar/WorkspaceSection';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
@@ -395,6 +399,10 @@ function SessionOverviewPanelInner({
     (
       connection.capabilities?.features ?? workspace.capabilities?.features
     )?.includes(SESSION_PR_REFRESH_FEATURE) ?? false;
+  const sessionPrActionsEnabled =
+    (
+      connection.capabilities?.features ?? workspace.capabilities?.features
+    )?.includes(SESSION_PR_ACTIONS_FEATURE) ?? false;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -921,6 +929,25 @@ function SessionOverviewPanelInner({
           },
           card.sessionId,
         ),
+        prActions: createSessionPrActions(
+          {
+            scope: resolveSessionPrWorkspaceScope({
+              sessionWorkspaceCwd: card.workspaceCwd,
+              workspaces: registeredWorkspaces,
+              primaryWorkspaceCwd: primaryCwd,
+            }),
+            client: workspace.client,
+            sessionPrActionsEnabled,
+            standalone: isStandaloneCard,
+            refreshWorkspace: async (cwd) => {
+              sessionCatalogController.refreshWorkspace(cwd);
+              const targetReload =
+                cwd === (workspaceCwd || primaryCwd) ? reload : reloadOther;
+              await Promise.resolve(targetReload()).catch(() => undefined);
+            },
+          },
+          card.sessionId,
+        ),
         label: card.label,
         time: card.updatedAt ? formatRelativeTime(card.updatedAt, t) : '',
         completedUnread: false,
@@ -934,6 +961,7 @@ function SessionOverviewPanelInner({
       sessionByIdentity,
       sessionCatalogController,
       sessionDetailsOwner,
+      sessionPrActionsEnabled,
       sessionPrRefreshEnabled,
       t,
       workspace.client,

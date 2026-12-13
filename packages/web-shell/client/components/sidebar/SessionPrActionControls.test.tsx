@@ -1,0 +1,555 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+  DaemonClient,
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import { WorkspaceRuntimeContext } from '../../utils/workspace-context';
+import type { DaemonWorkspaceContextValue } from '../../daemon/workspace/types';
+import { SessionPrHeaderStatus } from '../SessionPrHeaderStatus';
+import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+import {
+  SESSION_PR_ACTIONS_FEATURE,
+  type SessionPrActionHandlers,
+} from './session-pr-actions';
+import { SESSION_PR_REFRESH_FEATURE } from './session-pr-refresh';
+
+vi.mock('../../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener: () => () => false,
+}));
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const roots: Root[] = [];
+const nowIso = '2026-12-13T11:30:00Z';
+
+afterEach(() => {
+  while (roots.length > 0) {
+    const root = roots.pop()!;
+    act(() => root.unmount());
+  }
+  document.body.innerHTML = '';
+  vi.useRealTimers();
+});
+
+function makePr(
+  overrides: Partial<DaemonSessionPrInfo> = {},
+): DaemonSessionPrInfo {
+  return {
+    number: 42,
+    url: 'https://github.com/QwenLM/qwen-code/pull/42',
+    state: 'open',
+    activity: {
+      observedAt: nowIso,
+      headSha: 'a'.repeat(40),
+      mergeable: 'mergeable',
+      mergeStateStatus: 'behind',
+      reviewDecision: 'changes_requested',
+    },
+    ...overrides,
+  };
+}
+
+function makeSession(pr: DaemonSessionPrInfo): DaemonSessionSummary {
+  return {
+    sessionId: 'sess-pr-actions',
+    workspaceCwd: '/repo/demo',
+    displayName: 'Fix PR follow-ups',
+    updatedAt: nowIso,
+    clientCount: 1,
+    prs: [pr],
+  };
+}
+
+function mountTooltip(options: {
+  pr: DaemonSessionPrInfo;
+  prActions?: SessionPrActionHandlers;
+  openOnClick?: boolean;
+  readOnly?: boolean;
+}) {
+  const container = document.createElement('div');
+  const portalRoot = document.createElement('div');
+  document.body.append(container, portalRoot);
+  const root = createRoot(container);
+  roots.push(root);
+  const session = makeSession(options.pr);
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <SessionDetailsTooltip
+            session={session}
+            label={session.displayName!}
+            time="just now"
+            completedUnread={false}
+            openOnClick={options.openOnClick ?? true}
+            readOnly={options.readOnly ?? false}
+            prActions={options.prActions}
+          >
+            <button type="button" data-test-trigger="">
+              Open PR details
+            </button>
+          </SessionDetailsTooltip>
+        </WebShellPortalRootContext.Provider>
+      </I18nProvider>,
+    );
+  });
+  return { container, portalRoot };
+}
+
+function makePrActions(
+  overrides: Partial<SessionPrActionHandlers> = {},
+): SessionPrActionHandlers {
+  return {
+    updateBranch: vi.fn(async () => ({
+      updated: true,
+      message: 'Updating pull request branch.',
+      pr: makePr({
+        activity: {
+          observedAt: '2026-12-13T11:35:00Z',
+          headSha: 'b'.repeat(40),
+          mergeable: 'mergeable',
+          mergeStateStatus: 'clean',
+          reviewDecision: 'approved',
+        },
+      }),
+    })),
+    listBlockingReviews: vi.fn(async () => ({
+      state: 'open' as const,
+      headSha: 'b'.repeat(40),
+      viewerLogin: 'wenshao',
+      reviews: [
+        {
+          id: '6311345501',
+          author: 'bot-reviewer',
+          submittedAt: '2026-12-13T10:00:00Z',
+          commitSha: 'a'.repeat(40),
+          bodyExcerpt: 'Please fix lint',
+        },
+      ],
+    })),
+    dismissReview: vi.fn(async (_pr, reviewId) => ({
+      dismissed: true,
+      reviewId,
+      pr: makePr({
+        activity: {
+          observedAt: '2026-12-13T11:40:00Z',
+          headSha: 'b'.repeat(40),
+          mergeable: 'mergeable',
+          mergeStateStatus: 'clean',
+          reviewDecision: 'approved',
+        },
+      }),
+    })),
+    ...overrides,
+  };
+}
+
+describe('SessionPrActionControls & DismissPrReviewDialog', () => {
+  it('updates branch directly when behind and not approved, refreshing the displayed PR', async () => {
+    const pr = makePr();
+    const prActions = makePrActions();
+    const { container, portalRoot } = mountTooltip({ pr, prActions });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+
+    const updateBtn = portalRoot.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+    );
+    expect(updateBtn).not.toBeNull();
+
+    await act(async () => {
+      updateBtn!.click();
+    });
+
+    expect(prActions.updateBranch).toHaveBeenCalledTimes(1);
+    expect(
+      portalRoot.querySelector(
+        '[data-web-shell-session-pr-action-feedback="success"]',
+      )?.textContent,
+    ).toContain('Branch updated.');
+    // Refreshed PR transitioned to clean, so the behind-only inline button hides.
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+      ),
+    ).toBeNull();
+  });
+
+  it('requires confirmation before updating branch when the PR is already approved', async () => {
+    const pr = makePr({
+      activity: {
+        observedAt: nowIso,
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        mergeStateStatus: 'behind',
+        reviewDecision: 'approved',
+        approvedBy: ['alice'],
+      },
+    });
+    const prActions = makePrActions();
+    const { container, portalRoot } = mountTooltip({ pr, prActions });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+    act(() => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+        )!
+        .click();
+    });
+
+    expect(prActions.updateBranch).not.toHaveBeenCalled();
+    expect(
+      portalRoot.querySelector(
+        '[data-web-shell-update-branch-confirm-dialog="42"]',
+      ),
+    ).not.toBeNull();
+
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-update-branch-confirm-submit]',
+        )!
+        .click();
+    });
+
+    expect(prActions.updateBranch).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides inline update-branch on merge conflicts', () => {
+    const pr = makePr({
+      activity: {
+        observedAt: nowIso,
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting',
+        mergeStateStatus: 'behind',
+      },
+    });
+    const prActions = makePrActions();
+    const { container, portalRoot } = mountTooltip({ pr, prActions });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+      ),
+    ).toBeNull();
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
+      ),
+    ).not.toBeNull();
+  });
+
+  it('auto-selects a single blocking review, fills preset reason, and dismisses it', async () => {
+    const pr = makePr();
+    const prActions = makePrActions();
+    const { container, portalRoot } = mountTooltip({ pr, prActions });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-dismiss-review="${pr.url}"]`,
+        )!
+        .click();
+    });
+
+    expect(prActions.listBlockingReviews).toHaveBeenCalledTimes(1);
+    expect(
+      portalRoot.querySelector('[data-web-shell-blocking-review="6311345501"]')
+        ?.textContent,
+    ).toContain('@bot-reviewer');
+    expect(
+      portalRoot.querySelector('[data-web-shell-dismiss-review-actor]')
+        ?.textContent,
+    ).toContain('@wenshao');
+
+    const submitBtn = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-dismiss-review-submit]',
+    )!;
+    expect(submitBtn.disabled).toBe(true);
+
+    act(() => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-dismiss-reason-preset="sidebar.sessionPrDismissReviewPresetAddressed"]',
+        )!
+        .click();
+    });
+    expect(submitBtn.disabled).toBe(false);
+
+    await act(async () => {
+      submitBtn.click();
+    });
+
+    expect(prActions.dismissReview).toHaveBeenCalledWith(
+      pr,
+      '6311345501',
+      'Addressed in latest commit',
+    );
+    expect(
+      portalRoot.querySelector('[data-web-shell-dismiss-review-dialog="42"]'),
+    ).toBeNull();
+    expect(
+      portalRoot.querySelector(
+        '[data-web-shell-session-pr-action-feedback="success"]',
+      )?.textContent,
+    ).toContain('Dismissed 1 review.');
+  });
+
+  it('does not auto-select when multiple blocking reviews exist and retains only failed items on partial failure', async () => {
+    const pr = makePr();
+    const prActions = makePrActions({
+      listBlockingReviews: vi.fn(async () => ({
+        state: 'open' as const,
+        headSha: 'b'.repeat(40),
+        reviews: [
+          {
+            id: '101',
+            author: 'bot-a',
+            submittedAt: '2026-12-13T10:00:00Z',
+          },
+          {
+            id: '102',
+            author: 'human-b',
+            submittedAt: '2026-12-13T11:00:00Z',
+          },
+        ],
+      })),
+      dismissReview: vi.fn(async (_pr, reviewId) => {
+        if (reviewId === '102') {
+          throw Object.assign(new Error('Forbidden'), {
+            status: 403,
+            body: { error: 'Not allowed to dismiss' },
+          });
+        }
+        return { dismissed: true, reviewId };
+      }),
+    });
+    const { container, portalRoot } = mountTooltip({ pr, prActions });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-dismiss-review="${pr.url}"]`,
+        )!
+        .click();
+    });
+
+    // Neither review is auto-selected when >1 exist.
+    const checkboxes = portalRoot.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-blocking-review] [role="checkbox"]',
+    );
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]!.getAttribute('aria-checked')).toBe('false');
+    expect(checkboxes[1]!.getAttribute('aria-checked')).toBe('false');
+
+    act(() => {
+      checkboxes[0]!.click();
+      checkboxes[1]!.click();
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-dismiss-reason-preset="sidebar.sessionPrDismissReviewPresetOutdated"]',
+        )!
+        .click();
+    });
+
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-dismiss-review-submit]',
+        )!
+        .click();
+    });
+
+    // Dialog stays open, succeeded review 101 removed, failed review 102 kept with error.
+    expect(
+      portalRoot.querySelector('[data-web-shell-dismiss-review-dialog="42"]'),
+    ).not.toBeNull();
+    expect(
+      portalRoot.querySelector('[data-web-shell-blocking-review="101"]'),
+    ).toBeNull();
+    expect(
+      portalRoot.querySelector('[data-web-shell-blocking-review-error="102"]')
+        ?.textContent,
+    ).toContain('Not allowed to dismiss');
+    expect(
+      portalRoot.querySelector('[data-web-shell-dismiss-review-submit-error]')
+        ?.textContent,
+    ).toContain('Dismissed 1; 1 failed.');
+  });
+
+  it('keeps hover Popover alive while the Dismiss Review dialog is open', async () => {
+    vi.useFakeTimers();
+    const pr = makePr();
+    const prActions = makePrActions();
+    const { container, portalRoot } = mountTooltip({
+      pr,
+      prActions,
+      openOnClick: false,
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-test-trigger]',
+    )!;
+    act(() => {
+      trigger.dispatchEvent(
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+      );
+      vi.advanceTimersByTime(350);
+    });
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-details-content]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-dismiss-review="${pr.url}"]`,
+        )!
+        .click();
+    });
+
+    // Pointer leaves the popover into the portaled dialog; popover must stay open.
+    act(() => {
+      const content = portalRoot.querySelector<HTMLElement>(
+        '[data-web-shell-session-details-content]',
+      )!;
+      content.dispatchEvent(
+        new MouseEvent('pointerout', { bubbles: true, cancelable: true }),
+      );
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(
+      portalRoot.querySelector('[data-web-shell-dismiss-review-dialog="42"]'),
+    ).not.toBeNull();
+  });
+
+  it('wires onRefreshPr and prActions automatically inside SessionPrHeaderStatus via WorkspaceRuntimeContext', async () => {
+    const pr = makePr();
+    const session = makeSession(pr);
+    const refreshSessionPr = vi.fn(async () => pr);
+    const updateSessionPrBranch = vi.fn(async () => ({
+      updated: true,
+      message: 'Updating pull request branch.',
+      pr: makePr({
+        activity: {
+          observedAt: '2026-12-13T12:00:00Z',
+          headSha: 'c'.repeat(40),
+          mergeStateStatus: 'clean',
+        },
+      }),
+    }));
+    const workspaceValue = {
+      baseUrl: 'http://127.0.0.1:4170',
+      workspaceCwd: '/repo/demo',
+      capabilities: {
+        workspaceCwd: '/repo/demo',
+        features: [SESSION_PR_REFRESH_FEATURE, SESSION_PR_ACTIONS_FEATURE],
+        workspaces: [{ cwd: '/repo/demo', primary: true, trusted: true }],
+      },
+      client: {
+        workspaceByCwd: () => ({
+          refreshSessionPr,
+          updateSessionPrBranch,
+          listSessionPrBlockingReviews: vi.fn(async () => ({
+            state: 'open',
+            reviews: [],
+          })),
+          dismissSessionPrReview: vi.fn(),
+        }),
+      } as unknown as DaemonClient,
+    } as unknown as DaemonWorkspaceContextValue;
+
+    const container = document.createElement('div');
+    const portalRoot = document.createElement('div');
+    document.body.append(container, portalRoot);
+    const root = createRoot(container);
+    roots.push(root);
+    const onOpen = vi.fn();
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <WorkspaceRuntimeContext.Provider value={workspaceValue}>
+              <SessionPrHeaderStatus
+                session={session}
+                label={session.displayName!}
+                compact={false}
+                onOpen={onOpen}
+              />
+            </WorkspaceRuntimeContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-session-pr-summary]',
+        )!
+        .click();
+    });
+
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-refresh="${pr.url}"]`,
+      ),
+    ).not.toBeNull();
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+      ),
+    ).not.toBeNull();
+
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+        )!
+        .click();
+    });
+    expect(updateSessionPrBranch).toHaveBeenCalledWith(session.sessionId, 42, {
+      expectedHeadSha: 'a'.repeat(40),
+    });
+  });
+});

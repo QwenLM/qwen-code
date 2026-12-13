@@ -198,6 +198,10 @@ import {
   createSessionPrRefreshAction,
   resolveSessionPrWorkspaceScope,
 } from './sidebar/session-pr-refresh';
+import {
+  SESSION_PR_ACTIONS_FEATURE,
+  createSessionPrActions,
+} from './sidebar/session-pr-actions';
 import styles from './ChatPane.module.css';
 import accentStyles from './WorkspaceAccent.module.css';
 
@@ -2456,6 +2460,46 @@ export function ChatPane({
     workspace.client,
     workspace.workspaceCwd,
   ]);
+  const headerPrActions = useMemo(() => {
+    if (!showSessionDetails || !sessionSummary || hidden || readOnly) {
+      return undefined;
+    }
+    return createSessionPrActions(
+      {
+        scope: resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd:
+            nonEmptyCwd(sessionSummary.workspaceCwd) ??
+            nonEmptyCwd(paneWorkspaceCwd),
+          workspaces: headerPrWorkspaces,
+          primaryWorkspaceCwd:
+            headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
+            workspace.capabilities?.workspaceCwd ??
+            connection.capabilities?.workspaceCwd ??
+            workspace.workspaceCwd,
+        }),
+        client: workspace.client,
+        sessionPrActionsEnabled:
+          headerPrFeatures?.includes(SESSION_PR_ACTIONS_FEATURE) === true,
+        standalone: connection.sessionContext?.kind === 'standalone',
+        refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      },
+      sessionSummary.sessionId,
+    );
+  }, [
+    connection.capabilities?.workspaceCwd,
+    connection.sessionContext?.kind,
+    headerPrFeatures,
+    headerPrWorkspaces,
+    hidden,
+    paneWorkspaceCwd,
+    readOnly,
+    sessionCatalogController.refreshWorkspace,
+    sessionSummary,
+    showSessionDetails,
+    workspace.capabilities?.workspaceCwd,
+    workspace.client,
+    workspace.workspaceCwd,
+  ]);
 
   return (
     <section
@@ -2536,6 +2580,7 @@ export function ChatPane({
               workspaceLabel={workspaceLabel}
               readOnly={connection.sessionContext?.kind === 'standalone'}
               onRefreshPr={headerPrRefreshAction}
+              prActions={headerPrActions}
               side="bottom"
             >
               <span className={styles.title}>{headerLabel}</span>
