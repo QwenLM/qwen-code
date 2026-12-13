@@ -186,10 +186,16 @@ moved rules reads the raw alias attributes.
 
 ## Acceptance criteria
 
-- Both Daemon and Managed surfaces render status badges, stop entries, and
-  detail fields from `tasks-core`.
+- Both Daemon and Managed surfaces render status badges and detail fields
+  from `tasks-core`; stop entries and status-action clusters are consumed by
+  the Daemon surfaces only (Managed keeps its own request → confirm → resume
+  cancel flow — see scope boundaries).
 - Daemon screenshots are pixel-identical before/after; Managed badges show
   the shared tone + dot and detail fields the shared stacked layout.
+- Tone-composed Daemon detail labels (resume-blocked / error / stopped-because)
+  keep the foreground label colour with only the value toned, matching base;
+  the label carries the shared class alone so the outcome never depends on
+  cross-module CSS import order.
 - All existing and new unit tests pass; build/typecheck/bundle pass.
 - `tasks-core` boundary test and `chat-core/boundary.test.ts` pass.
 - No control appears without its capability; no task kind is relabeled

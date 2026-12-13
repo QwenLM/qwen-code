@@ -164,10 +164,14 @@ outline 样式。不做投机性规则。
 
 ## 验收标准
 
-- Daemon 与 Managed 两侧的状态徽章、停止入口与详情字段均由 `tasks-core`
-  渲染。
+- Daemon 与 Managed 两侧的状态徽章与详情字段均由 `tasks-core` 渲染；停止入口
+  与状态操作行仅由 Daemon 各表面消费（Managed 保留自己的请求 → 确认 → 恢复
+  取消流程——见范围边界）。
 - Daemon 截图前后像素一致；Managed 徽章显示共享色调 + 圆点，详情字段显示
   共享堆叠布局。
+- Daemon 带色调组合的详情标签（resume-blocked / error / stopped-because）保持
+  标签为 foreground 色、仅值带色调，与 base 一致；标签只带共享类，结果绝不依赖
+  跨模块 CSS 引入顺序。
 - 全部现有与新单元测试通过；build/typecheck/bundle 通过。
 - `tasks-core` 边界测试与 `chat-core/boundary.test.ts` 通过。
 - 没有无能力的控件出现；没有任务类型被跨协议重标签。

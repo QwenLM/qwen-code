@@ -2138,7 +2138,7 @@ function TaskDetail({
           <div className={coreStyles.detailFieldLabel}>
             {t('tasks.detail.prompt')}
           </div>
-          <div className={styles.promptContent}>
+          <div className={coreStyles.detailContent}>
             {promptLines
               .slice(0, documentMode ? undefined : 5)
               .map((line, i, arr) => (
@@ -2166,7 +2166,10 @@ function TaskDetail({
         task.status === 'paused' &&
         task.resumeBlockedReason && (
           <div className={coreStyles.detailField}>
-            <div className={`${coreStyles.detailFieldLabel} ${styles.error}`}>
+            {/* Label stays foreground (as in base); only the value is toned.
+                Composing the tone here would let cross-module CSS order decide
+                the label colour. */}
+            <div className={coreStyles.detailFieldLabel}>
               {t('tasks.detail.resumeBlocked')}
             </div>
             <div className={styles.error}>{task.resumeBlockedReason}</div>
@@ -2187,13 +2190,7 @@ function TaskDetail({
 
       {task.error && (
         <div className={coreStyles.detailField}>
-          <div
-            className={`${coreStyles.detailFieldLabel} ${
-              task.kind === 'monitor' && task.status !== 'failed'
-                ? styles.warning
-                : styles.error
-            }`}
-          >
+          <div className={coreStyles.detailFieldLabel}>
             {task.kind === 'monitor' && task.status !== 'failed'
               ? t('tasks.detail.stoppedBecause')
               : t('tasks.detail.error')}

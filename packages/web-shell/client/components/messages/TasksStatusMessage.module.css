@@ -535,10 +535,3 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-
-.promptContent {
-  color: var(--muted-foreground);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}

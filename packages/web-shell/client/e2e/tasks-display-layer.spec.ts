@@ -95,21 +95,38 @@ async function openDaemonSession(
 async function assertSharedDotBadge(
   badge: ReturnType<Page['locator']>,
   expectedStatus: string,
+  toneVar?: string,
 ) {
   await expect(badge).toBeVisible();
   await expect(badge).toHaveAttribute('data-status', expectedStatus);
-  const dot = await badge.evaluate((el) => {
+  const dot = await badge.evaluate((el, varName) => {
     const before = getComputedStyle(el, '::before');
+    const color = getComputedStyle(el).color;
+    let expectedTone: string | null = null;
+    if (varName) {
+      // Resolve the tone token to the same serialized colour space so a
+      // repaint of the status rule (e.g. back to the muted fallback) is
+      // caught rather than silently passing on geometry alone.
+      const probe = document.createElement('span');
+      probe.style.color = `var(${varName})`;
+      el.appendChild(probe);
+      expectedTone = getComputedStyle(probe).color;
+      probe.remove();
+    }
     return {
       width: before.width,
       height: before.height,
       borderRadius: before.borderRadius,
-      color: getComputedStyle(el).color,
+      color,
+      expectedTone,
     };
-  });
+  }, toneVar ?? null);
   expect(dot.width).toBe('6px');
   expect(dot.height).toBe('6px');
   expect(dot.borderRadius).toBe('50%');
+  if (toneVar) {
+    expect(dot.color).toBe(dot.expectedTone);
+  }
   return dot;
 }
 
@@ -143,7 +160,7 @@ for (const width of [1280, 390]) {
       .getByRole('complementary', { name: 'Right panel' })
       .locator('[data-status="running"]')
       .first();
-    await assertSharedDotBadge(badge, 'running');
+    await assertSharedDotBadge(badge, 'running', '--agent-blue-500');
     await assertStatusActionsCluster(stop);
     await shot(page, `daemon-shell-${width}`);
   });
@@ -164,7 +181,7 @@ for (const width of [1280, 390]) {
       .getByRole('complementary', { name: 'Right panel' })
       .locator('[data-status="running"]')
       .first();
-    await assertSharedDotBadge(badge, 'running');
+    await assertSharedDotBadge(badge, 'running', '--agent-blue-500');
     await assertStatusActionsCluster(stop);
     await shot(page, `daemon-monitor-${width}`);
   });
