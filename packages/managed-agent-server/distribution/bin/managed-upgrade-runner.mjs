@@ -136,7 +136,14 @@ function run(file, args) {
     child.once('error', () => fail('could not execute'));
     child.once('close', closed);
     child.stdout?.setEncoding('utf8').on('data', (chunk) => {
-      if (stdout.length <= 1024 * 1024) stdout += chunk;
+      if (stdout.length > 1024 * 1024) return;
+      stdout += chunk;
+      // Abort while the command is still streaming, not after it buffered
+      // everything: a runaway check must not OOM the upgrade unit.
+      if (stdout.length > 1024 * 1024) {
+        child.stdout.destroy();
+        fail('check report too large');
+      }
     });
     child.stderr.setEncoding('utf8').on('data', (chunk) => {
       stderr = (stderr + chunk).slice(-4096);

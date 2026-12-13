@@ -41,6 +41,7 @@ for (const [name, blocked] of [
 
 function fixture(t, options = {}) {
   const events = [];
+  const children = [];
   const directories = [
     candidates,
     root,
@@ -62,7 +63,7 @@ function fixture(t, options = {}) {
         : file === command
           ? (options.mode ?? 0o755)
           : 0o755,
-    isFile: () => !directories.includes(file),
+    isFile: () => !directories.includes(file) && options.link !== file,
     isDirectory: () => directories.includes(file) && options.link !== file,
   }));
   t.mock.method(fs, 'access', async (file, mode) => {
@@ -107,6 +108,7 @@ function fixture(t, options = {}) {
       stdout: config.stdio[1] === 'pipe' ? new PassThrough() : null,
       stderr: new PassThrough(),
     });
+    children.push(child);
     queueMicrotask(() => {
       if (index === options.hang) return options.started(child);
       if (index === options.spawnError) {
@@ -124,6 +126,12 @@ function fixture(t, options = {}) {
         return;
       }
       if (args[0] === 'install' && !options.stale) active = version;
+      if (options.chunks && args[0] === 'check') {
+        // Two chunks, no close: only the in-stream bound can settle this.
+        child.stdout?.write(options.chunks[0]);
+        queueMicrotask(() => child.stdout?.write(options.chunks[1]));
+        return;
+      }
       child.stdout?.end(options.report ?? report);
       child.emit('close', 0, null);
     });
@@ -133,7 +141,7 @@ function fixture(t, options = {}) {
     await Promise.resolve();
     events.push(name);
   };
-  return { events, onPhase, journal };
+  return { events, onPhase, journal, children };
 }
 
 test('only advertises a higher numeric release with a matching manifest', async (t) => {
@@ -191,14 +199,21 @@ for (const options of [
   { mode: 0o775 },
   { mode: 0o757 },
   { disabled: command },
-  { disabled: `${hooks}/preflight` },
-  { disabled: `${hooks}/resume` },
+  // Every hook name the runner spawns must keep its own trust/X_OK row.
+  ...['preflight', 'drain', 'harness', 'verify', 'resume'].flatMap((name) => [
+    { disabled: `${hooks}/${name}` },
+    { untrusted: `${hooks}/${name}` },
+  ]),
   { untrusted: candidates },
   { untrusted: root },
   { untrusted: `${root}/bin` },
   { untrusted: `${command}.mjs` },
   { untrusted: '/etc/qwen-managed-agent' },
   { untrusted: hooks },
+  { untrusted: `${installed}/manifest.json` },
+  { untrusted: `${root}/manifest.json` },
+  { link: command },
+  { link: `${installed}/manifest.json` },
 ]) {
   test(`blocks before any command: ${JSON.stringify(options)}`, async (t) => {
     const { events, onPhase } = fixture(t, options);
@@ -336,6 +351,10 @@ test(
       journal.mock.calls.map((call) => call.arguments),
       [['Managed upgrade hook preflight: could not execute']],
     );
+    // fail() must disarm the 30-minute timer: no phantom timeout half an
+    // hour after the spawn error.
+    t.mock.timers.tick(30 * 60 * 1000);
+    assert.equal(journal.mock.callCount(), 1);
   },
 );
 
@@ -362,6 +381,44 @@ test('check report of exactly 1MiB is accepted', async (t) => {
   });
   await upgrade(version, onPhase);
   assert.deepEqual(events.at(-1), [`${hooks}/resume`, version]);
+});
+
+test(
+  'an oversized check report is aborted mid-stream, not after buffering',
+  { timeout: 3000 },
+  async (t) => {
+    const half = 'x'.repeat(600 * 1024);
+    const { events, onPhase, journal, children } = fixture(t, {
+      chunks: [half, half],
+    });
+    await assert.rejects(upgrade(version, onPhase), {
+      message: 'Upgrade command failed',
+    });
+    assert.deepEqual(events, [
+      [`${hooks}/preflight`, version],
+      [command, 'check'],
+    ]);
+    assert.ok(children.at(-1).stdout.destroyed);
+    assert.deepEqual(
+      journal.mock.calls.map((call) => call.arguments),
+      [['Managed upgrade CLI check: check report too large']],
+    );
+  },
+);
+
+test('two upgrades never share a backup target', async (t) => {
+  const { events, onPhase } = fixture(t, { stale: true });
+  for (let run = 0; run < 2; run++) {
+    await assert.rejects(
+      upgrade(version, onPhase),
+      /Installed version mismatch/,
+    );
+  }
+  const backups = events
+    .filter((event) => Array.isArray(event) && event[1] === 'backup')
+    .map((event) => event[3]);
+  assert.equal(backups.length, 2);
+  assert.notEqual(backups[0], backups[1]);
 });
 
 for (const [stderr, classification] of [
