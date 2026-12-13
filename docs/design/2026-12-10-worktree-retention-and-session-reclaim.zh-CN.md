@@ -458,6 +458,17 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **660 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig 在重建 dist 上 **4/4 链 exit 0**，跑前已确认 `isProvableGitDir` 存在；棘轮 **4278 生产文件 / 35 pin**；diff-scoped `check-test-file-size` **red = []**；两个改动文件 Prettier 与 ESLint 均净；`hosted-process-ci.test.js` **103/103**。§5.13 的 `sessionService.ts` 零余量状态不变（7324 对 7324 pin）。
 - **残余不变：** §5.11 的 `core.worktree` 配置覆盖分歧仍成立（谓词证明的是仓库结构，不是 git 配置语义）；R5-12 的双 SIGTERM 重试仍由真实 `--retry-signal` 链覆盖。
 
+### 5.15 R11 — commondir 的有效性改为证明而非猜测（`7217f3320436` 历史快照）
+
+沙箱验证第 13、14 轮实测了同一快路径的 `commondir` 维度。第 13 轮（`36496608`）报出三种形态——`commondir` 为空文件、纯空白值、以及 `commondir` 是目录；§5.14 的「只剥尾部换行」修复闭合了空白那一种。第 14 轮（`2619d590`）重测确认另两种仍在 git 以 128 拒绝时发布 claim，因为 `catch` 把**任何**读取失败都当成「没有 commondir 文件」，而空值会落到 `common = gitDir`。
+
+- **修法：** `commondir` 改为证明而非猜测。`lstat` 必须是常规文件；读取错误**只有** `ENOENT` 才视为「主仓、无 commondir」；去尾部换行后的值必须非空且不含前后空白。其余一律返回 `false` 并落到权威的 `runGit`，因此谓词只会过度拒绝。
+- **四条新夹具：** `R9-11`（空 `commondir` 文件，目录臂）、`R9-12`（`commondir` 是目录，目录臂）、`R9-13`（纯空白值，文件臂）、`R9-14`（完整外观 `.git` 目录上不可读的 `commondir`，按权限位门控）。各断言 git 拒绝或指向别的 gitdir、采集拒绝、不发布 claim 目录。claims 套件 **36/36**。
+- **变异见证 — 15 行，14 杀，一处冗余公开：** §5.14 的十行在本代码重跑，另加 `F1`（还原 round-14 缺陷 → R9-11/R9-12）、`F2`（吞掉 commondir 读取错误 → R9-14）、`F3`（去掉内容校验 → R9-11）、`F4`（去掉 `isFile` 检查 → **存活**）、`F5`（两个 commondir 守卫都去 → R9-12/R9-14）。`F4` 与「只认 ENOENT」的严格 catch 互为冗余：commondir 非常规时 `readFile` 自身就以 `EISDIR`/`ENOENT` 失败，任一守卫单独即可拒绝。`F5` 证明析取已被钉住。`isFile` 守卫作为对意图的显式、廉价陈述保留，并公开其不独立承重。
+- **夹具忠实性更正（公开）：** 第一版 `R9-14` 用真实 linked worktree 的 gitdir，它本身没有 `objects/`/`refs/`，结构校验先拒绝，被吞掉的读取错误无从体现，`F2` 因此存活。改成「完整外观 `.git` 目录 + 不可读 commondir」后该子句被隔离，`F2` 精确打红 R9-14。
+- **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **664 通过 / 0 失败 / 0 跳过**（claims 32 → 36）；真实隔离 `qwen serve` rig 在重建 dist 上 **4/4 链 exit 0**，跑前已确认 `isProvableGitDir` 存在；棘轮 **4278 生产文件 / 35 pin**；diff-scoped `check-test-file-size` **red = []**；两个改动文件 Prettier 与 ESLint 均净；`hosted-process-ci.test.js` **103/103**。
+- **残余不变：** `core.worktree` 配置覆盖分歧（§5.11）与 R5-12 仅由真实链覆盖的双 SIGTERM 重试仍成立；`sessionService.ts` 零余量状态（§5.13）不变。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不
