@@ -4599,14 +4599,30 @@ export function App({
   const [splitPaneWorkspaces, setSplitPaneWorkspaces] = useState<
     readonly string[]
   >([]);
-  const reportSplitPaneWorkspaces = useCallback((cwds: readonly string[]) => {
-    setSplitPaneWorkspaces((current) =>
-      current.length === cwds.length &&
-      current.every((cwd, index) => cwd === cwds[index])
-        ? current
-        : cwds,
-    );
-  }, []);
+  const [splitPaneWorkspaceCwds, setSplitPaneWorkspaceCwds] = useState<
+    ReadonlyMap<string, string>
+  >(new Map());
+  const reportSplitPaneWorkspaces = useCallback(
+    (
+      cwds: readonly string[],
+      workspaceCwdById: ReadonlyMap<string, string> = new Map(),
+    ) => {
+      setSplitPaneWorkspaceCwds((current) =>
+        current.size === workspaceCwdById.size &&
+        [...workspaceCwdById].every(([id, cwd]) => current.get(id) === cwd)
+          ? current
+          : workspaceCwdById,
+      );
+      if (sidebarOptions.enabled) return;
+      setSplitPaneWorkspaces((current) =>
+        current.length === cwds.length &&
+        current.every((cwd, index) => cwd === cwds[index])
+          ? current
+          : cwds,
+      );
+    },
+    [sidebarOptions.enabled],
+  );
   const [overviewLiveStateWorkspaceCwds, setOverviewLiveStateWorkspaceCwds] =
     useState<readonly string[]>([]);
   const reportOverviewLiveStateWorkspaceCwds = useCallback(
@@ -27874,6 +27890,7 @@ export function App({
                   canOpenSplitView={canOpenSplitView}
                   onAddSessionToSplitView={addSessionToSplitView}
                   {...splitBridge.sidebarProps}
+                  splitPaneWorkspaceCwds={splitPaneWorkspaceCwds}
                   splitSessionIds={
                     mainView === 'split'
                       ? splitSessionIds
@@ -29619,11 +29636,7 @@ export function App({
                         // callback stable to avoid looping SplitView's reporting
                         // effect.
                         onPanesChange={splitPanesChange}
-                        onPaneWorkspacesChange={
-                          sidebarOptions.enabled
-                            ? undefined
-                            : reportSplitPaneWorkspaces
-                        }
+                        onPaneWorkspacesChange={reportSplitPaneWorkspaces}
                         onPendingPanesChange={splitBridge.onPendingPanesChange}
                         includeOtherWorkspaces={!lockedWorkspaceCwd}
                         workspaceCwd={lockedWorkspaceCwd}

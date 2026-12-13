@@ -864,6 +864,53 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(paneOrder()).toEqual(['s1', 's2']);
   });
 
+  it('preserves the legacy creation fallback only when catalog metadata is absent', async () => {
+    connectionState.capabilities = { features: [] };
+    workspaceClient.createOrAttachSession.mockResolvedValue({
+      sessionId: 'legacy-pane',
+      clientId: 'legacy-client',
+      workspaceCwd: '/repo/primary',
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      workspaceCwd: '/repo/primary',
+    });
+    const createBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(createBtn.disabled).toBe(false);
+    await act(async () => {
+      createBtn.click();
+      await Promise.resolve();
+    });
+    expect(
+      workspaceClient.createOrAttachSession,
+    ).toHaveBeenCalledExactlyOnceWith(
+      { sessionScope: 'thread', workspaceCwd: '/repo/primary' },
+      expect.stringMatching(/^split-pane:/),
+    );
+  });
+
+  it('fails closed for an explicitly empty advertised workspace catalog', () => {
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '/repo/unadvertised',
+      capabilities: { features: [], workspaces: [] },
+    };
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: vi.fn(),
+      workspaceCwd: '/repo/unadvertised',
+    });
+    const createBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(createBtn.disabled).toBe(true);
+    act(() => createBtn.click());
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+  });
+
   it('does not treat an explicitly empty merged list as the legacy fallback', () => {
     renderSplit({
       sessionIds: ['s1', 's2'],

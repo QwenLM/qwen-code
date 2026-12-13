@@ -231,6 +231,13 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - 没有 standalone 会话能力的 daemon 继续接纳 workspace id，但不保留按 id 分类的 Promise。共享分类 helper 的探测行为不变，App 同时恢复原有不写缓存的快路径。能力快照替换仍会清空普通分类缓存；不将外部宿主持有的能力对象原地改写视为合法的 provider 更新。
 - 50 项聚焦 bridge、原生创建、App 意图及路由回归通过，3 个侧栏协同用例全部通过。两个只读 Vitest pre-transform 变异分别移除放弃创建后的 revision、放开歧义徽标；执行日志确认两处目标均实际加载，恰好三条预期用例失败（第六名额、空分屏退出、歧义徽标数量），该对照组另外 43 项仍然通过。
 
+### 3.23 裸 ID 聚焦的窗格归属校验
+
+- 侧栏不能仅凭裸 session ID 推断窗格工作区。Recent 部分收集可能只保留另一工作区的行，而其歧义谓词仍为 false；这种行不能为另一工作区中的同 ID 窗格伪造聚焦入口。普通工作区行遵循同一规则。
+- 既有窗格工作区上报现在同时提供：供 live-state 协调使用的去重 cwd 集合，以及仅包含归属已知的已挂载窗格 ID 的 map。App 在接收前按 ID 与 cwd 比较稳定性，卸载时清空两类投影。这不增加工作区查询，保持侧栏启用时 live-state 轮询的既有边界，也不改变外部 `splitSessionIds` 协议。
+- 只有行解析出的 cwd 与实际窗格 cwd 一致时才提供可聚焦编号；归属未知或不一致时不显示该徽标。归属确实匹配的另一工作区 Recent 行仍可以聚焦。触摸 ActionSheet 的 Focus 回调使用同一凭据。快速添加和普通行点击打开保持原语义。
+- 明确为空的 workspace catalog 不等于缺少 legacy catalog。只有 workspace capability 列表或其 merged 替代值为 undefined 时，`SplitView` 才保留创建回退。空列表中不存在匹配的受信任 cwd 时禁止创建，直接使用组件也不例外；内嵌 sessionAdapter 仍不允许冒充原生 daemon 创建协议。
+
 ## 4. 无障碍、i18n 与 CSS 规范
 
 - 新增文案集中在 `split-view-messages.ts`，覆盖 Web Shell 全部 5 种内置语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），并在导出文档 transcript 构建中替换为空 stub 以守住字节预算，由 `i18n.test.ts` 与独立的 Split View 目录一致性套件共同验证。

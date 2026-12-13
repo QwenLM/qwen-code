@@ -1117,6 +1117,12 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
               onOpenSplitView={() => {}}
               canOpenSplitView
               splitSessionIds={['alpha', 'beta']}
+              splitPaneWorkspaceCwds={
+                new Map([
+                  ['alpha', '/tmp/project'],
+                  ['beta', '/tmp/project'],
+                ])
+              }
               onAddSessionToSplitView={onAddSessionToSplitView}
               onFocusSplitPane={onFocusSplitPane}
               onNewSession={() => false}

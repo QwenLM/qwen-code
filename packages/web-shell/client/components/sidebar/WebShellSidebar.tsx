@@ -770,6 +770,7 @@ interface WebShellSidebarProps {
   onAddSessionToSplitView?: (sessionId: string) => void;
   onFocusSplitPane?: (sessionId: string) => void;
   splitSessionIds?: readonly string[];
+  splitPaneWorkspaceCwds?: ReadonlyMap<string, string>;
   /** Whether to offer the in-window split view (large screens only). */
   canOpenSplitView?: boolean;
   onNewSession: (workspaceCwd?: string) => Promise<boolean> | boolean;
@@ -1341,6 +1342,7 @@ export function WebShellSidebar({
   onAddSessionToSplitView,
   onFocusSplitPane,
   splitSessionIds,
+  splitPaneWorkspaceCwds,
   canOpenSplitView,
   onNewSession,
   overloadPaused = false,
@@ -6620,6 +6622,9 @@ export function WebShellSidebar({
     ) => {
       const items: SessionActionSheetItem[] = [];
       const scope = resolveSessionWorkspaceScope(session);
+      const paneWorkspaceCwd = splitPaneWorkspaceCwds?.get(session.sessionId);
+      const canFocusExistingPane =
+        paneWorkspaceCwd !== undefined && paneWorkspaceCwd === scope.cwd;
       const identity = getIdentityForSession(session);
       const standaloneBusy = standalone
         ? standalone.busy || standalone.actionsBusy
@@ -6731,7 +6736,9 @@ export function WebShellSidebar({
             isCurrent,
             busy,
             splitSessionIds,
-            onFocusSplitPane,
+            onFocusSplitPane: canFocusExistingPane
+              ? onFocusSplitPane
+              : undefined,
             onAddSessionToSplitView,
             t,
           }),
@@ -6940,6 +6947,7 @@ export function WebShellSidebar({
       primaryPinnedSessions,
       standaloneSessionIds,
       splitSessionIds,
+      splitPaneWorkspaceCwds,
       canRenameSession,
       openRenameDialog,
       handleRenameFromMenu,
@@ -7040,8 +7048,15 @@ export function WebShellSidebar({
         hasGoalMarker && session.goal ? (
           <SessionGoalMarker goal={session.goal} />
         ) : null;
+      const paneWorkspaceCwd = splitPaneWorkspaceCwds?.get(session.sessionId);
+      const canFocusExistingPane =
+        paneWorkspaceCwd !== undefined &&
+        paneWorkspaceCwd === resolveSessionWorkspaceScope(session).cwd;
       const showSplitIndicator =
-        !standalone && !selectionMode && !options.ambiguousId;
+        !standalone &&
+        !selectionMode &&
+        !options.ambiguousId &&
+        (!splitSessionIds?.includes(session.sessionId) || canFocusExistingPane);
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
       const detailsReadOnly =
@@ -7372,8 +7387,9 @@ export function WebShellSidebar({
       const hasSplitIndicator = Boolean(
         showSplitIndicator &&
           splitSessionIds &&
-          (splitSessionIds.includes(session.sessionId) ||
-            (hasSplitAction &&
+          (canFocusExistingPane ||
+            (!splitSessionIds.includes(session.sessionId) &&
+              hasSplitAction &&
               !useActionSheet &&
               !busy &&
               splitSessionIds.length < MAX_SPLIT_PANES)),
@@ -7809,6 +7825,7 @@ export function WebShellSidebar({
       onAddSessionToSplitView,
       onFocusSplitPane,
       splitSessionIds,
+      splitPaneWorkspaceCwds,
       resolveSessionWorkspaceScope,
       saveRename,
       sessionActionItems,

@@ -474,11 +474,18 @@ describe('SplitView', () => {
     const onPaneWorkspacesChange = vi.fn();
     render({ sessionIds: ['s1', 's2', 's3'], onPaneWorkspacesChange });
 
-    expect(onPaneWorkspacesChange).toHaveBeenLastCalledWith(['/w', '/other']);
+    expect(onPaneWorkspacesChange).toHaveBeenLastCalledWith(
+      ['/w', '/other'],
+      new Map([
+        ['s1', '/w'],
+        ['s2', '/other'],
+        ['s3', '/w'],
+      ]),
+    );
 
     act(() => root?.unmount());
     root = null;
-    expect(onPaneWorkspacesChange).toHaveBeenLastCalledWith([]);
+    expect(onPaneWorkspacesChange).toHaveBeenLastCalledWith([], new Map());
   });
 
   it('forwards model management policy to every pane', () => {

@@ -190,8 +190,11 @@ export interface SplitViewProps {
   pendingPaneCount?: number;
   /** Externally acknowledged ids, rather than just unacknowledged proposals. */
   externallyAcceptedPaneIds?: readonly string[];
-  /** Report the resolved owners of mounted panes for the app-level poller. */
-  onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
+  /** Report the resolved owners of mounted panes without changing poll wiring. */
+  onPaneWorkspacesChange?: (
+    cwds: readonly string[],
+    paneWorkspaceCwdById: ReadonlyMap<string, string>,
+  ) => void;
   onAssistantTurnSettled?: (event: WebShellAssistantTurnSettledEvent) => void;
   /**
    * Report panes surfacing approvals, including hidden panes. Keep stable while
@@ -884,13 +887,19 @@ export function SplitView({
   useEffect(() => {
     if (!onPaneWorkspacesChange) return;
     const cwds = new Set<string>();
+    const mountedPaneWorkspaces = new Map<string, string>();
     for (const id of paneIds) {
-      const cwd = workspaceCwdById.get(id) ?? workspaceCwd;
+      const paneCwd = workspaceCwdById.get(id);
+      const cwd = paneCwd ?? workspaceCwd;
+      if (paneCwd) mountedPaneWorkspaces.set(id, paneCwd);
       if (cwd) cwds.add(cwd);
     }
-    onPaneWorkspacesChange([...cwds]);
+    onPaneWorkspacesChange([...cwds], mountedPaneWorkspaces);
   }, [onPaneWorkspacesChange, paneIds, workspaceCwd, workspaceCwdById]);
-  useEffect(() => () => onPaneWorkspacesChange?.([]), [onPaneWorkspacesChange]);
+  useEffect(
+    () => () => onPaneWorkspacesChange?.([], new Map()),
+    [onPaneWorkspacesChange],
+  );
 
   const addPane = useCallback(
     (sessionId: string) => {
@@ -979,12 +988,7 @@ export function SplitView({
   }, [workspaceCwd, includeOtherWorkspaces, advertisedWorkspaces]);
   const canCreateInTrustedWorkspace = useMemo(() => {
     if (sessionAdapter) return false;
-    if (
-      !advertisedWorkspaces ||
-      (advertisedWorkspaces.length === 0 && workspaces === undefined)
-    ) {
-      return true;
-    }
+    if (!advertisedWorkspaces) return true;
     if (workspaceCwd) {
       const entry = advertisedWorkspaces.find((ws) => ws.cwd === workspaceCwd);
       // A locked cwd absent from the daemon's advertised list cannot be
@@ -1003,7 +1007,6 @@ export function SplitView({
     includeOtherWorkspaces,
     trustedWorkspaces.length,
     workspaceCwd,
-    workspaces,
     sessionAdapter,
   ]);
 

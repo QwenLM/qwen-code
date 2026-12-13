@@ -9,6 +9,9 @@ type RenderRecentSession = Parameters<
 >[0]['renderSession'];
 
 let ambiguousRecentRows: Parameters<RenderRecentSession>[0][] = [];
+let isAmbiguousRecentEntry: (
+  entry: Parameters<RenderRecentSession>[0],
+) => boolean = () => true;
 
 import {
   clickSidebarElement as click,
@@ -77,9 +80,8 @@ vi.mock('./RecentSessions', () => ({
   }) => (
     <>
       {ambiguousRecentRows.map((entry) => (
-        <div key={entry.workspaceCwd}>
-          {/* Exercise the same ambiguous scope signal RecentSessions produces. */}
-          {renderSession(entry, true)}
+        <div key={entry.workspaceCwd} data-recent-scope={entry.workspaceCwd}>
+          {renderSession(entry, isAmbiguousRecentEntry(entry))}
         </div>
       ))}
     </>
@@ -143,6 +145,7 @@ describe('WebShellSidebar split coordination', () => {
     document.body.appendChild(portalRoot);
     root = createRoot(container);
     ambiguousRecentRows = [];
+    isAmbiguousRecentEntry = () => true;
     const capabilities = {
       qwenCodeVersion: '1.2.3',
       features: [
@@ -196,6 +199,10 @@ describe('WebShellSidebar split coordination', () => {
     renderSidebar({
       canOpenSplitView: true,
       splitSessionIds: ['current', 'pane-two'],
+      splitPaneWorkspaceCwds: new Map([
+        ['current', '/tmp/project'],
+        ['pane-two', '/tmp/project'],
+      ]),
       onLoadSession,
       onFocusSplitPane,
       onAddSessionToSplitView,
@@ -271,6 +278,10 @@ describe('WebShellSidebar split coordination', () => {
     renderSidebar({
       canOpenSplitView: true,
       splitSessionIds: ['duplicate-session', 'target-unique'],
+      splitPaneWorkspaceCwds: new Map([
+        ['duplicate-session', '/tmp/project'],
+        ['target-unique', '/tmp/project'],
+      ]),
       onFocusSplitPane,
       onAddSessionToSplitView: vi.fn(),
     });
@@ -291,6 +302,58 @@ describe('WebShellSidebar split coordination', () => {
     );
     await act(async () => click(badges[0]!));
     expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('target-unique');
+  });
+
+  it('focuses a same-id pane only from the row whose workspace owns the pane', async () => {
+    const sessionId = 'shared-session';
+    isAmbiguousRecentEntry = () => false;
+    ambiguousRecentRows = [
+      {
+        workspaceCwd: '/tmp/other-workspace',
+        session: { sessionId, displayName: 'Recent in another workspace' },
+      },
+    ];
+    active.sessions.push({
+      sessionId,
+      workspaceCwd: '/tmp/project',
+      displayName: 'Ordinary workspace pane',
+    });
+    const onFocusSplitPane = vi.fn();
+    renderSidebar({
+      canOpenSplitView: true,
+      splitSessionIds: [sessionId],
+      splitPaneWorkspaceCwds: new Map([[sessionId, '/tmp/project']]),
+      onFocusSplitPane,
+      onAddSessionToSplitView: vi.fn(),
+    });
+    await expandWorkspace('project');
+
+    const foreignRow = container.querySelector(
+      '[data-recent-scope="/tmp/other-workspace"]',
+    )!;
+    expect(
+      foreignRow.querySelector('[data-testid="sidebar-split-badge"]'),
+    ).toBeNull();
+    expect(
+      container.querySelectorAll('[data-testid="sidebar-split-badge"]'),
+    ).toHaveLength(1);
+
+    renderSidebar({
+      canOpenSplitView: true,
+      splitSessionIds: [sessionId],
+      splitPaneWorkspaceCwds: new Map([[sessionId, '/tmp/other-workspace']]),
+      onFocusSplitPane,
+      onAddSessionToSplitView: vi.fn(),
+    });
+    const matchedBadge = foreignRow.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-split-badge"]',
+    );
+    expect(matchedBadge).not.toBeNull();
+    expect(
+      container.querySelectorAll('[data-testid="sidebar-split-badge"]'),
+    ).toHaveLength(1);
+    await act(async () => click(matchedBadge!));
+    expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith(sessionId);
   });
 
   it('keeps numbered pane badges reachable in touch/action-sheet mode without inline quick-add', async () => {
@@ -332,6 +395,10 @@ describe('WebShellSidebar split coordination', () => {
       renderSidebar({
         canOpenSplitView: true,
         splitSessionIds: ['current', 'pane-two'],
+        splitPaneWorkspaceCwds: new Map([
+          ['current', '/tmp/project'],
+          ['pane-two', '/tmp/project'],
+        ]),
         onFocusSplitPane,
         onLoadSession,
         onAddSessionToSplitView: vi.fn(),
@@ -352,6 +419,74 @@ describe('WebShellSidebar split coordination', () => {
 
       await act(async () => click(badges[1]!));
       expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('pane-two');
+
+      const findSecondPaneMore = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(
+            'button[aria-label="More actions"]',
+          ),
+        ).find((button) =>
+          button
+            .closest('[class*="sessionRow"]')
+            ?.textContent?.includes('Second pane'),
+        );
+      const selectSecondPaneFromSheet = async () => {
+        const more = findSecondPaneMore();
+        expect(more).toBeDefined();
+        await act(async () => click(more!));
+        const sheet = await vi.waitFor(() => {
+          const element = portalRoot.querySelector<HTMLElement>(
+            '[data-web-shell-session-action-sheet]',
+          );
+          expect(element).not.toBeNull();
+          return element!;
+        });
+        const focus = Array.from(sheet.querySelectorAll('button')).find(
+          (button) => button.textContent?.includes('Focus pane 2'),
+        );
+        expect(focus).toBeDefined();
+        await act(async () => click(focus!));
+        await vi.waitFor(() => {
+          expect(onFocusSplitPane).toHaveBeenCalledTimes(2);
+          const current = portalRoot.querySelector(
+            '[data-web-shell-session-action-sheet]',
+          );
+          expect(
+            current === null || current.getAttribute('data-state') === 'closed',
+          ).toBe(true);
+        });
+      };
+      await selectSecondPaneFromSheet();
+
+      renderSidebar({
+        canOpenSplitView: true,
+        splitSessionIds: ['current', 'pane-two'],
+        splitPaneWorkspaceCwds: new Map([
+          ['current', '/tmp/other-workspace'],
+          ['pane-two', '/tmp/other-workspace'],
+        ]),
+        onFocusSplitPane,
+        onLoadSession,
+        onAddSessionToSplitView: vi.fn(),
+      });
+      expect(
+        container.querySelectorAll('[data-testid="sidebar-split-badge"]'),
+      ).toHaveLength(0);
+      const more = findSecondPaneMore();
+      expect(more).toBeDefined();
+      await act(async () => click(more!));
+      const mismatchedSheet = await vi.waitFor(() => {
+        const element = portalRoot.querySelector<HTMLElement>(
+          '[data-web-shell-session-action-sheet]',
+        );
+        expect(element).not.toBeNull();
+        return element!;
+      });
+      expect(
+        Array.from(mismatchedSheet.querySelectorAll('button')).some((button) =>
+          button.textContent?.includes('Focus pane'),
+        ),
+      ).toBe(false);
       expect(onLoadSession).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(window, 'matchMedia', {
