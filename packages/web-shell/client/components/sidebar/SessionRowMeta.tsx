@@ -8,7 +8,7 @@ function cx(...classes: Array<string | false | null | undefined>) {
 
 export interface SessionRowMetaProps {
   useActionSheet: boolean;
-  details?: { activity: string; branch?: string };
+  details?: { activity: { full: string; short?: string }; branch?: string };
   reserveActionsWidth: boolean;
   actionsWidthPx: number;
   hasPrBadge: boolean;
@@ -165,6 +165,10 @@ export function SessionRowMeta({
   }
 
   const branchLabel = worktreeLabel || details?.branch;
+  const prefix =
+    details && branchLabel?.match(/^[a-zA-Z0-9_-]{1,8}\/(?=.)/)?.[0];
+  const activity = details?.activity;
+  const shortTime = hasPrBadge || branchLabel ? activity?.short : undefined;
   const showSecondary =
     details ||
     hasMobileSecondaryMeta({
@@ -203,7 +207,18 @@ export function SessionRowMeta({
             >
               <GitBranchIcon aria-hidden="true" />
               <span className={styles.sessionWorktreeBadgeText}>
-                {branchLabel}
+                {details ? (
+                  <bdi dir="ltr">
+                    {prefix}
+                    <span className={styles.branchTail}>
+                      <bdi dir="ltr">
+                        {branchLabel.slice(prefix?.length ?? 0)}
+                      </bdi>
+                    </span>
+                  </bdi>
+                ) : (
+                  branchLabel
+                )}
               </span>
             </span>
           )}
@@ -211,7 +226,14 @@ export function SessionRowMeta({
           {scheduledTaskMarker}
           {attentionNode}
           {continuationNode}
-          {details?.activity && <time>{details.activity}</time>}
+          {activity?.full && (
+            <time
+              title={shortTime ? activity.full : undefined}
+              aria-label={shortTime ? activity.full : undefined}
+            >
+              {shortTime ?? activity.full}
+            </time>
+          )}
         </div>
       )}
     </>

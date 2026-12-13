@@ -8,6 +8,7 @@ import { captureHookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { SessionSourceService } from '../services/session-sources.js';
 import type { GeneratedUiStateService } from '../services/generated-ui-state.js';
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
+import { inheritUsageHistory } from '../telemetry/usage-history.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
 import type {
   SubSessionSpawner,
@@ -159,7 +160,10 @@ import { recordStartupEvent } from '../utils/startupEventSink.js';
 import { ToolRegistry, type ToolFactory } from '../tools/tool-registry.js';
 import type { McpBudgetEvent } from '../tools/mcp-client-manager.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { forgetAutofixPrSession } from '../tools/autofix-pr-grants.js';
+import {
+  autofixPrWatchGateSession,
+  forgetAutofixPrSession,
+} from '../tools/autofix-pr-grants.js';
 import {
   ToolMode,
   type ToolMode as ToolModeValue,
@@ -2617,8 +2621,8 @@ export function deriveConfig(
       });
     }
   }
-  Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
-  return derived;
+  inheritUsageHistory(base, derived);
+  return Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
 }
 
 export class Config {
@@ -6256,6 +6260,29 @@ export class Config {
   }
 
   /**
+   * Drops a session's session-only `/autofix-pr` watch tasks, for a
+   * conversation abandoned for good (`/clear`). The successor is refused the
+   * skill, so the round that would delete a task whose watch is no longer
+   * this session's never runs; left armed, the probe would keep firing into a
+   * session that cannot act on it until the task expired.
+   *
+   * `/resume` and `/branch` call it too, but only **past their commit
+   * point**: a failed switch rolls back to the session that owns the watch,
+   * and dropping at the core swap would silently stop it. It is not part of
+   * `startNewSession`, which cannot tell a forward switch from that rollback.
+   * Durable tasks stay in every case: `cancelSessionCron` refuses them, and
+   * they are project-level.
+   */
+  dropSessionWatchTasks(sessionId: string): void {
+    if (!this.cronScheduler) return;
+    for (const job of this.cronScheduler.list()) {
+      if (autofixPrWatchGateSession(job.gate) === sessionId) {
+        this.cronScheduler.cancelSessionCron(job.id);
+      }
+    }
+  }
+
+  /**
    * Starts a new session and resets session-scoped services.
    */
   startNewSession(
@@ -6347,6 +6374,9 @@ export class Config {
       forgetAutofixPrSession(previousSessionId);
       forgetAutofixPrSession(nextSessionId);
       this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
+      // Its scheduled watch tasks stay here: this rotation may be the
+      // rollback of a failed switch. The caller drops them through
+      // `dropSessionWatchTasks` once the switch commits, or on `/clear`.
       // The web search budget belongs to the session, like the grants above.
       this.webSearchSessionUsage.calls = 0;
       // So does the Advisor budget, reset in place for the same reason the

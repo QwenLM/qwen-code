@@ -196,6 +196,26 @@ function menuItem(menu: HTMLElement, label: string): HTMLElement | undefined {
   ).find((item) => item.textContent?.trim() === label);
 }
 
+async function openPrSubmenu(menu: HTMLElement): Promise<HTMLElement> {
+  const trigger = Array.from(
+    menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((item) => item.textContent?.startsWith('Pull requests'));
+  expect(trigger).not.toBeUndefined();
+  act(() => {
+    trigger!.focus();
+    trigger!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+  });
+  await flushSidebar();
+  const menus = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menu"]'),
+  );
+  const sub = menus.find((candidate) => candidate !== menu);
+  expect(sub).not.toBeUndefined();
+  return sub!;
+}
+
 function bindPrInput(): HTMLInputElement {
   return document.querySelector<HTMLInputElement>(
     'input[aria-label="Bind PR"]',
@@ -696,12 +716,13 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     let menu = await openSessionMenu();
+    let prMenu = await openPrSubmenu(menu);
     expect(
-      menuItem(menu, 'Watch and fix PR #100 in this session'),
+      menuItem(prMenu, 'Watch and fix PR #100 in this session'),
     ).toBeUndefined();
-    const startItem = menuItem(menu, 'Watch and fix PR #101 in this session');
-    const watchItem = menuItem(menu, 'PR #102 watch (Watching)');
-    const resumeItem = menuItem(menu, 'Resume autofix PR #103');
+    const startItem = menuItem(prMenu, 'Watch and fix PR #101 in this session');
+    const watchItem = menuItem(prMenu, 'PR #102 watch (Watching)');
+    const resumeItem = menuItem(prMenu, 'Resume autofix PR #103');
     expect(startItem).not.toBeUndefined();
     expect(watchItem).not.toBeUndefined();
     expect(resumeItem).not.toBeUndefined();
@@ -715,14 +736,16 @@ describe('WebShellSidebar bind PR', () => {
     });
 
     menu = await openSessionMenu();
-    act(() => click(menuItem(menu, 'PR #102 watch (Watching)')!));
+    prMenu = await openPrSubmenu(menu);
+    act(() => click(menuItem(prMenu, 'PR #102 watch (Watching)')!));
     await flushSidebar();
     expect(openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'watching' }),
     );
 
     menu = await openSessionMenu();
-    act(() => click(menuItem(menu, 'Resume autofix PR #103')!));
+    prMenu = await openPrSubmenu(menu);
+    act(() => click(menuItem(prMenu, 'Resume autofix PR #103')!));
     await flushSidebar();
     // Resume carries its own copy: a refused resume must not read as "start failed".
     expect(startInSession).toHaveBeenLastCalledWith({
@@ -1916,9 +1939,12 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     const menu = await openSessionMenu();
-    expect(menuItem(menu, 'PR #301 watch (Needs you (2))')).not.toBeUndefined();
-    expect(menuItem(menu, 'PR #302 watch (Fixing)')).not.toBeUndefined();
-    expect(menuItem(menu, 'PR #303 watch (Retrying)')).not.toBeUndefined();
+    const prMenu = await openPrSubmenu(menu);
+    expect(
+      menuItem(prMenu, 'PR #301 watch (Needs you (2))'),
+    ).not.toBeUndefined();
+    expect(menuItem(prMenu, 'PR #302 watch (Fixing)')).not.toBeUndefined();
+    expect(menuItem(prMenu, 'PR #303 watch (Retrying)')).not.toBeUndefined();
   });
 
   it('offers autofix once per PR when a binding repeats, keeping its newest state', async () => {
@@ -1972,8 +1998,9 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     const menu = await openSessionMenu();
+    const prMenu = await openPrSubmenu(menu);
     const prItems = Array.from(
-      menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      prMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     )
       .map((item) => item.textContent?.trim() ?? '')
       .filter((label) => /PR #\d+/.test(label));
@@ -1984,7 +2011,9 @@ describe('WebShellSidebar bind PR', () => {
       'Watch and fix PR #404 in this session',
     ]);
 
-    act(() => click(menuItem(menu, 'Watch and fix PR #403 in this session')!));
+    act(() =>
+      click(menuItem(prMenu, 'Watch and fix PR #403 in this session')!),
+    );
     await flushSidebar();
     expect(startInSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/403 --in-place --watch',

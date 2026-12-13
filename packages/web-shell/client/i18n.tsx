@@ -1384,11 +1384,13 @@ const EN: Messages = {
     'This view can only send to and open sessions in its workspace.',
   'send.remoteSessionUnavailable': (v) =>
     `This sub-session runs on the linked daemon "${v?.['name'] ?? ''}". Connect this browser to that daemon to open it.`,
-  'send.missingMessage':
-    'Add the message after the options: /send [--workspace <name>] [--session-id <id>] <message>',
+  'send.daemonUnavailable':
+    'To use /send --daemon, update Web Shell, the SDK and the sending daemon.',
+  'send.missingMessage': 'Enter a message for /send.',
   'send.missingValue': (v) => `${v?.option ?? ''} needs a value`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} is given twice`,
-  'send.option.workspace': 'Workspace to send to (default: this one)',
+  'send.option.daemon': 'Daemon link (needs --workspace)',
+  'send.option.workspace': 'Target workspace',
   'send.option.sessionId': 'Session to send to (default: a new one)',
   'at.category.mcpResources': 'MCP resources',
   'at.category.mcpResources.description': 'Reference MCP server resources',
@@ -2683,6 +2685,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turnOutputs.closeFileTree': 'Close file tree',
   'turnOutputs.artifactMissing': 'File not found in the workspace',
   'turnOutputs.artifactChanged': 'Modified since recorded',
+  'turnOutputs.artifactReference': 'Reference',
+  'turnOutputs.artifactOversized': 'Oversized',
+  'turnOutputs.artifactContentUnavailable': 'Unavailable',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `File not found in the workspace · ${v.path}`
@@ -2748,6 +2753,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.sessionLinkCopied': 'Session link copied',
   'sidebar.sessionLinkCopyFailed': 'Failed to copy session link',
   'sidebar.actionBusy': 'Action in progress',
+  'sidebar.pullRequests': 'Pull requests',
+  'sidebar.sessionDetails': 'Session details',
   'sidebar.workspaceUntrusted': 'untrusted',
   'sidebar.manageWorkspaces': 'Manage workspaces…',
   'sidebar.collapseAllWorkspaces': 'Collapse all workspaces',
@@ -4423,6 +4430,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'trajectory.turnPartial': (v) => `Turn ${v?.index ?? 0} (continued)`,
   'trajectory.turnSummary': (v) =>
     `${plural(v?.requests, 'request')} · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
   'trajectory.request': 'Model request',
   'trajectory.requestFailed': 'Request failed',
   'trajectory.toolFailed': 'Tool failed',
@@ -4725,6 +4734,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'environment.history': 'Commit history',
   'environment.agents': 'Subagents',
   'environment.unnamedAgent': (v) => `Agent (${v?.index ?? 0})`,
+  'environment.subSessions': 'Sub-sessions',
   'workflow.open': 'Open agent workflow',
   'workflow.mainAgent': 'Main agent',
   'workflow.empty': 'No subagents in this workflow',
@@ -5780,6 +5790,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.defaultModel': 'unknown model',
   'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
   'welcome.modeHint': 'Shift+Tab or /approval-mode',
+  'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
   'welcome.titlePrefix': 'Welcome to',

@@ -556,6 +556,8 @@ export interface BridgeSession {
   sourceType?: string;
   /** Optional source-specific identifier paired with `sourceType`. */
   sourceId?: string;
+  /** Live or persisted session display title when known at attach/restore time. */
+  displayName?: string;
   /** True iff the source metadata was durably written to the transcript. */
   sourcePersisted?: boolean;
   /**
@@ -1052,7 +1054,7 @@ export interface BridgePersistedBranchedSession {
 }
 
 export interface BridgeBranchedSession
-  extends BridgeRestoredSession,
+  extends Omit<BridgeRestoredSession, 'displayName'>,
     BridgePersistedBranchedSession {}
 
 export type BridgeBranchSessionResult =

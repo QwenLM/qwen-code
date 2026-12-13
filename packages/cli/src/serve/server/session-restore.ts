@@ -56,6 +56,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
+import { hydrateSessionDisplayName } from './session-display-name.js';
 import type {
   RequestedSessionIdAdmission,
   RequestedSessionIdReservation,
@@ -1080,6 +1081,11 @@ export async function restoreSessionCore(options: {
         // (fail-closed) and must never fail the load itself.
       }
     }
+    const hydratedDisplayName = await hydrateSessionDisplayName({
+      liveDisplayName: session.displayName,
+      storageSessionId: restoredStorageSessionId,
+      sessionService: createWorkspaceRuntimeSessionService(runtime),
+    });
     try {
       assertRuntimeGenerationOpen?.();
     } catch (error) {
@@ -1093,7 +1099,9 @@ export async function restoreSessionCore(options: {
     // The load response embeds the replay snapshot inline; redact the
     // skill bodies there just like the SSE egress does (#9234).
     const responseSession = withPromptTerminals(
-      session,
+      hydratedDisplayName && session.displayName !== hydratedDisplayName
+        ? { ...session, displayName: hydratedDisplayName }
+        : session,
       action === 'load'
         ? await readRecentPromptTerminals(
             createWorkspaceRuntimeSessionService(runtime),
