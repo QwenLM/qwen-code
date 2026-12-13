@@ -4,20 +4,36 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { CallableTool } from '@google/genai';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import {
+  FinishReason,
+  GenerateContentResponse,
+  type FunctionCall,
+} from '@google/genai';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentCore } from '../agents/runtime/agent-core.js';
+import { AgentEventType } from '../agents/runtime/agent-events.js';
 import { ContextState } from '../agents/runtime/agent-headless.js';
 import type { ConfigParameters } from '../config/config.js';
+import { StreamEventType } from '../core/llm-chat.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import { makeFakeConfig } from '../test-utils/config.js';
+import { streamOf } from '../test-utils/model-fixtures.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { BuiltinAgentRegistry } from './builtin-agents.js';
 import { SubagentManager } from './subagent-manager.js';
 
 const worker = BuiltinAgentRegistry.getBuiltinAgent('general-purpose')!;
+const callTool = vi.fn(async () => [
+  {
+    functionResponse: {
+      name: 'lookup',
+      response: { content: [{ type: 'text', text: 'fixture record' }] },
+    },
+  },
+]);
 const mcp = new DiscoveredMCPTool(
-  {} as CallableTool,
+  { callTool, tool: async () => ({ functionDeclarations: [] }) },
   'fixture',
   'lookup',
   'Look up a record',
@@ -30,6 +46,8 @@ async function launch(
   overrides?: Parameters<SubagentManager['createAgentHeadless']>[2],
 ) {
   const parent = makeFakeConfig({ skipStartupContext: true, ...options });
+  parent['permissionManager'] = new PermissionManager(parent);
+  parent['permissionManager'].initialize();
   const registry = await parent.createToolRegistry(undefined, {
     skipDiscovery: true,
   });
@@ -45,11 +63,18 @@ async function launch(
   onTestFinished(dispose);
   const core = subagent.getCore() as AgentCore;
   const chat = await core.createChat(new ContextState());
-  expect(chat).toBeDefined();
+  if (!chat) throw new Error('Expected a worker chat');
   const tools = await core.prepareTools();
   return {
+    parent,
+    core,
+    chat,
+    tools,
     names: tools.map((tool) => tool.name),
-    history: JSON.stringify(chat?.getHistory()),
+    history: chat
+      .getHistory()
+      .flatMap(({ parts }) => parts?.map(({ text }) => text ?? '') ?? [])
+      .join('\n'),
   };
 }
 
@@ -61,12 +86,88 @@ describe('general-purpose MCP declarations', () => {
         ToolNames.TOOL_SEARCH,
         ToolNames.TOOL_CALL,
         ToolNames.READ_FILE,
+        ToolNames.NOTEBOOK_EDIT,
       ]),
     );
     expect(names).not.toContain(mcp.name);
     expect(history).toContain(mcp.name);
     expect(history).not.toContain(mcp.description);
-    expect(history).not.toContain('### Bundled');
+    expect(history).toContain('### MCP servers');
+    expect(history).not.toContain(`- "${ToolNames.NOTEBOOK_EDIT}"`);
+  });
+
+  it('discovers and invokes a deferred MCP tool through the worker scheduler', async () => {
+    callTool.mockClear();
+    const { parent, core, chat, tools } = await launch(worker, {
+      permissions: { allow: [mcp.name] },
+    });
+    await parent.getLlmClient().startChat();
+    const args = { id: 'fixture-id' };
+    const invoke = (id: string): FunctionCall => ({
+      id,
+      name: ToolNames.TOOL_CALL,
+      args: { name: mcp.name, arguments: args },
+    });
+    const calls: FunctionCall[] = [
+      invoke('without-schema'),
+      {
+        id: 'discover-schema',
+        name: ToolNames.TOOL_SEARCH,
+        args: { query: `select:${mcp.name}` },
+      },
+      invoke('with-schema'),
+    ];
+    const results = new Map<string, unknown>();
+    core
+      .getEventEmitter()
+      .on(AgentEventType.TOOL_RESPONSES_FINALIZED, ({ responses }) => {
+        for (const { callId, responseParts } of responses) {
+          results.set(callId, responseParts);
+        }
+      });
+    vi.spyOn(chat, 'sendMessageStream').mockImplementation(
+      async (_, params) => {
+        const message = Array.isArray(params.message)
+          ? params.message
+          : [params.message];
+        chat.addHistory({
+          role: 'user',
+          parts: message.map((part) =>
+            typeof part === 'string' ? { text: part } : part,
+          ),
+        });
+        const functionCall = calls.shift();
+        const parts = functionCall ? [{ functionCall }] : [{ text: 'Done.' }];
+        chat.addHistory({ role: 'model', parts });
+        return streamOf({
+          type: StreamEventType.CHUNK,
+          value: Object.assign(new GenerateContentResponse(), {
+            candidates: [
+              { content: { parts }, finishReason: FinishReason.STOP },
+            ],
+          }),
+        });
+      },
+    );
+
+    await core.runReasoningLoop(
+      chat,
+      [{ role: 'user', parts: [{ text: 'Look up the fixture record.' }] }],
+      tools,
+      new AbortController(),
+      { maxTurns: 5 },
+    );
+
+    expect(JSON.stringify(results.get('without-schema'))).toContain(
+      'no verified schema review',
+    );
+    expect(JSON.stringify(results.get('discover-schema'))).toContain(mcp.name);
+    expect(JSON.stringify(results.get('with-schema'))).toContain(
+      'fixture record',
+    );
+    expect(callTool).toHaveBeenCalledExactlyOnceWith([
+      { name: 'lookup', args },
+    ]);
   });
 
   it.each([ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL])(
