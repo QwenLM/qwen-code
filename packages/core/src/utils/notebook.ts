@@ -96,7 +96,7 @@ export function normalizeSource(source: string | string[]): string {
   return Array.isArray(source) ? source.join('') : source;
 }
 
-type NotebookNumberSources = WeakMap<object, Map<string, string>>;
+export type NotebookNumberSources = WeakMap<object, Map<string, string>>;
 
 export function parseNotebook(
   content: string,
@@ -162,6 +162,11 @@ export function inferNotebookJsonFormat(content: string): NotebookJsonFormat {
   };
 }
 
+/**
+ * @param numberSources To preserve numeric literals, pass the same map used by
+ * `parseNotebook` and edit the parsed objects in place. Deep copies lose the
+ * object identities used to look up the original literals.
+ */
 export function serializeNotebook(
   notebook: NotebookContent,
   format: NotebookJsonFormat = { indent: 1, trailingNewline: true },

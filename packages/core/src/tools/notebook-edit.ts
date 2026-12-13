@@ -48,6 +48,7 @@ import {
   type EditableNotebookCellType,
   type NotebookCell,
   type NotebookCellType,
+  type NotebookNumberSources,
 } from '../utils/notebook.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { ToolErrorType } from './tool-error.js';
@@ -213,7 +214,7 @@ export function applyNotebookEdit(
   rawContent: string,
   params: NotebookEditToolParams,
 ): NotebookEditResult {
-  const numberSources = new WeakMap<object, Map<string, string>>();
+  const numberSources: NotebookNumberSources = new WeakMap();
   let notebook: ReturnType<typeof parseNotebook>;
   try {
     notebook = parseNotebook(rawContent, numberSources);

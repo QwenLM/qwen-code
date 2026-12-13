@@ -484,6 +484,20 @@ describe('NotebookEditTool', () => {
     );
   });
 
+  it('does not restore the original execution count after replacing code', () => {
+    const raw = `{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [{
+      "id": "calc", "cell_type": "code", "source": "x = 1", "metadata": {},
+      "execution_count": 1.0, "outputs": []
+    }]}`;
+    const { updatedContent } = applyNotebookEdit(raw, {
+      notebook_path: '/tmp/calc.ipynb',
+      cell_id: 'calc',
+      new_source: 'x = 2',
+    });
+    expect(updatedContent).toMatch(/"execution_count":\s*null/);
+    expect(updatedContent).not.toContain('1.0');
+  });
+
   it('preserves notebook JSON indentation and trailing newline style on edit', () => {
     const raw = JSON.stringify(
       nb45([cell('markdown', 'intro', '# Intro')]),
