@@ -32,6 +32,11 @@ import {
   updateWorkspaceSessionMetadata,
 } from './session-pr.js';
 import {
+  fetchWorkspaceGitHubPullRequestDiscussion,
+  type DaemonGitHubPullRequestDiscussionOptions,
+  type DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion.js';
+import {
   buildSessionArtifactsPath,
   type DaemonSessionArtifactListFilter,
 } from './session-artifacts.js';
@@ -9693,6 +9698,18 @@ export class WorkspaceDaemonClient {
       suffix,
       'GET /workspaces/:workspace/github/prs/:number/files',
       { mode: 'rest' },
+    );
+  }
+
+  getGitHubPullRequestDiscussion(
+    number: number,
+    options?: DaemonGitHubPullRequestDiscussionOptions,
+  ): Promise<DaemonGitHubPullRequestDiscussionResult> {
+    return fetchWorkspaceGitHubPullRequestDiscussion(
+      this.client,
+      this.workspaceSelector,
+      number,
+      options,
     );
   }
 

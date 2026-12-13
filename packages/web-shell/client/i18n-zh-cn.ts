@@ -26,6 +26,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { PR_DISCUSSION_MESSAGES_ZH } from './components/pr/pr-discussion-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
@@ -5454,6 +5455,7 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...PR_DISCUSSION_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
 };

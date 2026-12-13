@@ -8,7 +8,7 @@ detailed lifecycle semantics.
 
 ## OpenAPI
 
-The curated 26-operation contract is available as
+The curated 27-operation contract is available as
 [OpenAPI 3.1 JSON](https://raw.githubusercontent.com/QwenLM/qwen-code/main/docs/developers/daemon-rest-api.openapi.json).
 Import that URL into an OpenAPI-compatible renderer, client generator, or
 validation tool. The checked-in JSON is the portable interface contract for the
@@ -94,14 +94,15 @@ runtime as it does for an already-resolved vote.
 
 ## Read-only workspace context
 
-| Operation                                                             | Capability             | Scope            | TypeScript SDK                        |
-| --------------------------------------------------------------------- | ---------------------- | ---------------- | ------------------------------------- |
-| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools) | —                      | `legacy-primary` | `DaemonClient.workspaceTools`         |
-| [`GET /file`](./qwen-serve-protocol.md#get-file)                      | `workspace_file_read`  | `legacy-primary` | `DaemonClient.readWorkspaceFile`      |
-| [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)           | `workspace_file_bytes` | `legacy-primary` | `DaemonClient.readWorkspaceFileBytes` |
-| [`GET /stat`](./qwen-serve-protocol.md#get-stat)                      | `workspace_file_read`  | `legacy-primary` | `DaemonClient.fileStat`               |
-| [`GET /list`](./qwen-serve-protocol.md#get-list)                      | `workspace_file_read`  | `legacy-primary` | `DaemonClient.dirList`                |
-| [`GET /glob`](./qwen-serve-protocol.md#get-glob)                      | `workspace_file_read`  | `legacy-primary` | `DaemonClient.glob`                   |
+| Operation                                                                                                                               | Capability                       | Scope              | TypeScript SDK                                         |
+| --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ------------------ | ------------------------------------------------------ |
+| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                   | —                                | `legacy-primary`   | `DaemonClient.workspaceTools`                          |
+| [`GET /file`](./qwen-serve-protocol.md#get-file)                                                                                        | `workspace_file_read`            | `legacy-primary`   | `DaemonClient.readWorkspaceFile`                       |
+| [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)                                                                             | `workspace_file_bytes`           | `legacy-primary`   | `DaemonClient.readWorkspaceFileBytes`                  |
+| [`GET /stat`](./qwen-serve-protocol.md#get-stat)                                                                                        | `workspace_file_read`            | `legacy-primary`   | `DaemonClient.fileStat`                                |
+| [`GET /list`](./qwen-serve-protocol.md#get-list)                                                                                        | `workspace_file_read`            | `legacy-primary`   | `DaemonClient.dirList`                                 |
+| [`GET /glob`](./qwen-serve-protocol.md#get-glob)                                                                                        | `workspace_file_read`            | `legacy-primary`   | `DaemonClient.glob`                                    |
+| [`GET /workspaces/:workspace/github/prs/:number/discussion`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion) | `workspace_github_pr_discussion` | `selected-runtime` | `WorkspaceDaemonClient.getGitHubPullRequestDiscussion` |
 
 These singular routes target the primary workspace. Integrations that expose
 multiple registered workspaces should use the workspace-qualified counterparts
@@ -109,7 +110,7 @@ documented in the full protocol and preflight `workspace_qualified_rest_core`.
 
 ## Additional documented APIs
 
-The 26 operations above are the stable OpenAPI integration contract. The
+The 27 operations above are the stable OpenAPI integration contract. The
 following operations complete the index of HTTP routes with dedicated protocol
 sections. They are documented v1 surfaces, but they are outside that compact
 OpenAPI contract because they are conditional, administrative, or primarily

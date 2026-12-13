@@ -18,6 +18,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_AR } from './components/managed/managed
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive.js';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
+import { PR_DISCUSSION_MESSAGES_AR } from './components/pr/pr-discussion-messages.js';
 
 export const AR: Messages = {
   ...AR_TRANSCRIPT_MESSAGES,
@@ -39,4 +40,5 @@ export const AR: Messages = {
   ...VOICE_MESSAGES_AR,
   ...WORKSPACE_REGISTRATION_MESSAGES_AR,
   ...DAEMON_STATUS_MESSAGES_AR,
+  ...PR_DISCUSSION_MESSAGES_AR,
 };

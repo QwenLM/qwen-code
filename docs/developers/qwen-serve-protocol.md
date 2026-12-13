@@ -2621,6 +2621,35 @@ bridge error response. The TypeScript SDK method is `workspaceTools()`; there
 is no dedicated capability tag, so clients that support older daemons should
 treat `404` as unsupported.
 
+### `GET /workspaces/:workspace/github/prs/:number/discussion`
+
+On-demand, read-only pull request discussion summary for a selected trusted
+workspace runtime (`workspace_github_pr_discussion`, `selected-runtime`).
+Fetches a single bounded GraphQL window through the host `gh` CLI (zero
+background polling) and returns a structured, size-bounded summary of the
+latest sandboxed verification report, unresolved non-`PENDING` inline review
+threads, and recent top-level comments and submitted review bodies.
+
+Query parameters (all optional):
+
+- `cwd` — session-managed git working directory within the selected runtime.
+- `sessionId` — resolve the session's managed worktree working directory.
+- `repo` — explicit `[host/]owner/repo` slug when the PR lives in another
+  repository or configured Enterprise host; explicit hosts must pass the
+  workspace's allowed GitHub host gate before `gh` is invoked.
+- `refresh` — pass `1` or `true` to bypass the 30-second per-key TTL cache and
+  force a fresh host `gh` query.
+
+Unknown, removed, untrusted (`403 untrusted_workspace`), or draining/stopped
+runtimes fail closed and never fall back to the primary runtime. Returns `200`
+with `available: false` outside a git repository (when no `repo` is supplied),
+`400 parse_error` for invalid parameters or disallowed hosts, `404
+github_pr_not_found` when the pull request does not exist, and `502`
+(`github_cli_unavailable` or sanitized `github_pr_discussion_failed`) on host
+CLI or GraphQL failures. Responses carry `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. The TypeScript SDK method is
+`WorkspaceDaemonClient.getGitHubPullRequestDiscussion`.
+
 ### Workspace file routes
 
 Legacy file routes resolve paths through the primary workspace; `/workspaces/:workspace/...` routes resolve paths through the selected runtime's workspace. Responses use

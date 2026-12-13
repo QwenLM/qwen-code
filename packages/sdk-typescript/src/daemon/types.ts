@@ -777,6 +777,22 @@ export interface DaemonGitHubPullRequestFiles {
   headSha: string;
 }
 
+export type {
+  DaemonGitHubPrDiscussionReviewDecision,
+  DaemonGitHubPrDiscussionState,
+  DaemonGitHubPrRecentComment,
+  DaemonGitHubPrRecentCommentKind,
+  DaemonGitHubPrThreadComment,
+  DaemonGitHubPrThreadSeverity,
+  DaemonGitHubPrUnresolvedThread,
+  DaemonGitHubPrVerificationReason,
+  DaemonGitHubPrVerificationReport,
+  DaemonGitHubPrVerificationStatus,
+  DaemonGitHubPullRequestDiscussion,
+  DaemonGitHubPullRequestDiscussionOptions,
+  DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion.js';
+
 /** Response from `POST /workspaces/:workspace/github/prs/create`. */
 export interface DaemonGitHubPullRequestCreateResult {
   url: string;

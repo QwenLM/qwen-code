@@ -633,6 +633,19 @@ export type {
   DaemonGitHubPullRequestList,
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
+  DaemonGitHubPrDiscussionReviewDecision,
+  DaemonGitHubPrDiscussionState,
+  DaemonGitHubPrRecentComment,
+  DaemonGitHubPrRecentCommentKind,
+  DaemonGitHubPrThreadComment,
+  DaemonGitHubPrThreadSeverity,
+  DaemonGitHubPrUnresolvedThread,
+  DaemonGitHubPrVerificationReason,
+  DaemonGitHubPrVerificationReport,
+  DaemonGitHubPrVerificationStatus,
+  DaemonGitHubPullRequestDiscussion,
+  DaemonGitHubPullRequestDiscussionOptions,
+  DaemonGitHubPullRequestDiscussionResult,
   DaemonGitHubPullRequestCreateResult,
   DaemonGitHubPullRequestResolution,
   DaemonWorkspaceRemovalActivity,
@@ -1120,6 +1133,13 @@ export type {
   ServeProtocolVersion,
   ServeProtocolVersions,
 } from './capabilities.js';
+
+export {
+  DAEMON_GITHUB_PR_VERIFICATION_REASONS,
+  DAEMON_GITHUB_PR_VERIFICATION_STATUSES,
+  isDaemonGitHubPullRequestDiscussion,
+  parseGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion.js';
 
 export type {
   DaemonDiskSpaceLevel,

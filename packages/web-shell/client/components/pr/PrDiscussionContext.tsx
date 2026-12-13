@@ -1,0 +1,277 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import type {
+  DaemonClient,
+  DaemonGitHubPullRequestDiscussion,
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
+import { resolveSessionPrWorkspaceScope } from '../sidebar/session-pr-refresh';
+import { PrDiscussionSheet } from './PrDiscussionSheet';
+import {
+  extractPrDiscussionErrorMessage,
+  parseInspectableGitHubPr,
+} from './pr-discussion-utils';
+
+export interface PrDiscussionContextValue {
+  canInspectPr: (
+    session: DaemonSessionSummary,
+    pr: DaemonSessionPrInfo,
+  ) => boolean;
+  openPrDiscussion: (
+    session: DaemonSessionSummary,
+    pr: DaemonSessionPrInfo,
+  ) => void;
+}
+
+export const PrDiscussionContext =
+  createContext<PrDiscussionContextValue | null>(null);
+
+export function usePrDiscussionOptional(): PrDiscussionContextValue | null {
+  return useContext(PrDiscussionContext);
+}
+
+interface ActivePrDiscussionTarget {
+  sessionId: string;
+  workspaceCwd: string;
+  prNumber: number;
+  prUrl: string;
+  repo: string;
+  /** Omit sessionId query when worktree was removed or session archived so the daemon uses the trusted workspace root. */
+  querySessionId?: string;
+}
+
+export interface PrDiscussionProviderProps {
+  client: Pick<DaemonClient, 'workspaceByCwd'> | null | undefined;
+  features: readonly string[] | undefined;
+  workspaces: readonly DaemonWorkspaceCapability[];
+  primaryWorkspaceCwd: string | undefined;
+  lockedWorkspaceCwd?: string;
+  activeSessionId?: string;
+  canPrefillActiveSession: boolean;
+  onPrefillPrompt?: (prompt: string) => void;
+  children: ReactNode;
+}
+
+export function PrDiscussionProvider({
+  client,
+  features,
+  workspaces,
+  primaryWorkspaceCwd,
+  lockedWorkspaceCwd,
+  activeSessionId,
+  canPrefillActiveSession,
+  onPrefillPrompt,
+  children,
+}: PrDiscussionProviderProps) {
+  const supported = Boolean(
+    client && features?.includes('workspace_github_pr_discussion'),
+  );
+
+  const [target, setTarget] = useState<ActivePrDiscussionTarget | null>(null);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [available, setAvailable] = useState<boolean>(true);
+  const [discussion, setDiscussion] =
+    useState<DaemonGitHubPullRequestDiscussion | null>(null);
+
+  const requestIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const cancelInFlight = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
+  useEffect(() => () => cancelInFlight(), [cancelInFlight]);
+
+  const loadDiscussion = useCallback(
+    (nextTarget: ActivePrDiscussionTarget, refresh: boolean) => {
+      if (!client) return;
+      cancelInFlight();
+      const requestId = ++requestIdRef.current;
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      if (refresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+        setDiscussion(null);
+        setAvailable(true);
+      }
+      setError(null);
+
+      void client
+        .workspaceByCwd(nextTarget.workspaceCwd)
+        .getGitHubPullRequestDiscussion(nextTarget.prNumber, {
+          ...(nextTarget.querySessionId
+            ? { sessionId: nextTarget.querySessionId }
+            : {}),
+          repo: nextTarget.repo,
+          ...(refresh ? { refresh: true } : {}),
+          signal: controller.signal,
+        })
+        .then((res) => {
+          if (requestIdRef.current !== requestId) return;
+          abortRef.current = null;
+          setLoading(false);
+          setRefreshing(false);
+          setAvailable(res.available);
+          setDiscussion(res.available ? (res.discussion ?? null) : null);
+        })
+        .catch((err: unknown) => {
+          if (requestIdRef.current !== requestId) return;
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+          abortRef.current = null;
+          setLoading(false);
+          setRefreshing(false);
+          setError(extractPrDiscussionErrorMessage(err));
+        });
+    },
+    [cancelInFlight, client],
+  );
+
+  const resolveScope = useCallback(
+    (session: DaemonSessionSummary) =>
+      resolveSessionPrWorkspaceScope({
+        sessionWorkspaceCwd: session.workspaceCwd,
+        workspaces,
+        primaryWorkspaceCwd,
+        lockedWorkspaceCwd,
+      }),
+    [workspaces, primaryWorkspaceCwd, lockedWorkspaceCwd],
+  );
+
+  const canInspectPr = useCallback(
+    (session: DaemonSessionSummary, pr: DaemonSessionPrInfo): boolean => {
+      if (!supported) return false;
+      if (parseInspectableGitHubPr(pr) === null) return false;
+      const scope = resolveScope(session);
+      return (
+        Boolean(scope.cwd.trim()) &&
+        (scope.kind === 'primary' ||
+          scope.kind === 'locked' ||
+          scope.kind === 'restricted')
+      );
+    },
+    [supported, resolveScope],
+  );
+
+  const openPrDiscussion = useCallback(
+    (session: DaemonSessionSummary, pr: DaemonSessionPrInfo) => {
+      if (!supported) return;
+      const parsed = parseInspectableGitHubPr(pr);
+      if (!parsed) return;
+      const scope = resolveScope(session);
+      if (
+        !scope.cwd.trim() ||
+        (scope.kind !== 'primary' &&
+          scope.kind !== 'locked' &&
+          scope.kind !== 'restricted')
+      ) {
+        return;
+      }
+      const nextTarget: ActivePrDiscussionTarget = {
+        sessionId: session.sessionId,
+        workspaceCwd: scope.cwd,
+        prNumber: parsed.number,
+        prUrl: parsed.url,
+        repo: parsed.repo,
+        ...(!session.isArchived &&
+        session.worktree?.worktreeRemoved === undefined
+          ? { querySessionId: session.sessionId }
+          : {}),
+      };
+      setTarget(nextTarget);
+      setOpen(true);
+      loadDiscussion(nextTarget, false);
+    },
+    [supported, resolveScope, loadDiscussion],
+  );
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      setOpen(nextOpen);
+      if (!nextOpen) {
+        requestIdRef.current += 1;
+        cancelInFlight();
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [cancelInFlight],
+  );
+
+  const handleRefresh = useCallback(() => {
+    if (!target) return;
+    loadDiscussion(target, true);
+  }, [target, loadDiscussion]);
+
+  const effectivePrefill = useMemo(() => {
+    if (
+      !target ||
+      !onPrefillPrompt ||
+      !canPrefillActiveSession ||
+      !activeSessionId ||
+      target.sessionId !== activeSessionId
+    ) {
+      return undefined;
+    }
+    return (prompt: string) => {
+      handleOpenChange(false);
+      onPrefillPrompt(prompt);
+    };
+  }, [
+    target,
+    onPrefillPrompt,
+    canPrefillActiveSession,
+    activeSessionId,
+    handleOpenChange,
+  ]);
+
+  const contextValue = useMemo<PrDiscussionContextValue | null>(
+    () => (supported ? { canInspectPr, openPrDiscussion } : null),
+    [supported, canInspectPr, openPrDiscussion],
+  );
+
+  return (
+    <PrDiscussionContext.Provider value={contextValue}>
+      {children}
+      {target ? (
+        <PrDiscussionSheet
+          open={open}
+          onOpenChange={handleOpenChange}
+          prNumber={target.prNumber}
+          prUrl={target.prUrl}
+          loading={loading}
+          refreshing={refreshing}
+          error={error}
+          available={available}
+          discussion={discussion}
+          onRefresh={handleRefresh}
+          onPrefillPrompt={effectivePrefill}
+        />
+      ) : null}
+    </PrDiscussionContext.Provider>
+  );
+}

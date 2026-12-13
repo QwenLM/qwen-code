@@ -26,6 +26,7 @@ import {
   FolderClosedIcon,
   GitBranchIcon,
   ListTreeIcon,
+  MessageSquareTextIcon,
   RadioTowerIcon,
   RefreshCwIcon,
 } from 'lucide-react';
@@ -61,6 +62,8 @@ import {
   selectPrimaryPrAttentionItem,
 } from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { usePrDiscussionOptional } from '../pr/PrDiscussionContext';
+import { parseInspectableGitHubPr } from '../pr/pr-discussion-utils';
 import { Button } from '../ui/button';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
@@ -91,6 +94,7 @@ export interface SessionDetailsContentProps {
   onRefreshPr?: (
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrInfo | void>;
+  onInspectPr?: (pr: DaemonSessionPrInfo) => void;
   variant?: 'popover' | 'sheet';
   actionTabIndex?: number;
   copyButtonTabIndex?: number;
@@ -182,6 +186,7 @@ export function SessionDetailsContent({
   details,
   readOnly = false,
   onRefreshPr,
+  onInspectPr,
   variant = 'popover',
   actionTabIndex,
   copyButtonTabIndex,
@@ -191,6 +196,7 @@ export function SessionDetailsContent({
 }: SessionDetailsContentProps) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
+  const prDiscussion = usePrDiscussionOptional();
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
     'idle',
   );
@@ -406,6 +412,19 @@ export function SessionDetailsContent({
     const srSuffix = [stateLabel, ...detailDescribed.ariaLabels]
       .filter(Boolean)
       .join(' · ');
+    const inspectable =
+      !readOnly &&
+      parseInspectableGitHubPr(pr) !== null &&
+      (Boolean(onInspectPr) ||
+        Boolean(prDiscussion?.canInspectPr(session, pr)));
+    const handleInspectPr = () => {
+      onActionTriggered?.();
+      if (onInspectPr) {
+        onInspectPr(pr);
+      } else {
+        prDiscussion?.openPrDiscussion(session, pr);
+      }
+    };
     return (
       // Keyed by the catalog URL, not by group or position: a background
       // refresh that flips a PR between the active and terminal groups must
@@ -418,10 +437,10 @@ export function SessionDetailsContent({
         key={catalogPr.url}
         data-web-shell-session-pr-group={pr.number}
       >
-        <div className={styles.sessionDetailsRow}>
+        <div className={`${styles.sessionDetailsRow} flex-wrap`}>
           <SessionPrStateIcon state={pr.state} isDraft={attention.isDraft} />
           <a
-            className="inline-flex items-center gap-1"
+            className="inline-flex shrink-0 items-center gap-1"
             href={pr.url}
             target="_blank"
             rel="noreferrer"
@@ -446,6 +465,22 @@ export function SessionDetailsContent({
               <span className="sr-only">{` · ${srSuffix}`}</span>
             ) : null}
           </a>
+          {inspectable && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              tabIndex={actionTabIndex}
+              aria-label={t('prDiscussion.inspectHint', { number: pr.number })}
+              title={t('prDiscussion.inspectHint', { number: pr.number })}
+              className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
+              data-web-shell-session-pr-discussion={pr.url}
+              onClick={handleInspectPr}
+            >
+              <MessageSquareTextIcon aria-hidden="true" />
+              {t('prDiscussion.inspect')}
+            </Button>
+          )}
           {refreshable && (
             <Button
               type="button"
@@ -801,6 +836,7 @@ interface SessionDetailsTooltipProps {
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
+  onInspectPr?: SessionDetailsContentProps['onInspectPr'];
   openOnClick?: boolean;
   ownerToken?: string;
   open?: boolean;
@@ -821,6 +857,7 @@ export function SessionDetailsTooltip({
   details,
   readOnly = false,
   onRefreshPr,
+  onInspectPr,
   openOnClick = false,
   ownerToken,
   open: controlledOpen,
@@ -1068,6 +1105,7 @@ export function SessionDetailsTooltip({
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}
+          onInspectPr={onInspectPr}
           actionTabIndex={openOnClick ? undefined : -1}
           copyButtonTabIndex={openOnClick ? undefined : -1}
           copyButtonRef={copyButtonRef}

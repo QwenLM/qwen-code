@@ -326,6 +326,7 @@ import {
   SessionPrHeaderStatus,
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
+import { PrDiscussionProvider } from './components/pr/PrDiscussionContext';
 import {
   restoreSessionStatusSummary,
   useSessionPrHeaderSync,
@@ -27247,6 +27248,24 @@ export function App({
               split panes, subagent detail, drawer) — no toggle remains. */}
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
+          <PrDiscussionProvider
+            client={workspace.client}
+            features={workspace.capabilities?.features}
+            workspaces={ordinaryWorkspaces}
+            primaryWorkspaceCwd={workspace.capabilities?.workspaceCwd}
+            lockedWorkspaceCwd={lockedWorkspaceCwd}
+            activeSessionId={connection.sessionId}
+            canPrefillActiveSession={Boolean(
+              mainView === 'chat' &&
+                connection.sessionId &&
+                !isDisabled &&
+                activeWorkspaceTrusted &&
+                !currentSessionSummary?.isArchived &&
+                currentSessionSummary?.worktree?.worktreeRemoved ===
+                  undefined,
+            )}
+            onPrefillPrompt={handleReturnToEditor}
+          >
           <WorkspaceRuntimeContext.Provider value={workspace}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -31278,6 +31297,7 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </WorkspaceRuntimeContext.Provider>
+        </PrDiscussionProvider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>
         </WebShellPortalRootContext.Provider>

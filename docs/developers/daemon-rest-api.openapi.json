@@ -3,7 +3,7 @@
   "info": {
     "title": "Qwen Code Daemon REST API",
     "version": "v1",
-    "description": "The supported 26-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
+    "description": "The supported 27-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -2997,6 +2997,160 @@
           }
         }
       }
+    },
+    "/workspaces/{workspace}/github/prs/{number}/discussion": {
+      "get": {
+        "operationId": "getGitHubPullRequestDiscussion",
+        "tags": ["Workspace reads"],
+        "summary": "Fetch on-demand pull request discussion summary",
+        "description": "Returns a bounded, structured summary of the latest sandboxed verification report, unresolved non-PENDING inline review threads, and recent top-level comments/reviews for one pull request via the selected trusted workspace's host gh CLI.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#get-workspacesworkspacegithubprsnumberdiscussion"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": "workspace_github_pr_discussion",
+        "x-qwen-scope": "selected-runtime",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "WorkspaceDaemonClient.getGitHubPullRequestDiscussion",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Workspace identifier or URL-encoded canonical workspace path."
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Positive pull request number."
+          },
+          {
+            "name": "cwd",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Optional session-managed git working directory within the selected runtime."
+          },
+          {
+            "name": "sessionId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Optional session identifier to resolve a managed worktree cwd."
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Optional [host/]owner/repo slug when the PR lives in another repository or configured Enterprise host."
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["0", "1", "false", "true"]
+            },
+            "description": "Pass 1 or true to bypass the 30-second per-key TTL cache."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded PR discussion summary, or available:false outside a git repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubPrDiscussionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid PR number, cwd, refresh flag, repo slug, or disallowed Enterprise host.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The selected workspace is untrusted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The workspace runtime or pull request was not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Host gh CLI is unavailable or the upstream GraphQL query failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The selected workspace runtime is draining or closed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5260,6 +5414,196 @@
         },
         "additionalProperties": false,
         "description": "Body schema for the separately documented standalone_sessions_v1 lifecycle. startupConfig additionally requires session_startup_config."
+      },
+      "GitHubPrVerificationReport": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "createdAt",
+          "author",
+          "status",
+          "matchesHead",
+          "summaryMarkdown",
+          "truncated"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "url": { "type": "string" },
+          "createdAt": { "type": "string" },
+          "author": { "type": "string" },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "passed_with_findings",
+              "failed",
+              "inconclusive",
+              "incomplete"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "merge_ready",
+              "findings",
+              "blocked",
+              "flaky",
+              "build_failed",
+              "cancelled",
+              "timeout",
+              "infra_error",
+              "skipped",
+              "unavailable",
+              "inconclusive"
+            ]
+          },
+          "headSha": { "type": "string" },
+          "matchesHead": { "type": "boolean" },
+          "assertionsSummary": { "type": "string" },
+          "targetedGatesSummary": { "type": "string" },
+          "flakinessGateSummary": { "type": "string" },
+          "summaryMarkdown": { "type": "string" },
+          "findingsMarkdown": { "type": "string" },
+          "truncated": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrThreadComment": {
+        "type": "object",
+        "required": ["id", "url", "createdAt", "author", "body", "truncated"],
+        "properties": {
+          "id": { "type": "string" },
+          "url": { "type": "string" },
+          "createdAt": { "type": "string" },
+          "author": { "type": "string" },
+          "body": { "type": "string" },
+          "truncated": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrUnresolvedThread": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "line",
+          "isOutdated",
+          "url",
+          "commentCount",
+          "firstComment"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "path": { "type": "string" },
+          "line": { "type": ["integer", "null"], "minimum": 1 },
+          "isOutdated": { "type": "boolean" },
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "suggestion"]
+          },
+          "url": { "type": "string" },
+          "commentCount": { "type": "integer", "minimum": 1 },
+          "firstComment": {
+            "$ref": "#/components/schemas/GitHubPrThreadComment"
+          },
+          "latestComment": {
+            "$ref": "#/components/schemas/GitHubPrThreadComment"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrRecentComment": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "author",
+          "createdAt",
+          "url",
+          "excerpt",
+          "body",
+          "truncated"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": {
+            "type": "string",
+            "enum": ["verify", "review", "comment"]
+          },
+          "author": { "type": "string" },
+          "createdAt": { "type": "string" },
+          "url": { "type": "string" },
+          "reviewState": { "type": "string" },
+          "excerpt": { "type": "string" },
+          "body": { "type": "string" },
+          "truncated": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrDiscussion": {
+        "type": "object",
+        "required": [
+          "number",
+          "title",
+          "url",
+          "state",
+          "headSha",
+          "observedAt",
+          "unresolvedThreads",
+          "totalUnresolvedThreads",
+          "unresolvedThreadsTruncated",
+          "recentComments",
+          "recentCommentsTruncated"
+        ],
+        "properties": {
+          "number": { "type": "integer", "minimum": 1 },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "state": {
+            "type": "string",
+            "enum": ["open", "closed", "merged"]
+          },
+          "headSha": { "type": "string" },
+          "reviewDecision": {
+            "type": "string",
+            "enum": ["approved", "changes_requested", "review_required"]
+          },
+          "observedAt": { "type": "string" },
+          "verificationReport": {
+            "$ref": "#/components/schemas/GitHubPrVerificationReport"
+          },
+          "unresolvedThreads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitHubPrUnresolvedThread"
+            }
+          },
+          "totalUnresolvedThreads": { "type": "integer", "minimum": 0 },
+          "unresolvedThreadsTruncated": { "type": "boolean" },
+          "recentComments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitHubPrRecentComment"
+            }
+          },
+          "recentCommentsTruncated": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrDiscussionResponse": {
+        "type": "object",
+        "required": ["v", "workspaceCwd", "available"],
+        "properties": {
+          "v": { "const": 1 },
+          "workspaceCwd": { "type": "string" },
+          "available": { "type": "boolean" },
+          "discussion": {
+            "$ref": "#/components/schemas/GitHubPrDiscussion"
+          }
+        },
+        "additionalProperties": false
       }
     }
   }
