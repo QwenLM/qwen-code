@@ -2183,9 +2183,13 @@ button.livePendingSession:hover {
 .sessionRow.detailedRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-rows: 26px 20px;
+  grid-template-rows: 18px 20px;
   gap: 0 2px;
-  padding-block: 1px;
+  padding-block: 6px 4px;
+}
+
+.detailedRow .sessionText {
+  line-height: 18px;
 }
 
 .detailedRow:not(.currentSession):has(
@@ -2216,7 +2220,7 @@ button.livePendingSession:hover {
 }
 
 .detailedRow .sessionStatusSlot {
-  top: 14px;
+  top: 15px;
 }
 
 .detailedRow .sessionSecondaryMeta {
@@ -2244,9 +2248,15 @@ button.livePendingSession:hover {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-inline-start: auto;
-  color: var(--muted-foreground);
   font-size: 11px;
+}
+
+.detailedRow time:not(:only-child) {
+  margin-inline-start: auto;
+}
+
+.detailedRow :is(time, .sessionWorktreeBadge) {
+  color: var(--session-detail-foreground, var(--muted-foreground));
 }
 
 .detailedRow :is(.sessionAttention, .sessionContinuation) {
@@ -2258,6 +2268,36 @@ button.livePendingSession:hover {
 .detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge] {
   padding-inline: 2px;
   background: none;
+  font-weight: 400;
+  color: var(--session-detail-foreground, var(--muted-foreground));
+}
+
+.sidebar[data-action-sheet] .detailedRow:not(.currentSession)::before {
+  grid-column: 1 / 3;
+  inset-inline-end: 4px;
+}
+
+.sidebar[data-action-sheet]
+  .detailedRow:not(:has(.sessionTreeToggle))
+  .sessionText {
+  align-self: end;
+  line-height: 16px;
+}
+
+/* Keep the full PR hit area below the title while raising its label. */
+.sidebar[data-action-sheet]
+  .detailedRow:not(:has(.sessionTreeToggle))
+  .sessionSecondaryMeta
+  > * {
+  margin-block-end: 10px;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:not(:has(.sessionTreeToggle))
+  .sessionSecondaryMeta
+  > [data-web-shell-pr-badge] {
+  margin-block-end: 0;
+  border-block-width: 3px 13px;
 }
 
 .sidebar[data-action-sheet] .sessionRow.detailedRow {

@@ -6,7 +6,7 @@
 
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
-import { SkillError } from '@qwen-code/qwen-code-core';
+import { SkillError } from '@qwen-code/qwen-code-core/skills/types.js';
 import type { HookHealthStatus } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
@@ -358,6 +358,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
    * `first-turn` mode, which waits for the sub-session's first turn to finish).
    */
   createSubSession: 'qwen/control/create-sub-session',
+  querySubSessions: 'qwen/control/query-sub-sessions',
+  cancelSubSessionQuery: 'qwen/control/cancel-sub-session-query',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',
   liveCaptureScreenContext: 'qwen/control/live/capture-screen-context',
