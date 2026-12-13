@@ -321,7 +321,7 @@ describe('Hosted real-process gates', () => {
       ci.jobs.test_build.steps.find((step) => step.name === 'Build').run,
     ).toBe('node scripts/ci-build-cache.mjs build .qwen-build-cache');
     const buildCache = read('scripts/ci-build-cache.mjs');
-    expect(buildCache).toContain("run('npm run build')");
+    expect(buildCache).toContain("run('npm run build', testTreeEnv)");
     expect(buildCache).toContain("run('npm run bundle')");
     const run = job.steps.find(
       (step) => step.name === 'Run required no-AK integration gate',
