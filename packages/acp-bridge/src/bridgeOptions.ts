@@ -20,6 +20,7 @@ import {
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
+import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import type { ChannelFactory } from './channel.js';
 import type { PermissionPolicy } from './permission.js';
@@ -333,7 +334,7 @@ export interface BridgeOptions {
    * Cap on concurrent live sessions. `spawnOrAttach` calls that would
    * cross this throw `SessionLimitExceededError`; attaches to an
    * existing session (same workspace under `single` scope) are not
-   * counted. `0` / `Infinity` disable the cap. Defaults to 32 — see
+   * counted. `0` / `Infinity` disable the cap. Defaults to 128 — see
    * `ServeOptions.maxSessions` for the rationale.
    */
   maxSessions?: number;
@@ -722,6 +723,28 @@ export interface BridgeOptions {
    */
   sessionPromptSettledCloseGraceMs?: number;
   /**
+   * Maximum number of concurrent live sessions (including in-flight spawns and
+   * cold restores) hosted by a single ACP child process for this workspace.
+   *
+   * When set to a positive integer in single-factory mode (i.e. when
+   * `executionEngines` is omitted), fresh sessions and cold restores route to
+   * the least-loaded healthy shard and automatically overflow into a new ACP
+   * child process once existing shards reach this cap, exceed
+   * `shardMemoryHighWaterBytes`, or become quarantined/draining.
+   *
+   * `undefined` (the default for direct bridge embedders), `0`, or `Infinity`
+   * disables sharding and keeps the legacy single-channel model. `qwen serve`
+   * defaults this to `8`; pass `--max-sessions-per-child 0` to revert.
+   */
+  maxSessionsPerChild?: number;
+  /**
+   * Optional per-child RSS high-water mark (bytes) for single-factory session
+   * sharding. Once a live shard with at least one active session reaches this
+   * sampled RSS, fresh sessions overflow to another shard. `undefined`, `0`,
+   * or `Infinity` disables RSS-based overflow.
+   */
+  shardMemoryHighWaterBytes?: number;
+  /**
    * Reverse tool channel (issue #5626, Phase 2). Looks up the
    * `sendSdkMcpMessage`-shaped sender for a client-hosted MCP server by its
    * advertised `server` name, returning `undefined` when no client currently
@@ -751,6 +774,10 @@ export interface BridgeOptions {
    * reports itself unavailable (daemon-only).
    */
   onCreateSubSession?: CreateSubSessionHandler;
+  onQuerySubSessions?: (
+    info: { callerSessionId: string } & SubSessionQuery,
+    signal: AbortSignal,
+  ) => Promise<Record<string, unknown>>;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
   /** Handles a trusted `cron_create` request to bind a durable task to the
@@ -796,6 +823,7 @@ export const MAX_SUB_SESSION_NAME_CHARS = 200;
  * the `create_sub_session` tool requests a sub-session.
  */
 export interface CreateSubSessionInfo {
+  isolation?: 'worktree';
   /** Prompt to run in the freshly-spawned sub-session. */
   prompt: string;
   /** When the request resolves: `'sent'` = as soon as the prompt is dispatched;
@@ -842,7 +870,8 @@ export interface CreateSubSessionInfo {
  * (the sub-session's first-turn output) is present only for `'first-turn'`. */
 export interface CreateSubSessionResult {
   sessionId: string;
-  /** Canonical destination for a cross-workspace session link. */
+  worktreePath?: string;
+  /** Canonical workspace for the session link. */
   workspaceCwd?: string;
   result?: string;
   stopReason?: string;

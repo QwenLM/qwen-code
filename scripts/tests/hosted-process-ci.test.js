@@ -321,7 +321,13 @@ describe('Hosted real-process gates', () => {
       ci.jobs.test_build.steps.find((step) => step.name === 'Build').run,
     ).toBe('node scripts/ci-build-cache.mjs build .qwen-build-cache');
     const buildCache = read('scripts/ci-build-cache.mjs');
-    expect(buildCache).toContain("run('npm run build')");
+    // #20179 added the test-tree env argument to the build invocation. Pin that
+    // exact shape: a looser command-only pin would also accept a different
+    // argument object and stop constraining the axis #20179 introduced.
+    expect(buildCache).toContain("run('npm run build', testTreeEnv)");
+    // Pin the env value too: the exact call shape alone still accepts a wrong
+    // QWEN_CI_TEST_TREE, which is the other half of the same axis.
+    expect(buildCache).toContain("QWEN_CI_TEST_TREE: '1'");
     expect(buildCache).toContain("run('npm run bundle')");
     const run = job.steps.find(
       (step) => step.name === 'Run required no-AK integration gate',

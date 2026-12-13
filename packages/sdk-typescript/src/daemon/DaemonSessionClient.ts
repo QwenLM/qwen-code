@@ -180,7 +180,7 @@ export type DaemonSessionRestoreStrategy =
 export interface DaemonSessionSubscribeOptions
   extends Omit<
     SubscribeOptions,
-    'clientId' | 'previousSseStreamId' | 'onSseStreamAccepted'
+    'clientId' | 'workspaceCwd' | 'previousSseStreamId' | 'onSseStreamAccepted'
   > {
   /**
    * Reuse this client's last seen SSE event id when `lastEventId` is not
@@ -700,6 +700,10 @@ export class DaemonSessionClient {
    */
   get modelApplied(): DaemonSession['modelApplied'] {
     return this.session.modelApplied;
+  }
+
+  get planModeApplied(): DaemonSession['planModeApplied'] {
+    return this.session.planModeApplied;
   }
 
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
@@ -1490,6 +1494,17 @@ export class DaemonSessionClient {
               : {}),
           };
         }
+        // Web Shell uses the captured capability's identity to reject stale
+        // owners. An equivalent context refresh must not invalidate a click.
+        const current = this.session.generatedUi;
+        if (
+          generatedUi?.enabled === true &&
+          current?.version === 1 &&
+          current.enabled === true &&
+          current.reason === generatedUi.reason
+        ) {
+          return status;
+        }
         this.updateGeneratedUi(generatedUi);
       }
       return status;
@@ -1748,6 +1763,7 @@ export class DaemonSessionClient {
       // untyped JavaScript cannot override session-owned REST stream identity.
       const subscribeOpts: SubscribeOptions = { ...sessionSubscribeOpts };
       delete subscribeOpts.clientId;
+      delete subscribeOpts.workspaceCwd;
       delete subscribeOpts.previousSseStreamId;
       delete subscribeOpts.onSseStreamAccepted;
       const lastEventId =
@@ -1775,6 +1791,9 @@ export class DaemonSessionClient {
 
       for await (const event of this.client.subscribeEvents(this.sessionId, {
         ...subscribeOpts,
+        ...(this.restoreStrategy.kind === 'workspace' && this.workspaceCwd
+          ? { workspaceCwd: this.workspaceCwd }
+          : {}),
         lastEventId,
         ...(this.clientId ? { clientId: this.clientId } : {}),
         sseConnectReason,

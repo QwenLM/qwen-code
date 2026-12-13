@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.contracts.workspace;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class WorkspaceToolProfilesTest {
@@ -38,5 +40,50 @@ class WorkspaceToolProfilesTest {
             assertThat(WorkspaceToolProfiles.admitsExternalApprovalMode(
                     WorkspaceToolProfiles.EXTERNAL_SHELL, mode)).isTrue();
         }
+    }
+
+    @Test
+    void creationAndSessionApprovalModesShareOneConsistentContract() {
+        assertThat(WorkspaceToolProfiles.creationApprovalModes(
+                WorkspaceToolProfiles.SHELL, false, "default", false))
+                .containsExactly("default", "auto-edit");
+        assertThat(WorkspaceToolProfiles.creationApprovalModes(
+                WorkspaceToolProfiles.SHELL, false, "default", true))
+                .containsExactly("default", "auto-edit", "yolo");
+        assertThat(WorkspaceToolProfiles.creationApprovalModes(
+                WorkspaceToolProfiles.EXTERNAL_SHELL, false, "default", true))
+                .containsExactly("default", "auto-edit");
+        assertThat(WorkspaceToolProfiles.creationApprovalModes(
+                WorkspaceToolProfiles.FILES, false, "auto-edit", false))
+                .containsExactly("default", "auto-edit", "yolo");
+        assertThat(WorkspaceToolProfiles.creationApprovalModes(
+                WorkspaceToolProfiles.SHELL, true, "auto-edit", true))
+                .containsExactly("auto-edit");
+
+        assertThat(WorkspaceToolProfiles.selectableApprovalModes(WorkspaceToolProfiles.EXTERNAL_SHELL, true))
+                .containsExactly("default", "auto-edit");
+        assertThat(WorkspaceToolProfiles.sessionApprovalModes(
+                WorkspaceToolProfiles.EXTERNAL_SHELL, true, true, "default"))
+                .containsExactly("default", "auto-edit");
+        assertThat(WorkspaceToolProfiles.sessionApprovalModes(
+                WorkspaceToolProfiles.SHELL, true, false, "default"))
+                .containsExactly("default", "auto-edit", "yolo");
+        assertThat(WorkspaceToolProfiles.sessionApprovalModes(
+                WorkspaceToolProfiles.SHELL, true, true, "default"))
+                .containsExactly("default", "auto", "auto-edit", "yolo");
+        assertThat(WorkspaceToolProfiles.sessionApprovalModes(
+                WorkspaceToolProfiles.SHELL, true, false, "auto"))
+                .containsExactly("default", "auto", "auto-edit", "yolo");
+        assertThat(WorkspaceToolProfiles.sessionApprovalModes(
+                WorkspaceToolProfiles.MCP, false, true, "auto-edit"))
+                .containsExactly("auto-edit");
+
+        var error = WorkspaceToolProfiles.unsupportedApprovalMode(
+                "The selected approval mode is not available for this Agent.",
+                List.of("default", "auto-edit"));
+        assertThat(error.getStatus()).isEqualTo(400);
+        assertThat(error.getCode()).isEqualTo("unsupported_approval_mode");
+        assertThat(error.getDetails()).containsEntry("availableApprovalModes", List.of("default", "auto-edit"));
+        assertThat(error.getMessage()).contains("default, auto-edit");
     }
 }

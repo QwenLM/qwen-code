@@ -30,7 +30,8 @@ class JournalLockContractMySqlIT extends JournalLockContractTest {
     }
 
     @Test
-    void readOnlyAuthorizationAndApprovalDoNotWaitOnLockedSessionHeadOrConfigRows() throws Exception {
+    void readOnlyAuthorizationApprovalAndEmptyClaimCheckDoNotWaitOnLockedSessionHeadOrConfigRows()
+            throws Exception {
         var jdbc = new ManagedSchemaJdbcTemplate(trace);
         jdbc.update("UPDATE ma_session SET agent_id = 'qwen-code', workspace_id = 'workspace' WHERE tenant_id = ?",
                 TENANT);
@@ -55,6 +56,9 @@ class JournalLockContractMySqlIT extends JournalLockContractTest {
                         () -> proxy.approvalSelection(TENANT, SESSION, TOKEN, request))
                         .get(5, TimeUnit.SECONDS);
                 assertThat(selection).containsEntry("mode", "yolo").containsEntry("revision", 0L);
+                assertThat(CompletableFuture.supplyAsync(
+                        () -> proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request))
+                        .get(5, TimeUnit.SECONDS)).isTrue();
             } finally {
                 holder.rollback();
             }

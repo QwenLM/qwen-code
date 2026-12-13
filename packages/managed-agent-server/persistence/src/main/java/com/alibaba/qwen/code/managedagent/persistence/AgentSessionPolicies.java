@@ -144,14 +144,14 @@ final class AgentSessionPolicies {
             String tenantId, String agentId) {
         AgentPin pin = resolveAgentPin(tenantId, agentId, null, true);
         return new WebShellSessionOptions(
-                pin.approvalMode(), availableApprovalModes(pin),
+                pin.approvalMode(), availableApprovalModes(pin, false),
                 !pin.hooks() && !pin.mcp() && (WorkspaceToolProfiles.FILES.equals(pin.toolProfile())
                         || WorkspaceToolProfiles.isPublicShell(pin.toolProfile())), false);
     }
 
-    static List<String> availableApprovalModes(AgentPin pin) {
-        return pin.digest() != null ? List.of(pin.approvalMode())
-                : WorkspaceToolProfiles.approvalModes(pin.toolProfile());
+    static List<String> availableApprovalModes(AgentPin pin, boolean approvalSelectionSupported) {
+        return WorkspaceToolProfiles.creationApprovalModes(
+                pin.toolProfile(), pin.digest() != null, pin.approvalMode(), approvalSelectionSupported);
     }
 
     boolean supportsPlanMode(SessionRecord session) {
@@ -634,12 +634,10 @@ final class AgentSessionPolicies {
                 || WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !workspaceShellEnabled) {
             throw new ManagedAgentException(409, "unsupported_feature", "Approval selection is unavailable");
         }
-        if (!WorkspaceToolProfiles.supportsApprovalMode(mode) || "auto".equals(mode) && !autoSupported) {
-            throw new ManagedAgentException(400, "unsupported_approval_mode", "The approval mode is unavailable");
-        }
-        if (!WorkspaceToolProfiles.admitsExternalApprovalMode(session.toolProfile(), mode)) {
-            throw new ManagedAgentException(400, "unsupported_approval_mode",
-                    "The approval mode is unavailable for this tool profile");
+        List<String> available = WorkspaceToolProfiles.selectableApprovalModes(session.toolProfile(), autoSupported);
+        if (mode == null || !available.contains(mode)) {
+            throw WorkspaceToolProfiles.unsupportedApprovalMode(
+                    "The approval mode is unavailable for this tool profile.", available);
         }
         var currentPolicy = jdbc.queryForMap("SELECT approval_revision, permission_rules_json, is_plan_enabled FROM ma_session WHERE tenant_id=? AND session_id=?",
                 tenantId, sessionId);
@@ -675,7 +673,7 @@ final class AgentSessionPolicies {
         if (changed != 1) {
             throw new ManagedAgentException(409, "approval_selection_conflict", "The approval revision changed");
         }
-        AgentActionParking.unparkForApprovalChange(jdbc, tenantId, sessionId, now);
+        AgentActionParking.unparkForApprovalChange(jdbc, tenantId, sessionId, now, storeRows.actionParkingMetrics());
         ManagedModelDiagnosticProjection.invalidateModelContext(jdbc, tenantId, sessionId);
         Map<String, Object> result = new LinkedHashMap<>(Map.of("mode", mode, "revision", revision, "planMode", planMode));
         if (rules != null) {
