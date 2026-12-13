@@ -30,6 +30,11 @@ import {
   normalizeArtifactMimeType,
   stripWorkspacePath,
 } from './artifactUtils';
+import {
+  useArtifactSnapshotDownload,
+  useTurnOutputSnapshotReader,
+  type SnapshotContentReader,
+} from './turn-output-snapshot-download';
 import { LineStats, sumLineStats } from './LineStats';
 import { ArtifactIcon } from './ArtifactIcon';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
@@ -225,6 +230,11 @@ function TurnOutputsComponent({
   );
   const workspaceActions = workspaceTarget?.actions;
   const workspaceId = workspaceTarget?.workspaceId;
+  const readSnapshotContent = useTurnOutputSnapshotReader(
+    workspace,
+    workspaceCwd,
+    workspaceTarget,
+  );
   const [showAllChanges, setShowAllChanges] = useState(false);
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
   const openArtifact = useCallback(
@@ -429,6 +439,7 @@ function TurnOutputsComponent({
             workspaceCwd={workspaceCwd}
             externalUrl={externalUrl}
             workspaceActions={workspaceActions}
+            readSnapshotContent={readSnapshotContent}
             onOpenArtifact={
               onOpenRequest || onOpenArtifact ? openArtifact : undefined
             }
@@ -472,6 +483,7 @@ interface ArtifactCardProps {
   workspaceCwd?: string;
   externalUrl?: string;
   workspaceActions?: ArtifactWorkspaceActions;
+  readSnapshotContent?: SnapshotContentReader;
   onOpenArtifact?: (artifact: DaemonSessionArtifact) => void;
   onError?: (error: unknown, fallback: string) => void;
 }
@@ -483,6 +495,7 @@ const ArtifactCard = memo(function ArtifactCard({
   workspaceCwd,
   externalUrl,
   workspaceActions,
+  readSnapshotContent,
   onOpenArtifact,
   onError,
 }: ArtifactCardProps) {
@@ -505,47 +518,64 @@ const ArtifactCard = memo(function ArtifactCard({
   const size = formatArtifactSize(artifact.sizeBytes);
   const blockedReason = getWorkspaceArtifactOpenBlockReason(artifact, t);
   const displayName = artifactDisplayName(artifact);
+  const snapshotDownload = useArtifactSnapshotDownload({
+    artifact,
+    sourceSessionId,
+    readSnapshotContent,
+    t,
+    onError,
+  });
   const downloadable =
-    canDownloadArtifact(artifact) && Boolean(workspaceActions);
+    (canDownloadArtifact(artifact) && Boolean(workspaceActions)) ||
+    Boolean(snapshotDownload);
   const canOpenInternal =
     !externalUrl &&
     Boolean(onOpenArtifact) &&
     canOpenWorkspaceArtifact(artifact);
   const canOpen = Boolean(externalUrl) || canOpenInternal;
   const handleDownload = useCallback(async () => {
-    if (
-      !workspaceActions ||
-      !canDownloadArtifact(artifact) ||
-      downloadingRef.current
-    ) {
+    if (downloadingRef.current) return;
+    if (workspaceActions && canDownloadArtifact(artifact)) {
+      downloadingRef.current = true;
+      setDownloading(true);
+      try {
+        await downloadWorkspaceFile(
+          workspaceActions,
+          artifact.workspacePath,
+          artifact.mimeType,
+          () => !mountedRef.current,
+        );
+      } catch (error) {
+        if (!mountedRef.current) return;
+        const message = t('common.downloadFailed', {
+          message: extractErrorDetail(error),
+        });
+        if (onError) {
+          onError(new Error(message, { cause: error }), message);
+        } else {
+          console.error(message, error);
+        }
+      } finally {
+        downloadingRef.current = false;
+        if (mountedRef.current) {
+          setDownloading(false);
+        }
+      }
       return;
     }
-    downloadingRef.current = true;
-    setDownloading(true);
-    try {
-      await downloadWorkspaceFile(
-        workspaceActions,
-        artifact.workspacePath,
-        artifact.mimeType,
-        () => !mountedRef.current,
-      );
-    } catch (error) {
-      if (!mountedRef.current) return;
-      const message = t('common.downloadFailed', {
-        message: extractErrorDetail(error),
-      });
-      if (onError) {
-        onError(new Error(message, { cause: error }), message);
-      } else {
-        console.error(message, error);
-      }
-    } finally {
-      downloadingRef.current = false;
-      if (mountedRef.current) {
-        setDownloading(false);
+    if (snapshotDownload) {
+      downloadingRef.current = true;
+      setDownloading(true);
+      try {
+        await snapshotDownload();
+      } finally {
+        downloadingRef.current = false;
+        if (mountedRef.current) {
+          setDownloading(false);
+        }
       }
     }
-  }, [artifact, onError, t, workspaceActions]);
+  }, [artifact, onError, snapshotDownload, t, workspaceActions]);
   const handleOpen = useCallback(() => {
     if (externalUrl) {
       if (

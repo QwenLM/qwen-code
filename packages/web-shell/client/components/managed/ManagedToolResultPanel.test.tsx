@@ -554,4 +554,44 @@ describe('ManagedToolResultPanel', () => {
       expect(reader.downloadArtifact).not.toHaveBeenCalled();
     },
   );
+
+  it('hides Download and explains the streaming requirement when an artifact exceeds maxDownloadBytes', async () => {
+    const oversized = { ...artifact, byte_length: 16 * 1024 * 1024 + 1 };
+    reader = {
+      ...reader,
+      canDownload: true,
+      maxDownloadBytes: 16 * 1024 * 1024,
+    };
+    vi.mocked(reader.getResult).mockResolvedValue({
+      result: { ...result, artifacts: [oversized] },
+      access: { can_read_content: true },
+    });
+    vi.mocked(reader.getArtifact).mockResolvedValue({
+      artifact: oversized,
+      access: { can_read_content: true },
+    });
+    await render();
+    expect(document.body.textContent).toContain(
+      'Outputs larger than 16 MiB require a browser or host that supports streaming downloads.',
+    );
+    expect(
+      Array.from(document.body.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'Download',
+      ),
+    ).toBeUndefined();
+  });
+
+  it('keeps Download enabled when an artifact fits within maxDownloadBytes', async () => {
+    reader = {
+      ...reader,
+      canDownload: true,
+      maxDownloadBytes: 16 * 1024 * 1024,
+    };
+    await render();
+    await click('Download');
+    expect(reader.downloadArtifact).toHaveBeenCalledWith(
+      artifact,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
 });
