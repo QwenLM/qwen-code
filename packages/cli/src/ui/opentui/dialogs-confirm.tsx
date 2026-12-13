@@ -308,7 +308,9 @@ export function buildConfirmationPrompt(
   details: SelectableConfirmationDetails,
   isTrustedFolder: boolean,
 ): ConfirmationPrompt {
-  const hideAlways = details.hideAlwaysAllow === true;
+  const hideAlways =
+    details.hideAlwaysAllow === true ||
+    (details.type === 'info' && details.permissionRules?.length === 0);
   const prompt = buildTypePrompt(details, isTrustedFolder && !hideAlways);
 
   // An AUTO-mode call that fell back to manual confirmation because the

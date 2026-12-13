@@ -573,6 +573,11 @@
   --primary-foreground: #fafafa;
   --secondary: #f3f3f5;
   --secondary-foreground: #747476;
+  --session-detail-foreground: color-mix(
+    in srgb,
+    var(--secondary-foreground) 90%,
+    var(--foreground)
+  );
   --muted: #f3f3f5;
   --muted-foreground: #a3a3a5;
   --accent: #f3f3f5;

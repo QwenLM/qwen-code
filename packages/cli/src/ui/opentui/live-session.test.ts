@@ -17,6 +17,7 @@ import { makeFakeConfig } from '@qwen-code/qwen-code-core/test-utils/config.js';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { LlmClient } from '@qwen-code/qwen-code-core/core/client.js';
+import { injectPermissionRulesIfMissing } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { FileReadCache } from '@qwen-code/qwen-code-core/services/fileReadCache.js';
 import { createRestoreToolResponseBinding } from '../utils/restore-tool-response.js';
@@ -4127,6 +4128,27 @@ describe('approval-mode helpers', () => {
     const approved = selectAutoApprovals(ApprovalMode.YOLO, waiting);
     expect(approved.map((c) => c.callId)).toEqual(['a', 'b']);
   });
+
+  it.each(['/notes.txt', '/project/notes.txt'])(
+    'YOLO can approve a pending read of %s once',
+    (filePath) => {
+      const call: WaitingCallInfo = {
+        callId: 'read',
+        name: 'read_file',
+        confirmationDetails: {
+          type: 'info',
+          title: 'Confirm read',
+          prompt: filePath,
+          onConfirm: async () => {},
+        },
+      };
+      injectPermissionRulesIfMissing(call.confirmationDetails, {
+        toolName: call.name,
+        filePath,
+      });
+      expect(selectAutoApprovals(ApprovalMode.YOLO, [call])).toEqual([call]);
+    },
+  );
 
   it('AUTO_EDIT auto-approves only edit tools', () => {
     const waiting = [

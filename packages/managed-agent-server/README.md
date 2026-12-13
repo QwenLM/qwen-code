@@ -219,6 +219,14 @@ read without backfilling public events. Allowlisted input is limited to 4 KiB;
 text is limited to 8 KiB and 200 lines, with truncation reported. Closed cards do
 not fetch details. Reads stay inside the saved Session/Workspace and have a
 bounded history budget.
+The route also answers for every other recorded tool call, including Hosted MCP
+calls: their recorded argument object (up to 4 KiB), output and a separate error
+preview. `inputStatus` and `resultStatus` say when input is too large, a result
+was not recorded or its output was omitted for size; `mediaOmitted` marks media
+parts the route never returns. A call without a recorded result is answered
+without scanning older history. See
+[English](../../docs/design/2026-12-12-managed-tool-details-coverage.md) |
+[简体中文](../../docs/design/2026-12-12-managed-tool-details-coverage.zh-CN.md).
 Saved version-1 Shell display records also supply structured execution details to
 the shared daemon card. Their text fields share a separate 8 KiB/200-line budget,
 and directory/output-file paths share an 8 KiB budget. Unsupported or malformed
@@ -1000,6 +1008,22 @@ New macOS storage registrations combine `IOPlatformUUID` with the persistent nat
 Legacy registrations contain only the numeric device. Ordinary startup preserves their full comparison and never infers a historical volume UUID. If the device changed after reboot, stop every service sharing the catalog/root, preserve a clean database/state/files backup, and use the private `WorkspaceIdentityReattestationMain` entry through `PropertiesLauncher`. Set `W1_JDBC_URL`, `W1_JDBC_USER`, `W1_JDBC_PASSWORD`, `W1_STATE_DIRECTORY`, and, for retirement, `W1_RUNTIME_CREDENTIAL_KEY_ID`/`W1_RUNTIME_CREDENTIAL_KEY`; `W1_WORKSPACE_CREATION_ROOT` must match the service when configured. Start with a request containing `type: same-path-identity-reattest/1`, a new `operationId`, the original `tenantId`, `storageId`, `physicalKey`, storage `hostId`, expected 32-character `volumeUuid`, and original/current native `previousBootId`/`currentBootId`. `plan <request.json>` prints an exact inventory; save and inspect that output privately. Execute `begin`, `retire`, then `complete` with that saved inventory and `--offline-confirmed`. These commands fence all aliases, retire original bindings through Broker proof, and upgrade the original markers/registration without changing Session ID, branch, dirty files or journal. A blocked attempt preserves its fences and resumes only with the identical request. A different/overlapping owner, changed inode/birth/Git registration, active control-plane work or unproven writer remains blocked. This explicitly establishes a new volume baseline; it does not prove an unrecorded old UUID. See the [design](../../docs/design/2026-11-16-local-macos-reboot-identity.md) ([简体中文](../../docs/design/2026-11-16-local-macos-reboot-identity.zh-CN.md)).
 
 ## Embedded Runtime Broker
+
+### Retrying the first warm-up of an external Workspace
+
+If the provider reports `GONE` before the first lease, the Broker can retain a
+`RECOVERY_BLOCKED` binding with its original provision seed and resource handle.
+A status lookup only reads that row. Once the provider can verify the original
+Worker again, the authorized host can retry `warm(harnessSessionId)` for the
+same live Session. The Broker observes that placement and checks the Worker's
+identity before marking it `READY`. A conflicting identity keeps it blocked.
+
+Versioned snapshot recovery requires a lease with a previously verified
+endpoint. Without that first lease, the Broker gateway returns
+`runtime_broker_recovery_blocked` even with the latest binding version.
+Preserve the binding and check the provider's evidence for the original
+Worker before retrying. A missing binding or a retired Worker requires a
+separate diagnosis.
 
 ### Public foreground Shell admission
 
