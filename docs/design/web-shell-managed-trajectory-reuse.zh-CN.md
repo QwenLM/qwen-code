@@ -276,9 +276,9 @@ managed-host 的 zero-daemon 棘轮（`chat-core/boundary.test.ts`）把任何�
   有包引用断言（任一失败即阻断构建）。
   `projectHistoricalLifecycle` 显式标注来自 `@qwen-code/sdk/daemon` 的纯类型返回
   值，使 `packages/web-shell/scripts/verify-publish-artifacts.mjs` 零泄漏通过。
-- 文档运行时体积门按合入 `bc3de933c393` 后的当前树（中性包重导出＋
-  `turnSummaryNoRequests` 文案）re-track 到实测 2,199,679 字节，保留
-  713/1,713 字节余量。
+- 合入 `8c305194997d` 后，文档运行时实测 2,197,561 字节（低于 main 基线
+  2,197,844 达 283 字节，零警告、forbidden-input 守卫通过），因此
+  `packages/web-templates/src/export-html/build.mjs` 无需修改预算基线。
 - 逐 head 验证矩阵与残余项见 PR 验证报告评论（全量单测并集、managed-host 边界
   6/6、`verify-publish-artifacts`、路由/真实/S1 容器 Playwright E2E 及 daemon 轨迹
   回归；mobile-webkit 仍由 CI 承担）。

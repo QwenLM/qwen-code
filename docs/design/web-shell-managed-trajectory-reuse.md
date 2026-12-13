@@ -342,9 +342,10 @@ pure protocol values; the SDK keeps thin re-exports at the old paths.
   return type from `@qwen-code/sdk/daemon` (type-only) so
   `packages/web-shell/scripts/verify-publish-artifacts.mjs` passes with zero
   repo-only declaration leaks.
-- The document runtime budget is re-tracked to 2,199,679 measured bytes on the
-  merged tree (`bc3de933c393`, neutral package re-exports + `turnSummaryNoRequests`),
-  preserving the 713/1,713-byte margins.
+- On merged `8c305194997d`, the document runtime measures 2,197,561 JS bytes
+  (283 bytes below main's 2,197,844 baseline, zero warnings, forbidden-input
+  guard passes), so `packages/web-templates/src/export-html/build.mjs` needs no
+  budget bump.
 - Verification & residuals are tracked per head in the PR's verification report
   comment (full unit union, managed-host boundary 6/6, `verify-publish-artifacts`,
   routed/real/S1-container Playwright E2E, and daemon trajectory regression;
