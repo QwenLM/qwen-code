@@ -12271,6 +12271,27 @@ describe('qwen-triage verify publish fidelity', () => {
           { AGENT_VERDICT: 'merge-ready', FLAKE_VERDICT: 'pass' },
         ],
       ];
+      const withV = (h, v) => [
+        ...h,
+        `<!-- qwen-triage:verify-verdict=${v} -->`,
+      ];
+      const verdicts = [
+        'passed:merge_ready',
+        'incomplete:cancelled',
+        'incomplete:infra_error',
+        'incomplete:skipped',
+        'incomplete:skipped',
+        'incomplete:unavailable',
+        'incomplete:unavailable',
+        'failed:flaky',
+        'failed:build_failed',
+        'incomplete:infra_error',
+        'failed:flaky',
+        'failed:flaky',
+        'failed:flaky',
+        'failed:flaky',
+        'passed:merge_ready',
+      ];
       variants.forEach(([shown, header, env], i) => {
         // NO_REPORT is declared per row, never derived from the expected
         // header: deriving the input from the expectation lets a wrong
@@ -12281,7 +12302,9 @@ describe('qwen-triage verify publish fidelity', () => {
           ...env,
         });
         expect(body).toContain(shown);
-        expect(body.split('\n\n')[0].split('\n')).toEqual(header);
+        expect(body.split('\n\n')[0].split('\n')).toEqual(
+          withV(header, verdicts[i]),
+        );
       });
       // The pinned head travels as a header marker, ahead of the
       // substantive marker the branch appends: the next round's deepen
@@ -12295,11 +12318,9 @@ describe('qwen-triage verify publish fidelity', () => {
         AGENT_VERDICT: 'merge-ready',
         VERIFY_HEAD_OID: oid,
       });
-      expect(withHead.split('\n\n')[0].split('\n')).toEqual([
-        ...weak,
-        headMark,
-        substantive,
-      ]);
+      expect(withHead.split('\n\n')[0].split('\n')).toEqual(
+        withV([...weak, headMark, substantive], 'passed:merge_ready'),
+      );
       const flakyWithHead = render(dir, {
         NAME: 'hdr-head-flaky',
         GITHUB_RUN_ID: '41',
@@ -12307,11 +12328,9 @@ describe('qwen-triage verify publish fidelity', () => {
         FLAKE_VERDICT: 'flaky',
         VERIFY_HEAD_OID: oid,
       });
-      expect(flakyWithHead.split('\n\n')[0].split('\n')).toEqual([
-        ...flakyWeak,
-        headMark,
-        substantive,
-      ]);
+      expect(flakyWithHead.split('\n\n')[0].split('\n')).toEqual(
+        withV([...flakyWeak, headMark, substantive], 'failed:flaky'),
+      );
       // Empty or malformed: no marker. A cancelled job's outputs come
       // through empty, and a stray value must not reach the comment.
       ['', 'XYZ', oid.slice(0, 39), `${oid}0`, 'g'.repeat(40)].forEach(
@@ -12322,7 +12341,9 @@ describe('qwen-triage verify publish fidelity', () => {
             AGENT_VERDICT: 'merge-ready',
             VERIFY_HEAD_OID: bad,
           });
-          expect(body.split('\n\n')[0].split('\n')).toEqual(strong);
+          expect(body.split('\n\n')[0].split('\n')).toEqual(
+            withV(strong, 'passed:merge_ready'),
+          );
         },
       );
       // A run whose artifact holds no report has no findings to keep.
@@ -12332,13 +12353,17 @@ describe('qwen-triage verify publish fidelity', () => {
         GITHUB_RUN_ID: '41',
       });
       expect(reportless).toContain('No report.md was found');
-      expect(reportless.split('\n\n')[0].split('\n')).toEqual(weak);
+      expect(reportless.split('\n\n')[0].split('\n')).toEqual(
+        withV(weak, 'inconclusive:inconclusive'),
+      );
       const flakyReportless = render(dir, {
         NAME: 'hdr-noreport-flaky',
         GITHUB_RUN_ID: '41',
         FLAKE_VERDICT: 'flaky',
       });
-      expect(flakyReportless.split('\n\n')[0].split('\n')).toEqual(flakyWeak);
+      expect(flakyReportless.split('\n\n')[0].split('\n')).toEqual(
+        withV(flakyWeak, 'failed:flaky'),
+      );
 
       // Written once, before the branches, which only append: a new branch
       // cannot open its body without it.
@@ -15077,7 +15102,7 @@ describe('qwen-triage verify round-3 hardening', () => {
     // finding-bearing with no report), but it must be mutually exclusive
     // with the header probe or the header carries the marker twice.
     expect(publish).toMatch(
-      /if \[ -z "\$ROUND_REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'\s+fi\s+printf '\\n'/,
+      /if \[ -z "\$ROUND_REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'\s+fi\s+emit_verdict failed:build_failed/,
     );
     // R2-4: one round selection, one verdict reader, one tally rule, one
     // artifact check. These are duplications, not behaviour differences, so

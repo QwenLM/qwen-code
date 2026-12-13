@@ -322,6 +322,11 @@ process.exit(0);
       // R1-4: it must DROP the running marker and KEEP the run marker.
       const body = ok.patches[0].body;
       expect(body).not.toContain('verify-state=running');
+      expect(body.split('\n\n')[0].split('\n')).toEqual([
+        '<!-- qwen-triage:verify -->',
+        '<!-- qwen-triage:verify-run=3001 -->',
+        '<!-- qwen-triage:verify-verdict=incomplete:cancelled -->',
+      ]);
       expect(body).toContain('<!-- qwen-triage:verify-run=3001 -->');
       expect(body).toContain(
         '[workflow run](https://github.com/QwenLM/qwen-code/actions/runs/3001)',
