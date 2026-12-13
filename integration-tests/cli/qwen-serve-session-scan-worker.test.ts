@@ -36,8 +36,10 @@ const SESSIONS_PER_WORKSPACE = 24;
 // The CPU witness compares whole 10 ms scheduler ticks. With one record per
 // transcript a cold burst can land inside a single tick — measured 0 delta in 3
 // of 10 rounds on a two-thread pool — so the assertion would be a coin flip.
-// Padding each transcript keeps the row count and every derived field identical
-// while giving the scan enough work to clear the tick floor with margin.
+// Padding gives the scan enough work to clear the tick floor with margin. Row
+// counts, titles and the pinned sidecar row are unchanged; `lastUserPromptAt`
+// does move, because it is taken from the last eligible user record in file
+// order, so the padded stamps must strictly increase after the seed record.
 const RECORDS_PER_SESSION = 64;
 
 interface Fixture {
@@ -83,7 +85,9 @@ function seedWorkspace(
         JSON.stringify({
           ...record,
           uuid: `u-${tag}-${i}-${j}`,
-          timestamp: `2026-12-12T0${i % 10}:${String(j % 60).padStart(2, '0')}:00.000Z`,
+          timestamp: new Date(
+            Date.UTC(2026, 11, 12, i % 10, 10 + j),
+          ).toISOString(),
           message: {
             role: 'user',
             parts: [{ text: `worker rig ${tag} ${i} turn ${j}` }],
@@ -163,6 +167,8 @@ function buildFixture(): Fixture {
   };
 }
 
+const hasProcfs = process.platform === 'linux';
+
 /**
  * Whole-process CPU ticks (utime+stime) of a live worker. procfs is Linux-only:
  * macOS is POSIX but has no `/proc`, and its `ps -o time=` resolves to whole
@@ -182,8 +188,6 @@ function buildFixture(): Fixture {
  * RECORDS_PER_SESSION): the work has to clear a tick, not the counter have to
  * get finer.
  */
-const hasProcfs = process.platform === 'linux';
-
 function workerCpuTicks(pid: number): number {
   const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
   const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
@@ -462,7 +466,7 @@ describe.skipIf(
   });
 });
 
-describe.skipIf(process.platform !== 'linux')(
+describe.skipIf(!hasProcfs)(
   'worker CPU counter covers the whole thread group',
   () => {
     // The scan runs on pool threads, and `thread::scope` fan-out threads exit
