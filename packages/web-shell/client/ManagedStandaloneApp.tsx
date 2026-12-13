@@ -8,6 +8,7 @@ import {
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './ManagedAgentWebShell';
+import { ManagedGatewayContext } from './components/managed/ManagedStandaloneSidebar';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import type { WebShellLanguage } from './i18n';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
@@ -147,11 +148,13 @@ export function ManagedStandaloneApp({
   }
   if (state.gatewayOptions) {
     return (
-      <ManagedGatewaySurface
-        options={state.gatewayOptions}
-        enableDeploymentUpgrade={state.enableDeploymentUpgrade}
-        language={language}
-      />
+      <ManagedGatewayContext.Provider value>
+        <ManagedGatewaySurface
+          options={state.gatewayOptions}
+          enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+          language={language}
+        />
+      </ManagedGatewayContext.Provider>
     );
   }
   if (!state.provider) {
