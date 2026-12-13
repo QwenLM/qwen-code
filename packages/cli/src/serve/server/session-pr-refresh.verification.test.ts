@@ -394,4 +394,179 @@ describe('session-pr-refresh verification and excerpt projection', () => {
       (await readSessionPrs(prPath))?.[0]?.activity?.verification,
     ).toBeUndefined();
   });
+
+  it('restores a lost verdict and keeps the fresher verification.updatedAt at equal comment stamps (R2-3)', async () => {
+    const { runtime, watchDir, prPath } =
+      await seedSession('verif-equal-stamp');
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          PR_NUMBER,
+          {
+            url: PR_URL,
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-13T02:00:00.000Z',
+              commentsObservedAt: '2026-12-13T02:00:00.000Z',
+              headSha: HEAD_A,
+              checks: 'passing',
+              verification: VERIFICATION,
+            },
+          },
+        ],
+      ]),
+    );
+    githubMocks.fetchGitHubPullRequestIssues.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map(),
+    });
+
+    const sweep = (nowIso: string) =>
+      refreshWorkspaceSessionPrStates(
+        runtime,
+        async () => ({ kind: 'ok', pullRequests: [] }),
+        {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts: new Set(['github.com']),
+          },
+          now: () => Date.parse(nowIso),
+        },
+      );
+    // A newer detail observation at the SAME comment stamp: the steady state
+    // under a comment-read failure that never advanced commentsObservedAt.
+    const writeEqualStamp = (verification?: SessionPrVerification) =>
+      writePrWatchState(watchDir, WATCH_IDENTITY, {
+        pr: WATCH_IDENTITY,
+        state: 'open',
+        observedAt: '2026-12-13T02:05:00.000Z',
+        detailObservedAt: '2026-12-13T02:05:00.000Z',
+        commentsObservedAt: '2026-12-13T02:00:00.000Z',
+        headSha: HEAD_A,
+        checks: 'passing',
+        ...(verification ? { verification } : {}),
+      });
+
+    // Arm 1: the snapshot lost `verification` entirely — the sidecar's fresh
+    // failure must survive instead of being deleted and written back.
+    await writeEqualStamp();
+    await sweep('2026-12-13T02:06:00.000Z');
+    expect((await readSessionPrs(prPath))?.[0]?.activity?.verification).toEqual(
+      VERIFICATION,
+    );
+
+    // Arm 2: the snapshot carries an OLDER verdict — the fresher one wins.
+    const olderVerdict: SessionPrVerification = {
+      status: 'passed',
+      reason: 'merge_ready',
+      headSha: HEAD_A,
+      updatedAt: '2026-12-13T01:30:00.000Z',
+      commentId: 'IC_older_pass',
+    };
+    await writeEqualStamp(olderVerdict);
+    await sweep('2026-12-13T02:07:00.000Z');
+    expect((await readSessionPrs(prPath))?.[0]?.activity?.verification).toEqual(
+      VERIFICATION,
+    );
+
+    // Arm 3 (direction control): a strictly fresher verdict at the same comment
+    // stamp does win, so the guard is not an unconditional keep.
+    const fresherVerdict: SessionPrVerification = {
+      status: 'passed',
+      reason: 'merge_ready',
+      headSha: HEAD_A,
+      updatedAt: '2026-12-13T02:30:00.000Z',
+      commentId: 'IC_fresher_pass',
+    };
+    await writeEqualStamp(fresherVerdict);
+    await sweep('2026-12-13T02:31:00.000Z');
+    expect((await readSessionPrs(prPath))?.[0]?.activity?.verification).toEqual(
+      fresherVerdict,
+    );
+  });
+
+  it('restores the sidecar approver list under an older watch comment stamp (R2-6)', async () => {
+    const { runtime, watchDir, prPath } = await seedSession('verif-approvers');
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          PR_NUMBER,
+          {
+            url: PR_URL,
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-13T02:10:00.000Z',
+              commentsObservedAt: '2026-12-13T02:10:00.000Z',
+              headSha: HEAD_A,
+              checks: 'passing',
+              approvedBy: ['alice', 'bob'],
+              approvedByTotal: 2,
+              verification: VERIFICATION,
+            },
+          },
+        ],
+      ]),
+    );
+    githubMocks.fetchGitHubPullRequestIssues.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map(),
+    });
+
+    const sweep = (nowIso: string) =>
+      refreshWorkspaceSessionPrStates(
+        runtime,
+        async () => ({ kind: 'ok', pullRequests: [] }),
+        {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts: new Set(['github.com']),
+          },
+          now: () => Date.parse(nowIso),
+        },
+      );
+
+    // A runtime watch-dir switch leaves an older comment snapshot that carried
+    // a partial approver list forward; it must not republish under the
+    // sidecar's fresher stamp.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-13T02:15:00.000Z',
+      detailObservedAt: '2026-12-13T02:15:00.000Z',
+      commentsObservedAt: '2026-12-13T01:05:00.000Z',
+      headSha: HEAD_A,
+      checks: 'passing',
+      approvedBy: ['alice'],
+      approvedByTotal: 1,
+    });
+    await sweep('2026-12-13T02:16:00.000Z');
+    const restored = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(restored?.approvedBy).toEqual(['alice', 'bob']);
+    expect(restored?.approvedByTotal).toBe(2);
+    expect(restored?.commentsObservedAt).toBe('2026-12-13T02:10:00.000Z');
+    expect(restored?.verification).toEqual(VERIFICATION);
+
+    // Direction control: a strictly newer comment observation does publish its
+    // own approver list, so the restore is keyed on the stamp.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-13T02:20:00.000Z',
+      detailObservedAt: '2026-12-13T02:20:00.000Z',
+      commentsObservedAt: '2026-12-13T02:20:00.000Z',
+      headSha: HEAD_A,
+      checks: 'passing',
+      approvedBy: ['alice'],
+      approvedByTotal: 1,
+    });
+    await sweep('2026-12-13T02:21:00.000Z');
+    const newer = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(newer?.approvedBy).toEqual(['alice']);
+    expect(newer?.approvedByTotal).toBe(1);
+    expect(newer?.commentsObservedAt).toBe('2026-12-13T02:20:00.000Z');
+  });
 });

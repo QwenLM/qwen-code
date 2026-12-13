@@ -589,6 +589,16 @@ async function watchProjectionForBinding(
             watchCommentsAt < sidecarCommentsAt);
         if (watchHasOlderComments) {
           activity.commentsObservedAt = previousActivity.commentsObservedAt;
+          if (previousActivity.approvedBy !== undefined) {
+            activity.approvedBy = [...previousActivity.approvedBy];
+          } else {
+            delete activity.approvedBy;
+          }
+          if (previousActivity.approvedByTotal !== undefined) {
+            activity.approvedByTotal = previousActivity.approvedByTotal;
+          } else {
+            delete activity.approvedByTotal;
+          }
           if (previousActivity.latestComment !== undefined) {
             activity.latestComment = { ...previousActivity.latestComment };
           } else {

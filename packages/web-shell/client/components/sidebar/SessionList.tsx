@@ -87,41 +87,45 @@ export function SessionList({
       return;
 
     cancelAll();
-    const origin = list.getBoundingClientRect().top;
+    const listRect = list.getBoundingClientRect();
+    if (rows.length > 0 && listRect.height === 0) {
+      previous.current.clear();
+      return;
+    }
+    const origin = listRect.top;
     const after: Positions = new Map();
     for (const row of rows)
       after.set(row, row.getBoundingClientRect().top - origin);
     previous.current = after;
     for (const { row, delta, promoted } of sessionMoves(before, after)) {
-      if (Math.abs(delta) <= 320) {
-        row.dataset.sessionReorder = promoted ? 'promoted' : 'moving';
-        const animation = row.animate(
-          [{ transform: `translateY(${delta}px)` }, { transform: 'none' }],
-          { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
-        );
-        let active = true;
-        const clear = () => {
-          if (!active) return;
-          active = false;
-          delete row.dataset.sessionReorder;
-        };
-        animation.onfinish = clear;
-        animation.oncancel = clear;
-        cleanups.current.push(() => {
-          animation.onfinish = null;
-          animation.oncancel = null;
-          animation.cancel();
-          clear();
-        });
-      }
+      const offset = Math.sign(delta) * Math.min(Math.abs(delta), 320);
+      row.dataset.sessionReorder = promoted ? 'promoted' : 'moving';
+      const glide = row.animate(
+        [{ transform: `translateY(${offset}px)` }, { transform: 'none' }],
+        { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+      );
+      let active = true;
+      const clear = () => {
+        if (!active) return;
+        active = false;
+        delete row.dataset.sessionReorder;
+      };
+      glide.onfinish = clear;
+      glide.oncancel = clear;
+      cleanups.current.push(() => {
+        glide.onfinish = null;
+        glide.oncancel = null;
+        glide.cancel();
+        clear();
+      });
       if (promoted && !Number(row.dataset.sessionTreeDepth)) {
         const animation = row.animate(
           [
             {
               boxShadow:
-                'inset 0 0 0 1px color-mix(in srgb, var(--primary) 30%, transparent)',
+                'inset 0 0 0 999px color-mix(in srgb, var(--primary) 10%, transparent)',
             },
-            { boxShadow: 'none' },
+            { boxShadow: 'inset 0 0 0 999px transparent' },
           ],
           { duration: 700, easing: 'ease-out' },
         );

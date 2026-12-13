@@ -730,4 +730,10 @@ describe('detailed row branch badge truncation', () => {
     );
     expect(rtl.get('text-align')).toBe('start');
   });
+
+  it('keeps breathing room between a filled badge and the time', () => {
+    expect(
+      declsOf('.detailedRow .sessionWorktreeBadge').get('margin-inline-end'),
+    ).toBe('3px');
+  });
 });

@@ -5455,6 +5455,14 @@ export const ChatEditor = memo(
               <div
                 className={styles.mobileEditingActions}
                 data-web-shell-mobile-editing-actions
+                data-idle={
+                  !welcomeComposer &&
+                  !mobileFocused &&
+                  !mobileContextRowVisible &&
+                  !isRunning &&
+                  !mobileFollowupSuggestion &&
+                  core.mobileComposer.value === ''
+                }
                 data-mobile-layout={mobileLayoutTier}
               >
                 {mobileContextRowVisible && (

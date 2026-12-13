@@ -73,11 +73,12 @@ export interface SessionPrVerification {
 
 - **`extractCommentExcerpt(rawBody)`**：
   - 先以线性扫描跳过前导 HTML 注释（`<!-- ... -->`）与前导折叠 `<details>` 块，再截取有界前缀（`4,096` UTF-16 码元）交由 `marked` 的 CommonMark `Lexer` 解析，确保行内代码中提及 `<details>` 或 `<!--` 时原样保留，且恶意 65 KB 括号/反引号输入在毫秒级完成。
-  - 完全隔离折叠 `<details>` 正文；若块外无正文，**仅**回退提取显式 `<summary>` 文本（无 `<summary>` 时返回 `undefined`，绝不泄漏作者折叠的隐藏内容）。
+  - 在三个层面完全隔离折叠 `<details>` 正文——前导源码预扫描、块级 HTML token 与行内 HTML token——并在剥离 HTML 注释后的源码上统计深度，使注释内或反引号/波浪号围栏内的 `</details>` 无法重新打开折叠正文。若块外无正文，**仅**回退提取显式 `<summary>` 文本（无 `<summary>` 时返回 `undefined`，绝不泄漏作者折叠的隐藏内容）。
+  - 剔除 `<script>`/`<style>` 内容：先移除闭合块，再把剩余未闭合的开标签丢弃至该 HTML 块末尾，确保 `<div><script>var x=1` 这类内嵌标记不会进入摘录。
   - 剥离 Markdown 链接、图片、标题、引用块（含引用块内的围栏代码）、列表与强调格式噪声；在 `sanitizeBoundedText(line, 160)` **之前**执行单趟命名与数字 HTML 实体解码，确保 `&#7;`、`&#x202e;` 等数字实体被清洗剔除而不会绕过 sidecar 校验。
 - **`parseSandboxedVerificationFromComments(comments)`**：
   - 逆序扫描窗口内 PR 顶层评论（`comments(last: 15)`，最新优先）。
-  - 严格校验评论发布者白名单（`qwen-code-review-bot`、`qwen-code-review-bot[bot]`、`github-actions`、`github-actions[bot]`，忽略大小写），对 `author: null` 或任意非可信用户 fail-closed，杜绝普通 PR 评论者伪造或覆盖验证结论。
+  - 严格校验评论发布者白名单（`qwen-code-review-bot`、`qwen-code-review-bot[bot]`、`github-actions`、`github-actions[bot]`，忽略大小写），对 `author: null` 或任意非可信用户 fail-closed，杜绝普通 PR 评论者伪造或覆盖验证结论。带标记但发布者不可信时输出一条有界 `debugLogger.warn`（仅记录净化后的 login），使「发布身份轮换」与「从未发布验证」可区分。
   - **仅读取正文第 0 行开始的连续单行 `<!-- ... -->` 注释头**，遇到首个非注释行即终止，从结构上免疫正文引用、代码块和展开验证报告中的伪造标记。
   - 判定优先级：
     1. `<!-- qwen-triage:verify-state=running -->` -> `status: 'running'`。
@@ -95,8 +96,8 @@ export interface SessionPrVerification {
 - **`packages/cli/src/serve/server/pr-watch-store.ts`**、**`pr-watch-observation.ts`**、**`session-pr-refresh.ts`**：
   - 复用 core 校验器持久化并读取 `verification` 与 `latestComment.excerpt`。
   - 区分「评论查询成功但无验证评论」（`verification: null`，权威清除旧 `verification`）与「评论查询失败或未执行」（`verification: undefined`，保留上一份快照）。
-  - 在 `watchProjectionForBinding` 实施双向新鲜度守卫：当 watch 快照的 `commentsObservedAt` 缺失或严格早于 sidecar 时，整体保留 sidecar 的评论切片（`commentsObservedAt`、`latestComment`、`verification`、`unresolvedReviewThreads`），防止旧快照覆盖更新鲜的结论，也防止连续失败轮次用回退后的时间戳自证新鲜度而误删结论；仅在严格更新的 `commentsObservedAt` 下才允许清除。
-- **Bridge、SDK 与 OpenAPI**：同步 `packages/acp-bridge/src/bridgeTypes.ts`、`packages/sdk-typescript/src/daemon/session-pr-types.ts`、`packages/sdk-typescript/src/daemon/session-pr.ts`（由联合类型派生的运行时守卫并由跨包 Core ↔ SDK 一致性测试钉住）、`docs/developers/daemon-rest-api.openapi.json` 及 `packages/cli/src/serve/rest-integration-docs-contract.catalog.test.ts`。
+  - 在 `watchProjectionForBinding` 实施双向新鲜度守卫：当 watch 快照的 `commentsObservedAt` 缺失或严格早于 sidecar 时，整体保留 sidecar 由评论派生的切片（`commentsObservedAt`、`latestComment`、`verification`、`approvedBy`/`approvedByTotal`、`unresolvedReviewThreads`），防止旧快照覆盖更新鲜的结论、防止连续失败轮次用回退后的时间戳自证新鲜度而误删结论，也防止沿用的批准人列表挂在 sidecar 更新鲜的时间戳下发布；仅在严格更新的 `commentsObservedAt` 下才允许清除。时间戳相等时，丢失 `verification` 的快照恢复 sidecar 的结论，且 `verification.updatedAt` 更新鲜者胜出。
+- **Bridge、SDK 与 OpenAPI**：同步 `packages/acp-bridge/src/bridgeTypes.ts`、`packages/sdk-typescript/src/daemon/session-pr-types.ts` 与 `packages/sdk-protocol/src/session-pr.ts`（纯守卫的中立归属，由 `packages/sdk-typescript/src/daemon/session-pr.ts` 再导出；由联合类型派生的运行时守卫并由跨包 Core ↔ SDK 一致性测试钉住）、`docs/developers/daemon-rest-api.openapi.json` 及 `packages/cli/src/serve/rest-integration-docs-contract.catalog.test.ts`。
 
 ### 4. Web Shell 状态合并与展示
 

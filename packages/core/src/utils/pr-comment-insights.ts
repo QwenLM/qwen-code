@@ -5,6 +5,9 @@
  */
 
 import { Lexer, type Token, type Tokens } from 'marked';
+import { createDebugLogger } from './debugLogger.js';
+
+const debugLogger = createDebugLogger('PR_COMMENT_INSIGHTS');
 
 export const SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH = 160;
 export const SESSION_PR_VERIFICATION_ASSERTION_MAX = 100_000;
@@ -238,7 +241,9 @@ function collectSummaries(html: string, summaryFallbacks: string[]): void {
 }
 
 const SCRIPT_OR_STYLE_BLOCK_RE = /<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
-const LEADING_SCRIPT_OR_STYLE_RE = /^\s*<(?:script|style)\b/i;
+// Applied after the closed blocks are gone, so any remaining opener runs to the
+// end of the block — exactly where an HTML parser would stop looking for text.
+const UNTERMINATED_SCRIPT_OR_STYLE_RE = /<(?:script|style)\b[\s\S]*$/i;
 
 function findDetailsBlockEnd(rawBody: string, start: number): number {
   let depth = 0;
@@ -250,12 +255,13 @@ function findDetailsBlockEnd(rawBody: string, start: number): number {
       i = end + 3;
       continue;
     }
-    if (rawBody[i] === '`') {
+    const fenceChar = rawBody[i];
+    if (fenceChar === '`' || fenceChar === '~') {
       let ticks = 0;
-      while (i + ticks < rawBody.length && rawBody[i + ticks] === '`') {
+      while (i + ticks < rawBody.length && rawBody[i + ticks] === fenceChar) {
         ticks += 1;
       }
-      const fence = '`'.repeat(ticks);
+      const fence = fenceChar.repeat(ticks);
       const searchEnd =
         ticks >= 3 ? rawBody.length : Math.min(rawBody.length, i + ticks + 512);
       const close = rawBody.indexOf(fence, i + ticks);
@@ -343,14 +349,60 @@ function finalizeCandidateLine(raw: string): string | undefined {
   return undefined;
 }
 
-function extractInlineTokensText(tokens: readonly Token[]): string {
+interface DetailsScanState {
+  detailsDepth: number;
+  /** Raw source of the collapsed region currently open, for summary fallback. */
+  detailsRaw: string[];
+}
+
+interface InlineDetailsContext {
+  state: DetailsScanState;
+  summaryFallbacks: string[];
+}
+
+function extractInlineTokensText(
+  tokens: readonly Token[],
+  details?: InlineDetailsContext,
+): string {
   let out = '';
   for (const token of tokens) {
+    if (details) {
+      const { state, summaryFallbacks } = details;
+      const insideBefore = state.detailsDepth > 0;
+      if (insideBefore) {
+        state.detailsRaw.push((token as { raw?: string }).raw ?? '');
+      }
+      if (token.type === 'html') {
+        const htmlRaw = (token as Tokens.HTML).raw;
+        const depthSource = stripHtmlCommentsLinear(htmlRaw);
+        let sawDetailsTag = false;
+        DETAILS_TAG_RE.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = DETAILS_TAG_RE.exec(depthSource)) !== null) {
+          sawDetailsTag = true;
+          if (match[1] === '/') {
+            state.detailsDepth = Math.max(0, state.detailsDepth - 1);
+          } else {
+            state.detailsDepth += 1;
+          }
+        }
+        if (insideBefore || sawDetailsTag) {
+          if (!insideBefore) state.detailsRaw.push(htmlRaw);
+          if (state.detailsDepth === 0) {
+            collectSummaries(state.detailsRaw.join(''), summaryFallbacks);
+            state.detailsRaw.length = 0;
+          }
+          continue;
+        }
+      } else if (insideBefore) {
+        continue;
+      }
+    }
     switch (token.type) {
       case 'text': {
         const textToken = token as Tokens.Text;
         if (textToken.tokens && textToken.tokens.length > 0) {
-          out += extractInlineTokensText(textToken.tokens);
+          out += extractInlineTokensText(textToken.tokens, details);
         } else {
           out += decodeHtmlEntities(textToken.text);
         }
@@ -369,7 +421,7 @@ function extractInlineTokensText(tokens: readonly Token[]): string {
       case 'link': {
         const container = token as { tokens?: Token[]; text?: string };
         if (container.tokens && container.tokens.length > 0) {
-          out += extractInlineTokensText(container.tokens);
+          out += extractInlineTokensText(container.tokens, details);
         } else if (typeof container.text === 'string') {
           out += decodeHtmlEntities(container.text);
         }
@@ -378,7 +430,7 @@ function extractInlineTokensText(tokens: readonly Token[]): string {
       case 'image': {
         const img = token as Tokens.Image;
         if (img.tokens && img.tokens.length > 0) {
-          out += extractInlineTokensText(img.tokens);
+          out += extractInlineTokensText(img.tokens, details);
         } else if (img.text) {
           out += decodeHtmlEntities(img.text);
         }
@@ -405,16 +457,19 @@ function extractInlineTokensText(tokens: readonly Token[]): string {
 function extractFirstLineFromBlockTokens(
   tokens: readonly Token[],
   summaryFallbacks: string[],
-  state: { detailsDepth: number },
+  state: DetailsScanState,
 ): string | undefined {
   for (const token of tokens) {
     if (token.type === 'html') {
       const raw = (token as Tokens.HTML).raw;
       const hadDetails = state.detailsDepth > 0;
       let sawDetailsTag = false;
+      // A `</details>` inside an HTML comment is not a closer; counting it
+      // would reopen the collapsed body to the excerpt.
+      const depthSource = stripHtmlCommentsLinear(raw);
       DETAILS_TAG_RE.lastIndex = 0;
       let match: RegExpExecArray | null;
-      while ((match = DETAILS_TAG_RE.exec(raw)) !== null) {
+      while ((match = DETAILS_TAG_RE.exec(depthSource)) !== null) {
         sawDetailsTag = true;
         if (match[1] === '/') {
           state.detailsDepth = Math.max(0, state.detailsDepth - 1);
@@ -426,12 +481,10 @@ function extractFirstLineFromBlockTokens(
         collectSummaries(raw, summaryFallbacks);
         continue;
       }
-      if (LEADING_SCRIPT_OR_STYLE_RE.test(raw)) {
-        continue;
-      }
       const cleanedHtml = decodeHtmlEntities(
         stripHtmlCommentsLinear(raw)
           .replace(SCRIPT_OR_STYLE_BLOCK_RE, '')
+          .replace(UNTERMINATED_SCRIPT_OR_STYLE_RE, '')
           .replace(BR_TAG_RE, '\n')
           .replace(KNOWN_HTML_TAG_RE, ''),
       );
@@ -454,7 +507,7 @@ function extractFirstLineFromBlockTokens(
         const block = token as Tokens.Paragraph | Tokens.Heading;
         const text =
           block.tokens && block.tokens.length > 0
-            ? extractInlineTokensText(block.tokens)
+            ? extractInlineTokensText(block.tokens, { state, summaryFallbacks })
             : decodeHtmlEntities(block.text);
         const line = finalizeCandidateLine(text);
         if (line !== undefined) return line;
@@ -464,7 +517,10 @@ function extractFirstLineFromBlockTokens(
         const textToken = token as Tokens.Text;
         const text =
           textToken.tokens && textToken.tokens.length > 0
-            ? extractInlineTokensText(textToken.tokens)
+            ? extractInlineTokensText(textToken.tokens, {
+                state,
+                summaryFallbacks,
+              })
             : decodeHtmlEntities(textToken.text);
         const line = finalizeCandidateLine(text);
         if (line !== undefined) return line;
@@ -500,7 +556,12 @@ function extractFirstLineFromBlockTokens(
       case 'table': {
         const table = token as Tokens.Table;
         const headerLine = table.header
-          .map((cell) => extractInlineTokensText(cell.tokens).trim())
+          .map((cell) =>
+            extractInlineTokensText(cell.tokens, {
+              state,
+              summaryFallbacks,
+            }).trim(),
+          )
           .filter(Boolean)
           .join(' | ');
         const line = finalizeCandidateLine(headerLine);
@@ -533,6 +594,7 @@ export function extractCommentExcerpt(rawBody: string): string | undefined {
     const tokens = Lexer.lex(bounded);
     const primary = extractFirstLineFromBlockTokens(tokens, summaryFallbacks, {
       detailsDepth: 0,
+      detailsRaw: [],
     });
     if (primary !== undefined) {
       return primary;
@@ -724,10 +786,25 @@ export function parseSandboxedVerificationFromComments(
   for (let i = comments.length - 1; i >= 0; i -= 1) {
     const comment = comments[i];
     if (!comment || typeof comment.body !== 'string') continue;
-    if (!extractTrustedAuthorLogin(comment.author)) continue;
 
     const { markers, bodyAfterHeader } = extractLeadingHeader(comment.body);
     if (!markers.includes(VERIFY_MARKER)) continue;
+
+    // Fail closed, but leave a trace: a rotated publishing identity otherwise
+    // looks exactly like "no verification was ever posted".
+    if (!extractTrustedAuthorLogin(comment.author)) {
+      const login =
+        comment.author !== null &&
+        typeof comment.author === 'object' &&
+        !Array.isArray(comment.author)
+          ? (comment.author as Record<string, unknown>)['login']
+          : undefined;
+      debugLogger.warn(
+        'Ignoring qwen-triage:verify comment from untrusted publisher',
+        typeof login === 'string' ? sanitizeBoundedText(login, 100) : '(none)',
+      );
+      continue;
+    }
 
     const updatedAt = isValidTimestamp(comment.updatedAt)
       ? comment.updatedAt

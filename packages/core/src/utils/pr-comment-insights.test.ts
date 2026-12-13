@@ -4,11 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
 import {
   extractCommentExcerpt,
   parseSandboxedVerificationFromComments,
 } from './pr-comment-insights.js';
+
+const { warnSpy } = vi.hoisted(() => ({ warnSpy: vi.fn() }));
+
+vi.mock('./debugLogger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      return { ...logger, warn: warnSpy };
+    },
+  };
+});
 
 const HEAD_A = 'a'.repeat(40);
 const HEAD_B = 'b'.repeat(40);
@@ -148,7 +162,7 @@ describe('extractCommentExcerpt', () => {
 
     expect(bracketResult).toBe('['.repeat(160));
     expect(backtickResult?.length).toBe(160);
-    expect(elapsedMs).toBeLessThan(500);
+    expectWithinLatencyBudget(elapsedMs, 500, { poolMultiplier: 20 });
   });
 
   it('preserves underscores inside identifiers and skips dividers, fences, and empty images', () => {
@@ -169,6 +183,87 @@ describe('extractCommentExcerpt', () => {
       extractCommentExcerpt('<!-- only marker -->\n   \n---'),
     ).toBeUndefined();
     expect(extractCommentExcerpt('\u200b\u202e\u0007')).toBeUndefined();
+  });
+
+  it('never lets a commented-out or fenced </details> reopen a collapsed body', () => {
+    // R2-1a: the closer inside an HTML comment is not a closer.
+    const commentedCloser = [
+      '---',
+      '',
+      '<details>',
+      '<summary>Logs</summary>',
+      '',
+      '<!-- </details> -->',
+      'Hidden log line',
+      '</details>',
+      '',
+      'Visible reply',
+    ].join('\n');
+    expect(extractCommentExcerpt(commentedCloser)).toBe('Visible reply');
+    expect(
+      extractCommentExcerpt(commentedCloser.replace('\n\nVisible reply', '')),
+    ).toBe('Logs');
+
+    // R2-1b: a tilde fence hides a closer just like a backtick fence does.
+    for (const fence of ['~~~', '```']) {
+      const fencedCloser = [
+        '<details>',
+        '<summary>Logs</summary>',
+        '',
+        fence,
+        '</details>',
+        fence,
+        'secret body',
+        '</details>',
+        '',
+        'Visible reply',
+      ].join('\n');
+      expect(extractCommentExcerpt(fencedCloser)).toBe('Visible reply');
+      expect(
+        extractCommentExcerpt(fencedCloser.replace('\n\nVisible reply', '')),
+      ).toBe('Logs');
+    }
+  });
+
+  it('excludes inline <details> bodies and still offers their summary as fallback', () => {
+    // R2-1c: inline html tokens must move the same depth state.
+    expect(
+      extractCommentExcerpt(
+        'Fix this <details> Logs secret stack</details> please',
+      ),
+    ).toBe('Fix this please');
+    expect(
+      extractCommentExcerpt(
+        'Fix this <details><summary>Logs</summary>secret stack</details> please',
+      ),
+    ).toBe('Fix this please');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary>Logs</summary>secret stack</details>',
+      ),
+    ).toBe('Logs');
+    expect(
+      extractCommentExcerpt('<details>secret stack</details>'),
+    ).toBeUndefined();
+  });
+
+  it('drops unterminated script/style openers embedded in an HTML block', () => {
+    // R2-8: only closed blocks were stripped before, leaking raw markup.
+    expect(extractCommentExcerpt('<div><script>var x=1')).toBeUndefined();
+    expect(extractCommentExcerpt('<div><style>.a{color:red}')).toBeUndefined();
+    expect(
+      extractCommentExcerpt('<div><script>var x=1</div>Please review this'),
+    ).toBeUndefined();
+    expect(
+      extractCommentExcerpt(
+        '<div><script>var x=1</script>Please review this</div>',
+      ),
+    ).toBe('Please review this');
+    expect(
+      extractCommentExcerpt(
+        '<div><style>.a{color:red}</style>Please review this</div>',
+      ),
+    ).toBe('Please review this');
   });
 });
 
@@ -568,6 +663,121 @@ describe('parseSandboxedVerificationFromComments', () => {
       updatedAt: '2026-12-13T02:00:00Z',
       commentId: 'IC_new_head_cancelled',
     });
+  });
+
+  it('never returns a stranded running marker that sits behind an incomplete notice', () => {
+    // R2-4: without the non-running guard the header would show "running"
+    // forever for a run that was already cancelled.
+    const verdictComment = (
+      id: string,
+      createdAt: string,
+      marker: string,
+      head?: string,
+    ) => ({
+      id,
+      author: BOT_AUTHOR,
+      createdAt,
+      body: [
+        '<!-- qwen-triage:verify -->',
+        ...(head ? [`<!-- qwen-triage:verify-head=${head} -->`] : []),
+        marker,
+      ].join('\n'),
+    });
+
+    for (const head of [HEAD_A, undefined]) {
+      const result = parseSandboxedVerificationFromComments([
+        verdictComment(
+          'IC_passed',
+          '2026-12-13T01:00:00Z',
+          '<!-- qwen-triage:verify-verdict=passed:merge_ready -->',
+          head,
+        ),
+        verdictComment(
+          'IC_stranded_running',
+          '2026-12-13T02:00:00Z',
+          '<!-- qwen-triage:verify-state=running -->',
+          head,
+        ),
+        verdictComment(
+          'IC_cancelled',
+          '2026-12-13T03:00:00Z',
+          '<!-- qwen-triage:verify-verdict=incomplete:cancelled -->',
+          head,
+        ),
+      ]);
+      expect(result?.status).not.toBe('running');
+      expect(result).toEqual({
+        status: 'passed',
+        reason: 'merge_ready',
+        ...(head ? { headSha: head } : {}),
+        updatedAt: '2026-12-13T01:00:00Z',
+        commentId: 'IC_passed',
+      });
+    }
+  });
+
+  it('accepts case and [bot] variants of trusted publishers and warns once on untrusted ones', () => {
+    // R2-5: dropping toLowerCase() or a [bot] entry must not stay green, and a
+    // rotated identity must be distinguishable from "nothing was posted".
+    const body = [
+      '<!-- qwen-triage:verify -->',
+      '<!-- qwen-triage:verify-verdict=failed:build_failed -->',
+    ].join('\n');
+    const comment = (login: string | null) => ({
+      id: 'IC_variant',
+      author: login === null ? null : { login },
+      createdAt: '2026-12-13T01:00:00Z',
+      body,
+    });
+
+    for (const login of [
+      'Qwen-Code-Review-Bot',
+      'QWEN-CODE-REVIEW-BOT[BOT]',
+      'github-actions[bot]',
+      'GitHub-Actions',
+    ]) {
+      warnSpy.mockClear();
+      expect(
+        parseSandboxedVerificationFromComments([comment(login)])?.status,
+      ).toBe('failed');
+      expect(warnSpy).not.toHaveBeenCalled();
+    }
+
+    for (const login of [
+      'qwen-code-dev-bot',
+      'qwen-code-review-bot-evil',
+      'notqwen-code-review-bot',
+      'github-actions[bot]extra',
+      'Some-Random-User',
+    ]) {
+      warnSpy.mockClear();
+      expect(
+        parseSandboxedVerificationFromComments([comment(login)]),
+      ).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[1]).toBe(login);
+    }
+
+    warnSpy.mockClear();
+    expect(
+      parseSandboxedVerificationFromComments([comment(null)]),
+    ).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[1]).toBe('(none)');
+
+    // A comment without the marker must not warn, whoever posted it.
+    warnSpy.mockClear();
+    expect(
+      parseSandboxedVerificationFromComments([
+        {
+          id: 'IC_plain',
+          author: { login: 'random-user' },
+          createdAt: '2026-12-13T01:00:00Z',
+          body: 'Just a normal comment',
+        },
+      ]),
+    ).toBeUndefined();
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('ignores inconsistent assertion tallies and assertions smuggled inside details or unfolded reports', () => {

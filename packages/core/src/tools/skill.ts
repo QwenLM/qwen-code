@@ -55,6 +55,7 @@ import {
   searchSkillEntries,
   type AvailableSkillEntry,
 } from './skill-utils.js';
+import { isBundledAutofixPr } from './autofix-pr-grants.js';
 
 /**
  * Static description for the Skill tool. The live list of available skills is
@@ -98,6 +99,37 @@ const SKILL_RESTORE_BLOCK_REASONS = {
   inactive: 'its `paths:` activation has not fired',
   hidden: 'it is hidden from model invocation',
 } as const;
+
+/**
+ * What the model is told when it names the bundled /autofix-pr skill while
+ * this session holds no watch here. Both validation paths — the pinned-turn
+ * snapshot and the live listing — answer through `autofixPrInactiveHint`, so
+ * the way in is named the same way whichever path a turn takes. Where the
+ * skill cannot run at all (a shell sandbox, or cron off) `BundledSkillLoader`
+ * does not register `/autofix-pr` either, so name that blocker instead of
+ * pointing at an unregistered command.
+ */
+const AUTOFIX_PR_NO_WATCH_HINT =
+  'Skill "autofix-pr" is offered only while this session holds an ' +
+  '/autofix-pr watch. Start one with /autofix-pr <pr>, or resume one with ' +
+  '/autofix-pr resume <pr>.';
+
+const AUTOFIX_PR_CRON_DISABLED_HINT =
+  'Skill "autofix-pr" is unavailable while cron is disabled in this ' +
+  'session. Re-enable cron to use /autofix-pr.';
+
+// A shell sandbox turns cron off too, and neither lifts from inside the
+// session: naming cron there sends the model after a setting it cannot change.
+const AUTOFIX_PR_SANDBOX_HINT =
+  'Skill "autofix-pr" is unavailable in a session with ' +
+  'tools.executionSandbox enabled. Run /autofix-pr in a session without it.';
+
+function autofixPrInactiveHint(config: Config): string {
+  if (config.getShellExecutionSandbox()) return AUTOFIX_PR_SANDBOX_HINT;
+  return config.isCronEnabled()
+    ? AUTOFIX_PR_NO_WATCH_HINT
+    : AUTOFIX_PR_CRON_DISABLED_HINT;
+}
 
 function logSkillNotRestored(skill: SkillConfig, reason: string): void {
   // Emptiness, not truthiness: the parser assigns `{}` for an empty or
@@ -324,7 +356,9 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
           return `Skill "${params.skill}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
         }
         if (!this.skillManager.isSkillActive(skill)) {
-          return `Skill "${params.skill}" is gated by path-based activation (paths: frontmatter) and is not yet available. Access a file matching its paths patterns first to activate it.`;
+          return isBundledAutofixPr(skill)
+            ? autofixPrInactiveHint(this.config)
+            : `Skill "${params.skill}" is gated by path-based activation (paths: frontmatter) and is not yet available. Access a file matching its paths patterns first to activate it.`;
         }
         return null;
       }
@@ -336,6 +370,36 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         return null;
       }
       return `Skill "${params.skill}" not found.`;
+    }
+
+    const knownSkill = this.skillManager
+      .getCachedSkills()
+      ?.find((skill) => skill.name === params.skill);
+
+    // The bundled /autofix-pr skill is offered only while a watch exists, and
+    // that state changes without a SkillManager event: a durable task loads at
+    // startup, a `prepare` confirms a watch mid-turn, a stop or handover clears
+    // it. Evaluate it live before the cached `availableSkills` / command
+    // short-circuits, so neither a stale listing nor the bundled slash command
+    // can let a watch-free call past or refuse a newly-confirmed round.
+    // `isSkillEnabled` is what keeps a disabled skill out of this branch: it
+    // reads `skills.disabled` under both spellings of the name, so the
+    // disabled message below still answers a disabled skill.
+    if (
+      isBundledAutofixPr(knownSkill) &&
+      this.config.isSkillEnabled(knownSkill!)
+    ) {
+      if (
+        skillModelInvocationBlock(
+          this.config,
+          this.skillManager,
+          knownSkill!,
+          true,
+        ) === undefined
+      ) {
+        return null;
+      }
+      return autofixPrInactiveHint(this.config);
     }
 
     // Check file-based skills
@@ -362,9 +426,6 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // `fileBasedSkillNames` exclusion in `refreshSkills`, a disabled skill
     // no longer shadows a same-named non-skill command, and we don't want
     // this branch to block the legitimate command path.
-    const knownSkill = this.skillManager
-      .getCachedSkills()
-      ?.find((skill) => skill.name === params.skill);
     if (
       this.config.getDisabledSkillNames().has(params.skill.toLowerCase()) ||
       (knownSkill && !this.config.isSkillEnabled(knownSkill))
@@ -445,6 +506,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     }
     const knownSkills = this.skillManager.getCachedSkills() ?? [];
     const shadowedNames = new Set<string>([
+      ...knownSkills
+        .filter(
+          (skill) =>
+            !skill.disableModelInvocation && this.config.isSkillEnabled(skill),
+        )
+        .map((skill) => skill.name),
       ...this.availableSkills
         .filter((skill) => this.config.isSkillEnabled(skill))
         .map((skill) => skill.name),
