@@ -126,6 +126,8 @@
 
 这仍是轻量词法审计，不声称支持全部 Rust 语法。不支持的文档位置与折行 impl 声明会产生明确诊断。这些审计脚本变化不依赖新的 native 或 worker 行为：本次跟进没有改动 native `.rs` 或 vendored helper。
 
+后续边界回归将 Unicode 声明扩展到 field、variant 与待决函数，以及 macro path 和 alias。普通注释前缀后的文档也能正确归属；字符串字面量（包括多行 raw string）不再进入 canonical import 发现。相同九套脚本通过 **134** 项测试；四个定向变异分别复现 Unicode field/variant 丢失、pending 名字分裂、前缀文档丢失和虚构字符串 import。
+
 ## 后续工作
 
 - **#19608 阶段二（常驻 Daemon Worker）：** 在上述模块化能力底座之上增量叠加可选的常驻 Worker 模块（`src/worker.rs`），引入分帧 stdio/UDS IPC 与原生内存热缓存/索引驻留，并全程保留一次性 CLI 调用模式作为降级回退。

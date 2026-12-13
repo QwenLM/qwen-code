@@ -130,6 +130,8 @@ The newest independent-audit follow-up preserves ordered enclosing-module chains
 
 This remains a lightweight lexical audit, not a claim to support all Rust syntax. Unsupported documentation placement and unsupported wrapped impl declarations fail with explicit diagnostics. Native source and worker behavior are independent of these audit-script changes: no native `.rs` file or vendored helper changed in this follow-up.
 
+The subsequent boundary pass extends Unicode declarations to fields, variants and pending functions, plus macro paths and aliases. It also preserves documentation after ordinary comment prefixes and keeps string literals, including multiline raw strings, out of canonical import discovery. The same nine suites pass 134 tests; four targeted mutations restore the Unicode field/variant loss, pending-name split, prefixed-doc loss and fictitious string import.
+
 ## Follow-up Work
 
 - **Phase 2 of #19608 (Persistent Daemon Worker):** Layer an optional long-lived daemon-managed worker module (`src/worker.rs`) with framed stdio/UDS IPC and native-memory cache/index residency on top of these modular capabilities while keeping one-shot CLI invocation intact as fallback.

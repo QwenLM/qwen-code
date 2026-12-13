@@ -337,6 +337,33 @@ impl Impl {
     ]);
   });
 
+  it('finds imports in code but not in multiline raw-string literals', () => {
+    const literal = `const TEXT: &str = r#"
+use std::io;
+"#;`;
+    const unrelatedLiteral = literal.replace(
+      'use std::io;',
+      'string-placeholder',
+    );
+    const literalFindings = audit({
+      monolithLines: literal.split('\n'),
+      moduleMap: new Map([['json.rs', unrelatedLiteral.split('\n')]]),
+    });
+    expect(
+      literalFindings.filter((line) => line.startsWith('import-name:')),
+    ).toEqual([]);
+    const realImport = 'use std::io;\nfn consume() {}';
+    expect(
+      audit({
+        monolithLines: realImport.split('\n'),
+        moduleMap: new Map([['json.rs', ['fn consume() {}']]]),
+      }),
+    ).toEqual([
+      'attribute-stack: item use std::io absent',
+      'import-name: std::io not imported',
+    ]);
+  });
+
   it('does not let an attribute exemption hide a singleton scope move', () => {
     const allow = JSON.parse(
       fs.readFileSync(

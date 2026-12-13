@@ -337,6 +337,107 @@ describe('session-scan split audit semantic ownership', () => {
     );
   });
 
+  it('binds Unicode fields and enum variants to their own metadata', () => {
+    const baseline = `struct S {
+    /// First
+    café: u8,
+    /// Second
+    naïve: u8,
+}
+enum E {
+    /// First
+    Été,
+    /// Second
+    冬,
+}`;
+    const changed = baseline
+      .replaceAll('/// First', '/// TEMP')
+      .replaceAll('/// Second', '/// First')
+      .replaceAll('/// TEMP', '/// Second');
+    expect(findings(baseline, baseline, 'json.rs')).toEqual([]);
+    expect(findings(baseline, changed, 'json.rs')).toHaveLength(4);
+    const stats = {};
+    audit({
+      monolithLines: baseline.split('\n'),
+      moduleMap: new Map([['json.rs', changed.split('\n')]]),
+      stats,
+    });
+    expect(stats.records).toHaveLength(4);
+    expect(
+      stats.records.every((record) => record.kind === 'attribute-stack'),
+    ).toBe(true);
+    expect(new Set(stats.records.map((record) => record.key))).toEqual(
+      new Set([
+        'field S::café',
+        'field S::naïve',
+        'variant E::Été',
+        'variant E::冬',
+      ]),
+    );
+    expect(
+      Object.fromEntries(
+        stats.records.map((record) => [record.key, record.stack]),
+      ),
+    ).toEqual({
+      'field S::café': '/// Second',
+      'field S::naïve': '/// First',
+      'variant E::Été': '/// Second',
+      'variant E::冬': '/// First',
+    });
+  });
+
+  it('keeps a complete Unicode name through a pending function header', () => {
+    const pending = `#[inline]
+fn
+café() -> u8 { 1 }
+fn caller() -> u8 { café() }
+mod tests {
+}`;
+    const moved = `mod tests {
+    #[inline]
+    fn
+    café() -> u8 { 1 }
+}
+fn caller() -> u8 { café() }`;
+    expect(findings(pending, pending, 'json.rs')).toEqual([]);
+    const actual = findings(pending, moved, 'json.rs');
+    expect(actual).toHaveLength(1);
+    expect(actual[0]).toMatch(/^fn-body: café @ json\.rs:\d+ binds/);
+  });
+
+  it('retains documentation after ordinary comment prefixes', () => {
+    const baseline = `/* ordinary */ /// First
+fn one() {}
+/* ordinary */ /// Second
+fn two() {}`;
+    const changed = baseline
+      .replace('First', 'TEMP')
+      .replace('Second', 'First')
+      .replace('TEMP', 'Second');
+    expect(findings(baseline, baseline, 'json.rs')).toEqual([]);
+    expect(findings(baseline, changed, 'json.rs')).toEqual([
+      'attribute-stack: fn one @ json.rs:2 differs',
+      'attribute-stack: fn two @ json.rs:4 differs',
+    ]);
+    const block = '/* ordinary */ /** Contract */\nfn one() {}';
+    expect(findings(block, block, 'json.rs')).toEqual([]);
+    expect(findings(block, 'fn one() {}', 'json.rs')).toContain(
+      'attribute-stack: fn one @ json.rs:1 differs',
+    );
+    const module =
+      '/* ordinary */ //! Contract A\n/* ordinary */ //! Contract B\nfn one() {}';
+    expect(
+      findings(
+        module,
+        '/* ordinary */ //! Contract B\n/* ordinary */ //! Contract A\nfn one() {}',
+        'json.rs',
+      ),
+    ).toHaveLength(2);
+    expect(() =>
+      findings('fn one() {} /// Contract', 'fn one() {} /// Contract'),
+    ).toThrow('unsupported inline documentation');
+  });
+
   it('accepts equivalent recursive use-tree grouping', () => {
     const baseline = [
       'use std::{',

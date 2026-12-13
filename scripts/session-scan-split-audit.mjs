@@ -109,11 +109,13 @@ const VIS_RE = '(?:pub(?:\\([^)]*\\))?\\s+)?';
 const MOD_RE =
   '(?:default\\s+)?(?:const\\s+)?(?:async\\s+)?(?:unsafe\\s+)?(?:extern(?:\\s+"[^"]*")?\\s+)?';
 const IMPL_GENERIC_RE = new RegExp(`^\\s*${MOD_RE}impl\\s+$`);
-const FN_GENERIC_PREFIX_RE = new RegExp(
-  `^\\s*${VIS_RE}${MOD_RE}fn\\s+((?:r#)?[A-Za-z0-9_]+)\\s*$`,
-);
 const IDENTIFIER = '(?:r#)?[\\p{ID_Start}_][\\p{ID_Continue}]*';
 const IDENTIFIER_RE = new RegExp(`^${IDENTIFIER}`, 'u');
+const IDENTIFIER_CONTINUING_RE = /[\p{ID_Continue}#]/u;
+const FN_GENERIC_PREFIX_RE = new RegExp(
+  `^\\s*${VIS_RE}${MOD_RE}fn\\s+(${IDENTIFIER})\\s*$`,
+  'u',
+);
 const ITEM_RE = new RegExp(
   `^(\\s*)${VIS_RE}${MOD_RE}(fn|const|static|struct|enum|type|mod|trait|impl|union|macro_rules!)\\s+(${IDENTIFIER})`,
   'u',
@@ -129,10 +131,12 @@ const FN_HEAD_RE = new RegExp(
 const FN_PREFIX_RE = new RegExp(`^\\s*${VIS_RE}${MOD_RE}fn\\b`);
 const FN_ALONE_RE = new RegExp(`^\\s*${VIS_RE}${MOD_RE}fn\\s*$`);
 const USE_RE = new RegExp(`^\\s*${VIS_RE}use\\s+([^;]+)`);
-const MACRO_CALL_RE =
-  /^\s*((?:r#)?[A-Za-z0-9_]+(?:::(?:r#)?[A-Za-z0-9_]+)*)\s*!\s*[[({]/;
-const FIELD_RE = new RegExp(`^\\s*${VIS_RE}((?:r#)?[A-Za-z0-9_]+)\\s*:(?!:)`);
-const VARIANT_RE = /^\s*((?:r#)?[A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
+const MACRO_CALL_RE = new RegExp(
+  `^\\s*(${IDENTIFIER}(?:::${IDENTIFIER})*)\\s*!\\s*[[({]`,
+  'u',
+);
+const FIELD_RE = new RegExp(`^\\s*${VIS_RE}(${IDENTIFIER})\\s*:(?!:)`, 'u');
+const VARIANT_RE = new RegExp(`^\\s*(${IDENTIFIER})\\s*(?:[,({=]|$)`, 'u');
 const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
 
 // Blank out comment spans in place so every column index still addresses the
@@ -231,14 +235,14 @@ function maskComments(lines, documentation = []) {
         const innerDoc = line[i + 2] === '!';
         const outerDoc = line[i + 2] === '*' && line[i + 3] !== '*';
         if (innerDoc || outerDoc) {
-          if (line.slice(0, i).trim())
+          if (out.slice(0, i).join('').trim())
             throw new Error(
               `unsupported inline documentation comment at line ${lineIndex + 1}`,
             );
           documentBlock = { kind: innerDoc ? 'inner' : 'outer' };
           documentation.push({
             line: lineIndex,
-            text: lines[lineIndex],
+            text: line.slice(i),
             kind: documentBlock.kind,
           });
         }
@@ -249,12 +253,18 @@ function maskComments(lines, documentation = []) {
         continue;
       }
       if (ch === '/' && line[i + 1] === '/') {
-        if (line[i + 2] === '!') {
-          if (line.slice(0, i).trim())
+        const innerDoc = line[i + 2] === '!';
+        const lineDoc = line[i + 2] === '/' && line[i + 3] !== '/';
+        if (innerDoc || lineDoc) {
+          if (out.slice(0, i).join('').trim())
             throw new Error(
-              `unsupported inline module documentation at line ${lineIndex + 1}`,
+              `unsupported inline documentation at line ${lineIndex + 1}`,
             );
-          documentation.push({ line: lineIndex, text: line, kind: 'inner' });
+          documentation.push({
+            line: lineIndex,
+            text: line.slice(i),
+            kind: innerDoc ? 'inner' : 'outer',
+          });
         }
         for (let k = i; k < line.length; k++) out[k] = ' ';
         break;
@@ -275,7 +285,8 @@ function maskGenerics(line) {
   for (let i = 0; i < line.length; i++) {
     if (line[i] !== '<') continue;
     const implSpace = IMPL_GENERIC_RE.test(line.slice(0, i));
-    if (!/[A-Za-z0-9_]/.test(line[i - 1] ?? '') && !implSpace) continue;
+    if (!IDENTIFIER_CONTINUING_RE.test(line[i - 1] ?? '') && !implSpace)
+      continue;
     let depth = 0;
     let end = -1;
     for (let j = i; j < line.length; j++) {
@@ -409,7 +420,7 @@ function scanCodeLine(line, base, trackAngles = true) {
       // Neither a longer identifier (`somewhere`, `where_`) nor the raw
       // identifier `r#where`, which is a legal declaration name.
       !/[A-Za-z0-9_#]/.test(line[i - 1] ?? '') &&
-      !/[A-Za-z0-9_]/.test(line[i + 5] ?? '')
+      !IDENTIFIER_CONTINUING_RE.test(line[i + 5] ?? '')
     ) {
       top.where = i;
       i += 4;
@@ -768,9 +779,9 @@ function items(lines) {
       pendingFnAttributes.header += ' ' + curCode;
       const open = scanCodeLine(pendingFnAttributes.header).top.paren;
       if (open !== null) {
-        const name = pendingFnAttributes.header.match(
-          /^\s*((?:r#)?[A-Za-z0-9_]+)/,
-        )?.[1];
+        const name = pendingFnAttributes.header
+          .trimStart()
+          .match(IDENTIFIER_RE)?.[0];
         if (!name)
           throw new Error(
             `function header at line ${pendingFnAttributes.line} has no name`,
@@ -902,7 +913,7 @@ function items(lines) {
             const pIdx = parenOpener(s.top, false);
             const discriminant =
               s.top.brace !== null &&
-              /^\s*(?:r#)?[A-Za-z0-9_]+\s*=/.test(
+              new RegExp(`^\\s*${IDENTIFIER}\\s*=`, 'u').test(
                 curCode.slice(0, s.top.brace),
               );
             if (s.top.brace !== null && !discriminant) {
@@ -1242,7 +1253,7 @@ function sequenceEntries(lines, itemIndex = items(lines)) {
   for (let i = 0; i < lines.length; i++) {
     if (!decl[i].includes('macro_rules!')) continue;
     const m = stripLeadingAttributes(decl[i]).match(
-      /^\s*macro_rules!\s+((?:r#)?[A-Za-z0-9_]+)/,
+      new RegExp(`^\\s*macro_rules!\\s+(${IDENTIFIER})`, 'u'),
     );
     if (!m) continue;
     let j = i;
@@ -1274,7 +1285,9 @@ function importNames(lines, keepAlias = false) {
       const pathText = text.trimStart().startsWith('::')
         ? text.trimStart().slice(2)
         : text;
-      const aliasMatch = pathText.match(/\s+as\s+((?:r#)?[A-Za-z0-9_]+|_)\s*$/);
+      const aliasMatch = pathText.match(
+        new RegExp(`\\s+as\\s+(${IDENTIFIER}|_)\\s*$`, 'u'),
+      );
       const target = (
         aliasMatch ? pathText.slice(0, aliasMatch.index) : pathText
       )
@@ -1312,10 +1325,10 @@ function importNames(lines, keepAlias = false) {
       } else part += text[i];
     }
   };
-  const text = stripLeadingAttributes(lines.join('\n'));
+  const text = stripLeadingAttributes(lexicalMasks(lines).code.join('\n'));
   const re = new RegExp(
-    `(?:^|\\n)[ \\t]*${VIS_RE}use[ \\t]+((?:(?:::)?(?:r#)?[A-Za-z0-9_]+(?:::(?:r#)?[A-Za-z0-9_]+)*::)?[^;]*?);`,
-    'g',
+    `(?:^|\\n)[ \\t]*${VIS_RE}use[ \\t]+((?:(?:::)?${IDENTIFIER}(?:::${IDENTIFIER})*::)?[^;]*?);`,
+    'gu',
   );
   let m;
   while ((m = re.exec(text))) append(m[1], '');
