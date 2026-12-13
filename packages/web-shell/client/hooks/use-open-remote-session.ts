@@ -87,8 +87,13 @@ export function useOpenRemoteSession(
     remote: RemoteSessionTarget;
   }) => void,
   panel: SessionPanelState,
+  // App builds this hook in its own body, above the I18nProvider it returns, so
+  // the context translator there is still the identity default. A caller that
+  // owns a real translator passes it in; the notice must not render a raw key.
+  translate?: (key: string, vars?: Record<string, string | number>) => string,
 ) {
-  const { t } = useI18n();
+  const { t: contextT } = useI18n();
+  const t = translate ?? contextT;
   const daemonTarget = useDaemonTargetOptional();
   const panelRef = useRef(panel);
   panelRef.current = panel;

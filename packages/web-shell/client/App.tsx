@@ -626,10 +626,7 @@ import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
-import {
-  useOpenEnvironmentSubSession,
-  useSubSessionTasks,
-} from './hooks/useSubSessionTasks';
+import { useEnvironmentSubSessions } from './hooks/useSubSessionTasks';
 import {
   extractErrorDetail,
   formatError,
@@ -9482,11 +9479,15 @@ export function App({
       catalog.items.length === 0 ? { ...catalog, loaded: false } : catalog,
     );
   }, []);
-  const openRemoteSession = useOpenRemoteSession(openSessionPanel, {
-    openRef: artifactPanelOpenRef,
-    activeTabIdRef: activeArtifactPanelTabIdRef,
-    close: closeArtifactPanel,
-  });
+  const openRemoteSession = useOpenRemoteSession(
+    openSessionPanel,
+    {
+      openRef: artifactPanelOpenRef,
+      activeTabIdRef: activeArtifactPanelTabIdRef,
+      close: closeArtifactPanel,
+    },
+    t,
+  );
   useLayoutEffect(() => {
     // Fullscreen hides the chat pane (display:none); measuring it there
     // reports 0 and would clamp the panel down to its minimum width.
@@ -9990,15 +9991,18 @@ export function App({
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
-  const subSessionTasks = useSubSessionTasks(
-    connection.sessionId,
-    connection.status === 'connected' &&
-      connection.capabilities?.features.includes(
-        SESSION_SUB_SESSION_SEND_FEATURE,
-      ) === true,
-    subSessionTasksRefresh,
+  const subSessions = useEnvironmentSubSessions({
+    connection,
+    refreshKey: subSessionTasksRefresh,
     lockedWorkspaceCwd,
-  );
+    workspaceCwd: activeWorkspaceCwd ?? connection.workspaceCwd,
+    logicalSessionKey,
+    artifactPanelOpenRef,
+    environmentOpenRef: environmentArtifactsOpenRef,
+    preserveEnvironmentPanelRef: preserveEnvironmentPanelOnArtifactOpenRef,
+    openLocal: openSessionPanel,
+    openRemote: openRemoteSession,
+  });
   const [sessionAgentInventory, setSessionAgentInventory] = useState<{
     sessionKey: string;
     tasks: DaemonSessionAgentTaskStatus[];
@@ -10251,7 +10255,7 @@ export function App({
     (environmentPanelItems.includes('subagents') &&
       environmentAgentTasks.some((task) => isTaskInProgress(task.status))) ||
     (environmentPanelItems.includes('subSessions') &&
-      subSessionTasks.some((task) => isTaskInProgress(task.status))) ||
+      subSessions.tasks.some((task) => isTaskInProgress(task.status))) ||
     (environmentPanelItems.includes('backgroundTasks') &&
       backgroundTasks.some((task) => isTaskInProgress(task.status)));
   const monitorDetailsSessionIdRef = useRef(connection.sessionId);
@@ -21718,14 +21722,6 @@ export function App({
     },
     [handleOpenMonitorDetails, handleOpenShellDetails, openTasksPanel],
   );
-  const openEnvironmentSubSession = useOpenEnvironmentSubSession({
-    logicalSessionKey,
-    artifactPanelOpenRef,
-    environmentOpenRef: environmentArtifactsOpenRef,
-    preserveEnvironmentPanelRef: preserveEnvironmentPanelOnArtifactOpenRef,
-    openLocal: openSessionPanel,
-    openRemote: openRemoteSession,
-  });
   // A workflow chip scrolls the transcript to the call that started the run
   // and opens its inline view. A run with no row in this transcript (started
   // from the runs page, a rerun, or history that is not loaded) opens in the
@@ -26199,10 +26195,10 @@ export function App({
   });
   const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
     const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);
-    return subSessionTasks.length || remoteRuns.length
-      ? [...sessionTasks, ...subSessionTasks, ...remoteRuns]
+    return subSessions.tasks.length || remoteRuns.length
+      ? [...sessionTasks, ...subSessions.tasks, ...remoteRuns]
       : sessionTasks;
-  }, [sessionTasks, subSessionTasks, sessionAgentRuns.runs]);
+  }, [sessionTasks, subSessions.tasks, sessionAgentRuns.runs]);
   useEffect(() => {
     if (
       runFocusRequest &&
@@ -31063,10 +31059,7 @@ export function App({
                 }
                 tasks={sessionTasks}
                 agentTasks={environmentAgentTasks}
-                subSessions={subSessionTasks}
-                subSessionWorkspaceCwd={
-                  workspaceContextActive ? activeWorkspaceCwd : undefined
-                }
+                {...subSessions.props}
                 scheduledTasks={sessionScheduledTasks.tasks}
                 scheduledTaskBusyIds={sessionScheduledTasks.busyIds}
                 manualRunActive={sessionScheduledTasks.manualRunActive}
@@ -31121,7 +31114,6 @@ export function App({
                     ? handleOpenLog
                     : undefined
                 }
-                onOpenSubSession={openEnvironmentSubSession}
                 onOpenAgent={openEnvironmentAgent}
                 onOpenAgentWorkflow={
                   sessionAgentTraceSupported ? openAgentWorkflow : undefined

@@ -150,6 +150,27 @@ test('the environment panel keeps settled launches and names foreign ones', asyn
   });
 });
 
+// The row promises a report when the link is unreachable. App builds the remote
+// opener above its own I18nProvider, so the notice must arrive translated, not
+// as the raw key, and it must name the daemon the reader has to connect to.
+test('an unreachable linked-daemon row reports the daemon by name', async ({
+  page,
+}, testInfo) => {
+  await openPanel(page, testInfo);
+  const panel = page.getByTestId('environment-panel');
+  await panel
+    .getByTestId('environment-sub-session')
+    .filter({ hasText: 'Run the long benchmark' })
+    .click();
+
+  await expect(
+    page.getByText(
+      'This sub-session runs on the linked daemon "devbox". Connect this browser to that daemon to open it.',
+    ),
+  ).toBeVisible();
+  await expect(page.getByText('send.remoteSessionUnavailable')).toHaveCount(0);
+});
+
 test('the section title is translated', async ({ page }, testInfo) => {
   await openPanel(page, testInfo, 'zh-CN');
   const panel = page.getByTestId('environment-panel');

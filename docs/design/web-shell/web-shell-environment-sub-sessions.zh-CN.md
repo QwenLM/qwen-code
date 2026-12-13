@@ -61,15 +61,17 @@
 
 App 接线：
 
-- `useSubSessionTasks` 接收 `lockedWorkspaceCwd`，只做一次锁定工作区过滤，同时
-  喂给 composer chips 与面板，两个界面因此不会互相矛盾。
-- 当工作区上下文激活时，向面板单独传入 `subSessionWorkspaceCwd`
-  （`activeWorkspaceCwd`），与面板展示用的 `workspaceCwd`（父会话处于
-  worktree 时指向该 worktree 路径）区分，从而确保父会话在 worktree 内时不会把
-  同工作区的子会话误标位置徽标。
+- `useEnvironmentSubSessions` 承载整个界面：读取子会话列表、只做一次锁定工作区
+  过滤并同时喂给 composer chips 与面板，再返回面板 props，两个界面因此不会互相
+  矛盾。
+- 徽标的比对基准是 `activeWorkspaceCwd ?? connection.workspaceCwd`，与面板展示用的
+  `workspaceCwd`（父会话处于 worktree 时指向该 worktree 路径）分开传入。因此同工作区
+  子会话不会被误标；而没有工作区上下文的 `live` / `standalone` 会话仍会标出跑在
+  其他工作区的子会话，不会让它们看起来与本地子会话无异。
 - 分区启用时，`environmentRunning` 把运行中的子会话计入。
-- `useOpenEnvironmentSubSession` 将本地与远端行点击分别接入
-  `openSessionPanel` 与 `useOpenRemoteSession`。
+- 行点击本地走 `openSessionPanel`、远端走 `useOpenRemoteSession`；App 把自己的译器
+  传入该 hook——因为 App 在它返回的 `I18nProvider` 之上构造该 hook，否则 context
+  默认值会把不可达通告渲染成原始 key。
 - `main.tsx` 把 `subSessions` 列入 standalone shell 的面板分区清单。
 
 ## 设计决策与理由
@@ -117,16 +119,25 @@ daemon 或另一个工作区时出现，且只在面板知道自己的 `workspac
   打开会话 tab；锁定工作区时排除异地子会话；linked daemon 的子会话绝不打开本地
   tab；顶栏活动指示点仅在启用分区且有子会话运行时亮起；打开本地子会话保留
   环境面板，而点击不可达远端行不留保留标记。
+- `AppSubSessions.test.tsx` 还钉住不可达远端行弹出的通告（已翻译且点名 daemon
+  ——静默无操作与原始 key 都能满足「没开本地 tab」）、`live` 与 `standalone`
+  上下文下的徽标，以及未锁定的 standalone 会话仍能打开被标徽标的异地子会话。
+- `AppSubSessions.props.test.tsx`：面板拿到的比对基准是工作区上下文 cwd，并在
+  `live` / `standalone` 上下文回退到会话自身 cwd。
+- `EnvironmentPanel.test.tsx` 还钉住：面板自身没有工作区时不标注任何本地位置。
 - `use-open-remote-session.test.ts`：`beforeOpen` 仅在远端链接解析成功且准备
   打开前触发，链接不可达时不触发。
+- `i18n.test.ts`：分区标题在每个已发布语言目录中都存在且已翻译，漏掉一条不会
+  静默回退英文。
 
-每条新断言都对照变异构建校验过（面板喂空列表、去掉锁定工作区过滤、去掉远端
-路由），均按预期失败。
+每条新断言都对照变异构建校验过（面板喂空列表、去掉锁定工作区过滤、远端分支退化为
+空操作、去掉译器注入、去掉徽标基准回退、去掉无工作区守卫、去掉本地打开、删掉一个
+语言目录条目），均按预期失败。
 
 浏览器用例：`client/e2e/web-shell.environment-sub-sessions.spec.ts` 用仓库自带的
 mock daemon 在 Chromium 中一次覆盖五种子会话——本地运行中、本地已完成、本地等待
-输入、跨 workspace 失败、linked daemon 运行中——并验证分区标题的翻译。截图落在
-`.qwen/e2e-tests/environment-sub-sessions/`。
+输入、跨 workspace 失败、linked daemon 运行中——并验证分区标题与不可达通告的翻译。
+截图落在 `.qwen/e2e-tests/environment-sub-sessions/`。
 
 命令：`npm run build`，随后在 `packages/web-shell` 下跑 `npm run typecheck` 与
 `npm run test:ci`，以及

@@ -5,6 +5,7 @@ import {
   useDaemonSessionOwnerGuard,
   useWorkspaceEventSignals,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { SESSION_SUB_SESSION_SEND_FEATURE } from '../constants/sessions';
 
 // The daemon pushes a change event; this only backs it up if one is missed.
 const RUNNING_POLL_INTERVAL_MS = 10_000;
@@ -16,7 +17,7 @@ const RUNNING_POLL_INTERVAL_MS = 10_000;
  * Re-read when the daemon says one started or settled, when `refreshKey`
  * changes, and slowly while one is still running.
  */
-export function useSubSessionTasks(
+function useSubSessionTasks(
   sessionId: string | undefined,
   enabled: boolean,
   refreshKey = 0,
@@ -79,11 +80,21 @@ export function useSubSessionTasks(
 }
 
 /**
- * Opens a sub-session row from the environment panel, preserving the panel
- * across an initial right-panel open only once a local or resolved remote
- * launch actually opens a tab for the same session.
+ * The environment panel's whole sub-session surface: the launches to list, the
+ * workspace their locations are compared against, and the row opener. A row
+ * preserves the panel across an initial right-panel open only once a local or
+ * resolved remote launch actually opens a tab for the same session.
  */
-export function useOpenEnvironmentSubSession(deps: {
+export function useEnvironmentSubSessions(deps: {
+  connection: {
+    sessionId?: string;
+    status: string;
+    workspaceCwd?: string;
+    capabilities?: { features: readonly string[] };
+  };
+  refreshKey: number;
+  lockedWorkspaceCwd?: string;
+  workspaceCwd?: string;
   logicalSessionKey: string | undefined;
   artifactPanelOpenRef: { readonly current: boolean };
   environmentOpenRef: {
@@ -98,6 +109,10 @@ export function useOpenEnvironmentSubSession(deps: {
   ) => void;
 }) {
   const {
+    connection,
+    refreshKey,
+    lockedWorkspaceCwd,
+    workspaceCwd,
     logicalSessionKey,
     artifactPanelOpenRef,
     environmentOpenRef,
@@ -105,7 +120,16 @@ export function useOpenEnvironmentSubSession(deps: {
     openLocal,
     openRemote,
   } = deps;
-  return useCallback(
+  const tasks = useSubSessionTasks(
+    connection.sessionId,
+    connection.status === 'connected' &&
+      connection.capabilities?.features.includes(
+        SESSION_SUB_SESSION_SEND_FEATURE,
+      ) === true,
+    refreshKey,
+    lockedWorkspaceCwd,
+  );
+  const onOpenSubSession = useCallback(
     (task: DaemonSessionSubSessionTaskStatus) => {
       const preserveIfEnvOpen = () => {
         if (
@@ -131,5 +155,16 @@ export function useOpenEnvironmentSubSession(deps: {
       openRemote,
       preserveEnvironmentPanelRef,
     ],
+  );
+  return useMemo(
+    () => ({
+      tasks,
+      props: {
+        subSessions: tasks,
+        subSessionWorkspaceCwd: workspaceCwd,
+        onOpenSubSession,
+      },
+    }),
+    [onOpenSubSession, tasks, workspaceCwd],
   );
 }

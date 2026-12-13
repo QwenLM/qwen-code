@@ -44,9 +44,7 @@ async function openEnvironmentPanel(
   await flush();
   act(() => {
     container
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="Toggle environment information"]',
-      )
+      .querySelector<HTMLButtonElement>('[data-web-shell-environment-toggle]')
       ?.click();
   });
   await flush();
@@ -74,6 +72,9 @@ describe('App sub-sessions in the environment panel', () => {
   });
 
   afterEach(() => {
+    // Reset here, not at the end of a case: a failing assertion must not leak
+    // a session context into the next case.
+    mockConnection.sessionContext = undefined;
     window.localStorage.removeItem('qwen-code-web-shell-chat-width');
     window.localStorage.removeItem(
       'qwen-code-web-shell-environment-panel-open',
@@ -274,5 +275,172 @@ describe('App sub-sessions in the environment panel', () => {
       document.querySelector('[data-testid="environment-panel"]:not([hidden])'),
     ).toBeNull();
     remoteView.unmount();
+  });
+
+  // A silent no-op and a raw i18n key both satisfy "no local tab opened", so
+  // the notice itself is what pins the remote branch.
+  it('names the linked daemon in the notice an unreachable remote row raises', async () => {
+    listed([
+      launch({
+        daemonLink: 'devbox',
+        workspaceCwd: '/srv/remote',
+        workspaceId: 'ws-remote',
+        workspaceGeneration: 'generation-remote',
+      }),
+    ]);
+    const { container, unmount } = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    const panel = await openEnvironmentPanel(container);
+    await act(async () => {
+      panel
+        .querySelector<HTMLButtonElement>(
+          'button[data-testid="environment-sub-session"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(
+      testState.toastRequestScopes.map((entry) => entry.message),
+    ).toContain(
+      'This sub-session runs on the linked daemon "devbox". Connect this browser to that daemon to open it.',
+    );
+    unmount();
+  });
+
+  // The injected translator must follow the shell's language, not a cached one.
+  it('reports the unreachable link in the shell language', async () => {
+    listed([
+      launch({
+        daemonLink: 'devbox',
+        workspaceCwd: '/srv/remote',
+        workspaceId: 'ws-remote',
+        workspaceGeneration: 'generation-remote',
+      }),
+    ]);
+    const { container, unmount } = renderApp({
+      language: 'zh-CN',
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    const panel = await openEnvironmentPanel(container);
+    await act(async () => {
+      panel
+        .querySelector<HTMLButtonElement>(
+          'button[data-testid="environment-sub-session"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(
+      testState.toastRequestScopes.map((entry) => entry.message),
+    ).toContain(
+      '这个子会话运行在关联的 daemon「devbox」上。请先把这个浏览器连接到该 daemon，再打开它。',
+    );
+    unmount();
+  });
+
+  // A standalone session has no workspace context, yet the shell now lists its
+  // launches: a foreign workspace must still be named before the row is clicked.
+  it('badges a foreign-workspace launch in a standalone session', async () => {
+    mockConnection.sessionContext = { kind: 'standalone' };
+    listed([
+      launch(),
+      launch({
+        id: 'child-2',
+        sessionId: 'child-2',
+        workspaceCwd: '/tmp/other-repo',
+        label: 'Foreign workspace launch',
+      }),
+      launch({
+        id: 'child-3',
+        sessionId: 'child-3',
+        daemonLink: 'devbox',
+        workspaceCwd: '/srv/remote',
+        label: 'Remote launch',
+      }),
+    ]);
+    const { container, unmount } = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    const panel = await openEnvironmentPanel(container);
+
+    expect(
+      Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          '[data-testid="environment-sub-session-location"]',
+        ),
+      ).map((tag) => tag.textContent),
+    ).toEqual(['other-repo', 'devbox']);
+    unmount();
+  });
+
+  it('badges a foreign-workspace launch in a live workspace context', async () => {
+    mockConnection.sessionContext = { kind: 'live' };
+    listed([
+      launch(),
+      launch({
+        id: 'child-2',
+        sessionId: 'child-2',
+        workspaceCwd: '/tmp/other-repo',
+        label: 'Foreign workspace launch',
+      }),
+    ]);
+    const { container, unmount } = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    const panel = await openEnvironmentPanel(container);
+
+    expect(
+      Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          '[data-testid="environment-sub-session-location"]',
+        ),
+      ).map((tag) => tag.textContent),
+    ).toEqual(['other-repo']);
+    unmount();
+  });
+
+  // Naming a foreign workspace must not come with a filter that blocks it:
+  // an unlocked standalone session still opens the launch it just badged.
+  it('opens a badged foreign-workspace launch from a standalone session', async () => {
+    mockConnection.sessionContext = { kind: 'standalone' };
+    listed([
+      launch({
+        id: 'child-2',
+        sessionId: 'child-2',
+        workspaceCwd: '/tmp/other-repo',
+        label: 'Foreign workspace launch',
+        status: 'completed',
+        endTime: 5,
+      }),
+    ]);
+    const { container, unmount } = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    const panel = await openEnvironmentPanel(container);
+    expect(
+      panel.querySelector('[data-testid="environment-sub-session-location"]')
+        ?.textContent,
+    ).toBe('other-repo');
+
+    await act(async () => {
+      panel
+        .querySelector<HTMLButtonElement>(
+          'button[data-testid="environment-sub-session"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+
+    expect(activeTab()).toMatchObject({
+      kind: 'session',
+      sessionId: 'child-2',
+      workspaceCwd: '/tmp/other-repo',
+    });
+    unmount();
   });
 });

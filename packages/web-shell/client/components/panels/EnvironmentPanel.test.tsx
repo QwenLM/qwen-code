@@ -1897,6 +1897,36 @@ describe('EnvironmentPanel sub-sessions', () => {
     expect(tags).toEqual(['other-repo', 'devbox']);
   });
 
+  // With no workspace of its own the panel cannot tell "beside this session"
+  // from "elsewhere", so it names nothing rather than badging every launch.
+  it('names no local location when the panel has no workspace of its own', () => {
+    const view = mount({
+      workspaceCwd: undefined,
+      subSessions: [
+        launch(),
+        launch({
+          id: 'sub-2',
+          workspaceCwd: '/work/other-repo',
+          label: 'Cross workspace',
+        }),
+        launch({
+          id: 'sub-3',
+          daemonLink: 'devbox',
+          workspaceCwd: '/remote/repo',
+          label: 'Remote launch',
+        }),
+      ],
+    });
+
+    expect(
+      Array.from(
+        view.querySelectorAll<HTMLElement>(
+          '[data-testid="environment-sub-session-location"]',
+        ),
+      ).map((tag) => tag.textContent),
+    ).toEqual(['devbox']);
+  });
+
   it('reports a launch waiting on an answer instead of its run status', () => {
     const view = mount({
       subSessions: [launch({ waitingForInput: true })],

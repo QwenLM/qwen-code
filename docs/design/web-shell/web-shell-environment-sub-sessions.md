@@ -73,16 +73,20 @@ flag behind.
 
 App wiring:
 
-- `useSubSessionTasks` accepts `lockedWorkspaceCwd` and applies the
-  locked-workspace filter once for both the composer chips and the panel, so the
-  two surfaces cannot disagree.
-- `App` passes `subSessionWorkspaceCwd` (`activeWorkspaceCwd` when a workspace
-  context is active) separately from the panel's display `workspaceCwd`
-  (which points at the parent session's worktree when it runs inside one), so
-  same-workspace launches are never mislabeled with a location tag.
+- `useEnvironmentSubSessions` owns the whole surface: it reads the launches,
+  applies the locked-workspace filter once for both the composer chips and the
+  panel, and returns the panel props, so the two surfaces cannot disagree.
+- The badge's comparison base is `activeWorkspaceCwd ?? connection.workspaceCwd`,
+  passed separately from the panel's display `workspaceCwd` (which points at the
+  parent session's worktree when it runs inside one). Same-workspace launches are
+  therefore never mislabeled, and a `live` or `standalone` session — which has no
+  workspace context — still names launches in another workspace instead of
+  rendering them indistinguishable from local ones.
 - `environmentRunning` counts a running launch when the section is enabled.
-- `useOpenEnvironmentSubSession` wires local and remote row clicks through
-  `openSessionPanel` and `useOpenRemoteSession`.
+- Row clicks go through `openSessionPanel` locally and `useOpenRemoteSession`
+  remotely; App passes its own translator into that hook, because App builds it
+  above the `I18nProvider` it returns and the context default would otherwise
+  render the unreachable notice as a raw key.
 - `main.tsx` lists `subSessions` among the standalone shell's panel items.
 
 ## Design decisions and rationale
@@ -140,16 +144,30 @@ Unit tests:
   activity dot lights only for running launches when enabled; the environment
   panel stays open across a local launch and is not falsely preserved after an
   unreachable remote click.
+- `AppSubSessions.test.tsx` also pins the notice an unreachable remote row
+  raises (translated, naming the daemon — a silent no-op and a raw key both
+  satisfy "no local tab"), the badge in `live` and `standalone` contexts, and
+  that a badged foreign launch still opens from an unlocked standalone session.
+- `AppSubSessions.props.test.tsx`: the panel receives the workspace context cwd
+  as its comparison base, falling back to the session cwd in `live` and
+  `standalone` contexts.
+- `EnvironmentPanel.test.tsx` also pins that a panel with no workspace of its
+  own names no local location.
 - `use-open-remote-session.test.ts`: `beforeOpen` fires synchronously right
   before opening a resolved remote link and never fires when unreachable.
+- `i18n.test.ts`: the section title is present and translated in every shipped
+  catalog, so a dropped entry cannot silently fall back to English.
 
 Each new assertion was checked against a mutated build (panel fed an empty list,
-locked-workspace filter removed, remote routing removed) and failed as expected.
+locked-workspace filter removed, remote branch reduced to a no-op, translator
+injection removed, badge base fallback removed, no-workspace guard removed,
+local opener removed, one catalog entry dropped) and failed as expected.
 
 Browser test: `client/e2e/web-shell.environment-sub-sessions.spec.ts` drives the
 repository's mock daemon in Chromium and covers five launches at once — local
 running, local completed, local waiting, foreign-workspace failed, linked-daemon
-running — plus the translated section title. It writes panel screenshots to
+running — plus the translated section title and the translated unreachable
+notice. It writes panel screenshots to
 `.qwen/e2e-tests/environment-sub-sessions/`.
 
 Commands: `npm run build`, then `npm run typecheck` and `npm run test:ci` in
