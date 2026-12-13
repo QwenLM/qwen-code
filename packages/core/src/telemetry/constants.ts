@@ -6,6 +6,14 @@
 
 export const SERVICE_NAME = 'qwen-code';
 
+export enum TelemetryTarget {
+  GCP = 'gcp',
+  LOCAL = 'local',
+}
+
+export const DEFAULT_TELEMETRY_TARGET = TelemetryTarget.LOCAL;
+export const DEFAULT_OTLP_ENDPOINT = 'http://localhost:4317';
+
 export const EVENT_USER_PROMPT = 'qwen-code.user_prompt';
 export const EVENT_USER_RETRY = 'qwen-code.user_retry';
 export const EVENT_TOOL_CALL = 'qwen-code.tool_call';
