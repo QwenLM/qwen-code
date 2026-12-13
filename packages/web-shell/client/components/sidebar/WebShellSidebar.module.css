@@ -523,7 +523,7 @@
   height: auto;
 }
 
-.navigationGroup {
+.navigationPair {
   display: flex;
   flex-wrap: wrap;
   column-gap: 8px;
@@ -536,14 +536,21 @@
   border-top: 1px solid var(--border);
 }
 
-.navigationSheet .navigationGroup .footerButton {
+.navigationPair > div {
+  display: contents;
+}
+
+.navigationSheet .navigationPair button {
   flex: 1 0 max-content;
   width: auto;
   min-width: calc(50% - 4px);
   max-width: 100%;
 }
 
-.navigationSheet .navigationGroup .footerButtonLabel {
+.navigationSheet .navigationPair .footerButtonLabel,
+.navigationSheet .navigationPair .collapseButton > span,
+.navigationSheet .navigationPair .moreLocalFiles::after,
+.navigationSheet .navigationPair .version {
   flex-basis: auto;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -2247,6 +2254,8 @@ button.livePendingSession:hover {
   order: 1;
   flex: 1 1 0;
   min-width: 0;
+  /* A filled badge otherwise ends 3px from the time, reading as a collision. */
+  margin-inline-end: 3px;
   padding: 0;
   overflow: hidden;
   background: none;
