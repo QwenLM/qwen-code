@@ -588,7 +588,7 @@ final class AgentLifecycleOperations {
                         operationId));
     }
 
-    List<OperationTarget> findDeliverableOperations(long now, int limit) {
+    List<OperationTarget> findDeliverableOperations(int limit) {
         List<OperationTarget> targets =
                 new ArrayList<>(
                         jdbc.query(
