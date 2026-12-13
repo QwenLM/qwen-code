@@ -486,6 +486,70 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     expect(document.activeElement).toBe(openItem1);
   });
 
+  it('restores opener focus when closing the mobile drawer via the chat-header right-panel toggle', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    );
+    const provider = makeProvider();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+            hostSessionOnly
+            interactive
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const openItem1 = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-item-1"]',
+    )!;
+    openItem1.focus();
+    await act(async () => {
+      openItem1.click();
+      await flush();
+    });
+    const aside = document.body.querySelector(
+      'aside[aria-label="Right panel"]',
+    );
+    expect(aside?.className).toContain('panelDrawer');
+    const tab = aside!.querySelector<HTMLButtonElement>('[role="tab"]')!;
+    tab.focus();
+    expect(aside!.contains(document.activeElement)).toBe(true);
+
+    const headerToggle = [
+      ...document.body.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Toggle right panel"]',
+      ),
+    ].find((node) => !aside!.contains(node));
+    expect(headerToggle).toBeTruthy();
+    await act(async () => {
+      headerToggle!.click();
+      await flush();
+    });
+    expect(
+      document.body.querySelector('aside[aria-label="Right panel"]'),
+    ).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(openItem1);
+    });
+  });
+
   it('preserves open tabs across transient interactive dips', async () => {
     const provider = makeProvider();
     await act(async () => {

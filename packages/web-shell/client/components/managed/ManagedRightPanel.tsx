@@ -110,9 +110,17 @@ export function ManagedRightPanel({
   // Autofocus the drawer only when the panel genuinely opened as a drawer,
   // not on a docked -> floating hand-over triggered by opening the task panel.
   const mountedAsDrawerRef = useRef(!canDock);
-  // Distinguish real panel close from a floating -> docked hand-over or an
-  // interactive dip, both of which unmount/close Radix FocusScope without closing the panel.
+  // Distinguish real panel close (including an external host toggle unmounting
+  // this component) from a floating -> docked hand-over or an interactive dip,
+  // both of which keep ManagedRightPanel mounted while Radix FocusScope unmounts.
   const closingRef = useRef(false);
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
   useEffect(() => {
     if (!canDock) closingRef.current = false;
   }, [canDock]);
@@ -295,7 +303,7 @@ export function ManagedRightPanel({
             : RIGHT_PANEL_DRAWER_WIDTH_CLASSES
         }
         onCloseAutoFocus={(event) => {
-          if (!closingRef.current) return;
+          if (!closingRef.current && !unmountedRef.current) return;
           closingRef.current = false;
           if (!restoreFocus) return;
           event.preventDefault();

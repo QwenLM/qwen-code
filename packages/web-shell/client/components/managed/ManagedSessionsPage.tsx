@@ -2782,7 +2782,10 @@ function ManagedSessionsContent({
                 onToggleRightPanel={() => {
                   if (outputTarget) {
                     setOutputTarget(undefined);
-                    restoreOutputFocus();
+                    // Docked has no Radix FocusScope; drawer unmount restores
+                    // focus through ManagedRightPanel's onCloseAutoFocus hook.
+                    if (canDockRightPanel && !rightPanelFloating)
+                      restoreOutputFocus();
                     return;
                   }
                   captureOutputTrigger();
