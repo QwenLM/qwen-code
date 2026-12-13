@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–10 (2026-12-11 → 2026-12-13).
+Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–11 (2026-12-11 → 2026-12-13).
 
 ## Problem
 
@@ -341,6 +341,21 @@ The expert review that approved this PR left three non-blocking notes. All three
 
 - **`web-shell E2E Smoke` is an inherited red, not a regression.** Its four failures are all in one spec about transcript/composer alignment and timeline centering, and the assertion fails with a strict-mode violation: the navigation rail's `action` prop is a fragment of two titled buttons ("Conversation outline" and "Search this conversation"), so `:scope > button[title]` matches two. Three pieces of evidence: the spec, the navigation component, the viewport that passes the fragment, the app shell and its stylesheet are all byte-identical between this PR's base and head; a local two-arm run of that spec reproduces the identical strict-mode violation both at head and with every file this PR touches reverted to the base commit, where the base arm fails the same four tests CI fails; and nothing in this PR's diff is in that render path. The first local attempt was discarded rather than counted: both arms failed to launch the browser for a missing shared library, which is an environment failure and not a reproduction.
 - **The Java lane's `Hosted failover E2E` failure is infrastructure.** It reports that the Spring server never became ready although its own log shows it started and bound its port, alongside Maven checksum-validation failures. This PR changes no Java or managed-agent file.
+
+## Eleventh Round: The Export Keeps a Reading Time It Already Has (2026-12-13)
+
+A fresh critical-only re-review at this head **approved** the increment with no merge-blocking defect, and independently reached the same conclusion about the E2E smoke red, naming the open issue that tracks that spec. The latest sandboxed verification also passed and recorded three non-blocking observations. One of them is a real information loss on a shape a current daemon produces, and is fixed here; the other two are disclosed below rather than expanded into new surface.
+
+- **Fixed: the export dropped a known reading time for a timed first partial tick.** When no complete sample has landed yet the aggregate sentinel is 0, but a mount stamped on the current tick carries a reading time the client holds. The card printed `Sampled at: <iso> (partial sample)` while the export's `sampledAtMs === 0` fallback ran before the classifier's timestamp and printed a bare `(partial sample)`. The suffix now derives from the classified state and keeps the timestamp when there is one, so the untimed legacy shape keeps the bare qualifier and the timed shape no longer loses evidence.
+- **Disclosed: the Runtime row still reads `Sampling…` for the untimed legacy shape** that the card and the export now call a partial sample. This is the third disk surface, it was already divergent before this PR, it prints no timestamp and no stale figure, and an existing arm deliberately pins that a partial cold-start sample must not claim `Healthy` beside a retained critical issue. Aligning it would mean a new copy key in five languages for a legacy-only cosmetic gain, so it is left as a known boundary.
+- **Disclosed: a `reason: 'both'` issue message names no inode age, and the `(+N more)` collapse names no secondary mount's age.** Both are completeness gaps rather than misstatements — the `both` message prints byte figures only, so it never presents a stale inode figure as fresh.
+
+### Round-11 validation counts
+
+- CLI: 138 tests across 7 files; Web Shell: 589 tests across 15 files; SDK public-surface: 35 tests. Full `npm run build` and full `npm run typecheck` green.
+- The production mutation that drops the timestamp again is killed by the new arm, with byte-exact restoration.
+- Independent real environment re-run: 12/12 checks passed. Real Chromium on the bundled production components: 7/7, including the cross-surface clause comparison.
+- Prettier, ESLint and oxlint clean on every changed file.
 
 ## Open Questions
 
