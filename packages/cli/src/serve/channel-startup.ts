@@ -5,7 +5,7 @@
  */
 
 import * as fs from 'node:fs';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { channelSelectionNames } from './channel-selection.js';
 import type { ChannelRestoreFailureInput } from './channel-restore-failures.js';
 import { normalizeWorkerDiagnostic } from './channel-worker-diagnostics.js';
