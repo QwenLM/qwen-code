@@ -30,7 +30,7 @@ Only a bridge timeout or typed session-busy error can use a snapshot at most 30 
 
 Timeout fallback does not shorten the deadline. Out-of-band changes without notifications can remain invisible until refresh. Memory scales with live sessions and payload sizes; there are no per-slot timers or persistent copies.
 
-**The read deadline is the configurable handshake deadline.** A cached read waits `initTimeoutMs`, and the snapshot's age at failure includes that whole wait. Raising `--initialize-timeout-ms` above `SESSION_STATUS_STALE_MAX_AGE_MS` therefore makes the fallback unreachable by arithmetic: the read still coalesces and still fails closed at its own deadline, but no snapshot is young enough to serve. This is deliberate — the 30 s staleness bound is not extended to match a longer deadline. Operators who raise the handshake timeout keep the RPC reduction and lose only the timeout fallback.
+**The read deadline is the configurable handshake deadline.** A read that fails by _timing out_ waits `initTimeoutMs`, and the snapshot's age at failure includes that whole wait. Raising `--initialize-timeout-ms` above `SESSION_STATUS_STALE_MAX_AGE_MS` therefore makes the timeout fallback unreachable by arithmetic: the read still coalesces and still fails closed at its own deadline, but no snapshot is young enough to serve. This is deliberate — the 30 s staleness bound is not extended to match a longer deadline. The scope is the timeout branch only: a typed busy error is raised without waiting out the deadline, so a snapshot younger than 30 s can still cover it under a longer handshake timeout. Operators who raise that timeout keep the RPC reduction and lose only the timeout fallback.
 
 ## Acceptance and verification
 
