@@ -249,7 +249,7 @@ it('keeps abort listener registrations flat as a model stream grows', async () =
     return addEventListener.mock.calls.filter(([type]) => type === 'abort')
       .length;
   };
-  expect(await abortListenerRegistrations(50)).toBe(
-    await abortListenerRegistrations(1),
-  );
+  const oneChunk = await abortListenerRegistrations(1);
+  expect(oneChunk).toBeGreaterThan(0);
+  expect(await abortListenerRegistrations(50)).toBe(oneChunk);
 });
