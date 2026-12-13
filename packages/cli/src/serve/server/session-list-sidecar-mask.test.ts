@@ -465,6 +465,7 @@ describe('session-list sidecarMask optimization & consistency invariants', () =>
       vi.restoreAllMocks();
       installMockWatcher();
       const probes3 = spySidecarProbes();
+      const catalogScans = vi.spyOn(SessionService.prototype, 'listSessions');
       await listWorkspaceSessionsForResponse(
         createFakeBridge(),
         workspaceCwd,
@@ -492,6 +493,17 @@ describe('session-list sidecarMask optimization & consistency invariants', () =>
       expect(
         reconciled.sessions.find((s) => s.sessionId === s0)?.artifactCount,
       ).toBe(7);
+      // Targeted mask clearing, not a dropped snapshot: no second catalog scan,
+      // and the row falls back to probing every sidecar class.
+      expect(catalogScans).toHaveBeenCalledTimes(1);
+      expect(probes3.probedPaths.filter((p) => p.startsWith(s0))).toEqual(
+        expect.arrayContaining([
+          `${s0}.pr.json`,
+          `${s0}.worktree.json`,
+          `${s0}.goal.json`,
+          `${s0}.ledger.jsonl`,
+        ]),
+      );
 
       // 4. Rust disabled (no sidecarMask produced) -> full probe even with healthy watcher.
       clearPersistedSessionListCacheForTest();
@@ -605,11 +617,77 @@ describe('session-list sidecarMask optimization & consistency invariants', () =>
       expect(onSidecarMaskDirty).toHaveBeenCalledWith(snap, 'sid-wt');
       emitWatch?.('sid.with.dots.1700000000000.42.worktree-snapshot.json');
       expect(onSidecarMaskDirty).toHaveBeenCalledWith(snap, 'sid.with.dots');
+      // Legacy `<sid>.<tag>.worktree-snapshot.*`: the Rust producer also keys
+      // the bit under the first-dot stem, so that id must be invalidated too.
+      onSidecarMaskDirty.mockClear();
+      emitWatch?.('sid.older.worktree-snapshot.tar.gz');
+      expect(onSidecarMaskDirty).toHaveBeenCalledWith(snap, 'sid');
+      expect(onSidecarMaskDirty).toHaveBeenCalledWith(snap, 'sid.older');
 
       // Reconcile without sessionIds invalidates every mask on the snapshot.
       onSidecarMaskDirty.mockClear();
       cache.reconcile(scope);
       expect(onSidecarMaskDirty).toHaveBeenCalledWith(snap, null);
+    } finally {
+      cache.clear();
+    }
+  });
+
+  it('invalidates every mask once the mid-scan dirty-id buffer overflows', async () => {
+    const scope = {
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveState: 'active' as const,
+    };
+    let emitWatch: ((name: string | null) => void) | undefined;
+    const onSidecarMaskDirty = vi.fn();
+    const cache = new PersistedSessionListCache(2_000, 50_000, {
+      watchedTtlMs: 30_000,
+      enableDirectoryFingerprint: true,
+      onSidecarMaskDirty,
+      watchDirectory: (_dir, onEvent) => {
+        emitWatch = onEvent;
+        return { close: vi.fn() };
+      },
+    });
+    try {
+      const snap: PersistedSessionListSnapshot = {
+        sessions: [],
+        truncated: false,
+        scanPages: 1,
+        scanDurationMs: 1,
+        storageMetaById: new Map(),
+        summaryById: new Map(),
+      };
+      let resolveLoader!: (s: PersistedSessionListSnapshot) => void;
+      const lookupPromise = cache.lookup(
+        scope,
+        () =>
+          new Promise<PersistedSessionListSnapshot>((resolve) => {
+            resolveLoader = resolve;
+          }),
+        {
+          watchDir: chatsDir,
+          trustHealthyWatcher: true,
+          refreshFiles: async () => snap,
+        },
+      );
+      await vi.waitFor(() => {
+        expect(emitWatch).toBeDefined();
+        expect(resolveLoader).toBeDefined();
+      });
+
+      // MAX_INFLIGHT_DIRTY_SIDECAR_IDS is 256; the 257th distinct id must
+      // escalate to a whole-snapshot invalidation instead of being dropped.
+      for (let i = 0; i < 257; i += 1) {
+        emitWatch?.(`overflow-${i}.pr.json`);
+      }
+      resolveLoader(snap);
+      await (
+        await lookupPromise
+      ).promise;
+
+      expect(onSidecarMaskDirty.mock.calls).toEqual([[snap, null]]);
     } finally {
       cache.clear();
     }

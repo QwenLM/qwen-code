@@ -479,7 +479,9 @@ export function resolveSessionScanner(
       ? process.env['QWEN_SESSION_SCAN_BIN']?.trim()
       : undefined;
   const candidate =
-    requestedPath ?? (envOverride || undefined) ?? sessionScannerPath();
+    requestedPath ??
+    (envOverride || undefined) ??
+    cachedSessionScannerPath(process.platform, process.arch);
   if (!candidate || !path.isAbsolute(candidate)) {
     return undefined;
   }

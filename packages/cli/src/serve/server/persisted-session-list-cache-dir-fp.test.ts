@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFile as realExecFile } from 'node:child_process';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -64,18 +65,20 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
         path.join(dir, 'dangling-session.jsonl'),
       );
 
-      // Arm JS track via disable env.
+      // Arm JS track via disable env, and prove that arm really ran JS lstat.
+      const lstatSpy = vi.spyOn(fsPromises, 'lstat');
       vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
       const jsState = await captureCatalogDirStateAsync(
         dir,
         isSessionCatalogRelevantFilename,
         50,
       );
+      expect(lstatSpy).toHaveBeenCalled();
+      lstatSpy.mockClear();
 
       // Arm Rust track with threshold well below 70.
       vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
       vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '64');
-      const lstatSpy = vi.spyOn(fsPromises, 'lstat');
       const rustState = await captureCatalogDirStateAsync(
         dir,
         isSessionCatalogRelevantFilename,
@@ -337,11 +340,148 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
         50,
       ),
     ).toBe('content_changed');
+
+    // stat_failed rechecks the *live* directory inode rather than trusting the
+    // payload, so the directory itself must be swapped: the slot has to be
+    // dropped (dir_replaced), not incrementally patched (content_changed).
+    // The swap has to land *during* the helper call: an already-different
+    // inode is caught by the entry guard, which would leave the recheck
+    // unreachable and this case non-discriminating.
+    const swapRoot = makeTempDir('qwen-dirfp-swap-');
+    setSessionScannerExecFileForTesting(((
+      _file: string,
+      _args: readonly string[],
+      _opts: unknown,
+      cb: (err: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      fs.renameSync(dir, path.join(swapRoot, 'swapped-away'));
+      fs.mkdirSync(dir);
+      cb(
+        null,
+        JSON.stringify({
+          version: 1,
+          kind: 'stat_failed',
+          dirDev: dirStat.dev,
+          dirIno: dirStat.ino,
+        }),
+        '',
+      );
+    }) as unknown as SessionScannerExecFile);
+    expect(fs.statSync(dir).ino).toBe(fp.dirIno);
+    expect(
+      await verifyCatalogDirFreshAsync(
+        dir,
+        fp,
+        isSessionCatalogRelevantFilename,
+        true,
+        50,
+      ),
+    ).toBe('dir_replaced');
   });
+
+  it('maps Rust missing, oversized and stat_failed payloads on the capture side too', async () => {
+    const dir = makeTempDir('qwen-dirfp-capture-kinds-');
+    populateCatalogDir(dir, 5);
+    vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
+    const fakeBin = path.join(dir, 'fake-scanner');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', fakeBin);
+    const dirStat = fs.statSync(dir);
+    const respondWith = (payload: Record<string, unknown>) => {
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(null, JSON.stringify({ version: 1, ...payload }), '');
+      }) as unknown as SessionScannerExecFile);
+    };
+    const capture = () =>
+      captureCatalogDirStateAsync(dir, isSessionCatalogRelevantFilename, 50);
+
+    respondWith({ kind: 'missing' });
+    expect(await capture()).toEqual({ kind: 'missing' });
+
+    respondWith({
+      kind: 'oversized',
+      dirDev: dirStat.dev,
+      dirIno: dirStat.ino,
+    });
+    expect(await capture()).toEqual({
+      kind: 'oversized',
+      identity: { dirDev: dirStat.dev, dirIno: dirStat.ino },
+    });
+
+    respondWith({
+      kind: 'stat_failed',
+      dirDev: dirStat.dev,
+      dirIno: dirStat.ino,
+    });
+    expect(await capture()).toEqual({
+      kind: 'stat_failed',
+      identity: { dirDev: dirStat.dev, dirIno: dirStat.ino },
+    });
+  });
+
+  it.skipIf(!hasLocalScanner || process.platform === 'win32')(
+    'captures an unsettled coarse tick and stops respawning the helper once a verify settles it',
+    async () => {
+      const dir = makeTempDir('qwen-dirfp-settle-');
+      populateCatalogDir(dir, 70);
+      vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '64');
+
+      // Capture inside the coarse tick: the fingerprint must NOT look settled.
+      const captured = await captureCatalogDirStateAsync(
+        dir,
+        isSessionCatalogRelevantFilename,
+        50,
+      );
+      expect(captured.kind).toBe('fingerprinted');
+      if (captured.kind !== 'fingerprinted') return;
+      expect(captured.fingerprint.clockTickSettled).toBe(false);
+      const fp = captured.fingerprint;
+
+      let calls = 0;
+      setSessionScannerExecFileForTesting(((
+        file: string,
+        args: readonly string[],
+        opts: unknown,
+        cb: unknown,
+      ) => {
+        calls += 1;
+        return (realExecFile as unknown as (...a: unknown[]) => unknown)(
+          file,
+          args,
+          opts,
+          cb,
+        );
+      }) as unknown as SessionScannerExecFile);
+
+      // Let the coarse tick elapse so the first verify can settle the stamp.
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      const verify = () =>
+        verifyCatalogDirFreshAsync(
+          dir,
+          fp,
+          isSessionCatalogRelevantFilename,
+          false,
+          50,
+        );
+      expect(await verify()).toBe('fresh');
+      expect(fp.clockTickSettled).toBe(true);
+      expect(await verify()).toBe('fresh');
+      // Second verify must stay on the settled fast path: exactly one spawn.
+      expect(calls).toBe(1);
+    },
+  );
 
   it('stays on JS track below threshold and for custom filename predicates', async () => {
     const dir = makeTempDir('qwen-dirfp-gate-');
-    populateCatalogDir(dir, 10);
+    // 20 sessions -> 68 entries but only 27 relevant: total clears the default
+    // 64 threshold while the relevant count stays below it, so a gate keyed on
+    // all directory entries instead of relevant names goes red here.
+    populateCatalogDir(dir, 20);
     fs.writeFileSync(path.join(dir, 'custom.keep'), 'hello');
 
     const execSpy = vi.fn();

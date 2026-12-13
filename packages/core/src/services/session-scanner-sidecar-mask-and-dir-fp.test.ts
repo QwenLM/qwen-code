@@ -183,6 +183,67 @@ describe('session-scanner sidecarMask & dir-fingerprint', () => {
     expect(inspectSessionScannerHealth().available).toBe(true);
   });
 
+  it('rejects every malformed dir-fingerprint payload without retiring the helper', async () => {
+    const dir = makeTempDir('qwen-dir-fp-malformed-');
+    const fakeBin = path.join(dir, 'fake-scanner');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', fakeBin);
+
+    const respondRaw = (stdout: string) => {
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (err: Error | null, out: string, stderr: string) => void,
+      ) => {
+        cb(null, stdout, '');
+        return {};
+      }) as unknown as SessionScannerExecFile);
+    };
+    const fp = (extra: Record<string, unknown>) =>
+      JSON.stringify({ version: 1, kind: 'fingerprinted', ...extra });
+    const identities = { dirDev: 1, dirIno: 2, dirMtimeMs: 3, dirCtimeMs: 4 };
+    const observed: Array<[string, boolean, boolean]> = [];
+
+    for (const [label, stdout] of [
+      ['not json', 'not json'],
+      ['null payload', 'null'],
+      ['version 2', JSON.stringify({ version: 2, kind: 'fingerprinted' })],
+      ['unknown kind', JSON.stringify({ version: 1, kind: 'mystery' })],
+      ['entries string', fp({ ...identities, entries: 'x' })],
+      ['missing identities', fp({ entries: [] })],
+      [
+        'non-finite dir clock',
+        fp({ ...identities, dirMtimeMs: null, entries: [] }),
+      ],
+      ['arity 4', fp({ ...identities, entries: [['a', 1, 2, 3]] })],
+      ['arity 6', fp({ ...identities, entries: [['a', 1, 2, 3, 4, 5]] })],
+      ['name not string', fp({ ...identities, entries: [[7, 1, 2, 3, 4]] })],
+      ['size as string', fp({ ...identities, entries: [['a', 1, '2', 3, 4]] })],
+      [
+        'non-finite mtime',
+        fp({ ...identities, entries: [['a', 1, 2, null, 4]] }),
+      ],
+      ['entry not array', fp({ ...identities, entries: [{}] })],
+      [
+        'oversized without identity',
+        JSON.stringify({ version: 1, kind: 'oversized' }),
+      ],
+    ] as const) {
+      respondRaw(stdout);
+      const resolved = await fingerprintCatalogDirWithRust(dir, {
+        maxFiles: 50,
+      });
+      // A rejected payload must fall back, never retire the helper.
+      observed.push([
+        label,
+        resolved === undefined,
+        inspectSessionScannerHealth().available,
+      ]);
+    }
+    expect(observed).toEqual(observed.map(([label]) => [label, true, true]));
+  });
+
   it.skipIf(!hasLocalScanner)(
     'emits exact 5-bit sidecarMask across all classes, snapshots, case-folding, and unsafe IDs',
     async () => {

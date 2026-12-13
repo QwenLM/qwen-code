@@ -104,6 +104,8 @@ function classifyCatalogSidecarFilename(filename: string | null):
   | {
       sessionId: string;
       kind: 'prompt_time' | 'recency' | 'row_sidecar' | 'worktree_sidecar';
+      /** Every id the Rust producer may have keyed this file's mask bit under. */
+      maskSessionIds?: readonly string[];
     }
   | undefined {
   if (!filename) return undefined;
@@ -117,13 +119,28 @@ function classifyCatalogSidecarFilename(filename: string | null):
   }
   for (const suffix of WORKTREE_SIDECAR_SUFFIXES) {
     if (filename.endsWith(suffix)) {
-      // Snapshot archives carry `<sessionId>.<ts>.<pid>.worktree-snapshot.*`.
+      // Snapshot archives carry `<sessionId>.<ts>.<pid>.worktree-snapshot.*`,
+      // and legacy ones `<sessionId>.<tag>.worktree-snapshot.*`. The Rust
+      // producer keys the bit under the full prefix, the ts/pid-stripped stem
+      // and the first-dot stem, so invalidate every one of those ids.
       const prefix = filename.slice(0, -suffix.length);
-      const sessionId =
-        suffix === '.worktree.json'
-          ? prefix
-          : prefix.replace(/\.\d+\.\d+$/, '');
-      return sessionId ? { sessionId, kind: 'worktree_sidecar' } : undefined;
+      if (!prefix) return undefined;
+      if (suffix === '.worktree.json') {
+        return { sessionId: prefix, kind: 'worktree_sidecar' };
+      }
+      const dot = prefix.indexOf('.');
+      const stripped = prefix.replace(/\.\d+\.\d+$/, '');
+      return {
+        sessionId: stripped,
+        kind: 'worktree_sidecar',
+        maskSessionIds: [
+          ...new Set([
+            prefix,
+            stripped,
+            dot === -1 ? prefix : prefix.slice(0, dot),
+          ]),
+        ],
+      };
     }
   }
   for (const suffix of ROW_SIDECAR_SUFFIXES) {
@@ -2580,16 +2597,18 @@ export class PersistedSessionListCache {
                       sidecar.sessionId,
                     );
                   }
-                  this.onSidecarMaskDirty?.(
-                    slot.value.snapshot,
+                  for (const id of sidecar.maskSessionIds ?? [
                     sidecar.sessionId,
-                  );
+                  ]) {
+                    this.onSidecarMaskDirty?.(slot.value.snapshot, id);
+                  }
                 }
                 if (slot.inFlight) {
-                  this.recordInFlightDirtySidecar(
-                    slot.inFlight,
+                  for (const id of sidecar.maskSessionIds ?? [
                     sidecar.sessionId,
-                  );
+                  ]) {
+                    this.recordInFlightDirtySidecar(slot.inFlight, id);
+                  }
                 }
               }
             }

@@ -9,12 +9,14 @@ pub(crate) const DEFAULT_DIR_FINGERPRINT_MAX_FILES: usize = 50_000;
 #[cfg(unix)]
 use crate::json::write_json_str;
 
+/// Byte-level mirror of `isSessionCatalogRelevantFilename`. Runs before UTF-8
+/// validation so an unrelated non-UTF-8 name cannot disable the whole offload.
 #[cfg(unix)]
-pub(crate) fn is_catalog_relevant_filename(name: &str) -> bool {
-    if name.ends_with(".ledger.jsonl") {
+fn is_catalog_relevant_bytes(name: &[u8]) -> bool {
+    if name.ends_with(b".ledger.jsonl") {
         return false;
     }
-    name.ends_with(".jsonl") || name.ends_with(".title.json")
+    name.ends_with(b".jsonl") || name.ends_with(b".title.json")
 }
 
 #[cfg(unix)]
@@ -55,6 +57,7 @@ fn fingerprint_dir_to_writer<W: Write>(
     out: &mut W,
 ) -> io::Result<()> {
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
@@ -100,12 +103,13 @@ fn fingerprint_dir_to_writer<W: Write>(
                 };
             }
         };
-        let Ok(name) = entry.file_name().into_string() else {
-            return write_dir_state_simple(out, "unsupported", None);
-        };
-        if !is_catalog_relevant_filename(&name) {
+        let os_name = entry.file_name();
+        if !is_catalog_relevant_bytes(os_name.as_bytes()) {
             continue;
         }
+        let Ok(name) = os_name.into_string() else {
+            return write_dir_state_simple(out, "unsupported", None);
+        };
         relevant_names.push(name);
         if relevant_names.len() > max_files {
             return write_dir_state_simple(out, "oversized", Some((dir_dev, dir_ino)));
@@ -343,5 +347,26 @@ mod tests {
         fs::write(dir.0.join(bad_name), "{}\n").unwrap();
         let out = run_fp(&dir.0, 1, 100);
         assert_eq!(out.trim(), r#"{"version":1,"kind":"unsupported"}"#);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ignores_non_utf8_names_that_are_not_catalog_relevant() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = TestDir::new("non-utf8-irrelevant");
+        fs::write(dir.join("ok.jsonl"), "{}\n").unwrap();
+        // Neither an unrelated extension nor an excluded ledger is catalog
+        // relevant, so a bad encoding there must not disable the offload.
+        for tail in [".txt", ".ledger.jsonl", ".pr.json"] {
+            let mut bytes = vec![0xff, 0xfe];
+            bytes.extend_from_slice(tail.as_bytes());
+            fs::write(dir.0.join(OsString::from_vec(bytes)), "{}\n").unwrap();
+        }
+        let out = run_fp(&dir.0, 1, 100);
+        assert!(out.contains("\"kind\":\"fingerprinted\""), "{out}");
+        assert!(out.contains("[\"ok.jsonl\","), "{out}");
+        assert_eq!(out.matches("[\"").count(), 1, "{out}");
     }
 }
