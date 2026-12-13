@@ -244,6 +244,7 @@ button.row:disabled {
   display: flex;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
   align-items: center;
   gap: 6px;
 }
@@ -271,6 +272,8 @@ button.row:disabled {
 
 .agentTag {
   flex: 0 0 auto;
+  max-width: 60%;
+  overflow: hidden;
   padding: 1px 5px;
   border: 1px solid color-mix(in srgb, var(--muted-foreground) 22%, transparent);
   border-radius: 999px;
@@ -278,6 +281,8 @@ button.row:disabled {
   color: var(--muted-foreground);
   font-size: 10px;
   line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .taskStatus {

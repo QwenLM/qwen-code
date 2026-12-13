@@ -91,7 +91,7 @@ const WEB_FETCH_HEADER_LIMIT = 4 * 1024;
  * saved-text note behind its metadata header. Bounded envelopes that could
  * NOT save (`Full output could not be saved`, `Could not save full output to
  * file`) carry no path and return false: there is nothing to orphan, so they
- * stay clearable.
+ * stay clearable. A binary download instead carries its path in a final note.
  */
 export function isPersistedOutputStub(content: string): boolean {
   if (content.startsWith(PERSISTED_OUTPUT_STUB_PREFIX)) return true;
@@ -100,6 +100,7 @@ export function isPersistedOutputStub(content: string): boolean {
     // The saved-text note belongs to web_fetch's metadata header, before the
     // fetched content. Do not match the body, which may quote the phrase.
     const headerEnd = content.indexOf('\n\n');
+    if (headerEnd !== -1 && hasBinaryDownloadNote(content)) return true;
     const savedAt = content.indexOf(`\n${WEB_FETCH_SAVED_TEXT_PREFIX}`);
     if (
       savedAt >= 0 &&
@@ -114,6 +115,20 @@ export function isPersistedOutputStub(content: string): boolean {
   // also hit the preview, where the truncated content may quote this phrase.
   const header = content.slice(0, 512).split('\n', 2)[1] ?? '';
   return /^(?:The )?full output (?:has been )?saved to: /.test(header);
+}
+
+// JSON resume loses the in-memory handle. Only recognize a terminal note
+// with the generated download name, so ordinary quoted paths stay clearable.
+function hasBinaryDownloadNote(content: string): boolean {
+  const start = content.lastIndexOf('\n\n') + 2;
+  if (!content.startsWith('[Binary content (', start)) return false;
+  const note = content.slice(start);
+  return (
+    note.includes(') saved to ') &&
+    /[/\\]webfetch-\d+-[a-z0-9]{0,6}\.\w+\.(?: Use read_file to [^\r\n]+\.)?\]$/.test(
+      note,
+    )
+  );
 }
 
 /**
