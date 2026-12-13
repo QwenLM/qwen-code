@@ -39,6 +39,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
   - Add `updateDaemonDiscoveryWorkspaces` in `packages/cli/src/serve/daemon-discovery.ts` to atomically rewrite `daemon-<port>.json` with updated `workspaces` and `startupWorkspaces` while preserving all other fields.
   - On `runtimeAdded` (non-internal runtime), refresh `workspaces` in the discovery record without adding dynamic workspaces to `startupWorkspaces`.
   - On `completeDrain` (committed runtime removal), remove the workspace from both `workspaces` and `startupWorkspaces` in the discovery record so `qwen daemon restart` never replays a removed startup workspace.
+  - Read recorded membership through the shared `discoveryWorkspaceCwds` helper, which uses `listEntries()` (registered, including `draining`) rather than `list()` (active only). A sync triggered while another workspace drains must not drop that workspace: persistence is the removal commit point, so a removal that fails before it rolls the drain back and the workspace stays registered.
   - Never rewrite the discovery file once shutdown has cleared `discoveryRecordPath` (or in `hosted-harness` mode where no discovery file is written).
 - **Additive wire metadata:**
   - Expose `startup?: boolean` (present only when `true`) on `CapabilitiesEnvelope.workspaces[]` (`packages/cli/src/serve/routes/capabilities.ts`, `packages/cli/src/serve/types.ts`) and `DaemonWorkspaceCapability` (`packages/sdk-typescript/src/daemon/workspace-capability.ts`), included in the `/capabilities` ETag cache key.
@@ -62,7 +63,7 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
   - `qwen daemon workspace add <path> [--port <port>] [--token <token>] [--name <displayName>] [--no-persist] [--json]`
   - `qwen daemon workspace remove <workspace> [--port <port>] [--token <token>] [--force] [--json]`
 - Daemon selection reads `resolveDaemonDiscoveryDir()`, prefers live same-namespace discovery records when `--port` is omitted (so stale discovery files do not block auto-selection), and resolves bearer tokens via `--token` > `QWEN_SERVER_TOKEN` > `readDaemonToken`.
-- `remove` accepts either a workspace ID or a local path (resolving relative/symlinked local paths cleanly), surfaces `409 workspace_busy` counts with a `--force` hint, and prints a startup-script note to stderr when the removed workspace had `startup: true`.
+- `remove` accepts either a workspace ID or a local path (resolving relative/symlinked local paths cleanly), surfaces `409 workspace_busy` counts with a `--force` hint, and prints a startup-script note to stderr when the removed workspace had `startup: true`. A bare token that names an existing local directory is resolved as a path, so `qwen daemon workspace remove my-repo` works from its parent exactly like `./my-repo`; a bare token that names nothing (or names a file) stays a workspace ID.
 
 ## Design Decisions & Rationale
 
@@ -83,10 +84,11 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
   - `primary` continues to report `removable: false, startup: true` and returns `409 primary_workspace_removal_forbidden`.
   - Dynamic workspace addition updates `workspaces` in `daemon-<port>.json` without adding to `startupWorkspaces`.
   - Trust hot-reload preserves `startup: true`.
+  - A registration that syncs the record while another workspace is `draining` keeps that workspace in `workspaces`, and it is still present after the removal fails before the persistence commit point and rolls back.
 - **Web Shell unit tests:**
   - Sidebar `WorkspaceMenu` renders a disabled Remove item with reason for `primary` (and non-removable) workspaces when `workspace_runtime_removal` is enabled, and hides it when the feature is absent.
   - `WorkspacesOverviewPanel` renders a disabled remove button with accessible reason for `primary` and non-removable rows when `workspace_runtime_removal` is enabled.
   - `WorkspaceRemovalDialog` shows the startup `--workspace` notice when `candidate.startup === true` and omits it otherwise.
 - **CLI unit tests:**
-  - `qwen daemon workspace list / add / remove` (including `--json`, `--force`, `--no-persist`, `--name`, busy-409 hint, startup notice, stale discovery filtering, and token precedence).
+  - `qwen daemon workspace list / add / remove` (including `--json`, `--force`, `--no-persist`, `--name`, busy-409 hint, startup notice, stale discovery filtering, and token precedence), plus bare-directory resolution with unknown-token and bare-file negative controls.
 - **Repo gates:** `npm run build`, `npm run typecheck`, `ts-file-size-ratchet`, `check-test-file-size`, targeted Vitest suites, ESLint, and Prettier all pass.

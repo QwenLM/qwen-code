@@ -39,6 +39,7 @@
   - 在 `packages/cli/src/serve/daemon-discovery.ts` 新增 `updateDaemonDiscoveryWorkspaces`，原子重写 `daemon-<port>.json` 中的 `workspaces` 与 `startupWorkspaces`，并保留其余字段不变。
   - 在 `runtimeAdded`（非内部运行时）时刷新发现记录的 `workspaces`，不把动态工作区写入 `startupWorkspaces`。
   - 在 `completeDrain`（已提交的运行时移除）时从发现记录的 `workspaces` 与 `startupWorkspaces` 中同时移除该目录，确保 `qwen daemon restart` 不会再次回放已移除的启动工作区。
+  - 记录成员身份统一经共享辅助函数 `discoveryWorkspaceCwds` 读取，它使用 `listEntries()`（已注册，含 `draining`）而非 `list()`（仅活跃）。另一个工作区排空期间触发的同步不得把它抹掉：持久化才是移除的提交点，提交点之前失败的移除会回滚排空，该工作区仍属已注册。
   - 一旦关闭流程清空 `discoveryRecordPath`（或处于不写发现记录的 `hosted-harness` 模式），绝不重新创建发现文件。
 - **增量协议字段：**
   - 在 `CapabilitiesEnvelope.workspaces[]`（`packages/cli/src/serve/routes/capabilities.ts`、`packages/cli/src/serve/types.ts`）和 `DaemonWorkspaceCapability`（`packages/sdk-typescript/src/daemon/workspace-capability.ts`）上新增可选字段 `startup?: boolean`（仅在为 `true` 时输出），并纳入 `/capabilities` 的 ETag 缓存键。
@@ -62,7 +63,7 @@
   - `qwen daemon workspace add <path> [--port <port>] [--token <token>] [--name <displayName>] [--no-persist] [--json]`
   - `qwen daemon workspace remove <workspace> [--port <port>] [--token <token>] [--force] [--json]`
 - 目标 daemon 解析读取 `resolveDaemonDiscoveryDir()`；未指定 `--port` 时自动过滤同 PID 命名空间中已失效的过期记录，避免残留 `daemon-*.json` 阻塞自动选中；鉴权令牌优先级为 `--token` > `QWEN_SERVER_TOKEN` > `readDaemonToken`。
-- `remove` 同时接受工作区 ID 或本地路径（自动规范化相对路径与符号链接），在遇到 `409 workspace_busy` 时输出活跃资源计数并提示 `--force`，在移除 `startup: true` 工作区时向 stderr 输出 `--workspace` 启动参数同步提醒。
+- `remove` 同时接受工作区 ID 或本地路径（自动规范化相对路径与符号链接），在遇到 `409 workspace_busy` 时输出活跃资源计数并提示 `--force`，在移除 `startup: true` 工作区时向 stderr 输出 `--workspace` 启动参数同步提醒。裸名称若指向已存在的本地目录，则按路径解析，因此在父目录执行 `qwen daemon workspace remove my-repo` 与 `./my-repo` 等效；裸名称若无对应目录（或指向文件）则仍按工作区 ID 处理。
 
 ## 设计决策与理由
 
@@ -83,10 +84,11 @@
   - `primary` 仍返回 `removable: false, startup: true`，调用 `DELETE` 返回 `409 primary_workspace_removal_forbidden`。
   - 动态新增工作区仅更新 `daemon-<port>.json` 的 `workspaces`，不加入 `startupWorkspaces`。
   - 信任热重载保留 `startup: true`。
+  - 另一工作区处于 `draining` 时新增工作区触发同步，该工作区仍保留在 `workspaces` 中；且当移除在持久化提交点之前失败并回滚后，它依然存在于记录中。
 - **Web Shell 单元测试：**
   - 启用 `workspace_runtime_removal` 时，侧边栏 `WorkspaceMenu` 对 `primary`（及不可移除项）渲染带原因的禁用态移除项；未启用该能力时隐藏。
   - `WorkspacesOverviewPanel` 在启用 `workspace_runtime_removal` 时对 `primary` 与不可移除行渲染带无障碍原因提示的禁用移除按钮。
   - `WorkspaceRemovalDialog` 在 `candidate.startup === true` 时展示启动参数提示，否则不展示。
 - **CLI 单元测试：**
-  - 覆盖 `qwen daemon workspace list / add / remove`（含 `--json`、`--force`、`--no-persist`、`--name`、busy 409 提示、startup 提醒、过期发现记录过滤与令牌优先级）。
+  - 覆盖 `qwen daemon workspace list / add / remove`（含 `--json`、`--force`、`--no-persist`、`--name`、busy 409 提示、startup 提醒、过期发现记录过滤与令牌优先级），以及裸目录名解析并配未知名称与裸文件两条负向控制。
 - **仓库门禁：** `npm run build`、`npm run typecheck`、`ts-file-size-ratchet`、`check-test-file-size`、定向 Vitest 套件、ESLint 与 Prettier 全部通过。
