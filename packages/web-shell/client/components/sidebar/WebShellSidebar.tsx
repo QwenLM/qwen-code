@@ -249,6 +249,11 @@ import {
   SIDEBAR_SESSION_PREVIEW_LIMIT,
   isSplitViewSessionSource,
 } from '../../constants/sessions';
+import {
+  LivePendingRow,
+  useWorkspaceCreations,
+  type SidebarCreations,
+} from './PendingSessions';
 import styles from './WebShellSidebar.module.css';
 import { UpdateControl } from './UpdateControl';
 import {
@@ -835,6 +840,7 @@ interface WebShellSidebarProps {
   primaryNav?: WebShellSidebarPrimaryNavOptions;
   /** Replace daemon history with navigation owned by an external session provider. */
   sessionContent?: ReactNode;
+  creations?: SidebarCreations;
   sessionHeader?: ReactNode;
   managedWorkspaces?: ReactNode;
   canOpenSettings?: boolean;
@@ -1355,6 +1361,7 @@ export function WebShellSidebar({
   branding,
   primaryNav: primaryNavOptions,
   sessionContent,
+  creations,
   sessionHeader,
   managedWorkspaces,
   managedArchivedSessions,
@@ -4536,35 +4543,16 @@ export function WebShellSidebar({
     ],
   );
 
-  const livePendingContent = livePresence ? (
-    <>
-      <LoaderCircleIcon aria-hidden="true" />
-      <span>{t('sidebar.liveVoicePending')}</span>
-    </>
-  ) : null;
-  const liveCoordinator = livePresence?.coordinator;
-  const livePendingRow = liveCoordinator ? (
-    <button
-      type="button"
-      className={styles.livePendingSession}
-      data-live-pending-session
-      onClick={() =>
-        handleLoadSession(
-          liveCoordinator.sessionId,
-          liveCoordinator.workspaceCwd,
-        )
+  const owner = livePresence?.coordinator;
+  const livePendingRow = livePresence ? (
+    <LivePendingRow
+      label={t('sidebar.liveVoicePending')}
+      onOpen={
+        owner
+          ? () => handleLoadSession(owner.sessionId, owner.workspaceCwd)
+          : undefined
       }
-    >
-      {livePendingContent}
-    </button>
-  ) : livePresence ? (
-    <div
-      className={styles.livePendingSession}
-      role="status"
-      data-live-pending-session
-    >
-      {livePendingContent}
-    </div>
+    />
   ) : null;
 
   const startRename = useCallback(
@@ -6137,14 +6125,20 @@ export function WebShellSidebar({
     ],
   );
 
+  const { sessions: rows, pending } = useWorkspaceCreations(
+    includePrimaryWorkspaceSessions ? creations : undefined,
+    primaryWorkspaceCwd,
+    selectedSessionSource,
+    sessions,
+  );
   const sourceScopedSessions = useMemo(
     () =>
-      sessions
+      rows
         .map(applyOptimisticPin)
         .filter((session) =>
           matchesSessionSource(session, selectedSessionSource),
         ),
-    [applyOptimisticPin, selectedSessionSource, sessions],
+    [applyOptimisticPin, selectedSessionSource, rows],
   );
   const isPinnedSectionMember = useCallback(
     (session: DaemonSessionSummary) =>
@@ -7782,10 +7776,10 @@ export function WebShellSidebar({
     // Gate notices on the resource, not the filtered view: background
     // refreshes set loading/error while retaining the settled page, so a
     // filter-empty or empty-but-settled view must not flash or swap to retry.
-    if (loading && sessionsPage === undefined) {
+    if ((loading || pending) && sessionsPage === undefined && !rows.length) {
       return { body: null, primaryVisibleSessions: [] };
     }
-    if (error && sessionsPage === undefined) {
+    if (error && sessionsPage === undefined && !rows.length) {
       return {
         primaryVisibleSessions: [],
         body: (
@@ -7808,7 +7802,9 @@ export function WebShellSidebar({
     ) {
       return {
         primaryVisibleSessions: [],
-        body: <div className={styles.notice}>{t('sidebar.noSessions')}</div>,
+        body: pending ? null : (
+          <div className={styles.notice}>{t('sidebar.noSessions')}</div>
+        ),
       };
     }
     const resolveSectionPreview = (
@@ -7945,6 +7941,8 @@ export function WebShellSidebar({
     pinnedSectionHostsEditing,
     primaryActiveSessionId,
     primaryGroupVisibleCounts,
+    pending,
+    rows.length,
     buildSessionTreeRows,
     reload,
     renderSessionRow,
@@ -10618,6 +10616,7 @@ export function WebShellSidebar({
                                     );
                                   }
                             }
+                            creations={creations}
                             renderSessions={!ws.primary}
                             renderSession={(session, renderOptions) =>
                               renderSessionRow(
@@ -11074,6 +11073,7 @@ export function WebShellSidebar({
                                 workspaceDrag ? { display: 'none' } : undefined
                               }
                             >
+                              {pending}
                               {body}
                             </SessionList>
                           ) : null}
