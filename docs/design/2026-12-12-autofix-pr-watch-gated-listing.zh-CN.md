@@ -23,7 +23,7 @@
 
 - 普通会话的 `<available_skills>` 不携带 `autofix-pr` 条目。
 - 持有 watch 的会话继续提供该技能，使定时轮次、`/autofix-pr resume`、以及重新调用技能的后台修复后续步骤都照常工作。
-- `/autofix-pr` 在每个会话中都可由用户调用。
+- 在启用 cron 且未设置 shell 沙箱的会话中，`/autofix-pr` 始终可由用户调用——与下文风险与验收标准同一口径，因为其余情况下 `BundledSkillLoader` 根本不注册该命令。
 - 不改动 cron 投递路径、已落盘任务的 prompt，以及 `autofix_pr` 工具自身的激活。
 
 ## 非目标
@@ -58,8 +58,8 @@ if (isBundledAutofixPr(skill)) {
 - **用 watch 状态，而不是新的 frontmatter 标志。** 该条件是会话的属性，而非技能文件的属性，且 core 已持有两个信号。新增标志只会为单一消费者增加接口面。
 - **仅限 bundled 层级。** 名为 `autofix-pr` 的项目级或个人级技能会遮蔽内置技能，必须保持其自身行为；`isBundledAutofixPr()` 检查 `skill.level === 'bundled'`。
 - **用内存信号，而不是扫描 `.qwen/tmp`。** 在 daemon 之外 watch 根植于克隆的主工作树，在 daemon 之内根植于会话自身的 toplevel，因此以 `getProjectRoot()` 为键的扫描会漏掉「在链接工作树中运行的终端会话所拥有的 watch」。confirmed-watch 映射记录的是「从哪个目录确认的」，列表判定正是拿它与本会话当前的 `targetDir` 比较。
-- **授权取自 helper 写入的记录，形状只作筛选。** `cron_create` 的 gate 由模型提供，因此「长得像探测命令」绝不能等于授权：任务 id 必须对上 `schedule` 的记录，或 `prepare`/`schedule` 留下的状态文件（后者让 watch 跨重启存续，但它位于模型可写的工作区，因此只决定「是否提供」，不授予别的权限）。归属再取自 gate 而非 `boundSessionId`，因为终端 watch 是 session-only、完全没有绑定。把匹配器锚定到 `schedule.ts` 的精确格式，可防止任意提到 `autofix-pr snapshot` 的调度命令解锁技能。
-- **`/clear` 一并删除离开会话的 session-only watch 任务。** 后继会话被拒绝加载技能，「删除不属于本会话的任务」那一轮永远跑不到；任务若留着，探测命令会一直触发到过期。durable 任务不删：`cancelSessionCron` 本身就拒绝 durable 任务，而它们是项目级的，别的会话或重启后仍可能持有。
+- **授权取自 helper 写入的记录，形状只作筛选。** `cron_create` 的 gate 由模型提供，因此「长得像探测命令」绝不能等于授权：任务 id 必须对上 `schedule` 的记录，或 `prepare`/`schedule` 留下的状态文件（后者让 watch 跨重启存续，但它位于模型可写的工作区，因此只决定「是否提供」，不授予别的权限）。归属再取自 gate 而非 `boundSessionId`，两条前提缺一不可：`CronScheduler.list()` 会把共享项目文件里的 durable 任务暴露给所有会话，而 `/clear` 保留 Config 及其调度任务——因此按绑定判定会把离开会话的任务交给后继会话；终端 watch 更是 session-only、完全没有绑定。把匹配器锚定到 `schedule.ts` 的精确格式，可防止任意提到 `autofix-pr snapshot` 的调度命令解锁技能。
+- **`/clear` 显式删除离开会话的 session-only watch 任务，轮换本身不删。** 后继会话被拒绝加载技能，「删除不属于本会话的任务」那一轮永远跑不到；任务若留着，探测命令会一直触发到过期。但删除**不能**放进 `startNewSession()`：watch 归属于它的会话 id，而 `/resume` 与 `/branch` 会回到某个 id——包括切换失败时把 id 恢复回去的回滚——所以轮换必须让它的任务保持武装；按每次轮换清扫会把用户回到的那个会话的 watch 悄悄停掉。durable 任务在任何情况下都不删：`cancelSessionCron` 本身就拒绝 durable 任务，而它们是项目级的，别的会话或重启后仍可能持有，daemon 的 watch 由 `/autofix-pr stop` 结束。
 - **按 `targetDir` 限定确认项，而不是加目录迁移钩子。** 所有失效路径读的都是当前克隆，因此会话级的确认项在 `/cd` 之后永远无法被清除。在列表判定里比较记录的目录即可闭合该问题，无需改动 `Config.relocateWorkingDirectory`，且该 watch 的定时轮次仍由 gate 信号服务。
 - **在缓存短路前实时读取校验。** `availableSkills` 只在 `SkillManager` 事件时刷新，确认和忘掉 watch 都不会触发事件。把实时闸门放在 `skillExists` 和 `commandExists` 之前，确保开启与关闭两个方向都立即生效，且内置斜杠命令不会绕过闸门。
 - **两条校验路径给出相同答复，并按沙箱 / cron 拆分提示。** 一轮可能运行在 pinned 技能快照下，也可能针对实时列表；两条路径共用同一辅助函数，沙箱开启时点名沙箱、cron 关闭时点名 cron，其余情况指向 `/autofix-pr`。
@@ -70,7 +70,7 @@ if (isBundledAutofixPr(skill)) {
 
 - 闸门不得让持有 watch 的会话无法触达技能，包括 daemon 重启后以及 `/clear` 或 `/resume` 之后。
 - 斜杠命令路径不受影响：`disableModelInvocation` 保持未设置，因此在启用 cron 的会话中，`/autofix-pr` 照常加载技能并应用其 `allowedTools` 与 hooks。
-- 判定是同步且廉价的：一次映射查找，至多一次内存列表扫描。它在每次列表收集时运行一次，而列表收集按 manager 记忆化两秒。
+- 判定是同步且廉价的：一次映射查找、至多一次内存列表扫描，外加——仅当某条 gate 点名本会话且没有内存记录时——对该 PR 状态文件的一次有界读取。该读取走 `openSyncNoFollow` 并带 `O_NONBLOCK`，要求是普通文件且不超过 `WATCH_STATE_MAX_BYTES`，按量得的长度定长读取而非读到 EOF（并发追加因此越不过上限），任何失败都 fail-closed，因此修复 agent 在同一个 `.qwen/tmp` 里放的 FIFO 或软链既不能阻塞会话线程，也不能造成无界读取。它在每次列表收集时运行一次，而列表收集按 manager 记忆化两秒。
 
 ## 风险
 
@@ -82,7 +82,7 @@ if (isBundledAutofixPr(skill)) {
 
 ## 验证计划
 
-- `packages/core/src/skills/autofix-pr-listing.test.ts`（新增，20 条用例），在临时目录中针对真实 `Config` 实例：
+- `packages/core/src/skills/autofix-pr-listing.test.ts`（新增，23 条用例），在临时目录中针对真实 `Config` 实例：
   - 无 watch → 不在列表中且 `isSkillActive()` 为 false；
   - 确认后在列表且允许调用，随后不发 `SkillManager` 事件直接 `forgetConfirmedWatch` → 不在列表且被拒绝（覆盖 release 侧缓存穿透）；
   - 双会话隔离 → 内存 confirmed watch 仅对确认会话生效；
@@ -95,19 +95,21 @@ if (isBundledAutofixPr(skill)) {
   - 禁用 cron（`QWEN_CODE_DISABLE_CRON=1`）→ 不在列表中，且实时路径与 pinned-turn 路径均返回 cron 禁用提示；
   - pinned-turn 快照 → 无 watch 时拒绝、有 watch 时放行；
   - 缓存列表早于 watch → 被接受；
-  - `/clear` → 离开会话的 session-only watch 任务从 `list()` 消失，无关任务与该会话的 durable watch 都保留，后继会话的列表与校验都拒绝它；
+  - `/clear` → `dropSessionWatchTasks` 加轮换之后，离开会话的 session-only watch 任务从 `list()` 消失，无关任务与该会话的 durable watch 都保留，后继会话的列表与校验都拒绝它；
+  - 会话切换及其回滚 → watch 任务两段都保持武装，回到的会话通过其状态文件重新拿到技能；
+  - 状态路径不是普通文件（仅 POSIX）→ FIFO、指向别处文件的软链、以及被填充到超过读取上限的普通文件，各自在不阻塞的前提下被拒绝；去掉守卫时 FIFO 那一臂是超时而非断言失败；
+  - 用户禁用了该技能 → 实时路径给出「已禁用」消息，有无 confirmed watch 都一样，绝不给 watch 提示；
   - `relocateWorkingDirectory()` 迁到另一个克隆 → 已确认的 watch 不再在那里提供该技能，而定时 watch 仍通过其记录的任务触达（链接工作树的情形）；
   - 真实 Config 上的 `restoreLoadedSkillsFromHistory()` → 有重水合的已绑定 durable watch 时重装 `autofix_pr`，没有时不重装；
   - 沙箱开启且 cron 关闭 → 两条校验路径都返回沙箱消息，而非 cron 消息。
 - `packages/core/src/tools/autofix-pr.test.ts`：验证 `status`（`thisSession: false`、已 `ended` 的 watch、不带 `pr` 的裸 `status` 空列表、`unreadable` 非空时保留、带 `pr` 的空列表不清除同根下另一个 PR 的确认项）与全部失去所有权的拒绝码（`not_prepared`、`watch_stopped`、`watched_elsewhere` 清除；`pr_closed`、`task_replaced` 保留）。
 - `packages/cli/src/commands/autofix-pr/schedule.test.ts`：契约测试，把真实 `runSchedule` 的输出喂给 core 的 `isAutofixPrWatchGate()`。
-- 装入一条形状正确但既无 `schedule` 记录也无状态文件的探测命令 → 不在列表且被拒绝；记录了另一个任务 id 也不放行，记录匹配才放行；状态文件点名别的会话、或其中的任务 id 与探测命令不一致，同样不放行。
-- `/clear` → 离开会话的 session-only watch 任务从 `list()` 消失，无关任务与 durable watch 保留。
+- `packages/cli/src/ui/commands/clearCommand.test.ts`：`/clear` 以离开会话的 id 调用 `dropSessionWatchTasks`，恰好一次，且早于 `startNewSession`——这条接线把删除动作挡在轮换路径之外。
 - `packages/cli/src/commands/autofix-pr/schedule.test.ts` 另以真实 `scheduledTask` 输出建表，覆盖生产端会打印的各形态（默认、带端口主机、无任务 id 的 watch），逐一喂给 core 匹配器；每种形态还写出生产端留下的状态文件并喂给 `watchStateConfirmsTask`：会话与任务 id 都对上才确认，换任务 id 或换会话都不确认。
-- 变异见证，每臂都对着它要保护的那条用例运行并还原：去掉 gate-session 归属、去掉 helper provenance 校验、去掉 `/clear` 任务清扫、去掉 `targetDir` 限定、去掉沙箱分支、去掉裸 `status` 清扫分支、去掉 `ended` 子句、缩小失去所有权拒绝码集合、把 `task_replaced` 加进该集合、收紧锚定正则的主机段或任务段、把实时闸门改为按层级而非按名字解析、删除 `hasAutofixPrWatch()` 的 cron 分支、去掉状态文件那条臂的会话相等判断、去掉任一条臂的任务 id 相等判断、去掉任一条臂的「无任务 id」放宽、去掉 `status` 清扫的 `pr` 过滤、把 `targetDir` 限定照搬到记录任务那条臂上、删除 `knownSkills` 遮蔽展开——每一臂都让各自点名的用例转红。让轮换连 durable watch 任务一起删除，会让 `/clear` 用例转红；只删掉循环里的 `durable` 跳过则不会，因为 `cancelSessionCron` 本身就拒绝 durable 任务，故该跳过不再作为独立守卫保留。
-- 相关套件全绿：13 个 core 测试文件（648 条）与 2 个 CLI 测试文件（41 条）；core 与 CLI 全量 `typecheck` 通过。
+- 变异见证，每臂都对着它要保护的那条用例运行并还原：去掉 gate-session 归属、去掉 helper provenance 校验、去掉 `/clear` 任务清扫、去掉 `targetDir` 限定、去掉沙箱分支、去掉裸 `status` 清扫分支、去掉 `ended` 子句、缩小失去所有权拒绝码集合、把 `task_replaced` 加进该集合、收紧锚定正则的主机段或任务段、把实时闸门改为按层级而非按名字解析、删除 `hasAutofixPrWatch()` 的 cron 分支、去掉状态文件那条臂的会话相等判断、去掉任一条臂的任务 id 相等判断、去掉任一条臂的「无任务 id」放宽、去掉 `status` 清扫的 `pr` 过滤、把 `targetDir` 限定照搬到记录任务那条臂上、删除 `knownSkills` 遮蔽展开、把状态文件读取换成普通阻塞 `openSync`、改为非阻塞但不带 `O_NOFOLLOW`、去掉普通文件与体积守卫、把清扫放回每次轮换、去掉 `/clear` 的调用、让实时闸门接管已禁用技能——每一臂都让各自点名的用例转红。让轮换连 durable watch 任务一起删除，会让 `/clear` 用例转红；只删掉循环里的 `durable` 跳过则不会，因为 `cancelSessionCron` 本身就拒绝 durable 任务，故该跳过不再作为独立守卫保留。同理，实时闸门里单独查 `skills.disabled` 的那一行与 `isSkillEnabled` 重复（后者按两种拼写读取），故只保留后者。
+- 相关套件全绿：13 个 core 测试文件（651 条）与 3 个 CLI 测试文件（63 条）；core 与 CLI 全量 `typecheck` 通过。
 - TUI 证据：两臂取自同一个 head、同一个临时项目、同一 110 列终端与同一主题，经 `integration-tests/terminal-capture` 驱动。把 `isSkillActive` 里的闸门摘掉时，`/context detail` 报告 `Skills` 为 2.0k tokens、`autofix-pr` 行为 144 tokens；闸门在位时为 1.9k tokens、该行 0。
-- 零 mock 的真实环境验证：真实 `Config`、真实 `cron_create` 工具、真实 `runSchedule` 生产端写出它自己的状态文件，以及临时 git 仓库中的真实持久化水合，覆盖「模型手写的探测命令装上了任务但仍被拒绝」「`/clear` 删掉 session-only watch 任务而 durable 任务保留」「生产端写出的文件只让其归属会话拿到技能」「`/cd` 后定时 watch 仍触达而已确认的 watch 停止提供」。
+- 零 mock 的真实环境验证：真实 `Config`、真实 `cron_create` 工具、真实 `runSchedule` 生产端写出它自己的状态文件，以及临时 git 仓库中的真实持久化水合，覆盖「模型手写的探测命令装上了任务但仍被拒绝」「`/clear` 删掉 session-only watch 任务而 durable 任务保留」「生产端写出的文件只让其归属会话拿到技能」「`/cd` 后定时 watch 仍触达而已确认的 watch 停止提供」「会话切换及其回滚保住 watch 任务」，以及在状态路径上放真实 `mkfifo`／软链／超限文件时约 1 毫秒内被拒绝而不是阻塞。
 
 ## 验收标准
 
@@ -115,7 +117,7 @@ if (isBundledAutofixPr(skill)) {
 - 持有 watch 的会话列表携带它，且重启后定时轮次仍能调用该技能。
 - 在启用 cron 的会话中，`/autofix-pr` 在每个会话中可用。
 - 无 watch 时的模型调用在两条校验路径上均被拒绝——即使 `BundledSkillLoader` 已注册 `/autofix-pr` 命令、即使之前的 watch 刚刚停止、即使模型手写了一条形状正确的探测命令、以及即使 `/cd` 到了另一个克隆（就该会话在原目录确认的 watch 而言）——给出斜杠命令提示，或在沙箱 / cron 才是阻塞因素时给出点名它们的消息。
-- `/clear` 之后，离开会话的 session-only watch 任务不再出现在 `getCronScheduler().list()` 中，无关任务与 durable 任务保持不变。
+- `/clear` 之后，离开会话的 session-only watch 任务不再出现在 `getCronScheduler().list()` 中，无关任务与 durable 任务保持不变。`/resume` 与 `/branch` 的切换及其回滚则保留它：回到一个会话即恢复它的 watch。
 - 上述全部 core/CLI 单测、变异见证、类型检查、lint 与本地真实环境检查均通过。
 
 ## 待决问题

@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -84,7 +86,10 @@ describe('bundled autofix-pr skill listing gate', () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  async function setupSession(sessionId?: string): Promise<Config> {
+  async function setupSession(
+    sessionId?: string,
+    extra: Partial<ConstructorParameters<typeof Config>[0]> = {},
+  ): Promise<Config> {
     const config = new Config({
       sessionId,
       cwd: directory,
@@ -95,6 +100,7 @@ describe('bundled autofix-pr skill listing gate', () => {
       usageStatisticsEnabled: false,
       telemetry: { enabled: false },
       overrideExtensions: ['none'],
+      ...extra,
     });
     activeConfigs.push(config);
     await config.initialize();
@@ -405,6 +411,68 @@ describe('bundled autofix-pr skill listing gate', () => {
     );
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'refuses a state path that is no regular file, without blocking on it',
+    async () => {
+      // The fix agent's worktree lives in this same `.qwen/tmp`, so it can
+      // plant anything at the state path. A FIFO would make a plain open wait
+      // for a writer forever and wedge the session's own thread — this case
+      // would time out rather than fail. A symlink must not be followed.
+      await addCronTask(directory, {
+        id: 'fifowatch',
+        cron: '*/2 * * * *',
+        prompt: 'Run /autofix-pr tick o/r#7 --task feedc0ffee12',
+        recurring: true,
+        createdAt: Date.now(),
+        lastFiredAt: null,
+        gate: gateFor('sess-fifo'),
+        sessionId: 'sess-fifo',
+      });
+      const config = await setupSession('sess-fifo');
+      await config.getCronScheduler().enableDurable('sess-fifo');
+      const tmp = path.join(directory, '.qwen', 'tmp');
+      mkdirSync(tmp, { recursive: true });
+      const statePath = path.join(tmp, 'autofix-pr-7-state.json');
+
+      execFileSync('mkfifo', [statePath]);
+      expect(await listedNames(config)).not.toContain('autofix-pr');
+      expect(
+        skillTool(config).validateToolParams({ skill: 'autofix-pr' }),
+      ).toBe(NO_WATCH_HINT);
+
+      rmSync(statePath);
+      const foreign = path.join(directory, 'foreign.json');
+      writeFileSync(
+        foreign,
+        JSON.stringify({
+          sessionId: 'sess-fifo',
+          watch: { task: 'feedc0ffee12' },
+        }),
+      );
+      symlinkSync(foreign, statePath);
+      expect(await listedNames(config)).not.toContain('autofix-pr');
+      expect(
+        skillTool(config).validateToolParams({ skill: 'autofix-pr' }),
+      ).toBe(NO_WATCH_HINT);
+
+      // A regular file the agent padded past the read bound: its content
+      // would confirm, so only the cap refuses it.
+      rmSync(statePath);
+      writeFileSync(
+        statePath,
+        JSON.stringify({
+          sessionId: 'sess-fifo',
+          watch: { task: 'feedc0ffee12' },
+          padding: 'x'.repeat(1_048_576),
+        }),
+      );
+      expect(await listedNames(config)).not.toContain('autofix-pr');
+      expect(
+        skillTool(config).validateToolParams({ skill: 'autofix-pr' }),
+      ).toBe(NO_WATCH_HINT);
+    },
+  );
+
   it('keeps the skill out for an unrelated or spoofed scheduled task gate', async () => {
     const config = await setupSession();
     const scheduler = config.getCronScheduler();
@@ -495,6 +563,8 @@ describe('bundled autofix-pr skill listing gate', () => {
     // The successor is refused the skill, so the round that would delete a
     // task whose watch is no longer this session's never runs: the departing
     // session's watch task must go with it, while unrelated jobs stay.
+    // `/clear` drops them explicitly; the rotation itself does not.
+    config.dropSessionWatchTasks('sess-before-clear');
     config.startNewSession('sess-after-clear');
     const jobs = config.getCronScheduler().list();
     expect(
@@ -507,6 +577,46 @@ describe('bundled autofix-pr skill listing gate', () => {
     expect(await listedNames(config)).not.toContain('autofix-pr');
     expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(
       NO_WATCH_HINT,
+    );
+  });
+
+  it('keeps the watch task through a session switch and its rollback', async () => {
+    // `/resume` and `/branch` swap ids and roll the core back to the old id
+    // when the swap fails. A watch belongs to its session id, so neither leg
+    // may drop its task: the returned session still owns the watch.
+    const config = await setupSession('sess-a');
+    recordTask(config);
+    // The rotation drops the in-memory record, as a resumed watch asks again;
+    // the helper-written file is what carries the watch back.
+    writeWatchState('sess-a', 'feedc0ffee12');
+    config
+      .getCronScheduler()
+      .create(
+        '*/2 * * * *',
+        'Run /autofix-pr tick o/r#7',
+        true,
+        gateFor('sess-a'),
+      );
+    expect(await listedNames(config)).toContain('autofix-pr');
+
+    config.startNewSession('sess-b');
+    expect(
+      config
+        .getCronScheduler()
+        .list()
+        .some((job) => isAutofixPrWatchGate(job.gate)),
+    ).toBe(true);
+
+    config.startNewSession('sess-a');
+    expect(
+      config
+        .getCronScheduler()
+        .list()
+        .some((job) => isAutofixPrWatchGate(job.gate)),
+    ).toBe(true);
+    expect(await listedNames(config)).toContain('autofix-pr');
+    expect(skillTool(config).validateToolParams({ skill: 'autofix-pr' })).toBe(
+      null,
     );
   });
 
@@ -630,6 +740,25 @@ describe('bundled autofix-pr skill listing gate', () => {
           tool.validateToolParams({ skill: 'autofix-pr' }),
         ),
       ).toBe(SANDBOX_HINT);
+    });
+
+    it('names the disabled skill, not a watch, when the user disabled it', async () => {
+      // The live gate must not answer a disabled skill with the watch hint:
+      // starting a watch cannot make it invocable again.
+      const disabled = {
+        disabledSkillNamesProvider: () => new Set(['autofix-pr']),
+      };
+      const watchless = await setupSession('sess-disabled', disabled);
+      expect(
+        skillTool(watchless).validateToolParams({ skill: 'autofix-pr' }),
+      ).toMatch(/is disabled/);
+
+      const watching = await setupSession('sess-disabled-watch', disabled);
+      confirmWatch(watching);
+      expect(await listedNames(watching)).not.toContain('autofix-pr');
+      expect(
+        skillTool(watching).validateToolParams({ skill: 'autofix-pr' }),
+      ).toMatch(/is disabled/);
     });
 
     it('names the way in when this session holds no watch', async () => {

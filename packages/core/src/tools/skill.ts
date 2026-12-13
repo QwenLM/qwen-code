@@ -353,9 +353,11 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // it. Evaluate it live before the cached `availableSkills` / command
     // short-circuits, so neither a stale listing nor the bundled slash command
     // can let a watch-free call past or refuse a newly-confirmed round.
+    // `isSkillEnabled` is what keeps a disabled skill out of this branch: it
+    // reads `skills.disabled` under both spellings of the name, so the
+    // disabled message below still answers a disabled skill.
     if (
       isBundledAutofixPr(knownSkill) &&
-      !this.config.getDisabledSkillNames().has(params.skill.toLowerCase()) &&
       this.config.isSkillEnabled(knownSkill!)
     ) {
       if (

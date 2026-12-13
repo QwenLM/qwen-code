@@ -6349,6 +6349,28 @@ export class Config {
   }
 
   /**
+   * Drops a session's session-only `/autofix-pr` watch tasks, for a
+   * conversation abandoned for good (`/clear`). The successor is refused the
+   * skill, so the round that would delete a task whose watch is no longer
+   * this session's never runs; left armed, the probe would keep firing into a
+   * session that cannot act on it until the task expired.
+   *
+   * Not part of `startNewSession`: a watch belongs to its session id, and
+   * `/resume` and `/branch` return to one — including the rollback that
+   * restores the id when a switch fails — so their rotations must leave its
+   * tasks armed. Durable tasks stay in every case: `cancelSessionCron`
+   * refuses them, and they are project-level.
+   */
+  dropSessionWatchTasks(sessionId: string): void {
+    if (!this.cronScheduler) return;
+    for (const job of this.cronScheduler.list()) {
+      if (autofixPrWatchGateSession(job.gate) === sessionId) {
+        this.cronScheduler.cancelSessionCron(job.id);
+      }
+    }
+  }
+
+  /**
    * Starts a new session and resets session-scoped services.
    */
   startNewSession(
@@ -6440,19 +6462,9 @@ export class Config {
       forgetAutofixPrSession(previousSessionId);
       forgetAutofixPrSession(nextSessionId);
       this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
-      // Its session-only watch tasks go with it. The successor is refused the
-      // skill, so the round that would delete a task whose watch is no longer
-      // this session's never runs: left armed, the probe would keep firing
-      // into a session that cannot act on it until the task expired. Durable
-      // tasks stay: `cancelSessionCron` refuses them, and they are
-      // project-level — another session or a restart may still own them.
-      if (this.cronScheduler) {
-        for (const job of this.cronScheduler.list()) {
-          if (autofixPrWatchGateSession(job.gate) === previousSessionId) {
-            this.cronScheduler.cancelSessionCron(job.id);
-          }
-        }
-      }
+      // Its scheduled watch tasks stay: a rotation may be a `/resume` or a
+      // rollback to a session that still owns them. Only `/clear` drops them,
+      // through `dropSessionWatchTasks`.
       // The web search budget belongs to the session, like the grants above.
       this.webSearchSessionUsage.calls = 0;
       // So does the Advisor budget, reset in place for the same reason the

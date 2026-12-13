@@ -50,7 +50,10 @@ entry** is the part that still costs context unconditionally.
 - A session that holds a watch keeps the skill offered, so scheduled rounds,
   `/autofix-pr resume`, and the background-fix follow-up that re-invokes the
   skill all work unchanged.
-- `/autofix-pr` stays invocable by the user in every session.
+- `/autofix-pr` stays invocable by the user in every session where cron is
+  enabled and no shell sandbox is set — the qualification the Risks and
+  acceptance criteria below already carry, since `BundledSkillLoader` hides
+  the command otherwise.
 - No change to the cron delivery paths, to persisted task prompts, or to the
   `autofix_pr` tool's own activation.
 
@@ -104,19 +107,27 @@ if (isBundledAutofixPr(skill)) {
    binding. A durable task bound to this session survives a restart, so a
    rehydrated round still finds the skill.
 
-`Config.startNewSession()` also drops the departing session's **session-only**
-watch tasks beside `forgetAutofixPrSession`. The successor is refused the skill,
-so the round that would delete a task whose watch is no longer this session's
-never runs; left armed, the probe would keep firing into a session that cannot
-act on it until the task expired. Durable tasks stay: `cancelSessionCron`
-refuses them, and they are project-level — another session or a restart may
-still own them.
+`/clear` also drops the departing session's **session-only** watch tasks,
+through `Config.dropSessionWatchTasks(sessionId)` called from the clear
+command. The successor is refused the skill, so the round that would delete a
+task whose watch is no longer this session's never runs; left armed, the probe
+would keep firing into a session that cannot act on it until the task expired.
+
+The drop is **not** part of `startNewSession()`. A watch belongs to its session
+id, and `/resume` and `/branch` return to one — including the rollback that
+restores the id when a switch fails — so a rotation must leave its tasks armed;
+sweeping on every rotation silently stopped the watch of the session the user
+returned to. Durable tasks stay in every case: `cancelSessionCron` refuses
+them, and they are project-level — another session or a restart may still own
+them, and a daemon watch ends with `/autofix-pr stop`.
 
 In `SkillTool.validateToolParams()`:
 
 - On the live path, the bundled `autofix-pr` check runs **before** the cached
-  `availableSkills` and `commandExists` short-circuits (and only when the skill
-  is not disabled by user config). Reading `skillModelInvocationBlock(...,
+  `availableSkills` and `commandExists` short-circuits (and only when
+  `isSkillEnabled` accepts the skill, which is what reads `skills.disabled`
+  under both spellings of its name, so a disabled skill still gets the
+  disabled message). Reading `skillModelInvocationBlock(...,
 liveOnly = true)` here handles both transitions without needing a
   `SkillManager` event — accepting a newly confirmed watch and refusing a
   recently stopped watch — and prevents the bundled `/autofix-pr` slash command
@@ -189,9 +200,15 @@ liveOnly = true)` here handles both transitions without needing a
 - The slash command path is untouched: `disableModelInvocation` stays unset, so
   in cron-enabled sessions `/autofix-pr` loads the skill and applies its
   `allowedTools` and hooks as before.
-- The predicate is synchronous and cheap: one map lookup, and at most one
-  in-memory list scan. It runs once per listing collection, which is memoized
-  for two seconds per manager.
+- The predicate is synchronous and cheap: one map lookup and at most one
+  in-memory list scan, plus — only for a gate that names this session and has
+  no in-memory record — one bounded read of that PR's state file. The read
+  goes through `openSyncNoFollow` with `O_NONBLOCK`, requires a regular file
+  within `WATCH_STATE_MAX_BYTES`, reads exactly the measured length rather
+  than to EOF so a concurrent append cannot outrun the cap, and fails closed, so a FIFO or a link the
+  fix agent planted in the same `.qwen/tmp` cannot block the session's thread
+  or read without a bound. It runs once per listing collection, which is
+  memoized for two seconds per manager.
 
 ## Risks
 
@@ -224,7 +241,7 @@ liveOnly = true)` here handles both transitions without needing a
 
 ## Validation plan
 
-- `packages/core/src/skills/autofix-pr-listing.test.ts` (new, 17 tests) against
+- `packages/core/src/skills/autofix-pr-listing.test.ts` (new, 23 tests) against
   real `Config` instances in temporary directories:
   - no watch → absent from the listing and `isSkillActive()` false;
   - confirm → present and allowed, then `forgetConfirmedWatch` without a
@@ -248,9 +265,19 @@ liveOnly = true)` here handles both transitions without needing a
     refused with the cron-disabled message on both live and pinned-turn paths;
   - pinned-turn snapshot → refused with no watch and accepted with a watch;
   - stale cached listing predating a watch → accepted;
-  - `/clear` → the departing session's session-only watch task is gone from
-    `list()` while an unrelated job and a durable watch of that same session
-    stay, and the successor is refused;
+  - `/clear` → `dropSessionWatchTasks` plus the rotation leave the departing
+    session's session-only watch task out of `list()` while an unrelated job
+    and a durable watch of that same session stay, and the successor is
+    refused;
+  - a session switch and its rollback → the watch task stays armed through
+    both legs, and the returned session is offered the skill again through
+    its state file;
+  - a state path that is no regular file (POSIX only) → a FIFO, a symlink to a
+    file elsewhere, and a regular file padded past the read bound are each
+    refused without blocking; without the guard the FIFO arm times out rather
+    than fails;
+  - a skill the user disabled → the disabled message on the live path, with
+    and without a confirmed watch, never the watch hint;
   - a watch-shaped probe installed with no `schedule` record and no state file
     → absent and refused; a record for a different task id does not authorize
     it, the matching record does; a state file naming another session, or
@@ -274,6 +301,9 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   host, watch without a task id. Each shape also writes the state file the
   producer leaves and feeds it to `watchStateConfirmsTask`: the matching
   session and task confirm, a different task id and another session do not.
+- `packages/cli/src/ui/commands/clearCommand.test.ts`: `/clear` calls
+  `dropSessionWatchTasks` with the departing session id, once, before
+  `startNewSession` — the wiring that keeps the drop off the rotation path.
 - Mutation witnesses, each run against the test it is meant to protect and
   restored: dropping gate-session ownership, dropping the helper-provenance
   check, dropping the `/clear` job sweep, dropping `targetDir` scoping, dropping
@@ -284,13 +314,19 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   `hasAutofixPrWatch()`, dropping the state-file arm's session equality,
   dropping either arm's task equality, dropping either arm's task-less
   relaxation, dropping the `pr` filter of the `status` sweep, mirroring
-  `targetDir` scoping onto the recorded-task arm, and deleting the
-  `knownSkills` shadow spread — each reddens its own named test. A rotation that deletes durable watch tasks
-  reddens the `/clear` case; removing the loop's `durable` skip alone cannot,
-  because `cancelSessionCron` refuses durable jobs itself, so that skip is not
-  carried as a separate guard.
-- Related suites green: 13 core test files (648 tests) and 2 CLI test files
-  (41 tests); core and CLI full `typecheck` pass.
+  `targetDir` scoping onto the recorded-task arm, deleting the
+  `knownSkills` shadow spread, reading the state file through a plain blocking
+  `openSync`, opening it non-blocking but without `O_NOFOLLOW`, dropping the
+  regular-file and size guard, putting the sweep back on every rotation,
+  removing the `/clear` call, and letting the live gate answer a disabled
+  skill — each reddens its own named test. A rotation that deletes durable
+  watch tasks reddens the `/clear` case; removing the loop's `durable` skip
+  alone cannot, because `cancelSessionCron` refuses durable jobs itself, so
+  that skip is not carried as a separate guard. Likewise the live gate's
+  separate `skills.disabled` lookup was redundant with `isSkillEnabled`, which
+  reads it under both spellings, so only the latter is carried.
+- Related suites green: 13 core test files (651 tests) and 3 CLI test files
+  (63 tests); core and CLI full `typecheck` pass.
 - TUI evidence, both arms from the same head, the same scratch project, the
   same 110-column terminal and the same theme, driven through
   `integration-tests/terminal-capture`: `/context detail` reports `Skills`
@@ -301,8 +337,11 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   file, and real durable hydration in scratch git repositories cover a
   model-authored probe that installs a task yet is still refused, `/clear`
   dropping the session-only watch task while a durable one stays, the
-  producer's file offering the skill to its owner only, and `/cd` leaving a
-  scheduled watch reachable while a confirmed one stops offering.
+  producer's file offering the skill to its owner only, `/cd` leaving a
+  scheduled watch reachable while a confirmed one stops offering, a session
+  switch and its rollback keeping the watch task, and a real `mkfifo` /
+  symlink / oversize file at the state path being refused in about a
+  millisecond instead of blocking.
 
 ## Acceptance criteria
 
@@ -318,7 +357,9 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   with the slash-command hint, or the message naming the sandbox or cron when
   that is the blocker.
 - After `/clear`, the departing session's session-only watch task is gone from
-  `getCronScheduler().list()`, while unrelated and durable tasks stay.
+  `getCronScheduler().list()`, while unrelated and durable tasks stay. A
+  `/resume` or `/branch` switch and its rollback keep it: returning to a
+  session restores its watch.
 - All targeted core/CLI unit tests, mutation witnesses, typecheck, lint, and
   local real-environment checks pass.
 

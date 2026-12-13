@@ -27,9 +27,11 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
 } from 'node:fs';
 import path from 'node:path';
+import { openSyncNoFollow } from '../utils/no-follow-open.js';
 
 /** A watch as the `prepare` this session ran reported it. */
 export interface ConfirmedWatch {
@@ -171,6 +173,11 @@ export function hasRecordedWatchTask(
   return task === undefined || recorded.task === task;
 }
 
+/** The largest state file the listing reads. A long-lived watch accumulates
+ * handled comment and pushed-sha ids, so this sits far above the fix
+ * marker's cap — it bounds the read, it does not guess the size. */
+const WATCH_STATE_MAX_BYTES = 1_048_576;
+
 /**
  * Whether the state file confirms the probe. A restart drops the in-memory
  * record, and this is the file `prepare`/`schedule` leave behind, so it
@@ -185,6 +192,7 @@ export function watchStateConfirmsTask(
   sessionId: string,
   task?: string,
 ): boolean {
+  let fd: number | undefined;
   try {
     const file = path.join(
       targetDir,
@@ -192,7 +200,19 @@ export function watchStateConfirmsTask(
       'tmp',
       `autofix-pr-${pr}-state.json`,
     );
-    const state = JSON.parse(readFileSync(file, 'utf8')) as {
+    // The fix agent's worktree sits in this same directory, so the path can
+    // hold anything it put there, and the session's own thread reads it:
+    // never through a link, never blocking on what is no file, never without
+    // a bound. `openSyncNoFollow` also covers the platforms with no
+    // O_NOFOLLOW, where OR-ing the flag in would silently follow the link.
+    fd = openSyncNoFollow(file, { nonBlocking: true });
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > WATCH_STATE_MAX_BYTES) return false;
+    // Read the measured length, not to EOF: the agent can still be appending
+    // here, and reading to EOF would let that growth past the cap.
+    const buffer = Buffer.alloc(stat.size);
+    const read = readSync(fd, buffer, 0, stat.size, 0);
+    const state = JSON.parse(buffer.toString('utf8', 0, read)) as {
       sessionId?: unknown;
       watch?: { task?: unknown } | null;
     };
@@ -201,6 +221,8 @@ export function watchStateConfirmsTask(
     return task === undefined || state.watch.task === task;
   } catch {
     return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
