@@ -376,7 +376,12 @@ describe('renew-desktop-rpm-root workflow contract', () => {
       guard < branch,
       'the main-ref guard must run before the renewal branch is created',
     );
-    assert.match(publish.slice(guard, branch), /exit 1/);
+    // Fail closed, not advisory: the guard's own block must exit before the
+    // step reaches the neighbouring credential check, which also exits.
+    assert.match(
+      publish.slice(guard, branch),
+      /'refs\/heads\/main' \]\]; then\s+echo "::error::[^\n]+\n\s+exit 1\n\s+fi/,
+    );
   });
 
   it('registers renew-desktop-rpm-root.yml in .size-baseline and its test suite in ci.yml', () => {
