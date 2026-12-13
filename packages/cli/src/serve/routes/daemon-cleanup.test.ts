@@ -13,8 +13,8 @@ import {
   DAEMON_CLEANUP_CATEGORIES,
   DaemonCleanupInProgressError,
   type DaemonCleanupReport,
-  type DaemonHousekeepingController,
-} from '../daemon-housekeeping.js';
+  type DaemonCleanupController,
+} from '../daemon-cleanup.js';
 import { tagListener } from '../local-control/listener-identity.js';
 import { registerDaemonCleanupRoutes } from './daemon-cleanup.js';
 
@@ -56,7 +56,7 @@ describe('registerDaemonCleanupRoutes', () => {
   async function startApp(opts: {
     runtimeToken?: string;
     listenerKind?: 'primary' | 'local-control' | 'remote-access';
-    runCleanup?: DaemonHousekeepingController['runCleanup'];
+    runCleanup?: DaemonCleanupController['runCleanup'];
     mutate?: (opts?: { strict?: boolean }) => RequestHandler;
   }) {
     const app = express();
@@ -66,7 +66,7 @@ describe('registerDaemonCleanupRoutes', () => {
       opts.runCleanup ??
       vi.fn(async (runOpts) => makeReport(runOpts?.dryRun === true));
 
-    const housekeeping = {
+    const cleanupController = {
       runCleanup,
       getStatus: () => ({
         enabled: true,
@@ -74,7 +74,7 @@ describe('registerDaemonCleanupRoutes', () => {
         intervalMs: 21_600_000,
         lastRun: null,
       }),
-    } as unknown as DaemonHousekeepingController;
+    } as unknown as DaemonCleanupController;
 
     const mutate =
       opts.mutate ??
@@ -82,7 +82,7 @@ describe('registerDaemonCleanupRoutes', () => {
         () => (_req: Request, _res: Response, next: NextFunction) => next(),
       );
     registerDaemonCleanupRoutes(app, {
-      housekeeping,
+      cleanup: cleanupController,
       runtimeToken: opts.runtimeToken,
       mutate,
     });
@@ -134,10 +134,10 @@ describe('registerDaemonCleanupRoutes', () => {
     expect(getRes.status).toBe(200);
     const getBody = (await getRes.json()) as {
       categories: string[];
-      housekeeping: { enabled: boolean };
+      cleanupStatus: { enabled: boolean };
     };
     expect(getBody.categories).toEqual([...DAEMON_CLEANUP_CATEGORIES]);
-    expect(getBody.housekeeping.enabled).toBe(true);
+    expect(getBody.cleanupStatus.enabled).toBe(true);
 
     const dryRes = await fetch(`${url}/daemon/cleanup`, {
       method: 'POST',

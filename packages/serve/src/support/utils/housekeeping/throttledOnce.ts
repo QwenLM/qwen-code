@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, open, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import {
+  mkdir,
+  open,
+  readFile,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
@@ -71,21 +79,27 @@ export async function runThrottledOnce(
     return { status: 'fresh', retryAfterMs: firstFreshForMs };
   }
 
-  let acquired = await tryAcquire(opts.lockPath);
+  const ownerToken = randomUUID();
+  let acquired = await tryAcquire(opts.lockPath, ownerToken);
   if (!acquired) {
     // Possibly stale from crashed process — check age and take over.
     // There is a tiny race between `unlink` and the second `tryAcquire`
     // where another process can grab the lock; this is intentional
     // best-effort semantics — losers just skip and retry next cycle.
+    let shouldRetryAcquire = false;
     try {
       const s = await stat(opts.lockPath);
-      if (Date.now() - s.mtimeMs > staleLockMs) {
+      const age = Date.now() - s.mtimeMs;
+      if (Math.abs(age) > staleLockMs) {
         await unlink(opts.lockPath).catch(() => {});
-        acquired = await tryAcquire(opts.lockPath);
+        shouldRetryAcquire = true;
       }
     } catch {
       // Lock vanished between checks — try once more.
-      acquired = await tryAcquire(opts.lockPath);
+      shouldRetryAcquire = true;
+    }
+    if (shouldRetryAcquire) {
+      acquired = await tryAcquire(opts.lockPath, ownerToken);
     }
     if (!acquired) {
       debugLogger.debug(`${opts.name}: skipping, lock held`);
@@ -128,9 +142,17 @@ export async function runThrottledOnce(
     }
     return { status: taskCompleted ? 'completed' : 'incomplete' };
   } finally {
-    await unlink(opts.lockPath).catch(() => {
-      debugLogger.debug(`${opts.name}: lock unlink failed (harmless)`);
-    });
+    // Only remove the lock if it still carries our token: if a slow run was
+    // taken over as stale by a successor, an unconditional unlink would delete
+    // the successor's lock.
+    const currentToken = await readFile(opts.lockPath, 'utf8').catch(
+      () => undefined,
+    );
+    if (currentToken === ownerToken) {
+      await unlink(opts.lockPath).catch(() => {
+        debugLogger.debug(`${opts.name}: lock unlink failed (harmless)`);
+      });
+    }
   }
 }
 
@@ -142,9 +164,11 @@ async function markerFreshForMs(
   try {
     const s = await stat(markerPath);
     const age = Date.now() - s.mtimeMs;
-    if (age < minIntervalMs) {
+    if (age < 0 && -age > minIntervalMs) return undefined;
+    const effectiveAge = Math.max(age, 0);
+    if (effectiveAge < minIntervalMs) {
       debugLogger.debug(`${name}: skipping, ran ${age}ms ago`);
-      return minIntervalMs - age;
+      return minIntervalMs - effectiveAge;
     }
   } catch {
     // marker missing — treat as not fresh.
@@ -152,15 +176,30 @@ async function markerFreshForMs(
   return undefined;
 }
 
-async function tryAcquire(lockPath: string): Promise<boolean> {
+async function tryAcquire(
+  lockPath: string,
+  ownerToken: string,
+): Promise<boolean> {
+  let fh;
   try {
-    const fh = await open(lockPath, 'wx');
-    await fh.close();
-    return true;
+    fh = await open(lockPath, 'wx');
   } catch (e) {
     if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') {
       return false;
     }
     throw e;
   }
+  let closed = false;
+  try {
+    await fh.writeFile(ownerToken, 'utf8');
+    closed = true;
+    await fh.close();
+  } catch (e) {
+    if (!closed) {
+      await fh.close().catch(() => {});
+    }
+    await unlink(lockPath).catch(() => {});
+    throw e;
+  }
+  return true;
 }

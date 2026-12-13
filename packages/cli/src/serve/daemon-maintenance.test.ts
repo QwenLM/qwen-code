@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => {
     intervalMs: 1,
     lastRun: null,
   }));
-  const createDaemonHousekeepingController = vi.fn(() => ({
+  const createDaemonCleanupController = vi.fn(() => ({
     notifyDiskPressure,
     start,
     stop,
@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => {
     start,
     stop,
     getStatus,
-    createDaemonHousekeepingController,
+    createDaemonCleanupController,
     release,
     acquireManagedNpmVersionLease,
     registerDaemonCleanupRoutes,
@@ -47,8 +47,8 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock('./daemon-housekeeping.js', () => ({
-  createDaemonHousekeepingController: mocks.createDaemonHousekeepingController,
+vi.mock('./daemon-cleanup.js', () => ({
+  createDaemonCleanupController: mocks.createDaemonCleanupController,
 }));
 vi.mock('../utils/managed-npm-update.js', () => ({
   acquireManagedNpmVersionLease: mocks.acquireManagedNpmVersionLease,
@@ -105,10 +105,10 @@ describe('registerDaemonControlRoutes', () => {
       {} as Application,
       makeOptions({ hostedHarness: true }),
     );
-    expect(mocks.createDaemonHousekeepingController).not.toHaveBeenCalled();
+    expect(mocks.createDaemonCleanupController).not.toHaveBeenCalled();
     expect(mocks.registerDaemonCleanupRoutes).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
-    expect(handle.getHousekeepingSnapshot()).toBeUndefined();
+    expect(handle.getCleanupSnapshot()).toBeUndefined();
     expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledTimes(1);
   });
 
@@ -156,25 +156,25 @@ describe('registerDaemonControlRoutes', () => {
     expect(mocks.notifyDiskPressure).toHaveBeenCalledTimes(1);
   });
 
-  it('wires the housekeeping controller into the cleanup routes and /daemon/status', () => {
+  it('wires the cleanup controller into the cleanup routes and /daemon/status', () => {
     const handle = registerDaemonControlRoutes(
       {} as Application,
       makeOptions(),
     );
-    expect(mocks.createDaemonHousekeepingController).toHaveBeenCalledTimes(1);
+    expect(mocks.createDaemonCleanupController).toHaveBeenCalledTimes(1);
     const controller =
-      mocks.createDaemonHousekeepingController.mock.results[0]!.value;
+      mocks.createDaemonCleanupController.mock.results[0]!.value;
     expect(mocks.registerDaemonCleanupRoutes).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ housekeeping: controller }),
+      expect.objectContaining({ cleanup: controller }),
     );
     expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        getHousekeepingSnapshot: expect.any(Function),
+        getCleanupSnapshot: expect.any(Function),
       }),
     );
-    expect(handle.getHousekeepingSnapshot()).toEqual({
+    expect(handle.getCleanupSnapshot()).toEqual({
       enabled: true,
       running: false,
       intervalMs: 1,

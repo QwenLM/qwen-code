@@ -17,6 +17,8 @@ import {
   cleanupOldSubagentTranscripts,
   getCutoffDate,
 } from './cleanup.js';
+import { getEmptyProjectsCutoffDate } from './shared.js';
+import { DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
 import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
 
 vi.mock('node:fs/promises', { spy: true });
@@ -81,10 +83,103 @@ describe('getCutoffDate', () => {
     expect(cutoff.getTime()).toBeLessThanOrEqual(after); // NOT in future
   });
 
+  it('holds the 1-hour floor for a schema-legal positive fraction', () => {
+    // `type: 'number'` + `minimum: 0` with no integer constraint makes 0.0001
+    // legal; without a floor on the positive branch it would mean 8.64 seconds
+    // of retention and sweep a session that wrote a snapshot moments ago.
+    for (const fraction of [0.0001, 0.01, 0.04]) {
+      const before = Date.now();
+      const cutoff = getCutoffDate(fraction);
+      const after = Date.now();
+      expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - MS_PER_HOUR);
+      expect(cutoff.getTime()).toBeLessThanOrEqual(after - MS_PER_HOUR);
+    }
+  });
+
+  it('keeps a positive fraction above the floor unchanged', () => {
+    const before = Date.now();
+    const cutoff = getCutoffDate(0.5);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - 0.5 * MS_PER_DAY);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(after - 0.5 * MS_PER_DAY);
+  });
+
+  it('falls a NaN retention back to the schema default, not the 1-hour floor', () => {
+    // A NaN retention is malformed input, not a request for minimum retention.
+    // The 1-hour floor would delete MORE than the configured default, so a
+    // destructive sweep must fail closed on it: keep the schema default window.
+    const before = Date.now();
+    const cutoff = getCutoffDate(Number.NaN);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - 30 * MS_PER_DAY);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(after - 30 * MS_PER_DAY);
+  });
+
+  it('falls a non-numeric retention back to the schema default', () => {
+    // Hand-edited settings JSON can carry a value that never went through the
+    // schema's `type: 'number'` / `minimum: 0` validation.
+    for (const garbage of ['abc', {}, null, undefined, true]) {
+      const before = Date.now();
+      const cutoff = getCutoffDate(garbage as unknown as number);
+      const after = Date.now();
+      expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - 30 * MS_PER_DAY);
+      expect(cutoff.getTime()).toBeLessThanOrEqual(after - 30 * MS_PER_DAY);
+    }
+  });
+
   it('keeps oversized retention values within the valid Date range', () => {
     const cutoff = getCutoffDate(Number.MAX_VALUE);
     expect(cutoff.getTime()).toBe(-8_640_000_000_000_000);
     expect(() => cutoff.toISOString()).not.toThrow();
+  });
+
+  it('treats +Infinity as delete-nothing and -Infinity as the 1-hour floor', () => {
+    expect(getCutoffDate(Number.POSITIVE_INFINITY).getTime()).toBe(
+      -8_640_000_000_000_000,
+    );
+    const before = Date.now();
+    const cutoff = getCutoffDate(Number.NEGATIVE_INFINITY);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - MS_PER_HOUR);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(after - MS_PER_HOUR);
+  });
+});
+
+describe('getEmptyProjectsCutoffDate', () => {
+  it('caps a long retention at the empty-project max age', () => {
+    const before = Date.now();
+    const cutoff = getEmptyProjectsCutoffDate(30);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(
+      before - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+    );
+    expect(cutoff.getTime()).toBeLessThanOrEqual(
+      after - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+    );
+  });
+
+  it('inherits the malformed-retention fallback rather than the 1-hour floor', () => {
+    // getCutoffDate's fallback feeds this Math.max: a NaN retention must land on
+    // the same 24-hour cap as a well-formed long retention, not on 1 hour.
+    for (const malformed of [Number.NaN, 'abc' as unknown as number]) {
+      const before = Date.now();
+      const cutoff = getEmptyProjectsCutoffDate(malformed);
+      const after = Date.now();
+      expect(cutoff.getTime()).toBeGreaterThanOrEqual(
+        before - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+      );
+      expect(cutoff.getTime()).toBeLessThanOrEqual(
+        after - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+      );
+    }
+  });
+
+  it('lets a short retention win over the max age', () => {
+    const before = Date.now();
+    const cutoff = getEmptyProjectsCutoffDate(0);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - MS_PER_HOUR);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(after - MS_PER_HOUR);
   });
 });
 
@@ -107,13 +202,52 @@ describe('cleanupOldFileHistoryBackups', () => {
 
   it('returns zero result when root does not exist', async () => {
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
+  });
+
+  it('does not follow a symlink swapped in after the scan observed a real session dir', async () => {
+    const old = new Date(Date.now() - 60 * MS_PER_DAY);
+    mkSessionDir(fileHistoryRoot, 's1', old);
+    const outside = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-cleanup-outside-'),
+    );
+    const payload = path.join(outside, 'must-survive.jsonl');
+    fs.writeFileSync(payload, 'must-survive');
+
+    const victim = path.join(fileHistoryRoot, 's1');
+    const realStat = fsPromises.stat;
+    const spy = vi
+      .spyOn(fsPromises, 'stat')
+      .mockImplementation(async (target) => {
+        const s = await realStat(target);
+        if (String(target) === victim) {
+          // The age check has already read the real directory's mtime; swap the
+          // entry for a symlink to an unrelated tree before the destructive rm.
+          fs.rmSync(victim, { recursive: true, force: true });
+          fs.symlinkSync(outside, victim, 'dir');
+        }
+        return s;
+      });
+
+    try {
+      const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
+      expect(r.errors).toBe(0);
+      expect(r.removed).toBe(1);
+      // rm(recursive, force) unlinks the symlink itself; it never descends into
+      // the target, so the unrelated tree and its payload survive.
+      expect(fs.readFileSync(payload, 'utf8')).toBe('must-survive');
+      expect(fs.existsSync(outside)).toBe(true);
+      expect(fs.existsSync(victim)).toBe(false);
+    } finally {
+      spy.mockRestore();
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('removes empty root after sweeping nothing', async () => {
     fs.mkdirSync(fileHistoryRoot);
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
     expect(fs.existsSync(fileHistoryRoot)).toBe(false);
   });
 
@@ -124,7 +258,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     mkSessionDir(fileHistoryRoot, 's3', recent);
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
     expect(fs.readdirSync(fileHistoryRoot).sort()).toEqual(['s1', 's2', 's3']);
   });
 
@@ -135,7 +269,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     mkSessionDir(fileHistoryRoot, 's3', old);
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 3, errors: 0 });
+    expect(r).toEqual({ removed: 3, errors: 0, completed: true });
     // Root is rmdir'd because it became empty.
     expect(fs.existsSync(fileHistoryRoot)).toBe(false);
   });
@@ -148,7 +282,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     mkSessionDir(fileHistoryRoot, 'new-1', recent);
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 2, errors: 0 });
+    expect(r).toEqual({ removed: 2, errors: 0, completed: true });
     expect(fs.readdirSync(fileHistoryRoot)).toEqual(['new-1']);
   });
 
@@ -161,7 +295,7 @@ describe('cleanupOldFileHistoryBackups', () => {
       cutoffDate: cutoff,
       excludeSessionIds: new Set(['current']),
     });
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.readdirSync(fileHistoryRoot)).toEqual(['current']);
   });
 
@@ -172,7 +306,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     mkSessionDir(fileHistoryRoot, 's1', old);
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     // The stray file survives (and so does the root dir, since not empty).
     expect(fs.readdirSync(fileHistoryRoot)).toEqual(['README.md']);
   });
@@ -184,7 +318,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     }
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 100, errors: 0 });
+    expect(r).toEqual({ removed: 100, errors: 0, completed: true });
     expect(fs.existsSync(fileHistoryRoot)).toBe(false);
   });
 
@@ -211,7 +345,7 @@ describe('cleanupOldFileHistoryBackups', () => {
 
       try {
         const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-        expect(r).toEqual({ removed: 2, errors: 1 });
+        expect(r).toEqual({ removed: 2, errors: 1, completed: true });
         // 'bad' survives; the two good ones are gone.
         expect(fs.readdirSync(fileHistoryRoot)).toEqual(['bad']);
       } finally {
@@ -220,6 +354,41 @@ describe('cleanupOldFileHistoryBackups', () => {
       }
     },
   );
+
+  it('reports an incomplete sweep when the root cannot be read for a non-ENOENT reason', async () => {
+    vi.spyOn(fsPromises, 'readdir').mockRejectedValueOnce(
+      Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+    );
+    const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+  });
+
+  it('reports an incomplete sweep when aborted before reading the root', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const r = await cleanupOldFileHistoryBackups({
+      cutoffDate: cutoff,
+      signal: controller.signal,
+    });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+  });
+
+  it('reports an incomplete sweep when aborted inside the final batch', async () => {
+    const old = new Date(Date.now() - 60 * MS_PER_DAY);
+    mkSessionDir(fileHistoryRoot, 's1', old);
+    mkSessionDir(fileHistoryRoot, 's2', old);
+    const controller = new AbortController();
+    // Both dirs fit in one batch, so the loop never re-checks the signal at
+    // its head: only the post-loop check can report this sweep as incomplete.
+    vi.spyOn(fsPromises, 'rm').mockImplementationOnce(async () => {
+      controller.abort();
+    });
+    const r = await cleanupOldFileHistoryBackups({
+      cutoffDate: cutoff,
+      signal: controller.signal,
+    });
+    expect(r.completed).toBe(false);
+  });
 });
 
 describe('cleanupOldSubagentTranscripts', () => {
@@ -244,7 +413,7 @@ describe('cleanupOldSubagentTranscripts', () => {
       cutoffDate: cutoff,
       subagentsRoot,
     });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
   });
 
   it('removes session dirs older than cutoff, preserving recent and excluded ones', async () => {
@@ -260,7 +429,7 @@ describe('cleanupOldSubagentTranscripts', () => {
       subagentsRoot,
     });
 
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.readdirSync(subagentsRoot).sort()).toEqual(['current', 'recent']);
   });
 
@@ -273,9 +442,20 @@ describe('cleanupOldSubagentTranscripts', () => {
       subagentsRoot,
     });
 
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.existsSync(subagentsRoot)).toBe(true);
     expect(fs.readdirSync(subagentsRoot)).toEqual([]);
+  });
+
+  it('reports an incomplete sweep when the root cannot be read for a non-ENOENT reason', async () => {
+    vi.spyOn(fsPromises, 'readdir').mockRejectedValueOnce(
+      Object.assign(new Error('too many open files'), { code: 'EMFILE' }),
+    );
+    const r = await cleanupOldSubagentTranscripts({
+      cutoffDate: cutoff,
+      subagentsRoot,
+    });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
   });
 });
 
@@ -491,18 +671,57 @@ describe('cleanupOldOpenAILogs', () => {
   });
 
   it.skipIf(!arePermissionBitsEnforced())(
-    'rejects when the log directory cannot be scanned',
+    'reports an incomplete sweep when the log directory cannot be scanned',
     async () => {
       fs.chmodSync(logDir, 0o000);
       try {
+        // Returning instead of throwing keeps one unreadable log dir from
+        // aborting the caller's remaining sweeps, and leaves the daily marker
+        // unadvanced so the class retries.
         await expect(
           cleanupOldOpenAILogs({ logDir, cutoffDate: cutoff }),
-        ).rejects.toMatchObject({ code: 'EACCES' });
+        ).resolves.toEqual({ removed: 0, errors: 0, completed: false });
       } finally {
         fs.chmodSync(logDir, 0o700);
       }
     },
   );
+  it('reports an incomplete sweep when the directory iteration fails mid-sweep', async () => {
+    const eacces = Object.assign(new Error('permission denied'), {
+      code: 'EACCES',
+    });
+    const queuedName = 'openai-2025-01-01T00-00-00.000Z-deadbeef.json';
+    const queuedPath = path.join(logDir, queuedName);
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(queuedPath, '{}');
+    const entry = {
+      name: queuedName,
+      isFile: () => true,
+      isDirectory: () => false,
+      isSymbolicLink: () => false,
+    };
+    let reads = 0;
+    const fakeDir = {
+      [Symbol.asyncIterator]: () => ({
+        next: async () => {
+          reads++;
+          if (reads === 1) return { done: false, value: entry };
+          throw eacces;
+        },
+        return: async () => ({ done: true, value: undefined }),
+      }),
+      close: async () => {},
+    };
+    vi.spyOn(fsPromises, 'opendir').mockResolvedValueOnce(fakeDir as never);
+
+    const r = await cleanupOldOpenAILogs({ logDir, cutoffDate: cutoff });
+
+    expect(r.completed).toBe(false);
+    // The queued batch must be drained before returning, so no unlink or
+    // counter update escapes the sweep's lifetime.
+    expect(r.removed).toBe(1);
+    expect(fs.existsSync(queuedPath)).toBe(false);
+  });
 });
 
 describe('cleanupOldDebugLogs', () => {
@@ -555,7 +774,7 @@ describe('cleanupOldDebugLogs', () => {
 
   it('returns zero result when the debug dir does not exist', async () => {
     const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
   });
 
   it('removes session logs older than the cutoff, keeping recent ones', async () => {
@@ -567,7 +786,7 @@ describe('cleanupOldDebugLogs', () => {
     const fresh = mkSessionLog(UUID_B, new Date(Date.now() - 1 * MS_PER_DAY));
 
     const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 2, errors: 0 });
+    expect(r).toEqual({ removed: 2, errors: 0, completed: true });
     expect(fs.existsSync(old)).toBe(false);
     expect(fs.existsSync(agent)).toBe(false);
     expect(fs.existsSync(fresh)).toBe(true);
@@ -586,7 +805,7 @@ describe('cleanupOldDebugLogs', () => {
       cutoffDate: cutoff,
       excludeSessionIds: new Set([UUID_A]),
     });
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.existsSync(current)).toBe(true);
     expect(fs.existsSync(other)).toBe(false);
   });
@@ -607,7 +826,7 @@ describe('cleanupOldDebugLogs', () => {
       cutoffDate: cutoff,
       isValidSessionId: (sessionId) => ids.has(sessionId),
     });
-    expect(r).toEqual({ removed: 25, errors: 0 });
+    expect(r).toEqual({ removed: 25, errors: 0, completed: true });
     // The debug root itself must survive even when the sweep empties it —
     // debugLogger memoizes its ensure-dir step per path and would silently
     // drop the rest of a session's debug output after an rmdir.
@@ -632,7 +851,7 @@ describe('cleanupOldDebugLogs', () => {
     fs.utimesSync(daemonLog, old2, old2);
 
     const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.existsSync(old)).toBe(false);
     expect(fs.lstatSync(latest).isSymbolicLink()).toBe(true);
     expect(fs.existsSync(daemonLog)).toBe(true);
@@ -649,7 +868,7 @@ describe('cleanupOldDebugLogs', () => {
     );
 
     const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
     expect(fs.existsSync(stray)).toBe(true);
     expect(fs.existsSync(alsoStray)).toBe(true);
   });
@@ -666,7 +885,7 @@ describe('cleanupOldDebugLogs', () => {
       fs.chmodSync(debugRoot, 0o500);
       try {
         const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-        expect(r).toEqual({ removed: 0, errors: 3 });
+        expect(r).toEqual({ removed: 0, errors: 3, completed: true });
         expect(fs.existsSync(good)).toBe(true);
       } finally {
         fs.chmodSync(debugRoot, 0o700);
@@ -674,62 +893,216 @@ describe('cleanupOldDebugLogs', () => {
     },
   );
 
-  it('supports dryRun and measureBytes without deleting logs or session directories', async () => {
-    const oldDate = new Date(Date.now() - 60 * MS_PER_DAY);
-    const oldLog = mkSessionLog(UUID_A, oldDate);
-    const logBytes = fs.statSync(oldLog).size;
+  it('reports an incomplete sweep when the root cannot be read for a non-ENOENT reason', async () => {
+    vi.spyOn(fsPromises, 'readdir').mockRejectedValueOnce(
+      Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+    );
+    const r = await cleanupDebugLogs({ cutoffDate: cutoff });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+  });
+});
 
-    const logPreview = await cleanupDebugLogs({
-      cutoffDate: cutoff,
-      dryRun: true,
-      measureBytes: true,
-    });
-    expect(logPreview).toEqual({
-      removed: 1,
-      errors: 0,
-      reclaimedBytes: logBytes,
-    });
-    expect(fs.existsSync(oldLog)).toBe(true);
+describe('cleanupOldOpenAILogs confinedToDir symlink TOCTOU guards', () => {
+  let root: string;
+  let workspace: string;
+  let outside: string;
+  const staleName = 'openai-2020-01-01T00-00-00.000Z-deadbeef.json';
+  const cutoff = new Date(Date.now() - 7 * MS_PER_DAY);
 
-    const fileHistoryRoot = path.join(qwenHome, FILE_HISTORY_DIR);
-    const oldSessionDir = mkSessionDir(fileHistoryRoot, UUID_B, oldDate);
-    const externalFile = path.join(qwenHome, 'external-target.bin');
-    fs.writeFileSync(externalFile, 'x'.repeat(1024));
-    fs.symlinkSync(externalFile, path.join(oldSessionDir, 'link-to-external'));
-    setMtime(oldSessionDir, oldDate);
-
-    const historyPreview = await cleanupOldFileHistoryBackups({
-      cutoffDate: cutoff,
-      dryRun: true,
-      measureBytes: true,
-    });
-    expect(historyPreview).toEqual({
-      removed: 1,
-      errors: 0,
-      reclaimedBytes: 1, // only the 1-byte 'snapshot' file, never follows symlink
-    });
-    expect(fs.existsSync(oldSessionDir)).toBe(true);
+  beforeEach(() => {
+    root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-openai-toctou-')),
+    );
+    workspace = path.join(root, 'workspace');
+    outside = path.join(root, 'outside');
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
   });
 
-  it('reports root-scan errors and completed=false when debug or file-history root is unreadable (R5-15)', async () => {
-    // A regular file where a directory is expected produces ENOTDIR on every
-    // platform (including root containers where chmod 000 is bypassed).
-    fs.writeFileSync(debugRoot, 'not-a-directory');
-    const debugResult = await cleanupDebugLogs({ cutoffDate: cutoff });
-    expect(debugResult).toEqual({ removed: 0, errors: 1, completed: false });
-
-    const fileHistoryRoot = path.join(qwenHome, FILE_HISTORY_DIR);
-    fs.writeFileSync(fileHistoryRoot, 'not-a-directory');
-    const fhResult = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(fhResult).toEqual({ removed: 0, errors: 1, completed: false });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('clamps oversized retention periods and defends against non-finite nowMs', () => {
-    const clamped = getCutoffDate(1e18, 1_000_000);
-    expect(clamped.getTime()).toBe(-8_640_000_000_000_000);
-    expect(Number.isFinite(getCutoffDate(30, Number.NaN).getTime())).toBe(true);
-    expect(
-      Number.isFinite(getCutoffDate(30, Number.POSITIVE_INFINITY).getTime()),
-    ).toBe(true);
+  it('refuses cleanup when logDir is swapped to an outside symlink before opendir', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(path.join(workspace, 'logs'), { recursive: true });
+    const outsideLog = path.join(outside, staleName);
+    fs.writeFileSync(outsideLog, 'outside-before-opendir');
+    fs.symlinkSync(outside, logDir, 'dir');
+    const opendirSpy = vi.spyOn(fsPromises, 'opendir');
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(opendirSpy).not.toHaveBeenCalled();
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+    expect(fs.existsSync(outsideLog)).toBe(true);
+    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('outside-before-opendir');
+  });
+
+  it('refuses unlink when logDir is swapped to an outside symlink after opendir', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    const backupDir = path.join(workspace, 'logs', 'openai.bak');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(path.join(logDir, staleName), 'in-workspace');
+    const outsideLog = path.join(outside, staleName);
+    fs.writeFileSync(outsideLog, 'outside-after-opendir');
+
+    const realOpendir = fsPromises.opendir;
+    vi.spyOn(fsPromises, 'opendir').mockImplementationOnce(
+      async (dirPath, options) => {
+        const dir = await realOpendir(dirPath, options);
+        fs.renameSync(logDir, backupDir);
+        fs.symlinkSync(outside, logDir, 'dir');
+        return dir;
+      },
+    );
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(r.completed).toBe(false);
+    expect(r.removed).toBe(0);
+    expect(fs.existsSync(outsideLog)).toBe(true);
+    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('outside-after-opendir');
+  });
+
+  it('sweeps a legitimate in-workspace log when confinedToDir holds', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const inWorkspaceLog = path.join(logDir, staleName);
+    fs.writeFileSync(inWorkspaceLog, 'stale');
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
+    expect(fs.existsSync(inWorkspaceLog)).toBe(false);
+  });
+
+  it('refuses unlink when a file entry is swapped to a symlink after dir.read and before lstat', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const entryPath = path.join(logDir, staleName);
+    fs.writeFileSync(entryPath, 'regular');
+    const outsideTarget = path.join(outside, 'victim.json');
+    fs.writeFileSync(outsideTarget, 'outside-victim');
+
+    const realRealpath = fsPromises.realpath;
+    let realpathCalls = 0;
+    vi.spyOn(fsPromises, 'realpath').mockImplementation(async (p, options) => {
+      realpathCalls++;
+      const resolved = await realRealpath(p, options);
+      // 1: confinedToDir, 2: logDir before opendir, 3: verifyConfinedDirUnchanged
+      // strictly after dir.read() returned the regular-file Dirent and before lstat.
+      if (realpathCalls === 3) {
+        fs.unlinkSync(entryPath);
+        fs.symlinkSync(outsideTarget, entryPath);
+      }
+      return resolved;
+    });
+    const lstatSpy = vi.spyOn(fsPromises, 'lstat');
+    const unlinkSpy = vi.spyOn(fsPromises, 'unlink');
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(lstatSpy).toHaveBeenCalledWith(entryPath);
+    expect(unlinkSpy).not.toHaveBeenCalled();
+    expect(r.removed).toBe(0);
+    expect(fs.lstatSync(entryPath).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(outsideTarget, 'utf8')).toBe('outside-victim');
+  });
+
+  it('returns completed=false when initial logDir realpath fails with non-ENOENT', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const entryPath = path.join(logDir, staleName);
+    fs.writeFileSync(entryPath, 'regular');
+
+    const realRealpath = fsPromises.realpath;
+    let realpathCalls = 0;
+    vi.spyOn(fsPromises, 'realpath').mockImplementation(async (p, options) => {
+      realpathCalls++;
+      if (realpathCalls === 2) {
+        throw Object.assign(new Error('too many symbolic links'), {
+          code: 'ELOOP',
+        });
+      }
+      return realRealpath(p, options);
+    });
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(realpathCalls).toBe(2);
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+    expect(fs.existsSync(entryPath)).toBe(true);
+  });
+
+  it('returns completed=false when mid-sweep confinement realpath fails with non-ENOENT', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const entryPath = path.join(logDir, staleName);
+    fs.writeFileSync(entryPath, 'regular');
+
+    const realRealpath = fsPromises.realpath;
+    let realpathCalls = 0;
+    vi.spyOn(fsPromises, 'realpath').mockImplementation(async (p, options) => {
+      realpathCalls++;
+      if (realpathCalls > 2) {
+        throw Object.assign(new Error('too many symbolic links'), {
+          code: 'ELOOP',
+        });
+      }
+      return realRealpath(p, options);
+    });
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+    expect(fs.existsSync(entryPath)).toBe(true);
+  });
+
+  it('returns completed=false directly from cleanupOldOpenAILogs when aborted during an empty-dir opendir', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const controller = new AbortController();
+    const realOpendir = fsPromises.opendir;
+    vi.spyOn(fsPromises, 'opendir').mockImplementationOnce(
+      async (dirPath, options) => {
+        const dir = await realOpendir(dirPath, options);
+        controller.abort();
+        return dir;
+      },
+    );
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      signal: controller.signal,
+    });
+
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
   });
 });

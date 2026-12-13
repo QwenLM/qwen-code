@@ -18,7 +18,6 @@ import {
   resolveNativePlatformPackageRoot,
 } from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
 import { DEFAULT_MANAGED_NPM_KEEP_VERSIONS } from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
-import { measurePathBytes } from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -33,6 +32,57 @@ import { getNpmNodePath } from './npm-runtime.js';
 const PACKAGE_NAME = '@qwen-code/qwen-code';
 const debugLogger = createDebugLogger('MANAGED_NPM_UPDATE');
 const execFileAsync = promisify(execFile);
+
+const MAX_MEASURE_DEPTH = 32;
+
+// Best-effort recursive size of a file or directory without following
+// symlinks; unreadable or missing entries contribute 0. Only the managed
+// update pruner reports reclaimed bytes, so the helper lives with its caller.
+async function measurePathBytes(
+  targetPath: string,
+  maxDepth = MAX_MEASURE_DEPTH,
+): Promise<number> {
+  let st;
+  try {
+    st = await fsPromises.lstat(targetPath);
+  } catch {
+    return 0;
+  }
+  if (st.isSymbolicLink()) return 0;
+  if (st.isFile()) return st.size;
+  if (!st.isDirectory() || maxDepth <= 0) return 0;
+
+  let total = 0;
+  const stack: Array<{ dir: string; depth: number }> = [
+    { dir: targetPath, depth: 0 },
+  ];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries;
+    try {
+      entries = await fsPromises.readdir(current.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = path.join(current.dir, entry.name);
+      if (entry.isDirectory()) {
+        if (current.depth + 1 < maxDepth) {
+          stack.push({ dir: fullPath, depth: current.depth + 1 });
+        }
+      } else if (entry.isFile()) {
+        try {
+          const entryStat = await fsPromises.lstat(fullPath);
+          if (entryStat.isFile()) total += entryStat.size;
+        } catch {
+          // Best-effort accounting; vanished files contribute 0.
+        }
+      }
+    }
+  }
+  return total;
+}
 
 export interface ManagedNpmUpdate {
   stagingDir: string;

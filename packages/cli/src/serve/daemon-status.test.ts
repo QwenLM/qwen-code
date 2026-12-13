@@ -2684,9 +2684,9 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
   });
 });
 
-describe('daemon housekeeping status projection', () => {
-  it('exposes runtime.housekeeping and never a second disk field', async () => {
-    const housekeeping = {
+describe('daemon cleanup status projection', () => {
+  it('exposes runtime.cleanup and never a second disk field', async () => {
+    const cleanupSnapshot = {
       enabled: true,
       running: false,
       intervalMs: 6 * 60 * 60 * 1000,
@@ -2694,9 +2694,9 @@ describe('daemon housekeeping status projection', () => {
     };
     const response = await buildDaemonStatusResponse('summary', {
       ...makeOptions(),
-      getHousekeepingSnapshot: () => housekeeping,
+      getCleanupSnapshot: () => cleanupSnapshot,
     });
-    expect(response.runtime.housekeeping).toEqual(housekeeping);
+    expect(response.runtime.cleanup).toEqual(cleanupSnapshot);
     // The shipped disk-space monitor is the single disk surface; this change
     // must not reintroduce a parallel runtime.disk field. The companion
     // daemon_disk_pressure issue guard lives in the disk-space projection

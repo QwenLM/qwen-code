@@ -168,8 +168,8 @@ import type {
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
-  DaemonHousekeepingSnapshot,
-  DaemonHousekeepingLastRunSummary,
+  DaemonCleanupSnapshot,
+  DaemonCleanupLastRunSummary,
   DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
@@ -1194,13 +1194,13 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
   >();
 });
 
-it('exports runtime.housekeeping from the main SDK entry', () => {
-  expectTypeOf<DaemonStatusReport['runtime']['housekeeping']>().toEqualTypeOf<
-    DaemonHousekeepingSnapshot | undefined
+it('exports runtime.cleanup from the main SDK entry', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['cleanup']>().toEqualTypeOf<
+    DaemonCleanupSnapshot | undefined
   >();
   expectTypeOf<
-    NonNullable<DaemonHousekeepingSnapshot['lastRun']>
-  >().toEqualTypeOf<DaemonHousekeepingLastRunSummary>();
+    NonNullable<DaemonCleanupSnapshot['lastRun']>
+  >().toEqualTypeOf<DaemonCleanupLastRunSummary>();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {

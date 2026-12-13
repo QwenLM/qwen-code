@@ -21,8 +21,8 @@ import {
   isDaemonCleanupCategory,
   type DaemonCleanupCategory,
   type DaemonCleanupReport,
-  type DaemonHousekeepingSnapshot,
-} from '../serve/daemon-housekeeping.js';
+  type DaemonCleanupSnapshot,
+} from '../serve/daemon-cleanup.js';
 import {
   ignoreBrokenPipe,
   sanitizeDaemonLogLine,
@@ -49,7 +49,7 @@ export interface DaemonCleanupArgs {
 
 export interface DaemonCleanupHttpResponse {
   cleanup: DaemonCleanupReport;
-  housekeeping: DaemonHousekeepingSnapshot;
+  cleanupStatus: DaemonCleanupSnapshot;
 }
 
 export interface DaemonCleanupCommandDeps {
@@ -95,11 +95,11 @@ function parseCleanupHttpResponse(
 ): DaemonCleanupHttpResponse | undefined {
   const payload = asObject(value);
   const cleanup = asObject(payload?.['cleanup']);
-  const housekeeping = asObject(payload?.['housekeeping']);
+  const cleanupStatus = asObject(payload?.['cleanupStatus']);
   if (
     !payload ||
     !cleanup ||
-    !housekeeping ||
+    !cleanupStatus ||
     typeof cleanup['dryRun'] !== 'boolean' ||
     !isCleanupReason(cleanup['reason']) ||
     typeof cleanup['startedAt'] !== 'string' ||
@@ -111,9 +111,9 @@ function parseCleanupHttpResponse(
       'totalErrors',
     ]) ||
     !Array.isArray(cleanup['categories']) ||
-    typeof housekeeping['enabled'] !== 'boolean' ||
-    typeof housekeeping['running'] !== 'boolean' ||
-    !hasFiniteNonNegativeFields(housekeeping, ['intervalMs'])
+    typeof cleanupStatus['enabled'] !== 'boolean' ||
+    typeof cleanupStatus['running'] !== 'boolean' ||
+    !hasFiniteNonNegativeFields(cleanupStatus, ['intervalMs'])
   ) {
     return undefined;
   }
@@ -132,7 +132,9 @@ function parseCleanupHttpResponse(
     );
   });
   const lastRun =
-    housekeeping['lastRun'] === null ? null : asObject(housekeeping['lastRun']);
+    cleanupStatus['lastRun'] === null
+      ? null
+      : asObject(cleanupStatus['lastRun']);
   const validLastRun =
     lastRun !== undefined &&
     (lastRun === null ||
@@ -483,7 +485,7 @@ export function createDaemonCleanupCommand(
   return {
     command: 'cleanup',
     describe:
-      'Run safe daemon housekeeping (or preview with --dry-run) to reclaim disk space',
+      'Run safe daemon cleanup (or preview with --dry-run) to reclaim disk space',
     builder: (yargs: Argv) =>
       yargs
         .option('port', {

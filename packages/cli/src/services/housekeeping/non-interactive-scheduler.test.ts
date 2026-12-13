@@ -71,8 +71,10 @@ describe('non-interactive OpenAI log housekeeping', () => {
 
   beforeEach(async () => {
     await _resetNonInteractiveForTesting();
-    qwenHome = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'qwen-noninteractive-housekeeping-'),
+    qwenHome = fs.realpathSync.native(
+      fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-noninteractive-housekeeping-'),
+      ),
     );
     vi.stubEnv('QWEN_HOME', qwenHome);
     mocks.cleanupOldOpenAILogs.mockReset();
@@ -336,6 +338,28 @@ describe('non-interactive OpenAI log housekeeping', () => {
       expect(mocks.runThrottledOnce).toHaveBeenCalledOnce(),
     );
 
+    await vi.advanceTimersByTimeAsync(10 * MS_PER_MINUTE - 1);
+    expect(mocks.runThrottledOnce).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.runThrottledOnce).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries an incomplete cleanup after ten minutes instead of retiring the job', async () => {
+    vi.useFakeTimers();
+    mocks.runThrottledOnce
+      .mockResolvedValueOnce({ status: 'incomplete' })
+      .mockResolvedValue({ status: 'completed' });
+
+    startNonInteractiveOpenAILogHousekeeping(
+      makeConfig(path.join(qwenHome, 'logs')),
+      makeSettings(),
+    );
+    await vi.waitFor(() =>
+      expect(mocks.runThrottledOnce).toHaveBeenCalledOnce(),
+    );
+
+    // The job stays registered, so the start-side dedup guard never recreates
+    // it: without this retry the process would never sweep OpenAI logs again.
     await vi.advanceTimersByTimeAsync(10 * MS_PER_MINUTE - 1);
     expect(mocks.runThrottledOnce).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);

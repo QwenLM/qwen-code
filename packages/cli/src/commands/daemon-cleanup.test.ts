@@ -59,7 +59,7 @@ function makePayload(dryRun: boolean): DaemonCleanupHttpResponse {
         },
       ],
     },
-    housekeeping: {
+    cleanupStatus: {
       enabled: true,
       running: false,
       intervalMs: 21_600_000,
@@ -512,7 +512,7 @@ describe('daemon cleanup command', () => {
     const out: string[] = [];
     const payload = makePayload(false);
     payload.cleanup.categories.push({
-      category: 'debug-logs',
+      category: 'tool-results',
       removed: 0,
       reclaimedBytes: 0,
       errors: 0,

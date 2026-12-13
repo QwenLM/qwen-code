@@ -13,7 +13,7 @@ import type {
   DeviceFlowProviderId,
   DeviceFlowRegistry,
 } from '../auth/device-flow.js';
-import type { DaemonHousekeepingSnapshot } from '../daemon-housekeeping.js';
+import type { DaemonCleanupSnapshot } from '../daemon-cleanup.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   buildDaemonStatusResponse,
@@ -70,7 +70,7 @@ interface RegisterDaemonStatusRoutesDeps {
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
-  getHousekeepingSnapshot?: () => DaemonHousekeepingSnapshot | undefined;
+  getCleanupSnapshot?: () => DaemonCleanupSnapshot | undefined;
 }
 
 export function registerDaemonStatusRoutes(
@@ -124,7 +124,7 @@ export function registerDaemonStatusRoutes(
           getNativeScannerHealth: () =>
             summarizeNativeScannerHealth(inspectSessionScannerHealth())!
               .nativeScanner,
-          getHousekeepingSnapshot: deps.getHousekeepingSnapshot,
+          getCleanupSnapshot: deps.getCleanupSnapshot,
         }),
       );
     } catch (err) {

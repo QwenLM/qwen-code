@@ -12,11 +12,11 @@ import {
   DaemonCleanupInProgressError,
   isDaemonCleanupCategory,
   type DaemonCleanupCategory,
-  type DaemonHousekeepingController,
-} from '../daemon-housekeeping.js';
+  type DaemonCleanupController,
+} from '../daemon-cleanup.js';
 
 export interface DaemonCleanupRouteDeps {
-  housekeeping: DaemonHousekeepingController;
+  cleanup: DaemonCleanupController;
   runtimeToken?: string;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
 }
@@ -95,7 +95,7 @@ function hasUnparsedBody(req: Request): boolean {
 
 /**
  * Registers process-global daemon cleanup control routes:
- * - `GET /daemon/cleanup`: current housekeeping status.
+ * - `GET /daemon/cleanup`: current cleanup controller status.
  * - `POST /daemon/cleanup`: runs a manual cleanup pass or dry-run preview.
  *
  * Ownership: process-global (sweeps global `~/.qwen` storage and all registered
@@ -124,7 +124,7 @@ export function registerDaemonCleanupRoutes(
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({
       categories: [...DAEMON_CLEANUP_CATEGORIES],
-      housekeeping: deps.housekeeping.getStatus(),
+      cleanupStatus: deps.cleanup.getStatus(),
     });
   });
 
@@ -151,7 +151,7 @@ export function registerDaemonCleanupRoutes(
       }
 
       try {
-        const cleanup = await deps.housekeeping.runCleanup({
+        const cleanup = await deps.cleanup.runCleanup({
           dryRun: parsed.dryRun,
           categories: parsed.categories,
           reason: 'manual',
@@ -159,7 +159,7 @@ export function registerDaemonCleanupRoutes(
         });
         res.status(200).json({
           cleanup,
-          housekeeping: deps.housekeeping.getStatus(),
+          cleanupStatus: deps.cleanup.getStatus(),
         });
       } catch (error) {
         if (error instanceof DaemonCleanupInProgressError) {

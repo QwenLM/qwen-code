@@ -5,8 +5,8 @@
  */
 
 export type {
-  DaemonHousekeepingLastRunSummary,
-  DaemonHousekeepingSnapshot,
+  DaemonCleanupLastRunSummary,
+  DaemonCleanupSnapshot,
 } from './cleanup-types.js';
 export type {
   ManagedPackageManifest,

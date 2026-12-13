@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export interface DaemonHousekeepingLastRunSummary {
+export interface DaemonCleanupLastRunSummary {
   reason: 'scheduled' | 'pressure' | 'manual';
   startedAt: string;
   finishedAt: string;
@@ -14,9 +14,9 @@ export interface DaemonHousekeepingLastRunSummary {
   totalErrors: number;
 }
 
-export interface DaemonHousekeepingSnapshot {
+export interface DaemonCleanupSnapshot {
   enabled: boolean;
   running: boolean;
   intervalMs: number;
-  lastRun: DaemonHousekeepingLastRunSummary | null;
+  lastRun: DaemonCleanupLastRunSummary | null;
 }

@@ -17,7 +17,7 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from '../types/permission-mode.js';
-import type { DaemonHousekeepingSnapshot } from './cleanup-types.js';
+import type { DaemonCleanupSnapshot } from './cleanup-types.js';
 import type {
   DaemonExtensionInstallType,
   DaemonExtensionOriginSource,
@@ -1475,7 +1475,7 @@ export interface DaemonStatusReport {
         heapLimitBytes: number;
       };
     };
-    housekeeping?: DaemonHousekeepingSnapshot;
+    cleanup?: DaemonCleanupSnapshot;
     /** Optional daemon-process performance counters. */
     perf?: {
       eventLoop: {

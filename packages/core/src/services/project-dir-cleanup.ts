@@ -41,8 +41,8 @@ export interface CleanupEmptyProjectDirsOptions {
    * `getProjectKey`) must never be removed.
    */
   excludeProjectRoots?: Iterable<string>;
-  /** When true, count removable empty directories without deleting them. */
-  dryRun?: boolean;
+  /** Stop before any more project-directory inspection or removal. */
+  signal?: AbortSignal;
 }
 
 export interface EmptyProjectDirCleanupResult {
@@ -305,7 +305,6 @@ async function removeEmptyDirsBottomUp(
   managedRoot: string,
   realManagedRoot: string | undefined,
   postOrderDirs: readonly string[],
-  dryRun = false,
 ): Promise<RemoveOutcome> {
   const lastIndex = postOrderDirs.length - 1;
   for (let i = 0; i <= lastIndex; i++) {
@@ -325,10 +324,6 @@ async function removeEmptyDirsBottomUp(
       if (i === lastIndex) {
         return 'vanished';
       }
-      continue;
-    }
-
-    if (dryRun) {
       continue;
     }
 
@@ -394,13 +389,14 @@ export async function cleanupEmptyProjectDirs(
   const resolvedProjectsDir = path.resolve(
     options.projectsDir ?? Storage.getProjectsDir(),
   );
+  if (options.signal?.aborted) return result;
 
   let dirHandle: Awaited<ReturnType<typeof fs.opendir>>;
   try {
     dirHandle = await fs.opendir(resolvedProjectsDir);
   } catch (error) {
     if (getErrnoCode(error) === 'ENOENT') {
-      result.completed = true;
+      if (!options.signal?.aborted) result.completed = true;
       return result;
     }
     debugLogger.debug(`Cannot open projectsDir ${resolvedProjectsDir}:`, error);
@@ -443,6 +439,7 @@ export async function cleanupEmptyProjectDirs(
 
   const worker = async (): Promise<void> => {
     while (cursor < entries.length) {
+      if (options.signal?.aborted) return;
       const entry = entries[cursor++]!;
       result.scanned++;
 
@@ -460,6 +457,7 @@ export async function cleanupEmptyProjectDirs(
         projectDir,
         effectiveCutoffMs,
       );
+      if (options.signal?.aborted) return;
 
       if (inspected.kind === 'error') {
         result.errors++;
@@ -474,7 +472,6 @@ export async function cleanupEmptyProjectDirs(
         resolvedProjectsDir,
         realProjectsDir,
         inspected.postOrderDirs,
-        options.dryRun === true,
       );
       if (removed === 'removed') {
         result.removed++;
@@ -488,6 +485,7 @@ export async function cleanupEmptyProjectDirs(
 
   const workerCount = Math.min(SWEEP_CONCURRENCY, entries.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (options.signal?.aborted) return result;
 
   // Reaching the end of the listing completes the pass even if individual
   // entries returned errors (e.g. a persistent EACCES dir on a shared $HOME)
@@ -497,9 +495,7 @@ export async function cleanupEmptyProjectDirs(
 
   if (result.removed > 0) {
     debugLogger.debug(
-      options.dryRun === true
-        ? `Would reclaim ${result.removed} empty project directories (scanned=${result.scanned}, skipped=${result.skipped}, errors=${result.errors})`
-        : `Reclaimed ${result.removed} empty project directories (scanned=${result.scanned}, skipped=${result.skipped}, errors=${result.errors})`,
+      `Reclaimed ${result.removed} empty project directories (scanned=${result.scanned}, skipped=${result.skipped}, errors=${result.errors})`,
     );
   } else if (result.errors > 0) {
     debugLogger.warn(
