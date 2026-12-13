@@ -99,6 +99,7 @@ import { ManagedRightPanel } from './ManagedRightPanel';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
+import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { useManagedTasks } from './use-managed-tasks';
 import { ManagedChildSessionView } from './ManagedChildSessionView';
@@ -234,6 +235,7 @@ export function ManagedSessionsPage({
   onSelectWorkspace,
   onSessionWorkspaceChange,
   managedAgentProvider,
+  enableDeploymentUpgrade,
   hostSessionOnly = false,
   navigationTarget,
   archivedNavigationTarget,
@@ -262,6 +264,7 @@ export function ManagedSessionsPage({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   managedAgentProvider?: ManagedAgentProvider;
+  enableDeploymentUpgrade?: boolean;
   hostSessionOnly?: boolean;
   /** Null keeps home layout while its sidebar slot is temporarily unmounted. */
   navigationTarget?: HTMLElement | null;
@@ -296,6 +299,7 @@ export function ManagedSessionsPage({
         onSelectWorkspace={onSelectWorkspace}
         onSessionWorkspaceChange={onSessionWorkspaceChange}
         provider={managedAgentProvider}
+        showUpgrade={enableDeploymentUpgrade === true && !hostSessionOnly}
         hostSessionOnly={hostSessionOnly}
         cancellationEnabled={managedAgentProvider.canCancel}
         navigationTarget={navigationTarget}
@@ -405,6 +409,7 @@ function ManagedSessionsContent({
   onSelectWorkspace,
   onSessionWorkspaceChange,
   provider,
+  showUpgrade,
   hostSessionOnly,
   cancellationEnabled,
   navigationTarget,
@@ -434,6 +439,7 @@ function ManagedSessionsContent({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   provider: ManagedAgentProvider;
+  showUpgrade: boolean;
   hostSessionOnly: boolean;
   cancellationEnabled: boolean;
   navigationTarget?: HTMLElement | null;
@@ -2728,7 +2734,8 @@ function ManagedSessionsContent({
         />
       )}
       {(home || gateway) && (
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end">
+          {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
@@ -2738,6 +2745,7 @@ function ManagedSessionsContent({
             {t('managed.new')}
           </Button>
           <div className="flex flex-wrap items-center gap-2">
+            {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
             <ManagedSurfaceDecisionsDialog />
             <Button variant="ghost" onClick={refresh}>
               {t('managed.refresh')}

@@ -325,7 +325,7 @@ const messages = {
   ],
   http: ['HTTP errors', 'HTTP 错误', 'HTTP 錯誤', 'Ошибки HTTP'],
   transport: ['Transport errors', '传输错误', '傳輸錯誤', 'Ошибки транспорта'],
-  timeout: ['Timeouts', '超时', '超時', 'Таймауты'],
+  timeout: ['Timeouts', '超时', '超時', 'Тайм-ауты'],
   other: ['Other errors', '其他错误', '其他錯誤', 'Прочие ошибки'],
   ownOnly: [
     'Counts belong to this Session. Open a child Session to inspect its statistics.',

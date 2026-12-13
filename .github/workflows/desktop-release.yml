@@ -875,6 +875,11 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-jit' "$node_entitlements")" = true
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-unsigned-executable-memory' "$node_entitlements")" = true
 
+      - name: 'Notarize, staple, and verify macOS DMG'
+        if: "runner.os == 'macOS' && (github.event_name == 'release' || inputs.dry_run == false)"
+        shell: 'bash'
+        run: 'bash .github/scripts/notarize-macos-dmg.sh "packages/desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/dmg"'
+
       - name: 'Verify Windows signature'
         if: "runner.os == 'Windows' && (github.event_name == 'release' || inputs.dry_run == false)"
         shell: 'pwsh'
