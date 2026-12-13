@@ -106,9 +106,9 @@ describe('estimateTextWidthPx', () => {
     const shell = document.createElement('div');
     shell.style.fontFamily = 'serif';
     try {
-      // U+00A2 is the first \p{Symbol} above the ASCII guard; U+00D7 sits
-      // mid-band. No Symbol exists between them and ASCII, so these two pin
-      // the threshold as tightly as the Unicode category allows.
+      // U+00A2 is the first \p{Symbol} above the ASCII guard, so it pins the
+      // threshold as tightly as Unicode allows. U+00D7 additionally pins an
+      // upper bound, which a monotone threshold cannot isolate on its own.
       const columns = [
         { headerText: '¢', cellTexts: ['¢'.repeat(12)] },
         { headerText: '×', cellTexts: ['×'.repeat(12)] },

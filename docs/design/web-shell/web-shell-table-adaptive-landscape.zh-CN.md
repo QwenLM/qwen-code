@@ -146,7 +146,7 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
 
 13. **窄窗格冻结列。** 还有其他可见列时，在操作列和冻结列之外为可滚动区域预留一个最小列宽，同时保留冻结列自身的最小宽度。仅限制渲染宽度，窗格变宽或取消冻结后恢复原有宽度。
 
-14. **符号 band 覆盖与样式表下限裁定（第 25 轮）。** `table-column-widths.test.ts` 用 `¢`（U+00A2，ASCII 守卫之上第一个 `\p{Symbol}`）与 `×`（U+00D7，band 中段）钉住 Latin-1 符号 band：两者各调用 canvas 一次，两列的 `headerFloor` / `autoFitWidth` 在实测路径与无 canvas 路径上均断言绝对值。把 `codePoint > 127` 阈值抬到 255 时旧夹具存活、新夹具变红；阈值 162 与 215 分别单独隔离两列（column-widths 套件 18 条）。另外，180px 窗格下把冻结列撑在 80px 的不是 `.headerCell` / `.cell` 上的样式表 `min-width: var(--table-column-min-width, 80px)`，而是 `<col>` 上的内联下限。真实浏览器扫了 19 个状态（3 档密度 × 冻结开/关 × 180/320/800px 窗格，外加旋转态 Pixel 7 舞台），把两条声明中和为 `0`、断言中和确已生效，每个状态的列宽均零变化；`table-layout: auto` 对照证明同一测量手段能测出 80px 下限（82px 对 30px）。在 `table-layout: fixed` 且每个可见列都有显式 `<col>` 宽度时，单元格 `min-width` 不参与列宽计算，因此没有夹具能钉住这两条声明；它们作为非 fixed 布局下的兜底保留。
+14. **符号 band 覆盖与样式表下限裁定（第 25 轮）。** `table-column-widths.test.ts` 用 `¢`（U+00A2，ASCII 守卫之上第一个 `\p{Symbol}`）与 `×`（U+00D7，band 中段）钉住 Latin-1 符号 band：两者各调用 canvas 一次，两列的 `headerFloor` / `autoFitWidth` 在实测路径与无 canvas 路径上均断言绝对值。把 `codePoint > 127` 阈值抬到 255 时旧夹具存活、新夹具变红。阈值是单调的，不可能放行 `¢` 而排除 `×`：阈值 162 只排除 `¢`，上界 200 排除 `×`；把夹具消融成只剩 `¢` 后，该上界不再被 band 用例检出，因此两列各自独立承重（column-widths 套件 18 条）。另外，180px 窗格下把冻结列撑在 80px 的不是 `.headerCell` / `.cell` 上的样式表 `min-width: var(--table-column-min-width, 80px)`，而是 `<col>` 上的内联下限。真实浏览器扫了 19 个状态（3 档密度 × 冻结开/关 × 180/320/800px 窗格，外加旋转态 Pixel 7 舞台），把两条声明中和为 `0`、断言中和确已生效，每个状态的列宽均零变化；`table-layout: auto` 对照证明同一测量手段能测出 80px 下限（82px 对 30px）。在 `table-layout: fixed` 且每个可见列都有显式 `<col>` 宽度时，单元格 `min-width` 不参与列宽计算，因此没有夹具能钉住这两条声明；它们作为非 fixed 布局下的兜底保留。
 
 ## 验收标准
 
