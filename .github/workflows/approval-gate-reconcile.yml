@@ -26,6 +26,8 @@ jobs:
     steps:
       - id: 'scan'
         uses: 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3' # v9.0.0
+        env:
+          REVIEW_BOT_LOGIN: "${{ vars.APPROVAL_GATE_TEAMS != '' && (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot') || '' }}"
         with:
           retries: 2
           script: |
@@ -45,9 +47,10 @@ jobs:
               created: '>=' + since, per_page: 100,
             })
             const prs = new Map()
+            const bot = process.env.REVIEW_BOT_LOGIN?.toLowerCase() || ''
             for (const branch of new Set(runs.map(r => r.head_branch).filter(Boolean))) {
               const { repository } = await github.graphql(`
-                query($owner: String!, $repo: String!, $branch: String!) {
+                query($owner: String!, $repo: String!, $branch: String!, $bot: String!, $checkBot: Boolean!) {
                   repository(owner: $owner, name: $repo) {
                     pullRequests(states: OPEN, headRefName: $branch, first: 100) {
                       nodes {
@@ -55,13 +58,16 @@ jobs:
                         reviews(states: [APPROVED, CHANGES_REQUESTED], last: 100) {
                           nodes { submittedAt authorAssociation author { login __typename } }
                         }
+                        botReviews: reviews(author: $bot, states: [COMMENTED, CHANGES_REQUESTED, APPROVED], last: 1) @include(if: $checkBot) {
+                          nodes { submittedAt author { login } }
+                        }
                         timelineItems(itemTypes: [REVIEW_DISMISSED_EVENT], last: 1) {
                           nodes { ... on ReviewDismissedEvent { createdAt } }
                         }
                       }
                     }
                   }
-                }`, { ...context.repo, branch })
+                }`, { ...context.repo, branch, bot, checkBot: Boolean(bot) })
               for (const pr of repository.pullRequests.nodes) {
                 const sha = pr.headRefOid
                 if (!pr.isCrossRepository || !sha || prs.has(sha)) continue
@@ -70,6 +76,10 @@ jobs:
                 const reviews = pr.reviews.nodes.filter(r =>
                   ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(r.authorAssociation) &&
                   r.author?.__typename === 'User' && !/^qwen-(?:.*-)?bot$/i.test(r.author.login))
+                // Keep the bot query separate so public comments cannot crowd
+                // decisive reviews out of the existing 100-review window.
+                const botReview = pr.botReviews?.nodes[0]
+                if (bot && botReview?.author?.login.toLowerCase() === bot) reviews.push(botReview)
                 const dismissals = pr.timelineItems.nodes
                 if (!reviews.length && !dismissals.length) continue
                 // A dismissal can land after the review read but before the verdict.

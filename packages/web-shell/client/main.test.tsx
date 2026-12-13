@@ -104,6 +104,23 @@ describe('StandaloneApp', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([undefined, false, true])(
+    'passes the deployment upgrade setting (%s) through to App',
+    (enableDeploymentUpgrade) => {
+      act(() =>
+        root.render(
+          <StandaloneApp
+            daemonToken="token"
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+          />,
+        ),
+      );
+      expect(testState.props?.webShellProps).toMatchObject({
+        enableDeploymentUpgrade,
+      });
+    },
+  );
+
   it('enables the tool calls entry in the standalone app', () => {
     act(() => root.render(<StandaloneApp daemonToken="token" />));
     expect(testState.props?.webShellProps.showToolCalls).toBe(true);
