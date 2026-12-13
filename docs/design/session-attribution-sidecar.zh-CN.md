@@ -72,7 +72,7 @@
 - `recordAttributionSnapshot(snapshot)` 始终先清除 `cachedGitBranch`，保留回合边界刷新 git 分支缓存的既有行为。
 - Managed 会话（`this.managedSink`）保持原有通过 `appendRecord` 写入 `attribution_snapshot` 的路径不变。
 - 本地 JSONL 会话先按 `JSON.stringify(snapshot)` 去重，再将 `writeFencedSessionAttributionSidecar` 串联进 `this.operationTail`，确保 `flush()` 与 `close()` 在释放 lease 或 `/cd` 迁移前排空待写 sidecar，同时由 lease / archive 围栏阻止陈旧记录器在归档/删除后重建活跃 sidecar。
-- 去重键只在写入入队成功之后才设置，因此同步装配失败不会挡住下一次相同快照的重试。
+- 去重键只在写入入队成功之后才设置——managed 分支则是在 `appendRecord` 返回之后——因此两条路径上的同步装配失败都不会挡住下一次相同快照的重试。
 - Sidecar 写失败仅记录日志并回滚 `lastAttributionSnapshotJson`（仅当仍等于本次失败快照时），便于下一回合重试，且绝不触发 `enterWriteFailure` 降级主转录写入。
 - `restoreToolBranch` 不再重放 `attribution_snapshot`。它的入口守卫会拒绝持有 `managedSink` 的记录器，因此原先「仅 managed 才重放」的分支不可达，已删除；managed 归因由 managed 日志承载，本地归因由 sidecar 承载。
 - **Rewind 失效**：`rewindRecording` 与 `restoreToolBranch` 都会入队一次带围栏的移除，使得下一回合之前的 resume 不可能恢复到 rewind 前的快照。旧格式会话随后回退到最后一条保留的转录记录（与引入 sidecar 之前一致）；由本版本写入的会话则在下一次回合写入新 sidecar 之前不恢复任何归因。
@@ -127,10 +127,21 @@
 
 本轮实测：两个 sidecar 套件 31/31（22 + 9）；9 行变异矩阵（1 条阳性对照 + 8 条变异）经 Vitest pre-transform 内存替换施加——每行均 KILLED，且失败点就是上表点名的断言，检出全程未被改写。
 
+### 专家评审跟进（P2 / P3）
+
+批准性专家评审留下的两条非阻塞意见也在本轮闭合：
+
+| 项                                                                                             | 改动                                                                 | 现在会失败的变异                                                                                 |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| P2 —— managed 分支在 `appendRecord` 之前就设去重键，同步 append 失败会把后续所有相同快照去重掉 | 键的赋值移到 `appendRecord` 之后，与 sidecar 分支一致                | 改回旧顺序会让「retries an identical managed snapshot after a synchronous append failure」失败   |
+| P3 —— 陈旧失败回滚守卫只被「无条件清空也能过」的方向覆盖                                       | 新增夹具：写入 A 在较新快照 B 已持有键之后才拒绝，随后再记录同一份 B | 去掉 `=== dedupJson` 判断会让「keeps a newer dedup key when an older sidecar write rejects」失败 |
+
+加上这两行，矩阵共 11 行且全部 KILLED；sidecar 套件 32/32（22 + 10），`chatRecordingService.test.ts` 210/210。
+
 ## 验证计划
 
 1. `packages/core/src/services/session-attribution-sidecar.test.ts`（22 条）：覆盖 sidecar 读写往返、软链/目录/FIFO 加固、读取侧恰好 16 MiB 边界与写入侧超限的字节上限、超过 64 KiB 的多分块往返、best-effort close、写入串行化、排在同路径已入队写入之后的移除、`assertCanCommit` 围栏、EXDEV 搬运回退、`SessionTranscriptReader` 恢复优先级与回退、`SessionService` 归档/取消归档/冲突/删除（含仍处归档态时删除）、HEAD 与检查点 fork（旧格式源与仅 sidecar 源），以及畸形尾部旧记录跳过。FIFO 保留两臂：写者仍在但无载荷（下一次非阻塞读抛 `EAGAIN`），以及有判别力的一臂——写者写入合法载荷后关闭、读端仍被持有，缓冲字节因此读到 EOF，此时只有 `fstat.isFile()` 能拒绝该文件。
-2. `packages/core/src/services/session-attribution-sidecar.recording.test.ts`（9 条）：在真实临时文件系统上驱动真实 `ChatRecordingService`——20 回合零 JSONL 膨胀验证、Managed sink 保持不变（含快照载荷本身）、新格式与已升级旧会话的 rewind 失效、转录被外部改动后 leased 写入被拒、lease 在写前断言内部被释放时 leased 写入被拒、以归档前写入作为「持久化仍活着」对照的 archive/lease 围栏，以及 `restoreToolBranch` 不留下归因行或陈旧 sidecar、且随后仍接受同一份快照重新写入。
+2. `packages/core/src/services/session-attribution-sidecar.recording.test.ts`（10 条）：在真实临时文件系统上驱动真实 `ChatRecordingService`——20 回合零 JSONL 膨胀验证、Managed sink 保持不变（含快照载荷本身）、同步 append 失败后重试同一份 managed 快照、新格式与已升级旧会话的 rewind 失效、转录被外部改动后 leased 写入被拒、lease 在写前断言内部被释放时 leased 写入被拒、以归档前写入作为「持久化仍活着」对照的 archive/lease 围栏，以及 `restoreToolBranch` 不留下归因行或陈旧 sidecar、且随后仍接受同一份快照重新写入。
 3. 更新 `packages/core/src/services/chatRecordingService.test.ts` 与 `packages/core/src/config/config.test.ts`。
 4. 回归套件：`sessionService.test.ts`、`session-transcript-reader.test.ts`、`client.test.ts`、`managed-session-record-sink.test.ts`、`persisted-session-list-cache.test.ts`。
 5. 全量门禁：`npm run build`、`npm run typecheck`、`node scripts/ts-file-size-ratchet.mjs`、`node .github/scripts/check-test-file-size.mjs`、ESLint 与 Prettier 检查。
