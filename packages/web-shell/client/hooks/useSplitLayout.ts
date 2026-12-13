@@ -329,8 +329,9 @@ export function useSplitLayout(
   useEffect(() => {
     const previous = previousPaneIdsRef.current;
     previousPaneIdsRef.current = paneIds;
-    // Removal only enlarges the survivors' share of the panes' available
-    // width; it cannot require a new floor correction once panes fit.
+    // Every membership change persists the visible survivor proportions.
+    // Only an addition may re-apply the pixel floor.
+    setRawWeights((current) => reconcilePaneWeights(paneIds, current));
     if (!paneIds.some((id) => !previous.includes(id))) return;
     // Measure at the moment the pane set changes: ref updates only happen in
     // gestures, so a viewport/sidebar shrink must not divide with old geometry.

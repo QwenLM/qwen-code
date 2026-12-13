@@ -183,6 +183,10 @@ describe('WebShellSidebar split coordination', () => {
     expect(
       badges.map((b) => b.getAttribute('data-web-shell-split-pane-index')),
     ).toEqual(['1', '2']);
+    const splitMetaSlot = badges[0]!.parentElement!.querySelector(
+      '[class*="sessionMetaSlot"]',
+    )!;
+    expect(splitMetaSlot.className).toContain('sessionMetaSlotReserved');
 
     // Clicking a pane badge focuses that split pane instead of loading single chat.
     await act(async () => click(badges[1]!));
@@ -196,6 +200,10 @@ describe('WebShellSidebar split coordination', () => {
     expect(quickAdd.getAttribute('aria-label')).toBe(
       'Add to Split View — Candidate session',
     );
+    expect(
+      quickAdd.parentElement!.querySelector('[class*="sessionMetaSlot"]')!
+        .className,
+    ).toContain('sessionMetaSlotReserved');
     await act(async () => click(quickAdd));
     expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith(
       'candidate',

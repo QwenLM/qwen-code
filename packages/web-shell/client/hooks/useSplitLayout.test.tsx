@@ -454,4 +454,24 @@ describe('useSplitLayout hook', () => {
     expect(afterRemove.s1).toBeGreaterThan(afterRemove.s2!);
     expect(afterRemove.s1).toBeCloseTo(beforeRemove.s1!, 6);
   });
+
+  it('reconciles the raw survivor record before the next pane add', () => {
+    const hook = mountHook(['s1', 's2', 's3'], () => 2560);
+    act(() => hook.latest().jumpDividerExtreme(0, 'min', 1820));
+    act(() => hook.latest().jumpDividerExtreme(1, 'min', 1820));
+    expect(hook.latest().weights.s1).toBeCloseTo(0.5, 6);
+    expect(hook.latest().weights.s2).toBeCloseTo(0.5, 6);
+    expect(hook.latest().weights.s3).toBeCloseTo(2, 6);
+
+    hook.rerender(['s1', 's2']);
+    expect(hook.latest().weights.s1).toBeCloseTo(1, 6);
+    expect(hook.latest().weights.s2).toBeCloseTo(1, 6);
+
+    hook.rerender(['s1', 's2', 's4']);
+    // The newcomer must be sized against the visible survivor proportions,
+    // not the stale record's outlier scale ({0.5, 0.5, 2} would yield 1.5).
+    expect(hook.latest().weights.s1).toBeCloseTo(1, 6);
+    expect(hook.latest().weights.s2).toBeCloseTo(1, 6);
+    expect(hook.latest().weights.s4).toBeCloseTo(1, 6);
+  });
 });

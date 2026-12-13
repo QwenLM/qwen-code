@@ -57,6 +57,7 @@ import {
   getSidebarSplitMenuState,
   SidebarSplitIndicator,
 } from './SidebarSplitIndicator';
+import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import {
   HouseIcon,
   ListChecksIcon,
@@ -6970,11 +6971,8 @@ export function WebShellSidebar({
         hasGoalMarker && session.goal ? (
           <SessionGoalMarker goal={session.goal} />
         ) : null;
-      // The badge is a click target of its own right before the meta slot, so
-      // its row keeps the slot at the hover actions' width instead of growing
-      // it on hover — growing slid `#N` left and put Pin where it had been.
-      const reserveActionsWidth =
-        hasPrBadge || hasGoalMarker || Boolean(tree && tree.childCount > 0);
+      const showSplitIndicator =
+        !standalone && !recent?.isStandalone && !selectionMode;
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
       const detailsReadOnly =
@@ -7368,6 +7366,22 @@ export function WebShellSidebar({
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
         canUseWorkspaceQualifiedActions(resolveSessionWorkspaceScope(session));
+      const hasSplitIndicator = Boolean(
+        showSplitIndicator &&
+          splitSessionIds &&
+          (splitSessionIds.includes(session.sessionId) ||
+            (showSplit &&
+              !useActionSheet &&
+              !busy &&
+              splitSessionIds.length < MAX_SPLIT_PANES)),
+      );
+      // A leading click target must not move when the row reveals its hover
+      // actions; this includes the split badge and quick-add control.
+      const reserveActionsWidth =
+        hasSplitIndicator ||
+        hasPrBadge ||
+        hasGoalMarker ||
+        Boolean(tree && tree.childCount > 0);
       const splitMenu = getSidebarSplitMenuState(
         session.sessionId,
         isCurrent,
@@ -7611,7 +7625,7 @@ export function WebShellSidebar({
               <SessionRowMeta
                 useActionSheet={useActionSheet}
                 splitIndicator={
-                  !standalone && !recent?.isStandalone && !selectionMode ? (
+                  showSplitIndicator ? (
                     <SidebarSplitIndicator
                       sessionId={session.sessionId}
                       sessionLabel={label}

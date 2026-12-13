@@ -70,14 +70,23 @@ describe('SplitPaneOrderControls', () => {
     });
     expect(onMove).not.toHaveBeenCalled();
 
+    const documentKeyDown = vi.fn();
+    document.addEventListener('keydown', documentKeyDown);
+    const prevented: boolean[] = [];
     act(() => {
-      handle.dispatchEvent(
-        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowLeft' }),
-      );
-      handle.dispatchEvent(
-        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
-      );
+      for (const key of ['ArrowLeft', 'ArrowRight']) {
+        const event = new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key,
+        });
+        handle.dispatchEvent(event);
+        prevented.push(event.defaultPrevented);
+      }
     });
+    expect(prevented).toEqual([true, true]);
+    expect(documentKeyDown).not.toHaveBeenCalled();
+    document.removeEventListener('keydown', documentKeyDown);
     expect(onMove).toHaveBeenNthCalledWith(1, -1);
     expect(onMove).toHaveBeenNthCalledWith(2, 1);
 

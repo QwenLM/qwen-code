@@ -104,7 +104,8 @@
 - `App.tsx` 调用 `useSplitViewBridge`，把 `sidebarProps` 展开到 `WebShellSidebar`（`onFocusSplitPane`，仅在 `mainView === 'split'` 时提供），把 `paneProps` 展开到 `SplitView`（单调递增的 `{ sessionId, nonce }` `focusPaneRequest` 与过载守卫）。同一 hook 也持有窗格列表回报回调，宿主自身不再保留分屏胶水代码。
 - `WebShellSidebar` 在分屏态（`splitSessionIds !== undefined`）且未处于批量多选模式（`!selectionMode`）时，于工作区会话行内渲染 `<SidebarSplitIndicator>`：
   - 已在分屏中的会话（索引 `idx`）：显示紧凑序号角标（`idx + 1`，在 `@media (pointer: coarse)` 下扩至 ≥24×24，带 `data-web-shell-split-pane-index`）。点击角标阻止冒泡并调用 `onFocusSplitPane(session.sessionId)`，滚动并聚焦右侧对应窗格（若当前最大化了其他窗格则切到目标窗格）；在触摸端使用 `SessionActionSheet` 时同步提供「聚焦窗格 N」操作项，避免误触退出分屏；点击会话行其他区域保持进入单聊的既有行为。
-  - 未在分屏中、分屏未满额（`< MAX_SPLIT_PANES`）且该行非 `busy` 状态的会话：展示 hover/focus 显现的一键「添加到分屏」图标按钮，点击阻止冒泡并直接调用 `onAddSessionToSplitView(session.sessionId)`。
+  - 未在分屏中、分屏未满额（`< MAX_SPLIT_PANES`）、该行非 `busy` 状态且提供 `onAddSessionToSplitView` 的会话：展示 hover/focus 显现的一键「添加到分屏」图标按钮，点击阻止冒泡并直接调用 `onAddSessionToSplitView(session.sessionId)`。
+- 实际呈现的窗格序号徽标或桌面快捷添加按钮都计入 `reserveActionsWidth`，使 meta 槽在静止时即保留悬停操作宽度，避免目标在指针悬停时移位。没有呈现分屏控件的行不会仅因分屏已打开就多留宽度。
   - 溢出菜单中既有的「添加到分屏」项及其禁用状态与提示保持不变。
 - 明确选择工作区后，仅针对这次有意的焦点移交抑制 Radix 默认的触发器焦点还原，使新建窗格可以获得焦点；Escape 或取消操作仍正常将焦点还给触发器。
 
@@ -149,6 +150,8 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 
 - `SplitView` 通过通用 `workspaces` 属性接收 App 已合并的普通工作区列表，并把同一列表传给每个窗格的语音控件。只有旧调用方没有提供该列表时，才回退到 daemon capability 快照；显式空列表不会放行未知 cwd。只有旧调用方完全不提供该属性且 daemon 未公布工作区目录时，才保留原有的单工作区回退语义。这样既允许尚未进入旧快照的动态注册或锁定受信任工作区，也保持对未知工作区的拒绝。
 - 下限修正只在出现新窗格 id 时进行，也覆盖等数量替换。单纯移除不需要再次修正下限：所有窗格都满足最小宽度后，移除其他窗格不可能减少幸存窗格可用宽度。因此撤回此前声称的「移除侧镜像用例」，不保留一个无法区分有无修正的测试。`enforcePaneWidthFloor` 仍有具备判别力的纯 helper 用例，验证恢复低于下限的权重且不把调过的幸存窗格压平等宽。
+- 每次成员变化都先持久化 `reconcilePaneWeights`，包括移除；这不是对移除重新套用像素下限。`{0.5, 0.5, 2}` 删除异常比例窗格后，原始记录归一成 `{1, 1}`，与可见幸存比例一致；下一次新增得到权重 `1`，而不是按旧缩放再归一成 `1.5`。
+
 - 工作区创建返回布尔结果或其 Promise。仅在创建成功、焦点异步移交给新输入框时，保留选择工作区对 Radix 触发器焦点还原的抑制；拒绝或创建失败时恢复到触发按钮。Escape 与取消选择仍由 Radix 按正常语义恢复焦点。组件单测区别对待成功和失败，父组件测试则驱动真实拒绝的 daemon 请求。
 
 ### 3.12 评审几何与键盘收口
