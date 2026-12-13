@@ -35,6 +35,8 @@ import { sendGenerationClosedError } from '../workspace-route-runtime.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 
+export const SESSION_PR_REFRESH_BOOT_WAIT_MS = 5_000;
+
 export interface SessionPrActionsRouteDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   requireTrustedRuntimeForWorkspaceRoute: (
@@ -47,6 +49,7 @@ export interface SessionPrActionsRouteDeps {
   listBlockingReviews?: typeof fetchGitHubPullRequestBlockingReviews;
   dismissReview?: typeof dismissGitHubPullRequestReview;
   isAllowedHost?: typeof isAllowedPrSelectorHost;
+  refreshBootWaitMs?: number;
 }
 
 interface ActionHttpError {
@@ -276,11 +279,30 @@ async function resolveBoundGitHubPrForAction(
   return { kind: 'ok', binding, target };
 }
 
+async function awaitWithTimeout(
+  promise: Promise<unknown>,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (timeoutMs <= 0) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function refreshBoundPrBestEffort(
   req: Request,
   runtime: WorkspaceRuntime,
   sessionId: string,
   prNumber: number,
+  bootWaitMs: number,
 ): Promise<Omit<SessionPr, 'createdAt'> | undefined> {
   const locals = req.app.locals as {
     sessionPrRefreshBoot?: Promise<unknown>;
@@ -292,7 +314,11 @@ async function refreshBoundPrBestEffort(
   };
   try {
     if (!locals.sessionPrRefreshBound && locals.sessionPrRefreshBoot) {
-      await locals.sessionPrRefreshBoot;
+      const ready = await awaitWithTimeout(
+        locals.sessionPrRefreshBoot,
+        bootWaitMs,
+      );
+      if (!ready) return undefined;
     }
     const refresh = locals.sessionPrRefreshBound;
     if (!refresh) return undefined;
@@ -312,6 +338,8 @@ export function registerSessionPrActionsRoutes(
     deps.listBlockingReviews ?? fetchGitHubPullRequestBlockingReviews;
   const dismissReview = deps.dismissReview ?? dismissGitHubPullRequestReview;
   const isAllowedHost = deps.isAllowedHost ?? isAllowedPrSelectorHost;
+  const refreshBootWaitMs =
+    deps.refreshBootWaitMs ?? SESSION_PR_REFRESH_BOOT_WAIT_MS;
 
   app.post(
     '/workspaces/:workspace/session/:id/prs/:number/update-branch',
@@ -410,6 +438,7 @@ export function registerSessionPrActionsRoutes(
           runtime,
           sessionId,
           prNumber,
+          refreshBootWaitMs,
         );
         res.status(200).json({
           updated: true,
@@ -599,6 +628,7 @@ export function registerSessionPrActionsRoutes(
           runtime,
           sessionId,
           prNumber,
+          refreshBootWaitMs,
         );
         res.status(200).json({
           dismissed: true,

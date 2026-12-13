@@ -121,6 +121,8 @@ describe('session-pr-actions-route', () => {
       id: string,
       number: number,
     ) => Promise<RefreshBoundSessionPrResult>;
+    refreshBoot?: Promise<unknown>;
+    refreshBootWaitMs?: number;
     secondaryGenerationClosed?: boolean;
   }) {
     const primaryRuntime = createRuntimeWithDirs(
@@ -155,6 +157,11 @@ describe('session-pr-actions-route', () => {
         app.locals as { sessionPrRefreshBound?: typeof options.refresh }
       ).sessionPrRefreshBound = options.refresh;
     }
+    if (options?.refreshBoot) {
+      (
+        app.locals as { sessionPrRefreshBoot?: Promise<unknown> }
+      ).sessionPrRefreshBoot = options.refreshBoot;
+    }
     registerSessionPrActionsRoutes(app, {
       mutate: (opts?: { strict?: boolean }) => {
         mutateStrictCalls.push(opts?.strict);
@@ -167,6 +174,9 @@ describe('session-pr-actions-route', () => {
       listBlockingReviews: options?.listBlockingReviews,
       dismissReview: options?.dismissReview,
       isAllowedHost: options?.isAllowedHost ?? (async () => true),
+      ...(options?.refreshBootWaitMs !== undefined
+        ? { refreshBootWaitMs: options.refreshBootWaitMs }
+        : {}),
     });
     return {
       app,
@@ -535,5 +545,36 @@ describe('session-pr-actions-route', () => {
     expect(arrayBody.status).toBe(400);
     expect(arrayBody.body.code).toBe('invalid_pr_action');
     expect(dismissReview).not.toHaveBeenCalled();
+  });
+
+  it('bounds waiting on sessionPrRefreshBoot so a stalled boot never hangs a succeeded action', async () => {
+    const neverSettles = new Promise<void>(() => {});
+    const { app, primaryRuntime } = makeApp({
+      updateBranch: async () => ({
+        kind: 'ok',
+        message: 'Updating pull request branch.',
+      }),
+      refreshBoot: neverSettles,
+      refreshBootWaitMs: 30,
+    });
+    seedSessionWithPrs(primaryRuntime, sessionId, [
+      {
+        number: 42,
+        url: 'https://github.com/QwenLM/qwen-code/pull/42',
+        state: 'open',
+      },
+    ]);
+    const startedAt = Date.now();
+    const res = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(primaryRuntime.workspaceCwd)}/session/${sessionId}/prs/42/update-branch`,
+      )
+      .send({});
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      updated: true,
+      message: 'Updating pull request branch.',
+    });
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 });

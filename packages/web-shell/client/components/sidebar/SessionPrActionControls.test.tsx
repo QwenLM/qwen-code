@@ -661,4 +661,71 @@ describe('SessionPrActionControls & DismissPrReviewDialog', () => {
       )?.textContent,
     ).toContain('Dismissed 2 reviews.');
   });
+
+  it('guards against same-frame double-clicks on Update Branch and Dismiss submit', async () => {
+    let resolveUpdate!: () => void;
+    let resolveDismiss!: () => void;
+    const pr = makePr();
+    const prActions = makePrActions({
+      updateBranch: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveUpdate = () =>
+              resolve({ updated: true, message: 'Updating.' });
+          }),
+      ),
+      dismissReview: vi.fn(
+        (_pr, reviewId) =>
+          new Promise((resolve) => {
+            resolveDismiss = () => resolve({ dismissed: true, reviewId });
+          }),
+      ),
+    });
+    const { container, portalRoot } = mountTooltip({ pr, prActions });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-test-trigger]')!
+        .click();
+    });
+
+    const updateBtn = portalRoot.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
+    )!;
+    // Two synchronous clicks in the same act batch before disabled re-renders.
+    act(() => {
+      updateBtn.click();
+      updateBtn.click();
+    });
+    expect(prActions.updateBranch).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveUpdate();
+    });
+
+    await act(async () => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          `[data-web-shell-session-pr-dismiss-review="${pr.url}"]`,
+        )!
+        .click();
+    });
+    act(() => {
+      portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-dismiss-reason-preset="sidebar.sessionPrDismissReviewPresetAddressed"]',
+        )!
+        .click();
+    });
+    const submitBtn = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-dismiss-review-submit]',
+    )!;
+    act(() => {
+      submitBtn.click();
+      submitBtn.click();
+    });
+    expect(prActions.dismissReview).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveDismiss();
+    });
+  });
 });

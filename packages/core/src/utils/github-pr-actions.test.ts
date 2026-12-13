@@ -156,7 +156,6 @@ describe('github-pr-actions', () => {
       expect(res).toEqual({
         kind: 'ok',
         message: 'Updating pull request branch.',
-        url: 'https://api.github.com/repos/QwenLM/qwen-code/pulls/42',
       });
       const call = getLastCall();
       expect(call.args).toEqual([

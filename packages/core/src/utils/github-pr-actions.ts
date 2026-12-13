@@ -62,7 +62,7 @@ export interface UpdateGitHubPullRequestBranchOptions {
 }
 
 export type UpdateGitHubPullRequestBranchResult =
-  | { kind: 'ok'; message: string; url?: string }
+  | { kind: 'ok'; message: string }
   | {
       kind: 'error';
       reason: GitHubPrActionFailureReason;
@@ -359,7 +359,6 @@ export async function updateGitHubPullRequestBranch(
       options?.signal,
     );
     let message = 'Updating pull request branch.';
-    let resultUrl: string | undefined;
     if (stdout.trim()) {
       try {
         const parsed = JSON.parse(stdout) as Record<string, unknown>;
@@ -370,15 +369,11 @@ export async function updateGitHubPullRequestBranch(
           );
           if (clean) message = clean;
         }
-        if (typeof parsed['url'] === 'string') {
-          const cleanUrl = sanitizeBoundedText(parsed['url'], 512);
-          if (cleanUrl) resultUrl = cleanUrl;
-        }
       } catch {
         // Non-JSON or empty response on 202 still indicates accepted update.
       }
     }
-    return { kind: 'ok', message, ...(resultUrl ? { url: resultUrl } : {}) };
+    return { kind: 'ok', message };
   } catch (error) {
     return classifyGhFailure(
       error,

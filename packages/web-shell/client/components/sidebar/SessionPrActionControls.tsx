@@ -75,9 +75,13 @@ export function useSessionPrRowActions({
     { kind: 'success' | 'error'; text: string } | undefined
   >();
   const genRef = useRef(0);
+  const updatingBranchRef = useRef(false);
+  const openingDialogFromMenuRef = useRef(false);
 
   useEffect(() => {
     genRef.current += 1;
+    updatingBranchRef.current = false;
+    openingDialogFromMenuRef.current = false;
     setMenuOpen(false);
     setConfirmUpdateOpen(false);
     setDismissDialogOpen(false);
@@ -94,8 +98,9 @@ export function useSessionPrRowActions({
     attention.reviewDecision === 'approved' || attention.approvedByCount > 0;
 
   const runUpdateBranch = useCallback(async () => {
-    if (!prActions || updatingBranch || hasConflict) return;
+    if (!prActions || updatingBranchRef.current || hasConflict) return;
     const gen = genRef.current;
+    updatingBranchRef.current = true;
     setUpdatingBranch(true);
     setFeedback(undefined);
     try {
@@ -116,19 +121,24 @@ export function useSessionPrRowActions({
       });
     } finally {
       if (genRef.current === gen) {
+        updatingBranchRef.current = false;
         setUpdatingBranch(false);
       }
     }
-  }, [catalogPr, hasConflict, onPrUpdated, pr, prActions, t, updatingBranch]);
+  }, [catalogPr, hasConflict, onPrUpdated, pr, prActions, t]);
 
-  const requestUpdateBranch = useCallback(() => {
-    if (updatingBranch || hasConflict) return;
-    if (hasExistingApproval) {
-      setConfirmUpdateOpen(true);
-      return;
-    }
-    void runUpdateBranch();
-  }, [hasConflict, hasExistingApproval, runUpdateBranch, updatingBranch]);
+  const requestUpdateBranch = useCallback(
+    (fromMenu = false) => {
+      if (updatingBranchRef.current || hasConflict) return;
+      if (hasExistingApproval) {
+        if (fromMenu) openingDialogFromMenuRef.current = true;
+        setConfirmUpdateOpen(true);
+        return;
+      }
+      void runUpdateBranch();
+    },
+    [hasConflict, hasExistingApproval, runUpdateBranch],
+  );
 
   if (!enabled || !prActions) {
     return { menuTrigger: null, footer: null, overlayOpen: false };
@@ -159,6 +169,12 @@ export function useSessionPrRowActions({
         align="end"
         className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+10)] min-w-48"
         data-web-shell-session-pr-actions-menu={pr.number}
+        onCloseAutoFocus={(event) => {
+          if (openingDialogFromMenuRef.current) {
+            openingDialogFromMenuRef.current = false;
+            event.preventDefault();
+          }
+        }}
         onClick={(event) => event.stopPropagation()}
       >
         <DropdownMenuItem
@@ -166,7 +182,7 @@ export function useSessionPrRowActions({
           data-web-shell-pr-menu-update-branch={pr.number}
           onSelect={() => {
             setMenuOpen(false);
-            requestUpdateBranch();
+            requestUpdateBranch(true);
           }}
         >
           <GitPullRequestArrowIcon className="size-3.5" aria-hidden="true" />
@@ -187,6 +203,7 @@ export function useSessionPrRowActions({
           <DropdownMenuItem
             data-web-shell-pr-menu-dismiss-review={pr.number}
             onSelect={() => {
+              openingDialogFromMenuRef.current = true;
               setMenuOpen(false);
               setDismissDialogOpen(true);
             }}

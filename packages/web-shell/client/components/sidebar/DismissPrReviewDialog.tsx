@@ -70,6 +70,7 @@ export function DismissPrReviewDialog({
   >({});
   const sessionEpochRef = useRef(0);
   const loadGenRef = useRef(0);
+  const submittingRef = useRef(false);
   const prRef = useRef(pr);
   const prActionsRef = useRef(prActions);
   prRef.current = pr;
@@ -110,6 +111,7 @@ export function DismissPrReviewDialog({
 
   useEffect(() => {
     const nextEpoch = ++sessionEpochRef.current;
+    submittingRef.current = false;
     if (!open) {
       setSubmitting(false);
       setSubmitSummaryError(undefined);
@@ -117,6 +119,7 @@ export function DismissPrReviewDialog({
       return () => {
         if (sessionEpochRef.current === nextEpoch) {
           sessionEpochRef.current += 1;
+          submittingRef.current = false;
         }
       };
     }
@@ -128,6 +131,7 @@ export function DismissPrReviewDialog({
     return () => {
       if (sessionEpochRef.current === nextEpoch) {
         sessionEpochRef.current += 1;
+        submittingRef.current = false;
       }
     };
   }, [open, pr.url, loadReviews]);
@@ -150,11 +154,12 @@ export function DismissPrReviewDialog({
     trimmedReason.length > 0;
 
   const handleSubmit = async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || submittingRef.current) return;
     const targets = reviews.filter((review) => selectedIds.has(review.id));
     if (targets.length === 0) return;
 
     const epoch = sessionEpochRef.current;
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitSummaryError(undefined);
     setReviewErrors({});
@@ -180,6 +185,7 @@ export function DismissPrReviewDialog({
     }
 
     if (sessionEpochRef.current !== epoch) return;
+    submittingRef.current = false;
     setSubmitting(false);
 
     if (dismissedIds.size > 0) {
