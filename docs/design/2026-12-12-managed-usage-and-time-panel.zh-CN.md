@@ -8,7 +8,7 @@
 
 ## API 与兼容性
 
-公开 GET 路由 `/v1/agents/sessions/{sessionId}/stats` 和 `/v1/agents/sessions/{sessionId}/activity-stats` 从查询参数读取 `includeChildren`。Web Shell POST 路由 `/api/agent/web-shell/v1/session-stats/query` 和 `/api/agent/web-shell/v1/session-activity-stats/query` 从 JSON 请求体读取。省略、传 false 或在 POST 中传 null 均保持 `scope: "self"`，不遍历后代。传 true 时另加 `scope: "subtree"` 的 `rollup`，不替换自身数据。两个 POST 请求拒绝未知字段。客户端不能假设旧服务端会返回汇总。
+公开 GET 路由 `/v1/agents/sessions/{sessionId}/stats` 和 `/v1/agents/sessions/{sessionId}/activity-stats` 从 snake_case 查询参数 `include_children` 读取。Web Shell POST 路由 `/api/agent/web-shell/v1/session-stats/query` 和 `/api/agent/web-shell/v1/session-activity-stats/query` 从 JSON 请求体的驼峰字段 `includeChildren` 读取。省略、传 false 或在 POST 中传 null 均保持 `scope: "self"`，不遍历后代。传 true 时另加 `scope: "subtree"` 的 `rollup`，不替换自身数据。两个 POST 请求拒绝未知字段。客户端不能假设旧服务端会返回汇总。
 
 ## 授权与限制
 

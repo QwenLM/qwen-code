@@ -8,7 +8,7 @@ Extend persisted session diagnostics with optional usage and tool timing rollups
 
 ## API and compatibility
 
-The public GET routes `/v1/agents/sessions/{sessionId}/stats` and `/v1/agents/sessions/{sessionId}/activity-stats` accept `includeChildren` in the query. The Web Shell POST routes `/api/agent/web-shell/v1/session-stats/query` and `/api/agent/web-shell/v1/session-activity-stats/query` accept it in the JSON body. Omission, false or a POST null keeps `scope: "self"` without traversal. True adds a separate `rollup` with `scope: "subtree"` without replacing self data. The two POST requests reject unknown fields. Clients must not assume that older servers return a rollup.
+The public GET routes `/v1/agents/sessions/{sessionId}/stats` and `/v1/agents/sessions/{sessionId}/activity-stats` accept the snake_case query parameter `include_children`. The Web Shell POST routes `/api/agent/web-shell/v1/session-stats/query` and `/api/agent/web-shell/v1/session-activity-stats/query` accept the camelCase field `includeChildren` in the JSON body. Omission, false or a POST null keeps `scope: "self"` without traversal. True adds a separate `rollup` with `scope: "subtree"` without replacing self data. The two POST requests reject unknown fields. Clients must not assume that older servers return a rollup.
 
 ## Authorization and limits
 
