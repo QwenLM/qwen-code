@@ -8943,6 +8943,16 @@ export function WebShellSidebar({
     phoneNav && railSettingsVisible && footerItems.has('version')
       ? versionLabel
       : '';
+  const daemonStatus = footerItems.has('daemonStatus') && (
+    <DaemonStatusFooterButton
+      buttonClassName={styles.collapseButton}
+      railLayout={railLayout}
+      active={activePage === 'status'}
+      healthStatus={daemonHealthStatus}
+      issueCount={daemonIssueCount}
+      onClick={() => openNavigation(onOpenDaemonStatus)}
+    />
+  );
   const footerContent = (footer !== false || mobileOpen) && (
     <SidebarFooter
       railLayout={railLayout}
@@ -9021,16 +9031,7 @@ export function WebShellSidebar({
                 {railLayout && <span>{t('sidebar.splitView')}</span>}
               </button>
             )}
-          {footerItems.has('daemonStatus') && (
-            <DaemonStatusFooterButton
-              buttonClassName={styles.collapseButton}
-              railLayout={railLayout}
-              active={activePage === 'status'}
-              healthStatus={daemonHealthStatus}
-              issueCount={daemonIssueCount}
-              onClick={() => openNavigation(onOpenDaemonStatus)}
-            />
-          )}
+          {!phoneNav && daemonStatus}
         </>
       }
       customItems={footerCustomItems.map((item) => ({
@@ -9058,6 +9059,7 @@ export function WebShellSidebar({
           />
         ) : null
       }
+      pairFileControls={phoneNav}
       desktopRelaySlot={
         railLayout ? (
           <div ref={setDesktopRelaySlot} />
@@ -9700,6 +9702,7 @@ export function WebShellSidebar({
           <Navigation
             themeControl={themeControl}
             versionLabel={settingsVersion}
+            daemonStatus={daemonStatus}
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
             settingsActive={activePage === 'settings'}
