@@ -112,6 +112,37 @@
 - **后台恢复与并发请求竞态：** 所有分支/worktree 创建、重置、恢复与 retention 入口在操作前均等待 `runtime.waitForBranchWorktreeRecovery?.()`；若请求早于 `startPending()` 到达，返回的屏障回调会立即惰性触发恢复并等待结清。
 - **文件行数棘轮回归：** 新建内聚小模块（`shared-session-reaper.ts`、`lazy-workspace-providers.ts`、`branch-worktree-recovery-tracker.ts`、`retention-stop-tracker.ts`），确保 `run-qwen-serve.ts`、`server.ts` 与 `session-control-plane.ts` 均满足棘轮上限。
 
+### 与上游生命周期机制的互操作
+
+后续 main 引入了每工作区容量淘汰、OpenAI 日志/空目录/debug 日志
+housekeeping，以及该控制器里的私有空闲 TTL reaper。两种职责必须分开：
+
+- 容量淘汰保留上游的准入、预留、最短空闲与在途工作防护；其按需回调不是
+  启动期的空载定时器。TTL 链路还使用 `hasLocalIdleEvictionBlocker` 与
+  `entryIsAutoCloseCandidate`，所以 pending 权限请求、进行中的 prompt、
+  运行中的后台任务、传输中附件、prompt 结清宽限期都不能仅因条目“看起来旧”
+  而被绕过。
+- `createSessionIdleControls` 把宿主已有的可选 `sharedSessionReaper` 传入
+  `createIdleSessionReaper`。工厂让同一段 TTL 扫描既可由宿主共享 participant
+  使用，也可走原有私有控制器，daemon 路径不再同时保留两套扫描实现。session map
+  为空时不激活 participant；某工作区出现活跃 session 后，其控制器才进入共享
+  timer。空桥退出 timer 不影响其他工作区继续淘汰，最后一个活跃 participant
+  退出时停表，之后的新 session 可以重新激活。关闭时各 bridge 独立注销。
+- 未注入/默认工厂仍保留原来的私有 `.start()` 生命周期，包括直接扫描语义和
+  `unref()`，并加入幂等保护，不能让同步入口叠加多个私有 timer。只有宿主显
+  式传入共享实例时，才切换为由活跃 session 驱动的共享注册表。
+- 整个 daemon 只有一次 housekeeping 挂载。首次退避 marker 计算接收已捕获的
+  `initialGlobalLayersSnapshot`，避免为每个初始工作区重复读取三份相同全局层
+  来挑选 marker 路径；各工作区自己的文件与信任边界仍独立处理。
+  `runDaemonHousekeepingPass` 不接收、也不透传此 snapshot，因此 retention
+  清理中的全局和工作区设置读取仍是热读。任何破坏性 sweep 都不新增依赖快
+  照的提前结束捷径。
+
+永久用例同时验证计时与边界：默认启动幂等，注入实例在无 session 时不建表、
+活跃后启用、停止后不能复活。移除共享输入会恢复按工作区常驻 timer 的失败
+场景；移除启动 snapshot 会恢复全局设置的按工作区重复读盘。housekeeping
+测试还断言首次退避调用接收 snapshot，而后续清理调用不携带它。
+
 ## 验证与 A/B 实测计划
 
 1. **单元测试与集成测试：**
@@ -215,6 +246,43 @@ serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同�
 - 五轮 A/B 计数保持确定：N=23 时三份全局设置合计 **771→102**，全部设置文件 **939→200**，home `.env` **260→176**（并非 O(1)）。真实零 mock、配置驱动的 23 工作区 capabilities 对拍，全局设置 stat 与 home realpath **46→2**，工作区 stat 保持 **46**；修改全局配置后紧接着的一次请求将全部 23 个工作区启用且 ETag 改变。另一个不传任何工作区开启配置、仅显式环境覆盖的真实场景也启用了全部 23 个受信任工作区。完整零 mock daemon 场景 **14/14** 通过（启动退避 **30.029 秒 / 33.109 秒**，动态注册 **44.7 毫秒**）。
 - CI 中一次 bun+ink 对话框布局失败，在本机用锁定的 Bun 1.4.4 未复现：精确 base **3/3**、head **4/4** 通过。没有修改无关 UI 或放宽断言；这是已记录的复现边界，不声称 CI 已经转绿。
 - preflight 元测试失败是独立于本 PR 的继承问题。精确 main 基线 run `49011588846` / job `150759876608` 的 annotations 与本 PR 分片及重试中的字面调用断言完全相同，不隐藏、不弱化这条继承红。旧 broker 评审阻塞项已由上游 #20056 修复，本 head 对应门禁最新 **10/10** 通过。
+
+### 最新同步合流验证
+
+合入上游 idle eviction、容量准入和 housekeeping 之后，对拍基线是精确共同
+祖先 `8b7c0261e223`。before 臂保持原样，两臂都重新 build 并 bundle。1 个与
+23 个工作区各 5 轮交替采样，要求每次注册完整，确定性计数在同格内一致。
+
+实测计数除了早期启动范围外，也覆盖新生命周期互操作：
+
+| 计数                                         | N=1：before → after | N=23：before → after |
+| -------------------------------------------- | ------------------: | -------------------: |
+| 用户/system/system-defaults 每份设置各自读盘 |             37 → 33 |             257 → 34 |
+| 三份全局层合计                               |            111 → 99 |            771 → 102 |
+| 该口径内全部设置读取（全局 + 工作区）        |             51 → 44 |            939 → 223 |
+| `session reaper started` 日志                |               1 → 0 |               23 → 0 |
+| 启动期 `.gitignore` 读取                     |               2 → 0 |               24 → 0 |
+| 前 5 秒 git 派生                             |               2 → 1 |               24 → 1 |
+| home `.env` fallback 读取（明确非 O(1)）     |             40 → 44 |            260 → 222 |
+
+启动退避 marker 使用 `initialGlobalLayersSnapshot`，它不是常驻设置缓存。
+全局配置修改后，下一次 capabilities 请求立即显示全部 23 个工作区启用，
+ETag 同时改变，两臂的 `wsStatCount` 均保持 46。真实打包 base/head 独立测量
+还显示，用户全局配置的 stat 为 **46→2**，home realpath 为 **46→2**，而逐
+工作区 stat 为 **46→46**。
+
+ACP/CLI 生命周期仍保留容量准入和进行中工作保护。真实 bridge 里有两条本地
+prompt 等待子进程响应时，跨过 2 秒 TTL tick 仍保留 2 个 pending prompt 和原
+session；放行后正常排空。陈旧 journal 不会在启动时重新恢复：孤立 worktree
+及其 owner journal 在后台清除。真实进程场景覆盖 23 个工作区懒激活、动态注册
+的 retention 隔离，以及崩溃恢复中断路径。从注册到首次候选扫描的实际时间
+按注册日志计（启动仓库约 30.1 秒 / 33.3 秒），后动态注册的仓库则以毫秒级
+扫描，不会把启动仓库的截止时间提前。
+
+本地根脚本元测试使用 CI 模式，不使用 watch 模式。唯一的 Node 26
+`MODULE_TYPELESS_PACKAGE_JSON` preflight stderr 不匹配，是环境相关诊断 fixture，
+不因此改动本 PR 生产源码；同文件、同 merge-base、同断言在 Node 22 下 **24/24**
+通过。此证据与产品验证分开保留，不借机隐藏失败。
 
 ## 验收标准
 

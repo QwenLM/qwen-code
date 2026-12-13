@@ -297,6 +297,49 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
   `run-qwen-serve.ts`, `server.ts`, and `session-control-plane.ts` under their
   ratchet ceilings.
 
+### Interoperability With Upstream Lifecycle Work
+
+Later main added per-workspace capacity eviction and a remote OpenAI log /
+empty-project / debug-log housekeeping controller, plus a private idle-TTL
+reaper in that controller. The two mechanisms must remain separate:
+
+- Capacity eviction retains the upstream admission, reservation, min-idle,
+  and in-flight-work guards. Its on-demand callbacks are not background boot
+  timers. The idle-TTL reaper additionally uses `hasLocalIdleEvictionBlocker`
+  and `entryIsAutoCloseCandidate`, so pending permission interactions,
+  in-flight prompts, running background tasks, attachment work and prompt-settle
+  grace cannot be bypassed merely because an entry looks old.
+- `createSessionIdleControls` forwards an optional existing
+  `sharedSessionReaper` into `createIdleSessionReaper`. That factory now reuses
+  the same TTL scan for either the host-shared participant or the original
+  private controller. There is no second duplicate scan in the daemon path.
+  No participant is activated for an empty session map. Once a workspace has
+  an active session, its controller enters the shared timer; an empty bridge
+  exits that timer without activating another workspace. Removing the last
+  active participant stops the timer, and a later new session may start it
+  again. Each bridge remains independently unregistered on shutdown.
+- The non-injected/default factory retains its private `.start()` lifecycle,
+  including direct-sweep semantics and `unref()`, with an idempotency guard so
+  its synchronization cannot create duplicate private timers. Only an explicit
+  host-shared instance switches to the idle-activated shared registry.
+- A single `attachServeDaemonHousekeeping` call schedules cleanup for the whole
+  daemon. Its first-pass delay calculation receives the already-captured
+  `initialGlobalLayersSnapshot` to avoid re-reading the same global layers for
+  every initial workspace just to select marker paths. Per-workspace files and
+  trust boundaries remain independent. `runDaemonHousekeepingPass` does not
+  receive or forward that snapshot, so every global and workspace settings
+  read for retention cleanup stays a live read. No snapshot-based early-return
+  shortcuts are introduced into destructive sweeps.
+
+The permanent witnesses cover both idle-clock behavior and this boundary:
+default start is idempotent, injected controllers do not create timers until
+the first session exists, timer activation follows a session becoming active,
+and stopped controllers cannot re-arm. Removing shared input restores the old
+per-workspace eager-timer failure. Removing the startup snapshot restores the
+per-workspace global-settings read regression. The housekeeping test also
+checks that initial delay calls receive the snapshot, while the subsequent
+cleanup calls do not.
+
 ## Validation & A/B Benchmark Plan
 
 1. **Unit & integration tests:**
@@ -543,6 +586,52 @@ At executable head `e42f3a8e39bf2fd631abbf2d662dc8ca9b3d2f2c` (the same exact `c
 - Five-run A/B grids remained deterministic: the three global settings layers totaled **771→102** at N=23, all settings files **939→200**, and home `.env` **260→176** (not O(1)). A real zero-mock 23-workspace, configuration-driven capabilities run reduced global setting stats and home realpaths **46→2**, retained **46** workspace stats, and observed the next request enable all 23 workspaces with a changed ETag. With no workspace opt-in, the explicit environment override independently enabled all 23 trusted workspaces. All **14/14** zero-mock daemon scenarios passed (startup backoff **30.029 s / 33.109 s**, dynamic registration **44.7 ms**).
 - The one observed CI-only bun+ink dialog-layout failure was not reproduced locally with Bun 1.4.4: exact base passed **3/3**, head passed **4/4**. No unrelated UI code or assertions were weakened; this is a recorded reproduction boundary, not a claim that CI has gone green.
 - The preflight metadata failure is inherited independently of this PR. Exact main base run `49011588846`, job `150759876608`, has the same repeated literal-call assertion as the PR's shard and its retry. Neither the base assertion nor its history is hidden or weakened here. The old broker-review blocker is covered by upstream #20056 and a fresh **10/10** execution of its gate in this head.
+
+### Latest Synchronized-Merge Verification
+
+For the synchronized tree containing upstream idle eviction, capacity admission,
+and housekeeping, the comparison baseline is the exact common ancestor
+`8b7c0261e223`. The before arm stays untouched, and both arms are rebuilt and
+bundled. Five alternating samples per workspace count are required to have
+complete registrations and identical deterministic counters.
+
+The measured counter deltas now include a direct lifecycle interoperability
+witness, not just the older startup-scope comparison:
+
+| Counter                                                           | N=1: before → after | N=23: before → after |
+| ----------------------------------------------------------------- | ------------------: | -------------------: |
+| Each of user, system, and system-defaults settings reads          |             37 → 33 |             257 → 34 |
+| Sum across those three global layers                              |            111 → 99 |            771 → 102 |
+| All settings reads counted by that field set (global + workspace) |             51 → 44 |            939 → 223 |
+| `session reaper started` lines                                    |               1 → 0 |               23 → 0 |
+| `.gitignore` reads during startup                                 |               2 → 0 |               24 → 0 |
+| Git spawns in the first 5 seconds                                 |               2 → 1 |               24 → 1 |
+| Home `.env` fallback reads (explicitly not O(1))                  |             40 → 44 |            260 → 222 |
+
+The startup-delay marker argument is `initialGlobalLayersSnapshot`; it is not a
+sticky settings cache. A fresh global configuration edit appears in the next
+capability request with all 23 workspaces enabled and a changed ETag, while
+`wsStatCount` remains 46 on both arms. Real bundled baseline/head capabilities
+measurements separately record the global user's stat path: **46 → 2**, with
+**46 → 2** home realpath calls and **46 → 46** workspace stat calls.
+
+For the ACP/CLI lifecycle, the same merged tree retains capacity admission and
+the pending-work guards. A genuine bridge with two local prompts waiting on a
+child response holds 2 pending prompts and the session through 2,000 ms of TTL
+ticks; it then releases and drains normally. No stale journal is restored on
+startup: an orphan checkout and its owner journal are cleared in the background.
+Real process scenarios cover 23-workspace lazy activation, dynamic-register
+retention isolation, and this crash recovery interrupt path. Time-to-first-candidate
+measurements for the boot fixtures are taken after the actual registration log
+(about 30.1 s / 33.3 s); an explicitly later registered repository sweeps in
+milliseconds instead of moving those boot deadlines forward.
+
+Local root metadata gates are run in normal CI mode, not watch mode. The one
+Node 26 `MODULE_TYPELESS_PACKAGE_JSON` preflight stderr mismatch is an
+environment-dependent diagnostics fixture, not a reason to change this PR's
+source: the same file, same merge-base, and the same assertion pass 24/24 under
+Node 22. That evidence is kept separate from product validation rather than
+being silently hidden.
 
 ## Acceptance Criteria
 

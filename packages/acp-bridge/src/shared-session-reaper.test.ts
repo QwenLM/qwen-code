@@ -6,7 +6,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAcpSessionBridge } from './bridge.js';
-import { makeChannel } from './internal/testUtils.js';
+import {
+  makeChannel,
+  attestChannelFactoryForwardsChildEnv,
+} from './internal/testUtils.js';
 import {
   createBridgeSessionReaperController,
   createSharedSessionReaper,
@@ -292,6 +295,66 @@ describe('createSharedSessionReaper', () => {
       expect(vi.getTimerCount()).toBe(baselineTimers);
     } finally {
       await Promise.all(bridges.map((b) => b.shutdown()));
+      sharedSessionReaper.dispose();
+    }
+  });
+
+  it('does not reap queued local prompts while a child response is pending', async () => {
+    vi.useFakeTimers();
+    const sharedSessionReaper = createSharedSessionReaper({
+      writeLine: () => {},
+    });
+    let releaseFirst!: () => void;
+    const firstResponse = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const handle = makeChannel({
+      promptImpl: async () => {
+        await firstResponse;
+        return { stopReason: 'end_turn' as const };
+      },
+    });
+    const channelFactory = async () => handle.channel;
+    attestChannelFactoryForwardsChildEnv(channelFactory);
+    const bridge = createAcpSessionBridge({
+      boundWorkspace: '/tmp/reaper-ws-queued',
+      channelFactory,
+      sessionReapIntervalMs: 100,
+      sessionIdleTimeoutMs: 500,
+      sharedSessionReaper,
+    });
+    let sessionId = '';
+    let releasePrompts: Promise<unknown> | undefined;
+    try {
+      const session = await bridge.spawnOrAttach({
+        workspaceCwd: '/tmp/reaper-ws-queued',
+      });
+      sessionId = session.sessionId;
+      const first = bridge.sendPrompt(sessionId, {
+        sessionId,
+        prompt: [{ type: 'text', text: 'pending head' }],
+      });
+      const queued = bridge.sendPrompt(sessionId, {
+        sessionId,
+        prompt: [{ type: 'text', text: 'queued successor' }],
+      });
+      releasePrompts = Promise.all([first, queued]);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(bridge.getPendingPrompts(sessionId)).toHaveLength(2);
+      expect(bridge.sessionCount).toBe(1);
+      expect(sharedSessionReaper.activeCount).toBe(1);
+      expect(sharedSessionReaper.timerActive).toBe(true);
+
+      releaseFirst();
+      await releasePrompts;
+      await bridge.detachClient(sessionId, session.clientId);
+      await vi.waitFor(() => expect(bridge.sessionCount).toBe(0));
+      expect(sharedSessionReaper.activeCount).toBe(0);
+    } finally {
+      releaseFirst();
+      releasePrompts?.catch(() => {});
+      await bridge.shutdown();
       sharedSessionReaper.dispose();
     }
   });
