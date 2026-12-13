@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-状态：已随 #19842 合入（2026-12-10）；合入后第 2–6 轮评审加固（2026-12-11 → 2026-12-12）。
+状态：已随 #19842 合入（2026-12-10）；合入后第 2–8 轮评审加固（2026-12-11 → 2026-12-13）。
 
 ## 问题
 
@@ -271,11 +271,37 @@
 ### 第 7 轮验证计数
 
 - CLI：7 文件合计 135 个用例（`disk-space-monitor` 26、`disk-space-monitor.carried` 6、`daemon-status` 72、`run-qwen-serve.bootstrap-disk-status` 3、`daemon-status-metrics-query` 5、`server-default-bridge-wiring` 21、`server-default-bridge-wiring.disk-admission` 2）。
-- Web Shell：13 文件合计 383 个用例，含覆盖三个新增文案键（五语言）的 i18n 套件。
+- Web Shell：13 文件合计 383 个用例。（第 7 轮曾声称 i18n 套件覆盖三个新增文案键，实则不然——`i18n.test.ts` 覆盖的是 `Messages` 目录；第 8 轮已把该钉子补进 `daemon-disk-copy.test.ts`。）
 - SDK 公开类型围栏：35 个用例。
 - 全量 workspace 构建与全仓 typecheck 通过；Prettier、ESLint、oxlint 与 TS 行数棘轮通过；diff 级测试体积门禁无 RED、无 YELLOW。
 - 生产变异矩阵：15/15 守卫全部击杀且字节级还原（已解析探测路径查表、新读兄弟折回、Runtime 停摆分支、pending 尝试时钟、停摆保留 partial 限定词、卡片新鲜度行与逐行标注、导出 pending/停摆 partial/last complete 三分支、严重度等号、本拍完整判定、导出 summary 去重、导出保留严重度、按本拍判定的未采样门）。其中两行起初存活或锚点失配，已通过补卡片用例与把驱动指向拆分后的文件闭合。
 - 独立真实环境：在重编产物上 20/20 项通过——真实字节耗尽、真实 OS inode 耗尽、两个方向恢复、危急态会话创建 HTTP 200、真实 `ELOOP` 探测失败，以及真实 Chromium 中卡片渲染出 `data-disk-freshness` 与携带行标注。
+
+## 第 8 轮：RTL 时间戳隔离与两处描述更正（2026-12-13）
+
+第 8 轮沙箱验证（基于 `d99a78435c4`，一次机械的 `main` 合并）报出一条本 PR 归属的发现，以及两处对本 PR 自述的更正。
+
+- **阿语卡片新鲜度行把读数时间戳拆断。** `freshnessLine` 在六个状态中的五个里裸插 `state.at`，而本文件其他时间戳在阿语下都用 U+2066/U+2069 隔离。Shell 对该语言以 `dir="rtl"` 排版，bidi 算法因此重排裸时间戳，把日期半段放到时间半段右侧。现在 `FreshnessLabels` 带 `at` 投影（四个 LTR 语言恒等、阿语用 `ltr`），五处插值全部走它。
+- **缺失的多语言钉子正是它逃逸的原因。** 第 7 轮计数声称 i18n 套件覆盖三个新增文案键，实则不然。`daemon-disk-copy.test.ts` 新增用例遍历五种语言的 `runtimeStalled`、`mountLastReading` 与 `cardFreshness` 的每个新鲜度状态，断言阿语输出中每个 ISO 时间戳都被隔离符包裹、LTR 输出不含隔离符、且三个键确实被本地化。把阿语投影退回恒等即变红。
+- **更正：继承红披露已不复现。** 按 CI 的方式运行（`npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/hosted-process-ci.test.js`），`hosted-process-ci` 在本 head 通过 103/103。此前的本机失败源于用错配置路径调用该套件，且合并已移动它断言的文件。PR 描述已相应更正。
+- **CI 归因：Managed Agent gate 红是上游 flake，且已修复。** `EventTransportBrokerGate.thePostCommitPathDoesNotRegress` 在同一时间窗于本分支与多个无关分支同样失败；本 PR 零 Java 文件。上游 #20255（`a5b2faf1a35a`，「isolate journal traffic and cap OS preemption stalls in post-commit gate」）即该 deflake 修复，已随本轮合并 `main` 带入。
+
+- **卡片也标注携带的 inode 数值（R2-2）。** 逐行标记此前只比较字节时间戳，于是「字节重读、inode 沿用」的一拍会在新表头下显示旧 inode 数字，而同一卡片的复制文本却带年龄标注。新增独立的 `data-disk-mount-inodes-stale` 行，判断与复制文本一致。
+- **issue 消息带上 inode 读取时间（R2-3）。** `buildDiskSpaceIssue` 是 SDK、轮询脚本与对话框 issue 列表读到的内容；现在在携带 inode 的一拍追加 `inodes last read <iso>`，使该时间戳在两个复制文本之外也有消费方。
+- **Runtime 行先分类再提前返回，并修饰携带的最小值（R2-4）。** 停摆的部分采样主机不再显示 `Sampling…`；当最低文件系统那一读数是携带的，该行改为点明其年龄，而不是当作实时最小值。
+- **携带探测名不再在兄弟路径间翻转（R2-5）。** 折返优先沿用上一挂载使用的 probe（只要仍有受监测路径解析到它），而非第一个存活 probe。
+- **按拍清除规则既被钉住也被放宽（R2-6、R2-10）。** 新增用例在哨兵判定退回生命周期形式时变红；又因聚合哨兵还要求每个**目标**都能解析，一个永久不可解析的目标会让缓存告警永远滞留——现在「本拍每个挂载都被新读」也算已复核，而携带挂载仍不算。
+- **全语言扫描覆盖新增文案（R2-7）。** 手工列表现在包含 `runtimeStalled`、`mountLastReading`、`mountInodesLastReading` 与 `cardFreshness` 的每个状态，未翻译或混入简体字即变红。
+- **共享夹具守卫改用生产者的进入阈值（R2-8）。** 从未告警的挂载只要越过 `warnEnter` 就是 `ok`，要求 `warnExit` 会拒绝真实读数；新增带 inode 的健康挂载让守卫的 inode 分支可达。
+- **英文停摆子句点明其指向（R2-11）。** `no reading since` 原为裸片段，而导出会打印时间；现在五种语言都渲染自足子句。
+- **两版状态行覆盖第 2–8 轮（R2-9）。**
+
+### 第 8 轮验证计数
+
+- CLI：7 文件合计 137 个用例；Web Shell：13 文件合计 392 个用例；SDK 公开类型围栏 35 个用例。
+- 生产变异矩阵：12/12 守卫全部击杀且字节级还原（阿语隔离、卡片 inode 标注、issue inode 年龄、Runtime 先分类、Runtime 携带最小值、携带探测名稳定、按拍哨兵、本拍全新鲜析取、停摆子句指向、夹具进入阈值，另含两条反向检验证明语言扫描确实覆盖 `ru.runtimeStalled` 与 `zh-TW.mountLastReading`）。
+- 独立真实环境：23/23 项通过，新增在真实 Chromium 中对 `en-US` 与 `ar` 两种语言渲染出的新鲜度行做实测。阿语为 `direction: rtl` 且读数时间戳连续（`date.right === time.left === 1035`），而修复前该行会被拆断。
+- 构建说明：本 head 上 `packages/cli` 的 `npm run build` 因 `src/serve/routes/session.ts`（`Cannot find name 'errorMessage'`）而红。该文件与 `origin/main` 逐字节相同且本 PR 未触碰；该值由 `../server/error-response.js` 导出但未被导入。web-shell 构建与三个受影响包的测试均绿，真实环境所用 daemon 由本 PR 的生产者代码构建（rig 断言产物中存在 `probePathByPath` 与 `tickSampledAtMs`）。
 
 ## 开放问题
 

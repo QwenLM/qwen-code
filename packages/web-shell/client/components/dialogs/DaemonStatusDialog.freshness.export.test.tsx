@@ -392,4 +392,46 @@ describe('DaemonStatusDialog freshness export and card surfaces', () => {
     expect(text).toContain('partial sample');
     expect(text).toContain('no reading since');
   });
+
+  it('marks carried inode figures on the card even when the bytes were re-read', () => {
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    const tick = t0 + 6 * 3600 * 1000;
+    fullState = { report: undefined, loading: false, error: undefined };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T14:00:00.000Z', {
+        enabled: true,
+        level: 'warning',
+        sampledAtMs: tick,
+        tickSampledAtMs: tick,
+        mounts: [
+          {
+            ...lowMount,
+            sampledAtMs: tick,
+            inodesSampledAtMs: t0,
+            freeInodes: 20_000,
+            totalInodes: 2_000_000,
+            freeInodeRatio: 0.01,
+            warnEnterInodes: 50_000,
+            warnExitInodes: 60_000,
+            critEnterInodes: 10_000,
+            critExitInodes: 15_000,
+            reason: 'inodes',
+          },
+        ],
+      }),
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    const card = container!.querySelector('[data-daemon-disk-card]');
+    expect(card).not.toBeNull();
+    // Bytes are fresh, so the byte marker must NOT fire...
+    expect(card!.querySelector('[data-disk-mount-stale]')).toBeNull();
+    // ...but the carried inode figures must be marked.
+    const inodeMarker = card!.querySelector('[data-disk-mount-inodes-stale]');
+    expect(inodeMarker).not.toBeNull();
+    expect(inodeMarker!.textContent).toContain('2026-12-11T08:00:00.000Z');
+  });
 });

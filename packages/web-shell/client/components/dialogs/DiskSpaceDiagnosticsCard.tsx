@@ -193,7 +193,21 @@ export function DiskSpaceDiagnosticsCard({
                         )}
                       </td>
                       <td className={styles.slowRoutesNum}>{spaceText}</td>
-                      <td className={styles.slowRoutesNum}>{inodeText}</td>
+                      <td className={styles.slowRoutesNum}>
+                        <div>{inodeText}</div>
+                        {mount.inodesSampledAtMs !== undefined &&
+                          mount.sampledAtMs !== undefined &&
+                          mount.inodesSampledAtMs < mount.sampledAtMs && (
+                            <div
+                              className={styles.diskMountMeta}
+                              data-disk-mount-inodes-stale
+                            >
+                              {copy.mountInodesLastReading(
+                                new Date(mount.inodesSampledAtMs).toISOString(),
+                              )}
+                            </div>
+                          )}
+                      </td>
                       <td className={styles.slowRoutesNum}>
                         {mount.reason === 'inodes' && inodeThresholdText ? (
                           <div>{inodeThresholdText}</div>

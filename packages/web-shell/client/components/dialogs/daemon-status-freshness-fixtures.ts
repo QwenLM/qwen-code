@@ -78,6 +78,21 @@ const healthyMount: DaemonDiskSpaceMountSnapshot = {
   freeBytes: 20 * GIB,
   freeRatio: (20 * GIB) / (200 * GIB),
 };
+// An inode-reporting healthy mount, so the fixture guard's inode half is
+// reachable and shared fixtures can express a device that reports inodes.
+const healthyInodeMount: DaemonDiskSpaceMountSnapshot = {
+  ...healthyMount,
+  deviceKey: 'dev:3',
+  probePath: '/data/inodes',
+  paths: ['/data/inodes'],
+  freeInodes: 80_000,
+  totalInodes: 2_000_000,
+  freeInodeRatio: 80_000 / 2_000_000,
+  warnEnterInodes: 50_000,
+  warnExitInodes: 60_000,
+  critEnterInodes: 10_000,
+  critExitInodes: 15_000,
+};
 
 export type HookState = {
   report: DaemonStatusReport | undefined;
@@ -96,6 +111,7 @@ export {
   lowMount,
   LOW_DISK_ISSUE_MESSAGE,
   healthyMount,
+  healthyInodeMount,
 };
 
 export function fullWithCriticalDisk(generatedAt: string): DaemonStatusReport {
@@ -150,11 +166,12 @@ export function summaryWithDisk(
 ): DaemonStatusReport {
   for (const mount of diskSpace.mounts) {
     if (mount.level === 'ok') {
-      // Pin fixture fidelity: a producer-emitted `ok` reading after recovery
-      // must clear the byte (and measured inode) hysteresis exit thresholds.
-      expect(mount.freeBytes).toBeGreaterThanOrEqual(mount.warnExitBytes);
-      if (mount.freeInodes !== null && mount.warnExitInodes !== null) {
-        expect(mount.freeInodes).toBeGreaterThanOrEqual(mount.warnExitInodes);
+      // Pin fixture fidelity against the producer's ENTRY thresholds: a mount
+      // that never entered the warning band is `ok` as soon as it clears
+      // warnEnter, so demanding warnExit here would reject real readings.
+      expect(mount.freeBytes).toBeGreaterThanOrEqual(mount.warnEnterBytes);
+      if (mount.freeInodes !== null && mount.warnEnterInodes !== null) {
+        expect(mount.freeInodes).toBeGreaterThanOrEqual(mount.warnEnterInodes);
       }
     }
   }

@@ -1545,11 +1545,28 @@ function DaemonStatusDialogInner({
   // "Complete" must mean THIS tick, not "a sample once completed": the sentinel
   // stays at the last complete tick forever, so a later carried tick would
   // otherwise read as re-verification. Older daemons omit the attempt clock.
-  const diskSampleComplete =
+  const diskSentinelComplete =
     liveDiskSpace?.enabled === true &&
     liveDiskSpace.sampledAtMs > 0 &&
     (liveDiskSpace.tickSampledAtMs === undefined ||
       liveDiskSpace.tickSampledAtMs === liveDiskSpace.sampledAtMs);
+  // The aggregate sentinel also needs every *target* to resolve, so one path
+  // that can never resolve (EACCES/ELOOP/ESTALE) would freeze it forever and
+  // strand a cached alert even after the alerting device was re-read healthy.
+  // A tick that freshly stamped every mount is re-verification too; a carried
+  // mount must still fail this, which is what keeps the R1-8 hole closed.
+  const diskTickFresh =
+    liveDiskSpace?.enabled === true &&
+    liveDiskSpace.tickSampledAtMs !== undefined &&
+    liveDiskSpace.tickSampledAtMs > 0 &&
+    liveDiskSpace.mounts.length > 0 &&
+    liveDiskSpace.mounts.every(
+      (mount) =>
+        mount.sampledAtMs === liveDiskSpace.tickSampledAtMs &&
+        (mount.freeInodes === null ||
+          mount.inodesSampledAtMs === liveDiskSpace.tickSampledAtMs),
+    );
+  const diskSampleComplete = diskSentinelComplete || diskTickFresh;
   const liveDiskUnsampled =
     liveDiskSpace?.enabled === true && !diskSampleComplete;
   const liveDiskSeverity =

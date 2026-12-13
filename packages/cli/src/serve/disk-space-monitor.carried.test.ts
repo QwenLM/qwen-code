@@ -213,3 +213,64 @@ it('keeps a still-monitored sibling path and its role on a fresh mount when its 
   expect(second.mounts[0]?.roles).toEqual(['workspace', 'tmpdir']);
   monitor.dispose();
 });
+
+it('names the carried inode reading time in the issue message', async () => {
+  let clock = 1_700_000_000_000;
+  let inodes: { free: number; total: number } | undefined = {
+    free: 20_000,
+    total: 2_000_000,
+  };
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    now: () => clock,
+    getTargets: () => [{ path: '/vol2', role: 'workspace' }],
+    stat: async () => ({ dev: 1 }),
+    statfs: async () => statFsBytes(100 * GIB, 200 * GIB, inodes),
+  });
+  const first = await monitor.refresh();
+  expect(buildDiskSpaceIssue(first)?.message).not.toContain('inodes last read');
+
+  clock = 1_700_000_030_000;
+  inodes = undefined;
+  const carried = await monitor.refresh();
+  const message = buildDiskSpaceIssue(carried)?.message ?? '';
+  // Clients that only read the issue must see the same age the copies print.
+  expect(message).toContain('20000 of 2000000 inodes free');
+  expect(message).toContain('inodes last read 2023-11-14T22:13:20.000Z');
+  monitor.dispose();
+});
+
+it('keeps the probe name stable across a sibling stat failure and a carried tick', async () => {
+  let failFirstStat = false;
+  let failStatFs = false;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    getTargets: () => [
+      { path: '/aa', role: 'workspace' },
+      { path: '/bb', role: 'tmpdir' },
+    ],
+    stat: async (p: string) => {
+      if (p === '/aa' && failFirstStat) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return { dev: 21 };
+    },
+    statfs: async () => {
+      if (failStatFs) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return statFsBytes(500 * MIB, 200 * GIB);
+    },
+  });
+  expect((await monitor.refresh()).mounts[0]?.probePath).toBe('/aa');
+
+  // /aa's own stat fails, so the fresh mount is named after the sibling.
+  failFirstStat = true;
+  const fresh = await monitor.refresh();
+  expect(fresh.mounts[0]?.probePath).toBe('/bb');
+
+  // The next tick carries: it must not flip back to the path that failed.
+  failStatFs = true;
+  const carried = await monitor.refresh();
+  expect(carried.mounts[0]?.probePath).toBe(fresh.mounts[0]?.probePath);
+  expect(carried.mounts[0]?.paths).toContain(carried.mounts[0]!.probePath);
+  monitor.dispose();
+});

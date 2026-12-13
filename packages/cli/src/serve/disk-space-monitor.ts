@@ -580,12 +580,17 @@ export function createDiskSpaceMonitor(
       // `probePath` is what issue text and copied diagnostics print: name the
       // resolved probe of a path this tick still monitors, so the alert does not
       // flip between the raw target and the resolved parent across ticks.
-      const survivingProbe = paths
+      const survivingProbes = paths
         .map((p) => probePathByPath.get(p))
-        .find((p): p is string => p !== undefined);
+        .filter((p): p is string => p !== undefined);
+      // Keep the name the previous mount used while a monitored path still
+      // resolves to it: picking the first surviving probe instead would flip
+      // the alert between siblings whenever one target's own stat() fails.
       mounts.push({
         ...carried,
-        probePath: survivingProbe ?? carried.probePath,
+        probePath: survivingProbes.includes(carried.probePath)
+          ? carried.probePath
+          : (survivingProbes[0] ?? carried.probePath),
         paths: paths.length > 0 ? paths : carried.paths,
         roles:
           roles.size > 0
@@ -770,11 +775,24 @@ export function buildDiskSpaceIssue(
   }
   const extraCount = alerts.length - 1;
   const extraSuffix = extraCount > 0 ? ` (+${extraCount} more)` : '';
-  const detail =
+  const inodeDetail =
     primary.reason === 'inodes' &&
     primary.freeInodes !== null &&
     primary.totalInodes !== null
       ? `${primary.freeInodes} of ${primary.totalInodes} inodes free`
+      : undefined;
+  // Clients that only read this message must see the same age the copied
+  // diagnostics print: carried inode counts are not a live reading.
+  const inodeAge =
+    inodeDetail !== undefined &&
+    primary.inodesSampledAtMs !== undefined &&
+    primary.sampledAtMs !== undefined &&
+    primary.inodesSampledAtMs < primary.sampledAtMs
+      ? `, inodes last read ${new Date(primary.inodesSampledAtMs).toISOString()}`
+      : '';
+  const detail =
+    inodeDetail !== undefined
+      ? `${inodeDetail}${inodeAge}`
       : `${formatBytesSummary(primary.freeBytes)} free of ${formatBytesSummary(primary.totalBytes)}`;
   return {
     code,

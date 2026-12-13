@@ -20,7 +20,9 @@ import {
   DISK_ISSUE_MESSAGE,
   fullWithCriticalDisk,
   fullWithLowDisk,
+  GIB,
   healthyMount,
+  healthyInodeMount,
   LOW_DISK_ISSUE_MESSAGE,
   lowMount,
   OVERLOAD_ISSUE_MESSAGE,
@@ -570,5 +572,91 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     mountDialog();
 
     expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
+  });
+
+  it('keeps the cached critical row when an ok tick carried every mount', () => {
+    // R1-8's guard: a completed sample once happened, but THIS tick carried.
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        tickSampledAtMs: t0 + 60_000,
+        mounts: [{ ...healthyMount, sampledAtMs: t0 }],
+      }),
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('Error');
+  });
+
+  it('clears the cached row when every mount was re-read even if the sentinel is frozen', () => {
+    // One target can never resolve, so the aggregate sentinel never advances;
+    // the alerting device itself was re-read healthy on this tick.
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    const tick = t0 + 60_000;
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        tickSampledAtMs: tick,
+        mounts: [{ ...healthyMount, sampledAtMs: tick }],
+      }),
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('OK');
+  });
+
+  it('accepts a producer-emittable ok reading between the entry and exit thresholds', () => {
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    const betweenBands = { ...healthyMount, freeBytes: 5.5 * GIB };
+    // The producer returns ok once freeBytes clears warnEnter (5 GiB).
+    expect(() =>
+      summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        mounts: [betweenBands],
+      }),
+    ).not.toThrow();
+    // Below the entry threshold the guard must still reject the fixture.
+    expect(() =>
+      summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        mounts: [{ ...healthyMount, freeBytes: 4 * GIB }],
+      }),
+    ).toThrow();
+    // The inode half is reachable with an inode-reporting healthy mount.
+    expect(() =>
+      summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        mounts: [healthyInodeMount],
+      }),
+    ).not.toThrow();
   });
 });

@@ -51,6 +51,7 @@ export interface DaemonDiskCopy {
   runtimeStalled: (lastReading: string) => string;
   cardFreshness: (state: DiskFreshnessState) => string;
   mountLastReading: (iso: string) => string;
+  mountInodesLastReading: (iso: string) => string;
   runtimeHealthy: (minFree: string) => string;
   runtimeLow: (free: string, extraCount: number) => string;
   runtimeCritical: (free: string, extraCount: number) => string;
@@ -126,7 +127,13 @@ interface FreshnessLabels {
   sampledAt: string;
   pending: string;
   partial: string;
-  noReadingSince: string;
+  noReadingSince: (iso: string) => string;
+  /**
+   * Projects the reading timestamp. RTL locales must isolate it: a bare ISO
+   * stamp inside Arabic text is re-laid-out by the bidi algorithm, which puts
+   * the date half to the right of the time half.
+   */
+  at: (iso: string) => string;
   lastAttempt: (iso: string) => string;
   lastComplete: (iso: string) => string;
 }
@@ -139,15 +146,15 @@ function freshnessLine(state: DiskFreshnessState, l: FreshnessLabels): string {
         ? `${head}${l.pending} (${l.lastAttempt(state.attempt)})`
         : `${head}${l.pending}`;
     case 'partial':
-      return `${head}${state.at} (${l.partial})`;
+      return `${head}${l.at(state.at)} (${l.partial})`;
     case 'complete':
-      return `${head}${state.at}`;
+      return `${head}${l.at(state.at)}`;
     case 'partialAfterComplete':
-      return `${head}${state.at} (${l.lastComplete(state.lastComplete)})`;
+      return `${head}${l.at(state.at)} (${l.lastComplete(state.lastComplete)})`;
     case 'stalled':
-      return `${head}${state.at} (${l.noReadingSince}; ${l.lastAttempt(state.attempt)})`;
+      return `${head}${l.at(state.at)} (${l.noReadingSince(state.at)}; ${l.lastAttempt(state.attempt)})`;
     case 'stalledPartial':
-      return `${head}${state.at} (${l.partial}; ${l.noReadingSince}; ${l.lastAttempt(state.attempt)})`;
+      return `${head}${l.at(state.at)} (${l.partial}; ${l.noReadingSince(state.at)}; ${l.lastAttempt(state.attempt)})`;
   }
 }
 
@@ -155,7 +162,8 @@ const ENGLISH_FRESHNESS_LABELS: FreshnessLabels = {
   sampledAt: 'Sampled at',
   pending: 'pending',
   partial: 'partial sample',
-  noReadingSince: 'no reading since',
+  noReadingSince: (iso) => `no reading since ${iso}`,
+  at: (iso) => iso,
   lastAttempt: (iso) => `last attempt ${iso}`,
   lastComplete: (iso) => `last complete: ${iso}`,
 };
@@ -268,6 +276,7 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     runtimeStalled: (lastReading) => `Stale (last reading ${lastReading})`,
     cardFreshness: (state) => freshnessLine(state, ENGLISH_FRESHNESS_LABELS),
     mountLastReading: (iso) => `last real reading ${iso}`,
+    mountInodesLastReading: (iso) => `inodes last read ${iso}`,
     runtimeHealthy: (minFree) => `Healthy (min ${minFree} free)`,
     runtimeLow: (free, extra) => `Low (${free} free${extraSuffix(extra)})`,
     runtimeCritical: (free, extra) =>
@@ -325,13 +334,15 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     cardFreshness: (state) =>
       freshnessLine(state, {
         sampledAt: '采样时间',
+        at: (iso) => iso,
         pending: '尚未采样',
         partial: '部分采样',
-        noReadingSince: '此后无新读数',
+        noReadingSince: (iso) => `自 ${iso} 起无新读数`,
         lastAttempt: (iso) => `最近尝试 ${iso}`,
         lastComplete: (iso) => `上次完整 ${iso}`,
       }),
     mountLastReading: (iso) => `最后真实读数 ${iso}`,
+    mountInodesLastReading: (iso) => `inode 最后读取 ${iso}`,
     runtimeHealthy: (minFree) => `正常（最低剩余 ${minFree}）`,
     runtimeLow: (free, extra) => `偏低（剩余 ${free}${extraSuffix(extra)}）`,
     runtimeCritical: (free, extra) =>
@@ -389,13 +400,15 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     cardFreshness: (state) =>
       freshnessLine(state, {
         sampledAt: '取樣時間',
+        at: (iso) => iso,
         pending: '尚未取樣',
         partial: '部分取樣',
-        noReadingSince: '此後無新讀數',
+        noReadingSince: (iso) => `自 ${iso} 起無新讀數`,
         lastAttempt: (iso) => `最近嘗試 ${iso}`,
         lastComplete: (iso) => `上次完整 ${iso}`,
       }),
     mountLastReading: (iso) => `最後真實讀數 ${iso}`,
+    mountInodesLastReading: (iso) => `inode 最後讀取 ${iso}`,
     runtimeHealthy: (minFree) => `正常（最低剩餘 ${minFree}）`,
     runtimeLow: (free, extra) => `偏低（剩餘 ${free}${extraSuffix(extra)}）`,
     runtimeCritical: (free, extra) =>
@@ -454,13 +467,15 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     cardFreshness: (state) =>
       freshnessLine(state, {
         sampledAt: 'Замер',
+        at: (iso) => iso,
         pending: 'ещё не выполнен',
         partial: 'частичный замер',
-        noReadingSince: 'новых чтений нет',
+        noReadingSince: (iso) => `новых чтений с ${iso} нет`,
         lastAttempt: (iso) => `последняя попытка ${iso}`,
         lastComplete: (iso) => `последний полный ${iso}`,
       }),
     mountLastReading: (iso) => `последнее реальное чтение ${iso}`,
+    mountInodesLastReading: (iso) => `inode прочитаны ${iso}`,
     runtimeHealthy: (minFree) => `В норме (мин. ${minFree} свободно)`,
     runtimeLow: (free, extra) => `Мало (${free} свободно${extraSuffix(extra)})`,
     runtimeCritical: (free, extra) =>
@@ -518,13 +533,15 @@ const COPY: Record<WebShellLanguage, DaemonDiskCopy> = {
     cardFreshness: (state) =>
       freshnessLine(state, {
         sampledAt: 'وقت القياس',
+        at: ltr,
         pending: 'لم يتم بعد',
         partial: 'قياس جزئي',
-        noReadingSince: 'لا قراءات جديدة منذ ذلك',
+        noReadingSince: (iso) => `لا قراءات جديدة منذ ${ltr(iso)}`,
         lastAttempt: (iso) => `آخر محاولة ${ltr(iso)}`,
         lastComplete: (iso) => `آخر قياس كامل ${ltr(iso)}`,
       }),
     mountLastReading: (iso) => `آخر قراءة فعلية ${ltr(iso)}`,
+    mountInodesLastReading: (iso) => `آخر قراءة inode ${ltr(iso)}`,
     runtimeHealthy: (minFree) => `سليم (الأدنى ${ltr(minFree)})`,
     runtimeLow: (free, extra) =>
       `منخفض (${ltr(free)}${extra > 0 ? ` ${ltr(`(+${extra})`)}` : ''})`,
@@ -654,17 +671,30 @@ export function formatDiskRuntimeValue(
       : '0 B';
     return copy.runtimeLow(free, extraCount);
   }
-  if (snapshot.sampledAtMs === 0 || snapshot.mounts.length === 0) {
-    return copy.runtimeSampling;
-  }
   // A carried `ok` snapshot is not health evidence: the alert branches above
   // still win, but a healthy-looking row must not print hours-old figures.
   const freshness = getDiskFreshness(snapshot);
-  if (freshness.stalled) {
+  // Classify before the unsampled return: a host whose first tick read one
+  // device and then failed every probe is stalled, not "just started".
+  if (freshness.stalled && freshness.tickAtMs > 0) {
     return copy.runtimeStalled(new Date(freshness.newestReading).toISOString());
   }
-  const minBytes = Math.min(...snapshot.mounts.map((m) => m.freeBytes));
-  return copy.runtimeHealthy(formatDiskBytes(minBytes));
+  if (snapshot.sampledAtMs === 0 || snapshot.mounts.length === 0) {
+    return copy.runtimeSampling;
+  }
+  const minMount = snapshot.mounts.reduce((lowest, m) =>
+    m.freeBytes < lowest.freeBytes ? m : lowest,
+  );
+  // The figure this row prints is the lowest filesystem's. When that reading
+  // was carried inside an otherwise fresh tick, name its age instead of
+  // presenting it as the live minimum.
+  if (
+    minMount.sampledAtMs !== undefined &&
+    minMount.sampledAtMs < freshness.tickAtMs
+  ) {
+    return copy.runtimeStalled(new Date(minMount.sampledAtMs).toISOString());
+  }
+  return copy.runtimeHealthy(formatDiskBytes(minMount.freeBytes));
 }
 
 export function formatDiskDiagnosticsText(

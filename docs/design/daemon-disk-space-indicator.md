@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–6 (2026-12-11 → 2026-12-12).
+Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–8 (2026-12-11 → 2026-12-13).
 
 ## Problem
 
@@ -271,11 +271,37 @@ The seventh review round (on `280e1fd29a9`) posted ten suggestions plus two sand
 ### Round-7 validation counts
 
 - CLI: 135 tests across 7 files (`disk-space-monitor` 26, `disk-space-monitor.carried` 6, `daemon-status` 72, `run-qwen-serve.bootstrap-disk-status` 3, `daemon-status-metrics-query` 5, `server-default-bridge-wiring` 21, `server-default-bridge-wiring.disk-admission` 2).
-- Web Shell: 383 tests across 13 files, including the i18n suite that covers the three new copy keys in all five languages.
+- Web Shell: 383 tests across 13 files. (Round 7 claimed the i18n suite covered the three new copy keys; it does not — `i18n.test.ts` covers the `Messages` catalog. Round 8 added that pin to `daemon-disk-copy.test.ts`.)
 - SDK public-surface fence: 35 tests.
 - Full workspace build and full monorepo typecheck pass; Prettier, ESLint, oxlint and the TS file-size ratchet pass; the diff-scoped test-size gate reports no RED and no YELLOW.
 - Production mutation matrix: 15/15 guards killed with byte-exact restoration (resolved-probe lookup, fresh sibling fold, runtime stall branch, pending attempt clock, the stalled-partial qualifier, card freshness line and per-row marker, export pending/stalled-partial/last-complete branches, severity equality, complete-this-tick, export summary dedupe, export retention severity, and the tick-aware unsampled gate). Two rows initially survived or missed their anchor and were closed by adding the missing card arm and re-pointing the driver at the split files.
 - Independent real environment: 20/20 checks passed on the rebuilt artifacts — real byte exhaustion, real OS inode exhaustion, both recoveries, session creation HTTP 200 under critical pressure, a real `ELOOP` probe failure, and the rendered card exposing `data-disk-freshness` plus a carried-row marker in real Chromium.
+
+## Eighth Round: RTL Timestamp Isolation and Two Description Corrections (2026-12-13)
+
+The eighth sandboxed verification (on `d99a78435c4`, a mechanical merge of `main`) reported one PR-attributed finding and two corrections to this PR's own descriptions.
+
+- **The Arabic card-freshness line split its reading timestamp.** `freshnessLine` interpolated `state.at` bare in five of its six states, while every other timestamp this file emits is wrapped in U+2066/U+2069 for Arabic. The shell lays the dialog out with `dir="rtl"` for that locale, so the bidi algorithm re-laid the bare stamp out and put the date half to the right of the time half. `FreshnessLabels` now carries an `at` projection (identity for the four LTR locales, `ltr` for Arabic) and all five interpolations route through it.
+- **The missing multilingual pin was the reason it escaped.** Round 7's counts claimed the i18n suite covered the three new copy keys; it does not. A new arm in `daemon-disk-copy.test.ts` walks all five languages over `runtimeStalled`, `mountLastReading` and every freshness state of `cardFreshness`, asserting that every ISO stamp in Arabic output is isolate-wrapped, that LTR output carries no isolate characters, and that the three keys are actually localized. Reverting the Arabic projection to identity reds it.
+- **Correction: the inherited-red disclosure no longer reproduces.** Run the way CI runs it (`npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/hosted-process-ci.test.js`), `hosted-process-ci` passes 103/103 at this head. The earlier local failure came from invoking that suite with the wrong config path, and the merge has since moved the file it asserts on. The PR description is corrected accordingly.
+- **CI attribution: the Managed Agent gate red is an upstream flake, already fixed.** `EventTransportBrokerGate.thePostCommitPathDoesNotRegress` failed on this branch and on many unrelated branches in the same window; this PR touches zero Java files. Upstream #20255 (`a5b2faf1a35a`, "isolate journal traffic and cap OS preemption stalls in post-commit gate") is the deflake fix and is included by this round's merge of `main`.
+
+- **The card now marks carried inode figures too (R2-2).** Its per-row marker only compared byte stamps, so a tick that re-read bytes while carrying inode counts showed hour-old inode numbers under a fresh header while the same card's Copy text annotated them. A separate `data-disk-mount-inodes-stale` line uses the copies' own predicate.
+- **The issue message carries the inode reading time (R2-3).** `buildDiskSpaceIssue` is what the SDK, polling scripts and the dialog's issue list read; it now appends `inodes last read <iso>` on a carry-inodes tick, so the stamp has a consumer outside the two copied-text producers.
+- **The Runtime row classifies before the unsampled return and qualifies a carried minimum (R2-4).** A stalled-partial host no longer reads `Sampling…`, and when the lowest filesystem's reading was carried inside an otherwise fresh tick the row names that reading's age instead of printing it as the live minimum.
+- **The carried probe name no longer flips between siblings (R2-5).** The fold prefers the probe the previous mount used while a monitored path still resolves to it, instead of the first surviving probe.
+- **The tick-aware clearing rule is pinned and widened (R2-6, R2-10).** A new arm reds when the sentinel test reverts to the lifetime form; and because the aggregate sentinel also requires every _target_ to resolve, a permanently unresolvable target used to strand a cached alert forever — a tick that freshly stamped every mount now counts as re-verification, while a carried mount still does not.
+- **The all-language sweep reaches the new copy (R2-7).** The hand-picked string list now includes `runtimeStalled`, `mountLastReading`, `mountInodesLastReading` and every `cardFreshness` state, so an untranslated or Simplified-glyph entry reds it.
+- **The shared fixture guard uses the producer's entry thresholds (R2-8).** `ok` is returned once a never-warned mount clears `warnEnter`, so demanding `warnExit` rejected real readings; an inode-bearing healthy mount makes the guard's inode half reachable.
+- **The English stall clause names its referent (R2-11).** `no reading since` was a bare fragment while the export printed the time; all five locales now render a self-contained clause.
+- **Both status lines cover rounds 2–8 (R2-9).**
+
+### Round-8 validation counts
+
+- CLI: 137 tests across 7 files; Web Shell: 392 tests across 13 files; SDK public-surface: 35 tests.
+- Production mutation matrix: 12/12 guards killed with byte-exact restoration (Arabic isolation, card inode marker, issue inode age, runtime stall-before-return, runtime carried minimum, carried probe stability, the tick-aware sentinel, the tick-fresh disjunct, the stall clause referent, the fixture entry threshold, plus two reverse checks proving the language sweep really reaches `ru.runtimeStalled` and `zh-TW.mountLastReading`).
+- Independent real environment: 23/23 checks passed, now including a real-Chromium measurement of the rendered freshness line in both `en-US` and `ar`. Arabic reports `direction: rtl` with the reading stamp contiguous (`date.right === time.left === 1035`), where the shipped-before-fix line split it.
+- Build note: `npm run build` for `packages/cli` is red at this head on `src/serve/routes/session.ts` (`Cannot find name 'errorMessage'`). That file is byte-identical to `origin/main` and untouched by this PR; the value is exported from `../server/error-response.js` but not imported. The web-shell build and the three affected packages' tests are green, and the daemon used for the real-environment run was built from this PR's producer code (the rig asserts `probePathByPath` and `tickSampledAtMs` are present in the binary).
 
 ## Open Questions
 

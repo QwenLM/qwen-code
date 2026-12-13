@@ -14,6 +14,7 @@ import {
   formatDiskRuntimeValue,
   formatDiskStripSummary,
   getDaemonDiskCopy,
+  getDiskFreshness,
 } from './daemon-disk-copy';
 
 const GIB = 1024 ** 3;
@@ -100,6 +101,34 @@ describe('daemon-disk-copy', () => {
         copy.runtimeLow('2.1 GB', 0),
         copy.runtimeCritical('420 MB', 1),
         copy.thresholdSummary('5.0 GB', '1.0 GB'),
+        copy.runtimeStalled('2023-11-14T22:13:20.000Z'),
+        copy.mountLastReading('2023-11-14T22:13:20.000Z'),
+        copy.mountInodesLastReading('2023-11-14T22:13:20.000Z'),
+        copy.cardFreshness({ kind: 'pending' }),
+        copy.cardFreshness({
+          kind: 'pending',
+          attempt: '2023-11-14T22:13:20.000Z',
+        }),
+        copy.cardFreshness({ kind: 'partial', at: '2023-11-14T22:13:20.000Z' }),
+        copy.cardFreshness({
+          kind: 'complete',
+          at: '2023-11-14T22:13:20.000Z',
+        }),
+        copy.cardFreshness({
+          kind: 'partialAfterComplete',
+          at: '2023-11-14T22:13:20.000Z',
+          lastComplete: '2023-11-14T21:13:20.000Z',
+        }),
+        copy.cardFreshness({
+          kind: 'stalled',
+          at: '2023-11-14T22:13:20.000Z',
+          attempt: '2023-11-15T04:13:20.000Z',
+        }),
+        copy.cardFreshness({
+          kind: 'stalledPartial',
+          at: '2023-11-14T22:13:20.000Z',
+          attempt: '2023-11-15T04:13:20.000Z',
+        }),
       ];
       for (const s of strings) {
         expect(s.trim().length).toBeGreaterThan(0);
@@ -277,7 +306,7 @@ describe('daemon-disk-copy', () => {
     const stalledText = formatDiskDiagnosticsText(stalled);
     expect(stalledText).not.toBe(formatDiskDiagnosticsText(complete));
     expect(stalledText).toContain(
-      'Sampled at: 2023-11-14T22:13:20.000Z (no reading since; last attempt 2023-11-15T04:13:20.000Z)',
+      'Sampled at: 2023-11-14T22:13:20.000Z (no reading since 2023-11-14T22:13:20.000Z; last attempt 2023-11-15T04:13:20.000Z)',
     );
     // Every mount stamp equals the sentinel here, so only the attempt clock can
     // mark the row itself as carried.
@@ -382,16 +411,211 @@ describe('daemon-disk-copy', () => {
     });
     const text = formatDiskDiagnosticsText(stalledPartial);
     expect(text).toContain(
-      '(partial sample; no reading since; last attempt 2023-11-14T22:13:50.000Z)',
+      '(partial sample; no reading since 2023-11-14T22:13:20.000Z; last attempt 2023-11-14T22:13:50.000Z)',
     );
 
     // Completed at T0 then stalled: no partial qualifier.
     const stalledComplete = { ...stalledPartial, sampledAtMs: T0 };
     expect(formatDiskDiagnosticsText(stalledComplete)).toContain(
-      '(no reading since; last attempt 2023-11-14T22:13:50.000Z)',
+      '(no reading since 2023-11-14T22:13:20.000Z; last attempt 2023-11-14T22:13:50.000Z)',
     );
     expect(formatDiskDiagnosticsText(stalledComplete)).not.toContain(
       'partial sample',
     );
+  });
+
+  it('isolates every timestamp in the RTL copy of all three freshness keys', () => {
+    const T0 = 1_700_000_000_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const base = sampleSnapshot({ level: 'ok' });
+    const mount = { ...base.mounts[0]!, level: 'ok' as const, reason: null };
+    // One snapshot per freshness state the card can render.
+    const states: Array<[string, DaemonDiskSpaceSnapshot]> = [
+      ['pending', { ...base, sampledAtMs: 0, mounts: [] }],
+      [
+        'pending+attempt',
+        { ...base, sampledAtMs: 0, tickSampledAtMs: T0, mounts: [] },
+      ],
+      [
+        'partial',
+        { ...base, sampledAtMs: 0, mounts: [{ ...mount, sampledAtMs: T0 }] },
+      ],
+      [
+        'complete',
+        {
+          ...base,
+          sampledAtMs: T0,
+          tickSampledAtMs: T0,
+          mounts: [{ ...mount, sampledAtMs: T0 }],
+        },
+      ],
+      [
+        'partialAfterComplete',
+        {
+          ...base,
+          sampledAtMs: T0,
+          tickSampledAtMs: T0 + 30_000,
+          mounts: [
+            { ...mount, sampledAtMs: T0 + 30_000 },
+            { ...mount, deviceKey: 'dev:2', sampledAtMs: T0 },
+          ],
+        },
+      ],
+      [
+        'stalled',
+        {
+          ...base,
+          sampledAtMs: T0,
+          tickSampledAtMs: T0 + 6 * 3600 * 1000,
+          mounts: [{ ...mount, sampledAtMs: T0 }],
+        },
+      ],
+      [
+        'stalledPartial',
+        {
+          ...base,
+          sampledAtMs: 0,
+          tickSampledAtMs: T0 + 30_000,
+          mounts: [{ ...mount, sampledAtMs: T0 }],
+        },
+      ],
+    ];
+    const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g;
+    const LRI = '\u2066';
+    const PDI = '\u2069';
+
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const copy = getDaemonDiskCopy(language);
+      const samples: string[] = [
+        copy.runtimeStalled(iso(T0)),
+        copy.mountLastReading(iso(T0)),
+        ...states.map(([, snapshot]) =>
+          copy.cardFreshness(getDiskFreshness(snapshot).state),
+        ),
+      ];
+      let sawStamp = false;
+      for (const text of samples) {
+        expect(text.length).toBeGreaterThan(0);
+        const stamps = text.match(ISO) ?? [];
+        if (stamps.length > 0) sawStamp = true;
+        if (language === 'ar') {
+          // Every stamp must be bidi-isolated, otherwise the RTL paragraph
+          // re-lays it out and the date half lands right of the time half.
+          for (const stamp of stamps) {
+            expect(text).toContain(`${LRI}${stamp}${PDI}`);
+          }
+          expect(text.includes(LRI)).toBe(stamps.length > 0);
+        } else {
+          // LTR locales keep the bare stamp: no isolate characters at all.
+          expect(text.includes(LRI)).toBe(false);
+          expect(text.includes(PDI)).toBe(false);
+        }
+      }
+      // The arm is not vacuous: this language really produced timestamps.
+      expect(sawStamp).toBe(true);
+      // The three keys must actually be localized, not fall back to English.
+      if (language !== 'en') {
+        expect(copy.runtimeStalled(iso(T0))).not.toBe(
+          getDaemonDiskCopy('en').runtimeStalled(iso(T0)),
+        );
+        expect(copy.mountLastReading(iso(T0))).not.toBe(
+          getDaemonDiskCopy('en').mountLastReading(iso(T0)),
+        );
+        expect(
+          copy.cardFreshness(getDiskFreshness(states[3]![1]).state),
+        ).not.toBe(
+          getDaemonDiskCopy('en').cardFreshness(
+            getDiskFreshness(states[3]![1]).state,
+          ),
+        );
+      }
+    }
+  });
+
+  it('reports a stalled partial host and a carried minimum instead of Sampling or Healthy', () => {
+    const T0 = 1_700_000_000_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const base = sampleSnapshot({ level: 'ok' });
+    const okMount = { ...base.mounts[0]!, level: 'ok' as const, reason: null };
+
+    // (a) First tick read one device, then every probe failed: the sentinel is
+    // still 0, but this is a stall, not a daemon that started a second ago.
+    const stalledPartial: DaemonDiskSpaceSnapshot = {
+      ...base,
+      level: 'ok',
+      sampledAtMs: 0,
+      tickSampledAtMs: T0 + 30_000,
+      mounts: [{ ...okMount, sampledAtMs: T0 }],
+    };
+    const a = formatDiskRuntimeValue(stalledPartial, 'en')!;
+    expect(a).not.toContain('Sampling');
+    expect(a).toContain(iso(T0));
+
+    // A cold-start snapshot with no attempt clock still reads Sampling…
+    expect(
+      formatDiskRuntimeValue(
+        { ...base, level: 'ok', sampledAtMs: 0, mounts: [] },
+        'en',
+      ),
+    ).toBe('Sampling…');
+
+    // (b) One device fresh, the lowest one carried: the printed minimum is old.
+    const mixed: DaemonDiskSpaceSnapshot = {
+      ...base,
+      level: 'ok',
+      sampledAtMs: T0,
+      tickSampledAtMs: T0 + 30_000,
+      mounts: [
+        {
+          ...okMount,
+          deviceKey: 'dev:fresh',
+          freeBytes: 180 * GIB,
+          sampledAtMs: T0 + 30_000,
+        },
+        {
+          ...okMount,
+          deviceKey: 'dev:carried',
+          freeBytes: 8 * GIB,
+          sampledAtMs: T0,
+        },
+      ],
+    };
+    const b = formatDiskRuntimeValue(mixed, 'en')!;
+    expect(b).not.toBe('Healthy (min 8.0 GB free)');
+    expect(b).toContain(iso(T0));
+
+    // When the lowest mount is the fresh one, Healthy stays correct.
+    const mixedFreshMin: DaemonDiskSpaceSnapshot = {
+      ...mixed,
+      mounts: [
+        {
+          ...okMount,
+          deviceKey: 'dev:fresh',
+          freeBytes: 8 * GIB,
+          sampledAtMs: T0 + 30_000,
+        },
+        {
+          ...okMount,
+          deviceKey: 'dev:carried',
+          freeBytes: 180 * GIB,
+          sampledAtMs: T0,
+        },
+      ],
+    };
+    expect(formatDiskRuntimeValue(mixedFreshMin, 'en')).toBe(
+      'Healthy (min 8.0 GB free)',
+    );
+  });
+
+  it('names the time the English stall clause refers to, matching the export', () => {
+    const T0 = 1_700_000_000_000;
+    const stalled = sampleSnapshot({
+      sampledAtMs: T0,
+      tickSampledAtMs: T0 + 6 * 3600 * 1000,
+      mounts: [{ ...sampleSnapshot().mounts[0]!, sampledAtMs: T0 }],
+    });
+    const line = formatDiskDiagnosticsText(stalled).split('\n')[1]!;
+    expect(line).toContain('no reading since 2023-11-14T22:13:20.000Z');
+    expect(line).not.toContain('no reading since;');
   });
 });
