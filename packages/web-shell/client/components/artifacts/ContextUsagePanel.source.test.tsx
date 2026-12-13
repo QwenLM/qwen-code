@@ -127,7 +127,9 @@ describe('ContextUsagePanel neutral source', () => {
     });
     await flush();
     expect(read.mock.calls.length).toBeGreaterThan(before);
-    expect(container.textContent).toContain('Compression completed');
+    expect(container.textContent).toContain(
+      'Compression completed. Context usage refreshed.',
+    );
   });
 
   it('re-reads after a managed noop result (no revision bump)', async () => {
