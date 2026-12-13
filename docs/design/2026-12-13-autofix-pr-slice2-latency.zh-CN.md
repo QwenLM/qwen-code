@@ -106,5 +106,6 @@
 - 单元测试与集成测试：core 侧 `autofix-pr` 工具、进程内 watch 门禁、内置 skill 与 tool-surface-budget 四个套件 **270 / 270 通过**；`packages/cli/src/commands/autofix-pr/` 全部套件加 `packages/cli/src/commands/review/lib/gh.test.ts` 共 **27 个文件、778 通过、1 项既有 skip、0 失败**。
 - 测试布局：新增套件放在同目录 sibling —— `autofix-pr-watch-check.test.ts`、`prepare.graphql.test.ts`、`watch-state-roundtrip.test.ts` —— 共享 `autofix-pr.test-helpers.ts`，因此 `node .github/scripts/check-test-file-size.mjs` 无需 `large-test-approved` 旁路即通过。往返套件用真实 CLI 的 `writeState`/`writeAnchor` 喂给 core 读取器，单侧字段改名会直接失败，而不是让所有 watch 静默变成 `unconfirmed`。
 - 本地实测（基于构建产物 dist）：`status <pr> --no-work` 子进程冷启动平均 `867.11 ms` vs 进程内 `inspectConfirmedWatch` 平均 `40.66 ms`（**21.3x 加速**）；`hooksMayRunPrCode` 冷启动 `14.50 ms` vs 缓存命中 `0.21 ms`（**0 次 git spawn**）。
-- 4 臂变异见证（跳过 `.qwen/tmp` 软链校验、绕过信任锚点、强行退回 `CI_LOG_CONCURRENCY = 1`、忽略 GraphQL `errors`）：4 臂全部被对应测试捕获（`killed=True`）。
-- 全仓 `npm run typecheck`、ESLint、Prettier 与 `scripts/ts-file-size-ratchet.mjs` 全部通过。`npm run build` 已编译本切片触及的每个包，但停在 `web-templates` 的文档导出渲染器体积闸——该红灯**继承自 `main`**：同机同依赖下对纯 `main` 内容的对照构建产出完全相同的 `2198898` 字节、面对同一 `2197802` 预算，且本切片没有任何文件进入该产物的依赖闭包。
+- 变异见证：11 条定向臂——hooks 闸门原样透传 `process.env`、签名改到探测之后、锚点缺失报成篡改、去重前判上限、eligibility 精确大小写、非零退出不做诊断、快照读取移出参考块、去掉单次超时、删掉一个查询字段、链接 gitfile 不校验、状态字段改名——每条都能让对应用例变红，并逐字节还原。 早先的 `.qwen/tmp` 软链、信任锚点、串行下载、忽略 GraphQL 错误四臂同样仍能击杀。
+- 如实披露的冗余：对 in-place 输入，`.git` 信任分支被克隆身份检查（`git worktree list` → 状态发现 → 锚点）遮蔽。该结论由探针实测得出，因此 in-place 用例钉住的是这些更早的守卫，不对被遮蔽的分支声称覆盖。
+- 全仓 `npm run build`、`npm run typecheck`、ESLint、Prettier 与 `scripts/ts-file-size-ratchet.mjs` 全部通过；`node .github/scripts/check-test-file-size.mjs` 亦通过（red 桶为空）。
