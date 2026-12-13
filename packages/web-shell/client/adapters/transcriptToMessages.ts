@@ -807,6 +807,9 @@ export function transcriptBlocksToDaemonMessages(
             variant: 'info',
             source,
             timestamp: blockTime,
+            // The pinned-turn pill labels from this row, and rows only
+            // carry block ids through sourceBlockIds.
+            sourceBlockIds: [block.id],
             ...(images && images.length > 0 ? { images } : {}),
             ...(files && files.length > 0 ? { files } : {}),
           });
@@ -1422,6 +1425,8 @@ export function transcriptBlocksToDaemonMessages(
             variant: 'info',
             timestamp: blockTime,
             source: statusBlock.source,
+            // Same pinned-turn pill contract as the text-block branch.
+            sourceBlockIds: [block.id],
             ...(statusBlock.data !== undefined
               ? { data: statusBlock.data }
               : {}),

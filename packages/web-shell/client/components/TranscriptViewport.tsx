@@ -24,6 +24,16 @@ export interface TurnFollowRange {
   current: number;
 }
 
+/**
+ * The reading position: a third of the way down the viewport, so the
+ * highlight reaches the first and last turns at the scroll extremes instead
+ * of stalling on whichever turn sits in the middle. Load-bearing for the
+ * scroll extremes — keep the rail's anchor and every consumer on it here.
+ */
+export function readingLine(viewportTop: number, viewportBottom: number) {
+  return viewportTop + (viewportBottom - viewportTop) / 3;
+}
+
 // Rows whose blocks carry no turn mapping (assistant output, tool cards)
 // inherit the turn of the previous mapped row; rows above the first mapped row
 // belong to the turn before it. This mirrors how the in-list timeline
@@ -35,10 +45,7 @@ export function followRangeFromRows(
 ): TurnFollowRange | undefined {
   const firstMapped = rows.find((row) => row.ordinal !== undefined)?.ordinal;
   if (firstMapped === undefined) return undefined;
-  // The reading position is anchored a third of the way down the viewport so
-  // the highlight reaches the first and last turns at the scroll extremes
-  // instead of stalling on whichever turn sits in the middle.
-  const line = viewportTop + (viewportBottom - viewportTop) / 3;
+  const line = readingLine(viewportTop, viewportBottom);
   let lastMapped: number | undefined;
   let start: number | undefined;
   let end: number | undefined;
@@ -59,6 +66,7 @@ export function followRangeFromRows(
 
 export interface TranscriptViewportProps extends MessageListProps {
   approvalOverlayActive?: boolean;
+  pinnedPrompt?: boolean;
   /**
    * Enables session-context historical turn navigation and message deletion
    * when paired with an injected {@link sessionViewportComponent}. Defaults to

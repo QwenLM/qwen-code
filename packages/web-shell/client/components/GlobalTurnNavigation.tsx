@@ -11,9 +11,10 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type {
-  DaemonTurnNavigationSnapshot,
-  DaemonTurnNavigationStore,
+import {
+  provisionalTurnAt,
+  type DaemonTurnNavigationSnapshot,
+  type DaemonTurnNavigationStore,
 } from '../daemon/session/turn-navigation-store';
 import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../constants/sessions';
 import { useI18n } from '../i18n';
@@ -195,8 +196,7 @@ export function GlobalTurnNavigation({
               const ordinal = start + index;
               const entry = entries.get(ordinal);
               const label =
-                entry?.label ??
-                state.provisionalTurns[ordinal - state.totalTurns]?.label;
+                entry?.label ?? provisionalTurnAt(state, ordinal)?.label;
               const title = `${t('timeline.turnPrefix', { index: ordinal + 1 })}${label ? ` · ${label}` : ''}`;
               const isCurrent = ordinal === currentOrdinal;
               const inRange =
