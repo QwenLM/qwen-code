@@ -13,6 +13,7 @@ async function installWatch(page: Page, baseURL: string) {
         'session_source_metadata',
         'scheduled_task_gate',
         'autofix_pr_watches',
+        'workspace_artifact_library',
       ],
     },
   });
@@ -81,6 +82,26 @@ test('pairs short navigation labels at 320px and shows the watch count once @smo
       return a && b && a.y === b.y && a.x + a.width <= b.x && b.height >= 44;
     })
     .toBe(true);
+});
+
+test('keeps PR watches separate from Goals when Scheduled Tasks wraps @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await installWatch(page, String(testInfo.project.use.baseURL));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
+  await page.locator('[data-web-shell-navigation-trigger]').tap();
+  const menu = page.locator('[data-web-shell-sidebar-more]');
+  const top = (name: string) =>
+    menu
+      .getByRole('button', { name, exact: true })
+      .evaluate((el: HTMLElement) => el.offsetTop);
+  const watch = await top('PR watches · 1 waiting for you');
+  const goals = await top('Goals');
+  expect(await top('Scheduled Tasks')).toBeLessThan(watch);
+  expect(goals).toBe(await top('Artifacts'));
+  expect(goals).toBeLessThan(await top('Scheduled Tasks'));
 });
 
 test('inspects a watch in a bottom sheet and returns to its trigger @smoke', async ({
