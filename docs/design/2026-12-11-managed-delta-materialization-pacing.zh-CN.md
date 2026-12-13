@@ -2,7 +2,7 @@
 
 [English](2026-12-11-managed-delta-materialization-pacing.md) | [简体中文](2026-12-11-managed-delta-materialization-pacing.zh-CN.md)
 
-**状态：** 已实现（PR 待 CI 验收）  
+**状态：** 已实现（PR 待 CI 验收）；§5 于 2026-12-13 修订（待 CI 验收）  
 **日期：** 2026-12-11  
 **跟踪议题：** Part of `#19733`
 
@@ -149,6 +149,34 @@
     正确轮转到更新的即时行（`projection_due_at = 0`）及更早到期行
     （`projection_due_at < now`）之后。
 
+### 5. 由事件唤醒的物化轮次（2026-12-13 修订）
+
+固定的 `100ms` 调度让每个副本在空闲时也有约 9 次 JDBC/秒的开销（`#20215`）。
+现在每一轮都由本副本的 `MaterializePassTrigger` 触发：
+
+- **提交之后。** committed-event 发布器在本地 hub 分发之后立即通知触发器，所以
+  提交了 Session 事件的副本会马上运行一轮。每次追加 Session 事件都会在提交后
+  发布，所以提交事件的副本不会漏掉任何一次。
+- **降频增量到期时。** 每次提交还会请求在"提交时间加 `delta-materialize-delay`"
+  时运行一轮，并向上取整到间隔的整数倍。续写增量批次最晚在开启其窗口的那次提交
+  之后这么久到期，所以这一轮一定能覆盖它。
+- **有实际工作的一轮之后。** 运行过批次、或发现选择窗口已满的一轮，会再请求
+  一轮，用来排空超过 200 条批次上限的积压，并确认该 Session 已追平。
+- **兜底。** 其余时候每秒运行一轮，覆盖提交事件的副本在自己那一轮之前挂掉的
+  情况，以及失败目标的重试。
+- **间隔。** `materialize-interval` 现在表示相邻两轮之间的最短间隔，所以繁忙
+  副本的扫描频率不会高于以前。失败目标的退避仍按轮次计数；空闲时每秒一轮，
+  所以它的重试间隔会拉得更长。
+
+触发器本身没有任何依赖。物化器依赖 store，store 依赖发布器，发布器依赖触发器，
+所以由配置在两者都创建之后再把物化器的一轮交给触发器。把 `materialize-interval` 设为 `1h` 来
+自行驱动物化的测试上下文，仍然像固定调度时一样只在启动时运行一轮。
+
+空闲副本现在每秒扫描一次，而不是约 9.3 次；它会立即物化一次提交，而不是平均
+等待 50 ms 到下一个 tick；繁忙副本最多等待一个间隔，与以前相同。降频增量仍按
+到期时间物化。只有提交事件的副本在自己那一轮之前
+挂掉时，这些事件才会最多多等一秒。
+
 ## 设计决策与理由
 
 1. **采用数据库列 `projection_due_at` 而非 `MessageMaterializer` 内存节流**：
@@ -171,7 +199,8 @@
   `503 message_projection_pending`。流式输出期间续写增量的追平窗口从约 100 ms
   放宽至最长 `2s`；WebShell 对话视图（`backward = true`）读取至
   `covered_sequence` 并叠加 SSE，且 Turn 结束时终态事件会将 `projection_due_at`
-  清零，仍在单个 `materialize-interval`（`100ms`）周期内完成物化。
+  清零，所以仍会在提交事件的副本上立即物化，与上一轮的间隔最多一个
+  `materialize-interval`。
 - **跨副本时钟偏移**：`projection_due_at` 读写均使用控制面 `Clock` Bean
   （`clock.millis()`）。它仅作为 2 秒级别的批处理提示，不承担正确性锁或租约栅栏
   职责，毫秒级 NTP 时钟偏差无影响。
@@ -194,3 +223,9 @@
   的从左到右求值语义、验证 `EXPLAIN` 命中 `idx_ma_stream_projection` 且无
   filesort，并运行现有 MySQL schema 与并发集成测试。
 - **静态检查**：`checkstyle:check` 与 `spotbugs:check` 零告警。
+- **由事件唤醒的物化轮次（§5）**：`MaterializePassTriggerTest` 在手动推进的
+  调度器上驱动触发器：启动时运行一轮、提交把下一轮提前到间隔、有实际工作的
+  一轮之后紧接一轮、降频增量到期时运行一轮、与某一轮竞争的提交在该轮之后再
+  运行一轮、失败的一轮仍安排下一轮，以及关闭。`CompositeCommittedEventPublisherTest`
+  检查发布会唤醒触发器，`MessageMaterializerTest` 检查后续轮次信号。重跑空闲
+  probe 时，物化任务应从每副本约 9.3 次 JDBC/秒降到约 1 次。

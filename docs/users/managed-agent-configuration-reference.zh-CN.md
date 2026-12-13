@@ -168,9 +168,9 @@ Session 事件流（SSE）、Harness 输出写入 Session 事件时的批处理�
 | `batch-interval` | — | 时长 | `75ms` | Hosted Harness 流式输出的文本在作为一个批次写入 Session 事件前缓冲的时长；批次达到 `qwen.managed-agent.events.batch-max-events` 或 `qwen.managed-agent.events.batch-max-bytes` 时会提前写入。零或负值启动时拒绝。不带单位的数字按毫秒计。 |
 | `batch-max-bytes` | — | 整数 | `65536` | 单个事件批次在提前写入前可累积的流式文本字节数，按每个增量的 UTF-8 文本长度加 128 字节估算。零或负值启动时拒绝。 |
 | `batch-max-events` | — | 整数 | `64` | 单个事件批次在提前写入前可累积的流式文本增量条数；读取 Harness 流的队列容量也取该值的两倍，最少 128。零或负值启动时拒绝。 |
-| `delta-materialize-delay` | — | 时长 | `2s` | 后台消息物化任务将已打开 assistant 内容片段的续写文本或推理增量归并进消息视图前的等待时长；设为 `0s` 可关闭降频。新内容片段的首条增量、非增量事件以及 Turn 终态事件仍会在下一个 `qwen.managed-agent.events.materialize-interval` 周期立即物化。负值启动时拒绝。不带单位的数字按秒计。 |
+| `delta-materialize-delay` | — | 时长 | `2s` | 后台消息物化任务将已打开 assistant 内容片段的续写文本或推理增量归并进消息视图前的等待时长；设为 `0s` 可关闭降频。新内容片段的首条增量、非增量事件以及 Turn 终态事件仍会立即物化，只是与上一轮的间隔不短于 `qwen.managed-agent.events.materialize-interval`。负值启动时拒绝。不带单位的数字按秒计。 |
 | `heartbeat-interval` | — | 时长 | `15s` | 空闲的 Session 事件流（SSE）发送 `keepalive` 注释的频率。不带单位的数字按秒计。 |
-| `materialize-interval` | — | 时长 | `100ms` | 消息物化任务将新提交的 Session 事件归并进消息视图（供消息与对话记录查询读取）的频率。不带单位的数字按毫秒计。 |
+| `materialize-interval` | — | 时长 | `100ms` | 消息物化任务相邻两轮之间的最短间隔；每轮把新提交的 Session 事件归并进消息视图（供消息与对话记录查询读取）。副本在提交 Session 事件后、它提交的降频增量到期时、以及一轮有实际工作之后立即再运行一轮，其余时候每秒运行一次。不带单位的数字按毫秒计。 |
 | `poll-interval` | — | 时长 | `5s` | 打开的 Session 事件流等待进程内事件通知的最长时间，超时后从数据库重新读取该 Session 的事件，以补上通知遗漏的部分。它也决定空闲事件流最迟多久察觉读取授权已被撤销。不带单位的数字按秒计。 |
 | `read-grant-recheck-interval` | — | 时长 | `5s` | 打开的 Session 事件流重新校验订阅者是否仍有读取权限的频率；`0s` 表示每个事件前都校验。授权被撤销后，事件投递最迟在该间隔内停止，空闲流最迟在该间隔加 `qwen.managed-agent.events.poll-interval` 内关闭。不带单位的数字按秒计。 |
 | `replay-floor-enabled` | `QWEN_MANAGED_AGENT_REPLAY_FLOOR_ENABLED` | 布尔 | `false` | 是否由定时任务把每个 Session 的回放下限提升到其消息视图已覆盖的位置，但不越过未结束的 Turn。低于下限的事件游标随后会收到 `409 cursor_expired`，事件流则收到一帧 `agent.session.resync_required`。无论开关与否都不会删除事件。该任务每隔 `qwen.managed-agent.events.replay-floor-interval` 运行一次。 |
