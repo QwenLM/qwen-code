@@ -217,9 +217,11 @@ edges.
      `session_context_busy`: unreleased activation (`activation_phase = 'active'`),
      lagging activation projection, non-`READY` recovery status,
      `wake_seal_background = 1`, unproven pending wake (`is_wake_pending = 1`
-     with null/stale stamp), each of the four `wake_seal_parked_*` columns on its
-     own, mismatched Action-parked certificate, retained runtime session, open
-     operation, live domain `runtime_state`, `REFERENCED` `HOSTED_CLEANUP`,
+     with null/stale stamp), `wake_seal_parked_approval_revision` and
+     `wake_seal_parked_owner` each on its own, `wake_seal_parked_prompt_id`
+     paired with `wake_seal_parked_until`, mismatched Action-parked certificate,
+     retained runtime session, open operation, live domain `runtime_state`,
+     `REFERENCED` `HOSTED_CLEANUP`,
      wake-worthy `ma_runtime_stage` row, queued `ma_user_message`, and
      `RECOVERY_BLOCKED` Turn. Two shapes answer differently, and correctly: an
      active Turn or a decidable Action with `liveSupported = false` throws the
