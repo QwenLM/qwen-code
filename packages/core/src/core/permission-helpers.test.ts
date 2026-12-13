@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   applyPermissionRequestHookUpdates,
   buildPermissionCheckContext,
+  injectPermissionRulesIfMissing,
   persistPermissionOutcome,
   selectPathsDeniedByPermissionRules,
 } from './permission-helpers.js';
@@ -270,6 +271,31 @@ describe('buildPermissionCheckContext', () => {
 });
 
 describe('persistPermissionOutcome', () => {
+  it('keeps a root-file approval one-time even with a stale client payload', async () => {
+    const details = {
+      type: 'info' as const,
+      title: 'Confirm read',
+      prompt: 'Read /notes.txt',
+      onConfirm: async () => undefined,
+    };
+    injectPermissionRulesIfMissing(details, {
+      toolName: 'read_file',
+      filePath: '/notes.txt',
+    });
+    expect(details).toMatchObject({ permissionRules: [] });
+    const persist = vi.fn();
+    const addPersistentRule = vi.fn();
+    await persistPermissionOutcome(
+      ToolConfirmationOutcome.ProceedAlwaysProject,
+      details,
+      persist,
+      { addPersistentRule } as never,
+      { permissionRules: ['Read(///**)'] },
+    );
+    expect(persist).not.toHaveBeenCalled();
+    expect(addPersistentRule).not.toHaveBeenCalled();
+  });
+
   it('never treats edit always-allow as a persistent project rule', async () => {
     const persist = vi.fn();
     const addPersistentRule = vi.fn();

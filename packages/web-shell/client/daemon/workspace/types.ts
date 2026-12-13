@@ -114,6 +114,7 @@ import type {
   DaemonSessionExportResult,
   DaemonStatusReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonUsageDashboard,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
@@ -165,7 +166,7 @@ export interface DaemonWorkspaceProviderProps {
    * blocking subsequent live refreshes.
    */
   initialCapabilities?: DaemonInitialCapabilities;
-  sessionAdapter?: import('../session/session-adapter.js').WebShellSessionAdapter;
+  sessionAdapter?: import('../session/session-adapter.js').SessionAdapter;
   /**
    * Optional pluggable transport forwarded to `DaemonClient`. When
    * omitted the client uses the default REST+SSE transport.
@@ -527,6 +528,10 @@ export interface DaemonGoalList {
  * lists it (`GET /autofix-pr/watches`, advertised as `autofix_pr_watches`).
  */
 export interface DaemonAutofixPrWatch {
+  activity?: {
+    events: Array<{ kind: string; at: string }>;
+    lastFix?: { kind: string; at: string };
+  };
   pr: number;
   /** `<owner>/<repo>`. */
   repo: string;
@@ -766,6 +771,7 @@ export interface DaemonWorkspaceActions
   // Daemon status (read-only)
   loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport>;
 
   // Token-usage dashboard (read-only)

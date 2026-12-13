@@ -18,6 +18,7 @@ import {
   type HostedActionParkRegistration,
   hostedApprovalResumeShapeRefusal,
   hostedCommandStepResumeShapeRefusal,
+  setHostedActionParkListener,
 } from '../hosted-action-parking.js';
 import { findHostedApprovalContinuation } from '../hosted-approval-continuation.js';
 import {
@@ -259,6 +260,24 @@ export function createHostedSessionSuspension({
     suspensions.delete(sessionId);
   };
 
+  const effectiveIdleMs = (session: HostedSession): number => {
+    const registration = hostedActionParkRegistration(session.managed);
+    if (
+      !registration ||
+      countedParkRefusals.has(registration) ||
+      session.stores?.supportsActionParking?.() !== true ||
+      session.stores?.supportsWakeDispatch?.() !== true
+    )
+      return idleSuspendMs;
+    const advertised = session.stores.actionParkIdleMs?.();
+    return advertised !== undefined &&
+      Number.isFinite(advertised) &&
+      advertised > 0 &&
+      advertised < idleSuspendMs
+      ? advertised
+      : idleSuspendMs;
+  };
+
   const armFor = (sessionId: string): void => {
     const session = sessions.get(sessionId);
     if (!session) return;
@@ -275,8 +294,25 @@ export function createHostedSessionSuspension({
         );
       });
     };
-    suspension.rearm = () =>
-      armIdleSuspension(suspension, { idleMs: idleSuspendMs, onTimeout });
+    let usingActionParkDelay = false;
+    suspension.rearm = () => {
+      const idleMs = effectiveIdleMs(session);
+      usingActionParkDelay = idleMs < idleSuspendMs;
+      armIdleSuspension(suspension, { idleMs, onTimeout });
+    };
+    setHostedActionParkListener(session.managed, () => {
+      if (
+        sessions.get(sessionId) !== session ||
+        suspensions.get(sessionId) !== suspension ||
+        suspension.gate !== 'open'
+      )
+        return;
+      const idleMs = effectiveIdleMs(session);
+      if (idleMs < idleSuspendMs || usingActionParkDelay) {
+        recordSuspensionActivity(suspension, Date.now());
+        suspension.rearm?.();
+      }
+    });
     suspension.rearm();
   };
 

@@ -5,7 +5,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { WebShellProps } from './App';
-import type { WebShellRightPanelItem } from './customization';
+import {
+  ALL_CHAT_HEADER_ITEMS,
+  type WebShellChatHeaderItem,
+  type WebShellRightPanelItem,
+} from './customization';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
 import { useBrowserNotificationSettings } from './browser-turn-notifications';
 import type { WebShellResolvedBrand } from './brandContext';
@@ -98,6 +102,23 @@ describe('StandaloneApp', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([undefined, false, true])(
+    'passes the deployment upgrade setting (%s) through to App',
+    (enableDeploymentUpgrade) => {
+      act(() =>
+        root.render(
+          <StandaloneApp
+            daemonToken="token"
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+          />,
+        ),
+      );
+      expect(testState.props?.webShellProps).toMatchObject({
+        enableDeploymentUpgrade,
+      });
+    },
+  );
+
   it('enables the tool calls entry in the standalone app', () => {
     act(() => root.render(<StandaloneApp daemonToken="token" />));
     expect(testState.props?.webShellProps.showToolCalls).toBe(true);
@@ -129,6 +150,18 @@ describe('StandaloneApp', () => {
       changeOverview: true,
     };
     for (const item of Object.keys(EXPECTED) as WebShellRightPanelItem[]) {
+      expect(items).toContain(item);
+    }
+  });
+
+  it('offers every chat-header item, including sessionPr, in the standalone shell', () => {
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const items = testState.props?.webShellProps.header?.items ?? [];
+    // The exhaustive record lives in production code so `tsc` checks it;
+    // this loop only pins that the shipped shell actually passes every key.
+    for (const item of Object.keys(
+      ALL_CHAT_HEADER_ITEMS,
+    ) as WebShellChatHeaderItem[]) {
       expect(items).toContain(item);
     }
   });

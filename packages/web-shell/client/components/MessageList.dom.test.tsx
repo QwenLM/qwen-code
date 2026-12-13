@@ -1313,7 +1313,9 @@ describe('MessageList — turn collapse (DOM)', () => {
         undefined,
         { compactMode },
       );
-      expect(c.textContent).toContain('2 tool calls');
+      const summary = c.querySelector<HTMLElement>('[data-turn-execution]')!;
+      expect(summary.parentElement!.title).toContain('2 tool calls');
+      expect(summary.textContent).toBe('2 file reads');
       expect(c.textContent).not.toContain('3 tool calls');
       const assertAnswerVisible = () => {
         expect(c.querySelectorAll('[data-tool-ids="call-ask"]')).toHaveLength(
@@ -4685,6 +4687,28 @@ describe('MessageList — turn collapse (DOM)', () => {
     },
   );
 
+  it('summarizes completed calls separately from failures and cancellations', () => {
+    const group = toolMsg('read');
+    group.tools.push(
+      { callId: 'a', toolName: 'edit', status: 'completed' },
+      { callId: 'b', toolName: 'edit', status: 'completed' },
+      { callId: 'c', toolName: 'edit', status: 'failed' },
+      { callId: 'd', toolName: 'edit', status: 'failed', wasCancelled: true },
+    );
+    const c = mount([
+      userMsg('first'),
+      group,
+      asstMsg('result'),
+      userMsg('second'),
+      asstMsg('done'),
+    ]);
+    const summaries = c.querySelectorAll('[data-turn-execution]');
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].textContent).toBe(
+      '1 failed call · 2 file edits · 1 file read',
+    );
+  });
+
   it('renders collapse metrics in the standalone turn row', () => {
     const c = mount([
       { ...userMsg('u1'), timestamp: 1_000 },
@@ -4702,13 +4726,19 @@ describe('MessageList — turn collapse (DOM)', () => {
       },
     ]);
     const text = c.textContent ?? '';
-    expect(text).toContain('Processed');
-    expect(text).toContain('13s');
+    const execution = c.querySelector('[data-turn-execution]')!;
+    expect(execution.textContent).toBe('1 file read');
+    expect(execution.parentElement!.textContent).not.toContain('1 tool call');
+    expect(execution.parentElement!.title).toContain('1 tool call');
+    expect(execution.parentElement!.title).toContain('13s');
+    expect(toggleRow(c, 'u1').firstElementChild).toBe(queryToggle(c, 'u1'));
+    expect(text).not.toContain('Processed');
+    expect(text).toContain('1 file read · 13s · ↑3.1k');
     expect(text).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
-    expect(text).toContain('1 tool call');
+    expect(text).not.toContain('1 tool call');
     expect(text).toContain('1 thought');
     expect(text).not.toContain('1 step');
-    expect(text.indexOf('↓5.1k')).toBeLessThan(text.indexOf('1 tool call'));
+    expect(text.indexOf('1 file read')).toBeLessThan(text.indexOf('↓5.1k'));
   });
 
   it('includes final subagent usage in the processing row', () => {
@@ -5643,7 +5673,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(isCollapsed(c, 'g1')).toBe(false);
   });
 
-  it('smooth-scrolls the page when a new chat prompt appears', async () => {
+  it('scrolls immediately to the bottom when a new chat prompt appears', async () => {
     const scrollTo = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
@@ -5664,13 +5694,19 @@ describe('MessageList — turn collapse (DOM)', () => {
     mounted.push({ root, container, transcriptRenderMode: 'interactive' });
 
     renderInto(root, [userMsg('u1'), asstMsg('a1')]);
+    const list = container.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    act(() => {
+      list.scrollTop = 100;
+      list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+      list.dispatchEvent(new Event('scroll'));
+    });
     renderInto(root, [userMsg('u1'), asstMsg('a1'), userMsg('u2')]);
     await nextFrame();
 
-    expect(scrollTo).toHaveBeenCalledWith({
-      top: 1200,
-      behavior: 'smooth',
-    });
+    expect(list.scrollTop).toBe(1200);
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it('does not smooth-scroll when initial history already contains a user prompt', () => {
@@ -5902,7 +5938,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     await nextFrame();
 
     scrollHeight = 1800;
-    act(() => render([userMsg('new')]));
+    act(() => render([userMsg('new'), asstMsg('reply')]));
     await nextFrame();
 
     expect(scrollTop).toBe(40);
@@ -6768,7 +6804,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
-  it('smooth-scrolls the first new prompt after an empty render', async () => {
+  it('scrolls immediately to the bottom on the first new prompt after an empty render', async () => {
     const scrollTo = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
@@ -6788,13 +6824,15 @@ describe('MessageList — turn collapse (DOM)', () => {
     mounted.push({ root, container, transcriptRenderMode: 'interactive' });
 
     renderInto(root, []);
+    const list = container.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    list.scrollTop = 0;
     renderInto(root, [userMsg('u1')]);
     await nextFrame();
 
-    expect(scrollTo).toHaveBeenCalledWith({
-      top: 1200,
-      behavior: 'smooth',
-    });
+    expect(list.scrollTop).toBe(1200);
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it('does not smooth-scroll restored history that ends with a user prompt', async () => {

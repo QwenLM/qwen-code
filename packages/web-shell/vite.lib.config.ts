@@ -397,12 +397,20 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/turn-output-snapshot-download.ts',
+      './client/components/artifacts/turn-output-snapshot-download.transcript-stub.ts',
+    ],
+    [
       './client/components/sidebar/archived-sessions-messages.ts',
       './client/components/sidebar/archived-sessions-messages.transcript-stub.ts',
     ],
     [
       './client/components/sidebar/pr-attention-messages.ts',
       './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/daemon-status-controls-messages.ts',
+      './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/daemon-status-messages.ts',

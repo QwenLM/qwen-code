@@ -56,6 +56,7 @@ import type { BridgeExecutionEngine } from './bridgeOptions.js';
 import type {
   DaemonSessionArtifact,
   SessionArtifactInput,
+  SessionArtifactListFilter,
   SessionArtifactMutationResult,
   SessionArtifactsEnvelope,
 } from './sessionArtifacts.js';
@@ -401,6 +402,8 @@ export interface BridgeSpawnRequest {
   /** Optional source-specific identifier. Valid only with `sourceType`. */
   sourceId?: string;
   approvalMode?: ApprovalMode;
+  /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
+  planMode?: boolean;
   /** Worktree isolation metadata, set by the daemon route before spawn. */
   worktree?: {
     slug: string;
@@ -553,6 +556,8 @@ export interface BridgeSession {
   sourceType?: string;
   /** Optional source-specific identifier paired with `sourceType`. */
   sourceId?: string;
+  /** Live or persisted session display title when known at attach/restore time. */
+  displayName?: string;
   /** True iff the source metadata was durably written to the transcript. */
   sourcePersisted?: boolean;
   /**
@@ -568,6 +573,11 @@ export interface BridgeSession {
    * instead of assuming the requested model is live.
    */
   modelApplied?: boolean;
+  /**
+   * Present and true on a fresh spawn (`attached: false`) when `planMode: true`
+   * was requested and applied together with `approvalMode`.
+   */
+  planModeApplied?: boolean;
   /** Present when the session was created with worktree isolation. */
   worktree?: {
     slug: string;
@@ -1042,7 +1052,7 @@ export interface BridgePersistedBranchedSession {
 }
 
 export interface BridgeBranchedSession
-  extends BridgeRestoredSession,
+  extends Omit<BridgeRestoredSession, 'displayName'>,
     BridgePersistedBranchedSession {}
 
 export type BridgeBranchSessionResult =
@@ -2048,6 +2058,30 @@ export interface BridgeTurnStatus {
   originatorClientId?: string;
 }
 
+export type BridgeSessionTitleSuggestionReason =
+  | 'empty_history'
+  | 'no_model'
+  | 'no_client'
+  | 'empty_result'
+  | 'aborted'
+  | 'model_error'
+  | 'transcript_too_large';
+
+export interface BridgeSuggestSessionTitleOptions {
+  /** Authoritative archive state resolved for a cold/persisted session. */
+  archiveState?: 'active' | 'archived';
+  /** Underlying storage session id when standalone storage differs. */
+  storageSessionId?: string;
+  /** Caller cancellation signal (e.g. HTTP client disconnect). */
+  signal?: AbortSignal;
+}
+
+export interface BridgeSessionTitleSuggestionResult {
+  sessionId: string;
+  title: string | null;
+  reason?: BridgeSessionTitleSuggestionReason;
+}
+
 /** A per-turn satisfied/not-satisfied mark bound for telemetry. */
 export interface BridgeSessionFeedbackRequest {
   /** The turn's admitted prompt id — the daemon's per-turn identity. */
@@ -2089,6 +2123,8 @@ export interface BridgeDaemonStatusLimits {
   channelIdleTimeoutMs: number;
   sessionIdleTimeoutMs: number;
   sessionPromptSettledCloseGraceMs: number;
+  /** Per-ACP-child session sharding cap, or `null` when sharding is disabled. */
+  maxSessionsPerChild?: number | null;
 }
 
 export interface BridgeDaemonSessionDiagnostic {
@@ -2140,6 +2176,7 @@ export interface BridgeDaemonStatusSnapshot {
   sessionCount: number;
   pendingPermissionCount: number;
   channelLive: boolean;
+  liveChannelCount?: number;
   /** Present only when at least one ACP channel is currently quarantined. */
   quarantinedChannels?: BridgeChannelQuarantineSnapshot[];
   permissionPolicy: PermissionPolicy;
@@ -2737,6 +2774,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionArtifacts(
     sessionId: string,
     context?: BridgeClientRequestContext,
+    filter?: SessionArtifactListFilter,
   ): Promise<SessionArtifactsEnvelope>;
 
   /**
@@ -2820,6 +2858,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** Includes cold restores and explicit-id spawns before they become live. */
   hasSessionOrPendingRegistration(sessionId: string): boolean;
+
+  /**
+   * Enumerates the same members `hasSessionOrPendingRegistration` answers for,
+   * so housekeeping can exclude a cold restore's auxiliary directories before
+   * the session registers in `byId`. Ids are returned exactly as registered;
+   * the lookup helper additionally folds case, so a caller comparing against
+   * on-disk names must use these raw ids rather than a normalized form.
+   */
+  getLiveAndPendingSessionIds(): string[];
 
   /** Daemon-internal execution location; never populated from client input. */
   getSessionExecutionSnapshot(
@@ -3147,10 +3194,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionStatsStatus(sessionId: string): Promise<ServeSessionStatsStatus>;
 
   /** Read workspace-level hook configuration status. */
-  getWorkspaceHooksStatus(): Promise<ServeWorkspaceHooksStatus>;
+  getWorkspaceHooksStatus(options?: {
+    includeHealth?: boolean;
+  }): Promise<ServeWorkspaceHooksStatus>;
 
   /** Read session-scoped hook status for a live session. */
-  getSessionHooksStatus(sessionId: string): Promise<ServeSessionHooksStatus>;
+  getSessionHooksStatus(
+    sessionId: string,
+    options?: { includeHealth?: boolean },
+  ): Promise<ServeSessionHooksStatus>;
 
   /** Read workspace-level installed extension status. */
   getWorkspaceExtensionsStatus(): Promise<ServeWorkspaceExtensionsStatus>;
@@ -3285,6 +3337,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     context?: BridgeClientRequestContext,
   ): Promise<{ sessionId: string; recap: string | null }>;
+
+  /**
+   * Generate a suggested title for a live or persisted (active/archived)
+   * session without mutating session state. Prefers the fast model and falls
+   * back to the workspace/session main model when unset.
+   */
+  suggestSessionTitle?(
+    sessionId: string,
+    options?: BridgeSuggestSessionTitleOptions,
+    context?: BridgeClientRequestContext,
+  ): Promise<BridgeSessionTitleSuggestionResult>;
 
   /**
    * Ask a live session's Mods for a transcript row the client draws,

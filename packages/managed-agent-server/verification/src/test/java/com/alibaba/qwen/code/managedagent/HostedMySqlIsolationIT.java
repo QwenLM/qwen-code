@@ -33,7 +33,7 @@ class HostedMySqlIsolationIT {
             store.beginOperation("isolation", session, OperationKind.CLOSE, "", "close", "digest");
             store.insertSessionCommand("isolation", "CREATE_SESSION", "turn-session", "digest",
                     "qwen-code", null, null, List.of(Map.of("type", "input_text", "text", "hello")), "digest");
-            assertThat(store.findDeliverableOperations(System.currentTimeMillis(), 100)).hasSize(1);
+            assertThat(store.findDeliverableOperations(100)).hasSize(1);
             assertThat(store.findDispatchable(100)).hasSize(1);
         }
         var history = jdbc.queryForList("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
@@ -75,7 +75,7 @@ class HostedMySqlIsolationIT {
         ManagedSchema.validate(source);
         try (var spring = start()) {
             var store = spring.getBean(ManagedAgentStore.class);
-            assertThat(store.findDeliverableOperations(System.currentTimeMillis(), 100)).isEmpty();
+            assertThat(store.findDeliverableOperations(100)).isEmpty();
             assertThat(store.findDispatchable(100)).isEmpty();
             assertThat(store.findRuntimeRecoveryParked(100)).isEmpty();
             assertThat(store.insertSessionCommand("next-class", "CREATE_SESSION", "create", "digest",

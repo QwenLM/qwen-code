@@ -461,7 +461,10 @@ public class EventTransportMultiNodeGate {
     @Timeout(240)
     public void aShortBrokerOutageNeverReachesTheCommitPath() throws Exception {
         Node a = node("a").start(true);
-        Node b = node("b").start(true);
+        Node b = node("b");
+        // Both dispatchers can load the same resident Harness session across Turns.
+        b.sessionStoreNode = a;
+        b.start(true);
         String session = createSession(a);
         turn(a, session, "MQ3_BEFORE_OUTAGE");
         Map<Node, Integer> journalBefore = baseline("journal-handoff", null, a, b);
@@ -483,15 +486,16 @@ public class EventTransportMultiNodeGate {
     }
 
     /**
-     * §8 broker long outage and flag rollback: with the proxy frozen past the client's own
-     * attempts, a running node keeps serving Turns with both hand-offs bounded; a node restarted
-     * with the flag on refuses to start (its startup probes need the broker), and the same node —
-     * the only one left — restarted with the flag off starts and serves. Once the broker is back,
-     * it restarts with the flag on and carries wakes again.
+     * §8 broker long outage (#14249): with the proxy frozen past the client's
+     * own attempts, a running node keeps serving Turns with both hand-offs
+     * bounded; a node restarted with the flag on during the outage starts
+     * degraded (never refusing startup) and serves Turns as the sole surviving
+     * node. Once the broker returns, that node re-runs the capability probes,
+     * reconnects, subscribes, and carries wakes without another restart.
      */
     @Test
     @Timeout(360)
-    public void aLongBrokerOutageLeavesTheFlagAsTheWayBack() throws Exception {
+    public void aLongBrokerOutageStartsDegradedAndReconnectsWithoutRestart() throws Exception {
         Node a = node("a").start(true);
         String session = createSession(a);
         turn(a, session, "MQ3_BEFORE_LONG_OUTAGE");
@@ -502,14 +506,18 @@ public class EventTransportMultiNodeGate {
         // The surviving node must still own the journal whose failed sends we await.
         assertThat(writerId(session)).isEqualTo(a.bootId);
 
+        long bLogOffsetBeforeOutage;
         try (Frozen proxy = freezeProxy()) {
             turn(a, session, "MQ3_DURING_LONG_OUTAGE");
             assertThat(writerId(session)).isEqualTo(a.bootId);
             b.crashSpring();
-            String refused = b.startSpringExpectingFailure(true, Duration.ofMinutes(4));
-            // Pins MQ3 finding 3 (startup needs the broker): a fix that lets a
-            // node start through an outage inverts this.
-            assertThat(refused).contains("capability probe failed");
+            Path bLog = b.root.resolve("spring.log");
+            bLogOffsetBeforeOutage = Files.exists(bLog) ? Files.size(bLog) : 0L;
+            // #14249: restarting with the flag on while the broker is frozen
+            // starts degraded instead of failing the Spring context.
+            b.startSpring(true);
+            assertThat(readLogFrom(bLog, bLogOffsetBeforeOutage))
+                    .contains("event-transport broker unreachable");
             // The client's own attempts have run out: sends are failing.
             await().atMost(DELIVERY).until(() -> Files.readString(a.root.resolve(
                     "spring.log")).contains("dropped authoritative_journal envelope"));
@@ -527,22 +535,38 @@ public class EventTransportMultiNodeGate {
             assertBounded(since(journalBefore, "journal-handoff", null, a), "journal");
             assertBounded(since(publicBefore, "public-handoff", null, a), "public");
             a.crash();
-            int hooked = hookLines(b);
-            b.startSpring(false);
+            // b — started flag-on during the outage — is now alone and serves
+            // Turns while the proxy is still frozen, with bounded hand-offs.
+            Map<Node, Integer> degradedJournalBefore = baseline("journal-handoff", null, b);
+            Map<Node, Integer> degradedPublicBefore = baseline("public-handoff", null, b);
             String other = createSession(b);
-            turn(b, other, "MQ3_FLAG_OFF_DURING_OUTAGE");
+            long degradedStarted = System.nanoTime();
+            turn(b, other, "MQ3_DEGRADED_NODE_DURING_OUTAGE");
+            assertThat(Duration.ofNanos(System.nanoTime() - degradedStarted))
+                    .as("a Turn on a degraded-start node while the broker is frozen")
+                    .isLessThan(Duration.ofSeconds(30));
             assertThat(writerId(other)).isEqualTo(b.bootId);
-            assertThat(hookLines(b)).as("flag off, the hooked beans do not exist").isEqualTo(hooked);
+            assertBounded(since(degradedJournalBefore, "journal-handoff", null, b), "journal");
+            assertBounded(since(degradedPublicBefore, "public-handoff", null, b), "public");
+            assertThat(readLogFrom(bLog, bLogOffsetBeforeOutage))
+                    .contains("dropped authoritative_journal envelope");
         }
 
-        b.crashSpring();
-        b.startSpring(true);
+        // Proxy resumed: b reconnects, re-probes, subscribes and carries wakes
+        // without another restart.
+        Path bLog = b.root.resolve("spring.log");
+        await().atMost(DELIVERY).until(() ->
+                readLogFrom(bLog, bLogOffsetBeforeOutage)
+                        .contains("event-transport connected to broker"));
         String later = createSession(b);
         turn(b, later, "MQ3_AFTER_LONG_OUTAGE");
         assertThat(writerId(later)).isEqualTo(b.bootId);
         long wake = journalWakes(later).getLast();
-        await().atMost(DELIVERY).untilAsserted(() ->
-                assertThat(sentWakes(later)).contains(wake));
+        await().atMost(DELIVERY).untilAsserted(() -> {
+            assertThat(sentWakes(later)).contains(wake);
+            assertThat(since(Map.of(), "wake", later, b).stream()
+                    .map(line -> line.path("sequence").asLong())).contains(wake);
+        });
         assertThat(since(Map.of(), "journal-handoff", later, b)).isNotEmpty();
     }
 
@@ -1295,22 +1319,6 @@ public class EventTransportMultiNodeGate {
             }
         }
 
-        /** Starts the application and returns the log of a start that fails. */
-        public String startSpringExpectingFailure(boolean transport, Duration within)
-                throws Exception {
-            long offset = Files.exists(root.resolve("spring.log"))
-                    ? Files.size(root.resolve("spring.log")) : 0;
-            launch(transport);
-            Path ready = root.resolve("ready.json");
-            assertThat(spring.waitFor(within.toMillis(), TimeUnit.MILLISECONDS))
-                    .as("%s with the broker down should refuse to start", name).isTrue();
-            assertThat(Files.exists(ready)).isFalse();
-            assertThat(spring.exitValue()).isNotZero();
-            byte[] log = Files.readAllBytes(root.resolve("spring.log"));
-            int from = (int) Math.min(offset, log.length);
-            return new String(log, from, log.length - from, StandardCharsets.UTF_8);
-        }
-
         private void launch(boolean transport) throws Exception {
             // Keep the listener address across a restart.
             if (springPort == 0) {
@@ -1434,6 +1442,15 @@ public class EventTransportMultiNodeGate {
         try (ServerSocket socket = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
             return socket.getLocalPort();
         }
+    }
+
+    private static String readLogFrom(Path log, long offset) throws IOException {
+        if (!Files.exists(log)) {
+            return "";
+        }
+        byte[] bytes = Files.readAllBytes(log);
+        int from = (int) Math.min(offset, bytes.length);
+        return new String(bytes, from, bytes.length - from, StandardCharsets.UTF_8);
     }
 
     private static String tail(Path log) {

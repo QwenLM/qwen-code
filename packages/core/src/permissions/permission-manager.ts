@@ -1268,6 +1268,8 @@ export class PermissionManager {
     'cron_delete',
     'loop_wakeup',
     'create_sub_session',
+    'list_sub_sessions',
+    'wait_sub_sessions',
     'monitor',
     'autofix_pr',
   ]);
