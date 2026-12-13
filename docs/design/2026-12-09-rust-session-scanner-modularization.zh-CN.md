@@ -120,6 +120,12 @@
 
 在上述按平台分节的历史记录之外，当前包含 #20217 的合并保留了上游的用量持久化缓存与增量续扫。crate 仍有 19 个 `.rs` 源文件和 17 个命令；最新原生 Rust 运行在 Linux 上通过 **147** 项、Darwin 上通过 **145** 项。独立导出的 `origin/main` 模块反向对照为零差异，并消费全部五条限定豁免。新增检查将 import、field/variant 属性及 ordinal、单函数 body 绑定到 enclosing scope，即使普通顺序比较被跳过也有效。多行属性的闭合标记不再进入顺序比较；反向输入 containment 除符号链接和祖先包含外，还拒绝硬链接的源文件别名。独立且逐字节相同的副本仍然通过；四个旧实现 scope/alias 变异均在真实模块或 CLI 入口失败。Windows `--tests` 现有七条继承的 warning-as-error 诊断：上述六条加上 #20217 引入的 Windows 专用未使用 `scan_one_usage_file_delta` helper；Windows binary 检查仍单独通过。
 
+## 最新词法作用域跟进
+
+最新的独立审计跟进保留嵌套模块的有序 enclosing chain，覆盖无函数体的 trait 声明与待决函数属性，并防止文档属性豁免连带豁免单函数 scope 变更。outer 块文档与 inner 模块文档现在按 owner/ordinal 建立索引，不再作为无分类注释忽略。带属性的 import 同时保留 gate 与 canonical target；换行 mutable static 保留完整名字；条目标识使用 Unicode `ID_Start`/`ID_Continue`，不会在第一个非 ASCII 字符处静默截断。找不到可分类声明边界的折行 `impl` 头部产生命名的 unsupported-input 错误，而不是解引用空值或产生空的 item 索引。明确枚举的九套脚本通过 **130** 项测试；四个既有 scope/alias 变异和八个新增 scope/文档/标识变异均在真实执行入口失败。
+
+这仍是轻量词法审计，不声称支持全部 Rust 语法。不支持的文档位置与折行 impl 声明会产生明确诊断。这些审计脚本变化不依赖新的 native 或 worker 行为：本次跟进没有改动 native `.rs` 或 vendored helper。
+
 ## 后续工作
 
 - **#19608 阶段二（常驻 Daemon Worker）：** 在上述模块化能力底座之上增量叠加可选的常驻 Worker 模块（`src/worker.rs`），引入分帧 stdio/UDS IPC 与原生内存热缓存/索引驻留，并全程保留一次性 CLI 调用模式作为降级回退。

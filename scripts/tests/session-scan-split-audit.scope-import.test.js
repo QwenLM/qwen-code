@@ -233,6 +233,157 @@ fn caller() -> u8 { helper() }`;
     ]);
   });
 
+  it('binds bodyless trait declarations and pending attributes to their trait', () => {
+    const baseline = `trait A {
+    #[cfg(unix)]
+    fn get(&self) -> u8;
+}
+trait B {
+    #[cfg(windows)]
+    fn get(&self) -> u8;
+}`;
+    const changed = baseline
+      .replaceAll('#[cfg(unix)]', '#[cfg(TEMP)]')
+      .replaceAll('#[cfg(windows)]', '#[cfg(unix)]')
+      .replaceAll('#[cfg(TEMP)]', '#[cfg(windows)]');
+    expect(findings(baseline, baseline, 'json.rs')).toEqual([]);
+    const actual = findings(baseline, changed, 'json.rs');
+    expect(actual).toHaveLength(2);
+    expect(
+      actual.every((finding) => finding.includes('fn get @ json.rs:')),
+    ).toBe(true);
+    expect(actual[0]).toContain('attribute-stack: fn get');
+    const pending = baseline.replaceAll('    fn get', '    fn\n    get');
+    expect(findings(pending, pending, 'json.rs')).toEqual([]);
+    expect(
+      findings(
+        pending,
+        changed.replaceAll('    fn get', '    fn\n    get'),
+        'json.rs',
+      ),
+    ).toHaveLength(2);
+
+    const top = 'trait A {\n    fn get(&self) -> u8;\n}\ntrait B {\n}';
+    const moved = 'trait A {\n}\ntrait B {\n    fn get(&self) -> u8;\n}';
+    expect(findings(top, moved, 'json.rs')).toEqual([
+      'attribute-stack: fn get @ json.rs:4 binds the attributes to a different enclosing scope or ordinal',
+    ]);
+
+    const mixed = `trait A {
+    #[cfg(unix)]
+    fn get(&self) -> u8;
+}
+trait B {
+    #[cfg(windows)]
+    fn get(&self) -> u8;
+}
+struct Impl;
+impl Impl {
+    fn get(&self) -> u8 { 1 }
+}`;
+    const swapped = mixed
+      .replace('#[cfg(unix)]', '#[cfg(TEMP)]')
+      .replace('#[cfg(windows)]', '#[cfg(unix)]')
+      .replace('#[cfg(TEMP)]', '#[cfg(windows)]');
+    expect(findings(mixed, mixed, 'json.rs')).toEqual([]);
+    expect(findings(mixed, swapped, 'json.rs')).toHaveLength(2);
+  });
+
+  it('preserves the order of nested namespace owners', () => {
+    const baseline = `mod a {
+    mod b {
+        struct Row {
+            #[cfg(unix)]
+            value: u8,
+        }
+    }
+}`;
+    const changed = baseline
+      .replace('mod a', 'mod TEMP')
+      .replace('mod b', 'mod a')
+      .replace('mod TEMP', 'mod b');
+    expect(findings(baseline, baseline, 'json.rs')).toEqual([]);
+    const stats = {};
+    expect(
+      audit({
+        monolithLines: baseline.split('\n'),
+        moduleMap: new Map([['json.rs', changed.split('\n')]]),
+        stats,
+      }),
+    ).toHaveLength(1);
+    expect(stats.records).toEqual([
+      expect.objectContaining({
+        kind: 'attribute-stack',
+        key: 'field Row::value',
+        position: '[["#[cfg(unix)]"],"mod b\\nmod a",0]',
+      }),
+    ]);
+  });
+
+  it('indexes wrapped mutable statics and attributed import targets', () => {
+    const original = 'static mut\nCOUNTER: usize = 0;';
+    expect(findings(original, original)).toEqual([]);
+    expect(
+      findings(original, original.replace('COUNTER', 'OTHER'), 'json.rs'),
+    ).toEqual([
+      'line-multiset: missing 1x "COUNTER: usize = 0;"',
+      'attribute-stack: item static COUNTER absent',
+    ]);
+    const imported = 'use std::fs;\nfn a() {}';
+    const gated = '#[cfg(unix)] use std::fs;\nfn a() {}';
+    expect(findings(imported, imported)).toEqual([]);
+    expect(findings(imported, gated, 'json.rs')).toEqual([
+      'attribute-stack: use std::fs @ json.rs:1 differs',
+    ]);
+  });
+
+  it('does not let an attribute exemption hide a singleton scope move', () => {
+    const allow = JSON.parse(
+      fs.readFileSync(
+        new URL(
+          '../session-scan-split-audit.reverse-allow.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    );
+    const oldDocs = [
+      '/// Parses a JSON object key as a borrowed slice when it contains no escapes,',
+      '/// otherwise falls back to allocating.',
+    ];
+    const newDocs = [
+      '/// Parses a JSON object key by delegating to `parse_string`, so it always',
+      '/// allocates and applies the same lone-surrogate rejection.',
+    ];
+    const source = (docs, scoped) => {
+      const declaration = [
+        ...docs.map((line) => `    ${line}`),
+        '    fn parse_key() -> u8 { 1 }',
+      ];
+      return scoped
+        ? `mod tests {\n${declaration.join('\n')}\n}\nfn caller() -> u8 { parse_key() }`
+        : `${docs.join('\n')}\nfn parse_key() -> u8 { 1 }\nfn caller() -> u8 { parse_key() }\nmod tests {\n}`;
+    };
+    const run = (scoped) => {
+      const stats = {};
+      const findings = audit({
+        monolithLines: source(oldDocs, false).split('\n'),
+        moduleMap: new Map([['json.rs', source(newDocs, scoped).split('\n')]]),
+        allow,
+        stats,
+      });
+      return { findings, stats };
+    };
+    const sameScope = run(false);
+    expect(sameScope.findings).toEqual([]);
+    expect(sameScope.stats.used).toHaveLength(3);
+    const moved = run(true);
+    expect(moved.findings).toEqual([
+      expect.stringMatching(/^fn-body: parse_key .*enclosing scope$/),
+    ]);
+    expect(moved.stats.used).toHaveLength(3);
+  });
+
   it('distinguishes an outer doc comment from an ordinary four-slash comment', () => {
     const baseline = '//// section note\nfn a() {}\nfn b() {}';
     const changed = 'fn a() {}\n//// section note\nfn b() {}';

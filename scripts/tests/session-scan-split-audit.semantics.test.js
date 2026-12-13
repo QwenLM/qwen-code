@@ -295,6 +295,48 @@ describe('session-scan split audit semantic ownership', () => {
     expect(findings(baseline, baseline)).toEqual([]);
   });
 
+  it('keeps block and inner documentation attached to their owners', () => {
+    const outer =
+      '/** First contract */\nfn one() {}\n/** Second contract */\nfn two() {}';
+    const changed = outer
+      .replace('First contract', 'TEMP')
+      .replace('Second contract', 'First contract')
+      .replace('TEMP', 'Second contract');
+    expect(findings(outer, outer, 'json.rs')).toEqual([]);
+    expect(findings(outer, changed, 'json.rs')).toEqual([
+      'attribute-stack: fn one @ json.rs:2 differs',
+      'attribute-stack: fn two @ json.rs:4 differs',
+    ]);
+
+    const inner = '//! Contract A\n//! Contract B\nfn one() {}';
+    expect(findings(inner, inner, 'json.rs')).toEqual([]);
+    const reordered = findings(
+      inner,
+      '//! Contract B\n//! Contract A\nfn one() {}',
+      'json.rs',
+    );
+    expect(reordered).toHaveLength(2);
+    expect(reordered.every((finding) => finding.includes('doc <crate>'))).toBe(
+      true,
+    );
+    const innerMultiLine = '/** Outer contract */ fn one() {}';
+    expect(() => findings(innerMultiLine, innerMultiLine)).toThrow(
+      'unsupported code after documentation comment',
+    );
+  });
+
+  it('preserves Unicode function identifiers and fails named wrapped headers', () => {
+    const source = '/// Contract\nfn café() {}';
+    expect(findings(source, source, 'json.rs')).toEqual([]);
+    expect(findings(source, 'fn café() {}', 'json.rs')).toContain(
+      'attribute-stack: fn café @ json.rs:1 differs',
+    );
+    const wrapped = 'impl<\n    T: AsRef<[u8]>\n> A for T {\n}\n';
+    expect(() => findings(wrapped, wrapped)).toThrow(
+      'unsupported wrapped impl header at line 1',
+    );
+  });
+
   it('accepts equivalent recursive use-tree grouping', () => {
     const baseline = [
       'use std::{',
