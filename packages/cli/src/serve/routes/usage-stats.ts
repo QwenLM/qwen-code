@@ -13,10 +13,13 @@
  * a replay of recent transcripts) for sessions, tool calls, changed lines and
  * skills. A
  * day the ledger covers replaces that day's session-record tokens rather than
- * adding to them. The load is read-only (never writes `~/.qwen`).
+ * adding to them. The load never appends to `usage_record.jsonl`, but it may
+ * write disposable per-transcript summaries under
+ * `<runtime>/cache/usage-summary/`.
  *
  * Open GET (no `mutate` gate), consistent with `GET /daemon/status` and
- * `GET /scheduled-tasks`: it exposes only aggregate local usage counts.
+ * `GET /scheduled-tasks`: it exposes only aggregate local usage counts and
+ * mutates no authoritative record.
  *
  * The heavy step — the session history can replay recent transcripts — is
  * cached once (range-independent, and covering the widest heatmap window), so
