@@ -1060,9 +1060,10 @@ class ManagedApprovalChangeTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"true,true", "false,true", "true,false", "false,false"})
+    @CsvSource({"true,true,false", "false,true,false", "true,false,false", "false,false,false",
+            "true,true,true", "false,true,true"})
     void admitsApprovalTighteningOnCleanlyIdleSuspendedSessionAndPersistsAcrossResumption(
-            boolean live, boolean wakeStamped) {
+            boolean live, boolean wakeStamped, boolean wakePending) {
         when(harness.supportsLiveApprovalSelection()).thenReturn(live);
         assertThat(change("actor", "initial-yolo", "yolo", 0).approvalRevision()).isEqualTo(1);
         jdbc.update("UPDATE ma_session SET model_id='qwen-max', model_revision=3"
@@ -1077,7 +1078,7 @@ class ManagedApprovalChangeTest {
                     tenant, session, admitted.turnId());
         }
         String token = "idle-suspend-writer-token-0123456789012";
-        sealCleanIdleSuspension(token, wakeStamped);
+        sealCleanIdleSuspension(token, wakeStamped, wakePending);
         jdbc.update("INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,domain,record_id,revision,"
                 + "record_resource_id,gmt_create,record_kind,state,runtime_state)"
                 + " VALUES (?,'ws',?,'shell','settled-run',1,'res-settled',1,'DOMAIN','settled',NULL)",
@@ -1086,8 +1087,13 @@ class ManagedApprovalChangeTest {
                 + "actor_id,input_json,state) VALUES (?,?,'consumed-1',1,1,'actor','[]','consumed')",
                 tenant, session);
 
-        assertThat(jdbc.queryForObject("SELECT state FROM ma_session_head WHERE tenant_id=? AND session_id=?",
-                String.class, tenant, session)).isEqualTo("SEALED");
+        var sealedHead = jdbc.queryForMap("SELECT * FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                tenant, session);
+        assertThat(sealedHead.get("state")).isEqualTo("SEALED");
+        assertThat(sealedHead.get("activation_phase")).isEqualTo("released");
+        assertThat(sealedHead.get("wake_seal_revision")).isEqualTo(wakeStamped ? 1L : null);
+        assertThat(jdbc.queryForObject("SELECT is_wake_pending FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                Integer.class, tenant, session)).isEqualTo(wakePending ? 1 : 0);
         ManagedAgentStore modelStore = storeWithModel("qwen-max");
         assertCode(() -> transaction().execute(status -> modelStore.changeSessionModel(tenant, "actor", session,
                 "model-while-suspended", "digest-model", "qwen-max", 3, true)), "session_context_busy");
@@ -1113,14 +1119,9 @@ class ManagedApprovalChangeTest {
                 Integer.class, tenant, session)).isEqualTo(2);
         assertThat(jdbc.queryForMap("SELECT model_id, model_revision FROM ma_session WHERE tenant_id=? AND session_id=?",
                 tenant, session)).containsEntry("model_id", "qwen-max").containsEntry("model_revision", 3L);
-        var headAfter = jdbc.queryForMap("SELECT state, activation_phase, wake_seal_revision,"
-                + " wake_seal_parked_prompt_id, wake_seal_parked_approval_revision"
-                + " FROM ma_session_head WHERE tenant_id=? AND session_id=?", tenant, session);
-        assertThat(headAfter.get("state")).isEqualTo("SEALED");
-        assertThat(headAfter.get("activation_phase")).isEqualTo("released");
-        assertThat(headAfter.get("wake_seal_revision")).isEqualTo(wakeStamped ? 1L : null);
-        assertThat(headAfter.get("wake_seal_parked_prompt_id")).isNull();
-        assertThat(headAfter.get("wake_seal_parked_approval_revision")).isNull();
+        // Asserted before acquireWriter, which flips the head back to ACTIVE and clears wake_seal_*.
+        assertThat(jdbc.queryForMap("SELECT * FROM ma_session_head WHERE tenant_id=? AND session_id=?",
+                tenant, session)).isEqualTo(sealedHead);
 
         var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
         var resumed = transaction().execute(status -> privateStore.acquireWriter(tenant, session, token,
@@ -1148,6 +1149,8 @@ class ManagedApprovalChangeTest {
             "unproven-wake,true", "unproven-wake,false",
             "stale-wake-stamp,true", "stale-wake-stamp,false",
             "parked-metadata,true", "parked-metadata,false",
+            "parked-approval-revision,true", "parked-approval-revision,false",
+            "parked-owner,true", "parked-owner,false",
             "open-operation,true", "open-operation,false",
             "pending-session-command,true", "pending-session-command,false",
             "active-turn,true", "active-turn,false",
@@ -1157,7 +1160,8 @@ class ManagedApprovalChangeTest {
             "owed-cleanup,true", "owed-cleanup,false",
             "staged-wake,true", "staged-wake,false",
             "queued-user-message,true", "queued-user-message,false",
-            "recovery-blocked-turn,true", "recovery-blocked-turn,false"})
+            "recovery-blocked-turn,true", "recovery-blocked-turn,false",
+            "closed,true", "closed,false"})
     void refusesApprovalChangeOnUncleanOrUnsettledSealedSession(String shape, boolean live) {
         when(harness.supportsLiveApprovalSelection()).thenReturn(live);
         assertThat(change("actor", "initial-yolo", "yolo", 0).approvalRevision()).isEqualTo(1);
@@ -1185,6 +1189,12 @@ class ManagedApprovalChangeTest {
                     "UPDATE ma_session_head SET wake_seal_parked_prompt_id='other-prompt',"
                             + " wake_seal_parked_until=9999999999999 WHERE tenant_id=? AND session_id=?",
                     tenant, session);
+            case "parked-approval-revision" -> jdbc.update(
+                    "UPDATE ma_session_head SET wake_seal_parked_approval_revision=0"
+                            + " WHERE tenant_id=? AND session_id=?", tenant, session);
+            case "parked-owner" -> jdbc.update(
+                    "UPDATE ma_session_head SET wake_seal_parked_owner='wake'"
+                            + " WHERE tenant_id=? AND session_id=?", tenant, session);
             case "open-operation" -> transaction().execute(status -> LegacyCwdOperations.seed(
                     jdbc, store, tenant, session, "actor", "actor-digest", "cwd", "digest-cwd", "sub", 1));
             case "pending-session-command" -> jdbc.update(
@@ -1253,11 +1263,16 @@ class ManagedApprovalChangeTest {
                 jdbc.update("UPDATE ma_turn SET status='RECOVERY_BLOCKED' WHERE tenant_id=? AND session_id=?",
                         tenant, session);
             }
+            case "closed" -> jdbc.update(
+                    "UPDATE ma_session SET status='CLOSED' WHERE tenant_id=? AND session_id=?", tenant, session);
             default -> throw new IllegalArgumentException(shape);
         }
 
-        String expected = !live && (shape.equals("active-turn") || shape.equals("decidable-action"))
-                ? "turn_active" : "session_context_busy";
+        // A CLOSED Session is refused by the unconditional status guard in
+        // requirePolicyChange, which runs before the relaxed sealed-head check.
+        String expected = shape.equals("closed") ? "session_state_conflict"
+                : !live && (shape.equals("active-turn") || shape.equals("decidable-action"))
+                        ? "turn_active" : "session_context_busy";
         assertCode(() -> change("actor", "refused-" + shape, "default", 1), expected);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE tenant_id=?"
                 + " AND operation='SET_APPROVAL'", Integer.class, tenant)).isEqualTo(1);
@@ -1285,13 +1300,17 @@ class ManagedApprovalChangeTest {
     }
 
     private void sealCleanIdleSuspension(String token, boolean wakeStamped) {
+        sealCleanIdleSuspension(token, wakeStamped, false);
+    }
+
+    private void sealCleanIdleSuspension(String token, boolean wakeStamped, boolean wakePending) {
         var privateStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);
         var grant = transaction().execute(status -> privateStore.acquireWriter(tenant, session, token,
                 new AcquireWriterRequest("ws", "writer-1", 60_000L)));
         jdbc.update("UPDATE ma_session_head SET journal_revision=1, wake_head_revision=1,"
                 + " activation_phase='released', activation_head_revision=1, is_wake_pending=0"
                 + " WHERE tenant_id=? AND session_id=?", tenant, session);
-        WakeStamp wake = wakeStamped ? new WakeStamp(1, false, 0, false, null) : null;
+        WakeStamp wake = wakeStamped ? new WakeStamp(1, wakePending, 0, false, null) : null;
         transaction().execute(status -> privateStore.sealWriter(tenant, session, token,
                 new SealWriterRequest("ws", "writer-1", grant.writerGeneration(), wake)));
     }

@@ -101,7 +101,8 @@ When `IdleSuspendedApprovalAdmission.matches(...)` returns `true`,
 `requirePublicChildImmutable`, `WorkspaceMigrationAdmission.requireOpenForAdmission`,
 `requireSessionStatus(ACTIVE)`, `requireCwdChangeRegistryFacts`, open-operation
 checks, and the `ma_turn` `RECOVERY_BLOCKED`/`CANCELLING` guard, relaxing only
-the head `state <> 'ACTIVE'` arm while keeping `recovery_status <> 'READY'`.
+the head `state <> 'ACTIVE'` arm through its `sealedHeadAdmitted` parameter
+while keeping `recovery_status <> 'READY'`.
 
 ## 4. Interaction with `wake_seal_parked_*` and `activation_phase`
 
@@ -191,27 +192,39 @@ edges.
 
 - Focused H2 Spring Boot regression tests in `ManagedApprovalChangeTest`:
   1. Clean wake-stamped idle suspension (`wake_seal_revision = journal_revision`)
-     after two settled turns: saving `default` from `yolo` succeeds for both
-     `liveSupported = true` and `liveSupported = false`, increments
+     after two settled turns, sealed both with `is_wake_pending = 0` and with
+     the wake-dispatch-enabled `is_wake_pending = 1` stamp that makes
+     `sealStamped` the deciding disjunct: saving `default` from `yolo` succeeds
+     for both `liveSupported = true` and `liveSupported = false`, increments
      `approval_revision`, preserves `model_id` / `model_revision`, leaves
      `ma_session_head` sealed and untouched, replays idempotently, and survives
      resumption (`acquireWriter` + authoritative readback + next Turn approval
-     snapshot).
+     snapshot). "Untouched" is a whole-row snapshot taken before the admitted
+     change and compared before resumption, because `acquireWriter` flips the
+     head back to `ACTIVE` and clears `wake_seal_*`.
   2. Clean wake-proven idle suspension (`wake_seal_revision IS NULL`,
      `is_wake_pending = 0`, `wake_head_revision = journal_revision`): saving
      `default` succeeds with the same invariants.
   3. Existing authorization (`session_operation_forbidden`, `session_not_found`),
      stale revision (`approval_selection_conflict`), and closed-Session
      (`session_state_conflict`) refusals still hold on an idle-suspended Session.
-  4. Every fail-closed refusal shape on a `SEALED` head still throws
-     `session_context_busy` with zero receipts and unchanged approval selection:
-     unreleased activation (`activation_phase = 'active'`), lagging activation
-     projection, non-`READY` recovery status, `wake_seal_background = 1`,
-     unproven pending wake (`is_wake_pending = 1` with null/stale stamp),
-     mismatched Action-parked certificate, retained runtime session, open
+     The closed-Session row seals the head first, so it pins sealed head ×
+     `CLOSED`. That refusal comes from the unconditional
+     `requireSessionStatus(session.status(), "ACTIVE")` guard, which runs before
+     the relaxed head check, not from the admission predicate.
+  4. Every fail-closed refusal shape on a `SEALED` head writes zero receipts and
+     leaves the approval selection unchanged. Each of these throws
+     `session_context_busy`: unreleased activation (`activation_phase = 'active'`),
+     lagging activation projection, non-`READY` recovery status,
+     `wake_seal_background = 1`, unproven pending wake (`is_wake_pending = 1`
+     with null/stale stamp), each of the four `wake_seal_parked_*` columns on its
+     own, mismatched Action-parked certificate, retained runtime session, open
      operation, live domain `runtime_state`, `REFERENCED` `HOSTED_CLEANUP`,
      wake-worthy `ma_runtime_stage` row, queued `ma_user_message`, and
-     `RECOVERY_BLOCKED` Turn.
+     `RECOVERY_BLOCKED` Turn. Two shapes answer differently, and correctly: an
+     active Turn or a decidable Action with `liveSupported = false` throws the
+     pre-existing `turn_active` barrier in `requirePolicyChange`, which runs
+     before the head-settlement query.
   5. `changeSessionModel` on a cleanly idle-suspended Session remains refused
      (out of scope).
 - Architecture and style gates: `ClassSizeRatchetTest`,
@@ -229,6 +242,9 @@ edges.
   next admitted Turn's approval snapshot, reflects the saved mode and revision.
 - Every unsettled, uncertified, recovery-blocked, background-held, or
   mismatched Action-parked sealed head remains fail-closed with
-  `409 session_context_busy` and writes no receipt.
+  `409 session_context_busy` and writes no receipt, except where an earlier
+  unconditional guard answers first: `session_state_conflict` for a non-`ACTIVE`
+  Session, and `turn_active` for an active Turn or decidable Action when live
+  approval selection is unsupported.
 - `ClassSizeRatchetTest`, `ManagedStoreDecompositionTest`, `ManagedApprovalChangeTest`,
   and Checkstyle pass with zero violations.

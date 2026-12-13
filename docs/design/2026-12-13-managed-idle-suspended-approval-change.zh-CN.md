@@ -72,7 +72,7 @@ activation（`activation_phase = 'released'`）并 seal 自己的 journal writer
    - 不存在指向 `REFERENCED` 状态 `ma_resource` 的 `owner_kind = 'HOSTED_CLEANUP'` `ma_resource_ref`
    - 不存在状态为 `('queued', 'claimed', 'recovery_blocked')` 的 `ma_user_message`
 
-当 `IdleSuspendedApprovalAdmission.matches(...)` 返回 `true` 时，`requirePolicyChange` 仍会完整执行所有共享前置检查：`requirePublicChildImmutable`、`WorkspaceMigrationAdmission.requireOpenForAdmission`、`requireSessionStatus(ACTIVE)`、`requireCwdChangeRegistryFacts`、未完成 operation 检查以及 `ma_turn` 的 `RECOVERY_BLOCKED`/`CANCELLING` 保护，仅放宽 head 的 `state <> 'ACTIVE'` 条件，继续保留 `recovery_status <> 'READY'` 拒绝。
+当 `IdleSuspendedApprovalAdmission.matches(...)` 返回 `true` 时，`requirePolicyChange` 仍会完整执行所有共享前置检查：`requirePublicChildImmutable`、`WorkspaceMigrationAdmission.requireOpenForAdmission`、`requireSessionStatus(ACTIVE)`、`requireCwdChangeRegistryFacts`、未完成 operation 检查以及 `ma_turn` 的 `RECOVERY_BLOCKED`/`CANCELLING` 保护，仅通过其 `sealedHeadAdmitted` 参数放宽 head 的 `state <> 'ACTIVE'` 条件，继续保留 `recovery_status <> 'READY'` 拒绝。
 
 ## 4. 与 `wake_seal_parked_*` 及 `activation_phase` 的交互
 
@@ -108,10 +108,10 @@ activation（`activation_phase = 'released'`）并 seal 自己的 journal writer
 ### 验证计划
 
 - 在 `ManagedApprovalChangeTest` 中新增针对性 H2 Spring Boot 回归测试：
-  1. 两次 Turn 结算后的 wake-stamped 干净空闲挂起（`wake_seal_revision = journal_revision`）：在 `liveSupported = true` 与 `liveSupported = false` 下从 `yolo` 切回 `default` 均成功，递增 `approval_revision`，保持 `model_id` / `model_revision` 不变，保持 `ma_session_head` 为 `SEALED` 且不被改动，支持幂等重放，并在恢复后（`acquireWriter` + 权威回读 + 下一轮 Turn 审批快照）保持生效。
+  1. 两次 Turn 结算后的 wake-stamped 干净空闲挂起（`wake_seal_revision = journal_revision`），分别覆盖 `is_wake_pending = 0` 与 wake-dispatch 开启时 `is_wake_pending = 1` 的盖章形态（后者使 `sealStamped` 成为决定性析取）：在 `liveSupported = true` 与 `liveSupported = false` 下从 `yolo` 切回 `default` 均成功，递增 `approval_revision`，保持 `model_id` / `model_revision` 不变，保持 `ma_session_head` 为 `SEALED` 且不被改动，支持幂等重放，并在恢复后（`acquireWriter` + 权威回读 + 下一轮 Turn 审批快照）保持生效。其中“不被改动”是在准入改动之前对整行做快照、并在恢复步骤之前完成比对，因为 `acquireWriter` 会把 head 置回 `ACTIVE` 并清空 `wake_seal_*`。
   2. wake-proven 干净空闲挂起（`wake_seal_revision IS NULL`、`is_wake_pending = 0`、`wake_head_revision = journal_revision`）：切回 `default` 同样满足上述不变量。
-  3. 空闲挂起态下仍保持现有鉴权（`session_operation_forbidden`、`session_not_found`）、过期 revision（`approval_selection_conflict`）与已关闭 Session（`session_state_conflict`）拒绝行为。
-  4. `SEALED` head 的所有 fail-closed 拒绝形态均返回 `session_context_busy`、不写回执且不改变审批配置：未释放 activation（`activation_phase = 'active'`）、滞后的 activation 投影、非 `READY` 的 recovery 状态、`wake_seal_background = 1`、未证明的 pending wake（`is_wake_pending = 1` 且 stamp 为空或过期）、不匹配的 Action 停靠证书、未释放 runtime Session、未完成 operation、活跃 domain `runtime_state`、`REFERENCED` `HOSTED_CLEANUP`、待唤醒 `ma_runtime_stage` 行、排队中的 `ma_user_message`，以及 `RECOVERY_BLOCKED` Turn。
+  3. 空闲挂起态下仍保持现有鉴权（`session_operation_forbidden`、`session_not_found`）、过期 revision（`approval_selection_conflict`）与已关闭 Session（`session_state_conflict`）拒绝行为。已关闭 Session 的形态会先 seal head，因此钉住了 sealed head × `CLOSED`；该拒绝来自无条件执行的 `requireSessionStatus(session.status(), "ACTIVE")` 守卫（它在放宽后的 head 检查之前运行），而不是来自准入谓词。
+  4. `SEALED` head 的所有 fail-closed 拒绝形态均不写回执且不改变审批配置。以下形态均返回 `session_context_busy`：未释放 activation（`activation_phase = 'active'`）、滞后的 activation 投影、非 `READY` 的 recovery 状态、`wake_seal_background = 1`、未证明的 pending wake（`is_wake_pending = 1` 且 stamp 为空或过期）、四个 `wake_seal_parked_*` 列各自单独存在、不匹配的 Action 停靠证书、未释放 runtime Session、未完成 operation、活跃 domain `runtime_state`、`REFERENCED` `HOSTED_CLEANUP`、待唤醒 `ma_runtime_stage` 行、排队中的 `ma_user_message`，以及 `RECOVERY_BLOCKED` Turn。有两种形态返回不同且正确的错误码：当 `liveSupported = false` 时，活跃 Turn 或可决策 Action 返回既有的 `turn_active` 屏障，该检查在 head 结算查询之前执行。
   5. 干净空闲挂起态下的 `changeSessionModel` 仍被拒绝（不在本次范围内）。
 - 架构与代码风格门禁：`ClassSizeRatchetTest`、`ManagedStoreDecompositionTest`、`checkstyle:check`。
 - CI 门禁：完整的 `packages/managed-agent-server` 单测/H2、SpotBugs 及 MySQL 8.4 profile。
@@ -120,5 +120,5 @@ activation（`activation_phase = 'released'`）并 seal 自己的 journal writer
 
 - 在干净空闲挂起的 Session 上，已授权的 `default`（请求审批）切换无需先发送 prompt 即可保存成功，不启动 Turn，且不改变 `model_id`、`model_revision` 或历史对话。
 - 恢复前后的权威回读以及下一轮已受理 Turn 的审批快照均体现保存后的审批模式与 revision。
-- 所有未结算、未认证、recovery 阻塞、后台持有或不匹配 Action 停靠的 sealed head 均保持 fail-closed，返回 `409 session_context_busy` 且不写回执。
+- 所有未结算、未认证、recovery 阻塞、后台持有或不匹配 Action 停靠的 sealed head 均保持 fail-closed，返回 `409 session_context_busy` 且不写回执；但更早执行的无条件守卫优先返回时除外：非 `ACTIVE` 的 Session 返回 `session_state_conflict`，以及在不支持实时审批选择时，活跃 Turn 或可决策 Action 返回 `turn_active`。
 - `ClassSizeRatchetTest`、`ManagedStoreDecompositionTest`、`ManagedApprovalChangeTest` 与 Checkstyle 全部零违规通过。
