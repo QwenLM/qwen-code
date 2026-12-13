@@ -52,6 +52,14 @@ const secondaryState = {
   sessions: [waitingSession] as DaemonSessionSummary[],
 };
 
+// Pinned copies are never polled; the compatibility root is the polled source.
+// The call site must consult the polled root ahead of the pins so a stale pin
+// cannot decide the dot for an identity the root carries fresher.
+const fallbackState = {
+  pinned: [] as DaemonSessionSummary[],
+  compat: [] as DaemonSessionSummary[],
+};
+
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   DAEMON_APPROVAL_MODES,
   useConnection: () => mocks.connection,
@@ -96,12 +104,12 @@ vi.mock('./use-sidebar-secondary-catalogs', () => ({
     secondaryActiveSnapshots: secondaryState.snapshots,
     secondaryActiveSessions: secondaryState.sessions,
     secondaryPinnedSnapshots: [],
-    secondaryPinnedSessions: [],
+    secondaryPinnedSessions: fallbackState.pinned,
   }),
 }));
 
 vi.mock('./use-closed-activity-attention', () => ({
-  useClosedActivityAttention: () => [],
+  useClosedActivityAttention: () => fallbackState.compat,
 }));
 
 const { I18nProvider } = await import('../../i18n');
@@ -158,6 +166,8 @@ beforeEach(() => {
     },
   ];
   secondaryState.sessions = [waitingSession];
+  fallbackState.pinned = [];
+  fallbackState.compat = [];
 });
 
 afterEach(() => {
@@ -195,6 +205,32 @@ describe('WebShellSidebar closed-Activity freshness boundary at a hidden mount',
         page: { sessions: [waitingSession] },
       },
     ];
+    renderSidebar(false);
+    await flushSidebar();
+    expect(dotPresent()).toBe(true);
+  });
+
+  it('R8-2: the polled compatibility root outranks a stale pinned copy for the same identity', async () => {
+    // No retained secondary contribution; the dot must come from the fallback.
+    secondaryState.snapshots = [];
+    secondaryState.sessions = [];
+    const resolvedTwin = makeSession('secondary-waiting', {
+      workspaceCwd: '/tmp/project',
+      isWaitingForPermission: false,
+    });
+    // A stale pinned copy still says waiting; the polled root reports resolved.
+    fallbackState.pinned = [waitingSession];
+    fallbackState.compat = [resolvedTwin];
+    renderSidebar(true);
+    await flushSidebar();
+    renderSidebar(false);
+    await flushSidebar();
+    expect(dotPresent()).toBe(false);
+
+    // Reverse: the pinned copy is resolved but the polled root says waiting —
+    // the fresher polled root must light the bell.
+    fallbackState.pinned = [resolvedTwin];
+    fallbackState.compat = [waitingSession];
     renderSidebar(false);
     await flushSidebar();
     expect(dotPresent()).toBe(true);

@@ -9795,11 +9795,12 @@ export function WebShellSidebar({
                               sessions,
                               secondaryActiveSnapshots,
                               visibleSince: attentionVisibleSinceRef.current,
-                              attentionFallbackSessions:
-                                primaryPinnedSessions.concat(
-                                  secondaryPinnedSessions,
-                                  activity.attentionFallbackSessions ?? [],
-                                ),
+                              attentionFallbackSessions: (
+                                activity.attentionFallbackSessions ?? []
+                              ).concat(
+                                primaryPinnedSessions,
+                                secondaryPinnedSessions,
+                              ),
                               allowedWorkspaceCwds: liveStateWorkspaceCwdSet,
                               preferences: activityPreferences,
                               completedUnreadIds,
