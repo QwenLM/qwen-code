@@ -2064,6 +2064,8 @@ test('iPad touch composer shares the single editing row with workspace and git w
   await expect(chevron).toHaveCSS('width', '9px');
   await expect(chevron).toHaveCSS('height', '9px');
   await expect(expand.locator('svg')).toHaveCSS('width', '18px');
+  await page.locator(COMPOSER_TEXTAREA).tap();
+  await expect(caretUp).toBeVisible();
   const workspaceBox = (await workspace.boundingBox())!;
   const branchBox = (await branch.boundingBox())!;
   const caretUpBox = (await caretUp.boundingBox())!;
@@ -2113,6 +2115,12 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
 
   for (const width of [528, 390]) {
     await page.setViewportSize({ width, height: 844 });
+    await expect(
+      page.locator('[data-web-shell-mobile-editing-actions]'),
+    ).toHaveAttribute(
+      'data-mobile-layout',
+      width === 528 ? 'medium' : 'narrow',
+    );
     await expect(newBranchInput).toBeVisible();
     await expect(newBranchInput).toHaveValue('feature/preserved-across-tier');
   }
@@ -2121,6 +2129,9 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await expect(newBranchInput).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-branch-picker-sheet]'),
+  ).toHaveCount(0);
   await branchChip.tap();
   await expect(page.getByRole('button', { name: 'New Branch…' })).toBeVisible();
   await expect(newBranchInput).toHaveCount(0);
