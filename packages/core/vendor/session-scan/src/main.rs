@@ -23,6 +23,7 @@ mod prune;
 mod search;
 mod search_text;
 mod sha256;
+mod transcript_select;
 mod turn_projection;
 mod usage;
 mod verify_prefix;
@@ -66,7 +67,7 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|dir-fingerprint|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|worker|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|dir-fingerprint|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|select-restore|select-transcript-page|worker|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -96,6 +97,20 @@ fn main() {
         if let Err(e) = cmd_worker(explicit_threads, SOURCE_SHA256) {
             eprintln!("qwen-session-scan: {}", e);
             std::process::exit(1);
+        }
+        return;
+    }
+    if subcmd == "select-restore" {
+        if let Err((code, msg)) = transcript_select::run_select_restore(&args[2..]) {
+            eprintln!("qwen-session-scan: {}", msg);
+            std::process::exit(code);
+        }
+        return;
+    }
+    if subcmd == "select-transcript-page" {
+        if let Err((code, msg)) = transcript_select::run_select_transcript_page(&args[2..]) {
+            eprintln!("qwen-session-scan: {}", msg);
+            std::process::exit(code);
         }
         return;
     }
