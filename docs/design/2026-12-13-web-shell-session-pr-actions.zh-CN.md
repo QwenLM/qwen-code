@@ -2,7 +2,7 @@
 
 [English](2026-12-13-web-shell-session-pr-actions.md) | [简体中文](2026-12-13-web-shell-session-pr-actions.zh-CN.md)
 
-状态：实现中（2026-12-13）。
+状态：已实现（2026-12-13）。
 
 ## 问题与现状
 

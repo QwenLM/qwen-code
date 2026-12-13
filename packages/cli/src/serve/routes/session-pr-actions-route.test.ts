@@ -528,6 +528,12 @@ describe('session-pr-actions-route', () => {
       )
       .send({ message: 'Stale', repo: 'other/repo' });
     expect(extraKey.status).toBe(400);
+
+    const arrayBody = await request(app)
+      .post(`/workspaces/${ws}/session/${sessionId}/prs/42/update-branch`)
+      .send([]);
+    expect(arrayBody.status).toBe(400);
+    expect(arrayBody.body.code).toBe('invalid_pr_action');
     expect(dismissReview).not.toHaveBeenCalled();
   });
 });

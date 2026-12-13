@@ -222,7 +222,7 @@ function SessionPrHeaderStatusWithWorkspace({
   workspace,
   ...props
 }: SessionPrHeaderStatusProps & { workspace: DaemonWorkspaceContextValue }) {
-  const catalogController = useSessionCatalogController(workspace.client);
+  const { refreshWorkspace } = useSessionCatalogController(workspace.client);
   const { session, standalone = false, onOpen } = props;
   const scope = useMemo(
     () =>
@@ -256,18 +256,18 @@ function SessionPrHeaderStatusWithWorkspace({
           features?.includes(SESSION_PR_REFRESH_FEATURE) === true,
         standalone,
         refreshWorkspace: async (cwd) => {
-          catalogController.refreshWorkspace(cwd);
+          refreshWorkspace(cwd);
           onOpen();
         },
       },
       session.sessionId,
     );
   }, [
-    catalogController,
     derivedReadOnly,
     features,
     onOpen,
     props.onRefreshPr,
+    refreshWorkspace,
     scope,
     session.sessionId,
     standalone,
@@ -284,18 +284,18 @@ function SessionPrHeaderStatusWithWorkspace({
           features?.includes(SESSION_PR_ACTIONS_FEATURE) === true,
         standalone,
         refreshWorkspace: async (cwd) => {
-          catalogController.refreshWorkspace(cwd);
+          refreshWorkspace(cwd);
           onOpen();
         },
       },
       session.sessionId,
     );
   }, [
-    catalogController,
     derivedReadOnly,
     features,
     onOpen,
     props.prActions,
+    refreshWorkspace,
     scope,
     session.sessionId,
     standalone,

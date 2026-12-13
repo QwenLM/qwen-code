@@ -2,7 +2,7 @@
 
 [English](2026-12-13-web-shell-session-pr-actions.md) | [简体中文](2026-12-13-web-shell-session-pr-actions.zh-CN.md)
 
-Status: In progress (2026-12-13).
+Status: Implemented (2026-12-13).
 
 ## Problem and Current State
 

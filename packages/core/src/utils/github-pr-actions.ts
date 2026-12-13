@@ -480,6 +480,12 @@ function parseBlockingReviewsResponse(
     if (firstError && isGitHubRateLimitMessage(firstError)) {
       return { kind: 'error', reason: 'rate_limited', message: firstError };
     }
+    if (
+      firstError &&
+      /forbidden|resource not accessible|insufficient/i.test(firstError)
+    ) {
+      return { kind: 'error', reason: 'forbidden', message: firstError };
+    }
     if (firstError && /could not resolve|not found/i.test(firstError)) {
       return { kind: 'error', reason: 'not_found', message: firstError };
     }
@@ -544,7 +550,10 @@ function parseBlockingReviewsResponse(
         : undefined;
     const rawBody =
       typeof node.body === 'string'
-        ? sanitizeBoundedText(node.body, REVIEW_BODY_EXCERPT_MAX)
+        ? sanitizeBoundedText(
+            node.body.replace(/\s+/g, ' '),
+            REVIEW_BODY_EXCERPT_MAX,
+          )
         : '';
     reviews.push({
       id,

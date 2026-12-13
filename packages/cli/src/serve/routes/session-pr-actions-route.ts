@@ -177,7 +177,6 @@ async function resolveBoundGitHubPrForAction(
   sessionId: string,
   prNumber: number,
   options: {
-    allowTerminal: boolean;
     isAllowedHost: typeof isAllowedPrSelectorHost;
   },
 ): Promise<ResolveBoundPrOutcome> {
@@ -262,10 +261,7 @@ async function resolveBoundGitHubPrForAction(
       },
     };
   }
-  if (
-    !options.allowTerminal &&
-    (binding.state === 'merged' || binding.state === 'closed')
-  ) {
+  if (binding.state === 'merged' || binding.state === 'closed') {
     return {
       kind: 'error',
       error: {
@@ -341,6 +337,18 @@ export function registerSessionPrActionsRoutes(
       const prNumber = parsePrNumberParam(req, res);
       if (prNumber === null) return;
 
+      if (
+        req.body !== undefined &&
+        (typeof req.body !== 'object' ||
+          req.body === null ||
+          Array.isArray(req.body))
+      ) {
+        res.status(400).json({
+          error: 'Request body must be a JSON object',
+          code: 'invalid_pr_action',
+        });
+        return;
+      }
       const body = safeBody(req);
       const keys = Object.keys(body);
       const unknownKey = keys.find((k) => k !== 'expectedHeadSha');
@@ -371,7 +379,7 @@ export function registerSessionPrActionsRoutes(
           runtime,
           sessionId,
           prNumber,
-          { allowTerminal: false, isAllowedHost },
+          { isAllowedHost },
         );
         if (resolved.kind === 'error') {
           sendActionError(res, resolved.error);
@@ -448,7 +456,7 @@ export function registerSessionPrActionsRoutes(
           runtime,
           sessionId,
           prNumber,
-          { allowTerminal: false, isAllowedHost },
+          { isAllowedHost },
         );
         if (resolved.kind === 'error') {
           sendActionError(res, resolved.error);
@@ -523,6 +531,18 @@ export function registerSessionPrActionsRoutes(
         return;
       }
 
+      if (
+        req.body !== undefined &&
+        (typeof req.body !== 'object' ||
+          req.body === null ||
+          Array.isArray(req.body))
+      ) {
+        res.status(400).json({
+          error: 'Request body must be a JSON object',
+          code: 'invalid_pr_action',
+        });
+        return;
+      }
       const body = safeBody(req);
       const keys = Object.keys(body);
       const unknownKey = keys.find((k) => k !== 'message');
@@ -550,7 +570,7 @@ export function registerSessionPrActionsRoutes(
           runtime,
           sessionId,
           prNumber,
-          { allowTerminal: false, isAllowedHost },
+          { isAllowedHost },
         );
         if (resolved.kind === 'error') {
           sendActionError(res, resolved.error);

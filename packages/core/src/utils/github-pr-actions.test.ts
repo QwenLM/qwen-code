@@ -291,7 +291,7 @@ describe('github-pr-actions', () => {
                       fullDatabaseId: '6311345502',
                       state: 'CHANGES_REQUESTED',
                       submittedAt: '2026-12-13T08:00:00Z',
-                      body: 'Please fix lint\u0007',
+                      body: 'Please fix\nlint\u0007',
                       author: { login: 'bot-reviewer' },
                       commit: { oid: 'a'.repeat(40) },
                     },
@@ -346,7 +346,7 @@ describe('github-pr-actions', () => {
       });
     });
 
-    it('returns not_found when pullRequest is null', async () => {
+    it('returns not_found when pullRequest is null and forbidden on GraphQL permission error', async () => {
       mockExecOnce({
         stdout: JSON.stringify({
           data: { repository: { pullRequest: null } },
@@ -357,6 +357,21 @@ describe('github-pr-actions', () => {
         tmpDir,
       );
       expect(res).toMatchObject({ kind: 'error', reason: 'not_found' });
+
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: { repository: null },
+          errors: [{ message: 'Resource not accessible by integration' }],
+        }),
+      });
+      const forbiddenRes = await fetchGitHubPullRequestBlockingReviews(
+        'https://github.com/o/r/pull/999',
+        tmpDir,
+      );
+      expect(forbiddenRes).toMatchObject({
+        kind: 'error',
+        reason: 'forbidden',
+      });
     });
   });
 
