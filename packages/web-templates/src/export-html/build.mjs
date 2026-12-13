@@ -158,7 +158,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_089;
+// The same-origin image proxy (#20302) rewrites remote Markdown image srcs in
+// MarkdownImage and stamps data-markdown-image-src so selection copy keeps the
+// original URL. Both live in the transcript-reachable Markdown component: the
+// Build lane measures 2,197,914 JS bytes on head 1a650f91c0 against 2,197,802 on
+// its main parent 20246cb2cd (+112), with CSS unchanged at 1,953,285; a local
+// Node 22.23.3 build of the same head measures the identical 2,197,914. The
+// copy-fidelity turndown rule sits in selectionClipboard, which the document
+// entry does not pull (0 bytes). The forbidden-input guard passes and the
+// third-party input mix is unchanged. Main sits exactly at the old ceiling, so
+// re-track to the lane figure, preserving the 713 / 1,713 byte margins.
+// The merged tree (main ba3361ad38, #20132) re-measures the same 2,197,914 JS
+// bytes: the Usage & Time panel is not transcript-reachable, so its growth lands
+// in the separate CSS (1,954,320), not this budget.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_914;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
