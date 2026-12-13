@@ -4,11 +4,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDaemonTurnNavigationStore } from '../daemon/session/turn-navigation-store';
 import { GlobalTurnNavigation } from './GlobalTurnNavigation';
+import { TurnOutline } from './TurnOutline';
 
 vi.mock('../i18n', () => ({
   useI18n: () => ({
-    t: (key: string, values?: { index: number }) =>
-      values ? `Turn ${values.index}` : key,
+    language: 'en-US',
+    t: (key: string, values?: { index?: number; count?: number }) =>
+      values?.count
+        ? `${values.count} turns`
+        : values
+          ? `Turn ${values.index}`
+          : key,
   }),
 }));
 let root: Root;
@@ -67,6 +73,113 @@ async function setup(count = 5000, cachedTail = true) {
   );
   return { load, select, state, store };
 }
+
+it('shows a single total and groups prompts by local calendar day', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 2, 9, 0, 15));
+    const { state, store, select } = await setup(5);
+    const page = state.indexPages.get(0)!;
+    const dates = [
+      new Date(2025, 11, 31),
+      new Date(2026, 0, 1),
+      new Date(2026, 2, 8, 23),
+      new Date(),
+      new Date(),
+    ];
+    page.turns.forEach((turn, index) =>
+      Object.assign(turn, { timestamp: dates[index].toISOString() }),
+    );
+    await act(async () =>
+      root.render(
+        <TurnOutline store={store} state={state} onSelect={select} />,
+      ),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-turn-outline-trigger]')!
+        .click(),
+    );
+    const outline = document.querySelector('[data-turn-outline]')!;
+    expect(outline.textContent).toContain('5 turns');
+    expect(
+      Array.from(outline.querySelectorAll('li > div'), (el) => el.textContent),
+    ).toEqual([
+      'activity.today',
+      'activity.yesterday',
+      'Jan 1',
+      'Dec 31, 2025',
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('opens at the current page and selects a provisional turn by ordinal', async () => {
+  const { state, store, select, load } = await setup(30);
+  await act(async () =>
+    root.render(
+      <TurnOutline
+        store={store}
+        current={29}
+        readCurrent={() => 2}
+        onSelect={select}
+        state={{
+          ...state,
+          effectiveTurnCount: 31,
+          provisionalTurns: [
+            { promptId: 'p', provisionalId: 'temp', label: 'New prompt' },
+          ],
+        }}
+      />,
+    ),
+  );
+  const click = async (selector: string) =>
+    act(async () =>
+      document.querySelector<HTMLButtonElement>(selector)!.click(),
+    );
+  await click('[data-turn-outline-trigger]');
+  expect(
+    document
+      .querySelector('[data-outline-ordinal="2"]')
+      ?.getAttribute('aria-current'),
+  ).toBe('location');
+  expect(document.querySelector('[data-turn-outline]')?.textContent).toContain(
+    '1–6 / 31',
+  );
+  expect(document.querySelectorAll('[data-outline-ordinal]')).toHaveLength(6);
+  await click('[aria-label="common.previous"]');
+  expect(document.querySelectorAll('[data-outline-ordinal]')).toHaveLength(25);
+  expect(
+    document.querySelector('[data-outline-ordinal]')?.textContent,
+  ).toContain('New prompt');
+  await click('[data-outline-ordinal="30"]');
+  expect(select).toHaveBeenCalledWith(30);
+  expect(document.querySelector('[data-turn-outline]')).toBeNull();
+  expect(load).not.toHaveBeenCalled();
+});
+
+it('loads only the missing outline page and retries on demand', async () => {
+  const { state, store, select, load } = await setup(5000);
+  load.mockRejectedValue(new Error('offline'));
+  await act(async () =>
+    root.render(
+      <TurnOutline store={store} current={1} onSelect={select} state={state} />,
+    ),
+  );
+  expect(load).not.toHaveBeenCalled();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[data-turn-outline-trigger]')!
+      .click(),
+  );
+  expect(load.mock.calls).toEqual([[0]]);
+  const retry = [...document.querySelectorAll('button')].find(
+    (b) => b.textContent === 'history.retry',
+  );
+  await act(async () => retry!.click());
+  expect(load.mock.calls).toEqual([[0], [0]]);
+});
 
 it('keeps a keyboard entry point when a rewind reduces the turn count', async () => {
   const { state, store, select } = await setup();

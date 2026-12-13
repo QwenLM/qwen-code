@@ -40,7 +40,7 @@ export function sessionMatchesGitQuery(
  * no filter lists everything.
  */
 export function sessionMatchesSource(
-  session: DaemonSessionSummary,
+  session: Pick<DaemonSessionSummary, 'sourceType'>,
   source: string | undefined,
 ): boolean {
   if (source === 'default') {
