@@ -2070,13 +2070,30 @@ describe('TokenUsagePanel', () => {
       'Failed · 429',
     );
 
+    const slider = trend.querySelector('[role="slider"]')!;
+    for (const chartSvg of trend.querySelectorAll('svg[role="img"]')) {
+      expect(slider.contains(chartSvg)).toBe(false);
+    }
+
     await act(async () => {
-      svg.dispatchEvent(new MouseEvent('pointerleave', { bubbles: false }));
+      const touchLeave = new MouseEvent('pointerout', {
+        bubbles: true,
+        relatedTarget: document.body,
+      });
+      Object.defineProperty(touchLeave, 'pointerType', { value: 'touch' });
+      svg.dispatchEvent(touchLeave);
     });
     expect(trend.querySelector('[role="tooltip"]')?.textContent).toContain(
       'Failed · 429',
     );
-    await move(-500, -500);
+    await act(async () => {
+      const mouseLeave = new MouseEvent('pointerout', {
+        bubbles: true,
+        relatedTarget: document.body,
+      });
+      Object.defineProperty(mouseLeave, 'pointerType', { value: 'mouse' });
+      svg.dispatchEvent(mouseLeave);
+    });
     expect(trend.querySelector('[role="tooltip"]')).toBeNull();
     vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue(
       new DOMRect(0, 0, 0, 0),

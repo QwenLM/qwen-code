@@ -51,6 +51,7 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
   const jump = vi.fn();
   const resolve = vi.fn(() => jump);
   try {
+    window.localStorage.clear();
     act(() => root.render(<UsageHistory status={base} />));
     expect(container.childElementCount).toBe(0);
     act(() =>
@@ -62,6 +63,13 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
         </I18nProvider>,
       ),
     );
+    expect(
+      container.querySelector('details[data-testid="token-usage-history"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('summary h3')?.textContent).toBe(
+      'Live history · 1 min',
+    );
+    expect(container.querySelector('summary svg')).not.toBeNull();
     expect(container.textContent).toContain('Older data omitted');
     expect(container.textContent).toContain('Retry ×2');
     expect(container.textContent).toContain('80.0%');
@@ -70,28 +78,56 @@ it('hides legacy data and links only matched turns; missing cache is not a miss'
       container.querySelectorAll('table')[0].querySelectorAll('tbody')[1]
         .textContent,
     ).toContain('——');
-    expect(container.querySelectorAll('button')).toHaveLength(1);
+    const turnsTable = container.querySelectorAll('table')[1];
+    expect(turnsTable.querySelector('caption')?.textContent).toBe('User turns');
+    expect(turnsTable.querySelector('thead th')?.textContent).toBe('');
+    const buttons = container.querySelectorAll('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].getAttribute('aria-label')).toContain('Go to turn');
     expect(resolve).toHaveBeenCalledWith(status, 'p');
-    container.querySelector('button')!.click();
+    buttons[0].click();
     expect(jump).toHaveBeenCalledOnce();
     const details = container.querySelector('details')!;
     act(() => {
       details.open = false;
       details.dispatchEvent(new Event('toggle'));
     });
-    act(() =>
-      root.render(
-        <I18nProvider language="zh-TW">
-          <UsageNavigation.Provider value={resolve}>
-            <UsageHistory status={status} />
-          </UsageNavigation.Provider>
-        </I18nProvider>,
-      ),
-    );
-    expect(details.open).toBe(false);
-    expect(container.textContent).toContain('較早資料已截斷');
-    expect(container.textContent).toContain('重試 ×2');
-  } finally {
+    // Remount to prove board state persisted in localStorage, not DOM residue.
     act(() => root.unmount());
+    const remountRoot = createRoot(container);
+    try {
+      act(() =>
+        remountRoot.render(
+          <I18nProvider language="zh-TW">
+            <UsageNavigation.Provider value={resolve}>
+              <UsageHistory status={status} />
+            </UsageNavigation.Provider>
+          </I18nProvider>,
+        ),
+      );
+      expect(container.querySelector('details')!.open).toBe(false);
+      expect(container.textContent).toContain('較早資料已截斷');
+      expect(container.textContent).toContain('重試 ×2');
+      // Turns-only history (before first model finishes) hides empty minutes table.
+      act(() =>
+        remountRoot.render(
+          <I18nProvider language="en">
+            <UsageHistory
+              status={{
+                ...base,
+                usageHistory: { truncated: false, minutes: [], turns: [turn] },
+              }}
+            />
+          </I18nProvider>,
+        ),
+      );
+      expect(container.querySelectorAll('table')).toHaveLength(1);
+      expect(container.textContent).not.toContain('Avg ms');
+    } finally {
+      act(() => remountRoot.unmount());
+    }
+    return;
+  } finally {
+    window.localStorage.clear();
   }
 });

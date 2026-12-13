@@ -107,21 +107,19 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} timed requests`,
   'tokenUsage.trendTitle': 'Speed over time',
   'tokenUsage.trendSeconds': 'seconds',
-  'tokenUsage.trendFailed': 'Failed',
   'tokenUsage.trendRange': 'Time range ending at latest event',
   'tokenUsage.trendAll': 'All',
   'tokenUsage.effective': 'Effective speed',
   'tokenUsage.generationSpeed': 'Generation speed',
   'tokenUsage.previous': 'vs previous window',
   'tokenUsage.legacyTrend': 'Legacy: generation only (≥100 ms).',
-  'tokenUsage.timingLimit':
-    'Timing history may be incomplete (200/model). No comparison.',
-  'tokenUsage.failureLimit': 'Failure history may be incomplete (50/model).',
-  'tokenUsage.trendNote':
-    '30 intervals ending at the latest event. × Failed. — Insufficient data. Select a speed to plot. Spreads below use all retained samples.',
+  'tokenUsage.timingLimit': (v) =>
+    `Timing history may be incomplete (${v?.count ?? 0}/model). No comparison.`,
+  'tokenUsage.failureLimit': (v) =>
+    `Failure history may be incomplete (${v?.count ?? 0}/model).`,
+  'tokenUsage.trendNote': (v) =>
+    `${v?.count ?? 0} intervals ending at the latest event. × Failed. — Insufficient data. Select a speed to plot. Spreads below use all retained samples.`,
   'tokenUsage.trendFailure': (v) => `Failed · ${v?.kind ?? ''}`,
-  'tokenUsage.trendSpeed': (v) =>
-    `${v?.rate ?? ''} tok/s · first token ${v?.ttft ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `First token ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
     `${v?.count ?? 0} output tokens in ${v?.duration ?? ''}`,
@@ -243,20 +241,19 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次计时请求`,
   'tokenUsage.trendTitle': '速度趋势',
   'tokenUsage.trendSeconds': '秒',
-  'tokenUsage.trendFailed': '失败',
   'tokenUsage.trendRange': '截至最新事件的时间范围',
   'tokenUsage.trendAll': '全部',
   'tokenUsage.effective': '有效速度',
   'tokenUsage.generationSpeed': '生成速度',
   'tokenUsage.previous': '较上一时段',
   'tokenUsage.legacyTrend': '旧版仅计算生成速度（≥100 ms）。',
-  'tokenUsage.timingLimit': '计时可能不完整（每模型 200 条），不显示环比。',
-  'tokenUsage.failureLimit': '失败记录可能不完整（每模型 50 条）。',
-  'tokenUsage.trendNote':
-    '截至最新事件，分 30 段。× 失败，— 数据不足。选择速度切换图表。下方分布使用全部保留样本。',
+  'tokenUsage.timingLimit': (v) =>
+    `计时可能不完整（每模型 ${v?.count ?? 0} 条），不显示环比。`,
+  'tokenUsage.failureLimit': (v) =>
+    `失败记录可能不完整（每模型 ${v?.count ?? 0} 条）。`,
+  'tokenUsage.trendNote': (v) =>
+    `截至最新事件，分 ${v?.count ?? 0} 段。× 失败，— 数据不足。选择速度切换图表。下方分布使用全部保留样本。`,
   'tokenUsage.trendFailure': (v) => `失败 · ${v?.kind ?? ''}`,
-  'tokenUsage.trendSpeed': (v) =>
-    `${v?.rate ?? ''} tok/s · 首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
     `输出 ${v?.count ?? 0} token，耗时 ${v?.duration ?? ''}`,
@@ -382,21 +379,19 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.timedRequests': (v) => `запросов с замером: ${v?.count ?? 0}`,
   'tokenUsage.trendTitle': 'Скорость во времени',
   'tokenUsage.trendSeconds': 'секунды',
-  'tokenUsage.trendFailed': 'Ошибка',
   'tokenUsage.trendRange': 'Интервал до последнего события',
   'tokenUsage.trendAll': 'Все',
   'tokenUsage.effective': 'Эффективная скорость',
   'tokenUsage.generationSpeed': 'Скорость генерации',
   'tokenUsage.previous': 'К предыдущему периоду',
   'tokenUsage.legacyTrend': 'Старая версия: только генерация (≥100 мс).',
-  'tokenUsage.timingLimit':
-    'Замеры могут быть неполными (200 на модель). Без сравнения.',
-  'tokenUsage.failureLimit': 'Ошибки могут быть неполными (50 на модель).',
-  'tokenUsage.trendNote':
-    '30 интервалов до последнего события. × Ошибка. — Мало данных. Выберите скорость для графика. Ниже — распределения всех сохранённых замеров.',
+  'tokenUsage.timingLimit': (v) =>
+    `Замеры могут быть неполными (${v?.count ?? 0} на модель). Без сравнения.`,
+  'tokenUsage.failureLimit': (v) =>
+    `Ошибки могут быть неполными (${v?.count ?? 0} на модель).`,
+  'tokenUsage.trendNote': (v) =>
+    `${v?.count ?? 0} интервалов до последнего события. × Ошибка. — Мало данных. Выберите скорость для графика. Ниже — распределения всех сохранённых замеров.`,
   'tokenUsage.trendFailure': (v) => `Ошибка · ${v?.kind ?? ''}`,
-  'tokenUsage.trendSpeed': (v) =>
-    `${v?.rate ?? ''} ток/с · первый токен ${v?.ttft ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `Первый токен ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
     `${v?.count ?? 0} выходных токенов за ${v?.duration ?? ''}`,
@@ -523,20 +518,19 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.timedRequests': (v) => `طلبات مسجّلة المدة: ${v?.count ?? 0}`,
   'tokenUsage.trendTitle': 'السرعة عبر الزمن',
   'tokenUsage.trendSeconds': 'ثوانٍ',
-  'tokenUsage.trendFailed': 'فشل',
   'tokenUsage.trendRange': 'الفترة حتى آخر حدث',
   'tokenUsage.trendAll': 'الكل',
   'tokenUsage.effective': 'السرعة الفعلية',
   'tokenUsage.generationSpeed': 'سرعة التوليد',
   'tokenUsage.previous': 'مقارنة بالفترة السابقة',
   'tokenUsage.legacyTrend': 'الإصدار القديم: التوليد فقط (≥100 مللي ثانية).',
-  'tokenUsage.timingLimit': 'قد تنقص القياسات (200 لكل نموذج). لا مقارنة.',
-  'tokenUsage.failureLimit': 'قد تنقص الأخطاء (50 لكل نموذج).',
-  'tokenUsage.trendNote':
-    '30 فترة حتى آخر حدث. × فشل. — بيانات غير كافية. اختر السرعة للرسم. التوزيعات أدناه لجميع العينات المحفوظة.',
+  'tokenUsage.timingLimit': (v) =>
+    `قد تنقص القياسات (${v?.count ?? 0} لكل نموذج). لا مقارنة.`,
+  'tokenUsage.failureLimit': (v) =>
+    `قد تنقص الأخطاء (${v?.count ?? 0} لكل نموذج).`,
+  'tokenUsage.trendNote': (v) =>
+    `${v?.count ?? 0} فترة حتى آخر حدث. × فشل. — بيانات غير كافية. اختر السرعة للرسم. التوزيعات أدناه لجميع العينات المحفوظة.`,
   'tokenUsage.trendFailure': (v) => `فشل · ${v?.kind ?? ''}`,
-  'tokenUsage.trendSpeed': (v) =>
-    `${v?.rate ?? ''} رمز/ث · أول رمز ${v?.ttft ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `أول رمز ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
     `${v?.count ?? 0} رمز إخراج خلال ${v?.duration ?? ''}`,

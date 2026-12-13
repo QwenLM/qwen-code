@@ -27255,11 +27255,14 @@ export function App({
       const id = usageMessageByPrompt.get(promptId);
       if (!id) return undefined;
       return () => {
-        if (
-          messageListRef.current?.scrollToMessage(id) &&
-          (artifactPanelFullscreen || useFloatingArtifactPanel)
-        )
+        if (artifactPanelFullscreen || useFloatingArtifactPanel) {
           closeArtifactPanel();
+          requestAnimationFrame(() =>
+            messageListRef.current?.scrollToMessage(id),
+          );
+          return;
+        }
+        messageListRef.current?.scrollToMessage(id);
       };
     },
     [

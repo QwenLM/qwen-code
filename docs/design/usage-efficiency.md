@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-The last, closed board smooths five requests regardless of elapsed time. Move it first in `TokenUsagePanel.tsx`. Open it and Tokens by default. Respect saved choices. Keep cumulative details. No protocol, history, turn or tool timeline changes.
+The last, closed board smooths five requests regardless of elapsed time. Move it first in `TokenUsagePanel.tsx`, superseding the per-request chart in [Token usage trend and model colors](token-usage-trend.md). Open it and Tokens by default. Respect saved choices. Keep cumulative details. This board reads the existing per-model timing and failure samples; the companion per-minute history, turn links, and execution timeline are specified in [Live usage history and turn efficiency](usage-history.md) and [Web Shell execution timeline](usage-timeline.md).
 
 ## Design
 

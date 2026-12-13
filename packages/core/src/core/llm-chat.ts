@@ -5668,6 +5668,7 @@ export class LlmChat {
                   (error as InvalidStreamError).type,
                   delayMs,
                   model,
+                  prompt_id,
                 ),
               );
               yield { type: StreamEventType.RETRY };
@@ -5813,6 +5814,7 @@ export class LlmChat {
                   error.type,
                   delayMs,
                   model,
+                  prompt_id,
                 ),
               );
               yield retryEvent;

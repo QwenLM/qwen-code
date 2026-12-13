@@ -17,7 +17,14 @@ const spans = [
   model,
   model,
   { ...model, id: 'wrapper', kind: 'agent' },
-  { ...model, id: 't', kind: 'tool', label: 'read', agentId: 'child' },
+  {
+    ...model,
+    id: 't',
+    kind: 'tool',
+    label: 'read',
+    turnId: 'sess-uuid########1',
+    agentId: 'child',
+  },
 ] as const;
 
 function mount() {
@@ -109,6 +116,8 @@ it('clips parallel work and unions waits without counting envelopes or duplicate
   expect(bars).toHaveLength(5);
   expect(bars[0].style.width).toBe('100%');
   expect(parseFloat(bars[4].style.left)).toBeCloseTo(100 / 3);
+  expect(el.textContent).toContain('Tool · read · 15 ms');
+  expect(el.textContent).not.toContain('sess-uuid########1');
 });
 
 it('compares a half-open gap and drops stale ranges on retention', ({

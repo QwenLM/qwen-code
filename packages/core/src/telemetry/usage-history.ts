@@ -202,9 +202,10 @@ export class UsageHistory {
   snapshot() {
     return {
       usageHistory: {
-        minutes: Array.from(this.minutes.values(), (m) => ({ ...m })).sort(
-          (a, b) => a.startMs - b.startMs,
-        ),
+        minutes: Array.from(
+          this.minutes.values(),
+          ({ contextAt: _contextAt, ...m }) => m,
+        ).sort((a, b) => a.startMs - b.startMs),
         turns: Array.from(this.turns.values(), (t) => ({ ...t })),
         truncated: this.truncated,
       },

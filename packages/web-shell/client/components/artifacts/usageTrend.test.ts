@@ -6,8 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  FAILURE_SAMPLE_CAP,
   formatChange,
   formatTrendClock,
+  TIMING_SAMPLE_CAP,
   usageTrend,
   type TrendSeries,
 } from './usageTrend';
@@ -55,17 +57,39 @@ describe('usage trends', () => {
   });
   it('does not compare incomplete history or All', () => {
     expect(trend({ timed: 6 }).summary('effective').change).toBeUndefined();
-    const capped = trend({
-      samples: [
-        ...model.samples,
-        ...Array.from({ length: 195 }, () => sample(0)),
-      ],
+    const fullTimings = [
+      ...model.samples,
+      ...Array.from({ length: TIMING_SAMPLE_CAP - model.samples.length }, () =>
+        sample(0),
+      ),
+    ];
+    const cappedUnknown = trend({ samples: fullTimings });
+    expect(cappedUnknown.limited).toBe(true);
+    expect(cappedUnknown.summary('effective').change).toBeUndefined();
+    const exactCap = trend({
+      samples: fullTimings,
+      timed: TIMING_SAMPLE_CAP,
     });
-    expect(capped.limited).toBe(true);
-    expect(capped.summary('effective').change).toBeUndefined();
-    const events = trend({
-      failures: Array.from({ length: 50 }, () => ({ at: 600000, kind: '429' })),
+    expect(exactCap.limited).toBe(false);
+    expect(exactCap.summary('effective').change).toBe(100);
+    const overCap = trend({
+      samples: fullTimings,
+      timed: TIMING_SAMPLE_CAP + 1,
     });
+    expect(overCap.limited).toBe(true);
+    const fullFailures = Array.from({ length: FAILURE_SAMPLE_CAP }, () => ({
+      at: 600000,
+      kind: '429',
+    }));
+    expect(
+      trend({ failures: fullFailures, errors: FAILURE_SAMPLE_CAP })
+        .failuresLimited,
+    ).toBe(false);
+    expect(
+      trend({ failures: fullFailures, errors: FAILURE_SAMPLE_CAP + 1 })
+        .failuresLimited,
+    ).toBe(true);
+    const events = trend({ failures: fullFailures, errors: undefined });
     expect(events.failuresLimited).toBe(true);
     expect(events.summary('effective').change).toBe(100);
     const all = usageTrend([model], new Set(), 'All');

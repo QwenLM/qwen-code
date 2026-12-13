@@ -9,11 +9,13 @@ import { useI18n } from '../../i18n';
 import { formatDuration } from '../messages/StatsMessage';
 import {
   binCount,
+  FAILURE_SAMPLE_CAP,
   formatChange,
   formatTrendClock,
   quantile,
   ranges,
   sampleSpeed,
+  TIMING_SAMPLE_CAP,
   usageTrend,
   type Metric,
   type TrendSeries,
@@ -143,10 +145,14 @@ export function TokenUsageTrend({ series }: { series: TrendSeries[] }) {
       )}
       {legacy && <p className={styles.note}>{t('tokenUsage.legacyTrend')}</p>}
       {trend.limited && (
-        <p className={styles.note}>{t('tokenUsage.timingLimit')}</p>
+        <p className={styles.note}>
+          {t('tokenUsage.timingLimit', { count: TIMING_SAMPLE_CAP })}
+        </p>
       )}
       {trend.failuresLimited && (
-        <p className={styles.note}>{t('tokenUsage.failureLimit')}</p>
+        <p className={styles.note}>
+          {t('tokenUsage.failureLimit', { count: FAILURE_SAMPLE_CAP })}
+        </p>
       )}
       {metrics.map((metric) => {
         const { value, count, p50, p95, change, spark } = trend.summary(metric);
@@ -190,41 +196,7 @@ export function TokenUsageTrend({ series }: { series: TrendSeries[] }) {
           </div>
         );
       })}
-      <div
-        className={styles.chart}
-        role="slider"
-        tabIndex={0}
-        aria-label={t('tokenUsage.trendTitle')}
-        aria-valuemin={1}
-        aria-valuemax={binCount}
-        aria-valuenow={(active ?? binCount - 1) + 1}
-        aria-valuetext={interval(active ?? binCount - 1)}
-        onKeyDown={(event) => {
-          const index = active ?? binCount - 1;
-          switch (event.key) {
-            case 'Home':
-              setActive(0);
-              break;
-            case 'End':
-              setActive(binCount - 1);
-              break;
-            case 'ArrowLeft':
-            case 'ArrowDown':
-              setActive(clamp(index - 1));
-              break;
-            case 'ArrowRight':
-            case 'ArrowUp':
-              setActive(clamp(index + 1));
-              break;
-            case 'Escape':
-              setActive(null);
-              break;
-            default:
-              return;
-          }
-          event.preventDefault();
-        }}
-      >
+      <div className={styles.chart}>
         {([speed, 'ttft'] as const).map((metric) => {
           const lines = models.map((m) => m.bins.map((b) => b[metric].value));
           const max = Math.max(...lines.flat().map((v) => v ?? 0));
@@ -248,6 +220,9 @@ export function TokenUsageTrend({ series }: { series: TrendSeries[] }) {
                 aria-label={labels[metric]}
                 onPointerMove={point}
                 onPointerDown={point}
+                onPointerLeave={(event) => {
+                  if (event.pointerType !== 'touch') setActive(null);
+                }}
               >
                 {[5, 35, 65].map((y) => (
                   <line
@@ -285,7 +260,42 @@ export function TokenUsageTrend({ series }: { series: TrendSeries[] }) {
             </div>
           );
         })}
-        <div className={styles.header} dir="ltr">
+        <div
+          className={styles.header}
+          dir="ltr"
+          role="slider"
+          tabIndex={0}
+          aria-label={t('tokenUsage.trendTitle')}
+          aria-valuemin={1}
+          aria-valuemax={binCount}
+          aria-valuenow={(active ?? binCount - 1) + 1}
+          aria-valuetext={interval(active ?? binCount - 1)}
+          onKeyDown={(event) => {
+            const index = active ?? binCount - 1;
+            switch (event.key) {
+              case 'Home':
+                setActive(0);
+                break;
+              case 'End':
+                setActive(binCount - 1);
+                break;
+              case 'ArrowLeft':
+              case 'ArrowDown':
+                setActive(clamp(index - 1));
+                break;
+              case 'ArrowRight':
+              case 'ArrowUp':
+                setActive(clamp(index + 1));
+                break;
+              case 'Escape':
+                setActive(null);
+                break;
+              default:
+                return;
+            }
+            event.preventDefault();
+          }}
+        >
           <span>{clock(start, span)}</span>
           <span>{clock(end, span)}</span>
         </div>
@@ -335,7 +345,9 @@ export function TokenUsageTrend({ series }: { series: TrendSeries[] }) {
           </div>
         )}
       </div>
-      <p className={styles.note}>{t('tokenUsage.trendNote')}</p>
+      <p className={styles.note}>
+        {t('tokenUsage.trendNote', { count: binCount })}
+      </p>
     </div>
   );
 }

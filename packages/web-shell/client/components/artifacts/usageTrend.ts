@@ -20,12 +20,14 @@ export interface TrendSeries {
   samples: TimingSample[];
   failures: Failure[];
   timed?: number;
-  errors: number;
+  errors?: number;
   legacySpeed: boolean;
 }
 
 export const ranges = { '5m': 300000, '15m': 900000, '1h': 3600000, All: 0 };
 export const binCount = 30;
+export const TIMING_SAMPLE_CAP = 200;
+export const FAILURE_SAMPLE_CAP = 50;
 export type Metric = 'effective' | 'generation' | 'ttft';
 
 export function formatTrendClock(at: number, span: number, language: string) {
@@ -118,11 +120,15 @@ export function usageTrend(
     );
   const selected = series.filter((s) => !hidden.has(s.key));
   const visible = selected.length ? selected : series;
-  const limited = visible.some(
-    (s) => s.samples.length >= 200 || (s.timed ?? 0) > s.samples.length,
+  const limited = visible.some((s) =>
+    s.timed === undefined
+      ? s.samples.length >= TIMING_SAMPLE_CAP
+      : s.timed > s.samples.length,
   );
-  const failuresLimited = visible.some(
-    (s) => s.failures.length >= 50 || s.errors > s.failures.length,
+  const failuresLimited = visible.some((s) =>
+    s.errors === undefined
+      ? s.failures.length >= FAILURE_SAMPLE_CAP
+      : s.errors > s.failures.length,
   );
   const previous: Observation[] = [];
   const current: Observation[] = [];

@@ -72,17 +72,30 @@ afterEach(() => {
 it('excludes internal side-query responses and errors from UsageHistory', async () => {
   const { history, wrapped, generator } = createHarness();
   history.beginTurn('user-turn-1');
+  const userRes = response('user-ok');
+  userRes.usageMetadata = {
+    promptTokenCount: 100,
+    cachedContentTokenCount: 80,
+  };
   vi.mocked(wrapped.generateContent)
     .mockResolvedValueOnce(response('internal-ok'))
     .mockRejectedValueOnce(new Error('internal-fail'))
-    .mockResolvedValueOnce(response('user-ok'));
+    .mockResolvedValueOnce(userRes);
   await generator.generateContent(request(), 'side-query:title');
   await expect(
     generator.generateContent(request(), 'side-query:summary'),
   ).rejects.toThrow('internal-fail');
   await generator.generateContent(request(), 'user-turn-1');
   const snap = history.snapshot();
-  expect(snap.usageHistory.minutes).toMatchObject([{ requests: 1, errors: 0 }]);
+  expect(snap.usageHistory.minutes).toMatchObject([
+    {
+      requests: 1,
+      errors: 0,
+      cacheInput: 100,
+      cached: 80,
+      contextTokens: 100,
+    },
+  ]);
   expect(snap.usageHistory.turns[0]).toMatchObject({
     requests: 1,
     errors: 0,

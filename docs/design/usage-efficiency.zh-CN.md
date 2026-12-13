@@ -4,7 +4,7 @@
 
 ## 问题与范围
 
-末尾折叠的趋势区按五次请求平滑，忽略时间间隔。在 `TokenUsagePanel.tsx` 中将它移到首位，与 Tokens 一起默认展开。尊重已保存的选择。保留累计明细。不改协议、历史、轮次或工具时间线。
+末尾折叠的趋势区按五次请求平滑，忽略时间间隔。在 `TokenUsagePanel.tsx` 中将它移到首位，取代 [Token 消耗趋势与模型颜色](token-usage-trend.zh-CN.md) 中的逐请求趋势图；与 Tokens 一起默认展开并尊重已保存的选择，保留累计明细。本看板基于既有按模型保留的计时与失败样本；同批新增的分钟历史、轮次跳转与执行时间线分别由[实时用量历史与轮次效率](usage-history.zh-CN.md)和[Web Shell 执行时间线](usage-timeline.zh-CN.md)定义。
 
 ## 设计
 

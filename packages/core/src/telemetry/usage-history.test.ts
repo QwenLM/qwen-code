@@ -8,8 +8,8 @@ import { deriveConfig, type Config } from '../config/config.js';
 import { runWithChatRecordingSuppressed } from '../utils/chat-recording-suppression-context.js';
 import { subagentIdentityContext } from '../utils/subagentNameContext.js';
 import { setGenAiUsageProvenance } from './gen-ai-usage.js';
-import { logToolCall } from './loggers.js';
-import type { ToolCallEvent } from './types.js';
+import { logContentRetry, logToolCall } from './loggers.js';
+import { ContentRetryEvent, type ToolCallEvent } from './types.js';
 import { UsageHistory, usageHistory } from './usage-history.js';
 
 it('isolates owners even for identical session ids and snapshots by value', () => {
@@ -24,6 +24,9 @@ it('isolates owners even for identical session ids and snapshots by value', () =
   const before = h.snapshot();
   h.request(10, 30, 't', true);
   expect(before.usageHistory.turns[0].requests).toBe(1);
+  expect(before.usageHistory.minutes[0].requests).toBe(1);
+  expect(before.executionSpans).toHaveLength(1);
+  expect('contextAt' in before.usageHistory.minutes[0]).toBe(false);
   expect(usageHistory(b)?.snapshot().executionSpans).toEqual([]);
   const next = new UsageHistory(a, 'next');
   expect(usageHistory(a, 's')).toBeUndefined();
@@ -140,6 +143,8 @@ it('preserves overlaps and counts only exact turn matches', () => {
     { kind: 'wait', startMs: 4, endMs: 5 },
   ]);
   expect(stats.executionSpans).toHaveLength(6);
+  expect(stats.executionSpansTruncated).toBe(false);
+  expect(stats.usageHistory.truncated).toBe(false);
   expect(stats.usageHistory.turns).toMatchObject([
     { requests: 2, errors: 1, tools: 1, slowestMs: 4, daemonPromptId: 'p' },
   ]);
@@ -180,4 +185,23 @@ it('beginWait captures entry-time agent and history, recording on finish', () =>
     agentId: 'explicit',
   });
   vi.useRealTimers();
+});
+
+it('logContentRetry excludes internal prompts from UsageHistory', () => {
+  const config = {
+    getSessionId: () => 's',
+    getChatRecordingService: () => undefined,
+    getUsageStatisticsEnabled: () => false,
+  } as Config;
+  const h = new UsageHistory(config, 's');
+  logContentRetry(
+    config,
+    new ContentRetryEvent(1, 'EmptyStreamError', 100, 'm', 'forked_query'),
+  );
+  expect(h.snapshot().usageHistory.minutes).toEqual([]);
+  logContentRetry(
+    config,
+    new ContentRetryEvent(1, 'EmptyStreamError', 100, 'm', 'user-turn-1'),
+  );
+  expect(h.snapshot().usageHistory.minutes[0]?.retry).toBe(1);
 });

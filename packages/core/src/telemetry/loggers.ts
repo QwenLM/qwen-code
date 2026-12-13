@@ -1005,7 +1005,7 @@ export function logContentRetry(
   config: Config,
   event: ContentRetryEvent,
 ): void {
-  usageHistory(config)?.mark('retry');
+  if (!isInternalPromptId(event.prompt_id)) usageHistory(config)?.mark('retry');
   QwenLogger.getInstance(config)?.logContentRetryEvent(event);
   if (!isTelemetrySdkInitialized()) return;
 

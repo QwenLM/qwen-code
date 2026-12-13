@@ -4239,20 +4239,19 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次計時請求`,
   'tokenUsage.trendTitle': '速度趨勢',
   'tokenUsage.trendSeconds': '秒',
-  'tokenUsage.trendFailed': '失敗',
   'tokenUsage.trendRange': '截至最新事件的時間範圍',
   'tokenUsage.trendAll': '全部',
   'tokenUsage.effective': '有效速度',
   'tokenUsage.generationSpeed': '生成速度',
   'tokenUsage.previous': '較上一時段',
   'tokenUsage.legacyTrend': '舊版僅計算生成速度（≥100 ms）。',
-  'tokenUsage.timingLimit': '計時可能不完整（每模型 200 筆），不顯示環比。',
-  'tokenUsage.failureLimit': '失敗記錄可能不完整（每模型 50 筆）。',
-  'tokenUsage.trendNote':
-    '截至最新事件，分 30 段。× 失敗，— 資料不足。選擇速度切換圖表。下方分佈使用全部保留樣本。',
+  'tokenUsage.timingLimit': (v) =>
+    `計時可能不完整（每模型 ${v?.count ?? 0} 筆），不顯示環比。`,
+  'tokenUsage.failureLimit': (v) =>
+    `失敗記錄可能不完整（每模型 ${v?.count ?? 0} 筆）。`,
+  'tokenUsage.trendNote': (v) =>
+    `截至最新事件，分 ${v?.count ?? 0} 段。× 失敗，— 資料不足。選擇速度切換圖表。下方分佈使用全部保留樣本。`,
   'tokenUsage.trendFailure': (v) => `失敗 · ${v?.kind ?? ''}`,
-  'tokenUsage.trendSpeed': (v) =>
-    `${v?.rate ?? ''} tok/s · 首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
     `輸出 ${v?.count ?? 0} token，耗時 ${v?.duration ?? ''}`,

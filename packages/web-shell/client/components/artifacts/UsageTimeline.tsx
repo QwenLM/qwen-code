@@ -248,7 +248,6 @@ function Timeline({ spans, open }: { spans: Span[]; open: boolean }) {
                 {[
                   t(`timeline.${row.kind}`),
                   row.label,
-                  row.turnId,
                   ms.format(duration(row)),
                 ]
                   .filter(Boolean)

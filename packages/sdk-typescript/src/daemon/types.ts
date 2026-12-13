@@ -4407,7 +4407,6 @@ export interface DaemonSessionStatsStatus {
       cacheInput: number;
       cached: number;
       contextTokens?: number;
-      contextAt?: number;
       retry: number;
       compression: number;
       modelChange: number;
