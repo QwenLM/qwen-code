@@ -1,12 +1,10 @@
-import { expect, test } from './utils/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('inspects a watch in a bottom sheet and returns to its trigger @smoke', async ({
-  page,
-}, testInfo) => {
+async function installWatch(page: Page, baseURL: string) {
   const scenario = createWebShellDaemonScenario({
     capabilities: {
       features: [
@@ -21,9 +19,7 @@ test('inspects a watch in a bottom sheet and returns to its trigger @smoke', asy
   const url = 'https://github.com/acme/widgets/pull/12';
   scenario.sessions[0]!.displayName = 'Mobile watch';
   scenario.sessions[0]!.prs = [{ number: 12, url, state: 'open' }];
-  const daemon = await installMockDaemon(page, scenario, {
-    baseURL: String(testInfo.project.use.baseURL),
-  });
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
   await page.route('**/scheduled-tasks', (route) =>
     route.fulfill({ json: { v: 1, tasks: [] } }),
   );
@@ -59,6 +55,38 @@ test('inspects a watch in a bottom sheet and returns to its trigger @smoke', asy
       },
     }),
   );
+  return daemon;
+}
+
+test('pairs short navigation labels at 320px and shows the watch count once @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await installWatch(page, String(testInfo.project.use.baseURL));
+  await page.goto('/?language=zh-CN');
+  await page.getByRole('button', { name: '切换菜单' }).tap();
+  await page.locator('[data-web-shell-navigation-trigger]').tap();
+  const menu = page.locator('[data-web-shell-sidebar-more]');
+  const watch = menu.getByRole('button', {
+    name: 'PR 监视 · 1 项待决定',
+    exact: true,
+  });
+  await expect(watch).toHaveText(/^PR 监视\s*1$/);
+  await expect(watch.locator('[data-pr-watches-attention]')).toBeVisible();
+  const tasks = menu.getByRole('button', { name: '定时任务', exact: true });
+  await expect
+    .poll(async () => {
+      const a = await tasks.boundingBox();
+      const b = await watch.boundingBox();
+      return a && b && a.y === b.y && a.x + a.width <= b.x && b.height >= 44;
+    })
+    .toBe(true);
+});
+
+test('inspects a watch in a bottom sheet and returns to its trigger @smoke', async ({
+  page,
+}, testInfo) => {
+  const daemon = await installWatch(page, String(testInfo.project.use.baseURL));
   await page.goto('/');
   await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
   await page

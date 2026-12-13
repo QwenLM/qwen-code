@@ -53,7 +53,7 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
     throw new Error(`unexpected gh ${args.join(' ')}`);
   },
   setGhHost: () => {},
-  ensureAuthenticated: () => {},
+  ensureLocalAuth: () => {},
 }));
 // The bare remote is a local path the real matcher cannot read.
 vi.mock(

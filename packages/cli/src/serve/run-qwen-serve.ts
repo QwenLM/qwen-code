@@ -52,6 +52,11 @@ import {
 import { isWithinRoot } from '../config/path-comparison.js';
 import { readSshWorkspace } from './ssh-workspace-store.js';
 import {
+  acquireSessionScannerWorkerMode,
+  isSessionScannerWorkerEnabled,
+  shutdownSessionScannerWorkers,
+} from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
+import {
   acquireInheritedLoaderEnvScrub,
   clearLoaderKeyRejectionReporterIfCurrent,
   scrubInheritedLoaderEnv,
@@ -4512,9 +4517,16 @@ async function runQwenServeImpl(
     boundWorkspace,
     () => diskRegistry,
   );
+  const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
     await stopPrWatchOnShutdown?.();
+  });
+  serveAppLifecycle.addAppDrain(async () => {
+    releaseScannerWorkerMode();
+    if (!isSessionScannerWorkerEnabled()) {
+      await shutdownSessionScannerWorkers();
+    }
   });
   let runtimeStartupError: string | undefined;
   let runtimeStarting: Promise<void> | undefined;
@@ -6232,6 +6244,7 @@ async function runQwenServeImpl(
         // connection that hosts a named client MCP server (#5626).
         clientMcpSender: clientMcpSenderRegistry.lookup,
         onCreateSubSession: subSessionLauncher.launch,
+        onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
@@ -6895,6 +6908,7 @@ async function runQwenServeImpl(
         sessionAttachmentsFallbackRoot: secondaryAttachmentsRoots.fallback,
         clientMcpSender: secondaryClientMcpSenderRegistry.lookup,
         onCreateSubSession: secondarySubSessionLauncher.launch,
+        onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
         onCreateCurrentSessionScheduledTask:
@@ -7656,6 +7670,7 @@ async function runQwenServeImpl(
           sessionAttachmentsFallbackRoot: wsAttachmentsRoots.fallback,
           clientMcpSender: wsClientMcpRegistry.lookup,
           onCreateSubSession: wsSubSessionLauncher.launch,
+          onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(

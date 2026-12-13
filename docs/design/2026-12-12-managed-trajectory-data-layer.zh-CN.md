@@ -178,7 +178,8 @@ helper 返回最新页与实时流续传所需的覆盖序列号。
   `cursor_expired` 同样防御性映射，尽管转录路由本身绝不抛它（重放下限过期
   归 `/events/stream`）。`message_projection_pending` 以
   `body.code = 'transcript_projection_pending'` 重抛（→ `unreadable`，
-  可重试）。其余错误原样透传。
+  可重试——走 hook 的通用臂；hook 今天并不键控这个独立码，携带它是为了
+  键控它的消费者）。其余错误原样透传。
 
 ### 实时事件
 
