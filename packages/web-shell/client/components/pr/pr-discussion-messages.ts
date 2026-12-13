@@ -8,12 +8,15 @@ import type { MessageValue } from '../../i18n.js';
 
 export const PR_DISCUSSION_MESSAGES_EN: Record<string, MessageValue> = {
   'prDiscussion.inspect': 'View discussion',
+  'prDiscussion.inspectAriaLabel': (v) =>
+    `View discussion for PR #${v?.number ?? ''}`,
   'prDiscussion.inspectHint': (v) =>
     `View verification report, unresolved reviews, and comments for PR #${v?.number ?? ''}`,
   'prDiscussion.title': (v) => `PR #${v?.number ?? ''} Discussion`,
   'prDiscussion.refresh': 'Refresh',
   'prDiscussion.refreshing': 'Refreshing…',
   'prDiscussion.openOnGitHub': 'Open on GitHub',
+  'prDiscussion.openOnGitHubItem': (v) => `Open on GitHub — ${v?.item ?? ''}`,
   'prDiscussion.retry': 'Retry',
   'prDiscussion.close': 'Close',
   'prDiscussion.loading': 'Loading pull request discussion…',
@@ -32,6 +35,8 @@ export const PR_DISCUSSION_MESSAGES_EN: Record<string, MessageValue> = {
   'prDiscussion.reviewDecision.review_required': 'Review required',
   'prDiscussion.verification.empty':
     'No sandboxed verification report found in the recent PR comments.',
+  'prDiscussion.verification.emptyWindowTruncated':
+    'No sandboxed verification report found in the newest 20 PR comments; older comments exist on GitHub.',
   'prDiscussion.verification.status.running': 'Verification running',
   'prDiscussion.verification.status.passed': 'Verification passed',
   'prDiscussion.verification.status.passed_with_findings':
@@ -54,12 +59,20 @@ export const PR_DISCUSSION_MESSAGES_EN: Record<string, MessageValue> = {
     `Matches current HEAD (${v?.sha ?? ''})`,
   'prDiscussion.verification.headMismatch': (v) =>
     `Report is for ${v?.reportSha ?? 'older commit'}, current HEAD is ${v?.headSha ?? ''}`,
+  'prDiscussion.verification.headUnrecorded':
+    'Report did not record a commit SHA',
   'prDiscussion.verification.summaryHeading': 'Summary',
   'prDiscussion.verification.findingsHeading': 'Findings',
   'prDiscussion.verification.truncated':
     'Report excerpt was truncated for display. Open on GitHub for the full report.',
   'prDiscussion.threads.empty':
     'No unresolved review threads in the latest window.',
+  'prDiscussion.threads.emptyWindowTruncated':
+    'No unresolved review threads in the newest 50 threads; older threads exist on GitHub.',
+  'prDiscussion.threads.capped': (v) =>
+    `Showing ${v?.shown ?? 0} of ${v?.total ?? 0} unresolved threads. Open on GitHub to view all.`,
+  'prDiscussion.threads.windowTruncated': (v) =>
+    `Showing all ${v?.shown ?? 0} unresolved threads in the newest 50 threads; older threads exist on GitHub.`,
   'prDiscussion.threads.truncated': (v) =>
     `Showing ${v?.shown ?? 0} of ${v?.total ?? 0}+ unresolved threads. Open on GitHub to view all.`,
   'prDiscussion.threads.severity.critical': 'Critical',
@@ -75,23 +88,43 @@ export const PR_DISCUSSION_MESSAGES_EN: Record<string, MessageValue> = {
   'prDiscussion.comments.kind.verify': 'Verification',
   'prDiscussion.comments.kind.review': 'Review',
   'prDiscussion.comments.kind.comment': 'Comment',
+  'prDiscussion.comments.reviewState.APPROVED': 'Approved',
+  'prDiscussion.comments.reviewState.CHANGES_REQUESTED': 'Changes requested',
+  'prDiscussion.comments.reviewState.COMMENTED': 'Commented',
+  'prDiscussion.comments.reviewState.DISMISSED': 'Dismissed',
+  'prDiscussion.comments.reviewState.PENDING': 'Pending',
   'prDiscussion.comments.commentTruncated':
     'Comment truncated. Open on GitHub for full text.',
   'prDiscussion.prefill.button': 'Insert into session',
+  'prDiscussion.prefill.buttonItem': (v) =>
+    `Insert into session — ${v?.item ?? ''}`,
   'prDiscussion.prefill.verificationIntro': (v) =>
     `Please investigate and fix the sandboxed verification findings on PR #${v?.number ?? ''} (${v?.url ?? ''}):`,
   'prDiscussion.prefill.threadIntro': (v) =>
     `Please address this unresolved review comment on PR #${v?.number ?? ''} (${v?.location ?? ''}):`,
+  'prDiscussion.prefill.severity': (v) => `Severity: ${v?.value ?? ''}`,
+  'prDiscussion.prefill.link': (v) => `Link: ${v?.url ?? ''}`,
+  'prDiscussion.prefill.latestReply': (v) =>
+    `Latest reply (${v?.author ?? ''}):`,
+  'prDiscussion.prefill.outdatedNote':
+    'Note: this review thread is marked outdated on GitHub.',
+  'prDiscussion.prefill.truncatedNote':
+    'Note: this excerpt was truncated; check GitHub for full context.',
+  'prDiscussion.prefill.staleHeadNote': (v) =>
+    `Note: report was generated for ${v?.reportSha ?? ''}, while current HEAD is ${v?.headSha ?? ''}.`,
+  'prDiscussion.prefill.defaultAuthor': 'reviewer',
 };
 
 export const PR_DISCUSSION_MESSAGES_ZH: Record<string, MessageValue> = {
   'prDiscussion.inspect': '查看讨论',
+  'prDiscussion.inspectAriaLabel': (v) => `查看讨论（PR #${v?.number ?? ''}）`,
   'prDiscussion.inspectHint': (v) =>
     `查看 PR #${v?.number ?? ''} 的沙箱验证报告、未解决评审与最近评论`,
   'prDiscussion.title': (v) => `PR #${v?.number ?? ''} 讨论与验证`,
   'prDiscussion.refresh': '刷新',
   'prDiscussion.refreshing': '刷新中…',
   'prDiscussion.openOnGitHub': '在 GitHub 打开',
+  'prDiscussion.openOnGitHubItem': (v) => `在 GitHub 打开 — ${v?.item ?? ''}`,
   'prDiscussion.retry': '重试',
   'prDiscussion.close': '关闭',
   'prDiscussion.loading': '正在加载 PR 讨论与验证报告…',
@@ -109,6 +142,8 @@ export const PR_DISCUSSION_MESSAGES_ZH: Record<string, MessageValue> = {
   'prDiscussion.reviewDecision.changes_requested': '请求修改',
   'prDiscussion.reviewDecision.review_required': '待评审',
   'prDiscussion.verification.empty': '最近 PR 评论中未找到沙箱验证报告。',
+  'prDiscussion.verification.emptyWindowTruncated':
+    '最近 20 条 PR 评论中未找到沙箱验证报告，更早的评论请在 GitHub 查看。',
   'prDiscussion.verification.status.running': '验证运行中',
   'prDiscussion.verification.status.passed': '验证通过',
   'prDiscussion.verification.status.passed_with_findings': '通过但有发现',
@@ -130,11 +165,18 @@ export const PR_DISCUSSION_MESSAGES_ZH: Record<string, MessageValue> = {
     `对应当前 HEAD（${v?.sha ?? ''}）`,
   'prDiscussion.verification.headMismatch': (v) =>
     `此报告针对旧提交 ${v?.reportSha ?? '未知'}，当前 HEAD 为 ${v?.headSha ?? ''}`,
+  'prDiscussion.verification.headUnrecorded': '此报告未记录对应提交 SHA',
   'prDiscussion.verification.summaryHeading': '摘要',
   'prDiscussion.verification.findingsHeading': '发现（Findings）',
   'prDiscussion.verification.truncated':
     '报告已按上限裁剪，完整内容请在 GitHub 查看。',
   'prDiscussion.threads.empty': '最新窗口内没有未解决的行内评审线程。',
+  'prDiscussion.threads.emptyWindowTruncated':
+    '最新 50 条评审线程中没有未解决项，更早的线程请在 GitHub 查看。',
+  'prDiscussion.threads.capped': (v) =>
+    `当前展示 ${v?.shown ?? 0} / 共 ${v?.total ?? 0} 条未解决评审，全部请前往 GitHub 查看。`,
+  'prDiscussion.threads.windowTruncated': (v) =>
+    `已展示最新 50 条线程中的全部 ${v?.shown ?? 0} 条未解决评审，更早的线程请在 GitHub 查看。`,
   'prDiscussion.threads.truncated': (v) =>
     `当前展示 ${v?.shown ?? 0} / 共 ${v?.total ?? 0}+ 条未解决评审，全部请前往 GitHub 查看。`,
   'prDiscussion.threads.severity.critical': '严重',
@@ -150,23 +192,41 @@ export const PR_DISCUSSION_MESSAGES_ZH: Record<string, MessageValue> = {
   'prDiscussion.comments.kind.verify': '验证报告',
   'prDiscussion.comments.kind.review': '评审',
   'prDiscussion.comments.kind.comment': '评论',
+  'prDiscussion.comments.reviewState.APPROVED': '已批准',
+  'prDiscussion.comments.reviewState.CHANGES_REQUESTED': '请求修改',
+  'prDiscussion.comments.reviewState.COMMENTED': '已评论',
+  'prDiscussion.comments.reviewState.DISMISSED': '已驳回',
+  'prDiscussion.comments.reviewState.PENDING': '待提交',
   'prDiscussion.comments.commentTruncated':
     '评论已裁剪，完整内容请在 GitHub 查看。',
   'prDiscussion.prefill.button': '带入会话',
+  'prDiscussion.prefill.buttonItem': (v) => `带入会话 — ${v?.item ?? ''}`,
   'prDiscussion.prefill.verificationIntro': (v) =>
     `请排查并修复 PR #${v?.number ?? ''}（${v?.url ?? ''}）的沙箱验证发现：`,
   'prDiscussion.prefill.threadIntro': (v) =>
     `请处理 PR #${v?.number ?? ''} 的未解决评审意见（${v?.location ?? ''}）：`,
+  'prDiscussion.prefill.severity': (v) => `严重级别：${v?.value ?? ''}`,
+  'prDiscussion.prefill.link': (v) => `链接：${v?.url ?? ''}`,
+  'prDiscussion.prefill.latestReply': (v) => `最新回复（${v?.author ?? ''}）：`,
+  'prDiscussion.prefill.outdatedNote':
+    '提示：该行内评审线程在 GitHub 上已标记为过期。',
+  'prDiscussion.prefill.truncatedNote':
+    '提示：此处内容已裁剪，完整上下文请查看 GitHub。',
+  'prDiscussion.prefill.staleHeadNote': (v) =>
+    `提示：此验证报告对应旧提交 ${v?.reportSha ?? ''}，当前 HEAD 为 ${v?.headSha ?? ''}。`,
+  'prDiscussion.prefill.defaultAuthor': '评审人',
 };
 
 export const PR_DISCUSSION_MESSAGES_ZH_TW: Record<string, MessageValue> = {
   'prDiscussion.inspect': '檢視討論',
+  'prDiscussion.inspectAriaLabel': (v) => `檢視討論（PR #${v?.number ?? ''}）`,
   'prDiscussion.inspectHint': (v) =>
     `檢視 PR #${v?.number ?? ''} 的沙箱驗證報告、未解決評審與最近評論`,
   'prDiscussion.title': (v) => `PR #${v?.number ?? ''} 討論與驗證`,
   'prDiscussion.refresh': '重新整理',
   'prDiscussion.refreshing': '重新整理中…',
   'prDiscussion.openOnGitHub': '在 GitHub 開啟',
+  'prDiscussion.openOnGitHubItem': (v) => `在 GitHub 開啟 — ${v?.item ?? ''}`,
   'prDiscussion.retry': '重試',
   'prDiscussion.close': '關閉',
   'prDiscussion.loading': '正在載入 PR 討論與驗證報告…',
@@ -184,6 +244,8 @@ export const PR_DISCUSSION_MESSAGES_ZH_TW: Record<string, MessageValue> = {
   'prDiscussion.reviewDecision.changes_requested': '請求修改',
   'prDiscussion.reviewDecision.review_required': '待評審',
   'prDiscussion.verification.empty': '最近 PR 評論中未找到沙箱驗證報告。',
+  'prDiscussion.verification.emptyWindowTruncated':
+    '最近 20 則 PR 評論中未找到沙箱驗證報告，更早的評論請在 GitHub 檢視。',
   'prDiscussion.verification.status.running': '驗證執行中',
   'prDiscussion.verification.status.passed': '驗證通過',
   'prDiscussion.verification.status.passed_with_findings': '通過但有發現',
@@ -205,11 +267,18 @@ export const PR_DISCUSSION_MESSAGES_ZH_TW: Record<string, MessageValue> = {
     `對應目前 HEAD（${v?.sha ?? ''}）`,
   'prDiscussion.verification.headMismatch': (v) =>
     `此報告針對舊提交 ${v?.reportSha ?? '未知'}，目前 HEAD 為 ${v?.headSha ?? ''}`,
+  'prDiscussion.verification.headUnrecorded': '此報告未記錄對應提交 SHA',
   'prDiscussion.verification.summaryHeading': '摘要',
   'prDiscussion.verification.findingsHeading': '發現（Findings）',
   'prDiscussion.verification.truncated':
     '報告已依上限裁剪，完整內容請在 GitHub 檢視。',
   'prDiscussion.threads.empty': '最新視窗內沒有未解決的行內評審討論串。',
+  'prDiscussion.threads.emptyWindowTruncated':
+    '最新 50 筆評審討論串中沒有未解決項目，更早的討論串請在 GitHub 檢視。',
+  'prDiscussion.threads.capped': (v) =>
+    `目前顯示 ${v?.shown ?? 0} / 共 ${v?.total ?? 0} 筆未解決評審，全部請前往 GitHub 檢視。`,
+  'prDiscussion.threads.windowTruncated': (v) =>
+    `已顯示最新 50 筆討論串中的全部 ${v?.shown ?? 0} 筆未解決評審，更早的討論串請在 GitHub 檢視。`,
   'prDiscussion.threads.truncated': (v) =>
     `目前顯示 ${v?.shown ?? 0} / 共 ${v?.total ?? 0}+ 筆未解決評審，全部請前往 GitHub 檢視。`,
   'prDiscussion.threads.severity.critical': '嚴重',
@@ -225,23 +294,42 @@ export const PR_DISCUSSION_MESSAGES_ZH_TW: Record<string, MessageValue> = {
   'prDiscussion.comments.kind.verify': '驗證報告',
   'prDiscussion.comments.kind.review': '評審',
   'prDiscussion.comments.kind.comment': '評論',
+  'prDiscussion.comments.reviewState.APPROVED': '已核准',
+  'prDiscussion.comments.reviewState.CHANGES_REQUESTED': '請求修改',
+  'prDiscussion.comments.reviewState.COMMENTED': '已評論',
+  'prDiscussion.comments.reviewState.DISMISSED': '已駁回',
+  'prDiscussion.comments.reviewState.PENDING': '待提交',
   'prDiscussion.comments.commentTruncated':
     '評論已裁剪，完整內容請在 GitHub 檢視。',
   'prDiscussion.prefill.button': '帶入工作階段',
+  'prDiscussion.prefill.buttonItem': (v) => `帶入工作階段 — ${v?.item ?? ''}`,
   'prDiscussion.prefill.verificationIntro': (v) =>
     `請排查並修復 PR #${v?.number ?? ''}（${v?.url ?? ''}）的沙箱驗證發現：`,
   'prDiscussion.prefill.threadIntro': (v) =>
     `請處理 PR #${v?.number ?? ''} 的未解決評審意見（${v?.location ?? ''}）：`,
+  'prDiscussion.prefill.severity': (v) => `嚴重等級：${v?.value ?? ''}`,
+  'prDiscussion.prefill.link': (v) => `連結：${v?.url ?? ''}`,
+  'prDiscussion.prefill.latestReply': (v) => `最新回覆（${v?.author ?? ''}）：`,
+  'prDiscussion.prefill.outdatedNote':
+    '提示：此行內評審討論串在 GitHub 上已標記為過期。',
+  'prDiscussion.prefill.truncatedNote':
+    '提示：此處內容已裁剪，完整上下文請檢視 GitHub。',
+  'prDiscussion.prefill.staleHeadNote': (v) =>
+    `提示：此驗證報告對應舊提交 ${v?.reportSha ?? ''}，目前 HEAD 為 ${v?.headSha ?? ''}。`,
+  'prDiscussion.prefill.defaultAuthor': '評審人',
 };
 
 export const PR_DISCUSSION_MESSAGES_RU: Record<string, MessageValue> = {
   'prDiscussion.inspect': 'Обсуждение PR',
+  'prDiscussion.inspectAriaLabel': (v) => `Обсуждение PR #${v?.number ?? ''}`,
   'prDiscussion.inspectHint': (v) =>
     `Открыть отчёт проверки, нерешённые замечания и комментарии PR #${v?.number ?? ''}`,
   'prDiscussion.title': (v) => `Обсуждение PR #${v?.number ?? ''}`,
   'prDiscussion.refresh': 'Обновить',
   'prDiscussion.refreshing': 'Обновление…',
   'prDiscussion.openOnGitHub': 'Открыть на GitHub',
+  'prDiscussion.openOnGitHubItem': (v) =>
+    `Открыть на GitHub — ${v?.item ?? ''}`,
   'prDiscussion.retry': 'Повторить',
   'prDiscussion.close': 'Закрыть',
   'prDiscussion.loading': 'Загрузка обсуждения PR…',
@@ -260,6 +348,8 @@ export const PR_DISCUSSION_MESSAGES_RU: Record<string, MessageValue> = {
   'prDiscussion.reviewDecision.review_required': 'Требуется ревью',
   'prDiscussion.verification.empty':
     'В последних комментариях PR нет отчёта песочной проверки.',
+  'prDiscussion.verification.emptyWindowTruncated':
+    'В последних 20 комментариях PR нет отчёта песочной проверки; более ранние комментарии доступны на GitHub.',
   'prDiscussion.verification.status.running': 'Проверка выполняется',
   'prDiscussion.verification.status.passed': 'Проверка пройдена',
   'prDiscussion.verification.status.passed_with_findings':
@@ -282,11 +372,18 @@ export const PR_DISCUSSION_MESSAGES_RU: Record<string, MessageValue> = {
     `Соответствует текущему HEAD (${v?.sha ?? ''})`,
   'prDiscussion.verification.headMismatch': (v) =>
     `Отчёт относится к ${v?.reportSha ?? 'старому коммиту'}, текущий HEAD — ${v?.headSha ?? ''}`,
+  'prDiscussion.verification.headUnrecorded': 'В отчёте не указан SHA коммита',
   'prDiscussion.verification.summaryHeading': 'Сводка',
   'prDiscussion.verification.findingsHeading': 'Замечания',
   'prDiscussion.verification.truncated':
     'Фрагмент отчёта сокращён. Откройте GitHub для полной версии.',
   'prDiscussion.threads.empty': 'В последнем окне нет нерешённых веток ревью.',
+  'prDiscussion.threads.emptyWindowTruncated':
+    'Среди последних 50 веток ревью нет нерешённых; более ранние ветки доступны на GitHub.',
+  'prDiscussion.threads.capped': (v) =>
+    `Показано ${v?.shown ?? 0} из ${v?.total ?? 0} нерешённых веток. Откройте GitHub, чтобы увидеть все.`,
+  'prDiscussion.threads.windowTruncated': (v) =>
+    `Показаны все ${v?.shown ?? 0} нерешённых веток среди последних 50; более ранние ветки доступны на GitHub.`,
   'prDiscussion.threads.truncated': (v) =>
     `Показано ${v?.shown ?? 0} из ${v?.total ?? 0}+ нерешённых веток. Откройте GitHub, чтобы увидеть все.`,
   'prDiscussion.threads.severity.critical': 'Критично',
@@ -303,23 +400,44 @@ export const PR_DISCUSSION_MESSAGES_RU: Record<string, MessageValue> = {
   'prDiscussion.comments.kind.verify': 'Проверка',
   'prDiscussion.comments.kind.review': 'Ревью',
   'prDiscussion.comments.kind.comment': 'Комментарий',
+  'prDiscussion.comments.reviewState.APPROVED': 'Одобрен',
+  'prDiscussion.comments.reviewState.CHANGES_REQUESTED': 'Нужны правки',
+  'prDiscussion.comments.reviewState.COMMENTED': 'Комментарий',
+  'prDiscussion.comments.reviewState.DISMISSED': 'Отклонён',
+  'prDiscussion.comments.reviewState.PENDING': 'Черновик',
   'prDiscussion.comments.commentTruncated':
     'Комментарий сокращён. Откройте GitHub для полного текста.',
   'prDiscussion.prefill.button': 'Вставить в сессию',
+  'prDiscussion.prefill.buttonItem': (v) =>
+    `Вставить в сессию — ${v?.item ?? ''}`,
   'prDiscussion.prefill.verificationIntro': (v) =>
     `Разберись и исправь замечания песочной проверки в PR #${v?.number ?? ''} (${v?.url ?? ''}):`,
   'prDiscussion.prefill.threadIntro': (v) =>
     `Обработай нерешённое замечание ревью в PR #${v?.number ?? ''} (${v?.location ?? ''}):`,
+  'prDiscussion.prefill.severity': (v) => `Важность: ${v?.value ?? ''}`,
+  'prDiscussion.prefill.link': (v) => `Ссылка: ${v?.url ?? ''}`,
+  'prDiscussion.prefill.latestReply': (v) =>
+    `Последний ответ (${v?.author ?? ''}):`,
+  'prDiscussion.prefill.outdatedNote':
+    'Примечание: эта ветка ревью отмечена на GitHub как устаревшая.',
+  'prDiscussion.prefill.truncatedNote':
+    'Примечание: фрагмент сокращён; полный контекст доступен на GitHub.',
+  'prDiscussion.prefill.staleHeadNote': (v) =>
+    `Примечание: отчёт относится к ${v?.reportSha ?? ''}, текущий HEAD — ${v?.headSha ?? ''}.`,
+  'prDiscussion.prefill.defaultAuthor': 'ревьюер',
 };
 
 export const PR_DISCUSSION_MESSAGES_AR: Record<string, MessageValue> = {
   'prDiscussion.inspect': 'عرض المناقشة',
+  'prDiscussion.inspectAriaLabel': (v) =>
+    `عرض المناقشة لطلب السحب #${v?.number ?? ''}`,
   'prDiscussion.inspectHint': (v) =>
     `عرض تقرير التحقق والمراجعات غير المحلولة والتعليقات لطلب السحب #${v?.number ?? ''}`,
   'prDiscussion.title': (v) => `مناقشة طلب السحب #${v?.number ?? ''}`,
   'prDiscussion.refresh': 'تحديث',
   'prDiscussion.refreshing': 'جارٍ التحديث…',
   'prDiscussion.openOnGitHub': 'فتح في GitHub',
+  'prDiscussion.openOnGitHubItem': (v) => `فتح في GitHub — ${v?.item ?? ''}`,
   'prDiscussion.retry': 'إعادة المحاولة',
   'prDiscussion.close': 'إغلاق',
   'prDiscussion.loading': 'جارٍ تحميل مناقشة طلب السحب…',
@@ -338,6 +456,8 @@ export const PR_DISCUSSION_MESSAGES_AR: Record<string, MessageValue> = {
   'prDiscussion.reviewDecision.review_required': 'مراجعة مطلوبة',
   'prDiscussion.verification.empty':
     'لم يُعثر على تقرير تحقق معزول في تعليقات طلب السحب الأخيرة.',
+  'prDiscussion.verification.emptyWindowTruncated':
+    'لم يُعثر على تقرير تحقق معزول في أحدث 20 تعليقاً؛ توجد تعليقات أقدم على GitHub.',
   'prDiscussion.verification.status.running': 'التحقق قيد التشغيل',
   'prDiscussion.verification.status.passed': 'نجح التحقق',
   'prDiscussion.verification.status.passed_with_findings': 'نجح مع ملاحظات',
@@ -359,12 +479,20 @@ export const PR_DISCUSSION_MESSAGES_AR: Record<string, MessageValue> = {
     `يطابق HEAD الحالي (${v?.sha ?? ''})`,
   'prDiscussion.verification.headMismatch': (v) =>
     `التقرير لإيداع أقدم (${v?.reportSha ?? 'غير معروف'})، وHEAD الحالي هو ${v?.headSha ?? ''}`,
+  'prDiscussion.verification.headUnrecorded':
+    'لم يُسجّل هذا التقرير معرّف الإيداع (SHA)',
   'prDiscussion.verification.summaryHeading': 'الملخص',
   'prDiscussion.verification.findingsHeading': 'الملاحظات',
   'prDiscussion.verification.truncated':
     'تم اقتطاع مقتطف التقرير للعرض. افتح GitHub لقراءة التقرير الكامل.',
   'prDiscussion.threads.empty':
     'لا توجد سلاسل مراجعة غير محلولة في النافذة الأخيرة.',
+  'prDiscussion.threads.emptyWindowTruncated':
+    'لا توجد سلاسل مراجعة غير محلولة ضمن أحدث 50 سلسلة؛ توجد سلاسل أقدم على GitHub.',
+  'prDiscussion.threads.capped': (v) =>
+    `عرض ${v?.shown ?? 0} من أصل ${v?.total ?? 0} سلسلة غير محلولة. افتح GitHub لعرض الكل.`,
+  'prDiscussion.threads.windowTruncated': (v) =>
+    `عرض جميع السلاسل غير المحلولة (${v?.shown ?? 0}) ضمن أحدث 50 سلسلة؛ توجد سلاسل أقدم على GitHub.`,
   'prDiscussion.threads.truncated': (v) =>
     `عرض ${v?.shown ?? 0} من أصل ${v?.total ?? 0}+ سلسلة غير محلولة. افتح GitHub لعرض الكل.`,
   'prDiscussion.threads.severity.critical': 'حرج',
@@ -380,11 +508,28 @@ export const PR_DISCUSSION_MESSAGES_AR: Record<string, MessageValue> = {
   'prDiscussion.comments.kind.verify': 'تحقق',
   'prDiscussion.comments.kind.review': 'مراجعة',
   'prDiscussion.comments.kind.comment': 'تعليق',
+  'prDiscussion.comments.reviewState.APPROVED': 'موافق عليه',
+  'prDiscussion.comments.reviewState.CHANGES_REQUESTED': 'تغييرات مطلوبة',
+  'prDiscussion.comments.reviewState.COMMENTED': 'تعليق',
+  'prDiscussion.comments.reviewState.DISMISSED': 'مرفوض',
+  'prDiscussion.comments.reviewState.PENDING': 'قيد الانتظار',
   'prDiscussion.comments.commentTruncated':
     'تم اقتطاع التعليق. افتح GitHub للنص الكامل.',
   'prDiscussion.prefill.button': 'إدراج في الجلسة',
+  'prDiscussion.prefill.buttonItem': (v) =>
+    `إدراج في الجلسة — ${v?.item ?? ''}`,
   'prDiscussion.prefill.verificationIntro': (v) =>
     `يرجى فحص وإصلاح ملاحظات التحقق المعزول في طلب السحب #${v?.number ?? ''} (${v?.url ?? ''}):`,
   'prDiscussion.prefill.threadIntro': (v) =>
     `يرجى معالجة تعليق المراجعة غير المحلول في طلب السحب #${v?.number ?? ''} (${v?.location ?? ''}):`,
+  'prDiscussion.prefill.severity': (v) => `الأهمية: ${v?.value ?? ''}`,
+  'prDiscussion.prefill.link': (v) => `الرابط: ${v?.url ?? ''}`,
+  'prDiscussion.prefill.latestReply': (v) => `أحدث رد (${v?.author ?? ''}):`,
+  'prDiscussion.prefill.outdatedNote':
+    'ملاحظة: هذه السلسلة مُعلَّمة كقديمة على GitHub.',
+  'prDiscussion.prefill.truncatedNote':
+    'ملاحظة: تم اقتطاع هذا المقتطف؛ راجع GitHub للسياق الكامل.',
+  'prDiscussion.prefill.staleHeadNote': (v) =>
+    `ملاحظة: التقرير لإيداع أقدم (${v?.reportSha ?? ''}) بينما HEAD الحالي هو ${v?.headSha ?? ''}.`,
+  'prDiscussion.prefill.defaultAuthor': 'مراجع',
 };

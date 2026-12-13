@@ -3055,7 +3055,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Optional session identifier to resolve a managed worktree cwd."
+            "description": "Optional session identifier that the supplied cwd must belong to; ignored when cwd is absent."
           },
           {
             "name": "repo",
@@ -5551,9 +5551,11 @@
           "state",
           "headSha",
           "observedAt",
+          "verificationReportWindowTruncated",
           "unresolvedThreads",
           "totalUnresolvedThreads",
           "unresolvedThreadsTruncated",
+          "unresolvedThreadsWindowTruncated",
           "recentComments",
           "recentCommentsTruncated"
         ],
@@ -5574,6 +5576,7 @@
           "verificationReport": {
             "$ref": "#/components/schemas/GitHubPrVerificationReport"
           },
+          "verificationReportWindowTruncated": { "type": "boolean" },
           "unresolvedThreads": {
             "type": "array",
             "items": {
@@ -5582,6 +5585,7 @@
           },
           "totalUnresolvedThreads": { "type": "integer", "minimum": 0 },
           "unresolvedThreadsTruncated": { "type": "boolean" },
+          "unresolvedThreadsWindowTruncated": { "type": "boolean" },
           "recentComments": {
             "type": "array",
             "items": {

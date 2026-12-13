@@ -25,8 +25,8 @@ const DEFAULT_GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
 
 /**
  * Parses a bound PR entry into an inspectable GitHub PR descriptor.
- * Works for open, draft, merged, and closed PRs as long as the URL is a valid
- * http(s) `/<owner>/<repo>/pull/<number>` URL without a non-default port.
+ * Works for open, draft, merged, and closed PRs on github.com and Enterprise
+ * hosts (including port-qualified GHES hosts via GH_HOST).
  */
 export function parseInspectableGitHubPr(
   pr: Pick<DaemonSessionPrInfo, 'number' | 'url'>,
@@ -41,9 +41,6 @@ export function parseInspectableGitHubPr(
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return null;
   }
-  if (parsed.port !== '') {
-    return null;
-  }
   const match =
     /^\/([^/]+)\/([^/]+)\/pull\/([1-9]\d*)(?:\/|\.(?:diff|patch)$|$)/.exec(
       parsed.pathname,
@@ -53,10 +50,12 @@ export function parseInspectableGitHubPr(
   const name = match[2]!;
   const urlNumber = Number(match[3]);
   if (urlNumber !== pr.number) return null;
-  const host = parsed.hostname.toLowerCase();
-  const repo = DEFAULT_GITHUB_HOSTS.has(host)
-    ? `${owner}/${name}`
-    : `${host}/${owner}/${name}`;
+  const hostname = parsed.hostname.toLowerCase();
+  const hostSpec = parsed.port ? `${hostname}:${parsed.port}` : hostname;
+  const repo =
+    !parsed.port && DEFAULT_GITHUB_HOSTS.has(hostname)
+      ? `${owner}/${name}`
+      : `${hostSpec}/${owner}/${name}`;
   return {
     number: pr.number,
     repo,
@@ -124,19 +123,34 @@ export function extractPrDiscussionErrorMessage(error: unknown): string {
 
 const PREFILL_EXCERPT_LIMIT = 800;
 
-function stripLeadingHtmlComments(text: string): string {
+function stripBoundaryHtmlComments(text: string): string {
   let rest = text;
   while (true) {
     const trimmed = rest.trimStart();
-    if (!trimmed.startsWith('<!--')) return trimmed;
+    if (!trimmed.startsWith('<!--')) {
+      rest = trimmed;
+      break;
+    }
     const closeIdx = trimmed.indexOf('-->', 4);
-    if (closeIdx === -1) return trimmed;
+    if (closeIdx === -1) {
+      rest = trimmed;
+      break;
+    }
     rest = trimmed.slice(closeIdx + 3);
   }
+  rest = rest.trimEnd();
+  while (rest.endsWith('-->')) {
+    const openIdx = rest.lastIndexOf('<!--');
+    if (openIdx === -1) break;
+    const innerClose = rest.indexOf('-->', openIdx + 4);
+    if (innerClose !== rest.length - 3) break;
+    rest = rest.slice(0, openIdx).trimEnd();
+  }
+  return rest;
 }
 
 function trimPrefillBody(text: string): string {
-  const trimmed = stripLeadingHtmlComments(text).trim();
+  const trimmed = stripBoundaryHtmlComments(text).trim();
   if (trimmed.length <= PREFILL_EXCERPT_LIMIT) return trimmed;
   return `${trimmed.slice(0, PREFILL_EXCERPT_LIMIT).trimEnd()}…`;
 }
@@ -152,6 +166,17 @@ export function formatVerificationPrefillPrompt(
       url: report?.url || discussion.url,
     }),
   ];
+  if (report && !report.matchesHead && report.headSha && discussion.headSha) {
+    lines.push(
+      t('prDiscussion.prefill.staleHeadNote', {
+        reportSha: formatShortSha(report.headSha),
+        headSha: formatShortSha(discussion.headSha),
+      }),
+    );
+  }
+  if (report?.truncated) {
+    lines.push(t('prDiscussion.prefill.truncatedNote'));
+  }
   if (report?.assertionsSummary) {
     lines.push(`- ${report.assertionsSummary}`);
   }
@@ -182,16 +207,30 @@ export function formatThreadPrefillPrompt(
     }),
   ];
   if (thread.severity) {
-    lines.push(`Severity: ${thread.severity}`);
+    lines.push(
+      t('prDiscussion.prefill.severity', {
+        value: t(`prDiscussion.threads.severity.${thread.severity}`),
+      }),
+    );
+  }
+  if (thread.isOutdated) {
+    lines.push(t('prDiscussion.prefill.outdatedNote'));
+  }
+  if (thread.firstComment.truncated || thread.latestComment?.truncated) {
+    lines.push(t('prDiscussion.prefill.truncatedNote'));
   }
   if (thread.url) {
-    lines.push(`Link: ${thread.url}`);
+    lines.push(t('prDiscussion.prefill.link', { url: thread.url }));
   }
   lines.push('', trimPrefillBody(thread.firstComment.body));
   if (thread.latestComment) {
     lines.push(
       '',
-      `Latest reply (${thread.latestComment.author || 'reviewer'}):`,
+      t('prDiscussion.prefill.latestReply', {
+        author:
+          thread.latestComment.author ||
+          t('prDiscussion.prefill.defaultAuthor'),
+      }),
       trimPrefillBody(thread.latestComment.body),
     );
   }

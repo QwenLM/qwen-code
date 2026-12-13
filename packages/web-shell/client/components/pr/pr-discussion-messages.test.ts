@@ -13,7 +13,7 @@ import * as stubMessages from './pr-discussion-messages.transcript-stub';
 describe('pr-discussion-messages locale parity & transcript stub', () => {
   it('ships every prDiscussion.* key across EN, zh-CN, zh-TW, ru, and ar with zero simplified glyphs in zh-TW', () => {
     const keys = Object.keys(realMessages.PR_DISCUSSION_MESSAGES_EN);
-    expect(keys.length).toBeGreaterThan(20);
+    expect(keys.length).toBeGreaterThan(35);
     for (const key of keys) {
       expect(key.startsWith('prDiscussion.')).toBe(true);
       const vars = {
@@ -26,6 +26,9 @@ describe('pr-discussion-messages locale parity & transcript stub', () => {
         shown: 20,
         total: 25,
         count: 3,
+        item: 'src/a.ts:10',
+        value: 'Critical',
+        author: 'alice',
       };
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
@@ -37,6 +40,24 @@ describe('pr-discussion-messages locale parity & transcript stub', () => {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
+    }
+  });
+
+  it('satisfies WCAG 2.5.3 Label in Name for inspect, open-on-GitHub, and prefill accessible names across all five locales', () => {
+    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const t = getTranslator(lang);
+      const inspectVisible = t('prDiscussion.inspect');
+      expect(t('prDiscussion.inspectAriaLabel', { number: 42 })).toContain(
+        inspectVisible,
+      );
+      const openVisible = t('prDiscussion.openOnGitHub');
+      expect(
+        t('prDiscussion.openOnGitHubItem', { item: 'src/a.ts:10' }),
+      ).toContain(openVisible);
+      const prefillVisible = t('prDiscussion.prefill.button');
+      expect(
+        t('prDiscussion.prefill.buttonItem', { item: 'src/a.ts:10' }),
+      ).toContain(prefillVisible);
     }
   });
 

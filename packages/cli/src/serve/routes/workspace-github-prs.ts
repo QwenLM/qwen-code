@@ -600,11 +600,20 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               discussionCache.delete(oldestKey);
             }
           }
+        } else {
+          const prev = discussionCache.get(key);
+          if (prev && prev.seq < seq) {
+            discussionCache.delete(key);
+          }
         }
       },
       () => {
         if (inFlightDiscussion.get(key) === entry) {
           inFlightDiscussion.delete(key);
+        }
+        const prev = discussionCache.get(key);
+        if (prev && prev.seq < seq) {
+          discussionCache.delete(key);
         }
       },
     );
@@ -614,6 +623,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   app.get(
     '/workspaces/:workspace/github/prs/:number/discussion',
     async (req, res) => {
+      applyReadHeaders(res);
       const route = 'GET /workspaces/:workspace/github/prs/:number/discussion';
       const runtime = resolveWorkspaceRuntimeFromParam(
         deps.workspaceRegistry,
@@ -719,7 +729,6 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         }
       }
 
-      applyReadHeaders(res);
       try {
         const result = await getPrDiscussion(
           runtime.workspaceId,

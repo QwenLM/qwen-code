@@ -35,15 +35,16 @@
 单次执行 `gh api graphql`（绝不循环分页）：
 
 - PR 元信息：`number`、`title`、`url`、`state`、`headRefOid`、`reviewDecision`
-- `comments(last: 20)`：`id`、`url`、`createdAt`、`author { login }`、`body`
+- `comments(last: 20)`：`id`、`url`、`createdAt`、`author { __typename login }`、`authorAssociation`、`body`
 - `reviews(last: 20)`：`id`、`url`、`state`、`submittedAt`、`author { login }`、`body`
-- `reviewThreads(last: 50)`：`pageInfo { hasPreviousPage }`、`id`、`isResolved`、`isOutdated`、`path`、`line`、`comments(first: 5)`（含 `totalCount` 与 `pullRequestReview { state }`），以及 `lastComments: comments(last: 1)`，使超过 5 条回复的长线程无需额外请求即可获得真实末条回复。
+- `reviewThreads(last: 50)`：`pageInfo { hasPreviousPage }`、`id`、`isResolved`、`isOutdated`、`path`、`line`、`comments(first: 1)`（含 `totalCount` 与 `pullRequestReview { state }`），以及 `lastComments: comments(last: 1)`，仅拉取首条与末条评论，避免抓取并丢弃中间未使用评论正文。
+- 带端口的企业版 host（`host:port/owner/repo`）通过 `GH_HOST` 环境变量传递而非 `--hostname`，与兄弟 `github-prs.ts` 包装器保持一致。
 
 ### 3.2 结构化提取与硬边界
 
-- **`verificationReport?`**：取最新一条首部连续注释含 `<!-- qwen-triage:verify -->` 的评论。提取 `status`、可选 `reason`、`headSha`、`matchesHead`（与 PR `headRefOid` 进行不区分大小写、长度 ≥ 7 的前缀/精确比对）、`assertionsSummary`、`targetedGatesSummary`、`flakinessGateSummary`、`summaryMarkdown`（优先提取 `中文摘要` `<details>` 区块，无中文时回退英文摘要段）与 `findingsMarkdown`（代码块之外的 `Findings` 节）。报告合并正文硬上限 **4,000 字符** 并附 `truncated: boolean`。
-- **`unresolvedThreads`**：仅保留 `isResolved === false` 且首条评论不属 `PENDING` 评审的线程；按 `critical` 优先、再按未过期与最新活跃时间倒序排列。最多返回 **20** 条，附 `totalUnresolvedThreads` 与 `unresolvedThreadsTruncated`（总数 > 20 或 `reviewThreads.pageInfo.hasPreviousPage` 时为 `true`）。从代码块之外的首部标记提取 `severity?: 'critical' | 'suggestion'`。首条与末条评论单条上限 **1,200 字符** 并各自标记 `truncated`。
-- **`recentComments`**：合并顶层评论与非空已提交评审正文（`state !== 'PENDING'`），分类为 `'verify' | 'review' | 'comment'`，按时间倒序最多保留 **10** 条并附 `recentCommentsTruncated`。每条提供单行 `excerpt`（≤ **160 字符**）与有界 `body`（≤ **2,000 字符** + `truncated`）。
+- **`verificationReport?`**：取最新 20 条评论中最新一条首部连续注释含 `<!-- qwen-triage:verify -->` **且**通过 fail-closed 作者身份门控（`author.__typename === 'Bot'` 或 `authorAssociation ∈ {'OWNER', 'MEMBER', 'COLLABORATOR'}`）的评论；当最新 20 条中无受信任报告且存在更早评论时置 `verificationReportWindowTruncated: true`。提取 `status`、可选 `reason`、`headSha`、`matchesHead`（与 PR `headRefOid` 进行不区分大小写、长度 ≥ 7 的前缀/精确比对）、`assertionsSummary`、`targetedGatesSummary`（兼容括号说明形式 `Targeted gates (...):`）、`flakinessGateSummary`、`summaryMarkdown`（优先提取 `中文摘要` `<details>` 区块，无中文时回退英文摘要并剥离重复 CI 指标行）与 `findingsMarkdown`（代码块之外的 `Findings` / `发现` 节正文，追踪嵌套 `<details>` 深度并剥离重复中文摘要折叠块）。报告合并正文硬上限 **4,000 字符** 并附 `truncated: boolean`。
+- **`unresolvedThreads`**：仅保留 `isResolved === false` 且首条评论不属 `PENDING` 评审的线程；按 `critical` 优先、再按未过期与最新活跃时间倒序排列。最多返回 **20** 条，附 `totalUnresolvedThreads`（窗口内计数）、`unresolvedThreadsTruncated`（超 20 条或 `reviewThreads.pageInfo.hasPreviousPage`）与 `unresolvedThreadsWindowTruncated`（`hasPreviousPage`）。从首部或尾部锚定评审标记提取 `severity?: 'critical' | 'suggestion'`（忽略行内/围栏代码与非严重级别标记）。首条与末条评论剥离首尾注释与 bidi/零宽控制符，单条上限 **1,200 字符** 并各自标记 `truncated`。
+- **`recentComments`**：合并顶层评论与非空已提交评审正文（`state !== 'PENDING'`），分类为 `'verify' | 'review' | 'comment'`，按时间倒序最多保留 **10** 条并附 `recentCommentsTruncated`。每条提供换行折叠为空格的单行 `excerpt`（≤ **160 字符**）与剥离 bidi/零宽控制符的有界 `body`（≤ **2,000 字符** + `truncated`）。
 - 所有对外 URL 均校验 `http:` / `https:` 协议白名单。
 
 ## 4. Daemon 路由、安全门控与能力声明
@@ -52,22 +53,22 @@
 
 - 路由：`GET /workspaces/:workspace/github/prs/:number/discussion`
 - 归属分类：**`selected-runtime`**（严格绑定到 `:workspace` 解析出的受信任 runtime，绝不回退到 primary runtime）。
-- 查询参数：可选 `cwd`、`sessionId`、`repo`（`[host/]owner/repo`）与 `refresh`（`1` / `true` 绕过 TTL 缓存）。
+- 查询参数：可选 `cwd`、`sessionId`（校验传入 `cwd` 归属于该会话，未传 `cwd` 时忽略）、`repo`（`[host/]owner/repo`）与 `refresh`（`1` / `true` 绕过 TTL 缓存）。
 - 完整镜像 `GET /workspaces/:workspace/github/prs/:number/files` 的每一道门控：
-  1. `resolveWorkspaceRuntimeFromParam`（未知/已移除 → fail-closed 返回 `400 workspace_mismatch` / `404` / `503`）。
-  2. `requireTrustedWorkspaceRuntime`（未信任 → 403 `untrusted_workspace`）。
-  3. 入口处及每次 `await` 之后均调用 `runtime.generationGuard?.assertOpen()`（draining/stopped 时 fail-closed）。
-  4. 正整数 PR 编号校验与 `isSafeGhRepoArg` 校验。
-  5. 通过 `resolveSessionManagedGitCwdForRoute` 将 `cwd`/`sessionId` 约束在工作区受管目录内。
-  6. `repo` 带 host 时先经 `isAllowedPrSelectorHost(repoHost, cwd, runtime.env.effectiveEnv)` 校验，并在 await 后复查 `generationGuard?.assertOpen()`。
-  7. 原始错误仅记入服务端 `debugLogger.debug`；响应错误依次经 `redactKnownValue`、`sanitizeMessage`（同时脱敏 `workspaceCwd` 与 `gitRoot`）、`sweepAbsolutePaths` 及上限截断。
-  8. 统一调用 `applyReadHeaders(res)`。
+  1. 处理器入口首行即调用 `applyReadHeaders(res)`，使全部响应（200/400/403/404/502/503）均携带 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。
+  2. `resolveWorkspaceRuntimeFromParam`（未知/已移除 → fail-closed 返回 `400 workspace_mismatch` / `404` / `503`）。
+  3. `requireTrustedWorkspaceRuntime`（未信任 → 403 `untrusted_workspace`）。
+  4. 入口处及每次 `await` 之后均调用 `runtime.generationGuard?.assertOpen()`（draining/stopped 时 fail-closed）。
+  5. 正整数 PR 编号校验与 `isSafeGhRepoArg` 校验。
+  6. 通过 `resolveSessionManagedGitCwdForRoute` 将 `cwd`/`sessionId` 约束在工作区受管目录内。
+  7. `repo` 带 host 时先经 `isAllowedPrSelectorHost(repoHost, cwd, runtime.env.effectiveEnv)` 校验，并在 await 后复查 `generationGuard?.assertOpen()`。
+  8. 原始错误仅记入服务端 `debugLogger.debug`；响应错误依次经 `redactKnownValue`（仅对绝对回退路径脱敏，不误脱敏裸词 `'gh'`）、`sanitizeMessage`（同时脱敏 `workspaceCwd` 与 `gitRoot`）、`sweepAbsolutePaths` 及上限截断。
 
 ### 4.2 有界 TTL 缓存与单飞合并
 
 - 路由闭包内维护以 `(workspaceId, cwd, prNumber, canonicalRepo)` 为键的 **30 秒 TTL** 缓存（最多 100 条，超限淘汰最旧）与在途 promise 单飞表。
-- 仅 `kind: 'ok'` 写入缓存；错误、`not_a_repo` 与 `not_found` 绝不缓存，确保重试立即生效。
-- `refresh=1` 绕过 TTL 发起新拉取（配合单调序号避免旧在途响应覆盖较新的刷新结果），成功后回填缓存。
+- 仅 `kind: 'ok'` 写入缓存；非 `ok` 响应或异常按单调序号淘汰旧的缓存快照，避免失败刷新后继续返回过期快照。
+- `refresh=1` 绕过 TTL 发起新拉取（配合单调序号避免旧在途响应覆盖较新的刷新结果），落定后回填或清理缓存。
 
 ### 4.3 能力位与 OpenAPI 契约
 
@@ -76,14 +77,14 @@
 
 ## 5. TypeScript SDK（`packages/sdk-typescript`）
 
-- 全部线协议类型、查询拼装与严格运行时响应校验守卫均放入新模块 `packages/sdk-typescript/src/daemon/github-pr-discussion.ts`，确保 `DaemonClient.ts` 远低于 TS 行数棘轮上限。
+- 全部线协议类型、查询拼装与严格运行时响应校验守卫均放入新模块 `packages/sdk-typescript/src/daemon/github-pr-discussion.ts`，确保 `DaemonClient.ts` 远低于 TS 行数棘轮上限，并在 `packages/sdk-typescript/src/daemon/types-sync.ts` 中通过编译期断言将 SDK 联合类型与接口逐一钉死到 Core 生产者类型。
 - `DaemonClient.ts` 仅新增约 10 行的薄委托方法 `WorkspaceDaemonClient.getGitHubPullRequestDiscussion(number, options?)`。
 
 ## 6. Web Shell UI 与三入口接入
 
 - **`PrDiscussionSheet`**（`packages/web-shell/client/components/pr/`）：
-  - 基于共享原语（`Dialog`、`Drawer`、`Tabs`、`Button`、`Badge`、`Skeleton`、`Spinner`）与 `useWebShellPortalRoot()`，保持 scoped CSS 与主题隔离，兼容 React 18/19 ref 语义。
-  - 桌面端呈现 keyboard-inset 感知的 `Dialog`；移动端/粗指针设备呈现全高可滚 `Drawer`。
+  - 基于共享原语（`Dialog`、`Drawer`、`Tabs`、`Button`、`Badge`、`Skeleton`），由共享原语内部承载 `useWebShellPortalRoot()` 以保证 scoped CSS 与主题隔离，兼容 React 18/19 ref 语义。
+  - 桌面端呈现 keyboard-inset 感知的 `Dialog`；移动端/粗指针设备呈现全高可滚 `Drawer`（`!` 覆写高度上限并在粗指针平板下同样保持 44px 触控热区），切换分区时重置滚动位置。
   - 默认分区规则：当前 HEAD 验证失败（`matchesHead && status === 'failed'`）优先「沙箱验证」；否则存在未解决线程优先「未解决评审」；否则当前 HEAD 验证存在非通过状态（`passed_with_findings` / `inconclusive` / `incomplete`）优先「沙箱验证」；否则定位「最近评论」。
   - 复用 Web Shell 既有安全 `<Markdown />` 渲染器（无 `rehype-raw`、安全 URL 转换），所有外链经 `useExternalLinkOpener()` 与 `isExternalOpenUrl()` 校验。
   - 顶栏提供刷新（`refresh: true`）、在 GitHub 打开与关闭按钮；具备清晰的加载态、不可用态、可重试错误态与各分区空态。

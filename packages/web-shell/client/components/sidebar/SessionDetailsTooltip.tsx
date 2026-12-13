@@ -471,7 +471,9 @@ export function SessionDetailsContent({
               variant="ghost"
               size="sm"
               tabIndex={actionTabIndex}
-              aria-label={t('prDiscussion.inspectHint', { number: pr.number })}
+              aria-label={t('prDiscussion.inspectAriaLabel', {
+                number: pr.number,
+              })}
               title={t('prDiscussion.inspectHint', { number: pr.number })}
               className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
               data-web-shell-session-pr-discussion={pr.url}

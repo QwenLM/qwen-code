@@ -65,39 +65,51 @@ Executes one `gh api graphql` call (never paginating):
 
 - PR metadata: `number`, `title`, `url`, `state`, `headRefOid`,
   `reviewDecision`
-- `comments(last: 20)`: `id`, `url`, `createdAt`, `author { login }`, `body`
+- `comments(last: 20)`: `id`, `url`, `createdAt`, `author { __typename login }`,
+  `authorAssociation`, `body`
 - `reviews(last: 20)`: `id`, `url`, `state`, `submittedAt`, `author { login }`,
   `body`
 - `reviewThreads(last: 50)`: `pageInfo { hasPreviousPage }`, `id`,
-  `isResolved`, `isOutdated`, `path`, `line`, `comments(first: 5)` (including
+  `isResolved`, `isOutdated`, `path`, `line`, `comments(first: 1)` (including
   `totalCount` and `pullRequestReview { state }`), and
-  `lastComments: comments(last: 1)` so threads longer than 5 comments still
-  expose the true latest reply without extra requests.
+  `lastComments: comments(last: 1)` so long threads expose the true first and
+  latest comments without fetching unused middle comments.
+- Port-qualified Enterprise hosts (`host:port/owner/repo`) are routed through
+  `GH_HOST` rather than `--hostname`, matching sibling `github-prs.ts` helpers.
 
 ### 3.2 Structured Extraction & Hard Bounds
 
-- **`verificationReport?`**: latest comment whose contiguous leading HTML
-  comment block includes `<!-- qwen-triage:verify -->`. Extracts `status`,
+- **`verificationReport?`**: latest comment among the newest 20 whose
+  contiguous leading HTML comment block includes `<!-- qwen-triage:verify -->`
+  **and** whose author passes the fail-closed identity gate (`author.__typename
+=== 'Bot'` or `authorAssociation` in `'OWNER' | 'MEMBER' | 'COLLABORATOR'`).
+  Exposes `verificationReportWindowTruncated: boolean` when no trusted report
+  appears in the 20-comment window and older comments exist. Extracts `status`,
   optional `reason`, `headSha`, `matchesHead` (case-insensitive prefix/exact
   match of length >= 7 against PR `headRefOid`), `assertionsSummary`,
-  `targetedGatesSummary`, `flakinessGateSummary`, `summaryMarkdown` (prefers
-  the Chinese `<details>` summary block when present, else English overview),
-  and `findingsMarkdown` (`Findings` section outside code blocks). Combined
-  report markdown is capped at **4,000 characters** with `truncated: boolean`.
+  `targetedGatesSummary` (matching parenthetical `Targeted gates (...):` lines),
+  `flakinessGateSummary`, `summaryMarkdown` (prefers the Chinese `<details>`
+  summary block when present, else English overview with duplicate CI metrics
+  stripped), and `findingsMarkdown` (`Findings` / `发现` section body outside
+  code blocks, tracking nested `<details>` depth and excluding duplicate
+  Chinese summary folds). Combined report markdown is capped at **4,000
+  characters** with `truncated: boolean`.
 - **`unresolvedThreads`**: filters to `isResolved === false` where the first
   comment is not from a `PENDING` review; prioritizes `critical` threads, then
   non-outdated and most recently active. Returns at most **20** threads plus
-  `totalUnresolvedThreads` and `unresolvedThreadsTruncated` (true when count >
-  20 or `reviewThreads.pageInfo.hasPreviousPage`). Extracts `severity?:
-'critical' | 'suggestion'` from leading markers outside fenced code blocks.
-  First and latest comments are each capped at **1,200 characters** with
-  per-comment `truncated`.
+  `totalUnresolvedThreads` (in-window count), `unresolvedThreadsTruncated`
+  (true when count > 20 or `reviewThreads.pageInfo.hasPreviousPage`), and
+  `unresolvedThreadsWindowTruncated` (`hasPreviousPage`). Extracts `severity?:
+'critical' | 'suggestion'` from leading or trailing anchored review markers
+  (ignoring inline/fenced code and non-severity markers). First and latest
+  comments strip boundary markers and bidi/zero-width controls and are each
+  capped at **1,200 characters** with per-comment `truncated`.
 - **`recentComments`**: merges top-level issue comments and non-empty submitted
   review bodies (`state !== 'PENDING'`), classified as `'verify' | 'review' |
 'comment'`, sorted descending by timestamp, capped at **10** entries with
-  `recentCommentsTruncated`. Each entry includes a single-line `excerpt`
-  (<= **160 characters**) and bounded `body` (<= **2,000 characters** +
-  `truncated`).
+  `recentCommentsTruncated`. Each entry includes a space-collapsed single-line
+  `excerpt` (<= **160 characters**) and bidi-sanitized bounded `body` (<=
+  **2,000 characters** + `truncated`).
 - Every outbound URL is validated to `http:` or `https:`.
 
 ## 4. Daemon Route, Security & Capabilities
@@ -107,32 +119,37 @@ Executes one `gh api graphql` call (never paginating):
 - Route: `GET /workspaces/:workspace/github/prs/:number/discussion`
 - Ownership classification: **`selected-runtime`** (strictly scoped to the
   `:workspace` runtime; never falls back to the primary runtime).
-- Query parameters: optional `cwd`, `sessionId`, `repo` (`[host/]owner/repo`),
-  and `refresh` (`1` / `true` to bypass TTL cache).
+- Query parameters: optional `cwd`, `sessionId` (validates that the supplied
+  `cwd` belongs to that session; ignored when `cwd` is absent), `repo`
+  (`[host/]owner/repo`), and `refresh` (`1` / `true` to bypass TTL cache).
 - Mirrors every security gate of `GET /workspaces/:workspace/github/prs/:number/files`:
-  1. `resolveWorkspaceRuntimeFromParam` (unknown/removed -> fail-closed `400 workspace_mismatch` / `404` / `503`).
-  2. `requireTrustedWorkspaceRuntime` (untrusted -> 403 `untrusted_workspace`).
-  3. `runtime.generationGuard?.assertOpen()` before work and after every async
+  1. `applyReadHeaders(res)` hoisted to handler entry so all responses (200,
+     400, 403, 404, 502, 503) carry `Cache-Control: no-store` and
+     `X-Content-Type-Options: nosniff`.
+  2. `resolveWorkspaceRuntimeFromParam` (unknown/removed -> fail-closed `400 workspace_mismatch` / `404` / `503`).
+  3. `requireTrustedWorkspaceRuntime` (untrusted -> 403 `untrusted_workspace`).
+  4. `runtime.generationGuard?.assertOpen()` before work and after every async
      boundary (draining/stopped -> fail-closed).
-  4. Positive safe integer PR number validation and `isSafeGhRepoArg` check.
-  5. `resolveSessionManagedGitCwdForRoute` confinement for `cwd`/`sessionId`.
-  6. Explicit host allowlist check via `isAllowedPrSelectorHost(repoHost, cwd,
+  5. Positive safe integer PR number validation and `isSafeGhRepoArg` check.
+  6. `resolveSessionManagedGitCwdForRoute` confinement for `cwd`/`sessionId`.
+  7. Explicit host allowlist check via `isAllowedPrSelectorHost(repoHost, cwd,
 runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
-  7. Server-side `debugLogger.debug` logging of raw errors; wire errors
-     sanitized through `redactKnownValue`, `sanitizeMessage` (both
-     `workspaceCwd` and `gitRoot`), `sweepAbsolutePaths`, and bounded length.
-  8. `applyReadHeaders(res)` on responses.
+  8. Server-side `debugLogger.debug` logging of raw errors; wire errors
+     sanitized through `redactKnownValue` (only for absolute fallback binary
+     paths, never the bare `'gh'` name), `sanitizeMessage` (both `workspaceCwd`
+     and `gitRoot`), `sweepAbsolutePaths`, and bounded length.
 
 ### 4.2 Bounded TTL Cache & Single-Flight Coalescing
 
 - Closure-local cache keyed by `(workspaceId, cwd, prNumber, canonicalRepo)`
   with a **30-second TTL** (bounded to 100 entries, evicting oldest) and
   in-flight promise deduplication.
-- Only `kind: 'ok'` responses populate the cache; errors and `not_a_repo` /
-  `not_found` are never cached so retries take effect immediately.
+- Only `kind: 'ok'` responses populate the cache; non-`ok` settlements (and
+  rejections) evict any older cached `ok` entry guarded by the monotonic
+  sequence counter so failed refreshes never leave stale snapshots masked.
 - `refresh=1` bypasses the TTL cache, starts a fresh fetch (with a monotonic
   sequence guard so an older in-flight response cannot overwrite a newer
-  refresh), and refills the cache on success.
+  refresh), and refills or evicts the cache on settle.
 
 ### 4.3 Capability & OpenAPI Contract
 
@@ -151,7 +168,9 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
 
 - All wire types, query construction, and strict runtime response validation
   live in `packages/sdk-typescript/src/daemon/github-pr-discussion.ts` to keep
-  `DaemonClient.ts` well within the TS file-size ratchet.
+  `DaemonClient.ts` well within the TS file-size ratchet, and
+  `packages/sdk-typescript/src/daemon/types-sync.ts` pins every SDK union and
+  interface to Core's producer types at compile time.
 - `WorkspaceDaemonClient.getGitHubPullRequestDiscussion(number, options?)` is a
   thin delegating method (~10 lines) in `DaemonClient.ts`.
 
@@ -159,10 +178,11 @@ runtime.env.effectiveEnv)` followed by `generationGuard?.assertOpen()`.
 
 - **`PrDiscussionSheet`** (`packages/web-shell/client/components/pr/`):
   - Built on shared UI primitives (`Dialog`, `Drawer`, `Tabs`, `Button`,
-    `Badge`, `Skeleton`, `Spinner`) and `useWebShellPortalRoot()` for CSS
-    scoping and theme isolation; React 18/19 ref-safe.
+    `Badge`, `Skeleton`), which internally own `useWebShellPortalRoot()` for
+    CSS scoping and theme isolation; React 18/19 ref-safe.
   - Desktop renders an inset-aware `Dialog`; mobile/coarse pointers render a
-    full-height scrollable `Drawer`.
+    full-height scrollable `Drawer` (`!` max-height override + coarse-pointer
+    44px touch targets) and reset scroll position on tab switches.
   - Default tab selection: `verification` when current-HEAD verification
     failed (`matchesHead && status === 'failed'`); else `threads` when
     unresolved threads exist; else `verification` for non-passing current-HEAD

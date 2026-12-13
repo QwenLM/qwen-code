@@ -26,6 +26,7 @@ function makeValidDiscussion(
     headSha: '16cf5e301053',
     reviewDecision: 'changes_requested',
     observedAt: '2026-12-13T05:00:00Z',
+    verificationReportWindowTruncated: false,
     verificationReport: {
       id: 'IC_verify_1',
       url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-1',
@@ -69,6 +70,7 @@ function makeValidDiscussion(
     ],
     totalUnresolvedThreads: 1,
     unresolvedThreadsTruncated: false,
+    unresolvedThreadsWindowTruncated: false,
     recentComments: [
       {
         id: 'IC_1',

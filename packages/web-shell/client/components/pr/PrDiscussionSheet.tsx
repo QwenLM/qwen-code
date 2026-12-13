@@ -57,6 +57,13 @@ import {
 import styles from './PrDiscussionSheet.module.css';
 
 const MOBILE_SHEET_QUERY = '(max-width: 767px), (pointer: coarse)';
+const KNOWN_REVIEW_STATES = new Set([
+  'APPROVED',
+  'CHANGES_REQUESTED',
+  'COMMENTED',
+  'DISMISSED',
+  'PENDING',
+]);
 
 export interface PrDiscussionSheetProps {
   open: boolean;
@@ -137,31 +144,42 @@ function verificationStatusBadgeProps(
 function ExternalGitHubButton({
   url,
   label,
+  ariaLabel,
   testId,
   compact = false,
   iconOnlyOnMobile = false,
+  touchTarget = false,
 }: {
   url: string;
   label: string;
+  ariaLabel?: string;
   testId?: string;
   compact?: boolean;
   iconOnlyOnMobile?: boolean;
+  touchTarget?: boolean;
 }) {
   const openExternalLink = useExternalLinkOpener();
   if (!isExternalOpenUrl(url)) return null;
+  const resolvedAriaLabel = ariaLabel ?? label;
   return (
     <Button
       asChild
       variant="outline"
       size={compact ? 'xs' : 'sm'}
-      className="gap-1.5 max-md:min-h-11"
+      className={`gap-1.5 ${
+        touchTarget
+          ? iconOnlyOnMobile
+            ? 'min-h-11 max-sm:min-w-11'
+            : 'min-h-11'
+          : 'max-md:min-h-11'
+      }`}
     >
       <a
         href={url}
         target="_blank"
         rel="noopener noreferrer"
-        aria-label={label}
-        title={label}
+        aria-label={resolvedAriaLabel}
+        title={resolvedAriaLabel}
         className="!no-underline !text-foreground"
         data-testid={testId}
         onClick={(event) => {
@@ -180,10 +198,12 @@ function ExternalGitHubButton({
 function VerificationTabPanel({
   discussion,
   report,
+  touchTarget,
   onPrefillPrompt,
 }: {
   discussion: DaemonGitHubPullRequestDiscussion;
   report: DaemonGitHubPrVerificationReport | undefined;
+  touchTarget: boolean;
   onPrefillPrompt?: (prompt: string) => void;
 }) {
   const { t } = useI18n();
@@ -195,11 +215,16 @@ function VerificationTabPanel({
         className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground"
       >
         <ShieldAlertIcon className="size-5 opacity-70" aria-hidden="true" />
-        <p>{t('prDiscussion.verification.empty')}</p>
+        <p>
+          {discussion.verificationReportWindowTruncated
+            ? t('prDiscussion.verification.emptyWindowTruncated')
+            : t('prDiscussion.verification.empty')}
+        </p>
         <ExternalGitHubButton
           url={discussion.url}
           label={t('prDiscussion.openOnGitHub')}
           compact
+          touchTarget={touchTarget}
         />
       </div>
     );
@@ -260,7 +285,7 @@ function VerificationTabPanel({
           <p className="mt-2 text-xs text-muted-foreground">
             {t('prDiscussion.verification.headMatch', { sha: prShortSha })}
           </p>
-        ) : !report.matchesHead && (reportShortSha || prShortSha) ? (
+        ) : !report.matchesHead && reportShortSha && prShortSha ? (
           <div
             data-testid="pr-discussion-verification-head-mismatch"
             className="mt-2 flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200"
@@ -271,11 +296,18 @@ function VerificationTabPanel({
             />
             <span>
               {t('prDiscussion.verification.headMismatch', {
-                reportSha: reportShortSha || '—',
-                headSha: prShortSha || '—',
+                reportSha: reportShortSha,
+                headSha: prShortSha,
               })}
             </span>
           </div>
+        ) : !reportShortSha ? (
+          <p
+            data-testid="pr-discussion-verification-head-unrecorded"
+            className="mt-2 text-xs text-muted-foreground"
+          >
+            {t('prDiscussion.verification.headUnrecorded')}
+          </p>
         ) : null}
 
         {metricLines.length > 0 ? (
@@ -292,14 +324,21 @@ function VerificationTabPanel({
           <ExternalGitHubButton
             url={report.url || discussion.url}
             label={t('prDiscussion.openOnGitHub')}
+            ariaLabel={t('prDiscussion.openOnGitHubItem', {
+              item: t('prDiscussion.tabs.verification'),
+            })}
             compact
+            touchTarget={touchTarget}
           />
           {onPrefillPrompt ? (
             <Button
               type="button"
               size="xs"
               variant="secondary"
-              className="gap-1.5 max-md:min-h-11"
+              aria-label={t('prDiscussion.prefill.buttonItem', {
+                item: t('prDiscussion.tabs.verification'),
+              })}
+              className={`gap-1.5 ${touchTarget ? 'min-h-11' : 'max-md:min-h-11'}`}
               data-testid="pr-discussion-prefill-verification"
               onClick={() =>
                 onPrefillPrompt(formatVerificationPrefillPrompt(discussion, t))
@@ -350,6 +389,7 @@ function VerificationTabPanel({
             url={report.url || discussion.url}
             label={t('prDiscussion.openOnGitHub')}
             compact
+            touchTarget={touchTarget}
           />
         </div>
       ) : null}
@@ -360,10 +400,12 @@ function VerificationTabPanel({
 function ThreadsTabPanel({
   discussion,
   threads,
+  touchTarget,
   onPrefillPrompt,
 }: {
   discussion: DaemonGitHubPullRequestDiscussion;
   threads: readonly DaemonGitHubPrUnresolvedThread[];
+  touchTarget: boolean;
   onPrefillPrompt?: (prompt: string) => void;
 }) {
   const { t } = useI18n();
@@ -375,9 +417,44 @@ function ThreadsTabPanel({
         className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground"
       >
         <CheckCircle2Icon className="size-5 opacity-70" aria-hidden="true" />
-        <p>{t('prDiscussion.threads.empty')}</p>
+        <p>
+          {discussion.unresolvedThreadsWindowTruncated
+            ? t('prDiscussion.threads.emptyWindowTruncated')
+            : t('prDiscussion.threads.empty')}
+        </p>
+        {discussion.unresolvedThreadsWindowTruncated ? (
+          <ExternalGitHubButton
+            url={discussion.url}
+            label={t('prDiscussion.openOnGitHub')}
+            compact
+            touchTarget={touchTarget}
+          />
+        ) : null}
       </div>
     );
+  }
+
+  const slicedByCap = threads.length < discussion.totalUnresolvedThreads;
+  const windowTruncated = discussion.unresolvedThreadsWindowTruncated;
+  let truncationNotice: string | null = null;
+  if (slicedByCap && windowTruncated) {
+    truncationNotice = t('prDiscussion.threads.truncated', {
+      shown: threads.length,
+      total: discussion.totalUnresolvedThreads,
+    });
+  } else if (slicedByCap) {
+    truncationNotice = t('prDiscussion.threads.capped', {
+      shown: threads.length,
+      total: discussion.totalUnresolvedThreads,
+    });
+  } else if (windowTruncated) {
+    truncationNotice = t('prDiscussion.threads.windowTruncated', {
+      shown: threads.length,
+    });
+  } else if (discussion.unresolvedThreadsTruncated) {
+    truncationNotice = t('prDiscussion.threads.windowTruncated', {
+      shown: threads.length,
+    });
   }
 
   return (
@@ -385,21 +462,17 @@ function ThreadsTabPanel({
       data-testid="pr-discussion-threads-panel"
       className="min-w-0 space-y-3"
     >
-      {discussion.unresolvedThreadsTruncated ? (
+      {truncationNotice ? (
         <div
           data-testid="pr-discussion-threads-truncated"
           className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
         >
-          <span>
-            {t('prDiscussion.threads.truncated', {
-              shown: threads.length,
-              total: discussion.totalUnresolvedThreads,
-            })}
-          </span>
+          <span>{truncationNotice}</span>
           <ExternalGitHubButton
             url={discussion.url}
             label={t('prDiscussion.openOnGitHub')}
             compact
+            touchTarget={touchTarget}
           />
         </div>
       ) : null}
@@ -407,6 +480,7 @@ function ThreadsTabPanel({
       {threads.map((thread) => {
         const location =
           thread.line !== null ? `${thread.path}:${thread.line}` : thread.path;
+        const itemLabel = location || thread.id;
         return (
           <article
             key={thread.id}
@@ -450,14 +524,21 @@ function ThreadsTabPanel({
                 <ExternalGitHubButton
                   url={thread.url || discussion.url}
                   label={t('prDiscussion.openOnGitHub')}
+                  ariaLabel={t('prDiscussion.openOnGitHubItem', {
+                    item: itemLabel,
+                  })}
                   compact
+                  touchTarget={touchTarget}
                 />
                 {onPrefillPrompt ? (
                   <Button
                     type="button"
                     size="xs"
                     variant="secondary"
-                    className="gap-1 max-md:min-h-11"
+                    aria-label={t('prDiscussion.prefill.buttonItem', {
+                      item: itemLabel,
+                    })}
+                    className={`gap-1 ${touchTarget ? 'min-h-11' : 'max-md:min-h-11'}`}
                     data-testid={`pr-discussion-prefill-thread-${thread.id}`}
                     onClick={() =>
                       onPrefillPrompt(
@@ -539,9 +620,11 @@ function ThreadsTabPanel({
 function CommentsTabPanel({
   discussion,
   comments,
+  touchTarget,
 }: {
   discussion: DaemonGitHubPullRequestDiscussion;
   comments: readonly DaemonGitHubPrRecentComment[];
+  touchTarget: boolean;
 }) {
   const { t } = useI18n();
 
@@ -563,57 +646,76 @@ function CommentsTabPanel({
       className="min-w-0 space-y-3"
     >
       {discussion.recentCommentsTruncated ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+        <div
+          data-testid="pr-discussion-comments-truncated"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
           <span>{t('prDiscussion.comments.truncated')}</span>
           <ExternalGitHubButton
             url={discussion.url}
             label={t('prDiscussion.openOnGitHub')}
             compact
+            touchTarget={touchTarget}
           />
         </div>
       ) : null}
 
-      {comments.map((comment) => (
-        <article
-          key={comment.id}
-          data-testid={`pr-discussion-comment-${comment.id}`}
-          className="min-w-0 rounded-lg border border-border bg-card p-3.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge
-                variant={comment.kind === 'verify' ? 'secondary' : 'outline'}
-              >
-                {t(`prDiscussion.comments.kind.${comment.kind}`)}
-              </Badge>
-              {comment.reviewState ? (
-                <Badge variant="outline">{comment.reviewState}</Badge>
-              ) : null}
-              <span className="font-medium text-foreground">
-                {comment.author ? `@${comment.author}` : '—'}
-              </span>
-              {comment.createdAt ? (
-                <span className="text-muted-foreground">
-                  {formatIsoDisplay(comment.createdAt)}
+      {comments.map((comment) => {
+        const kindLabel = t(`prDiscussion.comments.kind.${comment.kind}`);
+        const reviewStateLabel = comment.reviewState
+          ? KNOWN_REVIEW_STATES.has(comment.reviewState)
+            ? t(`prDiscussion.comments.reviewState.${comment.reviewState}`)
+            : comment.reviewState
+          : undefined;
+        const itemLabel = comment.author
+          ? `@${comment.author} · ${kindLabel}`
+          : kindLabel;
+        return (
+          <article
+            key={comment.id}
+            data-testid={`pr-discussion-comment-${comment.id}`}
+            className="min-w-0 rounded-lg border border-border bg-card p-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge
+                  variant={comment.kind === 'verify' ? 'secondary' : 'outline'}
+                >
+                  {kindLabel}
+                </Badge>
+                {reviewStateLabel ? (
+                  <Badge variant="outline">{reviewStateLabel}</Badge>
+                ) : null}
+                <span className="font-medium text-foreground">
+                  {comment.author ? `@${comment.author}` : '—'}
                 </span>
-              ) : null}
+                {comment.createdAt ? (
+                  <span className="text-muted-foreground">
+                    {formatIsoDisplay(comment.createdAt)}
+                  </span>
+                ) : null}
+              </div>
+              <ExternalGitHubButton
+                url={comment.url || discussion.url}
+                label={t('prDiscussion.openOnGitHub')}
+                ariaLabel={t('prDiscussion.openOnGitHubItem', {
+                  item: itemLabel,
+                })}
+                compact
+                touchTarget={touchTarget}
+              />
             </div>
-            <ExternalGitHubButton
-              url={comment.url || discussion.url}
-              label={t('prDiscussion.openOnGitHub')}
-              compact
-            />
-          </div>
-          <div className={`mt-2 ${styles.markdownBody}`}>
-            <Markdown content={comment.body} tableMode="basic" />
-          </div>
-          {comment.truncated ? (
-            <p className="mt-1.5 text-xs text-muted-foreground">
-              {t('prDiscussion.comments.commentTruncated')}
-            </p>
-          ) : null}
-        </article>
-      ))}
+            <div className={`mt-2 ${styles.markdownBody}`}>
+              <Markdown content={comment.body} tableMode="basic" />
+            </div>
+            {comment.truncated ? (
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                {t('prDiscussion.comments.commentTruncated')}
+              </p>
+            ) : null}
+          </article>
+        );
+      })}
     </div>
   );
 }
@@ -635,6 +737,7 @@ export function PrDiscussionSheet({
   const mobile = useIsLargeScreen(MOBILE_SHEET_QUERY);
   const [activeTab, setActiveTab] = useState<PrDiscussionTab>('verification');
   const initializedKeyRef = useRef<string | null>(null);
+  const scrollRegionRef = useRef<HTMLDivElement | null>(null);
 
   const selectionKey = discussion
     ? `${discussion.number}:${discussion.url}`
@@ -654,6 +757,13 @@ export function PrDiscussionSheet({
       setActiveTab(selectInitialPrDiscussionTab(discussion));
     }
   }, [open, discussion, selectionKey]);
+
+  const handleTabChange = (nextTab: string) => {
+    setActiveTab(nextTab as PrDiscussionTab);
+    if (scrollRegionRef.current) {
+      scrollRegionRef.current.scrollTop = 0;
+    }
+  };
 
   const effectiveTitle = discussion?.title || '';
   const effectiveUrl = discussion?.url || prUrl;
@@ -694,7 +804,7 @@ export function PrDiscussionSheet({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="gap-1.5 max-md:min-h-11 max-sm:min-w-11"
+                className={`gap-1.5 ${mobile ? 'min-h-11 min-w-11' : 'max-md:min-h-11 max-sm:min-w-11'}`}
                 disabled={busy}
                 aria-busy={busy}
                 aria-label={
@@ -721,12 +831,13 @@ export function PrDiscussionSheet({
               label={t('prDiscussion.openOnGitHub')}
               testId="pr-discussion-open-github"
               iconOnlyOnMobile
+              touchTarget={mobile}
             />
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
-              className="size-9 max-md:size-11"
+              className={mobile ? 'size-11' : 'size-9 max-md:size-11'}
               aria-label={t('prDiscussion.close')}
               data-testid="pr-discussion-close"
               onClick={() => onOpenChange(false)}
@@ -781,7 +892,7 @@ export function PrDiscussionSheet({
         )}
       </div>
 
-      {loading && !discussion ? (
+      {busy && !discussion ? (
         <div
           data-testid="pr-discussion-loading"
           className={`${styles.scrollRegion} space-y-3 p-4`}
@@ -813,7 +924,7 @@ export function PrDiscussionSheet({
                 type="button"
                 size="sm"
                 variant="default"
-                className="max-md:min-h-11"
+                className={mobile ? 'min-h-11' : 'max-md:min-h-11'}
                 data-testid="pr-discussion-retry"
                 onClick={onRefresh}
               >
@@ -823,6 +934,7 @@ export function PrDiscussionSheet({
             <ExternalGitHubButton
               url={effectiveUrl}
               label={t('prDiscussion.openOnGitHub')}
+              touchTarget={mobile}
             />
           </div>
         </div>
@@ -844,17 +956,19 @@ export function PrDiscussionSheet({
           <ExternalGitHubButton
             url={effectiveUrl}
             label={t('prDiscussion.openOnGitHub')}
+            touchTarget={mobile}
           />
         </div>
       ) : discussion ? (
         <Tabs
           value={activeTab}
-          onValueChange={(value) => setActiveTab(value as PrDiscussionTab)}
+          onValueChange={handleTabChange}
           className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden"
         >
           <div className="shrink-0 border-b border-border px-4 py-2">
             {error ? (
               <div
+                data-testid="pr-discussion-refresh-error"
                 role="alert"
                 className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
               >
@@ -866,6 +980,7 @@ export function PrDiscussionSheet({
                     type="button"
                     size="xs"
                     variant="outline"
+                    data-testid="pr-discussion-refresh-retry"
                     onClick={onRefresh}
                   >
                     {t('prDiscussion.retry')}
@@ -910,11 +1025,16 @@ export function PrDiscussionSheet({
             </TabsList>
           </div>
 
-          <div className={`${styles.scrollRegion} p-4`}>
+          <div
+            ref={scrollRegionRef}
+            data-testid="pr-discussion-scroll-region"
+            className={`${styles.scrollRegion} p-4`}
+          >
             <TabsContent value="verification" className="mt-0">
               <VerificationTabPanel
                 discussion={discussion}
                 report={discussion.verificationReport}
+                touchTarget={mobile}
                 onPrefillPrompt={onPrefillPrompt}
               />
             </TabsContent>
@@ -922,6 +1042,7 @@ export function PrDiscussionSheet({
               <ThreadsTabPanel
                 discussion={discussion}
                 threads={discussion.unresolvedThreads}
+                touchTarget={mobile}
                 onPrefillPrompt={onPrefillPrompt}
               />
             </TabsContent>
@@ -929,6 +1050,7 @@ export function PrDiscussionSheet({
               <CommentsTabPanel
                 discussion={discussion}
                 comments={discussion.recentComments}
+                touchTarget={mobile}
               />
             </TabsContent>
           </div>
@@ -940,7 +1062,7 @@ export function PrDiscussionSheet({
   if (mobile) {
     return (
       <Drawer open={open} onOpenChange={onOpenChange}>
-        <DrawerContent className="flex h-[90dvh] max-h-[92dvh] flex-col overflow-hidden p-0">
+        <DrawerContent className="flex h-[min(90dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! max-h-[min(92dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! flex-col overflow-hidden p-0">
           {body}
         </DrawerContent>
       </Drawer>

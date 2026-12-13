@@ -105,9 +105,11 @@ export interface DaemonGitHubPullRequestDiscussion {
   reviewDecision?: DaemonGitHubPrDiscussionReviewDecision;
   observedAt: string;
   verificationReport?: DaemonGitHubPrVerificationReport;
+  verificationReportWindowTruncated: boolean;
   unresolvedThreads: DaemonGitHubPrUnresolvedThread[];
   totalUnresolvedThreads: number;
   unresolvedThreadsTruncated: boolean;
+  unresolvedThreadsWindowTruncated: boolean;
   recentComments: DaemonGitHubPrRecentComment[];
   recentCommentsTruncated: boolean;
 }
@@ -272,12 +274,14 @@ export function isDaemonGitHubPullRequestDiscussion(
         REVIEW_DECISION_SET.has(reviewDecision))) &&
     typeof value['observedAt'] === 'string' &&
     (report === undefined || isVerificationReport(report)) &&
+    typeof value['verificationReportWindowTruncated'] === 'boolean' &&
     Array.isArray(threads) &&
     threads.every(isUnresolvedThread) &&
     typeof totalThreads === 'number' &&
     Number.isInteger(totalThreads) &&
     totalThreads >= 0 &&
     typeof value['unresolvedThreadsTruncated'] === 'boolean' &&
+    typeof value['unresolvedThreadsWindowTruncated'] === 'boolean' &&
     Array.isArray(comments) &&
     comments.every(isRecentComment) &&
     typeof value['recentCommentsTruncated'] === 'boolean'

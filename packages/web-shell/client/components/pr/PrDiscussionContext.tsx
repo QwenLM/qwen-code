@@ -21,6 +21,7 @@ import type {
   DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { resolveSessionPrWorkspaceScope } from '../sidebar/session-pr-refresh';
 import { PrDiscussionSheet } from './PrDiscussionSheet';
 import {
@@ -52,33 +53,47 @@ interface ActivePrDiscussionTarget {
   prNumber: number;
   prUrl: string;
   repo: string;
-  /** Omit sessionId query when worktree was removed or session archived so the daemon uses the trusted workspace root. */
+  /** Passed together only when the session has a live managed worktree path. */
+  queryCwd?: string;
   querySessionId?: string;
 }
 
 export interface PrDiscussionProviderProps {
-  client: Pick<DaemonClient, 'workspaceByCwd'> | null | undefined;
-  features: readonly string[] | undefined;
+  client?: Pick<DaemonClient, 'workspaceByCwd'> | null;
+  features?: readonly string[];
   workspaces: readonly DaemonWorkspaceCapability[];
-  primaryWorkspaceCwd: string | undefined;
+  primaryWorkspaceCwd?: string;
   lockedWorkspaceCwd?: string;
   activeSessionId?: string;
+  activeSession?: DaemonSessionSummary;
   canPrefillActiveSession: boolean;
   onPrefillPrompt?: (prompt: string) => void;
   children: ReactNode;
 }
 
 export function PrDiscussionProvider({
-  client,
-  features,
+  client: clientProp,
+  features: featuresProp,
   workspaces,
-  primaryWorkspaceCwd,
+  primaryWorkspaceCwd: primaryWorkspaceCwdProp,
   lockedWorkspaceCwd,
   activeSessionId,
+  activeSession,
   canPrefillActiveSession,
   onPrefillPrompt,
   children,
 }: PrDiscussionProviderProps) {
+  const runtimeCtx = useOptionalWorkspaceRuntime();
+  const client = clientProp !== undefined ? clientProp : runtimeCtx?.client;
+  const features =
+    featuresProp !== undefined
+      ? featuresProp
+      : runtimeCtx?.capabilities?.features;
+  const primaryWorkspaceCwd =
+    primaryWorkspaceCwdProp !== undefined
+      ? primaryWorkspaceCwdProp
+      : runtimeCtx?.capabilities?.workspaceCwd;
+
   const supported = Boolean(
     client && features?.includes('workspace_github_pr_discussion'),
   );
@@ -94,6 +109,8 @@ export function PrDiscussionProvider({
 
   const requestIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const hasDiscussionRef = useRef(false);
+  hasDiscussionRef.current = discussion !== null;
 
   const cancelInFlight = useCallback(() => {
     abortRef.current?.abort();
@@ -110,10 +127,13 @@ export function PrDiscussionProvider({
       const controller = new AbortController();
       abortRef.current = controller;
 
-      if (refresh) {
+      // When retrying after an initial load failure (no discussion loaded yet),
+      // show the loading skeleton rather than clearing error into a blank body.
+      if (refresh && hasDiscussionRef.current) {
         setRefreshing(true);
       } else {
         setLoading(true);
+        setRefreshing(false);
         setDiscussion(null);
         setAvailable(true);
       }
@@ -122,8 +142,11 @@ export function PrDiscussionProvider({
       void client
         .workspaceByCwd(nextTarget.workspaceCwd)
         .getGitHubPullRequestDiscussion(nextTarget.prNumber, {
-          ...(nextTarget.querySessionId
-            ? { sessionId: nextTarget.querySessionId }
+          ...(nextTarget.queryCwd && nextTarget.querySessionId
+            ? {
+                cwd: nextTarget.queryCwd,
+                sessionId: nextTarget.querySessionId,
+              }
             : {}),
           repo: nextTarget.repo,
           ...(refresh ? { refresh: true } : {}),
@@ -191,17 +214,24 @@ export function PrDiscussionProvider({
       ) {
         return;
       }
+      const liveWorktreePath =
+        !session.isArchived &&
+        session.worktree?.worktreeRemoved === undefined &&
+        typeof session.worktree?.path === 'string' &&
+        session.worktree.path.trim()
+          ? session.worktree.path.trim()
+          : undefined;
       const nextTarget: ActivePrDiscussionTarget = {
         sessionId: session.sessionId,
         workspaceCwd: scope.cwd,
         prNumber: parsed.number,
         prUrl: parsed.url,
         repo: parsed.repo,
-        ...(!session.isArchived &&
-        session.worktree?.worktreeRemoved === undefined
-          ? { querySessionId: session.sessionId }
+        ...(liveWorktreePath
+          ? { queryCwd: liveWorktreePath, querySessionId: session.sessionId }
           : {}),
       };
+      hasDiscussionRef.current = false;
       setTarget(nextTarget);
       setOpen(true);
       loadDiscussion(nextTarget, false);
@@ -233,7 +263,9 @@ export function PrDiscussionProvider({
       !onPrefillPrompt ||
       !canPrefillActiveSession ||
       !activeSessionId ||
-      target.sessionId !== activeSessionId
+      target.sessionId !== activeSessionId ||
+      activeSession?.isArchived ||
+      activeSession?.worktree?.worktreeRemoved !== undefined
     ) {
       return undefined;
     }
@@ -246,6 +278,7 @@ export function PrDiscussionProvider({
     onPrefillPrompt,
     canPrefillActiveSession,
     activeSessionId,
+    activeSession,
     handleOpenChange,
   ]);
 

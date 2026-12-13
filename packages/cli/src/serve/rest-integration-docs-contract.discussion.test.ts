@@ -39,9 +39,11 @@ const DISCUSSION_FIELDS: Record<keyof GitHubPullRequestDiscussion, true> = {
   reviewDecision: true,
   observedAt: true,
   verificationReport: true,
+  verificationReportWindowTruncated: true,
   unresolvedThreads: true,
   totalUnresolvedThreads: true,
   unresolvedThreadsTruncated: true,
+  unresolvedThreadsWindowTruncated: true,
   recentComments: true,
   recentCommentsTruncated: true,
 };

@@ -413,3 +413,23 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
     </>
   );
 });
+
+export function renderSessionPrHeaderStatus(
+  session: DaemonSessionSummary | null | undefined,
+  label: string,
+  compact: boolean,
+  onOpen: () => void,
+  actionClassName?: string,
+) {
+  if (!session) return undefined;
+  return (
+    <SessionPrHeaderStatus
+      key={session.sessionId}
+      session={session}
+      label={label}
+      compact={compact}
+      actionClassName={actionClassName}
+      onOpen={onOpen}
+    />
+  );
+}

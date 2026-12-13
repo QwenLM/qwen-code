@@ -327,7 +327,7 @@ import {
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
 import {
-  SessionPrHeaderStatus,
+  renderSessionPrHeaderStatus,
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
 import { PrDiscussionProvider } from './components/pr/PrDiscussionContext';
@@ -27300,25 +27300,15 @@ export function App({
               split panes, subagent detail, drawer) — no toggle remains. */}
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
+          <WorkspaceRuntimeContext.Provider value={workspace}>
           <PrDiscussionProvider
-            client={workspace.client}
-            features={workspace.capabilities?.features}
             workspaces={ordinaryWorkspaces}
-            primaryWorkspaceCwd={workspace.capabilities?.workspaceCwd}
             lockedWorkspaceCwd={lockedWorkspaceCwd}
             activeSessionId={connection.sessionId}
-            canPrefillActiveSession={Boolean(
-              mainView === 'chat' &&
-                connection.sessionId &&
-                !isDisabled &&
-                activeWorkspaceTrusted &&
-                !currentSessionSummary?.isArchived &&
-                currentSessionSummary?.worktree?.worktreeRemoved ===
-                  undefined,
-            )}
+            activeSession={currentSessionSummary}
+            canPrefillActiveSession={Boolean(mainView === 'chat' && !isDisabled && activeWorkspaceTrusted)}
             onPrefillPrompt={handleReturnToEditor}
           >
-          <WorkspaceRuntimeContext.Provider value={workspace}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -28451,15 +28441,9 @@ export function App({
                         ) : null
                       }
                       secondaryContent={
-                        !compactShell && headerPrSession ? (
-                          <SessionPrHeaderStatus
-                            key={headerPrSession.sessionId}
-                            session={headerPrSession}
-                            label={headerPrLabel}
-                            compact={false}
-                            onOpen={refreshCurrentSessionStatus}
-                          />
-                        ) : undefined
+                        compactShell
+                          ? undefined
+                          : renderSessionPrHeaderStatus(headerPrSession, headerPrLabel, false, refreshCurrentSessionStatus)
                       }
                       parentSession={headerParentSession}
                       workspaceName={headerWorkspaceName}
@@ -28545,16 +28529,9 @@ export function App({
                         (compactShell && headerPrSession) || hasLeadingQrAction
                           ? (actionClassName) => (
                               <>
-                                {compactShell && headerPrSession ? (
-                                  <SessionPrHeaderStatus
-                                    key={headerPrSession.sessionId}
-                                    session={headerPrSession}
-                                    label={headerPrLabel}
-                                    compact
-                                    actionClassName={actionClassName}
-                                    onOpen={refreshCurrentSessionStatus}
-                                  />
-                                ) : null}
+                                {compactShell
+                                  ? renderSessionPrHeaderStatus(headerPrSession, headerPrLabel, true, refreshCurrentSessionStatus, actionClassName)
+                                  : null}
                                 {hasLeadingQrAction ? (
                                   <LocalControlQrButton
                                     onOpenSettings={
@@ -31357,8 +31334,8 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
-        </WorkspaceRuntimeContext.Provider>
         </PrDiscussionProvider>
+        </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>
         </WebShellPortalRootContext.Provider>

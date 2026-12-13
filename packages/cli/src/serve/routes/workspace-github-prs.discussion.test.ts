@@ -98,9 +98,11 @@ function makeDiscussion(
     headSha: '16cf5e301053',
     reviewDecision: 'changes_requested',
     observedAt: '2026-12-13T05:00:00Z',
+    verificationReportWindowTruncated: false,
     unresolvedThreads: [],
     totalUnresolvedThreads: 0,
     unresolvedThreadsTruncated: false,
+    unresolvedThreadsWindowTruncated: false,
     recentComments: [],
     recentCommentsTruncated: false,
     ...overrides,
@@ -482,5 +484,79 @@ describe('GET /workspaces/:workspace/github/prs/:number/discussion', () => {
     );
     expect(res.status).toBe(400);
     expect(res.body.errorKind).toBe('parse_error');
+    expect(res.headers['cache-control']).toContain('no-store');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+  });
+
+  it('applies Cache-Control: no-store and X-Content-Type-Options: nosniff to early 400, 403, and 503 rejections', async () => {
+    const guard = createWorkspaceGenerationGuard();
+    guard.close();
+    const app = mount([
+      makeRuntime('primary', '/work/main', true),
+      makeRuntime('untrusted', '/work/untrusted', false),
+      makeRuntime('closing', '/work/closing', true, { generationGuard: guard }),
+    ]);
+
+    const badNum = await request(app).get(
+      '/workspaces/primary/github/prs/0/discussion',
+    );
+    expect(badNum.status).toBe(400);
+    expect(badNum.headers['cache-control']).toContain('no-store');
+    expect(badNum.headers['x-content-type-options']).toBe('nosniff');
+
+    const untrusted = await request(app).get(
+      '/workspaces/untrusted/github/prs/42/discussion',
+    );
+    expect(untrusted.status).toBe(403);
+    expect(untrusted.headers['cache-control']).toContain('no-store');
+    expect(untrusted.headers['x-content-type-options']).toBe('nosniff');
+
+    const closing = await request(app).get(
+      '/workspaces/closing/github/prs/42/discussion',
+    );
+    expect(closing.status).toBe(503);
+    expect(closing.headers['cache-control']).toContain('no-store');
+    expect(closing.headers['x-content-type-options']).toBe('nosniff');
+  });
+
+  it('evicts the previous cached ok snapshot when a newer refresh=1 fails so subsequent plain GETs refetch', async () => {
+    fetchDiscussionMock
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        discussion: makeDiscussion({ title: 'Old' }),
+      })
+      .mockResolvedValueOnce({
+        kind: 'failed',
+        message: 'gh: API rate limit exceeded',
+        gitRoot: '/work/main',
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        discussion: makeDiscussion({ title: 'Fresh' }),
+      });
+
+    const app = mount([makeRuntime('primary', '/work/main', true)], {
+      discussionCacheTtlMs: 30_000,
+    });
+
+    const r1 = await request(app).get(
+      '/workspaces/primary/github/prs/42/discussion',
+    );
+    expect(r1.status).toBe(200);
+    expect(r1.body.discussion.title).toBe('Old');
+
+    const r2 = await request(app).get(
+      '/workspaces/primary/github/prs/42/discussion?refresh=1',
+    );
+    expect(r2.status).toBe(502);
+    // Without binary='gh', the literal word "gh" stays intact in the error text.
+    expect(r2.body.error).toContain('gh: API rate limit exceeded');
+
+    const r3 = await request(app).get(
+      '/workspaces/primary/github/prs/42/discussion',
+    );
+    expect(r3.status).toBe(200);
+    expect(r3.body.discussion.title).toBe('Fresh');
+    expect(fetchDiscussionMock).toHaveBeenCalledTimes(3);
   });
 });

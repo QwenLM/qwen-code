@@ -2627,13 +2627,15 @@ On-demand, read-only pull request discussion summary for a selected trusted
 workspace runtime (`workspace_github_pr_discussion`, `selected-runtime`).
 Fetches a single bounded GraphQL window through the host `gh` CLI (zero
 background polling) and returns a structured, size-bounded summary of the
-latest sandboxed verification report, unresolved non-`PENDING` inline review
-threads, and recent top-level comments and submitted review bodies.
+latest trusted sandboxed verification report among the newest 20 PR comments,
+unresolved non-`PENDING` inline review threads within the newest 50 threads,
+and recent top-level comments and submitted review bodies.
 
 Query parameters (all optional):
 
 - `cwd` — session-managed git working directory within the selected runtime.
-- `sessionId` — resolve the session's managed worktree working directory.
+- `sessionId` — session identifier that the supplied `cwd` must belong to;
+  ignored when `cwd` is absent.
 - `repo` — explicit `[host/]owner/repo` slug when the PR lives in another
   repository or configured Enterprise host; explicit hosts must pass the
   workspace's allowed GitHub host gate before `gh` is invoked.

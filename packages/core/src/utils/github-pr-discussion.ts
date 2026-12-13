@@ -22,7 +22,7 @@ const GH_MAX_BUFFER = 16 * 1024 * 1024;
 export const GITHUB_PR_DISCUSSION_COMMENTS_WINDOW = 20;
 export const GITHUB_PR_DISCUSSION_REVIEWS_WINDOW = 20;
 export const GITHUB_PR_DISCUSSION_THREADS_WINDOW = 50;
-export const GITHUB_PR_DISCUSSION_THREAD_COMMENTS_WINDOW = 5;
+export const GITHUB_PR_DISCUSSION_THREAD_COMMENTS_WINDOW = 1;
 
 export const GITHUB_PR_DISCUSSION_MAX_THREADS = 20;
 export const GITHUB_PR_DISCUSSION_MAX_RECENT_COMMENTS = 10;
@@ -131,9 +131,15 @@ export interface GitHubPullRequestDiscussion {
   reviewDecision?: GitHubPrDiscussionReviewDecision;
   observedAt: string;
   verificationReport?: GitHubPrVerificationReport;
+  /** True when no trusted verification report appeared in the newest 20 comments and older comments exist. */
+  verificationReportWindowTruncated: boolean;
   unresolvedThreads: GitHubPrUnresolvedThread[];
+  /** Count of unresolved non-PENDING threads inside the newest-50 reviewThreads window. */
   totalUnresolvedThreads: number;
+  /** True when unresolved threads exceeded the 20-item cap or older review threads exist outside the 50-thread window. */
   unresolvedThreadsTruncated: boolean;
+  /** True when the PR has more than 50 review threads so older threads were not inspected. */
+  unresolvedThreadsWindowTruncated: boolean;
   recentComments: GitHubPrRecentComment[];
   recentCommentsTruncated: boolean;
 }
@@ -157,6 +163,11 @@ const VERIFICATION_STATUS_SET: ReadonlySet<string> = new Set(
 const VERIFICATION_REASON_SET: ReadonlySet<string> = new Set(
   GITHUB_PR_VERIFICATION_REASONS,
 );
+const TRUSTED_VERIFY_ASSOCIATIONS: ReadonlySet<string> = new Set([
+  'OWNER',
+  'MEMBER',
+  'COLLABORATOR',
+]);
 
 const PULL_REQUEST_DISCUSSION_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -173,7 +184,8 @@ const PULL_REQUEST_DISCUSSION_QUERY = `query($owner: String!, $name: String!, $n
           id
           url
           createdAt
-          author { login }
+          author { __typename login }
+          authorAssociation
           body
         }
       }
@@ -249,17 +261,21 @@ function normalizeNewlines(raw: string): string {
 
 function stripUnsafeControlChars(raw: string): string {
   // Keep \n (0x0A) and \t (0x09) so Markdown structure survives; drop other
-  // C0/C1 control characters and DEL.
+  // C0/C1 controls plus bidi overrides/isolates and zero-width marks that
+  // could reorder or conceal rendered Markdown text.
   let out = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (
-      code === 0x09 ||
-      code === 0x0a ||
-      (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f))
-    ) {
-      out += raw[i];
+  for (const ch of raw) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code === 0x09 || code === 0x0a) {
+      out += ch;
+      continue;
     }
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    if (code >= 0x200b && code <= 0x200f) continue;
+    if (code >= 0x202a && code <= 0x202e) continue;
+    if (code >= 0x2066 && code <= 0x2069) continue;
+    if (code === 0xfeff) continue;
+    out += ch;
   }
   return out;
 }
@@ -336,6 +352,29 @@ export function scanLeadingHtmlCommentHeader(body: string): LeadingHeaderScan {
   };
 }
 
+/**
+ * Strips contiguous HTML comment markers at the tail of a body (such as
+ * attribution-off `<!-- qwen-review critical -->` or
+ * `<!-- qwen-review-fixed-ruling -->`), leaving mid-body quoted comments
+ * untouched.
+ */
+export function stripTrailingHtmlComments(body: string): string {
+  let rest = normalizeNewlines(body).trimEnd();
+  while (rest.endsWith('-->')) {
+    const openIdx = rest.lastIndexOf('<!--');
+    if (openIdx === -1) break;
+    const innerClose = rest.indexOf('-->', openIdx + 4);
+    if (innerClose !== rest.length - 3) break;
+    rest = rest.slice(0, openIdx).trimEnd();
+  }
+  return rest;
+}
+
+function stripBoundaryHtmlComments(body: string): string {
+  const { bodyAfterHeader } = scanLeadingHtmlCommentHeader(body);
+  return stripTrailingHtmlComments(bodyAfterHeader);
+}
+
 interface ParsedVerifyHeader {
   isVerifyComment: boolean;
   verdictStatus?: GitHubPrVerificationStatus;
@@ -402,6 +441,29 @@ function parseVerifyHeader(body: string): ParsedVerifyHeader {
   };
 }
 
+/**
+ * Fail-closed author identity gate for authoritative verification reports.
+ * Accepts GitHub App bots (`__typename === 'Bot'`, e.g. `github-actions[bot]`)
+ * and repository-trusted accounts (`OWNER | MEMBER | COLLABORATOR`, e.g.
+ * `qwen-code-review-bot` or maintainers running local `/verify-pr --publish`).
+ * Rejects unprivileged commenters so external users cannot spoof verdicts.
+ */
+function isTrustedVerifyAuthor(
+  author: RawAuthor | null | undefined,
+  authorAssociation: unknown,
+): boolean {
+  const login = typeof author?.login === 'string' ? author.login.trim() : '';
+  if (!login) return false;
+  if (author?.__typename === 'Bot') return true;
+  if (
+    typeof authorAssociation === 'string' &&
+    TRUSTED_VERIFY_ASSOCIATIONS.has(authorAssociation)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 interface FenceState {
   char: '`' | '~';
   length: number;
@@ -452,6 +514,12 @@ function collectNonCodeLines(markdown: string): string[] {
   return out;
 }
 
+const VERIFICATION_HEADLINE_RE =
+  /\*\*Sandboxed verification(?::|\s+unavailable\b)/i;
+const ASSERTIONS_PREFIX_RE = /^Scripted assertions:/i;
+const TARGETED_GATES_PREFIX_RE = /^Targeted gates(?:\s*\([^)]*\))?:/i;
+const FLAKINESS_GATE_PREFIX_RE = /^Flakiness gate:/i;
+
 function parseLegacyVerificationVerdict(
   nonCodeLines: readonly string[],
   isFlakyMarker: boolean,
@@ -464,7 +532,7 @@ function parseLegacyVerificationVerdict(
 
   for (const rawLine of nonCodeLines) {
     const line = rawLine.trim();
-    if (!headline && /\*\*Sandboxed verification:/i.test(line)) {
+    if (!headline && VERIFICATION_HEADLINE_RE.test(line)) {
       headline = line;
     }
     if (assertionsFailed === undefined) {
@@ -512,6 +580,15 @@ function parseLegacyVerificationVerdict(
     if (lower.includes('passed')) {
       return { status: 'passed', reason: 'merge_ready' };
     }
+    if (lower.includes('not run')) {
+      if (lower.includes('skipped') || lower.includes('n/a')) {
+        return { status: 'incomplete', reason: 'skipped' };
+      }
+      return { status: 'incomplete', reason: 'unavailable' };
+    }
+    if (lower.includes('unavailable')) {
+      return { status: 'incomplete', reason: 'unavailable' };
+    }
     if (lower.includes('inconclusive')) {
       return { status: 'inconclusive', reason: 'inconclusive' };
     }
@@ -532,6 +609,22 @@ function parseLegacyVerificationVerdict(
     }
     if (lower.includes('running')) {
       return { status: 'running' };
+    }
+    // Historical lane headlines before the qualitative pass/not-pass prefix.
+    if (lower.includes('merge-ready')) {
+      return { status: 'passed', reason: 'merge_ready' };
+    }
+    if (lower.includes('blocked')) {
+      return { status: 'failed', reason: 'blocked' };
+    }
+    if (lower.includes('timeout')) {
+      return { status: 'incomplete', reason: 'timeout' };
+    }
+    if (lower.includes('infra-error') || lower.includes('infra error')) {
+      return { status: 'incomplete', reason: 'infra_error' };
+    }
+    if (lower.includes('agent run failed')) {
+      return { status: 'incomplete', reason: 'unavailable' };
     }
   }
 
@@ -567,6 +660,18 @@ function extractSummaryLine(
 interface DetailsBlock {
   summary: string;
   body: string;
+}
+
+function parseDetailsBlock(raw: string): DetailsBlock | null {
+  const openMatch = /<details\b[^>]*>/i.exec(raw);
+  const closeIdx = raw.toLowerCase().lastIndexOf('</details>');
+  if (!openMatch || closeIdx === -1) return null;
+  const inner = raw.slice(openMatch.index + openMatch[0].length, closeIdx);
+  const summaryMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(inner);
+  if (!summaryMatch) return null;
+  const summary = summaryMatch[1]!.replace(/<[^>]+>/g, '').trim();
+  const body = inner.slice(summaryMatch.index + summaryMatch[0].length).trim();
+  return { summary, body };
 }
 
 function extractTopLevelDetailsBlocks(markdown: string): DetailsBlock[] {
@@ -615,16 +720,71 @@ function extractTopLevelDetailsBlocks(markdown: string): DetailsBlock[] {
   return blocks;
 }
 
-function parseDetailsBlock(raw: string): DetailsBlock | null {
-  const openMatch = /<details\b[^>]*>/i.exec(raw);
-  const closeIdx = raw.toLowerCase().lastIndexOf('</details>');
-  if (!openMatch || closeIdx === -1) return null;
-  const inner = raw.slice(openMatch.index + openMatch[0].length, closeIdx);
-  const summaryMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(inner);
-  if (!summaryMatch) return null;
-  const summary = summaryMatch[1]!.replace(/<[^>]+>/g, '').trim();
-  const body = inner.slice(summaryMatch.index + summaryMatch[0].length).trim();
-  return { summary, body };
+function stripDetailsBlocks(
+  markdown: string,
+  predicate?: (block: DetailsBlock) => boolean,
+): string {
+  const lines = normalizeNewlines(markdown).split('\n');
+  let fence: FenceState | null = null;
+  let depth = 0;
+  let currentLines: string[] = [];
+  const out: string[] = [];
+
+  const flushBlock = () => {
+    const raw = currentLines.join('\n');
+    currentLines = [];
+    if (!predicate) return;
+    const parsed = parseDetailsBlock(raw);
+    if (!parsed || !predicate(parsed)) {
+      out.push(raw);
+    }
+  };
+
+  for (const line of lines) {
+    const { next, isFenceLine } = updateFenceState(line, fence);
+    if (isFenceLine) {
+      fence = next;
+      if (depth > 0) {
+        currentLines.push(line);
+      } else {
+        out.push(line);
+      }
+      continue;
+    }
+    if (fence) {
+      if (depth > 0) {
+        currentLines.push(line);
+      } else {
+        out.push(line);
+      }
+      continue;
+    }
+    const openCount = (line.match(/<details\b[^>]*>/gi) ?? []).length;
+    const closeCount = (line.match(/<\/details>/gi) ?? []).length;
+    if (depth === 0 && openCount > 0) {
+      depth += openCount - closeCount;
+      currentLines = [line];
+      if (depth <= 0) {
+        depth = 0;
+        flushBlock();
+      }
+      continue;
+    }
+    if (depth > 0) {
+      currentLines.push(line);
+      depth += openCount - closeCount;
+      if (depth <= 0) {
+        depth = 0;
+        flushBlock();
+      }
+      continue;
+    }
+    out.push(line);
+  }
+  if (currentLines.length > 0 && predicate) {
+    out.push(currentLines.join('\n'));
+  }
+  return out.join('\n').trim();
 }
 
 function extractPreferredChineseSummary(markdown: string): string | undefined {
@@ -639,8 +799,6 @@ function extractPreferredChineseSummary(markdown: string): string | undefined {
   );
   if (fallback) return fallback.body.trim();
 
-  // Also search one level inside nested details (e.g. a report embedded inside
-  // a top-level <details> block).
   for (const outer of blocks) {
     const nested = extractTopLevelDetailsBlocks(outer.body);
     const nestedChinese = nested.find(
@@ -651,6 +809,11 @@ function extractPreferredChineseSummary(markdown: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Extracts the body of a Markdown section (excluding the matched heading line
+ * itself) while tracking nested `<details>` blocks so collapsed suggested fixes
+ * stay intact and only an enclosing `</details>` ends capture.
+ */
 function extractMarkdownSection(
   markdown: string,
   headingPattern: RegExp,
@@ -658,6 +821,7 @@ function extractMarkdownSection(
   const lines = normalizeNewlines(markdown).split('\n');
   let fence: FenceState | null = null;
   let capturingLevel: number | null = null;
+  let detailsDepth = 0;
   const captured: string[] = [];
 
   for (const line of lines) {
@@ -673,7 +837,7 @@ function extractMarkdownSection(
     }
 
     const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line.trim());
-    if (headingMatch) {
+    if (headingMatch && detailsDepth === 0) {
       const level = headingMatch[1]!.length;
       const title = headingMatch[2]!.trim();
       if (capturingLevel !== null) {
@@ -685,15 +849,17 @@ function extractMarkdownSection(
       }
       if (headingPattern.test(title)) {
         capturingLevel = level;
-        captured.push(line);
         continue;
       }
     }
 
     if (capturingLevel !== null) {
-      if (/^<\/details>\s*$/i.test(line.trim())) {
+      const openCount = (line.match(/<details\b[^>]*>/gi) ?? []).length;
+      const closeCount = (line.match(/<\/details>/gi) ?? []).length;
+      if (detailsDepth + openCount - closeCount < 0) {
         break;
       }
+      detailsDepth += openCount - closeCount;
       captured.push(line);
     }
   }
@@ -702,50 +868,77 @@ function extractMarkdownSection(
   return joined || undefined;
 }
 
-function stripDetailsBlocks(markdown: string): string {
+const ZH_ASSERTIONS_PREFIX_RE = /^脚本断言\s*[:：]/;
+const ZH_TARGETED_GATES_PREFIX_RE =
+  /^定向门禁(?:\s*[（(][^）)]*[）)])?\s*[:：]/;
+const ZH_FLAKINESS_GATE_PREFIX_RE = /^抖动门\s*[:：]/;
+
+function stripLeadingMetricLines(
+  markdown: string,
+  captured?: { assertions: boolean; gates: boolean; flake: boolean },
+): string {
   const lines = normalizeNewlines(markdown).split('\n');
   let fence: FenceState | null = null;
-  let depth = 0;
   const out: string[] = [];
+  let droppedAssertions = false;
+  let droppedGates = false;
+  let droppedFlake = false;
 
   for (const line of lines) {
     const { next, isFenceLine } = updateFenceState(line, fence);
     if (isFenceLine) {
       fence = next;
-      if (depth === 0) out.push(line);
+      out.push(line);
       continue;
     }
-    if (fence) {
-      if (depth === 0) out.push(line);
-      continue;
-    }
-    const openCount = (line.match(/<details\b[^>]*>/gi) ?? []).length;
-    const closeCount = (line.match(/<\/details>/gi) ?? []).length;
-    if (depth === 0 && openCount > 0) {
-      depth += openCount - closeCount;
-      if (depth < 0) depth = 0;
-      continue;
-    }
-    if (depth > 0) {
-      depth += openCount - closeCount;
-      if (depth < 0) depth = 0;
-      continue;
+    if (!fence) {
+      const cleaned = line
+        .trim()
+        .replace(/^[-*]\s+/, '')
+        .replace(/\*\*/g, '');
+      if (
+        !droppedAssertions &&
+        (ASSERTIONS_PREFIX_RE.test(cleaned) ||
+          (captured?.assertions && ZH_ASSERTIONS_PREFIX_RE.test(cleaned)))
+      ) {
+        droppedAssertions = true;
+        continue;
+      }
+      if (
+        !droppedGates &&
+        (TARGETED_GATES_PREFIX_RE.test(cleaned) ||
+          (captured?.gates && ZH_TARGETED_GATES_PREFIX_RE.test(cleaned)))
+      ) {
+        droppedGates = true;
+        continue;
+      }
+      if (
+        !droppedFlake &&
+        (FLAKINESS_GATE_PREFIX_RE.test(cleaned) ||
+          (captured?.flake && ZH_FLAKINESS_GATE_PREFIX_RE.test(cleaned)))
+      ) {
+        droppedFlake = true;
+        continue;
+      }
     }
     out.push(line);
   }
   return out.join('\n').trim();
 }
 
+const FINDINGS_HEADING_RE = /^(?:findings\b|发现)/i;
+const FINDINGS_LINE_RE = /^#{1,6}\s+(?:findings\b|发现)/i;
+
 function extractEnglishSummaryFallback(bodyAfterHeader: string): string {
   const withoutDetails = stripDetailsBlocks(bodyAfterHeader);
   const explicitSummary = extractMarkdownSection(
     withoutDetails,
-    /^(?:summary|verdict|overview)$/i,
+    /^(?:summary|verdict|overview)\b/i,
   );
-  if (explicitSummary) return explicitSummary;
+  if (explicitSummary) {
+    return stripLeadingMetricLines(explicitSummary);
+  }
 
-  // Otherwise take lines up to the first Findings heading (so Findings is not
-  // duplicated between summaryMarkdown and findingsMarkdown).
   const lines = normalizeNewlines(withoutDetails).split('\n');
   let fence: FenceState | null = null;
   const out: string[] = [];
@@ -756,13 +949,13 @@ function extractEnglishSummaryFallback(bodyAfterHeader: string): string {
       out.push(line);
       continue;
     }
-    if (!fence && /^#{1,6}\s+(?:findings|发现)\b/i.test(line.trim())) {
+    if (!fence && FINDINGS_LINE_RE.test(line.trim())) {
       break;
     }
     out.push(line);
   }
-  const trimmed = out.join('\n').trim();
-  return trimmed || withoutDetails.trim();
+  const stripped = stripLeadingMetricLines(out.join('\n').trim());
+  return stripped || out.join('\n').trim();
 }
 
 function matchesHeadSha(
@@ -811,26 +1004,40 @@ function parseVerificationReportFromComment(
 
   const assertionsSummary = extractSummaryLine(
     nonCodeLines,
-    /^Scripted assertions:/i,
+    ASSERTIONS_PREFIX_RE,
   );
   const targetedGatesSummary = extractSummaryLine(
     nonCodeLines,
-    /^Targeted gates:/i,
+    TARGETED_GATES_PREFIX_RE,
   );
   const flakinessGateSummary = extractSummaryLine(
     nonCodeLines,
-    /^Flakiness gate:/i,
+    FLAKINESS_GATE_PREFIX_RE,
   );
 
+  const preferredChinese = extractPreferredChineseSummary(
+    header.bodyAfterHeader,
+  );
+  const capturedMetrics = {
+    assertions: Boolean(assertionsSummary),
+    gates: Boolean(targetedGatesSummary),
+    flake: Boolean(flakinessGateSummary),
+  };
   const rawSummary = sanitizeMarkdown(
-    extractPreferredChineseSummary(header.bodyAfterHeader) ??
-      extractEnglishSummaryFallback(header.bodyAfterHeader),
+    preferredChinese !== undefined
+      ? stripLeadingMetricLines(preferredChinese, capturedMetrics)
+      : extractEnglishSummaryFallback(header.bodyAfterHeader),
   );
-  const rawFindingsCandidate = sanitizeMarkdown(
-    extractMarkdownSection(header.bodyAfterHeader, /^(?:findings|发现)\b/i) ??
-      '',
+  const extractedFindings = extractMarkdownSection(
+    header.bodyAfterHeader,
+    FINDINGS_HEADING_RE,
   );
-  // Avoid duplicating Findings when it is already inside the chosen summary.
+  const findingsWithoutChineseFold = extractedFindings
+    ? stripDetailsBlocks(extractedFindings, (block) =>
+        /中文摘要|中文/.test(block.summary),
+      )
+    : '';
+  const rawFindingsCandidate = sanitizeMarkdown(findingsWithoutChineseFold);
   const rawFindings =
     rawFindingsCandidate && !rawSummary.includes(rawFindingsCandidate)
       ? rawFindingsCandidate
@@ -883,10 +1090,29 @@ function parseVerificationReportFromComment(
 
 const CRITICAL_HEADER_MARKER_RE = /^qwen-review(?:[:\s]+|-)critical\b/i;
 const SUGGESTION_HEADER_MARKER_RE = /^qwen-review(?:[:\s]+|-)suggestion\b/i;
+const TRAILING_SEVERITY_MARKER_RE = /^qwen-review\s+(critical|suggestion)$/i;
 const CRITICAL_BODY_RE =
   /(?:\*\*\[?critical\]?\*\*|\[critical\]|🔴\s*critical|\bseverity\s*:\s*critical\b)/i;
 const SUGGESTION_BODY_RE =
   /(?:\*\*\[?suggestion\]?\*\*|\[suggestion\]|💡\s*suggestion|\bseverity\s*:\s*suggestion\b)/i;
+
+function stripInlineCodeSpans(text: string): string {
+  return text.replace(/`+[^`\n]*`+/g, '');
+}
+
+function scanTrailingHtmlCommentMarkers(nonCodeText: string): string[] {
+  const markers: string[] = [];
+  let rest = nonCodeText.trimEnd();
+  while (rest.endsWith('-->')) {
+    const openIdx = rest.lastIndexOf('<!--');
+    if (openIdx === -1) break;
+    const innerClose = rest.indexOf('-->', openIdx + 4);
+    if (innerClose !== rest.length - 3) break;
+    markers.push(rest.slice(openIdx + 4, rest.length - 3).trim());
+    rest = rest.slice(0, openIdx).trimEnd();
+  }
+  return markers;
+}
 
 export function parseThreadSeverity(
   body: string,
@@ -896,25 +1122,30 @@ export function parseThreadSeverity(
     if (CRITICAL_HEADER_MARKER_RE.test(marker)) return 'critical';
     if (SUGGESTION_HEADER_MARKER_RE.test(marker)) return 'suggestion';
   }
-  // Inspect only non-code leading lines (up to first 500 chars) so quoted
-  // code examples cannot misclassify severity.
-  const leadingNonCode = collectNonCodeLines(bodyAfterHeader)
-    .join('\n')
-    .slice(0, 500);
+  const nonCodeText = collectNonCodeLines(bodyAfterHeader).join('\n');
+  for (const marker of scanTrailingHtmlCommentMarkers(nonCodeText)) {
+    const trailingMatch = TRAILING_SEVERITY_MARKER_RE.exec(marker);
+    if (trailingMatch) {
+      return trailingMatch[1]!.toLowerCase() as GitHubPrThreadSeverity;
+    }
+  }
+  const leadingNonCode = stripInlineCodeSpans(nonCodeText.slice(0, 500));
   if (CRITICAL_BODY_RE.test(leadingNonCode)) return 'critical';
   if (SUGGESTION_BODY_RE.test(leadingNonCode)) return 'suggestion';
   return undefined;
 }
 
 function buildExcerpt(body: string): string {
-  const { bodyAfterHeader } = scanLeadingHtmlCommentHeader(body);
-  const plain = stripDetailsBlocks(bodyAfterHeader)
+  const unwrapped = stripBoundaryHtmlComments(body);
+  const plain = stripDetailsBlocks(unwrapped)
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/`{1,3}([^`]*)`{1,3}/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^[#>*\-\s]+/gm, '')
-    .replace(/\*\*|__/g, '');
+    .replace(/\*\*|__/g, '')
+    .replace(/[ \t]*\n[ \t]*/g, ' ')
+    .replace(/\s+/g, ' ');
   return sanitizeBoundedText(plain, GITHUB_PR_DISCUSSION_EXCERPT_MAX_CHARS);
 }
 
@@ -939,6 +1170,7 @@ function timestampMs(iso: string): number {
 }
 
 interface RawAuthor {
+  __typename?: unknown;
   login?: unknown;
 }
 
@@ -947,6 +1179,7 @@ interface RawCommentNode {
   url?: unknown;
   createdAt?: unknown;
   author?: RawAuthor | null;
+  authorAssociation?: unknown;
   body?: unknown;
   pullRequestReview?: { state?: unknown } | null;
 }
@@ -992,10 +1225,8 @@ function parseThreadComment(
 ): GitHubPrThreadComment | null {
   if (typeof node.id !== 'string' || !node.id) return null;
   const rawBody = typeof node.body === 'string' ? node.body : '';
-  const { bodyAfterHeader } = scanLeadingHtmlCommentHeader(rawBody);
-  const cleaned = sanitizeMarkdown(
-    bodyAfterHeader.trim() ? bodyAfterHeader : rawBody,
-  );
+  const stripped = stripBoundaryHtmlComments(rawBody);
+  const cleaned = sanitizeMarkdown(stripped.trim() ? stripped : rawBody);
   const { text, truncated } = truncateBounded(
     cleaned,
     GITHUB_PR_DISCUSSION_THREAD_COMMENT_MAX_CHARS,
@@ -1097,7 +1328,9 @@ export function parsePullRequestDiscussionResponse(
       continue;
     }
     const body = typeof node.body === 'string' ? node.body : '';
-    const isVerify = parseVerifyHeader(body).isVerifyComment;
+    const isVerify =
+      parseVerifyHeader(body).isVerifyComment &&
+      isTrustedVerifyAuthor(node.author, node.authorAssociation);
     normalizedComments.push({
       id: node.id,
       url: safeHttpUrl(node.url) || url,
@@ -1111,7 +1344,6 @@ export function parsePullRequestDiscussionResponse(
     });
   }
 
-  // Latest valid verify comment (newest by createdAt, tie-breaking later index).
   let verificationReport: GitHubPrVerificationReport | undefined;
   const verifyCandidates = normalizedComments
     .map((comment, idx) => ({ comment, idx }))
@@ -1128,8 +1360,9 @@ export function parsePullRequestDiscussionResponse(
         headSha,
       ) ?? undefined;
   }
+  const verificationReportWindowTruncated =
+    verificationReport === undefined && commentsHasPrevious;
 
-  // Unresolved non-PENDING review threads.
   const threadsConn = pr['reviewThreads'] as
     | { pageInfo?: { hasPreviousPage?: unknown }; nodes?: unknown }
     | null
@@ -1223,11 +1456,11 @@ export function parsePullRequestDiscussionResponse(
   const unresolvedThreads = allUnresolved
     .slice(0, GITHUB_PR_DISCUSSION_MAX_THREADS)
     .map((entry) => entry.thread);
+  const unresolvedThreadsWindowTruncated = threadsHasPrevious;
   const unresolvedThreadsTruncated =
     totalUnresolvedThreads > GITHUB_PR_DISCUSSION_MAX_THREADS ||
-    threadsHasPrevious;
+    unresolvedThreadsWindowTruncated;
 
-  // Recent comments = top-level issue comments + non-empty submitted reviews.
   const reviewsConn = pr['reviews'] as
     | { pageInfo?: { hasPreviousPage?: unknown }; nodes?: unknown }
     | null
@@ -1240,10 +1473,8 @@ export function parsePullRequestDiscussionResponse(
   const combinedRecent: GitHubPrRecentComment[] = [];
 
   for (const comment of normalizedComments) {
-    const { bodyAfterHeader } = scanLeadingHtmlCommentHeader(comment.body);
-    const cleaned = sanitizeMarkdown(
-      bodyAfterHeader.trim() ? bodyAfterHeader : comment.body,
-    );
+    const stripped = stripBoundaryHtmlComments(comment.body);
+    const cleaned = sanitizeMarkdown(stripped.trim() ? stripped : comment.body);
     if (!cleaned) continue;
     const { text, truncated } = truncateBounded(
       cleaned,
@@ -1273,7 +1504,8 @@ export function parsePullRequestDiscussionResponse(
     }
     if (review.state === 'PENDING') continue;
     const rawBody = typeof review.body === 'string' ? review.body : '';
-    const cleaned = sanitizeMarkdown(rawBody);
+    const stripped = stripBoundaryHtmlComments(rawBody);
+    const cleaned = sanitizeMarkdown(stripped.trim() ? stripped : rawBody);
     if (!cleaned) continue;
     const { text, truncated } = truncateBounded(
       cleaned,
@@ -1324,9 +1556,11 @@ export function parsePullRequestDiscussionResponse(
     ...(reviewDecision ? { reviewDecision } : {}),
     observedAt,
     ...(verificationReport ? { verificationReport } : {}),
+    verificationReportWindowTruncated,
     unresolvedThreads,
     totalUnresolvedThreads,
     unresolvedThreadsTruncated,
+    unresolvedThreadsWindowTruncated,
     recentComments,
     recentCommentsTruncated,
   };
@@ -1347,6 +1581,7 @@ export async function fetchGitHubPullRequestDiscussion(
   }
 
   let canonicalRepo: string | undefined;
+  let portHost: string | undefined;
   if (repo !== undefined) {
     if (!isSafeGhRepoArg(repo)) {
       return {
@@ -1358,14 +1593,10 @@ export async function fetchGitHubPullRequestDiscussion(
     }
     canonicalRepo = canonicalGhRepoArg(repo) ?? repo;
     const parts = canonicalRepo.split('/');
-    // `gh api --hostname` rejects a port-qualified host; decline early.
+    // `gh api --hostname` rejects `host:port`, whereas `GH_HOST` accepts it
+    // and survives `ghEnv()` — matching sibling github-prs.ts wrappers.
     if (parts.length === 3 && parts[0]!.includes(':')) {
-      return {
-        kind: 'failed',
-        message: 'unsupported pull request host',
-        gitRoot: findGitRoot(cwd) ?? cwd,
-        reason: 'invalid_repo',
-      };
+      portHost = parts[0]!;
     }
   }
 
@@ -1376,12 +1607,19 @@ export async function fetchGitHubPullRequestDiscussion(
     return { kind: 'not_a_repo' };
   }
 
-  const childEnv = ghEnv(env);
+  const envWithHost =
+    portHost !== undefined
+      ? { ...(env ?? process.env), GH_HOST: portHost }
+      : env;
+  const childEnv = ghEnv(envWithHost);
   const binary = resolveGhBinary(childEnv, gitRoot);
+  // Only carry `binary` for redaction when resolveGhBinary fell back to an
+  // absolute path; passing the bare 'gh' would turn "gh: ..." into "<path>: ...".
+  const binaryField = binary !== 'gh' ? { binary } : {};
   const args = ['api', 'graphql'];
   if (canonicalRepo !== undefined) {
     const parts = canonicalRepo.split('/');
-    if (parts.length === 3) {
+    if (parts.length === 3 && portHost === undefined) {
       args.push('--hostname', parts[0]!);
     }
     args.push(
@@ -1420,7 +1658,7 @@ export async function fetchGitHubPullRequestDiscussion(
       kind: 'failed',
       message: ghErrorMessage(error, 'gh api graphql', GH_TIMEOUT_MS),
       gitRoot,
-      binary,
+      ...binaryField,
     };
   }
 
@@ -1435,7 +1673,7 @@ export async function fetchGitHubPullRequestDiscussion(
       kind: 'failed',
       message: ghErrorMessage(error, 'gh api graphql', GH_TIMEOUT_MS),
       gitRoot,
-      binary,
+      ...binaryField,
     };
   }
 }
