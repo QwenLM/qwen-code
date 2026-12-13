@@ -539,7 +539,7 @@
 .navigationSheet .navigationGroup .footerButton {
   flex: 1 0 max-content;
   width: auto;
-  min-width: min(100%, max(156px, 50% - 4px));
+  min-width: calc(50% - 4px);
   max-width: 100%;
 }
 
@@ -1212,6 +1212,14 @@ button.livePendingSession:hover {
   cursor: pointer;
 }
 
+.sessionRow:where([data-session-reorder]) {
+  background: var(--session-reorder-bg, var(--sidebar-background));
+}
+
+.sessionRow:where([data-session-reorder='promoted']) {
+  z-index: 1;
+}
+
 .sessionRow[data-pressing='true'] {
   background: var(--sidebar-accent);
   transform: scale(0.99);
@@ -1361,6 +1369,7 @@ button.livePendingSession:hover {
 }
 
 .collapsedSessionPopover {
+  --session-reorder-bg: var(--popover);
   z-index: max(1, calc(var(--web-shell-dialog-backdrop-z-index, 50) - 10));
   overscroll-behavior: contain;
   width: min(
@@ -2183,12 +2192,16 @@ button.livePendingSession:hover {
 .sessionRow.detailedRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-rows: 26px 20px;
+  grid-template-rows: 18px 20px;
   gap: 0 2px;
-  padding-block: 1px;
+  padding-block: 6px 4px;
 }
 
-.detailedRow:not(.currentSession):has(
+.detailedRow .sessionText {
+  line-height: 18px;
+}
+
+.detailedRow:not(.currentSession, [data-session-reorder='promoted']):has(
     + .detailedRow:not(.currentSession)
   )::before {
   content: '';
@@ -2216,7 +2229,7 @@ button.livePendingSession:hover {
 }
 
 .detailedRow .sessionStatusSlot {
-  top: 14px;
+  top: 15px;
 }
 
 .detailedRow .sessionSecondaryMeta {
@@ -2230,6 +2243,7 @@ button.livePendingSession:hover {
 }
 
 .detailedRow .sessionWorktreeBadge {
+  container-type: inline-size;
   order: 1;
   flex: 1 1 0;
   min-width: 0;
@@ -2238,15 +2252,51 @@ button.livePendingSession:hover {
   background: none;
 }
 
+/* Clip from the start without reversing punctuation in the branch name. */
+.detailedRow .sessionWorktreeBadgeText {
+  direction: rtl;
+  text-align: end;
+}
+
+/* The clipper forces rtl, so logical values resolve against it, not the
+   locale; start keeps short labels beside the mirrored icon in RTL. */
+:global([dir='rtl']) .detailedRow .sessionWorktreeBadgeText {
+  text-align: start;
+}
+
+@container (max-width: 70px) {
+  .detailedRow .sessionWorktreeBadge > svg {
+    display: none;
+  }
+}
+
+@container (min-width: 100px) {
+  .sessionWorktreeBadgeText > bdi {
+    display: flex;
+  }
+
+  .branchTail {
+    direction: rtl;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 .detailedRow time {
   order: 2;
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-inline-start: auto;
-  color: var(--muted-foreground);
   font-size: 11px;
+}
+
+.detailedRow time:not(:only-child) {
+  margin-inline-start: auto;
+}
+
+.detailedRow :is(time, .sessionWorktreeBadge) {
+  color: var(--session-detail-foreground, var(--muted-foreground));
 }
 
 .detailedRow :is(.sessionAttention, .sessionContinuation) {
@@ -2258,6 +2308,36 @@ button.livePendingSession:hover {
 .detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge] {
   padding-inline: 2px;
   background: none;
+  font-weight: 400;
+  color: var(--session-detail-foreground, var(--muted-foreground));
+}
+
+.sidebar[data-action-sheet] .detailedRow:not(.currentSession)::before {
+  grid-column: 1 / 3;
+  inset-inline-end: 4px;
+}
+
+.sidebar[data-action-sheet]
+  .detailedRow:not(:has(.sessionTreeToggle))
+  .sessionText {
+  align-self: end;
+  line-height: 16px;
+}
+
+/* Keep the full PR hit area below the title while raising its label. */
+.sidebar[data-action-sheet]
+  .detailedRow:not(:has(.sessionTreeToggle))
+  .sessionSecondaryMeta
+  > * {
+  margin-block-end: 10px;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:not(:has(.sessionTreeToggle))
+  .sessionSecondaryMeta
+  > [data-web-shell-pr-badge] {
+  margin-block-end: 0;
+  border-block-width: 3px 13px;
 }
 
 .sidebar[data-action-sheet] .sessionRow.detailedRow {

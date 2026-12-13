@@ -8,9 +8,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   AuthType,
   ModelsConfig,
-  resolveModelConfig,
   type ProviderModelConfig,
 } from '@qwen-code/qwen-code-core';
+import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
 import {
   collectProviderModelsForProtocol,
   getAuthTypeFromEnv,
@@ -21,14 +21,19 @@ import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...original,
-    resolveModelConfig: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/models/modelConfigResolver.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/models/modelConfigResolver.js')
+      >();
+    return {
+      ...original,
+      resolveModelConfig: vi.fn(),
+    };
+  },
+);
 
 vi.mock('./stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
@@ -53,8 +58,8 @@ describe('modelConfigUtils', () => {
 
     beforeEach(async () => {
       const original = await vi.importActual<
-        typeof import('@qwen-code/qwen-code-core')
-      >('@qwen-code/qwen-code-core');
+        typeof import('@qwen-code/qwen-code-core/models/modelConfigResolver.js')
+      >('@qwen-code/qwen-code-core/models/modelConfigResolver.js');
       vi.mocked(resolveModelConfig).mockImplementation(
         original.resolveModelConfig,
       );
@@ -575,8 +580,8 @@ describe('modelConfigUtils', () => {
       'distinguishes global none from a DeepSeek off preset on %s',
       async (baseUrl) => {
         const actual = await vi.importActual<
-          typeof import('@qwen-code/qwen-code-core')
-        >('@qwen-code/qwen-code-core');
+          typeof import('@qwen-code/qwen-code-core/models/modelConfigResolver.js')
+        >('@qwen-code/qwen-code-core/models/modelConfigResolver.js');
         for (const reasoningEffort of [undefined, 'none'] as const) {
           vi.mocked(resolveModelConfig).mockImplementationOnce(
             actual.resolveModelConfig,

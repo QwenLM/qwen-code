@@ -317,6 +317,20 @@ export function checkAttemptKey(
 }
 
 /**
+ * Idle backoff state for scheduled `snapshot --gate` ticks. Kept in the gate
+ * cursor without modifying the cron registration; skipped ticks still update
+ * `checkedPath` so `status` and Web Shell keep `checkedRecently` accurate.
+ */
+export interface AutofixPrGateBackoff {
+  /** Consecutive settled, unchanged remote checks since the last change/wake. */
+  quietStreak: number;
+  /** ISO timestamp before which scheduled ticks skip remote GitHub queries. */
+  nextRemoteCheckAt: string;
+  /** Compact signature of local watch state when backoff was recorded. */
+  stateSig?: string;
+}
+
+/**
  * Cursor of `snapshot --gate`: what the probe has already reported, so a
  * fire wakes the session only for a transition. Independent of the prepared
  * state file — a gate needs no worktree — and never moved by push or reply.
@@ -355,6 +369,14 @@ export interface AutofixPrGateCursor {
   /** When the last run that printed something finished reading the PR: a
    * background fix starts only from a snapshot that began to read after. */
   reportedAt?: string;
+  /** Deterministic fingerprint of the last complete PR read, used by `--gate`
+   * to skip full `PR_QUERY` + pagination when nothing changed. */
+  probeFingerprint?: string;
+  /** Stepped idle backoff for scheduled `--gate` ticks. */
+  backoff?: AutofixPrGateBackoff;
+  /** Set when the host rejected newer GraphQL probe fields (older GHES), so
+   * subsequent gate ticks skip Stage 1 and query the legacy schema directly. */
+  legacySchema?: boolean;
 }
 
 export interface AutofixPrPaths {
