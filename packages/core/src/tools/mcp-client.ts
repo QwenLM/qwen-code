@@ -410,10 +410,17 @@ async function captureNonJsonRpcResponse(
   // "1.0" jsonrpc version), which then fell back to the opaque Zod dump with
   // nothing captured.
   if (JSONRPCMessageSchema.safeParse(parsed).success) return;
+  // The machine code may sit at the top level ({code: 401}) or nested in a
+  // JSON-RPC-shaped error envelope ({jsonrpc: <rejected version>, error:
+  // {code: 401}}) — the latter still fails the SDK schema (R2-6) and its
+  // error.code is metadata, not content.
+  const codeCandidate =
+    (parsed as { code?: unknown }).code ??
+    (parsed as { error?: { code?: unknown } | null }).error?.code;
   storeNonJsonRpcCapture(serverName, serverConfig, {
     status: response.status,
     contentType: normalizedContentType,
-    code: safeNonJsonRpcCode((parsed as { code?: unknown }).code),
+    code: safeNonJsonRpcCode(codeCandidate),
     truncated: body.truncated || undefined,
   });
 }
