@@ -765,6 +765,69 @@ describe('qwen-realtime-session', () => {
     ).toEqual(['response-a', 'response-b']);
   });
 
+  it.each(['incomplete', 'failed'] as const)(
+    'keeps a committed turn billable after a stale idless %s terminal',
+    async (status) => {
+      const socket = new FakeSocket();
+      const callbacks = {
+        onUsage: vi.fn(),
+        onError: vi.fn(),
+        onResponseDone: vi.fn(),
+        onOutputTextDelta: vi.fn(),
+        onIgnoredEvent: vi.fn(),
+      } satisfies QwenRealtimeCallbacks;
+      const session = await connect(socket, callbacks);
+
+      responseCreated(socket, 'response-a');
+      session.cancelResponse();
+      commitFinalInput(socket, 'input-b', '下一轮');
+      responseCreated(socket, 'response-b');
+      socket.message({
+        type: 'response.done',
+        event_id: `response-a-idless-${status}-after-commit`,
+        response: {
+          status,
+          status_details: { type: 'cancelled', reason: 'client_cancelled' },
+          usage: { input_tokens: 20, output_tokens: 2, total_tokens: 22 },
+        },
+      });
+      socket.message({
+        type: 'response.output_text.delta',
+        event_id: 'response-b-output-after-late-terminal',
+        response_id: 'response-b',
+        delta: 'B survives the stale terminal',
+      });
+      socket.message({
+        type: 'response.done',
+        event_id: 'response-b-real-done-after-late-terminal',
+        response: {
+          status: 'completed',
+          usage: { input_tokens: 34, output_tokens: 6, total_tokens: 40 },
+        },
+      });
+
+      expect(callbacks.onError).not.toHaveBeenCalled();
+      expect(
+        callbacks.onUsage.mock.calls.map(([event]) => event.usage.totalTokens),
+      ).toEqual([40]);
+      expect(callbacks.onOutputTextDelta).toHaveBeenCalledWith(
+        expect.objectContaining({
+          responseId: 'response-b',
+          text: 'B survives the stale terminal',
+        }),
+      );
+      expect(callbacks.onIgnoredEvent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          eventId: `response-a-idless-${status}-after-commit`,
+          reason: 'stale_response',
+        }),
+      );
+      expect(
+        callbacks.onResponseDone.mock.calls.map(([done]) => done.responseId),
+      ).toEqual(['response-a', 'response-b']);
+    },
+  );
+
   it('uses the active response for idless completions in successive direct turns', async () => {
     const socket = new FakeSocket();
     const callbacks = {
@@ -1403,6 +1466,46 @@ describe('qwen-realtime-session', () => {
         status: 'completed',
       }),
     );
+  });
+
+  it('releases timing state for a cancelled response when the provider omits done', async () => {
+    const responseId = 'response-no-done-timing';
+    const startedAt = 1_765_000_000_123;
+    let timingMap: Map<unknown, unknown> | undefined;
+    const originalSet = Map.prototype.set;
+    const setSpy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (
+      this: Map<unknown, unknown>,
+      key: unknown,
+      value: unknown,
+    ) {
+      if (key === responseId && value === startedAt) {
+        // oxlint-disable-next-line typescript/no-this-alias -- the spy receiver identifies the real timing Map.
+        timingMap = this;
+      }
+      return originalSet.call(this, key, value);
+    });
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+    try {
+      const socket = new FakeSocket();
+      const callbacks = {
+        onError: vi.fn(),
+        onResponseDone: vi.fn(),
+      } satisfies QwenRealtimeCallbacks;
+      const session = await connect(socket, callbacks);
+      responseCreated(socket, responseId);
+      expect(timingMap?.has(responseId)).toBe(true);
+
+      session.cancelResponse();
+
+      expect(timingMap?.has(responseId)).toBe(false);
+      expect(callbacks.onResponseDone).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ responseId, status: 'cancelled' }),
+      );
+      expect(callbacks.onError).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+      setSpy.mockRestore();
+    }
   });
 
   it('finalizes a superseded response when the provider omits its done event', async () => {

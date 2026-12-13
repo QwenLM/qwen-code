@@ -631,6 +631,15 @@ function isNonNegativeIntegerOrInfinity(value: number): boolean {
   );
 }
 
+function assertSessionCap(name: string, value: number | undefined): void {
+  if (value !== undefined && !isNonNegativeIntegerOrInfinity(value)) {
+    throw new TypeError(
+      `Invalid ${name}: ${value}. Must be a non-negative integer ` +
+        `(0 / Infinity = unlimited).`,
+    );
+  }
+}
+
 function deriveDefaultMaxTotalSessions(
   maxSessionsPerWorkspace: number | undefined,
   workspaceCount: number,
@@ -1943,6 +1952,7 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     sessionExecutionEngineSelectorModule,
     managedExecutionEngineModule,
     hostedHarnessMountModule,
+    daemonHousekeepingModule,
   ] = await Promise.all([
     import('./server.js'),
     import('@qwen-code/acp-bridge/bridge'),
@@ -1963,6 +1973,7 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     options?.hostedHarness
       ? import('./hosted-harness-mount.js')
       : Promise.resolve(undefined),
+    import('./daemon-housekeeping.js'),
   ]);
   return {
     createServeApp: serverModule.createServeApp,
@@ -2003,6 +2014,7 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
       sessionExecutionEngineSelectorModule.createPairedExecutionEngines,
     createManagedExecutionEngine:
       managedExecutionEngineModule.createManagedExecutionEngine,
+    attachHousekeeping: daemonHousekeepingModule.attachServeDaemonHousekeeping,
   };
 }
 
@@ -4180,22 +4192,8 @@ async function runQwenServeImpl(
     }
     assertTimerDelayInRange('promptDeadlineMs', opts.promptDeadlineMs);
   }
-  if (opts.maxSessions !== undefined) {
-    if (Number.isNaN(opts.maxSessions) || opts.maxSessions < 0) {
-      throw new TypeError(
-        `Invalid maxSessions: ${opts.maxSessions}. Must be a number >= 0 ` +
-          `(0 / Infinity = unlimited).`,
-      );
-    }
-  }
-  if (opts.maxTotalSessions !== undefined) {
-    if (!isNonNegativeIntegerOrInfinity(opts.maxTotalSessions)) {
-      throw new TypeError(
-        `Invalid maxTotalSessions: ${opts.maxTotalSessions}. Must be a non-negative integer ` +
-          `(0 / Infinity = unlimited).`,
-      );
-    }
-  }
+  assertSessionCap('maxSessions', opts.maxSessions);
+  assertSessionCap('maxTotalSessions', opts.maxTotalSessions);
   if (opts.maxPendingPromptsPerSession !== undefined) {
     if (!isNonNegativeIntegerOrInfinity(opts.maxPendingPromptsPerSession)) {
       throw new TypeError(
@@ -4861,6 +4859,7 @@ async function runQwenServeImpl(
       stopMemoryImport?: () => void;
       stopSubscriptionAuth?: () => void;
       stopWeixinAuth?: () => void;
+      stopDaemonHousekeeping?: () => void;
       subSessionStoppers?: Array<() => void>;
     };
     const stopSafely = (name: string, stop: (() => void) | undefined) => {
@@ -4885,6 +4884,7 @@ async function runQwenServeImpl(
     stopSafely('memory import', locals.stopMemoryImport);
     stopSafely('Subscription authorization', locals.stopSubscriptionAuth);
     stopSafely('WeChat authorization', locals.stopWeixinAuth);
+    stopSafely('daemon housekeeping', locals.stopDaemonHousekeeping);
     stopTrustPolicyMonitor(app);
     for (const stop of locals.subSessionStoppers ?? []) {
       stopSafely('sub-session launcher', stop);
@@ -9084,6 +9084,15 @@ async function runQwenServeImpl(
           );
         });
       app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
+    }
+    if (opts.profile !== 'hosted-harness') {
+      runtime.attachHousekeeping(
+        app,
+        serveAppLifecycle,
+        workspaceRegistry,
+        settingsRuntime.settings.loadSettings,
+        opts.openaiLoggingDir,
+      );
     }
     invalidatePrimaryServeFeaturesCache =
       (

@@ -12,6 +12,40 @@ import type { Application } from 'express';
 import * as coreTelemetryConfig from '@qwen-code/qwen-code-core/telemetry/config.js';
 import * as acpBridge from '@qwen-code/acp-bridge/bridge';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import * as daemonHousekeeping from './daemon-housekeeping.js';
+
+const memoryImportControl = vi.hoisted(() => ({
+  hold: false,
+  loaded: vi.fn(),
+  mounted: vi.fn(),
+  gate: undefined as Promise<void> | undefined,
+  stop: vi.fn(async () => {}),
+}));
+
+vi.mock('./memory-import.js', async () => {
+  const actual =
+    await vi.importActual<typeof import('./memory-import.js')>(
+      './memory-import.js',
+    );
+  if (memoryImportControl.hold) {
+    memoryImportControl.loaded();
+    await memoryImportControl.gate;
+  }
+  // Make the genuine dynamic module import the held operation so close must
+  // drain a registration that has not yet returned its cleanup.
+  return {
+    ...actual,
+    mountMemoryImportRoutes: (
+      ...args: Parameters<typeof actual.mountMemoryImportRoutes>
+    ) =>
+      memoryImportControl.hold
+        ? () => {
+            memoryImportControl.mounted();
+            return memoryImportControl.stop;
+          }
+        : actual.mountMemoryImportRoutes(...args),
+  };
+});
 
 const prRefreshMocks = vi.hoisted(() => ({
   startSessionPrRefreshTimer: vi.fn(),
@@ -57,6 +91,8 @@ describe('runQwenServe session-pr-refresh appReady gate and generation re-check 
 
   beforeEach(() => {
     vi.clearAllMocks();
+    memoryImportControl.hold = false;
+    memoryImportControl.gate = undefined;
     prRefreshMocks.startSessionPrRefreshTimer.mockReturnValue({
       dispose: prRefreshMocks.disposeTimer,
       stopWatch: prRefreshMocks.stopWatch,
@@ -96,6 +132,108 @@ describe('runQwenServe session-pr-refresh appReady gate and generation re-check 
       process.env['QWEN_RUNTIME_DIR'] = originalRuntimeDir;
     }
     fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  it('drains deferred shutdown while refresh installation, housekeeping stop, and memory loading are pending', async () => {
+    let resolveApp!: (app: Application) => void;
+    const appReady = new Promise<Application>((resolve) => {
+      resolveApp = resolve;
+    });
+    const actualCreateServeApp = serverModule.createServeApp;
+    vi.spyOn(serverModule, 'createServeApp').mockImplementation((...args) => {
+      const app = actualCreateServeApp(...args);
+      resolveApp(app);
+      return app;
+    });
+
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    prRefreshMocks.installSessionPrRefreshLocals.mockImplementationOnce(
+      () => refreshGate,
+    );
+    let releaseHousekeeping!: () => void;
+    const housekeepingStopped = new Promise<void>((resolve) => {
+      releaseHousekeeping = resolve;
+    });
+    const stopHousekeeping = vi.fn(() => housekeepingStopped);
+    let stopActualHousekeeping: (() => Promise<void>) | undefined;
+    const actualAttach = daemonHousekeeping.attachServeDaemonHousekeeping;
+    vi.spyOn(
+      daemonHousekeeping,
+      'attachServeDaemonHousekeeping',
+    ).mockImplementation((...args) => {
+      const controller = actualAttach(...args);
+      stopActualHousekeeping = controller.stop.bind(controller);
+      controller.stop = stopHousekeeping;
+      return controller;
+    });
+    let releaseMemoryImport!: () => void;
+    memoryImportControl.hold = true;
+    memoryImportControl.gate = new Promise<void>((resolve) => {
+      releaseMemoryImport = resolve;
+    });
+
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: workspaceDir,
+        serveWebShell: false,
+      },
+      {
+        bridge: makeFakeBridge(),
+        preheatBridge: false,
+        trustedWorkspace: true,
+        daemonLogBaseDir: debugDir,
+        resolveOnListen: true,
+        deferRuntimeUntilFirstHealth: true,
+      },
+    );
+    const health = await fetch(`${handle.url}/health`);
+    expect(health.status).toBe(200);
+    const app = await appReady;
+    await vi.waitFor(() => {
+      expect(memoryImportControl.loaded).toHaveBeenCalledTimes(1);
+      expect(
+        prRefreshMocks.installSessionPrRefreshLocals,
+      ).toHaveBeenCalledTimes(1);
+    });
+
+    let closed = false;
+    try {
+      const closing = handle.close().finally(() => {
+        closed = true;
+      });
+      await vi.waitFor(() => {
+        expect(stopHousekeeping).toHaveBeenCalled();
+        expect(prRefreshMocks.stopWatch).toHaveBeenCalledTimes(1);
+      });
+      expect(closed).toBe(false);
+      expect(memoryImportControl.mounted).not.toHaveBeenCalled();
+
+      releaseMemoryImport();
+      releaseHousekeeping();
+      await closing;
+      expect(closed).toBe(true);
+      expect(app.locals['stopDaemonHousekeeping']).toBeTypeOf('function');
+      expect(memoryImportControl.mounted).not.toHaveBeenCalled();
+      expect(memoryImportControl.stop).not.toHaveBeenCalled();
+
+      releaseRefresh();
+      await app.locals['sessionPrRefreshBoot'];
+      expect(prRefreshMocks.disposeTimer).toHaveBeenCalledTimes(1);
+      handle = undefined;
+    } finally {
+      releaseMemoryImport();
+      releaseHousekeeping();
+      releaseRefresh();
+      await stopActualHousekeeping?.();
+      await handle?.close();
+      memoryImportControl.hold = false;
+    }
   });
 
   it('installs PR-refresh locals onto the created app and resolves sessionPrRefreshBoot after createServeApp returns', async () => {

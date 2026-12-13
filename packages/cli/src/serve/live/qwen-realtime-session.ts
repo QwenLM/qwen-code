@@ -1141,6 +1141,7 @@ export function openQwenRealtimeSession(
     };
 
     const finalizeCancelledResponse = (responseId: string): void => {
+      responseStartedAt.delete(responseId);
       if (!cancelledResponseIds.has(responseId)) {
         markResponseCancelled(responseId);
       }

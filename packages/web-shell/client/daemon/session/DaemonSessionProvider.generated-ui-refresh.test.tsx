@@ -20,6 +20,7 @@ import {
   type DaemonConnectionState,
   type DaemonSessionActions,
 } from './DaemonSessionProvider.js';
+import { isGeneratedUiCurrent } from './generated-ui-policy.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -151,9 +152,20 @@ async function flushPromises() {
   }
 }
 
+describe('Generated UI policy ownership', () => {
+  it('keeps current ownership for a separately allocated equivalent policy', () => {
+    const captured = { version: 1 as const, enabled: true };
+    const equivalentRefresh = { ...captured };
+
+    expect(equivalentRefresh).not.toBe(captured);
+    expect(isGeneratedUiCurrent(captured, equivalentRefresh)).toBe(true);
+  });
+});
+
 describe('DaemonSessionProvider Generated UI context refreshes', () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
+  let cloneSdkContextResponses = false;
   let probe: {
     owner: ContextType<typeof McpAppGeneratedUiOwnerContext>;
     receipt: ContextType<typeof McpAppGeneratedUiContext>;
@@ -163,6 +175,7 @@ describe('DaemonSessionProvider Generated UI context refreshes', () => {
 
   beforeEach(() => {
     sdkMocks.reset();
+    cloneSdkContextResponses = false;
     probe = null;
     vi.stubGlobal(
       'fetch',
@@ -225,7 +238,15 @@ describe('DaemonSessionProvider Generated UI context refreshes', () => {
         client,
         lastEventId: 0,
         setLastEventId: vi.fn(),
-        context: vi.fn(() => reader.context()),
+        context: vi.fn(async () => {
+          const context = await reader.context();
+          if (cloneSdkContextResponses && reader.session.generatedUi) {
+            reader.session.generatedUi = {
+              ...reader.session.generatedUi,
+            };
+          }
+          return cloneSdkContextResponses ? structuredClone(context) : context;
+        }),
         subscribeGeneratedUiRevocation:
           reader.subscribeGeneratedUiRevocation.bind(reader),
         supportedCommands: vi.fn().mockResolvedValue({
@@ -293,7 +314,8 @@ describe('DaemonSessionProvider Generated UI context refreshes', () => {
     expect(probe?.connection.status).toBe('connected');
   }
 
-  it('keeps owner current across equivalent Generated Ui context refreshes', async () => {
+  it('keeps owner current across cloned but equivalent Generated Ui context refreshes', async () => {
+    cloneSdkContextResponses = true;
     let reason = 'same-policy';
     const sessionContext = vi.fn(async () => ({
       v: 1 as const,
@@ -323,6 +345,7 @@ describe('DaemonSessionProvider Generated UI context refreshes', () => {
       enabled: true,
       reason,
     });
+    expect(probe!.receipt?.status).not.toBe(before);
     expect(captured.isCurrent()).toBe(true);
 
     reason = 'different-policy';
