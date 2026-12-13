@@ -179,8 +179,10 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     const renderFooter = vi.fn(() => (
       <div data-testid="host-footer">Host footer</div>
     ));
+    const renderNav = vi.fn(() => null);
     const { container } = mountSidebar({
       primaryNav: {
+        render: renderNav,
         items: ['newTask'],
         customItems: [{ id: 'extensions', label: 'Suites', icon: <span /> }],
       },
@@ -189,6 +191,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
         render: renderFooter,
       },
     });
+    expect(renderFooter).toHaveBeenCalledTimes(renderNav.mock.calls.length);
     expect(
       container.querySelectorAll('[data-testid="host-footer"]'),
     ).toHaveLength(1);
