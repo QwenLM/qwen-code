@@ -1598,6 +1598,15 @@ export class AcpDispatcher {
     return value;
   }
 
+  private parseIncludeModels(params: Record<string, unknown>): boolean {
+    const value = params['includeModels'];
+    if (value === undefined) return true;
+    if (typeof value !== 'boolean') {
+      throw new AcpParamError('`includeModels` must be a boolean');
+    }
+    return value;
+  }
+
   private rejectActiveLiveSessionMutation(
     conn: AcpConnection,
     id: JsonRpcId | undefined,
@@ -4062,25 +4071,10 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/voice`: {
-          const includeModels = params['includeModels'];
-          if (
-            includeModels !== undefined &&
-            typeof includeModels !== 'boolean'
-          ) {
-            if (id !== undefined) {
-              conn.sendConn(
-                error(
-                  id,
-                  RPC.INVALID_PARAMS,
-                  '`includeModels` must be a boolean',
-                ),
-              );
-            }
-            return;
-          }
+          const includeModels = this.parseIncludeModels(params);
           const result = await this.workspace.getWorkspaceVoiceStatus(
             this.wsCtx(conn, method),
-            includeModels === false ? { includeModels: false } : undefined,
+            includeModels ? undefined : { includeModels: false },
           );
           assertGenerationOpen?.();
           this.replyConn(conn, id, result as unknown);
