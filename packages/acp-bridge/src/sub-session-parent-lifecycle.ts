@@ -35,6 +35,13 @@ export interface SubSessionLineageEntry {
   readonly parentSessionId?: string;
   readonly sourceType?: string;
   readonly attachCount: number;
+  readonly clientIds: ReadonlyMap<string, number>;
+}
+
+export function isUnattachedSubSession(
+  entry: Pick<SubSessionLineageEntry, 'attachCount' | 'clientIds'>,
+): boolean {
+  return entry.attachCount === 0 && entry.clientIds.size === 0;
 }
 
 export function isCascadeEligibleChildSubSession(
@@ -52,7 +59,7 @@ export function isOrphanedUnattachedSubSession(
 ): boolean {
   return (
     isCascadeEligibleChildSubSession(entry) &&
-    entry.attachCount === 0 &&
+    isUnattachedSubSession(entry) &&
     closedParentIds.has(entry.parentSessionId!)
   );
 }
@@ -104,8 +111,8 @@ export function parseRefusedCloseHolds(
 /**
  * Records a closed parent session id (bounded FIFO) when any live session
  * references it as `parentSessionId`, and returns all currently unattached
- * live children (`attachCount === 0`) so the caller can cascade conditional
- * close (`allowShellOnlyHolds: true`).
+ * live children (`attachCount === 0 && clientIds.size === 0`) so the caller
+ * can cascade conditional close (`allowShellOnlyHolds: true`).
  */
 export function recordClosedParentSession<T extends SubSessionLineageEntry>(
   closedParentIds: Set<string>,
@@ -122,7 +129,7 @@ export function recordClosedParentSession<T extends SubSessionLineageEntry>(
       continue;
     }
     hasAnyLiveChild = true;
-    if (child.attachCount === 0) {
+    if (isUnattachedSubSession(child)) {
       unattachedChildren.push(child);
     }
   }

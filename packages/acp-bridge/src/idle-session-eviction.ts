@@ -102,11 +102,19 @@ export function hasInFlightPromptActivity(
  * counting it here would make a crashed client's session immortal and pin
  * its `maxSessions` slot for the process lifetime. Capacity/LRU eviction
  * keeps the term: it must not destroy a session a restore is still working on.
+ *
+ * `ignoreRunningBackgroundTasks` is only enabled for orphaned unattached
+ * sub-sessions on active-work channels, where `entryIsAutoCloseCandidate` and
+ * `confirmChildUnheld(..., allowShellOnlyHolds: true)` still block any non-shell
+ * hold while letting shell-only children honor the idle-TTL backstop.
  */
 export function hasLocalIdleEvictionBlocker(
   entry: IdleEvictionLocalState,
   retiringSessions: ReadonlyMap<string, unknown>,
-  opts?: { readonly ignoreParkedDeferredRestore?: boolean },
+  opts?: {
+    readonly ignoreParkedDeferredRestore?: boolean;
+    readonly ignoreRunningBackgroundTasks?: boolean;
+  },
 ): boolean {
   return (
     (entry.branchSourceCapacityHoldCount ?? 0) > 0 ||
@@ -114,7 +122,8 @@ export function hasLocalIdleEvictionBlocker(
       (entry.deferredRestoreAskUserQuestionPrompts?.size ?? 0) > 0) ||
     entry.promptActive ||
     entry.goalTurnActive === true ||
-    entry.hasRunningBackgroundTasks === true ||
+    (opts?.ignoreRunningBackgroundTasks !== true &&
+      entry.hasRunningBackgroundTasks === true) ||
     entry.pendingPermissionIds.size > 0 ||
     entry.pendingInteractions.size > 0 ||
     entry.midTurnMessageQueue.length > 0 ||

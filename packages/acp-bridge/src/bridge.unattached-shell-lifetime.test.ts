@@ -460,4 +460,147 @@ describe('unattached sub-session shell lifetime (#19252)', () => {
       await bridge.shutdown();
     }
   });
+
+  it('(g) preserves a child with a live non-attaching registered client across parent close, then reaps once it detaches', async () => {
+    const closeCalls: Array<Record<string, unknown>> = [];
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls.push(params);
+          return { closed: true, holds: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 0,
+    });
+    const parent = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+    });
+    const child = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+    });
+
+    await sendActiveWorkSnapshot(handle, 1, [
+      {
+        sessionId: child.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+    ]);
+
+    try {
+      await bridge.closeSession(parent.sessionId);
+      await new Promise((r) => setTimeout(r, 40));
+      expect(
+        bridge
+          .listWorkspaceSessions(WS_A)
+          .some((s) => s.sessionId === child.sessionId),
+      ).toBe(true);
+      expect(
+        closeCalls.some((call) => call['sessionId'] === child.sessionId),
+      ).toBe(false);
+
+      await bridge.detachClient(child.sessionId, child.clientId);
+      await vi.waitFor(() =>
+        expect(
+          bridge
+            .listWorkspaceSessions(WS_A)
+            .some((s) => s.sessionId === child.sessionId),
+        ).toBe(false),
+      );
+      expect(closeCalls).toContainEqual(
+        expect.objectContaining({
+          sessionId: child.sessionId,
+          [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
+          [ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM]: true,
+        }),
+      );
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('(h) reaps an orphaned shell-only child via the idle-TTL backstop even while hasRunningBackgroundTasks is true', async () => {
+    let childSessionId = '';
+    const childCloseCalls: Array<Record<string, unknown>> = [];
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method !== SERVE_CONTROL_EXT_METHODS.sessionClose) return {};
+        if (params['sessionId'] === childSessionId) {
+          childCloseCalls.push(params);
+          if (childCloseCalls.length === 1) {
+            return {
+              closed: false,
+              holds: [{ category: 'shell', id: 'background-shells' }],
+            };
+          }
+        }
+        return { closed: true, holds: [] };
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionReapIntervalMs: 25,
+      sessionIdleTimeoutMs: 50,
+      sessionPromptSettledCloseGraceMs: 0,
+    });
+    const parent = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+    });
+    const child = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: parent.sessionId,
+    });
+    childSessionId = child.sessionId;
+
+    await sendActiveWorkSnapshot(handle, 1, [
+      {
+        sessionId: child.sessionId,
+        holds: [{ category: 'shell', id: 'background-shells' }],
+        hasRunningBackgroundTasks: true,
+      },
+    ]);
+    await bridge.detachClient(child.sessionId, child.clientId);
+
+    try {
+      await bridge.closeSession(parent.sessionId);
+      await vi.waitFor(() => expect(childCloseCalls).toHaveLength(1));
+      expect(
+        bridge
+          .listWorkspaceSessions(WS_A)
+          .some((s) => s.sessionId === child.sessionId),
+      ).toBe(true);
+
+      await vi.waitFor(() =>
+        expect(
+          bridge
+            .listWorkspaceSessions(WS_A)
+            .some((s) => s.sessionId === child.sessionId),
+        ).toBe(false),
+      );
+      const probes = childCloseCalls.filter(
+        (call) => call[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
+      );
+      expect(probes.length).toBeGreaterThanOrEqual(2);
+      expect(probes.at(-1)).toEqual(
+        expect.objectContaining({
+          sessionId: child.sessionId,
+          [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
+          [ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM]: true,
+        }),
+      );
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 });

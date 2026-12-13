@@ -3367,12 +3367,12 @@ export function createSessionControlPlane(
       });
       return;
     }
+    if (entry.clientIds.size > 0) return;
     if (isOrphanedUnattachedSubSession(entry, closedParentSessionIds)) {
       await closeOrphanedSubSessionIfUnheld(entry, reason);
       return;
     }
     if (!entryIsAutoCloseCandidate(entry, opts)) return;
-    if (entry.clientIds.size > 0) return;
     await closeIfChildUnheld(entry, {
       trigger: reason,
       closeReason: 'last_client_detached',
@@ -4479,6 +4479,8 @@ export function createSessionControlPlane(
 
   const byId = new Map<string, SessionEntry>();
   const closedParentSessionIds = new Set<string>();
+  const isOrphanedUnattached = (entry: SessionEntry): boolean =>
+    isOrphanedUnattachedSubSession(entry, closedParentSessionIds);
   const { sessionReaper, capacityEviction } = createSessionIdleControls({
     maxSessions,
     sessionReapIntervalMs,
@@ -4489,24 +4491,21 @@ export function createSessionControlPlane(
     isAutoCloseCandidate: (entry, allowChannelSubscribers) =>
       entryIsAutoCloseCandidate(entry, {
         allowChannelSubscribers,
-        allowShellOnlyHolds: isOrphanedUnattachedSubSession(
-          entry,
-          closedParentSessionIds,
-        ),
+        allowShellOnlyHolds: isOrphanedUnattached(entry),
       }),
     hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
       hasLocalIdleEvictionBlocker(entry, retiringSessions, {
         ignoreParkedDeferredRestore,
+        ignoreRunningBackgroundTasks:
+          isOrphanedUnattached(entry) &&
+          Boolean(channelInfoForEntry(entry)?.harness.activeWork),
       }),
     closeForReason: (entry, reason) =>
       closeIfChildUnheld(entry, {
         trigger: reason,
         closeReason: reason,
         allowCondemnedOwnerClose: true,
-        allowShellOnlyHolds: isOrphanedUnattachedSubSession(
-          entry,
-          closedParentSessionIds,
-        ),
+        allowShellOnlyHolds: isOrphanedUnattached(entry),
       }),
     reclaimDetachedForCapacity: promptSettledClose.reclaimForCapacity,
     writeLog: writeStderrLine,
