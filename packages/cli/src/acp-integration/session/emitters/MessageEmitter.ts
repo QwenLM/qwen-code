@@ -125,8 +125,10 @@ export class MessageEmitter extends BaseEmitter {
   }
 
   /**
-   * Flushes buffered chunks, waits for in-flight deliveries, resets the stream
-   * boundary so the next chunk emits at 0ms TTFT, and propagates errors.
+   * Propagating flush: drains buffered chunks, waits for in-flight deliveries,
+   * resets the stream boundary so the next chunk emits at 0ms TTFT, and rethrows
+   * any delivery failure. Callers that can surface the error use this; lifecycle
+   * boundaries that must not abort turn cleanup use {@link flushBestEffort}.
    */
   flush(): Promise<void> {
     return this.coalescer ? this.coalescer.flush() : Promise.resolve();
@@ -134,20 +136,30 @@ export class MessageEmitter extends BaseEmitter {
 
   /**
    * Best-effort flush for lifecycle boundaries (`finally`, cancel, close) where
-   * a transport error must not abort turn cleanup.
+   * a transport error must not abort turn cleanup. The failure is logged at
+   * `warn` so a lost merged frame is still observable.
    */
   async flushBestEffort(): Promise<void> {
     if (!this.coalescer) return;
     try {
       await this.coalescer.flush();
     } catch (error) {
-      debugLogger.debug('Failed to flush buffered message chunks:', error);
+      debugLogger.warn('Failed to flush buffered message chunks:', error);
     }
   }
 
   dispose(): void {
-    void this.flushBestEffort();
-    this.coalescer?.dispose();
+    // dispose() delivers the batch it drains even with a delivery in flight;
+    // chunks queued before disposal stay suppressed.
+    const flushed = this.coalescer?.dispose();
+    if (flushed) {
+      void flushed.catch((error) => {
+        debugLogger.warn(
+          'Failed to flush buffered message chunks on dispose:',
+          error,
+        );
+      });
+    }
   }
 
   private sendNonCoalescedUpdate(update: SessionUpdate): Promise<void> {

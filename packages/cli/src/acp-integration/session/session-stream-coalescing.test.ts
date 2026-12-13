@@ -11,6 +11,7 @@ import {
   mockClient,
   mockConfig,
   mockToolRegistry,
+  mockChatRecordingService,
   session,
   pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
@@ -294,6 +295,13 @@ describe('Session streaming delta coalescing wiring', () => {
         'new',
         'tail',
       ]);
+      // The boundary must flush, not emit usage metadata (which would
+      // double-count tokens into the per-task stats on every retry).
+      expect(
+        emittedUpdates().some(
+          (u) => u.sessionUpdate === 'usage_update' || u._meta?.['usage'],
+        ),
+      ).toBe(false);
     },
   );
 
@@ -369,5 +377,140 @@ describe('Session streaming delta coalescing wiring', () => {
     expect(vi.getTimerCount()).toBe(1);
     session.dispose();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not stamp backgroundTurn when the ambient turn is inactive', async () => {
+    const emitter = (session as unknown as { messageEmitter: MessageEmitter })
+      .messageEmitter;
+    const store = {
+      sessionId: 'test-session-id',
+      turn: {
+        turnId: 'turn-a',
+        taskId: 'task-a',
+        kind: 'agent' as const,
+        status: 'completed' as const,
+        startedAt: 1_700_000_000_000,
+      },
+      active: false,
+    };
+    await backgroundTurnContext.run(store, async () => {
+      await emitter.emitAgentMessage('inactive');
+    });
+    expect(emittedUpdates()[0]._meta).toBeUndefined();
+  });
+
+  it('does not stamp backgroundTurn from a foreign session store', async () => {
+    const emitter = (session as unknown as { messageEmitter: MessageEmitter })
+      .messageEmitter;
+    const store = {
+      sessionId: 'some-other-session',
+      turn: {
+        turnId: 'turn-a',
+        taskId: 'task-a',
+        kind: 'agent' as const,
+        status: 'completed' as const,
+        startedAt: 1_700_000_000_000,
+      },
+      active: true,
+    };
+    await backgroundTurnContext.run(store, async () => {
+      await emitter.emitAgentMessage('foreign');
+    });
+    expect(emittedUpdates()[0]._meta).toBeUndefined();
+  });
+
+  it('orders a recorded title after buffered stream text', async () => {
+    vi.useFakeTimers();
+    const emitter = (session as unknown as { messageEmitter: MessageEmitter })
+      .messageEmitter;
+    await emitter.emitAgentThought('thought#1');
+    await emitter.emitAgentThought('thought#2');
+    const callback = mockChatRecordingService.setTitleRecordedCallback.mock
+      .calls[0]?.[0] as
+      | ((title: string, source: string, sessionId: string) => void)
+      | undefined;
+    expect(callback).toBeDefined();
+    callback?.('A title', 'auto', 'test-session-id');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(emittedUpdates().map((u) => u.sessionUpdate)).toEqual([
+      'agent_thought_chunk',
+      'agent_thought_chunk',
+      'session_info_update',
+    ]);
+    expect(emittedUpdates().map(updateText).slice(0, 2)).toEqual([
+      'thought#1',
+      'thought#2',
+    ]);
+  });
+
+  it('coalesces and flushes before tool_call on the unified (default) loop', async () => {
+    mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
+    mockToolRegistry.getTool.mockReturnValue({
+      name: 'read_file',
+      displayName: 'ReadFile',
+      kind: core.Kind.Read,
+      build: vi.fn((params: Record<string, unknown> = {}) => ({
+        params,
+        getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+        getDescription: vi.fn().mockReturnValue('read'),
+        toolLocations: vi.fn().mockReturnValue([]),
+        execute: vi.fn().mockResolvedValue({
+          llmContent: 'file contents',
+          returnDisplay: 'file contents',
+        }),
+      })),
+    });
+    vi.mocked(mockChat.sendMessageStream)
+      .mockResolvedValueOnce(
+        createStreamWithChunks([
+          {
+            type: StreamEventType.CHUNK,
+            value: {
+              candidates: [{ content: { parts: [{ text: 'u1' }] } }],
+            },
+          },
+          {
+            type: StreamEventType.CHUNK,
+            value: {
+              candidates: [{ content: { parts: [{ text: 'u2' }] } }],
+            },
+          },
+          {
+            type: StreamEventType.CHUNK,
+            value: {
+              candidates: [{ content: { parts: [{ text: 'u3' }] } }],
+              functionCalls: [{ id: 'call-u', name: 'read_file', args: {} }],
+            },
+          },
+        ]) as never,
+      )
+      .mockResolvedValueOnce(
+        createStreamWithChunks([
+          {
+            type: StreamEventType.CHUNK,
+            value: {
+              candidates: [{ content: { parts: [{ text: 'End' }] } }],
+            },
+          },
+        ]) as never,
+      );
+    const result = await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: 'unified check' }],
+    });
+    expect(result).toEqual({ stopReason: 'end_turn' });
+    const sequence = emittedUpdates()
+      .filter(
+        (u) =>
+          u.sessionUpdate === 'agent_message_chunk' ||
+          u.sessionUpdate === 'tool_call',
+      )
+      .map((u) => [u.sessionUpdate, updateText(u)]);
+    const toolCallIndex = sequence.findIndex(([kind]) => kind === 'tool_call');
+    expect(toolCallIndex).toBeGreaterThan(0);
+    expect(sequence.slice(0, toolCallIndex)).toEqual([
+      ['agent_message_chunk', 'u1'],
+      ['agent_message_chunk', 'u2u3'],
+    ]);
   });
 });

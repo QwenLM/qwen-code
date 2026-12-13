@@ -36,6 +36,14 @@ function textOf(update: SessionUpdate): string {
     : '';
 }
 
+function delta(text: string, _meta?: Record<string, unknown>): SessionUpdate {
+  return {
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text },
+    ...(_meta !== undefined ? { _meta } : {}),
+  } as SessionUpdate;
+}
+
 describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
   let sendUpdateSpy: ReturnType<
     typeof vi.fn<(update: SessionUpdate) => Promise<void>>
@@ -389,6 +397,13 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
         ['agent_message_chunk', 'date-meta'],
         ['agent_message_chunk', 'annotated'],
       ]);
+      expect(updates[2]).toEqual({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-1',
+        title: 'Read',
+        status: 'in_progress',
+      });
+      expect(updates[5]).toEqual({ sessionUpdate: 'plan', entries: [] });
       coalescer.dispose();
     });
   });
@@ -696,6 +711,11 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
       'b',
       'c',
     ]);
+    expect(sendUpdateSpy.mock.calls.map(([u]) => u._meta)).toEqual([
+      meta,
+      meta,
+      meta,
+    ]);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -759,6 +779,91 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
     gate.resolve();
     await Promise.all([a, b, c]);
     expect(sendUpdateSpy).not.toHaveBeenCalled();
+  });
+
+  it('dispose delivers the buffered batch even with a delivery in flight', async () => {
+    const gate = createDeferred();
+    const delivered: string[] = [];
+    const c = new StreamDeltaCoalescer(async (u) => {
+      delivered.push(textOf(u));
+      if (delivered.length === 1) await gate.promise;
+    });
+    const first = c.enqueue(delta('FIRST'));
+    await c.enqueue(delta('SECOND'));
+    const flushed = c.dispose();
+    gate.resolve();
+    await Promise.all([first, flushed]);
+    expect(delivered).toEqual(['FIRST', 'SECOND']);
+  });
+
+  it('does not merge an audience-scoped content field into adjacent same-_meta siblings', async () => {
+    const updates: SessionUpdate[] = [];
+    const c = new StreamDeltaCoalescer(async (u) => {
+      updates.push(u);
+    });
+    await c.enqueue(delta('p1'));
+    await c.enqueue({
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'text',
+        text: 'SECRET',
+        annotations: { audience: ['user'] },
+      },
+    } as unknown as SessionUpdate);
+    await c.enqueue(delta('p2'));
+    await c.flush();
+    expect(updates.map((u) => textOf(u))).toEqual(['p1', 'SECRET', 'p2']);
+    expect((updates[1] as unknown as { content: unknown }).content).toEqual({
+      type: 'text',
+      text: 'SECRET',
+      annotations: { audience: ['user'] },
+    });
+    c.dispose();
+  });
+
+  it('flushes a partial batch before a chunk that overshoots the remaining 4 KiB room', async () => {
+    const updates: SessionUpdate[] = [];
+    const c = new StreamDeltaCoalescer(async (u) => {
+      updates.push(u);
+    });
+    await c.enqueue(delta('x'));
+    await c.enqueue(delta('a'.repeat(4000)));
+    await c.enqueue(delta('b'.repeat(200)));
+    await c.flush();
+    expect(updates.map((u) => textOf(u).length)).toEqual([1, 4000, 200]);
+    expect(updates.map((u) => textOf(u)[0])).toEqual(['x', 'a', 'b']);
+    expect(vi.getTimerCount()).toBe(0);
+    c.dispose();
+  });
+
+  it('propagates a failure on the overshoot boundary without truncating the batch', async () => {
+    const c = new StreamDeltaCoalescer(sendUpdateSpy);
+    await c.enqueue(delta('x'));
+    await c.enqueue(delta('a'.repeat(4000)));
+    sendUpdateSpy.mockRejectedValueOnce(new Error('boundary'));
+    await expect(c.enqueue(delta('b'.repeat(200)))).rejects.toThrow('boundary');
+    expect(textOf(sendUpdateSpy.mock.calls[1][0]).length).toBe(4000);
+    c.dispose();
+  });
+
+  it('reconstructs 1,000 deltas identically with batching off and on', async () => {
+    const tokens = Array.from({ length: 1000 }, (_, i) =>
+      i % 7 === 0 ? '字' : `t${i % 13},`,
+    );
+    const expected = tokens.join('');
+    for (const coalesce of [false, true]) {
+      const frames: string[] = [];
+      const c = new StreamDeltaCoalescer(async (u) => {
+        frames.push(textOf(u));
+      });
+      for (const t of tokens) {
+        const p = c.enqueue(delta(t));
+        if (coalesce) await p;
+      }
+      await c.flush();
+      expect(frames.join('')).toBe(expected);
+      c.dispose();
+    }
   });
 
   describe('coalesce: false opt-out', () => {

@@ -110,7 +110,11 @@ export class StreamDeltaCoalescer {
     return this.send(batch);
   }
 
-  private send(update: SessionUpdate, prior?: Promise<void>): Promise<void> {
+  private send(
+    update: SessionUpdate,
+    prior?: Promise<void>,
+    force = false,
+  ): Promise<void> {
     // Freeze predecessors here. Waiting for global idleness would include a
     // later discrete frame that itself waits for this chunk.
     const before =
@@ -121,7 +125,9 @@ export class StreamDeltaCoalescer {
     this.discrete.clear();
     const run = async () => {
       if (before) await before;
-      if (!this.disposed) await this.deliver(update);
+      // `force` lets dispose() deliver exactly the batch its own drain produced;
+      // chunks queued before disposal stay suppressed.
+      if (force || !this.disposed) await this.deliver(update);
     };
     const sent = run();
     this.tail = sent;
@@ -165,10 +171,19 @@ export class StreamDeltaCoalescer {
     }
   }
 
-  dispose(): void {
-    this.disposed = true;
+  /**
+   * Clears the timer and suppresses chunks queued before disposal, but delivers
+   * the batch this call drains from the buffer so already-generated text is not
+   * lost when a delivery is in flight. Returns that delivery (best-effort) for
+   * the caller to observe failures.
+   */
+  dispose(): Promise<void> | undefined {
     clearTimeout(this.timer);
     this.timer = undefined;
+    const batch = this.pending;
     this.pending = this.active = undefined;
+    this.bytes = 0;
+    this.disposed = true;
+    return batch ? this.send(batch, undefined, true) : undefined;
   }
 }
