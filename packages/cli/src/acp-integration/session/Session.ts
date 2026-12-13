@@ -649,6 +649,7 @@ import {
   readPromptSource,
 } from './daemon-prompt-context.js';
 import { subSessionCreateParams } from './sub-session-request.js';
+import { createSubSessionQuerier } from './session-sub-session-querier.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
@@ -4159,25 +4160,7 @@ export class Session implements SessionContext {
         throw error;
       }
     };
-    this.config.setSubSessionQuerier(async (query, signal) => {
-      signal.throwIfAborted();
-      const requestId = randomUUID();
-      const pending = request(SERVE_CONTROL_EXT_METHODS.querySubSessions, {
-        ...query,
-        requestId,
-      });
-      // Prevent an unhandled rejection when the daemon responds after abort.
-      pending.catch(() => undefined);
-      try {
-        return await raceWithAbort(signal, () => pending);
-      } finally {
-        if (signal.aborted) {
-          void request(SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery, {
-            requestId,
-          }).catch(() => undefined);
-        }
-      }
-    });
+    this.config.setSubSessionQuerier(createSubSessionQuerier(request));
     this.config.setSubSessionSpawner(
       async (req) => {
         const resp = await request(
