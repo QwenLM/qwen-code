@@ -1,0 +1,324 @@
+# `/autofix-pr` Performance Slice 3: Compressing LLM Turns and Reducing Redundant Confirmations
+
+[English](2026-12-13-autofix-pr-slice3-turns-ux.md) | [简体中文](2026-12-13-autofix-pr-slice3-turns-ux.zh-CN.md)
+
+Status: implemented. Date: 2026-12-13.
+
+This design covers **Slice 3** of the `/autofix-pr` performance work: eliminating
+fixed-order LLM round-trips inside a round and removing redundant confirmation
+prompts during watch startup/resume, while preserving every existing safety,
+trust, and compatibility invariant of
+[`2026-10-21-autofix-pr-command.md`](2026-10-21-autofix-pr-command.md),
+[`2026-10-31-autofix-pr-in-place-scheduled-ask.md`](2026-10-31-autofix-pr-in-place-scheduled-ask.md),
+and
+[`2026-11-28-web-shell-autofix-pr-entry-points.md`](2026-11-28-web-shell-autofix-pr-entry-points.md).
+
+## 1. Problem
+
+A typical `/autofix-pr` round currently spends 9–15+ pure-orchestration LLM
+turns before and after the fix agent runs, even though the model has no real
+decision branch between those steps:
+
+1. **Round startup fan-out (6–10+ turns):**
+   `status <pr>` → `sync <pr>` → (optional `sync <pr> --discard` on worktree
+   leftover) → `snapshot <pr>` → paged `read_file(snapshot.json)` → `N` serial
+   `ci-log <pr> <runId>` calls → `read_file(state.json)` (just to read `remote`
+   and `baseRefName` for the brief).
+2. **Round finish fan-out (3–5 turns):**
+   `sync <pr>` → `push <pr> --snapshot-round <roundId>` → `write_file(plan)` →
+   `reply <pr> <plan>` → (optional second `reply` when `resolveSkipped` hits a
+   transient `head_mismatch`, `recheck_failed`, or `request_failed`).
+3. **Startup/resume overhead & redundant confirmation:**
+   - Starting `/autofix-pr <url> --in-place --watch` (including from Web Shell's
+     `Watch and fix PR #<n> in this session` menu item) triggers **4**
+     consecutive prompts in `DEFAULT` approval mode:
+     1. `autofix_pr(prepare)` tool confirmation;
+     2. `ask_user_question` (`Start` / `Cancel`);
+     3. `autofix_pr(schedule)` tool confirmation ("Records the scheduled task of
+        the watch of PR #n, replacing any it has") right after the user already
+        confirmed both `prepare --in-place --watch` and `Start`;
+     4. `cron_create` confirmation for the scheduled gate command.
+   - Start step 5 also tells `--in-place` starts to call `autofix_pr(attended)`,
+     even though an in-place watch can never hold an `unattended` grant, and a
+     brand-new worktree watch (`resumed: false && !tookOver`) already revoked
+     any prior grant inside `recordPrepared`.
+   - Start step 8 runs a second `cron_list` immediately after step 6 cleared
+     prior tasks and minted a new `task` id.
+
+## 2. Goals and Non-Goals
+
+### Goals
+
+1. **Composite round helpers (`round-begin` and `round-finish`)** in a dedicated
+   module (`packages/cli/src/commands/autofix-pr/round.ts`) wired into the
+   `autofix_pr` tool (`packages/core/src/tools/autofix-pr.ts`):
+   - `round-begin <pr>` combines ownership/status checks, `sync` (with safe
+     auto-discard of prior-round leftovers in worktree mode only), `snapshot`
+     (with one automatic `resync` retry), automatic `ci-log` fetching for all
+     eligible `ci_failed` runs, and a compact structured summary (including
+     200-char excerpts, `ciLogs` paths/statuses/unavailable jobs, `watch`
+     metadata such as `remote` and `baseRefName`, plus tool-injected
+     `preparedHere` and `unattended`).
+   - `round-finish <pr> <plan>` combines `sync` → `push` (when not
+     `--skip-push`) → `reply` with one built-in short-backoff retry for
+     transient `reply` post errors or transient `resolveSkipped` reasons
+     (`head_mismatch`, `recheck_failed`, `request_failed`).
+2. **Preserve full backward compatibility**: keep standalone `status`, `sync`,
+   `snapshot`, `ci-log`, `push`, and `reply` subcommands unchanged for existing
+   scripts, tests, and exception-recovery paths.
+3. **Preserve every safety invariant**:
+   - `round-begin` and `round-finish` are both in `WATCH_COMMANDS` and
+     `HOOK_COMMANDS`, enforcing `gitTrusted` and `hooksMayRunPrCode` at the same
+     strictness as `sync` and `push`.
+   - `--in-place` never discards local work, never stops on clean `unpushed`
+     commits, and still asks (`Fix it` / `Not now` / `Stop watching`) before
+     editing on scheduled/resumed rounds.
+   - Stale scheduled ticks (cleaned up, stopped, taken over by another session,
+     or `fix.fresh === true`) still short-circuit without prompting the user,
+     while daemon-restarted tasks (`preparedHere: false`) still prompt under the
+     approval mode.
+4. **Eliminate the redundant `schedule` confirmation on Start/Resume** via a
+   one-shot `watch:initial` permission match that is strictly consumed on first
+   use or upon entering any round helper (before any untrusted PR content is
+   read).
+5. **Streamline `SKILL.md`** to prefer `round-begin` / `round-finish` and drop
+   no-op startup turns (`attended` on `--in-place` or freshly prepared watches,
+   redundant pre-round `status` after `prepare`).
+
+### Non-Goals
+
+- Changing GitHub API batching, GraphQL pagination, or daemon watch polling
+  (Slices 1/2).
+- Weakening `prepare`, `ask_user_question`, or `cron_create` safety gates, or
+  skipping the `--in-place` Start/Cancel confirmation.
+- Adding a second confirmation modal inside Web Shell's sidebar/tooltip menu
+  (see Section 5 for the tradeoff analysis).
+
+## 3. Detailed Design
+
+### 3.1 `qwen autofix-pr round-begin <pr> [--task <id>] [--discard] [--lines <n>]`
+
+Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
+
+1. **Local state & ownership validation**: `requireState` → `assertWatching` →
+   `assertNoFixInFlight`. Rejects `--discard` immediately when
+   `state.inPlace === true`.
+2. **Sync with bounded leftover cleanup**:
+   - Runs `runSync(pr, Boolean(discard), task)`.
+   - In **worktree mode only** (`!inPlace && !discard`): if `runSync` throws
+     `AutofixPrRefusal('worktree_dirty')` or returns `action: 'merge'`,
+     `synced: false`, or `(unpushed ?? 0) > 0`, automatically re-runs
+     `runSync(pr, true, task)`, sets `autoDiscarded: true`, and preserves any
+     `abandonedFix` reported by the first `runSync` (since the first call
+     already cleared the marker on disk).
+   - In **`--in-place` mode**: never discards. Clean `unpushed > 0` continues
+     normally with `unpushed` forwarded in the output; dirty or diverged
+     checkout returns immediately with `action: 'blocked'`, `synced: false`, and
+     `reason` so the skill asks the user.
+   - If `!sync.synced` even after worktree discard, returns immediately with
+     `action: 'blocked'` and does not call `snapshot`.
+3. **Snapshot with single `resync` retry**:
+   - Calls `takeSnapshot({ pr, task })` (extracted from `snapshot.ts`, writing
+     the full snapshot file to `paths.snapshotPath` with a fresh `roundId` and
+     keeping `runSnapshot`'s stdout format unchanged).
+   - If `action === 'resync'`, performs one additional `sync` (with the same
+     worktree/in-place guard) + `takeSnapshot` (`resyncAttempts: 2`). If the
+     second snapshot is still `resync`, returns `action: 'resync'` so the skill
+     stops with `"someone else is pushing to this PR"`.
+   - Re-reads `state.json` for up-to-date `watch` metadata (`worktreePath`,
+     `remote`, `baseRefName`, `headRefName`, `pushTarget`, `inPlace`,
+     `preparedAt`, `pushes`, `maxPushes`), eliminating the model's separate
+     `read_file(state.json)` turn.
+4. **Automatic `ci-log` collection on `action === 'fix'`**:
+   - Collects unique `runId`s (and per-run `jobId`s when every failing check of a
+     run carries one) from `ci_failed` events where `runId !== null && !startupFailure && !exhausted`.
+   - Awaits `fetchCiLog(pr, runId, lines, task, directJobIds, deadlineMs)`
+     (extracted from `ci-log.ts`, reusing Slice 2's direct `--job-ids` path and
+     bounded-concurrency downloads under a shared 8-minute wall-clock deadline
+     plus explicit `unavailableJobs` tracking; `runCiLog`'s stdout remains
+     `{ path, jobs }`).
+   - Maps each `runId` into `ciLogs[String(runId)]`:
+     - `{ status: 'ok', path, jobs, unavailableJobs? }` on success;
+     - `{ status: 'rerun', reason }` when `fetchCiLog` refuses with
+       `no_failed_job` (without aborting the rest of `round-begin`).
+     - Structural refusals (`task_replaced`, `watched_elsewhere`, `pr_closed`,
+       `failed`, etc.) still throw fail-closed.
+5. **Compact event summary**:
+   - Summarizes up to 100 events (`MAX_SUMMARY_EVENTS`), normalizing whitespace
+     and truncating each body excerpt to 200 Unicode code points (never slicing
+     UTF-16 surrogate pairs) while keeping full text in `snapshotPath`.
+   - Includes `type`, `ref` fields (`key`, `threadId`, `replyTo`, `id`,
+     `commentIds`, `path`, `line`, `outdated`, `author`, `trust`, `state`,
+     `deferredOnly`, `startupFailure`, `exhausted`, `url`, `excerpt`), so the
+     main session can write `brief.md` and render `--in-place` proposals without
+     paging `snapshot.json`.
+
+### 3.2 `qwen autofix-pr round-finish <pr> <plan> [--task <id>] [--snapshot-round <roundId>] [--skip-push] [--discard] [--no-post] [--no-resolve]`
+
+Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
+
+1. **Validation**: `plan` must pass `isPlanPath` and `misplacedPlan()` in the
+   tool (identical to `reply`). `--discard` is only accepted with `--skip-push`
+   and is always refused for `--in-place`.
+2. **Sync + Push (when `!skipPush`)**:
+   - Runs `runSync(pr, false, task)`. If `worktree_dirty` is thrown, `refusal.ts`
+     maps `round-finish` + `worktree_dirty` → `next: 'needs_human'` (same as
+     `push`). If `!sync.synced`, `sync.action` is set, or `sync.dropped` is set,
+     returns immediately at `phase: 'sync'` without pushing or replying.
+   - Runs `runPush(pr, task, snapshotRound)`. If `!push.pushed` (`action: 'resync'`,
+     `action: 'stop'`, or `nothing to push`), returns immediately at
+     `phase: 'push'` without replying so a reply can never claim `"Fixed in"`
+     for an unpushed commit.
+3. **Optional discard (when `skipPush && discard`)**:
+   - Runs `runSync(pr, true, task)` (refused on `--in-place`). If `!synced`,
+     returns immediately at `phase: 'discard'`, `action: 'stop'` without
+     replying.
+4. **Reply with built-in transient retry**:
+   - Runs `runReply({ pr, planPath, post: !noPost, resolve: !noResolve, task })`.
+   - Retries once after a short backoff (default 1500 ms, overridable via
+     `AUTOFIX_PR_RETRY_DELAY_MS` for tests) on transient post/lock errors
+     (non-`AutofixPrRefusal` `failed` or `busy`).
+   - **Never hides a successful push**: if `push` already succeeded (`pushed: true`)
+     and `reply` still fails (e.g. `plan_invalid` or repeated network error),
+     returns JSON with exit 0 containing `phase: 'reply_failed'`, `pushed: true`,
+     `sha`, `pushes`, `maxPushes`, `reachedMaxPushes`, `replied: false`, and
+     `replyError: refusalOf('reply', err)` so the model fixes the plan or retries
+     `reply` without losing push state or re-pushing. When `skipPush: true`,
+     throws normally for standard coded refusal output.
+   - When `reply` succeeds with transient `resolveSkipped` reasons
+     (`head_mismatch`, `recheck_failed`, `request_failed`), waits briefly
+     (default 2000 ms, overridable via `AUTOFIX_PR_RETRY_DELAY_MS`) and runs
+     `runReply` once more with the same plan, unioning `resolvedThreads`,
+     accumulating counts, and preserving the first reply result if the retry
+     itself throws.
+
+### 3.3 Core Tool Layer (`autofix-pr.ts` & `autofix-pr-grants.ts`)
+
+1. **Permission parity**: `'round-begin'` and `'round-finish'` are added to
+   `AUTOFIX_PR_COMMANDS`, `WATCH_COMMANDS`, `HOOK_COMMANDS`, and `SKILL.md`'s
+   `allowedTools` (`watch:confirmed`).
+2. **In-process read-only preflight short-circuit for `round-begin`**:
+   - In `getDefaultPermission`, when checking `round-begin` (and not blocked by
+     shell deny/ask rules or `PLAN`/`YOLO` mode), `probeRoundBeginSkip`
+     (in `autofix-pr-watch-check.ts`) inspects the watch state and fix marker
+     in-process with 0 CLI subprocess spawns before `stillPrepared` runs.
+   - If the watch does not exist (`not_prepared`), has `ended !== null`
+     (`watch_stopped`), has `sessionId` owned by another session
+     (`watched_elsewhere`), does not match the provided `--task`
+     (`task_replaced`), or has a fresh fix marker (`fix_in_flight`), the
+     invocation records a read-only `roundBeginSkip` payload and returns
+     `'allow'`; `execute()` returns that JSON immediately **without spawning
+     any subprocess**.
+   - If the watch belongs to this session with `ended === null`, matching task,
+     and no fresh fix in flight, `stillPrepared` runs in-process
+     `inspectConfirmedWatch` + cached `hooksMayRunPrCode`: daemon-restarted
+     watches (`preparedHere: false`), untrusted git directories, or PR git hooks
+     all fall through to normal approval-mode confirmation.
+   - After a normal `round-begin` subprocess finishes, `annotateRoundBegin`
+     injects `preparedHere` and `unattended` directly onto the JSON result,
+     removing the separate pre-round `status` call on both fresh starts and
+     scheduled ticks.
+3. **One-shot `watch:initial` for initial `schedule` confirmation**:
+   - `autofix-pr-grants.ts` maintains an in-memory `initialSchedules` set per
+     `(sessionId, pr)` (leaving `ConfirmedWatch`'s shape unchanged).
+   - `recordPrepared` grants `initialSchedule` **only** when `authorCanPush === true`
+     and either `!inPlace` or (`inPlace` with explicit `params.watch === true`
+     or `reported.inPlaceWatch === true`, emitted by `prepare.ts` for scheduled
+     in-place watches). One-shot `--in-place` and `authorCanPush: false` never
+     receive it.
+   - `consumeInitialSchedule(sessionId, pr)` revokes the flag immediately before
+     executing `schedule` **or any round helper** (`round-begin`, `round-finish`,
+     `snapshot`, `ci-log`, `sync`, `push`, `reply`, `rerun`, `fix-end`), as well
+     as on `cleanup`, session reset, or watch replacement.
+   - `autofixPrWatchMatch` returns `'initial'` for `command: 'schedule'` only
+     when `watchConfirmed && hasInitialSchedule`. `SKILL.md` allows
+     `autofix_pr(command:schedule,watch:initial)`, eliminating the redundant
+     prompt during Start/Resume while ensuring that:
+     - `schedule` still keeps `getDefaultPermission() === 'ask'` and
+       `hideAlwaysAllow: true`;
+     - any second `schedule` or any `schedule` invoked during/after a round
+       (when untrusted PR content is in context) gets `watch: 'confirmed'` and
+       **always prompts**;
+     - deny rules (`AutofixPr(command:schedule)`) and shell ask/deny rules still
+       take full precedence.
+
+## 4. Expected Turn & Confirmation Reduction
+
+| Flow                                                                                                                   | Before                                                                                        | After                                                                                                          | Saved                                           |
+| ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Round start (`status` + `sync` + [`--discard`] + `snapshot` + `read_file(snapshot)` + `N×ci-log` + `read_file(state)`) | `6 + N` to `8 + N` LLM turns                                                                  | **1 turn** (`round-begin`)                                                                                     | `5 + N` to `7 + N` turns                        |
+| Round finish (`sync` + `push` + `write_file(plan)` + `reply` + [transient retry `reply`])                              | `4` to `5` LLM turns                                                                          | **2 turns** (`write_file(plan)` + `round-finish`)                                                              | `2` to `3` turns                                |
+| Full fix round (with 2 failing CI runs + 1 transient `head_mismatch`, excluding the `agent` turn itself)               | ~12–14 orchestration turns                                                                    | **4 orchestration turns** (`round-begin`, `write_file(brief)`, `write_file(plan)`, `round-finish`) + 1 `agent` | ~8–10 turns (~65–72% fewer orchestration turns) |
+| Web Shell `Watch and fix` (`--in-place --watch`) startup confirmations (DEFAULT mode)                                  | 4 prompts (`prepare`, `ask_user_question`, `schedule`, `cron_create`) + no-op `attended` turn | **3 prompts** (`prepare`, `ask_user_question`, `cron_create`), 0 `schedule` prompt, 0 `attended` turn          | -1 confirmation prompt, -2 startup turns        |
+
+## 5. Web Shell Entry Point Tradeoff Analysis
+
+We audited `WebShellSidebar.tsx`, `SessionDetailsTooltip.tsx`,
+`AutofixPrActionButton.tsx`, `StartAutofixPrDialog.tsx`, `App.tsx`, and the
+entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
+
+1. **Why not add a Web Shell modal before dispatching `startInSession`?**
+   - `2026-11-28-web-shell-autofix-pr-entry-points.md` Decision 2 & 4
+     intentionally established one-click dispatch for session-owned compact
+     surfaces (`SessionDetailsTooltip` hover popovers cannot safely nest
+     portaled modals without hover-dismiss races, and both sidebar menu and
+     tooltip share `resolveSessionAutofixPrAction`).
+   - Adding a frontend confirmation dialog before sending `/autofix-pr <url> --in-place --watch`
+     would **increase** total user clicks (frontend modal + `prepare` tool
+     confirmation + `ask_user_question` + `cron_create`), because frontend UI
+     cannot bypass `prepare`'s trust anchor or `cron_create`'s gate-command
+     confirmation.
+   - `WebShellSidebar.tsx` (12,124 lines) and `App.tsx` (31,354 lines) are also
+     pinned by `scripts/ts-file-size-ratchet.json`, and existing unit tests
+     (`WebShellSidebar.bind-pr.test.tsx`, `SessionDetailsTooltip.test.tsx`,
+     `AutofixPrActionButton.test.tsx`) explicitly pin one-click `startInSession`
+     dispatch.
+2. **Conclusion**: The real UX friction after clicking `Watch and fix` was
+   backend-side: the redundant `schedule` tool prompt immediately after
+   `prepare --in-place --watch` + `Start`, the wasted `attended` turn, and the
+   slow multi-turn startup (`status` → `sync` → `snapshot` → `read_file` →
+   `ci-log` → `read_file`) before the user saw anything happen. Fixing those in
+   the CLI/tool/skill layer eliminates the duplicate confirmation and cuts
+   time-to-first-action sharply with zero frontend bloat or regression risk.
+
+## 6. Risks and Mitigations
+
+- **Risk: Prompt injection calling `schedule` via `watch:initial`.**
+  - _Mitigation:_ `initialSchedule` is strictly revoked before executing the
+    first `schedule` OR any round helper (`round-begin`, `snapshot`, `sync`,
+    `ci-log`, `push`, `reply`, `rerun`, `fix-end`) — i.e., before any untrusted
+    PR text enters the conversation.
+- **Risk: `round-finish` pushing and then failing `reply`, causing a retry loop
+  to lose the pushed SHA.**
+  - _Mitigation:_ When `push` succeeded and `reply` fails, `round-finish` exits
+    0 with `phase: 'reply_failed'`, `pushed: true`, `sha`, and structured
+    `replyError` so the caller fixes/retries `reply` directly without re-pushing.
+- **Risk: `--in-place` accidentally discarding user work in `round-begin` or
+  `round-finish`.**
+  - _Mitigation:_ Both `round.ts` and `sync.ts` independently reject `--discard`
+    on `inPlace: true` watches; `round-begin` never auto-discards when
+    `inPlace === true` and preserves clean `unpushed` commits.
+
+## 7. Validation Plan
+
+1. CLI unit tests (`packages/cli/src/commands/autofix-pr/round.test.ts` and
+   `refusal.test.ts`): full matrix for `round-begin`, `round-finish`,
+   auto-discard vs `--in-place` protection, `resync` retry cap, `ci-log`
+   `no_failed_job` and `unavailableJobs`, `reply` post/resolve retries,
+   `reply_failed` push preservation, and coded refusal mapping.
+2. CLI integration tests (`packages/cli/src/commands/autofix-pr/chain.integration.test.ts`):
+   real temporary git clone + bare remote end-to-end chain through `prepare` →
+   `round-begin` → commit → `round-finish` in both worktree mode (leftover
+   auto-discard, CI log download, push, reply, and thread resolution) and
+   `--in-place` mode (`--discard` refusal, clean local `unpushed` commit
+   preservation, push, reply, and thread resolution).
+3. Core tool & skill tests (`packages/core/src/tools/autofix-pr.test.ts`,
+   `packages/core/src/skills/bundled/autofix-pr/SKILL.test.ts`,
+   `packages/core/src/config/autofix-pr-tool-activation.test.ts`):
+   `WATCH_COMMANDS` / `HOOK_COMMANDS` / `misplacedPlan` enforcement for
+   `round-begin` and `round-finish`; `roundBeginSkip` read-only short-circuit
+   vs `preparedHere: false` prompting; `watch:initial` single-use consumption
+   and revocation on round entry; `SKILL.md` frontmatter and safety contracts.
+4. Web Shell regression verification (`WebShellSidebar.bind-pr.test.tsx`,
+   `SessionDetailsTooltip.test.tsx`, `AutofixPrActionButton.test.tsx`).
+5. Full repository build, typecheck, lint, format check, and size-ratchet check.

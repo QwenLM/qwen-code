@@ -86,13 +86,20 @@ describe('bundled autofix-pr skill', () => {
   it("lets a round's helpers run through autofix_pr, and keeps a start, a take-over and unattended asking", async () => {
     const pm = grantedManager();
     // As the tool presents a call: `confirmed` when this session prepared
-    // the PR's watch through it and status still lists it so.
-    const helper = (params: AutofixPrParams, confirmed = true) =>
+    // the PR's watch through it and status still lists it so; `initial`
+    // only on the single initial `schedule` right after `prepare`.
+    const helper = (
+      params: AutofixPrParams,
+      confirmed = true,
+      initialSchedule = false,
+    ) =>
       decide(pm, 'autofix_pr', {
         ...params,
-        watch: autofixPrWatchMatch(params, confirmed),
+        watch: autofixPrWatchMatch(params, confirmed, initialSchedule),
       });
     for (const command of [
+      'round-begin',
+      'round-finish',
       'snapshot',
       'ci-log',
       'sync',
@@ -105,9 +112,19 @@ describe('bundled autofix-pr skill', () => {
     ] as const) {
       await expect(helper({ command, pr: 7 })).resolves.toBe('allow');
     }
+    // The single initial schedule right after `prepare` is allowed, while any
+    // later re-schedule (`confirmed` without `initialSchedule`) still asks.
+    await expect(
+      helper({ command: 'schedule', pr: 7, every: 2 }, true, true),
+    ).resolves.toBe('allow');
+    await expect(
+      helper({ command: 'schedule', pr: 7, every: 2 }, true, false),
+    ).resolves.toBe('ask');
     // A watch this session did not start or resume asks, as the start, a
     // re-schedule, a take-over and unattended do.
     for (const command of [
+      'round-begin',
+      'round-finish',
       'push',
       'reply',
       'sync',
@@ -176,6 +193,8 @@ describe('bundled autofix-pr skill', () => {
     expect(config.description).toContain('/autofix-pr');
     for (const helper of [
       'prepare',
+      'round-begin',
+      'round-finish',
       'snapshot',
       'ci-log',
       'push',
@@ -239,7 +258,7 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain('with `--task <task>`');
     // Every helper of a round checks that its task still drives the watch.
     expect(body).toContain(
-      'as to every helper call of the round (`sync`, `snapshot`, `ci-log`, `push`, `reply`, `rerun`)',
+      'as to every helper call of the round (`round-begin`, `round-finish`, `sync`, `snapshot`, `ci-log`, `push`, `reply`, `rerun`)',
     );
     // Only the user's own stop takes a watch from another session.
     expect(body).toContain(
@@ -267,7 +286,7 @@ describe('bundled autofix-pr skill', () => {
       'and with `--yes` when it skipped the question (so no choice was made), call `autofix_pr` with `command: "attended"` and `pr` instead',
     );
     expect(body).toContain(
-      'On plain "Resume": `autofix_pr` with `command: "attended"` and `pr`.',
+      'On plain "Resume": `autofix_pr` with `command: "attended"` and `pr` for each watch whose `inPlace` is false',
     );
     // A durable task a daemon restart brought back is resumed, not skipped.
     expect(body).toContain(
@@ -476,7 +495,7 @@ describe('bundled autofix-pr skill', () => {
     const step5 = /\n5\. \*\*Fix\*\*([\s\S]*?)\n6\. /.exec(body)?.[1] ?? '';
     for (const condition of [
       'not a `--once` or `--audit` one',
-      'its `status` said `unattended: true`',
+      'its `status` (or `round-begin`) said `unattended: true`',
       'step 1 reported no `abandonedFix`',
       'did not restart in this turn',
       'add `run_in_background: true`',

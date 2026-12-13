@@ -1787,5 +1787,247 @@ describe.skipIf(process.platform === 'win32')(
 
       await cli('cleanup', '7');
     });
+
+    it('runs a full round via composite round-begin + round-finish (auto-discard, ci-log, push, reply, thread resolution)', async () => {
+      const [prep] = await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+      );
+      const wt = prep['worktreePath'] as string;
+      const head = prep['headSha'] as string;
+
+      // Leave uncommitted junk from a simulated prior round in the worktree.
+      writeFileSync(join(wt, 'leftover.tmp'), 'stale\n');
+
+      ci(head, 901, { test: 'FAILURE' }, 'Error: sum returned a+b+1');
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_901',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_901',
+              databaseId: 901,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Remove the + 1 off-by-one bug.',
+            },
+          ],
+        });
+      });
+
+      // Single round-begin call auto-discards leftover, syncs, snapshots, and fetches CI log.
+      const [began] = await cli('round-begin', '7');
+      expect(began).toMatchObject({
+        action: 'fix',
+        pr: 7,
+        repo: 'o/r',
+        host: 'ghe.example.com',
+        headSha: head,
+        synced: true,
+        autoDiscarded: true,
+        watch: {
+          worktreePath: wt,
+          remote: 'origin',
+          baseRefName: 'main',
+          inPlace: false,
+        },
+      });
+      expect(existsSync(join(wt, 'leftover.tmp'))).toBe(false);
+      const ciLogs = began['ciLogs'] as Record<
+        string,
+        { status: string; path?: string; jobs?: string[] }
+      >;
+      expect(ciLogs['901']).toMatchObject({ status: 'ok', jobs: ['test'] });
+      expect(readFileSync(ciLogs['901']!.path!, 'utf8')).toContain(
+        'Error: sum returned a+b+1',
+      );
+      const events = began['events'] as Array<Record<string, unknown>>;
+      expect(events.find((e) => e['type'] === 'review_thread')).toMatchObject({
+        replyTo: 901,
+        commentIds: ['PRRC_901'],
+        author: 'alice',
+        excerpt: 'Remove the + 1 off-by-one bug.',
+      });
+
+      const roundId = began['roundId'] as string;
+      const fixedSha = agentCommits(
+        wt,
+        'export const sum = (a, b) => a + b;\n',
+        'fix off-by-one',
+      );
+      const planPath = join(clone, '.qwen', 'tmp', 'autofix-pr-7-plan.json');
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 901,
+              body: `Fixed in ${fixedSha.slice(0, 7)}: removed + 1`,
+              handled: ['PRRC_901'],
+              resolve: true,
+            },
+          ],
+          summary: {
+            body: `Fixed test and review comment in ${fixedSha.slice(0, 7)}.`,
+            handled: [],
+          },
+          handled: [],
+          handledChecks: [],
+          handledConflict: false,
+          needsHuman: [],
+        }),
+      );
+
+      // Single round-finish call syncs, pushes, posts reply + summary, and resolves thread.
+      const [finished] = await cli(
+        'round-finish',
+        '7',
+        planPath,
+        '--snapshot-round',
+        roundId,
+      );
+      expect(finished).toMatchObject({
+        phase: 'done',
+        pushed: true,
+        sha: fixedSha,
+        pushes: 1,
+        replied: true,
+        reply: {
+          resolvedThreads: ['PRRT_901'],
+          resolveSkipped: [],
+        },
+      });
+
+      const worldAfter = JSON.parse(readFileSync(worldPath, 'utf8')) as {
+        threads: Array<{ id: string; isResolved?: boolean }>;
+      };
+      expect(
+        worldAfter.threads.find((t) => t.id === 'PRRT_901')?.isResolved,
+      ).toBe(true);
+
+      expect(await cli('cleanup', '7')).toMatchObject({ 0: { removed: true } });
+      expectPushes([[head, fixedSha]]);
+      expect(checkoutState()).toBe(checkoutBefore);
+    });
+
+    it('preserves user commits and never discards in --in-place mode with round-begin + round-finish', async () => {
+      // Switch the user's checkout onto a clean copy of the PR branch.
+      const userClone = join(dir, 'user-in-place');
+      run(dir, 'clone', '-q', '-b', 'feat', bare, userClone);
+      process.chdir(userClone);
+
+      const [prep] = await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--in-place',
+        '--watch',
+      );
+      expect(prep).toMatchObject({
+        inPlace: true,
+        inPlaceWatch: true,
+        worktreePath: userClone,
+      });
+      const head = prep['headSha'] as string;
+
+      // User makes a clean local commit ahead of the PR head.
+      writeFileSync(join(userClone, 'local-note.txt'), 'user local work\n');
+      run(userClone, 'add', 'local-note.txt');
+      run(userClone, 'commit', '-q', '-m', 'user local commit');
+      const localSha = run(userClone, 'rev-parse', 'HEAD');
+
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_950',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_950',
+              databaseId: 950,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Fix off-by-one in sum.',
+            },
+          ],
+        });
+      });
+
+      // Explicit --discard is refused for --in-place.
+      await expect(cli('round-begin', '7', '--discard')).rejects.toThrow(
+        /--discard is not allowed/,
+      );
+
+      // round-begin preserves the clean local commit and reports unpushed: 1.
+      const [began] = await cli('round-begin', '7');
+      expect(began).toMatchObject({
+        action: 'fix',
+        synced: true,
+        unpushed: 1,
+        watch: { inPlace: true, worktreePath: userClone },
+      });
+      expect(began['autoDiscarded']).toBeUndefined();
+      expect(run(userClone, 'rev-parse', 'HEAD')).toBe(localSha);
+
+      // Foreground fix commits on top of the user's commit; round-finish pushes both.
+      const fixedSha = agentCommits(
+        userClone,
+        'export const sum = (a, b) => a + b;\n',
+        'fix sum in-place',
+      );
+      const planPath = join(
+        userClone,
+        '.qwen',
+        'tmp',
+        'autofix-pr-7-plan.json',
+      );
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 950,
+              body: `Fixed in ${fixedSha.slice(0, 7)}.`,
+              handled: ['PRRC_950'],
+              resolve: true,
+            },
+          ],
+          summary: {
+            body: `Fixed in ${fixedSha.slice(0, 7)}.`,
+            handled: [],
+          },
+        }),
+      );
+      const [finished] = await cli(
+        'round-finish',
+        '7',
+        planPath,
+        '--snapshot-round',
+        String(began['roundId']),
+      );
+      expect(finished).toMatchObject({
+        phase: 'done',
+        pushed: true,
+        sha: fixedSha,
+        replied: true,
+        reply: { resolvedThreads: ['PRRT_950'] },
+      });
+      expect(readFileSync(join(userClone, 'local-note.txt'), 'utf8')).toBe(
+        'user local work\n',
+      );
+      expect(await cli('cleanup', '7')).toMatchObject({
+        0: { removed: true },
+      });
+      expectPushes([[head, fixedSha]]);
+    });
   },
 );

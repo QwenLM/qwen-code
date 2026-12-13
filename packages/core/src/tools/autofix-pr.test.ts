@@ -66,8 +66,9 @@ else if (mode === 'crash-after-coded') { process.stderr.write(JSON.stringify({ r
 else if (mode === 'warn-after-coded') { process.stderr.write(JSON.stringify({ refused: 'not_prepared', next: 'end_task', message: 'PR #12 is not prepared here' }) + '\\n'); process.emitWarning('disk quota low: prune.\\n run: git gc --prune=now'); process.exitCode = 1; }
 else if (mode === 'refuse-coded') { process.stderr.write('Error: gh said something first\\n' + JSON.stringify({ refused: 'busy', next: 'retry', message: 'another autofix-pr helper is working on PR #12' }) + '\\n'); process.exit(1); }
 else if (mode === 'refuse-stack') { process.stderr.write('Error: gh said something first\\nAn unexpected critical error occurred:\\nError: no round of PR #12 has a fix to start\\n    at runFixStart (fix.js:1:1)\\n    at handler (fix.js:2:2)\\n'); process.exit(1); }
-else if (command === 'prepare') process.stdout.write(JSON.stringify({ worktreePath: process.env.FAKE_WORKTREE, preparedAt: process.env.FAKE_PREPARED_AT, host: process.env.FAKE_HOST || undefined, authorCanPush: process.env.FAKE_CAN_PUSH === '1', tookOver: process.env.FAKE_TOOK_OVER === '1', inPlace: process.env.FAKE_IN_PLACE === '1' }) + '\\n');
+else if (command === 'prepare') process.stdout.write(JSON.stringify({ worktreePath: process.env.FAKE_WORKTREE, preparedAt: process.env.FAKE_PREPARED_AT, host: process.env.FAKE_HOST || undefined, authorCanPush: process.env.FAKE_CAN_PUSH === '1', tookOver: process.env.FAKE_TOOK_OVER === '1', inPlace: process.env.FAKE_IN_PLACE === '1', ...(process.env.FAKE_IN_PLACE_WATCH === '1' ? { inPlaceWatch: true } : {}) }) + '\\n');
 else if (command === 'status') process.stdout.write(process.env.FAKE_STATUS + '\\n');
+else if (command === 'round-begin' && process.env.FAKE_ROUND_BEGIN) process.stdout.write(process.env.FAKE_ROUND_BEGIN + '\\n');
 else if (command === 'fix-start') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), task: process.env.FAKE_TASK || 'feedc0ffee12' }) + '\\n');
 else if (command === 'fix-end') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), snapshot: 'snap.json', brief: 'brief.md', head: 'abc' }) + '\\n');
 else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', resolve: process.env.FAKE_RESOLVE !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '' }) + '\\n');
@@ -2370,6 +2371,364 @@ describe('background fixes', () => {
       expect(argsOf(noResolve)).toBe(
         `after-fix o/r#12 --task feedc0ffee12 --attempt ${noResolve.attempt} --no-resolve -- keep the API`,
       );
+    });
+  });
+
+  describe('composite round helpers and one-shot initial schedule', () => {
+    it('validates round-begin and round-finish parameters and formats CLI arguments', () => {
+      const plan = '/x/.qwen/tmp/autofix-pr-12-plan.json';
+      expect(
+        validateAutofixPrParams({
+          command: 'round-begin',
+          pr: 12,
+          task: 't1',
+          lines: 100,
+          discard: true,
+        }),
+      ).toBeNull();
+      expect(
+        autofixPrArgs({
+          command: 'round-begin',
+          pr: 12,
+          task: 't1',
+          lines: 100,
+          discard: true,
+        }),
+      ).toEqual(['round-begin', '12', '--lines=100', '--task=t1', '--discard']);
+
+      expect(
+        validateAutofixPrParams({
+          command: 'round-finish',
+          pr: 12,
+          plan,
+          snapshot_round: 'r1',
+          no_resolve: true,
+        }),
+      ).toBeNull();
+      expect(
+        autofixPrArgs({
+          command: 'round-finish',
+          pr: 12,
+          plan,
+          task: 't1',
+          snapshot_round: 'r1',
+          skip_push: true,
+          discard: true,
+          no_post: true,
+          no_resolve: true,
+        }),
+      ).toEqual([
+        'round-finish',
+        '12',
+        plan,
+        '--task=t1',
+        '--snapshot-round=r1',
+        '--no-post',
+        '--discard',
+        '--skip-push',
+        '--no-resolve',
+      ]);
+
+      expect(
+        validateAutofixPrParams({ command: 'round-finish', pr: 12 }),
+      ).toMatch(/needs "plan"/);
+      expect(
+        validateAutofixPrParams({
+          command: 'round-finish',
+          pr: 12,
+          plan,
+          discard: true,
+        }),
+      ).toMatch(/needs "skip_push"/);
+      expect(
+        validateAutofixPrParams({
+          command: 'round-finish',
+          pr: 12,
+          plan: '/x/autofix-pr-12/.qwen/tmp/autofix-pr-12-plan.json',
+        }),
+      ).toMatch(/beside the worktree/);
+      expect(
+        validateAutofixPrParams({
+          command: 'push',
+          pr: 12,
+          skip_push: true,
+        }),
+      ).toMatch(/does not take "skip_push"/);
+    });
+
+    it('enforces WATCH_COMMANDS, HOOK_COMMANDS, and misplacedPlan on round-begin and round-finish', async () => {
+      execFileSync('git', [
+        '-C',
+        worktree,
+        'config',
+        'core.hooksPath',
+        '.githooks',
+      ]);
+      const plan = path.join(dir, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+
+      await prepare();
+
+      // With PR-controlled hooksPath, both round-begin and round-finish are unconfirmed.
+      for (const params of [
+        { command: 'round-begin', pr: 12 },
+        { command: 'round-finish', pr: 12, plan },
+      ] as AutofixPrParams[]) {
+        const inv = invocation(params);
+        await inv.getDefaultPermission(signal());
+        expect(inv.getPermissionMatchParams?.()['watch']).toBe('unconfirmed');
+        const details = (await inv.getConfirmationDetails(signal())) as {
+          warnings?: string[];
+        };
+        expect(details.warnings?.join(' ')).toMatch(/runs git hooks/);
+      }
+
+      // Removing hooksPath makes both confirmed (cache invalidates immediately).
+      execFileSync('git', [
+        '-C',
+        worktree,
+        'config',
+        '--unset',
+        'core.hooksPath',
+      ]);
+      for (const params of [
+        { command: 'round-begin', pr: 12 },
+        { command: 'round-finish', pr: 12, plan },
+      ] as AutofixPrParams[]) {
+        const inv = invocation(params);
+        await inv.getDefaultPermission(signal());
+        expect(inv.getPermissionMatchParams?.()['watch']).toBe('confirmed');
+      }
+
+      // misplacedPlan blocks a plan outside the prepared worktree's tmp directory.
+      const wrongPlan = '/other/.qwen/tmp/autofix-pr-12-plan.json';
+      const refused = await invocation({
+        command: 'round-finish',
+        pr: 12,
+        plan: wrongPlan,
+      }).execute(signal());
+      expect(refused.error?.message).toMatch(
+        /must be .*autofix-pr-12-plan\.json/,
+      );
+    });
+
+    it('short-circuits round-begin in-process without prompting or spawning CLI on stale or busy watches, and still prompts when preparedHere is false', async () => {
+      const log = path.join(dir, 'calls-rb.log');
+      const statePath = path.join(
+        dir,
+        '.qwen',
+        'tmp',
+        'autofix-pr-12-state.json',
+      );
+      const fixPath = path.join(dir, '.qwen', 'tmp', 'autofix-pr-12-fix.json');
+      vi.stubEnv('FAKE_LOG', log);
+
+      const cases: Array<{
+        label: string;
+        setup: () => void;
+        expectedReason: string;
+        extraParams?: Partial<AutofixPrParams>;
+      }> = [
+        {
+          label: 'not_prepared',
+          setup: () => {
+            if (fs.existsSync(statePath)) fs.rmSync(statePath);
+          },
+          expectedReason: 'not_prepared',
+        },
+        {
+          label: 'watch_stopped',
+          setup: () => {
+            writeWatchState({ ended: { at: '2026-12-13', reason: 'stop' } });
+          },
+          expectedReason: 'watch_stopped',
+        },
+        {
+          label: 'watched_elsewhere',
+          setup: () => {
+            writeWatchState({ sessionId: 'other-session' });
+          },
+          expectedReason: 'watched_elsewhere',
+        },
+        {
+          label: 'task_replaced',
+          setup: () => {
+            writeWatchState({
+              watch: { every: 2, reply: true, task: 'bbbbbbbbbbbb' },
+            });
+          },
+          expectedReason: 'task_replaced',
+          extraParams: { task: 'aaaaaaaaaaaa' },
+        },
+        {
+          label: 'fix_in_flight',
+          setup: () => {
+            writeWatchState();
+            fs.writeFileSync(
+              fixPath,
+              JSON.stringify({
+                version: 1,
+                attempt: '0123456789ab',
+                task: 'aaaaaaaaaaaa',
+                head: 'a'.repeat(40),
+                startedAt: new Date().toISOString(),
+              }),
+            );
+          },
+          expectedReason: 'fix_in_flight',
+        },
+      ];
+
+      for (const tc of cases) {
+        if (fs.existsSync(log)) fs.rmSync(log);
+        if (fs.existsSync(fixPath)) fs.rmSync(fixPath);
+        tc.setup();
+        const inv = invocation({
+          command: 'round-begin',
+          pr: 12,
+          ...(tc.extraParams ?? {}),
+        });
+        expect(`${tc.label}: ${await inv.getDefaultPermission(signal())}`).toBe(
+          `${tc.label}: allow`,
+        );
+        const res = await inv.execute(signal());
+        expect(res.error).toBeUndefined();
+        expect(JSON.parse(String(res.llmContent))).toMatchObject({
+          action: 'skip',
+          reason: tc.expectedReason,
+          pr: 12,
+        });
+        // Zero CLI subprocess spawns (neither `status` nor `round-begin`).
+        expect(fs.existsSync(log)).toBe(false);
+      }
+
+      // Daemon restart (`sessionId` matches, `ended: null`, no fresh fix, but not prepared in this process):
+      // does NOT short-circuit; prompts as unconfirmed.
+      if (fs.existsSync(fixPath)) fs.rmSync(fixPath);
+      writeWatchState();
+      const restartInv = invocation({ command: 'round-begin', pr: 12 });
+      expect(await restartInv.getDefaultPermission(signal())).toBe('ask');
+      expect(restartInv.getPermissionMatchParams?.()['watch']).toBe(
+        'unconfirmed',
+      );
+    });
+
+    it('annotates round-begin output with preparedHere and unattended', async () => {
+      vi.stubEnv(
+        'FAKE_ROUND_BEGIN',
+        JSON.stringify({
+          action: 'fix',
+          pr: 12,
+          repo: 'o/r',
+          host: 'github.com',
+          headSha: 'a'.repeat(40),
+          watch: {
+            worktreePath: worktree,
+            preparedAt: PREPARED_AT,
+            remote: 'origin',
+            baseRefName: 'main',
+            headRefName: 'feat',
+            pushTarget: 'origin',
+            inPlace: false,
+            pushes: 0,
+            maxPushes: 20,
+          },
+        }),
+      );
+      await prepare();
+      const first = await invocation({
+        command: 'round-begin',
+        pr: 12,
+      }).execute(signal());
+      expect(first.error).toBeUndefined();
+      expect(JSON.parse(String(first.llmContent))).toMatchObject({
+        preparedHere: true,
+        unattended: false,
+      });
+
+      const grantInv = invocation({ command: 'unattended', pr: 12 });
+      await (
+        await grantInv.getConfirmationDetails(signal())
+      ).onConfirm(ToolConfirmationOutcome.ProceedOnce);
+      expect((await grantInv.execute(signal())).error).toBeUndefined();
+
+      const second = await invocation({
+        command: 'round-begin',
+        pr: 12,
+      }).execute(signal());
+      expect(JSON.parse(String(second.llmContent))).toMatchObject({
+        preparedHere: true,
+        unattended: true,
+      });
+    });
+
+    it('grants one-shot watch:initial for schedule right after prepare, consumes it on schedule or any round helper, and withholds it for one-shot --in-place or authorCanPush: false', async () => {
+      const watchMatchForSchedule = async () => {
+        const inv = invocation({ command: 'schedule', pr: 12, every: 2 });
+        await inv.getDefaultPermission(signal());
+        return inv.getPermissionMatchParams?.()['watch'];
+      };
+
+      // Worktree prepare with authorCanPush: true grants one-shot `initial`.
+      await prepare();
+      expect(await watchMatchForSchedule()).toBe('initial');
+
+      // Executing `schedule` once consumes the one-shot grant; a second call drops to `confirmed`.
+      const firstSched = await invocation({
+        command: 'schedule',
+        pr: 12,
+        every: 2,
+      }).execute(signal());
+      expect(firstSched.error).toBeUndefined();
+      expect(await watchMatchForSchedule()).toBe('confirmed');
+
+      // Running any round helper before `schedule` also revokes `initial` before PR content enters context.
+      await prepare();
+      expect(await watchMatchForSchedule()).toBe('initial');
+      await invocation({ command: 'round-begin', pr: 12 }).execute(signal());
+      expect(await watchMatchForSchedule()).toBe('confirmed');
+
+      // Scheduled --in-place --watch grants `initial`; one-shot --in-place does NOT.
+      vi.stubEnv('FAKE_IN_PLACE', '1');
+      vi.stubEnv('FAKE_WORKTREE', dir);
+      writeWatchState({ inPlace: true, worktreePath: dir });
+      await invocation({
+        command: 'prepare',
+        pr: 12,
+        repo: 'o/r',
+        in_place: true,
+      }).execute(signal());
+      expect(await watchMatchForSchedule()).toBe('confirmed');
+
+      await invocation({
+        command: 'prepare',
+        pr: 12,
+        repo: 'o/r',
+        in_place: true,
+        watch: true,
+      }).execute(signal());
+      expect(await watchMatchForSchedule()).toBe('initial');
+
+      // Resumed scheduled in-place watch (reported inPlaceWatch: true on --take-over) grants `initial`.
+      vi.stubEnv('FAKE_IN_PLACE_WATCH', '1');
+      vi.stubEnv('FAKE_TOOK_OVER', '1');
+      await invocation({
+        command: 'prepare',
+        pr: 12,
+        repo: 'o/r',
+        in_place: true,
+        take_over: true,
+      }).execute(signal());
+      expect(await watchMatchForSchedule()).toBe('initial');
+
+      // External author (`authorCanPush: false`) never receives `initial`.
+      vi.stubEnv('FAKE_IN_PLACE', '0');
+      vi.stubEnv('FAKE_IN_PLACE_WATCH', '0');
+      vi.stubEnv('FAKE_TOOK_OVER', '0');
+      vi.stubEnv('FAKE_WORKTREE', worktree);
+      writeWatchState({ inPlace: false, worktreePath: worktree });
+      vi.stubEnv('FAKE_CAN_PUSH', '0');
+      await prepare();
+      expect(await watchMatchForSchedule()).toBe('confirmed');
     });
   });
 });

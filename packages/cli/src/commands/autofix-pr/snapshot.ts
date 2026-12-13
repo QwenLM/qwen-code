@@ -2778,11 +2778,31 @@ export function withAbandonedFix(
   };
 }
 
-export function runSnapshot(args: SnapshotArgs): void {
-  if (args.gate) {
-    runGate(args);
-    return;
-  }
+export interface SnapshotSummary {
+  headSha: string;
+  isDraft: boolean;
+  url: string;
+  title?: string;
+  action: Snapshot['action'];
+  baseBehind?: boolean;
+  lagging?: boolean;
+  truncated: string[];
+  events: number;
+  eventTypes: Array<SnapshotEvent['type']>;
+  snapshot: string;
+  roundId: string;
+}
+
+export interface SnapshotTakeResult {
+  snapshot: Snapshot;
+  snapshotPath: string;
+  roundId: string;
+  summary: SnapshotSummary;
+}
+
+export function takeSnapshot(
+  args: Omit<SnapshotArgs, 'gate'>,
+): SnapshotTakeResult {
   const paths = autofixPrPaths(resolveWatchRoot(args.pr), args.pr);
   const state = requireState(paths.statePath, args.pr);
   assertWatching(state, args.task);
@@ -2882,15 +2902,23 @@ export function runSnapshot(args: SnapshotArgs): void {
     NO_FOLLOW,
   );
   const { events, ...rest } = snapshot;
-  writeStdoutLine(
-    JSON.stringify({
-      ...rest,
-      events: events.length,
-      eventTypes: [...new Set(events.map((event) => event.type))],
-      snapshot: paths.snapshotPath,
-      roundId,
-    }),
-  );
+  const summary: SnapshotSummary = {
+    ...rest,
+    events: events.length,
+    eventTypes: [...new Set(events.map((event) => event.type))],
+    snapshot: paths.snapshotPath,
+    roundId,
+  };
+  return { snapshot, snapshotPath: paths.snapshotPath, roundId, summary };
+}
+
+export function runSnapshot(args: SnapshotArgs): void {
+  if (args.gate) {
+    runGate(args);
+    return;
+  }
+  const taken = takeSnapshot(args);
+  writeStdoutLine(JSON.stringify(taken.summary));
 }
 
 /** The longest line a body keeps in the snapshot file; longer ones fold. */

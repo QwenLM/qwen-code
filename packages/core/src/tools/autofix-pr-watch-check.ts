@@ -592,6 +592,7 @@ interface ParsedWatchState {
   preparedAt: string | null;
   ended: unknown;
   inPlace: boolean;
+  watchTask: string | null;
 }
 
 function parseWatchState(raw: string): ParsedWatchState | null {
@@ -630,6 +631,13 @@ function parseWatchState(raw: string): ParsedWatchState | null {
   ) {
     return null;
   }
+  const watchObj = r['watch'];
+  const watchTask =
+    watchObj !== null &&
+    typeof watchObj === 'object' &&
+    typeof (watchObj as { task?: unknown }).task === 'string'
+      ? (watchObj as { task: string }).task
+      : null;
   return {
     version: 1,
     prNumber: r['prNumber'],
@@ -641,7 +649,131 @@ function parseWatchState(raw: string): ParsedWatchState | null {
     preparedAt: typeof preparedAt === 'string' ? preparedAt : null,
     ended: r['ended'] ?? null,
     inPlace: r['inPlace'] === true,
+    watchTask,
   };
+}
+
+const FIX_FRESH_MS = 90_000;
+const FIX_MAX_AGE_MS = 255 * 60_000;
+const FIX_CLOCK_SKEW_MS = 60_000;
+const FIX_ATTEMPT_RE = /^[0-9a-f]{12}$/;
+
+function readFreshFixMarker(
+  root: string,
+  pr: number,
+  now = Date.now(),
+): { attempt: string; startedAt: string; fresh: true } | null {
+  const fixPath = path.join(root, '.qwen', 'tmp', `autofix-pr-${pr}-fix.json`);
+  if (redirectedAncestor(fixPath, root) !== null) return null;
+  let st;
+  try {
+    st = lstatSync(fixPath);
+  } catch {
+    return null;
+  }
+  if (!st.isFile() || st.isSymbolicLink()) return null;
+  if (now - st.mtimeMs > FIX_FRESH_MS) return null;
+  const read = readRegularFileUtf8(fixPath, MAX_STATE_BYTES);
+  if (read.kind !== 'ok') return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read.content);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const v = parsed as Record<string, unknown>;
+  if (
+    v['version'] !== 1 ||
+    typeof v['attempt'] !== 'string' ||
+    !FIX_ATTEMPT_RE.test(v['attempt']) ||
+    typeof v['task'] !== 'string' ||
+    typeof v['head'] !== 'string' ||
+    typeof v['startedAt'] !== 'string'
+  ) {
+    return null;
+  }
+  const started = Date.parse(v['startedAt']);
+  if (
+    !Number.isFinite(started) ||
+    started > now + FIX_CLOCK_SKEW_MS ||
+    now - started > FIX_MAX_AGE_MS
+  ) {
+    return null;
+  }
+  return { attempt: v['attempt'], startedAt: v['startedAt'], fresh: true };
+}
+
+/**
+ * In-process read-only preflight for `round-begin`: short-circuits stale,
+ * ended, superseded-task, or fix-in-flight rounds without spawning a CLI
+ * subprocess or prompting the user. Returns `null` when the watch is active
+ * for this session (or on any ambiguity/error) so `stillPrepared()` runs its
+ * full fail-closed trust checks.
+ */
+export async function probeRoundBeginSkip(
+  config: Config,
+  pr: number,
+  task: string | undefined,
+  signal: AbortSignal,
+): Promise<Record<string, unknown> | null> {
+  if (signal.aborted) return null;
+  const roots = await listCloneWorktreeRoots(config.getTargetDir(), signal);
+  if (!roots || roots.length === 0) return null;
+  const scanRoots = vouchedScanRoots(roots);
+
+  let selected: {
+    root: string;
+    state: ParsedWatchState;
+    worktreeExists: boolean;
+  } | null = null;
+  let sawInvalidState = false;
+  for (const root of scanRoots) {
+    const statePath = path.join(
+      root,
+      '.qwen',
+      'tmp',
+      `autofix-pr-${pr}-state.json`,
+    );
+    if (redirectedAncestor(statePath, root) !== null) continue;
+    if (!isRegularFileNoFollow(statePath)) continue;
+    const read = readRegularFileUtf8(statePath, MAX_STATE_BYTES);
+    if (read.kind !== 'ok') {
+      sawInvalidState = true;
+      continue;
+    }
+    const parsed = parseWatchState(read.content);
+    if (!parsed || parsed.prNumber !== pr) {
+      sawInvalidState = true;
+      continue;
+    }
+    const candidateWt = parsed.inPlace
+      ? parsed.worktreePath
+      : path.join(root, '.qwen', 'tmp', `autofix-pr-${pr}`);
+    const wtExists = existsSync(candidateWt);
+    if (selected === null || (!selected.worktreeExists && wtExists)) {
+      selected = { root, state: parsed, worktreeExists: wtExists };
+    }
+  }
+  if (sawInvalidState) return null;
+  if (selected === null) {
+    return { action: 'skip', reason: 'not_prepared', pr };
+  }
+  const { root, state } = selected;
+  if (state.ended !== null) {
+    return { action: 'skip', reason: 'watch_stopped', pr, ended: state.ended };
+  }
+  if (state.sessionId !== config.getSessionId()) {
+    return { action: 'skip', reason: 'watched_elsewhere', pr };
+  }
+  if (task !== undefined && state.watchTask !== task) {
+    return { action: 'skip', reason: 'task_replaced', pr };
+  }
+  const freshFix = readFreshFixMarker(root, pr);
+  if (freshFix !== null) {
+    return { action: 'skip', reason: 'fix_in_flight', pr, fix: freshFix };
+  }
+  return null;
 }
 
 export type WatchInspectionResult =

@@ -204,15 +204,24 @@ async function jobLogAsync(
 
 /** How long `ci-log` spends downloading, inside the shell tool's ten
  * minutes: the jobs left after it are listed, their logs not read. */
-const CI_LOG_BUDGET_MS = 8 * 60_000;
+export const CI_LOG_BUDGET_MS = 8 * 60_000;
 
-export async function runCiLog(
+export const DEFAULT_CI_LOG_LINES = 200;
+
+export interface CiLogOutcome {
+  path: string;
+  jobs: string[];
+  unavailableJobs: string[];
+}
+
+export async function fetchCiLog(
   prNumber: number,
   runId: number,
-  limit: number,
+  limit: number = DEFAULT_CI_LOG_LINES,
   task?: string,
   jobIds?: readonly number[],
-): Promise<void> {
+  deadlineMs?: number,
+): Promise<CiLogOutcome> {
   // `slice(-0)` and `slice(NaN)` both keep the whole log.
   assertPositiveInteger(limit, '--lines');
   assertPositiveInteger(runId, 'run id');
@@ -225,7 +234,7 @@ export async function runCiLog(
   setGhHost(state.host);
   ensureLocalAuth();
   // From the start: listing the jobs of a large run takes its time too.
-  const deadline = Date.now() + CI_LOG_BUDGET_MS;
+  const deadline = deadlineMs ?? Date.now() + CI_LOG_BUDGET_MS;
   const repo = `${state.owner}/${state.repo}`;
 
   let failed: Array<{ id: number; name: string }>;
@@ -271,6 +280,7 @@ export async function runCiLog(
   // as soon as it arrives so large logs are not all retained at once, and
   // results are assembled in the original job order.
   const tailedByIndex = new Array<string[]>(failed.length);
+  const unavailableByIndex = new Array<boolean>(failed.length).fill(false);
   let nextIndex = 0;
   const workerCount = Math.min(CI_LOG_CONCURRENCY, failed.length);
   const runWorker = async () => {
@@ -283,15 +293,20 @@ export async function runCiLog(
       if (remainingMs <= 0) {
         log =
           'log unavailable: ci-log ran out of time; the jobs above were read';
+        unavailableByIndex[idx] = true;
       } else {
         // One log that cannot be read must not cost the others.
         try {
           const fetched = await jobLogAsync(repo, job.id, deadline);
-          log =
-            fetched.trim() === ''
-              ? 'log unavailable: empty log (job may still be running or produced no output)'
-              : fetched;
+          if (fetched.trim() === '') {
+            log =
+              'log unavailable: empty log (job may still be running or produced no output)';
+            unavailableByIndex[idx] = true;
+          } else {
+            log = fetched;
+          }
         } catch (err) {
+          unavailableByIndex[idx] = true;
           const timedOut =
             (err as { killed?: boolean }).killed === true ||
             (err as { code?: unknown }).code === 'ETIMEDOUT';
@@ -319,6 +334,9 @@ export async function runCiLog(
   }
   const text = `${parts.join('\n')}\n`;
   const jobs = failed.map((job) => job.name);
+  const unavailableJobs = failed
+    .filter((_, idx) => unavailableByIndex[idx])
+    .map((job) => job.name);
   const path = join(
     root,
     '.qwen',
@@ -326,6 +344,17 @@ export async function runCiLog(
     `autofix-pr-${prNumber}-ci-${runId}.log`,
   );
   atomicWriteFileSync(path, text, NO_FOLLOW);
+  return { path, jobs, unavailableJobs };
+}
+
+export async function runCiLog(
+  prNumber: number,
+  runId: number,
+  limit: number,
+  task?: string,
+  jobIds?: readonly number[],
+): Promise<void> {
+  const { path, jobs } = await fetchCiLog(prNumber, runId, limit, task, jobIds);
   writeStdoutLine(JSON.stringify({ path, jobs }));
 }
 

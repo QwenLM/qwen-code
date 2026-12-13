@@ -766,6 +766,9 @@ function runInPlacePrepare(
     report(resumedState, {
       resumed: true,
       inPlace: true,
+      ...(resumedState.inPlaceWatch === true || resumedState.watch
+        ? { inPlaceWatch: true }
+        : {}),
       url: pr.url,
       isDraft: pr.isDraft,
       isCrossRepository: pr.isCrossRepository,
@@ -880,6 +883,9 @@ function runInPlacePrepare(
   report(state, {
     resumed: false,
     inPlace: true,
+    ...(state.inPlaceWatch === true || state.watch
+      ? { inPlaceWatch: true }
+      : {}),
     url: pr.url,
     isDraft: pr.isDraft,
     isCrossRepository: pr.isCrossRepository,

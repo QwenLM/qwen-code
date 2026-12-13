@@ -1,0 +1,829 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { PushOutcome } from './push.js';
+import type { ReplyOutcome } from './reply.js';
+import type { Snapshot, SnapshotTakeResult } from './snapshot.js';
+import type { AutofixPrState } from './state.js';
+import type { SyncOutcome } from './sync.js';
+import type { CiLogOutcome } from './ci-log.js';
+import { AutofixPrRefusal } from './refusal.js';
+import { autofixPrPaths, writeState } from './state.js';
+
+const mocks = vi.hoisted(() => ({
+  runSync:
+    vi.fn<(pr: number, discard: boolean, task?: string) => SyncOutcome>(),
+  takeSnapshot:
+    vi.fn<(args: { pr: number; task?: string }) => SnapshotTakeResult>(),
+  fetchCiLog:
+    vi.fn<
+      (
+        pr: number,
+        runId: number,
+        limit?: number,
+        task?: string,
+        jobIds?: readonly number[],
+        deadlineMs?: number,
+      ) => Promise<CiLogOutcome>
+    >(),
+  runPush:
+    vi.fn<(pr: number, task?: string, snapshotRound?: string) => PushOutcome>(),
+  runReply: vi.fn<(args: unknown) => ReplyOutcome>(),
+  resolveWatchRoot: vi.fn<(pr: number) => string>(),
+  stdout: vi.fn<(line: string) => void>(),
+}));
+
+vi.mock('./sync.js', () => ({ runSync: mocks.runSync }));
+vi.mock('./snapshot.js', () => ({ takeSnapshot: mocks.takeSnapshot }));
+vi.mock('./ci-log.js', () => ({
+  CI_LOG_BUDGET_MS: 8 * 60_000,
+  DEFAULT_CI_LOG_LINES: 200,
+  fetchCiLog: mocks.fetchCiLog,
+}));
+vi.mock('./push.js', () => ({ runPush: mocks.runPush }));
+vi.mock('./reply.js', () => ({ runReply: mocks.runReply }));
+vi.mock('./state.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./state.js')>();
+  return {
+    ...actual,
+    resolveWatchRoot: mocks.resolveWatchRoot,
+  };
+});
+vi.mock('../../utils/stdioHelpers.js', () => ({
+  writeStdoutLine: mocks.stdout,
+  writeStderrLine: vi.fn(),
+  writeStderrLineSafe: vi.fn(),
+}));
+
+import { runRoundBegin, runRoundFinish, summarizeEvent } from './round.js';
+
+const HEAD = 'a'.repeat(40);
+const NEW_HEAD = 'b'.repeat(40);
+
+function makeState(
+  root: string,
+  overrides: Partial<AutofixPrState> = {},
+): AutofixPrState {
+  const paths = autofixPrPaths(root, 12);
+  return {
+    version: 1,
+    sessionId: 'session-a',
+    host: 'github.com',
+    owner: 'o',
+    repo: 'r',
+    prNumber: 12,
+    remote: 'origin',
+    pushTarget: 'origin',
+    headRefName: 'feat/slice3',
+    baseRefName: 'main',
+    branch: 'autofix-pr/12',
+    worktreePath: paths.worktreePath,
+    viewer: 'me',
+    prAuthor: 'me',
+    authorCanPush: true,
+    lastKnownHeadSha: HEAD,
+    preparedAt: '2026-12-13T00:00:00.000Z',
+    pushedShas: [],
+    pushCount: 1,
+    handledCommentIds: [],
+    postedCommentIds: [],
+    ...overrides,
+  };
+}
+
+function makeTakeResult(
+  root: string,
+  snapshot: Partial<Snapshot>,
+  roundId = 'round-1',
+): SnapshotTakeResult {
+  const full: Snapshot = {
+    headSha: HEAD,
+    isDraft: false,
+    url: 'https://github.com/o/r/pull/12',
+    title: 'Fix slice 3',
+    action: 'fix',
+    events: [],
+    truncated: [],
+    ...snapshot,
+  };
+  const snapshotPath = autofixPrPaths(root, 12).snapshotPath;
+  return {
+    snapshot: full,
+    snapshotPath,
+    roundId,
+    summary: {
+      headSha: full.headSha,
+      isDraft: full.isDraft,
+      url: full.url,
+      title: full.title,
+      action: full.action,
+      truncated: full.truncated,
+      events: full.events.length,
+      eventTypes: [...new Set(full.events.map((e) => e.type))],
+      snapshot: snapshotPath,
+      roundId,
+    },
+  };
+}
+
+function makeReplyOutcome(overrides: Partial<ReplyOutcome> = {}): ReplyOutcome {
+  return {
+    posted: [
+      {
+        kind: 'thread',
+        id: 'PRRC_reply_1',
+        url: 'https://github.com/o/r/pull/12#discussion_r1',
+      },
+    ],
+    skipped: 0,
+    adopted: 0,
+    handledCommentIds: 1,
+    handledChecks: 0,
+    ignoredChecks: 0,
+    summarySkipped: false,
+    resolvedThreads: ['PRRT_1'],
+    resolveSkipped: [],
+    ...overrides,
+  };
+}
+
+describe('autofix-pr round helpers', () => {
+  let root: string;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('QWEN_CODE_SESSION_ID', 'session-a');
+    vi.stubEnv('AUTOFIX_PR_RETRY_DELAY_MS', '0');
+    root = mkdtempSync(join(tmpdir(), 'autofix-round-'));
+    mkdirSync(join(root, '.qwen', 'tmp'), { recursive: true });
+    mocks.resolveWatchRoot.mockReturnValue(root);
+    writeState(autofixPrPaths(root, 12).statePath, makeState(root));
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  describe('summarizeEvent', () => {
+    it('truncates long bodies safely on Unicode code-point boundaries and collapses whitespace', () => {
+      const longBody = `${'😀'.repeat(199)}  line1\n\tline2 ${'x'.repeat(30)}`;
+      const summary = summarizeEvent({
+        type: 'issue_comment',
+        id: 'IC_1',
+        author: 'alice',
+        trust: 'member',
+        url: 'https://github.com/o/r/pull/12#issuecomment-1',
+        body: longBody,
+      });
+      expect(summary.type).toBe('issue_comment');
+      if (summary.type === 'issue_comment') {
+        expect(summary.excerpt.endsWith('…')).toBe(true);
+        // 200 code points + ellipsis, no lone surrogates (UTF-8 round-trip preserves well-formed strings).
+        expect([...summary.excerpt]).toHaveLength(201);
+        expect(Buffer.from(summary.excerpt, 'utf8').toString('utf8')).toBe(
+          summary.excerpt,
+        );
+      }
+    });
+  });
+
+  describe('runRoundBegin', () => {
+    it('combines sync, snapshot, ci-log (with direct jobIds when complete), and compact event summaries in one call', async () => {
+      writeState(
+        autofixPrPaths(root, 12).statePath,
+        makeState(root, {
+          watch: {
+            every: 2,
+            reply: true,
+            instructions: '',
+            task: 'aaaaaaaaaaaa',
+          },
+        }),
+      );
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, {
+          action: 'fix',
+          baseBehind: true,
+          events: [
+            {
+              type: 'ci_failed',
+              check: 'unit-test',
+              key: `unit-test@${HEAD}`,
+              runId: 501,
+              jobId: 9001,
+              url: 'https://github.com/o/r/actions/runs/501',
+            },
+            {
+              type: 'ci_failed',
+              check: 'lint',
+              key: `lint@${HEAD}`,
+              runId: 501,
+              jobId: 9002,
+              url: 'https://github.com/o/r/actions/runs/501',
+            },
+            {
+              type: 'ci_failed',
+              check: 'e2e',
+              key: `e2e@${HEAD}`,
+              runId: 502,
+              url: 'https://github.com/o/r/actions/runs/502',
+            },
+            {
+              type: 'ci_failed',
+              check: 'broken-workflow',
+              key: `broken-workflow@${HEAD}`,
+              runId: 503,
+              url: 'https://github.com/o/r/actions/runs/503',
+              startupFailure: true,
+            },
+            {
+              type: 'ci_failed',
+              check: 'spent-check',
+              key: `spent-check@${HEAD}`,
+              runId: 504,
+              url: 'https://github.com/o/r/actions/runs/504',
+              exhausted: true,
+            },
+            {
+              type: 'review_thread',
+              threadId: 'PRRT_1',
+              replyTo: 1001,
+              path: 'src/a.ts',
+              line: 42,
+              outdated: false,
+              comments: [
+                {
+                  id: 'PRRC_1',
+                  author: 'alice',
+                  trust: 'member',
+                  body: 'Please handle null input here.',
+                  url: 'https://github.com/o/r/pull/12#discussion_r1',
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      mocks.fetchCiLog.mockImplementation(async (_pr, runId) => {
+        if (runId === 501) {
+          return {
+            path: join(root, '.qwen', 'tmp', 'autofix-pr-12-ci-501.log'),
+            jobs: ['unit-test', 'lint'],
+            unavailableJobs: ['lint'],
+          };
+        }
+        throw new AutofixPrRefusal(
+          'no_failed_job',
+          'run 502 has no finished failed job',
+        );
+      });
+
+      const outcome = await runRoundBegin({
+        pr: 12,
+        task: 'aaaaaaaaaaaa',
+        lines: 150,
+      });
+
+      expect(mocks.runSync).toHaveBeenCalledWith(12, false, 'aaaaaaaaaaaa');
+      expect(mocks.takeSnapshot).toHaveBeenCalledWith({
+        pr: 12,
+        task: 'aaaaaaaaaaaa',
+      });
+      // Deduplicated 501 (forwarding direct jobIds [9001, 9002]), included 502
+      // (undefined jobIds fallback), skipped startupFailure (503) and exhausted (504).
+      expect(mocks.fetchCiLog).toHaveBeenCalledTimes(2);
+      expect(mocks.fetchCiLog).toHaveBeenNthCalledWith(
+        1,
+        12,
+        501,
+        150,
+        'aaaaaaaaaaaa',
+        [9001, 9002],
+        expect.any(Number),
+      );
+      expect(mocks.fetchCiLog).toHaveBeenNthCalledWith(
+        2,
+        12,
+        502,
+        150,
+        'aaaaaaaaaaaa',
+        undefined,
+        expect.any(Number),
+      );
+      expect(outcome).toMatchObject({
+        action: 'fix',
+        pr: 12,
+        repo: 'o/r',
+        host: 'github.com',
+        title: 'Fix slice 3',
+        headSha: HEAD,
+        baseBehind: true,
+        roundId: 'round-1',
+        eventCount: 6,
+        synced: true,
+        moved: false,
+        ciLogs: {
+          '501': {
+            status: 'ok',
+            jobs: ['unit-test', 'lint'],
+            unavailableJobs: ['lint'],
+          },
+          '502': {
+            status: 'rerun',
+            reason: 'run 502 has no finished failed job',
+          },
+        },
+        watch: {
+          remote: 'origin',
+          baseRefName: 'main',
+          headRefName: 'feat/slice3',
+          pushTarget: 'origin',
+          inPlace: false,
+          pushes: 1,
+        },
+      });
+      const thread = outcome.events.find((e) => e.type === 'review_thread');
+      expect(thread).toEqual({
+        type: 'review_thread',
+        threadId: 'PRRT_1',
+        replyTo: 1001,
+        path: 'src/a.ts',
+        line: 42,
+        outdated: false,
+        commentCount: 1,
+        commentIds: ['PRRC_1'],
+        author: 'alice',
+        trust: 'member',
+        excerpt: 'Please handle null input here.',
+      });
+    });
+
+    it('auto-discards prior worktree leftovers on worktree_dirty or unpushed commits and preserves abandonedFix', async () => {
+      mocks.runSync
+        .mockReturnValueOnce({
+          synced: true,
+          moved: false,
+          headSha: HEAD,
+          unpushed: 2,
+          abandonedFix: { startedAt: '2026-12-13' },
+        })
+        .mockReturnValueOnce({
+          synced: true,
+          moved: false,
+          headSha: HEAD,
+          dropped: 2,
+        });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, { action: 'wait', events: [] }),
+      );
+
+      const outcome = await runRoundBegin({ pr: 12 });
+
+      expect(mocks.runSync).toHaveBeenNthCalledWith(1, 12, false, undefined);
+      expect(mocks.runSync).toHaveBeenNthCalledWith(2, 12, true, undefined);
+      expect(outcome.autoDiscarded).toBe(true);
+      expect(outcome.abandonedFix).toEqual({
+        startedAt: '2026-12-13',
+      });
+      expect(outcome.action).toBe('wait');
+    });
+
+    it('auto-discards when worktree sync throws worktree_dirty', async () => {
+      mocks.runSync
+        .mockImplementationOnce(() => {
+          throw new AutofixPrRefusal('worktree_dirty', 'uncommitted changes');
+        })
+        .mockReturnValueOnce({
+          synced: true,
+          moved: false,
+          headSha: HEAD,
+        });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, { action: 'wait', events: [] }),
+      );
+
+      const outcome = await runRoundBegin({ pr: 12 });
+
+      expect(mocks.runSync).toHaveBeenCalledTimes(2);
+      expect(mocks.runSync).toHaveBeenNthCalledWith(2, 12, true, undefined);
+      expect(outcome.autoDiscarded).toBe(true);
+    });
+
+    it('never discards for --in-place: blocks on dirty/diverged checkout and preserves clean unpushed commits', async () => {
+      writeState(
+        autofixPrPaths(root, 12).statePath,
+        makeState(root, { inPlace: true, inPlaceWatch: true }),
+      );
+
+      // Explicit --discard is refused immediately.
+      await expect(runRoundBegin({ pr: 12, discard: true })).rejects.toThrow(
+        /--discard is not allowed for an --in-place watch/,
+      );
+      expect(mocks.runSync).not.toHaveBeenCalled();
+
+      // Dirty checkout returns action: "blocked" without calling discard or snapshot.
+      mocks.runSync.mockReturnValueOnce({
+        synced: false,
+        moved: false,
+        headSha: HEAD,
+        reason: 'checkout has uncommitted changes',
+      });
+      const blocked = await runRoundBegin({ pr: 12 });
+      expect(blocked).toMatchObject({
+        action: 'blocked',
+        synced: false,
+        reason: 'checkout has uncommitted changes',
+        watch: { inPlace: true },
+      });
+      expect(mocks.runSync).toHaveBeenCalledTimes(1);
+      expect(mocks.takeSnapshot).not.toHaveBeenCalled();
+
+      // Clean checkout with user's local unpushed commits proceeds without discard.
+      mocks.runSync.mockReturnValueOnce({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+        unpushed: 2,
+      });
+      mocks.takeSnapshot.mockReturnValueOnce(
+        makeTakeResult(root, { action: 'fix', events: [{ type: 'conflict' }] }),
+      );
+      const ok = await runRoundBegin({ pr: 12 });
+      expect(ok).toMatchObject({
+        action: 'fix',
+        synced: true,
+        unpushed: 2,
+        watch: { inPlace: true },
+      });
+      expect(ok.autoDiscarded).toBeUndefined();
+      expect(mocks.runSync).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries sync + snapshot once when snapshot returns action: "resync"', async () => {
+      mocks.runSync
+        .mockReturnValueOnce({ synced: true, moved: false, headSha: HEAD })
+        .mockReturnValueOnce({ synced: true, moved: true, headSha: NEW_HEAD });
+      mocks.takeSnapshot
+        .mockReturnValueOnce(
+          makeTakeResult(root, { action: 'resync', headSha: HEAD }, 'r1'),
+        )
+        .mockReturnValueOnce(
+          makeTakeResult(root, { action: 'wait', headSha: NEW_HEAD }, 'r2'),
+        );
+
+      const outcome = await runRoundBegin({ pr: 12 });
+
+      expect(mocks.runSync).toHaveBeenCalledTimes(2);
+      expect(mocks.takeSnapshot).toHaveBeenCalledTimes(2);
+      expect(outcome).toMatchObject({
+        action: 'wait',
+        headSha: NEW_HEAD,
+        roundId: 'r2',
+        resyncAttempts: 2,
+      });
+    });
+
+    it('stops retrying after two resync answers so the caller stops the watch', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: true,
+        headSha: NEW_HEAD,
+      });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, { action: 'resync', headSha: NEW_HEAD }, 'r2'),
+      );
+
+      const outcome = await runRoundBegin({ pr: 12 });
+
+      expect(mocks.takeSnapshot).toHaveBeenCalledTimes(2);
+      expect(outcome.action).toBe('resync');
+      expect(outcome.resyncAttempts).toBe(2);
+    });
+  });
+
+  describe('runRoundFinish', () => {
+    const planPath = '/tmp/autofix-pr-12-plan.json';
+
+    it('runs sync, push, and reply in one call', async () => {
+      writeState(
+        autofixPrPaths(root, 12).statePath,
+        makeState(root, {
+          watch: {
+            every: 2,
+            reply: true,
+            instructions: '',
+            task: 'aaaaaaaaaaaa',
+          },
+        }),
+      );
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+        unpushed: 1,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 2,
+        maxPushes: 20,
+      });
+      mocks.runReply.mockReturnValue(makeReplyOutcome());
+
+      const outcome = await runRoundFinish({
+        pr: 12,
+        planPath,
+        task: 'aaaaaaaaaaaa',
+        snapshotRound: 'round-1',
+      });
+
+      expect(mocks.runSync).toHaveBeenCalledWith(12, false, 'aaaaaaaaaaaa');
+      expect(mocks.runPush).toHaveBeenCalledWith(12, 'aaaaaaaaaaaa', 'round-1');
+      expect(mocks.runReply).toHaveBeenCalledWith({
+        pr: 12,
+        planPath,
+        post: true,
+        resolve: true,
+        task: 'aaaaaaaaaaaa',
+      });
+      expect(outcome).toMatchObject({
+        phase: 'done',
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 2,
+        maxPushes: 20,
+        reachedMaxPushes: false,
+        replied: true,
+        reply: { resolvedThreads: ['PRRT_1'] },
+      });
+    });
+
+    it('stops before push and reply when sync needs merge or reports dropped/not synced', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: false,
+        moved: false,
+        headSha: NEW_HEAD,
+        action: 'merge',
+        reason: 'PR head moved; merge needed',
+      });
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(outcome).toMatchObject({
+        phase: 'sync',
+        pushed: false,
+        replied: false,
+        action: 'merge',
+      });
+      expect(mocks.runPush).not.toHaveBeenCalled();
+      expect(mocks.runReply).not.toHaveBeenCalled();
+    });
+
+    it('stops before reply when push returns resync, stop, or nothing to push', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: false,
+        action: 'resync',
+        reason: 'someone else pushed',
+      });
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(outcome).toMatchObject({
+        phase: 'push',
+        pushed: false,
+        replied: false,
+        action: 'resync',
+        reason: 'someone else pushed',
+      });
+      expect(mocks.runReply).not.toHaveBeenCalled();
+    });
+
+    it('retries transient resolveSkipped reasons once and unions resolvedThreads', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+        unpushed: 1,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 20,
+        maxPushes: 20,
+      });
+      mocks.runReply
+        .mockReturnValueOnce(
+          makeReplyOutcome({
+            resolvedThreads: ['PRRT_1'],
+            resolveSkipped: [{ replyTo: 1002, reason: 'head_mismatch' }],
+          }),
+        )
+        .mockReturnValueOnce(
+          makeReplyOutcome({
+            posted: [],
+            skipped: 1,
+            handledCommentIds: 0,
+            resolvedThreads: ['PRRT_2'],
+            resolveSkipped: [{ replyTo: 1001, reason: 'already_resolved' }],
+          }),
+        );
+
+      const outcome = await runRoundFinish({
+        pr: 12,
+        planPath,
+        snapshotRound: 'round-1',
+      });
+
+      expect(mocks.runReply).toHaveBeenCalledTimes(2);
+      expect(outcome).toMatchObject({
+        phase: 'done',
+        pushed: true,
+        reachedMaxPushes: true,
+        replied: true,
+        resolveRetried: true,
+        reply: {
+          resolvedThreads: ['PRRT_1', 'PRRT_2'],
+          resolveSkipped: [{ replyTo: 1001, reason: 'already_resolved' }],
+        },
+      });
+    });
+
+    it('keeps first reply result if the resolve retry itself throws', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+        unpushed: 1,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 2,
+        maxPushes: 20,
+      });
+      mocks.runReply
+        .mockReturnValueOnce(
+          makeReplyOutcome({
+            resolvedThreads: ['PRRT_1'],
+            resolveSkipped: [{ replyTo: 1002, reason: 'recheck_failed' }],
+          }),
+        )
+        .mockImplementationOnce(() => {
+          throw new Error('HTTP 502');
+        });
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(outcome).toMatchObject({
+        phase: 'done',
+        pushed: true,
+        replied: true,
+        resolveRetried: true,
+        resolveRetryError: 'HTTP 502',
+        reply: {
+          resolvedThreads: ['PRRT_1'],
+          resolveSkipped: [{ replyTo: 1002, reason: 'recheck_failed' }],
+        },
+      });
+    });
+
+    it('retries transient post error once, and preserves pushed sha in reply_failed when reply still fails', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+        unpushed: 1,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 3,
+        maxPushes: 20,
+      });
+      mocks.runReply
+        .mockImplementationOnce(() => {
+          throw new Error('gh: HTTP 502');
+        })
+        .mockImplementationOnce(() => {
+          throw new Error('gh: HTTP 503');
+        });
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(mocks.runReply).toHaveBeenCalledTimes(2);
+      expect(outcome).toMatchObject({
+        phase: 'reply_failed',
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 3,
+        maxPushes: 20,
+        replied: false,
+        postRetried: true,
+        replyError: {
+          refused: 'failed',
+          next: 'retry',
+          message: 'gh: HTTP 503',
+        },
+      });
+    });
+
+    it('does not retry plan_invalid and still preserves pushed sha in reply_failed', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+        unpushed: 1,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 2,
+        maxPushes: 20,
+      });
+      mocks.runReply.mockImplementationOnce(() => {
+        throw new AutofixPrRefusal('plan_invalid', 'untrusted id in handled');
+      });
+
+      const outcome = await runRoundFinish({ pr: 12, planPath });
+
+      expect(mocks.runReply).toHaveBeenCalledTimes(1);
+      expect(outcome).toMatchObject({
+        phase: 'reply_failed',
+        pushed: true,
+        sha: NEW_HEAD,
+        replied: false,
+        replyError: {
+          refused: 'plan_invalid',
+          next: 'fix_plan',
+          message: 'untrusted id in handled',
+        },
+      });
+    });
+
+    it('supports --skip-push with optional --discard (worktree only) and refuses --discard on --in-place or without --skip-push', async () => {
+      await expect(
+        runRoundFinish({ pr: 12, planPath, discard: true }),
+      ).rejects.toThrow(/--discard can only be used with --skip-push/);
+
+      mocks.runSync.mockReturnValueOnce({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+        dropped: 1,
+      });
+      mocks.runReply.mockReturnValueOnce(
+        makeReplyOutcome({ resolvedThreads: [] }),
+      );
+
+      const skipped = await runRoundFinish({
+        pr: 12,
+        planPath,
+        skipPush: true,
+        discard: true,
+        noPost: true,
+        noResolve: true,
+      });
+      expect(mocks.runSync).toHaveBeenCalledWith(12, true, undefined);
+      expect(mocks.runPush).not.toHaveBeenCalled();
+      expect(mocks.runReply).toHaveBeenCalledWith({
+        pr: 12,
+        planPath,
+        post: false,
+        resolve: false,
+        task: undefined,
+      });
+      expect(skipped).toMatchObject({
+        phase: 'done',
+        pushed: false,
+        replied: true,
+      });
+
+      // --in-place forbids --discard even with --skip-push.
+      writeState(
+        autofixPrPaths(root, 12).statePath,
+        makeState(root, { inPlace: true }),
+      );
+      await expect(
+        runRoundFinish({ pr: 12, planPath, skipPush: true, discard: true }),
+      ).rejects.toThrow(/--discard is not allowed for an --in-place watch/);
+    });
+  });
+});
