@@ -1474,7 +1474,12 @@ export interface SessionModelUsage {
   durationMs: number;
 }
 
-export interface ServeSessionStatsStatus {
+export interface ServeSessionStatsStatus
+  extends Partial<
+    ReturnType<
+      import('@qwen-code/qwen-code-core/telemetry/usage-history.js').UsageHistory['snapshot']
+    >
+  > {
   v: typeof STATUS_SCHEMA_VERSION;
   sessionId: string;
   workspaceCwd: string;
