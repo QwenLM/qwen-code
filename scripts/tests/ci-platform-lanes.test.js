@@ -418,6 +418,18 @@ it('skips every build-consuming shard step when test_build failed', () => {
   }
 });
 
+it('keeps the Chrome package scan on shard one for full and extension builds', () => {
+  const scan = ci.jobs.test.steps.find(
+    (step) => step.name === 'Package and scan Chrome extension artifacts',
+  );
+  expect(scan.if).toContain(
+    "matrix.shard == 1 && (needs.classify_pr.outputs.isolated_workspace == '' || needs.classify_pr.outputs.isolated_workspace == 'packages/chrome-extension')",
+  );
+  expect(scan.run).toContain(
+    'npm -w packages/chrome-extension run scan:artifacts',
+  );
+});
+
 it('keeps every blocking test_build step under the job ceiling', () => {
   // The job cap cancels the job, and a cancelled job skips the failure-gated
   // collectors at the end — the file they upload is the reason this job has
