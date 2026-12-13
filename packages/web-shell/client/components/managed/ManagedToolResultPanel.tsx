@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
+import { formatArtifactSize } from '../artifacts/artifactUtils';
 import { ToolCallDetail } from '../artifacts/tool-call-detail';
 import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
@@ -379,9 +380,28 @@ export function ManagedArtifactContent({
   const canRead =
     metadata?.access.can_read_content &&
     metadata.artifact.availability === 'available';
+  const maxDownloadBytes = reader.maxDownloadBytes;
+  const downloadTooLarge =
+    reader.canDownload &&
+    maxDownloadBytes !== undefined &&
+    artifact.byte_length > maxDownloadBytes;
+  const downloadLimitLabel =
+    maxDownloadBytes !== undefined
+      ? maxDownloadBytes >= 1024 * 1024 &&
+        maxDownloadBytes % (1024 * 1024) === 0
+        ? `${maxDownloadBytes / (1024 * 1024)} MiB`
+        : (formatArtifactSize(maxDownloadBytes) ?? '')
+      : '';
   const download = async () => {
     const abort = lifetime.current;
-    if (!abort || abort.signal.aborted || !canRead || downloading) return;
+    if (
+      !abort ||
+      abort.signal.aborted ||
+      !canRead ||
+      downloading ||
+      downloadTooLarge
+    )
+      return;
     setDownloading(true);
     setDownloadError(undefined);
     try {
@@ -494,14 +514,20 @@ export function ManagedArtifactContent({
                 : 'common.copy',
             )}
           </Button>
-          {reader.canDownload ? (
-            <Button disabled={downloading} onClick={() => void download()}>
-              {t(downloading ? 'common.downloading' : 'common.download')}
-            </Button>
-          ) : (
+          {!reader.canDownload ? (
             <p className="text-xs text-muted-foreground">
               {t('managed.result.downloadUnsupported')}
             </p>
+          ) : downloadTooLarge ? (
+            <p className="text-xs text-muted-foreground">
+              {t('managed.result.downloadTooLarge', {
+                limit: downloadLimitLabel,
+              })}
+            </p>
+          ) : (
+            <Button disabled={downloading} onClick={() => void download()}>
+              {t(downloading ? 'common.downloading' : 'common.download')}
+            </Button>
           )}
         </div>
       )}

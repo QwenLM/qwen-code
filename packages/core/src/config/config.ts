@@ -8,6 +8,7 @@ import { captureHookExecutionOwner } from '../hooks/hook-execution-context.js';
 import type { SessionSourceService } from '../services/session-sources.js';
 import type { GeneratedUiStateService } from '../services/generated-ui-state.js';
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
+import { inheritUsageHistory } from '../telemetry/usage-history.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
 import type {
   SubSessionSpawner,
@@ -2617,8 +2618,8 @@ export function deriveConfig(
       });
     }
   }
-  Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
-  return derived;
+  inheritUsageHistory(base, derived);
+  return Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
 }
 
 export class Config {

@@ -1089,6 +1089,7 @@ export async function observeWorkspacePrBindings(
   let dispatched = 0;
   while (remaining.size && dispatched < PR_WATCH_VIEW_CAP && !stopped) {
     const chunk: ViewTarget[] = [];
+    let chunkKey: string | undefined;
     let slots = PR_WATCH_VIEW_CAP - dispatched;
     for (const target of remaining) {
       const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
@@ -1100,10 +1101,9 @@ export async function observeWorkspacePrBindings(
         remaining.delete(target);
         continue;
       }
-      if (
-        !chunk.length ||
-        batchTargetGroupKey(target) === batchTargetGroupKey(chunk[0])
-      ) {
+      const targetKey = batchTargetGroupKey(target);
+      if (chunkKey === undefined || targetKey === chunkKey) {
+        chunkKey ??= targetKey;
         chunk.push(target);
         remaining.delete(target);
       }
