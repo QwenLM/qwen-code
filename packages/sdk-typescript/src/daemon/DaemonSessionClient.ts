@@ -702,6 +702,10 @@ export class DaemonSessionClient {
     return this.session.modelApplied;
   }
 
+  get planModeApplied(): DaemonSession['planModeApplied'] {
+    return this.session.planModeApplied;
+  }
+
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
     return this.session.startupConfigApplied;
   }
@@ -1489,6 +1493,17 @@ export class DaemonSessionClient {
               ? { reason: value.reason }
               : {}),
           };
+        }
+        // Web Shell uses the captured capability's identity to reject stale
+        // owners. An equivalent context refresh must not invalidate a click.
+        const current = this.session.generatedUi;
+        if (
+          generatedUi?.enabled === true &&
+          current?.version === 1 &&
+          current.enabled === true &&
+          current.reason === generatedUi.reason
+        ) {
+          return status;
         }
         this.updateGeneratedUi(generatedUi);
       }

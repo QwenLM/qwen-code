@@ -71,7 +71,7 @@ describe('useClosedActivityAttention', () => {
       activityEnabled,
       activityOpen,
       liveStateEnabled,
-      recencySortSupported: true,
+      sortBy: 'recencyAt',
     });
     return null;
   }

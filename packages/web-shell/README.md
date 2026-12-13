@@ -106,6 +106,10 @@ Shell 执行。卡片区分执行、捕获与交付状态，面板按固定版�
 保持不变。旧 daemon 不接收新排序参数，继续使用既有更新时间排序；多主机列表
 按每个主机自己的能力和偏好选择。
 
+主机宣告 `session_created_at_sort` 时，可选择按创建时间倒序排列 (`createdAt`)。
+给已有会话发消息只更新状态，不改变它的位置。连接不支持该选项的主机时，
+侧栏保留已保存的偏好，并临时使用该主机的默认排序。
+
 ## 更新
 
 支持更新的服务会在后台检查并下载新版本，准备好后才在侧栏显示（双栏在「更多」中，单栏在版本号旁）
@@ -507,10 +511,11 @@ export function QwenCodePanel() {
 ```
 
 嵌入宿主可以通过 `sessionAdapter` 接管独立会话的创建、恢复和常规 prompt 提交。
+工作区会话由宿主传入工作区选择器和显式声明 `supportsWorkspace: true` 的 `WebShellWorkspaceSessionAdapter`。
 适配器客户端必须提供 `capabilities()`，可按需提供品牌。宿主通过实时事件和恢复历史
 提供已受理的用户消息，并在最后一批会话事件发出后结束 `completion`。导航离开后的
-提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，工作区会话沿用
-daemon 路由。详见[独立会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
+提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，未启用适配器的工作区会话沿用
+daemon 路由。详见[会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
 
 ### 2. 共享 Provider 接入（纯消费者）
 

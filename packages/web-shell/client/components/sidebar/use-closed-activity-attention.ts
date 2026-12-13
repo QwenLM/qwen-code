@@ -29,14 +29,14 @@ function liveSessionNeedsAttention(live: DaemonSessionLiveState): boolean {
 
 function buildCompatibilityRootQuery(
   workspaceCwd: string,
-  recencySortSupported: boolean,
+  sortBy?: 'createdAt' | 'recencyAt',
 ): SessionCatalogQuery {
   return {
     routeKind: 'qualified',
     workspaceCwd,
     options: {
       archiveState: 'active',
-      ...(recencySortSupported ? { sortBy: 'recencyAt' } : {}),
+      ...(sortBy ? { sortBy } : {}),
       view: 'organized',
       group: 'all',
       pageSize: 100,
@@ -50,14 +50,14 @@ export function useClosedActivityAttention({
   activityEnabled,
   activityOpen,
   liveStateEnabled,
-  recencySortSupported,
+  sortBy,
 }: {
   client: DaemonClient;
   workspaceCwds: readonly string[];
   activityEnabled: boolean;
   activityOpen: boolean;
   liveStateEnabled: boolean;
-  recencySortSupported: boolean;
+  sortBy?: 'createdAt' | 'recencyAt';
 }): DaemonSessionSummary[] {
   const closedActive = activityEnabled && !activityOpen;
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
@@ -96,7 +96,7 @@ export function useClosedActivityAttention({
       const liveSessions = store.getWorkspaceLiveSessions(cwd);
       if (!liveSessions || liveSessions.size === 0) continue;
       const compatKey = getSessionCatalogQueryKey(
-        buildCompatibilityRootQuery(cwd, recencySortSupported),
+        buildCompatibilityRootQuery(cwd, sortBy),
       );
       let hasUnloadedAttention = false;
       for (const live of liveSessions.values()) {
@@ -114,7 +114,7 @@ export function useClosedActivityAttention({
   }, [
     closedActive,
     liveStateEnabled,
-    recencySortSupported,
+    sortBy,
     stableCwds,
     store,
     workspaceScope,
@@ -125,10 +125,10 @@ export function useClosedActivityAttention({
     () =>
       neededScope
         ? (JSON.parse(neededScope) as string[]).map((cwd) =>
-            buildCompatibilityRootQuery(cwd, recencySortSupported),
+            buildCompatibilityRootQuery(cwd, sortBy),
           )
         : EMPTY_QUERIES,
-    [neededScope, recencySortSupported],
+    [neededScope, sortBy],
   );
 
   const active = queries.length > 0;

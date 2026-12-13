@@ -74,7 +74,7 @@ interface ActivityCatalogOptions {
   enabled: boolean;
   open: boolean;
   liveStateEnabled: boolean;
-  recencySortSupported?: boolean;
+  sortBy?: 'createdAt' | 'recencyAt';
   currentKey?: string;
   onArchivedCurrent: (entry: ActivityEntry) => void;
 }
@@ -85,13 +85,13 @@ export function useActivityCatalog({
   enabled,
   open,
   liveStateEnabled,
-  recencySortSupported = false,
+  sortBy,
   currentKey,
   onArchivedCurrent,
 }: ActivityCatalogOptions) {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const workspaceScope = JSON.stringify([...workspaceCwds].sort());
-  const scope = JSON.stringify([workspaceScope, recencySortSupported]);
+  const scope = JSON.stringify([workspaceScope, sortBy]);
   const owner = useMemo(() => ({ client, scope }), [client, scope]);
   const latest = useRef({ owner, currentKey, onArchivedCurrent });
   latest.current = { owner, currentKey, onArchivedCurrent };
@@ -102,13 +102,13 @@ export function useActivityCatalog({
         workspaceCwd,
         options: {
           archiveState: 'active',
-          ...(recencySortSupported ? { sortBy: 'recencyAt' as const } : {}),
+          ...(sortBy ? { sortBy } : {}),
           view: 'organized',
           group: 'all',
           pageSize: 100,
         },
       })),
-    [workspaceScope, recencySortSupported],
+    [workspaceScope, sortBy],
   );
   const [pages, setPages] = useState<{
     client: DaemonClient;
@@ -204,7 +204,7 @@ export function useActivityCatalog({
     activityEnabled: enabled,
     activityOpen: open,
     liveStateEnabled,
-    recencySortSupported,
+    sortBy,
   });
   const mutateArchive = useCallback(
     async (items: ActivityEntry[], undo: boolean) => {

@@ -4,9 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type SessionSort = 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+
+export type SessionSort =
+  | 'updatedAt'
+  | 'lastUserPromptAt'
+  | 'recencyAt'
+  | 'createdAt';
 export type SessionGroupBy = 'workspace' | 'activityDate';
 export type WorkspaceFilter = 'all' | 'standalone' | `workspace:${string}`;
+
+export function sessionSortStamp(
+  session: DaemonSessionSummary,
+  sortBy?: SessionSort,
+) {
+  if (!session.isArchived && sortBy === 'createdAt') return session.createdAt;
+  return (
+    (!session.isArchived && sortBy === 'recencyAt'
+      ? session.recencyAt
+      : session.updatedAt) || session.createdAt
+  );
+}
 
 /** Owned by both the desktop dropdown and the touch Bottom Sheet, without a
  * component-to-component import cycle. */

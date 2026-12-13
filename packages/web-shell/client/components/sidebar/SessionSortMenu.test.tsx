@@ -79,6 +79,7 @@ async function renderMenu({
   onGroupChange = vi.fn(),
   sortEnabled = true,
   recencyEnabled = false,
+  createdAtEnabled = false,
   groupEnabled = true,
   touchFriendly = false,
 }: {
@@ -90,6 +91,7 @@ async function renderMenu({
   onGroupChange?: (value: SessionGroupBy) => void;
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
+  createdAtEnabled?: boolean;
   groupEnabled?: boolean;
   touchFriendly?: boolean;
 } = {}) {
@@ -108,6 +110,7 @@ async function renderMenu({
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
           touchFriendly={touchFriendly}
+          createdAtEnabled={createdAtEnabled}
         />
       </I18nProvider>,
     ),
@@ -181,6 +184,27 @@ describe('SessionSortMenu', () => {
     expect(items[0]!.getAttribute('aria-checked')).toBe('true');
     await act(async () => click(items[1]!));
     expect(onChange).toHaveBeenCalledWith('lastUserPromptAt');
+  });
+
+  it('offers creation order only when supported and preserves it across fallback', async () => {
+    const onChange = vi.fn();
+    await renderMenu({ onChange, createdAtEnabled: true });
+    await openMenu();
+    await openSubmenu('Sort by');
+    const created = radioItems().find((item) => item.textContent === 'Created');
+    expect(created).toBeDefined();
+    await act(async () => click(created!));
+    expect(onChange).toHaveBeenCalledWith('createdAt');
+    writeSessionSort('a', 'createdAt');
+    expect(readSessionSort('a')).toBe('createdAt');
+    expect(resolveSessionSort('a', ['session_recency_sort'])).toBe('recencyAt');
+    expect(resolveSessionSort('a', [])).toBe('updatedAt');
+    expect(resolveSessionSort('a', ['session_created_at_sort'])).toBe(
+      'createdAt',
+    );
+    expect(resolveSessionSort('b', ['session_created_at_sort'])).toBe(
+      'updatedAt',
+    );
   });
 
   it('persists activity-date grouping per host and ignores invalid values', () => {

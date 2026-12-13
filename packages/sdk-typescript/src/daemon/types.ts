@@ -1717,6 +1717,11 @@ export interface DaemonSession {
    * instead of assuming the requested model is live.
    */
   modelApplied?: boolean;
+  /**
+   * Present and true on a fresh spawn (`attached: false`) when `planMode: true`
+   * was requested and applied together with `approvalMode`.
+   */
+  planModeApplied?: boolean;
   /** Present when the session was created with worktree isolation. */
   worktree?: DaemonWorktreeInfo;
   /** Durable worktree metadata/ownership attestation from the daemon. */
@@ -2185,8 +2190,12 @@ export type DaemonSessionGroupFilter =
   | (string & {});
 
 export interface DaemonSessionListPageOptions {
-  /** Descending order. Recency sort requires session_recency_sort; question sort requires session_last_user_prompt_sort. */
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  /**
+   * Descending order. Creation time requires session_created_at_sort, recency
+   * requires session_recency_sort, and question time or explicit updatedAt
+   * requires session_last_user_prompt_sort.
+   */
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;

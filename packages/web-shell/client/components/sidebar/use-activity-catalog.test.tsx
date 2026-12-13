@@ -139,21 +139,22 @@ describe('activity controller', () => {
       getSessionTranscriptPage: vi.fn().mockResolvedValue({ events: [] }),
     })),
   } as unknown as DaemonClient;
-  function Harness() {
+  function Harness({ sortBy }: { sortBy?: 'createdAt' }) {
     controller = useActivityCatalog({
       client,
       workspaceCwds: ['/work'],
       enabled: true,
       open,
       liveStateEnabled,
+      sortBy,
       currentKey,
       onArchivedCurrent,
     });
     return null;
   }
-  const render = async () => {
+  const render = async (sortBy?: 'createdAt') => {
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Harness sortBy={sortBy} />);
     });
   };
   beforeEach(() => {
@@ -240,17 +241,21 @@ describe('activity controller', () => {
       ['a', { loading: false, stale: false, page: { sessions: [] } }],
       ['b', { loading: false, stale: false, page: { sessions: [] } }],
     ]);
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'a',
+    ]);
+    expect(fixtures.queries.map((query) => query.options.sortBy)).toEqual([
+      'createdAt',
+      'createdAt',
     ]);
     fixtures.byCursor.set('', {
       loading: false,
       stale: false,
       page: { sessions: [], nextCursor: 'b' },
     });
-    await render();
+    await render('createdAt');
     expect(fixtures.queries.map((query) => query.options.cursor)).toEqual([
       undefined,
       'b',
@@ -270,7 +275,7 @@ describe('activity controller', () => {
         enabled: true,
         open,
         liveStateEnabled: true,
-        recencySortSupported: true,
+        sortBy: 'recencyAt',
         onArchivedCurrent: vi.fn(),
       });
       return null;
@@ -308,7 +313,7 @@ describe('activity controller', () => {
         enabled: activityEnabled,
         open: false,
         liveStateEnabled: true,
-        recencySortSupported: true,
+        sortBy: 'recencyAt',
         onArchivedCurrent: vi.fn(),
       });
       return null;
@@ -331,7 +336,7 @@ describe('activity controller', () => {
         activityEnabled: true,
         activityOpen: false,
         liveStateEnabled: true,
-        recencySortSupported: true,
+        sortBy: 'recencyAt',
       }),
     );
   });
