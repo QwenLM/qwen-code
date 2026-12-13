@@ -347,6 +347,41 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn ndjson_framing_survives_names_containing_the_delimiter() {
+        let dir = TestDir::new("ndjson-hazard");
+        // A newline in a filename is legal on unix; emitting it raw would split
+        // one entry across two lines and desynchronise the consumer's count.
+        let names = [
+            "plain.jsonl",
+            "new\nline.jsonl",
+            "carriage\rreturn.jsonl",
+            "quote\".jsonl",
+            "back\\slash.jsonl",
+            "u2028\u{2028}sep.jsonl",
+            "ctrl\u{1}one.jsonl",
+        ];
+        for name in names {
+            fs::write(dir.join(name), "{}\n").unwrap();
+        }
+        let out = run_fp(&dir.0, 2, 100);
+        let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(
+            lines.len(),
+            names.len() + 1,
+            "hazardous names broke the one-line-per-entry framing: {out}"
+        );
+        assert!(
+            lines[0].contains(&format!("\"entryCount\":{}", names.len())),
+            "{}",
+            lines[0]
+        );
+        for line in &lines[1..] {
+            assert!(line.starts_with('[') && line.ends_with(']'), "{line}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn multithreaded_entries_match_single_threaded_set() {
         let dir = TestDir::new("mt");
         for i in 0..120 {

@@ -58,7 +58,19 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
     'agrees with the live exported JS relevance predicate over a generated filename matrix',
     async () => {
       const dir = makeTempDir('qwen-dirfp-predicate-matrix-');
-      const stems = ['plain', 'with.dots', '引号"', 'sp ace', 'UPPER'];
+      // Newline/CR/backslash and U+2028 are legal in unix filenames and would
+      // break NDJSON framing or a naive JSON string if the emitter mishandled
+      // them; the whole matrix must still round-trip through the helper.
+      const stems = [
+        'plain',
+        'with.dots',
+        '引号"',
+        'sp ace',
+        'UPPER',
+        'new\nline',
+        'back\\slash',
+        'u2028\u2028sep',
+      ];
       const suffixes = [
         '.jsonl',
         '.title.json',
