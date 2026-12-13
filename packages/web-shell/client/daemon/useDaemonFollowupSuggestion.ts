@@ -64,6 +64,46 @@ const INITIAL_FOLLOWUP_STATE: Readonly<FollowupState> = Object.freeze({
   shownAt: 0,
 });
 
+/**
+ * Background turns are skipped by `hasSettledLiveTurnAnswer`, so the raw-block
+ * short-circuit must skip them too or a streaming background agent would mask a
+ * settled main-turn answer.
+ */
+function isBackgroundBlock(block: {
+  background?: boolean;
+  meta?: Record<string, unknown>;
+}): boolean {
+  if (block.background === true) return true;
+  const source = block.meta?.['source'];
+  return (
+    source === 'background_notification' ||
+    source === 'background_notification_turn_started' ||
+    source === 'background_task_completed'
+  );
+}
+
+/**
+ * True when the newest foreground user/assistant block is a streaming answer,
+ * which means the projection cannot report a settled turn. Used to skip an
+ * O(transcript) re-projection on every streamed chunk.
+ */
+export function hasStreamingForegroundTail(
+  blocks: readonly {
+    kind: string;
+    streaming?: boolean;
+    background?: boolean;
+    meta?: Record<string, unknown>;
+  }[],
+): boolean {
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index];
+    if (block.kind !== 'user' && block.kind !== 'assistant') continue;
+    if (isBackgroundBlock(block)) continue;
+    return block.kind === 'assistant' && block.streaming === true;
+  }
+  return false;
+}
+
 function hasSettledLiveTurnAnswer(
   list: readonly DaemonMessage[],
   promptId: string,
@@ -482,6 +522,12 @@ export function useDaemonFollowupSuggestion(
       ) {
         return false;
       }
+      // Streaming tail short-circuit: while the newest non-background block is
+      // still streaming its answer, the projection cannot report a settled
+      // turn. Skipping the projection here keeps a streamed chunk from paying
+      // an O(transcript) re-projection on the UI thread.
+      const blocks = store.getSnapshot?.().blocks;
+      if (blocks && hasStreamingForegroundTail(blocks)) return false;
       return hasSettledLiveTurnAnswer(
         getMessagesRef.current(),
         liveTurn.promptId,

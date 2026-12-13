@@ -1036,6 +1036,51 @@ describe('StandbyChannelPool & createSpawnChannelFactory integration', () => {
     expect(pool.snapshot().circuitOpen).toBe(true);
   });
 
+  it('rate-limits recovery before the breaker opens, so session traffic cannot restart the backoff ladder', async () => {
+    const fixture = makeFixture();
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const pool = new StandbyChannelPool({
+      processRegistry: registry,
+      initialWarmupDelayMs: 5,
+      replenishDelayMs: 5,
+      baseBackoffMs: 5,
+      maxBackoffMs: 10,
+      maxConsecutiveFailures: 4,
+      recoveryProbeCooldownMs: 60_000,
+      resolveLaunchSpec: () => {
+        const launch = prepareAcpChildLaunch({
+          sourceEnv: {
+            ...process.env,
+            QWEN_CLI_ENTRY: fixture.workerScript,
+            FAKE_STANDBY_MODE: 'crash_on_boot',
+          },
+        });
+        return {
+          execPath: process.execPath,
+          cliEntry: launch.cliEntry,
+          nodeArgs: launch.nodeArgs,
+          cliArgs: launch.cliArgs,
+          childEnv: launch.childEnv,
+          standbyCwd: fixture.standbyCwd,
+        };
+      },
+    });
+    pools.push(pool);
+    pool.scheduleInitialWarmup();
+    await waitForCondition(() => pool.snapshot().warmupsFailed >= 1);
+
+    // Sessions keep arriving while warmup keeps failing. Before the breaker
+    // opens there is always a pending backoff timer, so the harm is not extra
+    // warmups but the counter reset: it must not keep restarting the ladder.
+    const deadline = Date.now() + 3000;
+    while (!pool.snapshot().circuitOpen && Date.now() < deadline) {
+      pool.notifyColdSpawnSucceeded();
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(pool.snapshot().circuitOpen).toBe(true);
+  });
+
   it('killAllSync reaps a ready standby synchronously and invokes onDispose', async () => {
     const fixture = makeFixture();
     const registry = new ProcessRegistry();

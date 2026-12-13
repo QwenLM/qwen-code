@@ -5568,6 +5568,9 @@ async function runQwenServeImpl(
         ).merged.advanced?.runtimeOutputDir;
       } catch (err) {
         if (err instanceof InvalidExecutionSandboxConfigError) throw err;
+        writeStderrLine(
+          `qwen serve: user-scope runtime dir unreadable (${err instanceof Error ? err.message : String(err)}); pre-warming uses the default.`,
+        );
         configuredRuntimeDir = undefined;
       }
     }

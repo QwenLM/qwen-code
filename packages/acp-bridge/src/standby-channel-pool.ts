@@ -469,9 +469,11 @@ export class StandbyChannelPool {
    */
   notifyColdSpawnSucceeded(): void {
     if (this.disposed) return;
-    if (this.consecutiveFailures >= this.maxConsecutiveFailures) {
-      // Recovery stays available, but rate-limited: a standby whose spec can
-      // never warm would otherwise burn a full child boot per session forever.
+    if (this.consecutiveFailures > 0) {
+      // Recovery stays available, but rate-limited across the whole failure
+      // range: resetting the counter on every cold spawn would otherwise let a
+      // spec that can never warm restart the backoff ladder before the breaker
+      // ever opens, burning a full child boot per session.
       const now = Date.now();
       if (
         this.lastRecoveryProbeAt !== undefined &&
@@ -480,8 +482,6 @@ export class StandbyChannelPool {
         return;
       }
       this.lastRecoveryProbeAt = now;
-    }
-    if (this.consecutiveFailures > 0) {
       this.consecutiveFailures = 0;
     }
     if (!this.slot && !this.warmupTimer) {
