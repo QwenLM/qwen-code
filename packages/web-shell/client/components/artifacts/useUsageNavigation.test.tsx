@@ -13,8 +13,12 @@ const STATUS = { sessionId: 's1', workspaceCwd: '/w' };
 
 function mountUsageNavigation(
   options: {
-    blocks?: Array<{ id: string; promptId: string }>;
-    messages?: Array<{ id: string; sourceBlockIds: string[] }>;
+    blocks?: Array<{ id: string; promptId: string; text?: string }>;
+    messages?: Array<{
+      id: string;
+      sourceBlockIds: string[];
+      content?: string;
+    }>;
     connection?: { sessionId?: string; workspaceCwd?: string };
     panelCoversChat?: boolean;
   } = {},
@@ -60,7 +64,7 @@ function mountUsageNavigation(
     closeArtifactPanel,
     getBlocks,
     getMessages,
-    appendBlock: (block: { id: string; promptId: string }) => {
+    appendBlock: (block: { id: string; promptId: string; text?: string }) => {
       blocks = [
         ...blocks,
         { ...block, kind: 'user' } as unknown as DaemonTranscriptBlock,
@@ -90,6 +94,30 @@ describe('useUsageNavigation', () => {
     expect(view.getMessages).toHaveBeenCalledTimes(1);
     view.appendBlock({ id: 'b2', promptId: 'p2' });
     view.navigate(STATUS, 'p1');
+    expect(view.getMessages).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
+  it('caches prompt previews with navigation and falls back to raw user-block text', () => {
+    const view = mountUsageNavigation({
+      blocks: [
+        { id: 'b1', promptId: 'p1', text: '  Raw prompt\nwith whitespace  ' },
+      ],
+      messages: [{ id: 'm1', sourceBlockIds: ['b1'], content: '' }],
+    });
+    expect(view.getMessages).not.toHaveBeenCalled();
+    expect(view.getPromptPreview(STATUS, 'p1')).toBe(
+      'Raw prompt with whitespace',
+    );
+    for (let i = 0; i < 4; i++) {
+      expect(view.getPromptPreview(STATUS, 'p1')).toBe(
+        'Raw prompt with whitespace',
+      );
+      view.navigate(STATUS, 'p1');
+    }
+    expect(view.getMessages).toHaveBeenCalledTimes(1);
+    view.appendBlock({ id: 'b2', promptId: 'p2', text: 'Second raw prompt' });
+    expect(view.getPromptPreview(STATUS, 'p2')).toBe('Second raw prompt');
     expect(view.getMessages).toHaveBeenCalledTimes(2);
     view.unmount();
   });

@@ -249,10 +249,13 @@ import {
 } from './session-catalog/session-catalog-hooks';
 import {
   loadSessionCatalogOnce,
-  peekSessionCatalogDisplayName,
+  peekKnownSessionDisplayName,
+  rememberSessionDisplayName,
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
+import { SessionHeaderTitle } from './components/SessionHeaderTitle';
+import { resolveAppSessionHeaderTitle } from './utils/session-header-title';
 import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
@@ -403,7 +406,11 @@ import {
   useDaemonTargetOptional,
   useInterceptHostLinks,
 } from './config/daemon-target';
-import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
+import {
+  getHostClient,
+  useFanoutOrigins,
+  useHostFanout,
+} from './config/host-fanout';
 import { SplitView } from './components/SplitView';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import {
@@ -4994,34 +5001,6 @@ export function App({
     setSessionStatusDisplayName(undefined);
     setCurrentSessionSummary(undefined);
   }, [logicalSessionKey]);
-  // Declared after the reset above so it wins in the same layout pass. A
-  // history session's name exists only in the session catalog — neither the
-  // load response nor the metadata events carry it — so seeding it from the
-  // cache here keeps the header from flashing the "New session" placeholder
-  // while the load round-trip is in flight.
-  useLayoutEffect(() => {
-    // `?? prev` keeps this from ever blanking a title the catalog already
-    // resolved; the reset above runs first in the same layout pass, so a
-    // session switch still starts from an empty title.
-    setSessionStatusDisplayName(
-      (prev) =>
-        (connection.sessionContext?.kind === 'standalone' &&
-        sidebarStandaloneTitleRef.current?.client === workspace.client &&
-        sidebarStandaloneTitleRef.current.sessionId === connection.sessionId
-          ? sidebarStandaloneTitleRef.current.displayName
-          : peekSessionCatalogDisplayName(
-              workspace.client,
-              connection.sessionId,
-              connection.workspaceCwd,
-            )) ?? prev,
-    );
-  }, [
-    logicalSessionKey,
-    workspace.client,
-    connection.sessionId,
-    connection.workspaceCwd,
-    connection.sessionContext?.kind,
-  ]);
   const {
     refresh: refreshCurrentSessionStatus,
     worktreeResolvedSessionId,
@@ -13496,10 +13475,19 @@ export function App({
     pushToast('info', t('localCommand.noSession'));
     return false;
   }, [pushToast, t]);
-  const sessionDisplayName =
-    connection.sessionContext?.kind === 'standalone'
-      ? (sessionStatusDisplayName ?? connection.displayName)
-      : (connection.displayName ?? sessionStatusDisplayName);
+  const { sessionDisplayName, chatHeaderTitle, headerPrLabel } =
+    resolveAppSessionHeaderTitle({
+      client: workspace.client,
+      connection,
+      sessionStatusDisplayName,
+      currentSessionSummary,
+      standaloneSidebarTitle: sidebarStandaloneTitleRef.current,
+      sidebarSwitchingSessionId,
+      hasMessages: hasDisplayMessages,
+      newSessionLabel: t('session.new'),
+      untitledSessionLabel: t('sidebar.untitledSession'),
+      loadingLabel: t('session.resolving'),
+    });
   useEffect(() => {
     onSessionInfoChange?.({
       sessionId: connection.sessionId,
@@ -19803,9 +19791,14 @@ export function App({
         void loadSidebarSession(sessionId, workspaceCwd);
         return;
       }
+      const displayName = peekKnownSessionDisplayName(
+        getHostClient(origin),
+        sessionId,
+        workspaceCwd,
+      );
       daemonTarget.focusHostWithHandoff(
         { origin },
-        { kind: 'open', origin, sessionId, workspaceCwd },
+        { kind: 'open', origin, sessionId, workspaceCwd, displayName },
       );
     },
     [daemonTarget, focusedHostOrigin, loadSidebarSession, showChat],
@@ -19825,6 +19818,12 @@ export function App({
     const taken = daemonTarget.takePendingHandoff();
     if (!taken) return;
     if (taken.kind === 'open' && taken.sessionId) {
+      rememberSessionDisplayName(
+        workspace.client,
+        taken.sessionId,
+        taken.displayName,
+        taken.workspaceCwd,
+      );
       showChat();
       void loadSidebarSession(taken.sessionId, taken.workspaceCwd);
       return;
@@ -19842,6 +19841,7 @@ export function App({
   }, [
     daemonTarget,
     pendingHostHandoff,
+    workspace.client,
     workspace.status,
     showChat,
     loadSidebarSession,
@@ -27007,7 +27007,6 @@ export function App({
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
-  const headerPrLabel = sessionDisplayName ?? t('session.new');
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
   const resolveUsageNavigation = useUsageNavigation(
     getLatestBlocks,
@@ -27863,12 +27862,9 @@ export function App({
                   onOpenHostSession={handleOpenHostSession}
                   onLoadStandaloneSession={(sessionId, displayName) => {
                     sidebarStandaloneTitleRef.current = { sessionId, displayName, client: workspace.client };
+                    rememberSessionDisplayName(workspace.client, sessionId, displayName);
                     setMainView('chat');
-                    return loadSidebarSession(
-                      sessionId,
-                      undefined,
-                      { kind: 'standalone' },
-                    );
+                    return loadSidebarSession(sessionId, undefined, { kind: 'standalone' });
                   }}
                   onStandaloneNotice={(message) =>
                     pushToast('info', message)
@@ -28180,7 +28176,10 @@ export function App({
                             onActiveContextMenuChange={setActiveContextMenu}
                           />
                         ) : titleHeaderItemVisible && !isChatEmptyState ? (
-                          (sessionDisplayName ?? t('session.new'))
+                          <SessionHeaderTitle
+                            title={chatHeaderTitle}
+                            loadingLabel={t('session.resolving')}
+                          />
                         ) : null
                       }
                       secondaryContent={
