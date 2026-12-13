@@ -1,9 +1,17 @@
+import { MachineText } from '../ui/machine-text';
 import {
   useDaemonAvailability,
   useDaemonAvailabilityController,
 } from '../../daemon/availability-context.js';
 import { isDaemonUnavailableError } from '../../daemon/availability.js';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type {
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskRuntime,
@@ -42,8 +50,13 @@ import {
   localizeToolDisplayName,
   sanitizeControlChars,
 } from './toolFormatting';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { TaskStatusActions } from '../../tasks-core/TaskStatusActions';
+import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
+import { TaskStopButton } from '../../tasks-core/TaskStopButton';
+import { TaskDetailField } from '../../tasks-core/TaskDetailField';
+import { isActiveTaskStatus } from '../../tasks-core/task-status';
+import coreStyles from '../../tasks-core/tasks-core.module.css';
 import styles from './TasksStatusMessage.module.css';
 
 const ACTIVE_EVENT = 'web-shell:tasks-panel-active';
@@ -95,11 +108,7 @@ function dispatchActive(id: string, sessionId: string, active: boolean): void {
 }
 
 function isActive(task: DaemonSessionTaskStatus): boolean {
-  return (
-    task.status === 'running' ||
-    task.status === 'pausing' ||
-    task.status === 'paused'
-  );
+  return isActiveTaskStatus(task.status);
 }
 
 function sortTasks(
@@ -257,7 +266,7 @@ function rowLabel(
   task: DaemonSessionTaskStatus,
   blocking: boolean,
   workflowOnly = false,
-): string {
+): ReactNode {
   switch (task.kind) {
     case 'agent':
       // `blocking` comes from computeUserBlockingIds — an agent is tagged
@@ -266,8 +275,18 @@ function rowLabel(
       // merely for being a foreground entry (a foreground child awaited by
       // a background parent blocks that parent, not the user).
       return blocking ? `[blocking] ${task.label}` : task.label;
-    case 'shell':
-      return `[shell] ${task.command}`;
+    case 'shell': {
+      const hasDistinctDesc =
+        Boolean(task.description?.trim()) &&
+        task.description.trim() !== task.command.trim();
+      return hasDistinctDesc ? (
+        `[shell] ${task.description}`
+      ) : (
+        <>
+          [shell] <MachineText>{task.command}</MachineText>
+        </>
+      );
+    }
     case 'monitor':
       return `[monitor] ${task.description}`;
     case 'workflow':
@@ -390,7 +409,7 @@ export function TasksStatusMessage({
   onOpenSubagent?: OpenSubagentDetails;
   onOpenMonitor?: (task: DaemonSessionMonitorTaskStatus) => void;
 }) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
   const documentMode = useTranscriptRenderMode() === 'document';
@@ -755,7 +774,7 @@ export function TasksStatusMessage({
         return;
       }
 
-      if (event.key === 'ArrowLeft') {
+      if (event.key === (isRtl ? 'ArrowRight' : 'ArrowLeft')) {
         event.preventDefault();
         event.stopPropagation();
         if (step === 'detail') {
@@ -1052,7 +1071,7 @@ export function TasksStatusMessage({
                     className={styles.nameCell}
                     style={
                       indentLevels > 0
-                        ? { paddingLeft: `${indentLevels * 16}px` }
+                        ? { paddingInlineStart: `${indentLevels * 16}px` }
                         : undefined
                     }
                   >
@@ -1180,12 +1199,22 @@ export function TasksStatusMessage({
 function detailTitle(
   task: DaemonSessionTaskStatus,
   t: ReturnType<typeof useI18n>['t'],
-): string {
+): ReactNode {
   switch (task.kind) {
     case 'agent':
       return `${task.subagentType ? localizeAgentTypeName(task.subagentType, t) : t('common.agent')} › ${task.label}`;
-    case 'shell':
-      return `${t('tasks.kind.shell')} › ${task.command}`;
+    case 'shell': {
+      const hasDistinctDesc =
+        Boolean(task.description?.trim()) &&
+        task.description.trim() !== task.command.trim();
+      return hasDistinctDesc ? (
+        `${t('tasks.kind.shell')} › ${task.description}`
+      ) : (
+        <>
+          {t('tasks.kind.shell')} › <MachineText>{task.command}</MachineText>
+        </>
+      );
+    }
     case 'monitor':
       return `${t('tasks.kind.monitor')} › ${task.description}`;
     case 'workflow':
@@ -1264,25 +1293,15 @@ export function MonitorTaskDetail({
           <div className={styles.monitorDescription}>
             {currentTask.description}
           </div>
-          <div className={styles.monitorStatusActions}>
-            <Badge
-              variant="outline"
-              className={styles.monitorStatusTag}
-              data-status={currentTask.status}
-            >
-              {statusLabel(currentTask.status, t)}
-            </Badge>
+          <TaskStatusActions>
+            <TaskStatusBadge
+              status={currentTask.status}
+              label={statusLabel(currentTask.status, t)}
+            />
             {currentTask.status === 'running' && (
-              <button
-                type="button"
-                className={styles.monitorStopButton}
-                disabled={busy}
-                onClick={() => void handleCancel()}
-              >
-                {busy ? t('common.loading') : t('tasks.action.stop')}
-              </button>
+              <TaskStopButton busy={busy} onClick={() => void handleCancel()} />
             )}
-          </div>
+          </TaskStatusActions>
         </div>
         {actionError && (
           <div className={styles.monitorActionError}>{actionError}</div>
@@ -1470,29 +1489,23 @@ export function ShellTaskDetail({
       <div className={styles.monitorOverview}>
         <div className={styles.monitorHeadingRow}>
           <div className={styles.monitorDescription}>
-            {t('tasks.kind.shell')}
+            {currentTask.description &&
+            currentTask.description.trim() !== currentTask.command.trim()
+              ? currentTask.description
+              : t('tasks.kind.shell')}
           </div>
-          <div className={styles.monitorStatusActions}>
-            <Badge
-              variant="outline"
-              className={styles.monitorStatusTag}
-              data-status={currentTask.status}
-            >
-              {statusLabel(currentTask.status, t)}
-            </Badge>
+          <TaskStatusActions>
+            <TaskStatusBadge
+              status={currentTask.status}
+              label={statusLabel(currentTask.status, t)}
+            />
             {currentTask.status === 'running' && (
-              <button
-                type="button"
-                className={styles.monitorStopButton}
-                disabled={busy || stopRequested}
+              <TaskStopButton
+                busy={busy || stopRequested}
                 onClick={() => void handleCancel()}
-              >
-                {busy || stopRequested
-                  ? t('common.loading')
-                  : t('tasks.action.stop')}
-              </button>
+              />
             )}
-          </div>
+          </TaskStatusActions>
         </div>
         <div className={styles.monitorCommandSection}>
           <div className={styles.monitorSectionHeader}>
@@ -1565,7 +1578,9 @@ export function ShellTaskDetail({
               label={t('tasks.detail.workingDir')}
             />
           </div>
-          <div className={styles.shellFieldValue}>{currentTask.cwd}</div>
+          <div className={styles.shellFieldValue} dir="ltr">
+            {currentTask.cwd}
+          </div>
         </div>
         {currentTask.outputFile && (
           <div className={styles.monitorCommandSection}>
@@ -1578,7 +1593,7 @@ export function ShellTaskDetail({
                 label={t('tasks.detail.outputFile')}
               />
             </div>
-            <div className={styles.shellFieldValue}>
+            <div className={styles.shellFieldValue} dir="ltr">
               {currentTask.outputFile}
             </div>
           </div>
@@ -1691,7 +1706,18 @@ function formatClockTime(timestamp: number, language: string): string {
  * truncates it, so use the executable's basename (`/opt/homebrew/.../mariadbd`
  * becomes `mariadbd`) and fall back to the first line.
  */
-export function shellTaskPanelTitle(command: string): string {
+export function shellTaskPanelTitle(
+  command: string,
+  description?: string,
+): string {
+  const normalizedDesc = description?.replace(/\s+/g, ' ').trim();
+  const normalizedCmd = command.replace(/\s+/g, ' ').trim();
+  if (normalizedDesc && normalizedDesc !== normalizedCmd) {
+    const chars = Array.from(normalizedDesc);
+    return chars.length > 48
+      ? `${chars.slice(0, 47).join('')}…`
+      : normalizedDesc;
+  }
   const firstLine = command.split(/\r?\n/, 1)[0]?.trim() ?? '';
   const tokens = firstLine.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
   let index = 0;
@@ -2029,29 +2055,38 @@ function TaskDetail({
 
       {task.kind === 'shell' && (
         <>
-          <DetailField label={t('tasks.detail.workingDir')} value={task.cwd} />
+          <TaskDetailField
+            label={t('tasks.detail.workingDir')}
+            value={task.cwd}
+            machine
+          />
           {task.outputFile && (
-            <DetailField
+            <TaskDetailField
               label={t('tasks.detail.outputFile')}
               value={task.outputFile}
+              machine
             />
           )}
         </>
       )}
 
       {task.kind === 'monitor' && (
-        <DetailField label={t('tasks.detail.command')} value={task.command} />
+        <TaskDetailField
+          label={t('tasks.detail.command')}
+          value={task.command}
+          machine
+        />
       )}
 
       {task.kind === 'agent' && task.subagentType && (
-        <DetailField
+        <TaskDetailField
           label={t('tasks.detail.type')}
           value={localizeAgentTypeName(task.subagentType, t)}
         />
       )}
 
       {task.kind === 'agent' && (task.depth ?? 0) > 0 && (
-        <DetailField
+        <TaskDetailField
           label={t('tasks.detail.nesting')}
           value={
             // User-facing level = launch depth + 1 (depth 0 = spawned by
@@ -2072,11 +2107,11 @@ function TaskDetail({
       {task.kind === 'agent' &&
         task.recentActivities &&
         task.recentActivities.length > 0 && (
-          <div className={styles.detailField}>
-            <div className={styles.detailFieldLabel}>
+          <div className={coreStyles.detailField}>
+            <div className={coreStyles.detailFieldLabel}>
               {t('tasks.detail.progress')}
             </div>
-            <div className={styles.detailContent}>
+            <div className={coreStyles.detailContent}>
               {task.recentActivities
                 .slice(documentMode ? 0 : -MAX_DISPLAYED_ACTIVITIES)
                 .map((a, i, arr) => {
@@ -2099,11 +2134,11 @@ function TaskDetail({
         )}
 
       {task.kind === 'agent' && task.prompt && (
-        <div className={styles.detailField}>
-          <div className={styles.detailFieldLabel}>
+        <div className={coreStyles.detailField}>
+          <div className={coreStyles.detailFieldLabel}>
             {t('tasks.detail.prompt')}
           </div>
-          <div className={styles.promptContent}>
+          <div className={coreStyles.detailContent}>
             {promptLines
               .slice(0, documentMode ? undefined : 5)
               .map((line, i, arr) => (
@@ -2120,17 +2155,21 @@ function TaskDetail({
       )}
 
       {task.kind === 'agent' && task.outputFile && (
-        <DetailField
+        <TaskDetailField
           label={t('tasks.detail.outputFile')}
           value={task.outputFile}
+          machine
         />
       )}
 
       {task.kind === 'agent' &&
         task.status === 'paused' &&
         task.resumeBlockedReason && (
-          <div className={styles.detailField}>
-            <div className={`${styles.detailFieldLabel} ${styles.error}`}>
+          <div className={coreStyles.detailField}>
+            {/* Label stays foreground (as in base); only the value is toned.
+                Composing the tone here would let cross-module CSS order decide
+                the label colour. */}
+            <div className={coreStyles.detailFieldLabel}>
               {t('tasks.detail.resumeBlocked')}
             </div>
             <div className={styles.error}>{task.resumeBlockedReason}</div>
@@ -2150,14 +2189,8 @@ function TaskDetail({
       )}
 
       {task.error && (
-        <div className={styles.detailField}>
-          <div
-            className={`${styles.detailFieldLabel} ${
-              task.kind === 'monitor' && task.status !== 'failed'
-                ? styles.warning
-                : styles.error
-            }`}
-          >
+        <div className={coreStyles.detailField}>
+          <div className={coreStyles.detailFieldLabel}>
             {task.kind === 'monitor' && task.status !== 'failed'
               ? t('tasks.detail.stoppedBecause')
               : t('tasks.detail.error')}
@@ -2173,15 +2206,6 @@ function TaskDetail({
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-function DetailField({ label, value }: { label: string; value: string }) {
-  return (
-    <div className={styles.detailField}>
-      <div className={styles.detailFieldLabel}>{label}</div>
-      <div className={styles.detailContent}>{value}</div>
     </div>
   );
 }

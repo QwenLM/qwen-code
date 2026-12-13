@@ -28,6 +28,7 @@ import {
   type Config,
 } from '../config/config.js';
 import { GoogleCredentialProvider } from '../mcp/google-auth-provider.js';
+import { ServiceAccountImpersonationProvider } from '../mcp/sa-impersonation-provider.js';
 import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '../mcp/oauth-token-storage.js';
 import { OAuthUtils } from '../mcp/oauth-utils.js';
@@ -536,7 +537,12 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       vi.mocked(MCPOAuthTokenStorage).mockReset();
     });
 
-    const creds = () => ({ clientId: 'client-id' });
+    // Stored credentials now carry the endpoint they were issued for; the
+    // default matches this suite's SSE server, and HTTP cases override it.
+    const creds = (mcpServerUrl = 'http://test-server/sse') => ({
+      clientId: 'client-id',
+      mcpServerUrl,
+    });
     const SSE_EXPIRED =
       "Stored OAuth tokens for SSE server 'sse-server' are expired or could not be refreshed. " +
       getMcpOAuthDialogInstruction('re-authenticate', 'sse-server');
@@ -583,7 +589,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
           .mockRejectedValueOnce(connectError)
           .mockResolvedValueOnce(undefined),
       );
-      const getCredentials = mockTokenStorage(sequence(null, creds()));
+      const getCredentials = mockTokenStorage(
+        sequence(null, creds('http://test-server/mcp')),
+      );
       const { authenticate, getValidToken } = mockOAuthProvider({
         authenticate: vi.fn().mockResolvedValue(undefined),
         getValidToken: vi.fn().mockResolvedValue('access-token'),
@@ -714,7 +722,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
 
       expect(discoverOAuthConfig).toHaveBeenCalledWith('http://test-server');
       expectAuthenticated(authenticate);
-      expect(getValidToken).toHaveBeenCalledWith('http-server', creds());
+      expect(getValidToken).toHaveBeenCalledWith('http-server', {
+        clientId: 'client-id',
+      });
       expect(connect).toHaveBeenCalledTimes(2);
       const oauthTransport = connect.mock.calls[1][0] as {
         _requestInit?: { headers?: Record<string, string> };
@@ -1726,6 +1736,32 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       expect(tools[1].appVisibility).toEqual(['app']);
     });
 
+    it('preserves the server output schema through discovery and per-session tool views', async () => {
+      const outputSchema = {
+        type: 'object',
+        properties: { total: { type: 'number' } },
+        required: ['total'],
+      };
+      const listTools = vi.fn().mockResolvedValue({
+        tools: [{ name: 'total', outputSchema }, { name: 'legacy' }],
+      });
+      mockToolDecls('total', 'legacy');
+      const [total, legacy] = await discoverTools(
+        'reports',
+        { command: 'test-command' },
+        { listTools } as unknown as ClientLib.Client,
+        cfgWithResources(),
+      );
+      expect(total.codeModeOutputSchema).toEqual(outputSchema);
+      expect(
+        total
+          .asFullyQualifiedTool()
+          .withAppResourceUi({ prefersBorder: true })
+          .withSessionConfig(true, true).codeModeOutputSchema,
+      ).toEqual(outputSchema);
+      expect(legacy.codeModeOutputSchema).toBeUndefined();
+    });
+
     it.each(
       [[], ['unknown'], null, 'app', [42]].map((visibility) => ({
         visibility,
@@ -1780,6 +1816,7 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         'apps',
         {
           command: 'test-command',
+          timeout: 45_000,
           appResourceMaxBytes: 2_097_152,
           appResourceTimeoutMs: 30_000,
         },
@@ -1790,14 +1827,67 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         applyConfigFilters: false,
       });
 
+      // The raw written `timeout` rides along (not the defaulted
+      // `mcpTimeout`), so App warnings can tell it from the default.
       expect(snapshot.tools[0]?.appResourceLimits).toEqual({
         appResourceMaxBytes: 2_097_152,
         appResourceTimeoutMs: 30_000,
+        timeout: 45_000,
       });
       expect(snapshot.tools[0]?.appResourceUri).toBe('ui://demo/dash');
       expect(snapshot.tools[0]?.appResourceUi).toEqual({
         csp: { connectDomains: ['https://api.example.com'] },
         permissions: { clipboardWrite: {} },
+      });
+    });
+
+    it('App resource limits carries no timeout key when the server config omits one', async () => {
+      const ui = {
+        csp: { connectDomains: ['https://api.example.com'] },
+        permissions: { clipboardWrite: {} },
+      };
+      mockStdioClient({
+        getProtocolEra: vi.fn().mockReturnValue('modern'),
+        getServerCapabilities: vi.fn().mockReturnValue({
+          tools: {},
+          resources: {},
+        }),
+        listTools: vi.fn().mockResolvedValue({
+          tools: [
+            {
+              name: 'show_dashboard',
+              _meta: { ui: { resourceUri: 'ui://demo/dash' } },
+            },
+          ],
+        }),
+        listResources: vi.fn().mockResolvedValue({
+          resources: [{ uri: 'ui://demo/dash', name: 'dash', _meta: { ui } }],
+        }),
+        listPrompts: vi.fn().mockResolvedValue({ prompts: [] }),
+        request: vi.fn().mockResolvedValue({ prompts: [] }),
+      });
+      mockToolDecls('show_dashboard');
+
+      const client = await connectedClient(
+        'apps',
+        {
+          command: 'test-command',
+          appResourceMaxBytes: 2_097_152,
+          appResourceTimeoutMs: 30_000,
+        },
+        toolReg(),
+        promptReg(),
+      );
+      const snapshot = await client.discoverAndReturn(cfgWithResources(), {
+        applyConfigFilters: false,
+      });
+
+      // Nothing was written, so no `timeout` key rides along. Defaulting the
+      // field at the construction site would restore the defect this PR fixes
+      // for the majority configuration, and only this case witnesses it.
+      expect(snapshot.tools[0]?.appResourceLimits).toEqual({
+        appResourceMaxBytes: 2_097_152,
+        appResourceTimeoutMs: 30_000,
       });
     });
 
@@ -3113,6 +3203,47 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       });
     });
 
+    describe('useServiceAccountImpersonationProvider', () => {
+      const impersonation = () => ({
+        authProviderType: AuthProviderType.SERVICE_ACCOUNT_IMPERSONATION,
+        targetAudience: 'test-audience',
+        targetServiceAccount: 'mcp@test-project.iam.gserviceaccount.com',
+      });
+
+      it('should use ServiceAccountImpersonationProvider when specified', async () => {
+        const transport = await transportFor({
+          httpUrl: 'http://test.googleapis.com',
+          ...impersonation(),
+        });
+
+        expect(transport).toBeInstanceOf(StreamableHTTPClientTransport);
+        expect(transport._oauthProvider).toBeInstanceOf(
+          ServiceAccountImpersonationProvider,
+        );
+        expect(transport._fetch).toEqual(expect.any(Function));
+      });
+
+      it('should use ServiceAccountImpersonationProvider with SSE transport', async () => {
+        const transport = await transportFor({
+          url: 'http://test.googleapis.com',
+          ...impersonation(),
+        });
+
+        expect(transport).toBeInstanceOf(SSEClientTransport);
+        expect(transport._oauthProvider).toBeInstanceOf(
+          ServiceAccountImpersonationProvider,
+        );
+      });
+
+      it('should throw an error if no URL is provided with ServiceAccountImpersonationProvider', async () => {
+        await expect(
+          createTransport('test-server', impersonation(), false),
+        ).rejects.toThrow(
+          'A url or httpUrl must be provided for the Service Account Impersonation provider',
+        );
+      });
+    });
+
     describe('authenticated Streamable HTTP compatibility fetch', () => {
       afterEach(() => {
         vi.mocked(MCPOAuthProvider).mockReset();
@@ -3142,7 +3273,10 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
 
       it('warns when stored OAuth credentials cannot produce a token', async () => {
         const getCredentials = mockTokenStorage(
-          vi.fn().mockResolvedValue({ clientId: 'client-id' }),
+          vi.fn().mockResolvedValue({
+            clientId: 'client-id',
+            mcpServerUrl: 'http://test-server',
+          }),
         );
         const { getValidToken } = mockOAuthProvider({
           getValidToken: vi.fn().mockResolvedValue(null),

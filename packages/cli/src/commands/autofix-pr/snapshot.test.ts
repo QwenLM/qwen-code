@@ -7,11 +7,16 @@
 import { describe, it, expect } from 'vitest';
 import {
   bodyLines,
+  buildGateSnapshot,
   buildSnapshot,
   rerunFrom,
   type PrData,
 } from './snapshot.js';
-import { REPLY_MARKER, type AutofixPrState } from './state.js';
+import {
+  REPLY_MARKER,
+  type AutofixPrGateCursor,
+  type AutofixPrState,
+} from './state.js';
 
 const HEAD = 'a'.repeat(40);
 
@@ -1150,6 +1155,207 @@ describe('buildSnapshot', () => {
     ]);
   });
 
+  it('surfaces deferred checklists carried by APPROVED reviews while keeping plain approvals quiet', () => {
+    const deferredBody =
+      'Looks good overall.\n\n<!-- qwen-review-deferred -->\n\nDeferred under the convergence posture (round 2, not a blocker):\n\n- `src/foo.ts:12` [Suggestion] tidy helper';
+    const taskListBody =
+      'Approved.\n\n- [ ] Follow up on retry metric in a later PR';
+    const inlineCodeTaskBody = 'Approved.\n\n- [ ] `updateFoo()`';
+    const orderedTaskBody = 'Approved.\n\n1. [ ] `updateBar()`';
+    const overlongFenceThenRealTask =
+      'Approved!\n\n````md\n```\n- [ ] example\n```\n`````\n\n- [ ] real follow-up';
+    const headingBody =
+      'Approved!\n\n### Deferred items\n- Consolidate error strings';
+    const proseOnly =
+      'Approved, we can defer refactoring to a later PR.\n\n- Great tests';
+    const quotedInline =
+      'Looks good, glad `` `<!-- qwen-review-deferred -->` `` is now handled!';
+    const emptyCodeTask = 'Approved.\n\n- [ ] `   `';
+    const indentedMarker = 'Approved.\n\n    <!-- qwen-review-deferred -->\n';
+    const indentedTask = 'Approved.\n\n    - [ ] indented code example\n';
+    const blockquotedTask =
+      'Approved!\n\n> <!-- qwen-review-deferred -->\n> - [ ] quoted task';
+    const quotedFence =
+      'Approved!\n\n```md\n<!-- qwen-review-deferred -->\n### Deferred\n- [ ] `updateFoo()`\n1. [ ] example\n```';
+
+    const snap = buildSnapshot(
+      pr({
+        reviews: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            comment('R_LGTM', 'a', 'MEMBER', {
+              body: 'LGTM, thanks!',
+              state: 'APPROVED',
+            }),
+            comment('R_PROSE', 'a', 'MEMBER', {
+              body: proseOnly,
+              state: 'APPROVED',
+            }),
+            comment('R_INLINE_CODE', 'a', 'MEMBER', {
+              body: quotedInline,
+              state: 'APPROVED',
+            }),
+            comment('R_EMPTY_CODE_TASK', 'a', 'MEMBER', {
+              body: emptyCodeTask,
+              state: 'APPROVED',
+            }),
+            comment('R_INDENTED_MARKER', 'a', 'MEMBER', {
+              body: indentedMarker,
+              state: 'APPROVED',
+            }),
+            comment('R_INDENTED_TASK', 'a', 'MEMBER', {
+              body: indentedTask,
+              state: 'APPROVED',
+            }),
+            comment('R_BLOCKQUOTE', 'a', 'MEMBER', {
+              body: blockquotedTask,
+              state: 'APPROVED',
+            }),
+            comment('R_FENCED_CODE', 'a', 'MEMBER', {
+              body: quotedFence,
+              state: 'APPROVED',
+            }),
+            comment('R_MARKER', 'review-bot', 'NONE', {
+              bot: true,
+              body: deferredBody,
+              state: 'APPROVED',
+            }),
+            comment('R_TASK', 'alice', 'MEMBER', {
+              body: taskListBody,
+              state: 'APPROVED',
+            }),
+            comment('R_INLINE_TASK', 'alice', 'MEMBER', {
+              body: inlineCodeTaskBody,
+              state: 'APPROVED',
+            }),
+            comment('R_ORDERED_TASK', 'alice', 'MEMBER', {
+              body: orderedTaskBody,
+              state: 'APPROVED',
+            }),
+            comment('R_OVERLONG_FENCE', 'alice', 'MEMBER', {
+              body: overlongFenceThenRealTask,
+              state: 'APPROVED',
+            }),
+            comment('R_HEADING', 'bob', 'COLLABORATOR', {
+              body: headingBody,
+              state: 'APPROVED',
+            }),
+          ],
+        },
+      }),
+      state(),
+    );
+    expect(snap.action).toBe('fix');
+    expect(snap.events).toEqual([
+      {
+        type: 'review',
+        state: 'APPROVED',
+        deferredOnly: true,
+        id: 'R_MARKER',
+        author: 'review-bot',
+        trust: 'bot',
+        body: deferredBody,
+        url: 'https://github.com/o/r/pull/7#R_MARKER',
+      },
+      {
+        type: 'review',
+        state: 'APPROVED',
+        deferredOnly: true,
+        id: 'R_TASK',
+        author: 'alice',
+        trust: 'member',
+        body: taskListBody,
+        url: 'https://github.com/o/r/pull/7#R_TASK',
+      },
+      {
+        type: 'review',
+        state: 'APPROVED',
+        deferredOnly: true,
+        id: 'R_INLINE_TASK',
+        author: 'alice',
+        trust: 'member',
+        body: inlineCodeTaskBody,
+        url: 'https://github.com/o/r/pull/7#R_INLINE_TASK',
+      },
+      {
+        type: 'review',
+        state: 'APPROVED',
+        deferredOnly: true,
+        id: 'R_ORDERED_TASK',
+        author: 'alice',
+        trust: 'member',
+        body: orderedTaskBody,
+        url: 'https://github.com/o/r/pull/7#R_ORDERED_TASK',
+      },
+      {
+        type: 'review',
+        state: 'APPROVED',
+        deferredOnly: true,
+        id: 'R_OVERLONG_FENCE',
+        author: 'alice',
+        trust: 'member',
+        body: overlongFenceThenRealTask,
+        url: 'https://github.com/o/r/pull/7#R_OVERLONG_FENCE',
+      },
+      {
+        type: 'review',
+        state: 'APPROVED',
+        deferredOnly: true,
+        id: 'R_HEADING',
+        author: 'bob',
+        trust: 'collaborator',
+        body: headingBody,
+        url: 'https://github.com/o/r/pull/7#R_HEADING',
+      },
+    ]);
+
+    // Plain approvals alone stay quiet (`wait`).
+    const plainOnly = buildSnapshot(
+      pr({
+        reviews: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            comment('R_LGTM', 'a', 'MEMBER', {
+              body: 'LGTM, thanks!',
+              state: 'APPROVED',
+            }),
+            comment('R_PROSE', 'a', 'MEMBER', {
+              body: proseOnly,
+              state: 'APPROVED',
+            }),
+            comment('R_INLINE_CODE', 'a', 'MEMBER', {
+              body: quotedInline,
+              state: 'APPROVED',
+            }),
+            comment('R_EMPTY_CODE_TASK', 'a', 'MEMBER', {
+              body: emptyCodeTask,
+              state: 'APPROVED',
+            }),
+            comment('R_INDENTED_MARKER', 'a', 'MEMBER', {
+              body: indentedMarker,
+              state: 'APPROVED',
+            }),
+            comment('R_INDENTED_TASK', 'a', 'MEMBER', {
+              body: indentedTask,
+              state: 'APPROVED',
+            }),
+            comment('R_BLOCKQUOTE', 'a', 'MEMBER', {
+              body: blockquotedTask,
+              state: 'APPROVED',
+            }),
+            comment('R_FENCED_CODE', 'a', 'MEMBER', {
+              body: quotedFence,
+              state: 'APPROVED',
+            }),
+          ],
+        },
+      }),
+      state(),
+    );
+    expect(plainOnly.action).toBe('wait');
+    expect(plainOnly.events).toEqual([]);
+  });
+
   it('flags connections cut at the page size', () => {
     const data = pr();
     data.commits.nodes[0].commit.statusCheckRollup!.contexts.pageInfo.hasNextPage = true;
@@ -1170,5 +1376,95 @@ describe('buildSnapshot', () => {
       'reviews',
       'comments',
     ]);
+  });
+
+  it('keeps surfacing deferred comments and checks after buildGateSnapshot advances the gate cursor', () => {
+    const failedCheck = {
+      __typename: 'CheckRun' as const,
+      databaseId: 101,
+      name: 'lint',
+      status: 'COMPLETED',
+      conclusion: 'FAILURE',
+      detailsUrl: 'https://github.com/o/r/actions/runs/42/job/1',
+    };
+    const deferredComment = comment('IC_deferred', 'alice', 'MEMBER');
+    const firstPr = pr(
+      {
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [deferredComment],
+        },
+      },
+      [failedCheck],
+    );
+    const initialCursor: AutofixPrGateCursor = {
+      version: 1,
+      host: 'github.com',
+      owner: 'o',
+      repo: 'r',
+      prNumber: 7,
+      viewer: 'me',
+      prAuthor: 'me',
+      headSha: HEAD,
+      stopped: null,
+      conflictSha: null,
+      reportedCommentIds: [],
+      reportedChecks: [],
+      reportedTruncated: [],
+    };
+    const inPlaceState = state({
+      inPlace: true,
+      branch: 'feat',
+      worktreePath: '/repo',
+      watch: { every: 5, reply: true, instructions: '', task: 'aaaaaaaaaaaa' },
+      handledCommentIds: [],
+    });
+
+    // Gate wakes once and advances its cursor past both the failure and comment.
+    const firstGate = buildGateSnapshot(firstPr, initialCursor);
+    expect(firstGate.snapshot).toMatchObject({ action: 'fix' });
+    expect(firstGate.cursor.reportedCommentIds).toContain('IC_deferred');
+    expect(firstGate.cursor.reportedChecks.length).toBeGreaterThan(0);
+
+    // Next tick while the user has not answered or chose "Not now": gate stays quiet.
+    const quietGate = buildGateSnapshot(firstPr, firstGate.cursor);
+    expect(quietGate.snapshot).toBeNull();
+
+    // Prepared buildSnapshot reads state.json (not the gate cursor), so "Not now"
+    // leaves both items unhandled and ready to re-propose.
+    const snap = buildSnapshot(firstPr, inPlaceState);
+    expect(snap.action).toBe('fix');
+    expect(snap.events).toContainEqual(
+      expect.objectContaining({ type: 'ci_failed', check: 'lint' }),
+    );
+    expect(snap.events).toContainEqual(
+      expect.objectContaining({ type: 'issue_comment', id: 'IC_deferred' }),
+    );
+
+    // When a later comment arrives, gate wakes on the new comment and buildSnapshot
+    // surfaces both the earlier deferred items and the new comment together.
+    const nextPr = pr(
+      {
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [deferredComment, comment('IC_later', 'alice', 'MEMBER')],
+        },
+      },
+      [failedCheck],
+    );
+    const secondGate = buildGateSnapshot(nextPr, quietGate.cursor);
+    expect(secondGate.snapshot).toMatchObject({
+      action: 'fix',
+      events: [
+        expect.objectContaining({ type: 'issue_comment', id: 'IC_later' }),
+      ],
+    });
+    const combinedSnap = buildSnapshot(nextPr, inPlaceState);
+    expect(combinedSnap.events).toContainEqual(
+      expect.objectContaining({ type: 'issue_comment', id: 'IC_deferred' }),
+    );
+    expect(combinedSnap.events).toContainEqual(
+      expect.objectContaining({ type: 'issue_comment', id: 'IC_later' }),
+    );
   });
 });

@@ -15,7 +15,7 @@ management:
         enabled: true
       group:
         readiness:
-          include: 'readinessState,db'
+          include: 'readinessState,db,harnessContract'
 
 qwen:
   managed-agent:

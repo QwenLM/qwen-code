@@ -8,7 +8,7 @@
 /**
  * Tests for the restored OpenTUI footer + responding indicator: the status-line
  * render, the responding spinner that shows only while a turn is in flight, and
- * the loading phrases resolved through the shared locale-aware cycler.
+ * the confirmation waiting status.
  */
 
 import { beforeEach, describe, it, expect, vi } from 'vitest';
@@ -26,8 +26,6 @@ const mocks = vi.hoisted(() => {
     dimensions: { width: 110, height: 40 },
     gitBranch: 'main' as string | undefined,
     promptTokens: 0,
-    /** Stands in for a loaded locale's WITTY_LOADING_PHRASES array. */
-    localePhrases: [] as string[],
   };
   async function buildJsxRuntime() {
     const React = await import('react');
@@ -45,7 +43,7 @@ const mocks = vi.hoisted(() => {
         // are surfaced as data-* for assertions to pin.
         const dom: Record<string, unknown> = key === undefined ? {} : { key };
         const source = (config ?? {}) as Record<string, unknown>;
-        for (const name of ['fg', 'bg', 'borderColor', 'attributes']) {
+        for (const name of ['fg', 'bg', 'borderColor', 'attributes', 'id']) {
           if (source[name] !== undefined) dom[`data-${name}`] = source[name];
         }
         return React.createElement(
@@ -81,19 +79,6 @@ vi.mock('./status-line-text.js', () => ({
   statusLineStyledText: mocks.styleText,
 }));
 
-// The phrases come from the active locale through the shared cycler; this lets
-// a test load one without booting the whole i18n layer.
-vi.mock('../../i18n/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../i18n/index.js')>();
-  return {
-    ...actual,
-    ta: (key: string) =>
-      key === 'WITTY_LOADING_PHRASES' && mocks.state.localePhrases.length > 0
-        ? mocks.state.localePhrases
-        : actual.ta(key),
-  };
-});
-
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
@@ -101,7 +86,6 @@ import {
   SPINNER_INTERVAL_MS,
   WAITING_SPINNER_FRAME,
 } from '../constants.js';
-import { WITTY_LOADING_PHRASES } from '../hooks/usePhraseCycler.js';
 import {
   OpenTuiFooter,
   OpenTuiLoadingIndicator,
@@ -109,9 +93,9 @@ import {
 } from './opentui-footer.js';
 import {
   buildStatusLinePresetLines,
+  buildStatusLinePresetData,
   DEFAULT_STATUS_LINE_PRESET_CONFIG,
 } from '../statusLinePresets.js';
-import { getPreviewData } from '../status-line-model.js';
 import { StreamingState } from '../types.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { C } from './theme.js';
@@ -153,9 +137,20 @@ function Footer(
   const statusLine = props.statusLine ?? {
     lines: buildStatusLinePresetLines(
       DEFAULT_STATUS_LINE_PRESET_CONFIG,
-      getPreviewData(props.config, {
-        sessionStats,
-        branchName: mocks.state.gitBranch,
+      buildStatusLinePresetData({
+        sessionId: sessionStats.sessionId,
+        version: props.config.getCliVersion(),
+        modelDisplayName: props.config.getModelDisplayName(),
+        reasoning: props.config.getContentGeneratorConfig()?.reasoning,
+        currentDir: props.config.getTargetDir(),
+        branch: mocks.state.gitBranch,
+        contextWindowSize:
+          props.config.getContentGeneratorConfig()?.contextWindowSize ?? 0,
+        currentUsage: sessionStats.lastPromptTokenCount,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        totalLinesAdded: sessionStats.metrics.files.totalLinesAdded,
+        totalLinesRemoved: sessionStats.metrics.files.totalLinesRemoved,
         streamingState: props.streaming
           ? StreamingState.Responding
           : StreamingState.Idle,
@@ -179,7 +174,6 @@ function Footer(
 describe('OpenTuiLoadingIndicator', () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    mocks.state.localePhrases = [];
     mocks.state.dimensions = { width: 110, height: 40 };
   });
 
@@ -219,6 +213,23 @@ describe('OpenTuiLoadingIndicator', () => {
     expect(spinnerCell(container)).toBe(WAITING_SPINNER_FRAME);
   });
 
+  it('installs no tick source in screen-reader mode, whose text cannot change', () => {
+    const chars = { current: 0 };
+    const view = render(
+      <OpenTuiLoadingIndicator
+        screenReader
+        streaming
+        streamingCharsRef={chars}
+      />,
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    chars.current = 400;
+    act(() => {
+      vi.advanceTimersByTime(20000);
+    });
+    expect(view.container.textContent).toBe('Working. Escape to cancel.');
+  });
+
   it('resumes the elapsed counter a parked call paused instead of restarting it', () => {
     const { container, rerender } = render(
       <OpenTuiLoadingIndicator streaming />,
@@ -241,16 +252,12 @@ describe('OpenTuiLoadingIndicator', () => {
     expect(container.textContent).toContain('(4s');
   });
 
-  it('keeps the waiting row but loses its phrase when loading phrases are off', () => {
-    // ui.accessibility.enableLoadingPhrases: ink's Composer passes no phrase,
-    // and the row stays so the waiting-row sequence is unchanged.
-    const { container } = render(
-      <OpenTuiLoadingIndicator streaming waiting showPhrase={false} />,
+  it('renders no rotating loading phrase while streaming and installs only spinner + elapsed timers', () => {
+    const { container } = render(<OpenTuiLoadingIndicator streaming />);
+    expect(container.textContent).toBe(
+      `${SPINNER_FRAMES[0]}(0s · esc to cancel)`,
     );
-    expect(container.textContent).not.toContain(
-      'Waiting for user confirmation',
-    );
-    expect(spinnerCell(container)).toBe(WAITING_SPINNER_FRAME);
+    expect(vi.getTimerCount()).toBe(2);
   });
 
   it('ticks the elapsed counter once per second', () => {
@@ -261,25 +268,12 @@ describe('OpenTuiLoadingIndicator', () => {
     expect(container.textContent).toContain('(3s');
   });
 
-  it('takes its phrase from the shared cycler fallback list', () => {
-    const { container } = render(<OpenTuiLoadingIndicator streaming />);
-    expect(container.textContent).toContain(WITTY_LOADING_PHRASES[0]);
-  });
-
-  it('takes its phrase from the active locale when one is loaded', () => {
-    mocks.state.localePhrases = ['正在努力搬砖，请稍候...'];
-    const { container } = render(<OpenTuiLoadingIndicator streaming />);
-    expect(container.textContent).toContain('正在努力搬砖，请稍候...');
-  });
-
-  it('truncates a long phrase on a narrow terminal, keeping the cancel hint', () => {
-    mocks.state.dimensions = { width: 40, height: 40 };
-    mocks.state.localePhrases = ['正在努力搬砖，请稍候，马上就好，别催我'];
-    const { container } = render(<OpenTuiLoadingIndicator streaming />);
+  it('truncates the waiting text on a narrow terminal', () => {
+    mocks.state.dimensions = { width: 20, height: 40 };
+    const { container } = render(<OpenTuiLoadingIndicator streaming waiting />);
     const text = container.textContent ?? '';
-    expect(text).toContain('esc to cancel');
     expect(text).toContain('…');
-    expect(text).not.toContain('别催我');
+    expect(text).not.toContain('confirmation...');
   });
 
   it('estimates tokens from the streamed character count', () => {
@@ -320,6 +314,11 @@ describe('OpenTuiLoadingIndicator', () => {
       />,
     );
     expect(container.textContent).not.toContain('tokens');
+    expect(container.textContent).toBe(
+      `${SPINNER_FRAMES[0]}(0s · esc to cancel)`,
+    );
+    // With no phrase, spinner and suffix stay in one row (single child row inside outer box).
+    expect(container.firstElementChild?.children).toHaveLength(1);
   });
 });
 
@@ -512,16 +511,25 @@ describe('OpenTuiFooter', () => {
     expect(container.textContent).toContain('YOLO mode');
   });
 
-  it('paints the status row with the accent colour ink’s Footer uses', () => {
-    const { container } = render(
-      <Footer config={fakeConfig()} streaming={false} />,
-    );
-    expect(container.textContent).toContain('qwen3-coder-plus');
-    expect(mocks.styleText).toHaveBeenCalledWith(
-      expect.stringContaining('qwen3-coder-plus'),
-      { color: C.accent, dim: false },
-    );
-  });
+  it.each(['\x1b[38;2;12;34;56mModel\x1b[39m', 'NoColor Model'])(
+    'leaves semantic and NoColor styling to the shared preset output: %s',
+    (line) => {
+      const { container } = render(
+        <Footer
+          config={fakeConfig()}
+          streaming={false}
+          statusLine={{
+            lines: [line],
+            useThemeColors: true,
+            respectUserColors: false,
+            hideContextIndicator: true,
+          }}
+        />,
+      );
+      expect(container.textContent).toContain('Model');
+      expect(mocks.styleText).toHaveBeenCalledWith(line, { dim: false });
+    },
+  );
 
   it.each([
     [ApprovalMode.PLAN, 'plan mode', C.green],
@@ -805,6 +813,251 @@ describe('OpenTuiFooter', () => {
     expect(text).not.toContain('Enter to steer');
   });
 
+  it('keeps screen-reader status and context under the normal visibility rules', () => {
+    mocks.state.promptTokens = 50_000;
+    const line = {
+      lines: ['model-x', 'git:(main)'],
+      useThemeColors: false,
+      respectUserColors: false,
+      hideContextIndicator: false,
+    };
+    const config = fakeConfig();
+    const { container, rerender } = render(
+      <Footer
+        config={config}
+        streaming={false}
+        screenReader
+        statusLine={line}
+      />,
+    );
+    expect(renderedSpans(container).map((row) => row.textContent)).toEqual([
+      'model-x',
+      'git:(main)',
+      '5.0% context used',
+    ]);
+    rerender(
+      <Footer
+        config={config}
+        streaming={false}
+        screenReader
+        statusLine={{ ...line, hideContextIndicator: true }}
+      />,
+    );
+    expect(container.textContent).toContain('model-x');
+    expect(container.textContent).not.toContain('context used');
+  });
+
+  it('announces every logical status line in screen-reader mode at a narrow width', () => {
+    mocks.state.dimensions = { width: 40, height: 40 };
+    const { container } = render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        screenReader
+        statusLine={{
+          lines: ['x'.repeat(120), 'git:(main)'],
+          useThemeColors: false,
+          respectUserColors: false,
+          hideContextIndicator: true,
+        }}
+      />,
+    );
+    const rows = renderedSpans(container).map((row) => row.textContent);
+    expect(rows).toContain('x'.repeat(120));
+    expect(rows).toContain('git:(main)');
+  });
+
+  it('speaks the approval mode and queue count without decorative glyphs', () => {
+    const { container } = render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        screenReader
+        approvalMode={ApprovalMode.DEFAULT}
+        queueLength={2}
+      />,
+    );
+    const text = container.textContent ?? '';
+    expect(text).toContain('Ask permissions');
+    expect(text).toContain('2 queued');
+    expect(text).not.toContain('⏸');
+    expect(text).not.toContain('⏳');
+  });
+
+  it('keeps the queue beside a screen-reader exit hint while hiding normal status', () => {
+    mocks.state.promptTokens = 50_000;
+    const { container } = render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        screenReader
+        queueLength={2}
+        approvalMode={ApprovalMode.YOLO}
+        exitHint="Press Ctrl+C again to exit."
+      />,
+    );
+    expect(renderedSpans(container).map((row) => row.textContent)).toEqual([
+      'Press Ctrl+C again to exit.',
+      '2 queued',
+    ]);
+    expect(container.textContent).not.toContain('qwen3-coder-plus');
+    expect(container.textContent).not.toContain('context used');
+    expect(container.textContent).not.toContain('YOLO');
+  });
+
+  it('changes only the stable screen-reader mode row when approval mode changes', () => {
+    const config = fakeConfig();
+    const line = {
+      lines: ['model-x'],
+      useThemeColors: false,
+      respectUserColors: false,
+      hideContextIndicator: true,
+    };
+    const { container, rerender } = render(
+      <Footer
+        config={config}
+        streaming={false}
+        screenReader
+        statusLine={line}
+        approvalMode={ApprovalMode.AUTO}
+        queueLength={2}
+      />,
+    );
+    const before = new Map(
+      renderedSpans(container).map((row) => [row, row.textContent]),
+    );
+    const modelRow = renderedSpans(container).find(
+      (row) => row.textContent === 'model-x',
+    );
+    const queueRow = renderedSpans(container).find(
+      (row) => row.textContent === '2 queued',
+    );
+    expect(modelRow).toBeDefined();
+    expect(queueRow).toBeDefined();
+    rerender(
+      <Footer
+        config={config}
+        streaming={false}
+        screenReader
+        statusLine={line}
+        approvalMode={ApprovalMode.YOLO}
+        queueLength={2}
+      />,
+    );
+    const after = renderedSpans(container);
+    expect(after).toContain(modelRow);
+    expect(after).toContain(queueRow);
+    expect(
+      after
+        .filter((row) => before.get(row) !== row.textContent)
+        .map((row) => row.textContent),
+    ).toEqual([
+      `YOLO mode (${process.platform === 'win32' ? 'tab' : 'shift + tab'} to cycle)`,
+    ]);
+  });
+
+  it('tags screen-reader footer rows with stable ids and speaks a detached worktree', () => {
+    const { container } = render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        screenReader
+        activeWorktree={{
+          slug: 'issue-123',
+          branch: '',
+          path: '/worktree',
+          originalCwd: '/repo',
+          originalBranch: 'main',
+          originalHeadCommit: 'abc',
+        }}
+        statusLine={{
+          lines: ['model-x'],
+          useThemeColors: false,
+          respectUserColors: false,
+          hideContextIndicator: true,
+        }}
+      />,
+    );
+    expect(
+      container.querySelector('[data-id="screen-reader-footer-worktree"]')
+        ?.textContent,
+    ).toBe('Worktree: detached HEAD (issue-123)');
+    expect(
+      container.querySelector('[data-id="screen-reader-footer-status-0"]')
+        ?.textContent,
+    ).toBe('model-x');
+  });
+
+  it('localizes the screen-reader worktree and workflow rows', async () => {
+    const { setLanguageAsync } = await import('../../i18n/index.js');
+    await setLanguageAsync('zh');
+    try {
+      const { container } = render(
+        <Footer
+          config={fakeConfig({
+            getWorkflowMode: () => ({
+              requested: true,
+              available: false,
+              effective: false,
+            }),
+          })}
+          streaming={false}
+          screenReader
+          activeWorktree={{
+            slug: 'issue-123',
+            branch: '',
+            path: '/worktree',
+            originalCwd: '/repo',
+            originalBranch: 'main',
+            originalHeadCommit: 'abc',
+          }}
+          statusLine={{
+            lines: ['model-x'],
+            useThemeColors: false,
+            respectUserColors: false,
+            hideContextIndicator: true,
+          }}
+        />,
+      );
+      const worktree =
+        container.querySelector('[data-id="screen-reader-footer-worktree"]')
+          ?.textContent ?? '';
+      const workflow =
+        container.querySelector('[data-id="screen-reader-footer-workflow"]')
+          ?.textContent ?? '';
+      expect(worktree).toContain('issue-123');
+      expect(worktree).not.toContain('Worktree:');
+      expect(workflow).not.toBe('');
+      expect(workflow).not.toContain('Workflow mode:');
+    } finally {
+      await setLanguageAsync('en');
+    }
+  });
+
+  it('routes a command-sourced status line to the live lane, not the scrollback', () => {
+    const { container } = render(
+      <Footer
+        config={fakeConfig()}
+        streaming={false}
+        screenReader
+        statusLine={{
+          lines: ['12:00:01'],
+          useThemeColors: false,
+          respectUserColors: false,
+          hideContextIndicator: true,
+          commandSourced: true,
+        }}
+      />,
+    );
+    expect(
+      container.querySelector('[data-id="screen-reader-live-status-0"]')
+        ?.textContent,
+    ).toBe('12:00:01');
+    expect(
+      container.querySelector('[data-id="screen-reader-footer-status-0"]'),
+    ).toBeNull();
+  });
+
   it('renders the user-selected session-id preset supplied by the shared state', () => {
     const { container } = render(
       <Footer
@@ -820,4 +1073,29 @@ describe('OpenTuiFooter', () => {
     );
     expect(container.textContent).toContain('my-session');
   });
+});
+
+it('exposes a stable working state without animating elapsed time in screen-reader mode', () => {
+  const view = render(<OpenTuiLoadingIndicator screenReader streaming />);
+  expect(view.container.textContent).toBe('Working. Escape to cancel.');
+  expect(
+    view.container.querySelector('[data-id="screen-reader-loading"]')
+      ?.textContent,
+  ).toBe('Working. Escape to cancel.');
+  view.rerender(<OpenTuiLoadingIndicator screenReader streaming waiting />);
+  expect(view.container.textContent).toBe('Waiting for confirmation');
+});
+
+it('localizes both screen-reader loading states through the active catalog', async () => {
+  const { setLanguageAsync } = await import('../../i18n/index.js');
+  await setLanguageAsync('zh');
+  const view = render(<OpenTuiLoadingIndicator screenReader streaming />);
+  try {
+    expect(view.container.textContent).toBe('处理中。按 Escape 取消。');
+    view.rerender(<OpenTuiLoadingIndicator screenReader streaming waiting />);
+    expect(view.container.textContent).toBe('等待确认');
+  } finally {
+    view.unmount();
+    await setLanguageAsync('en');
+  }
 });

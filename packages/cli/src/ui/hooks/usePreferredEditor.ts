@@ -5,12 +5,12 @@
  */
 
 import { useMemo } from 'react';
+import type { EditorType } from '@qwen-code/qwen-code-core';
 import {
-  type EditorType,
   isValidEditorType,
   allowEditorTypeInSandbox,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/editor.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { useSettings } from '../contexts/SettingsContext.js';
 
 const debugLogger = createDebugLogger('PREFERRED_EDITOR');

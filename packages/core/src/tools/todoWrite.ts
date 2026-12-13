@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { FunctionDeclaration } from '@google/genai';
@@ -389,6 +390,7 @@ function createBlockedTodoResult(
   systemMessage: string,
 ): ToolResult {
   return {
+    ...codeModeFields(() => ({ write_status: 'blocked' })),
     llmContent: `${message}
 
 <system-reminder>
@@ -515,6 +517,7 @@ class TodoWriteToolInvocation extends BaseToolInvocation<
         };
 
         return {
+          ...codeModeFields(() => ({ write_status: 'unchanged' })),
           llmContent: `Todo list is already up to date. No changes were needed.
 
 <system-reminder>
@@ -717,6 +720,10 @@ ${todosJson}. Continue on with the tasks at hand if applicable.
       }
 
       return {
+        ...codeModeFields(() => ({
+          write_status: 'updated',
+          todos: finalTodos,
+        })),
         llmContent,
         returnDisplay: todoResultDisplay,
       };
@@ -735,6 +742,7 @@ Todo list modification failed with error: ${errorMessage}. You may need to retry
 </system-reminder>`;
 
       return {
+        ...codeModeFields(() => ({ write_status: 'failed' })),
         llmContent: errorLlmContent,
         returnDisplay: `Error writing todos: ${errorMessage}`,
       };
@@ -819,6 +827,8 @@ export class TodoWriteTool extends BaseDeclarativeTool<
   TodoWriteParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'todos?: Array<{ id: string; content: string; status: "pending" | "in_progress" | "completed"; blockedBy?: string[] }>; write_status?: "updated" | "unchanged" | "blocked" | "failed"; truncated?: boolean';
   static readonly Name: string = ToolNames.TODO_WRITE;
 
   constructor(private readonly config: Config) {

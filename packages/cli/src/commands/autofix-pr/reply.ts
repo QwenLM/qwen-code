@@ -17,7 +17,9 @@ import { readFileSync } from 'node:fs';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
   ensureAuthenticated,
+  gh,
   ghWithInput,
+  isTransientGhError,
   setGhHost,
 } from '../review/lib/gh.js';
 import {
@@ -46,7 +48,9 @@ import {
   type AutofixPrState,
   type PendingPost,
 } from './state.js';
-import { assertNoFixInFlight, fixSnapshotPath } from './fix.js';
+import { assertNoFixInFlight, roundSnapshotPath } from './fix.js';
+import { appendActivity } from './activity.js';
+import { AutofixPrRefusal } from './refusal.js';
 
 /** GitHub refuses a comment body longer than this. */
 const MAX_BODY_CHARS = 65_536;
@@ -55,8 +59,16 @@ const MAX_BODY_CHARS = 65_536;
 const MAX_NEEDS_HUMAN_CHARS = 300;
 
 export interface ReplyPlan {
-  /** Replies to review threads, by the thread's first comment. */
-  replies?: Array<{ replyTo: number; body: string; handled: string[] }>;
+  /** Replies to review threads, by the thread's first comment. Set
+   * `resolve: true` only when the round verified and pushed a fix for that
+   * thread; the helper resolves it fail-closed unless `--no-resolve` or
+   * `--no-post`. */
+  replies?: Array<{
+    replyTo: number;
+    body: string;
+    handled: string[];
+    resolve?: boolean;
+  }>;
   /** The round's PR comment: what the push addressed and how it was
    * verified, or — with nothing pushed — what blocks it and needs a person. */
   summary?: { body: string; handled?: string[] } | null;
@@ -69,6 +81,22 @@ export interface ReplyPlan {
   /** One line per item the round left for a person, for `status`. */
   needsHuman?: string[];
 }
+
+export type ResolveSkipReason =
+  | 'no_post'
+  | 'disabled'
+  | 'not_pushed'
+  | 'recheck_failed'
+  | 'pr_not_open'
+  | 'head_mismatch'
+  | 'thread_not_found'
+  | 'already_resolved'
+  | 'incomplete_history'
+  | 'not_replied'
+  | 'new_comment_in_thread'
+  | 'graphql_error'
+  | 'not_resolved'
+  | 'request_failed';
 
 export interface ReplyOutcome {
   posted: Array<{ kind: 'thread' | 'summary'; id: string; url: string }>;
@@ -84,6 +112,10 @@ export interface ReplyOutcome {
   /** Replies found already on the PR (a POST whose answer was lost) and
    * recorded instead of posted again. */
   adopted: number;
+  /** Review threads resolved on GitHub by this run (their GraphQL ids). */
+  resolvedThreads: string[];
+  /** Threads marked `resolve: true` that were left open (fail-closed). */
+  resolveSkipped: Array<{ replyTo: number; reason: ResolveSkipReason }>;
 }
 
 function stringList(value: unknown, what: string): string[] {
@@ -135,10 +167,22 @@ export function parsePlan(raw: unknown): Required<ReplyPlan> {
   if (plan['replies'] !== undefined && !Array.isArray(plan['replies'])) {
     throw new TypeError('replies must be an array');
   }
+  const knownReplyKeys = new Set(['replyTo', 'body', 'handled', 'resolve']);
   const replies = ((plan['replies'] as unknown[] | undefined) ?? []).map(
     (entry, index) => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new TypeError(`replies[${index}] must be a JSON object`);
+      }
       const reply = entry as Record<string, unknown>;
-      const replyTo = reply?.['replyTo'];
+      const unknownReplyKeys = Object.keys(reply).filter(
+        (key) => !knownReplyKeys.has(key),
+      );
+      if (unknownReplyKeys.length > 0) {
+        throw new TypeError(
+          `unknown field(s) in replies[${index}]: ${unknownReplyKeys.join(', ')}`,
+        );
+      }
+      const replyTo = reply['replyTo'];
       if (!Number.isSafeInteger(replyTo) || (replyTo as number) < 1) {
         throw new TypeError(
           `replies[${index}].replyTo must be a positive integer (the thread's \`replyTo\` from snapshot)`,
@@ -150,10 +194,15 @@ export function parsePlan(raw: unknown): Required<ReplyPlan> {
           `replies[${index}].handled must name the thread comments the reply answers`,
         );
       }
+      const resolve = reply['resolve'];
+      if (resolve !== undefined && typeof resolve !== 'boolean') {
+        throw new TypeError(`replies[${index}].resolve must be a boolean`);
+      }
       return {
         replyTo: replyTo as number,
         body: bodyOf(reply['body'], `replies[${index}].body`),
         handled,
+        ...(resolve === true ? { resolve: true } : {}),
       };
     },
   );
@@ -222,29 +271,51 @@ function keyHead(key: string): string | null {
 }
 
 /**
- * The failure keys the round's prepared snapshot reported. The head can
- * move on from one while the round runs — a re-run, a run a review starts
- * — and the round's answer to it still stands: a key that names no run (a
- * workflow a review starts) is the one the next failure of that check on
- * the head carries.
+ * The round's prepared snapshot: its failure keys (the head can move on from
+ * one while the round runs — a re-run, a run a review starts — and the round's
+ * answer to it still stands) and the `headSha` the round started from (so
+ * thread resolution can prove this round actually pushed a new head after
+ * reading the thread).
  */
-function snapshotChecks(path: string): Set<string> {
+function roundSnapshot(path: string): {
+  checks: Set<string>;
+  headSha: string | null;
+  roundId: string | null;
+} {
   // A FIFO in its place would block, the lock held.
-  if (!isRegularFile(path)) return new Set();
+  if (!isRegularFile(path)) {
+    return { checks: new Set(), headSha: null, roundId: null };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    return new Set();
+    return { checks: new Set(), headSha: null, roundId: null };
   }
-  const events = (parsed as { events?: unknown } | null)?.events;
-  if (!Array.isArray(events)) return new Set();
-  return new Set(
-    events.flatMap((event: unknown) => {
-      const { type, key } = (event ?? {}) as { type?: unknown; key?: unknown };
-      return type === 'ci_failed' && typeof key === 'string' ? [key] : [];
-    }),
-  );
+  const obj = parsed as {
+    events?: unknown;
+    headSha?: unknown;
+    roundId?: unknown;
+  } | null;
+  const headSha =
+    typeof obj?.headSha === 'string' && obj.headSha !== '' ? obj.headSha : null;
+  const roundId =
+    typeof obj?.roundId === 'string' && obj.roundId !== '' ? obj.roundId : null;
+  const events = obj?.events;
+  if (!Array.isArray(events)) return { checks: new Set(), headSha, roundId };
+  return {
+    headSha,
+    roundId,
+    checks: new Set(
+      events.flatMap((event: unknown) => {
+        const { type, key } = (event ?? {}) as {
+          type?: unknown;
+          key?: unknown;
+        };
+        return type === 'ci_failed' && typeof key === 'string' ? [key] : [];
+      }),
+    ),
+  };
 }
 
 /**
@@ -323,17 +394,188 @@ function postComment(path: string, body: string): { id: string; url: string } {
   return { id: response.node_id, url: response.html_url ?? '' };
 }
 
+const RECHECK_REVIEW_THREAD_QUERY = `
+  query($id: ID!) {
+    node(id: $id) {
+      ... on PullRequestReviewThread {
+        id
+        isResolved
+        pullRequest {
+          number
+          state
+          headRefOid
+          author { login }
+          repository { nameWithOwner }
+        }
+        root: comments(first: 1) {
+          nodes { databaseId }
+        }
+        comments(last: 100) {
+          pageInfo { hasPreviousPage }
+          nodes {
+            id
+            databaseId
+            author { __typename login }
+            authorAssociation
+            body
+            url
+            state
+            replyTo { id }
+          }
+        }
+      }
+    }
+  }
+`;
+
+interface LiveThreadSnapshot {
+  id: string;
+  isResolved: boolean;
+  pullRequest: {
+    number: number;
+    state: string;
+    headRefOid: string;
+    author: { login: string } | null;
+    repository?: { nameWithOwner?: string } | null;
+  };
+  root: { nodes: Array<{ databaseId: number }> };
+  comments: {
+    pageInfo: { hasPreviousPage: boolean };
+    nodes: CommentNode[];
+  };
+}
+
+function fetchLiveThread(
+  threadId: string,
+): { ok: true; thread: LiveThreadSnapshot | null } | { ok: false } {
+  try {
+    const response = JSON.parse(
+      gh(
+        'api',
+        'graphql',
+        '-f',
+        `query=${RECHECK_REVIEW_THREAD_QUERY}`,
+        '-f',
+        `id=${threadId}`,
+      ),
+    ) as {
+      errors?: unknown[];
+      data?: { node?: LiveThreadSnapshot | null };
+    };
+    if (Array.isArray(response.errors) && response.errors.length > 0) {
+      return { ok: false };
+    }
+    const node = response.data?.node;
+    if (!node || typeof node.id !== 'string' || !node.pullRequest) {
+      return { ok: true, thread: null };
+    }
+    return { ok: true, thread: node };
+  } catch {
+    return { ok: false };
+  }
+}
+
+const RESOLVE_REVIEW_THREAD_MUTATION = `
+  mutation($threadId: ID!) {
+    resolveReviewThread(input: { threadId: $threadId }) {
+      thread {
+        id
+        isResolved
+      }
+    }
+  }
+`;
+
+function resolveReviewThread(threadId: string):
+  | { resolved: true }
+  | {
+      resolved: false;
+      reason: 'graphql_error' | 'not_resolved' | 'request_failed';
+      transient?: boolean;
+    } {
+  try {
+    // Single-attempt write: any transient retry happens in the caller AFTER
+    // re-running `fetchLiveThread` and every live guard, so a head move or
+    // collaborator follow-up arriving during backoff cannot be closed past.
+    const response = JSON.parse(
+      ghWithInput(
+        JSON.stringify({
+          query: RESOLVE_REVIEW_THREAD_MUTATION,
+          variables: { threadId },
+        }),
+        'api',
+        '--method',
+        'POST',
+        'graphql',
+        '--input',
+        '-',
+      ),
+    ) as {
+      errors?: unknown[];
+      data?: {
+        resolveReviewThread?: {
+          thread?: { id?: string; isResolved?: boolean };
+        };
+      };
+    };
+    if (Array.isArray(response.errors) && response.errors.length > 0) {
+      return { resolved: false, reason: 'graphql_error' };
+    }
+    if (response.data?.resolveReviewThread?.thread?.isResolved === true) {
+      return { resolved: true };
+    }
+    return { resolved: false, reason: 'not_resolved' };
+  } catch (err) {
+    return {
+      resolved: false,
+      reason: 'request_failed',
+      transient: isTransientGhError(err),
+    };
+  }
+}
+
 export interface ReplyArgs {
   pr: number;
   planPath: string;
   /** `--no-post`: record what was handled, post nothing (`--no-reply`). */
   post: boolean;
+  /** `--no-resolve`: leave fixed review threads open instead of resolving them. */
+  resolve?: boolean;
   /** The scheduled task that woke the round. */
   task?: string;
 }
 
+/** The plan at `path`: one that cannot be read, is no JSON, or is not
+ * shaped as a plan is the plan's to fix (`plan_invalid`). */
+function readPlan(path: string): Required<ReplyPlan> {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (err) {
+    // Not there, or not a file: the write of the plan failed.
+    throw new AutofixPrRefusal(
+      'plan_invalid',
+      `the reply plan cannot be read: ${(err as Error).message}`,
+    );
+  }
+  try {
+    return parsePlan(JSON.parse(text));
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      throw new AutofixPrRefusal(
+        'plan_invalid',
+        `the reply plan is not JSON: ${err.message}`,
+      );
+    }
+    if (err instanceof TypeError) {
+      throw new AutofixPrRefusal('plan_invalid', err.message);
+    }
+    throw err;
+  }
+}
+
 export function runReply(args: ReplyArgs): ReplyOutcome {
-  const plan = parsePlan(JSON.parse(readFileSync(args.planPath, 'utf8')));
+  const plan = readPlan(args.planPath);
   const paths = autofixPrPaths(resolveWatchRoot(args.pr), args.pr);
   return withWatchLock(paths, args.pr, () => replyLocked(args, plan, paths));
 }
@@ -349,8 +591,20 @@ function replyLocked(
   // The option the watch was started with holds for its rounds, whatever
   // a round's turn remembers of it; a `--once` round has options of its own.
   if (args.post && args.task !== undefined && state.watch?.reply === false) {
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'plan_invalid',
       `PR #${args.pr}'s watch was started with --no-reply: run reply with --no-post.`,
+    );
+  }
+  const allowResolve = args.resolve !== false;
+  if (
+    allowResolve &&
+    args.task !== undefined &&
+    state.watch?.resolve === false
+  ) {
+    throw new AutofixPrRefusal(
+      'plan_invalid',
+      `PR #${args.pr}'s watch was started with --no-resolve: run reply with --no-resolve.`,
     );
   }
   setGhHost(state.host);
@@ -360,7 +614,8 @@ function replyLocked(
   // rather than fail the replies to the rest.
   const { pr } = fetchPrData(state, roundReplyCheck(state, false));
   if (pr.state !== 'OPEN') {
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'pr_closed',
       `PR #${args.pr} is ${pr.state.toLowerCase()}; nothing is posted on it.`,
     );
   }
@@ -453,14 +708,16 @@ function replyLocked(
     }
     const thread = offer.threads.get(reply.replyTo);
     if (!thread) {
-      throw new Error(
+      throw new AutofixPrRefusal(
+        'plan_invalid',
         `thread ${reply.replyTo} has no new comment from a trusted author on PR #${args.pr}; ` +
           `autofix replies only to the threads snapshot reports.`,
       );
     }
     const foreign = open.filter((id) => !thread.has(id));
     if (foreign.length > 0) {
-      throw new Error(
+      throw new AutofixPrRefusal(
+        'plan_invalid',
         `replies to thread ${reply.replyTo} name comments outside it or not actionable: ${foreign.join(', ')}`,
       );
     }
@@ -469,7 +726,8 @@ function replyLocked(
   const otherHandled = [...(plan.summary?.handled ?? []), ...plan.handled];
   for (const id of otherHandled) {
     if (done.has(id) || offer.comments.has(id)) continue;
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'plan_invalid',
       offer.untrusted.has(id)
         ? `${id} is from an author autofix does not act on; it is listed, never handled.`
         : `${id} is not a new comment from a trusted author on PR #${args.pr}.`,
@@ -481,11 +739,8 @@ function replyLocked(
   const knownChecks = new Set(state.handledChecks ?? []);
   // The round of a background fix claimed its snapshot under another
   // name, and no round prepared one since.
-  const roundChecks = snapshotChecks(
-    isRegularFile(paths.snapshotPath)
-      ? paths.snapshotPath
-      : fixSnapshotPath(paths, args.pr),
-  );
+  const roundSnap = roundSnapshot(roundSnapshotPath(paths, args.pr));
+  const roundChecks = roundSnap.checks;
   const held = heldKeys(pr, state);
   const currentChecks: string[] = [];
   let ignoredChecks = 0;
@@ -493,7 +748,8 @@ function replyLocked(
     // Not a key at all — a gate key, a check name — would otherwise pass for
     // one of another head and be dropped while the round counts it handled.
     if (keyHead(key) === null) {
-      throw new Error(
+      throw new AutofixPrRefusal(
+        'plan_invalid',
         `${key} is not the \`key\` of a ci_failed event (<check>@<head>@<attempt>).`,
       );
     }
@@ -504,7 +760,8 @@ function replyLocked(
     if (knownChecks.has(key)) continue;
     if (!offer.checks.has(key)) {
       if (!roundChecks.has(key)) {
-        throw new Error(
+        throw new AutofixPrRefusal(
+          'plan_invalid',
           `${key} is not a failure snapshot reports on the PR head; pass the \`key\` of a ci_failed event.`,
         );
       }
@@ -537,7 +794,11 @@ function replyLocked(
     ...(state.needsHuman ?? []),
     ...freshNeedsHuman.map((text) => ({ sha: head, at: now, text })),
   ].slice(-MAX_NEEDS_HUMAN);
-  if (needsHuman.length > 0) record({ needsHuman });
+  if (freshNeedsHuman.length > 0)
+    record({
+      needsHuman,
+      activity: appendActivity(state.activity, 'needsHuman'),
+    });
 
   // What this plan asks to report, against what a summary that reached the PR
   // already reported on this head. Deliberately not `freshNeedsHuman`: the
@@ -563,6 +824,8 @@ function replyLocked(
     handledChecks: 0,
     ignoredChecks,
     adopted,
+    resolvedThreads: [],
+    resolveSkipped: [],
   };
   const addHandled = (ids: string[]) => {
     const fresh = [...new Set(ids)].filter((id) => !done.has(id));
@@ -699,6 +962,170 @@ function replyLocked(
       ? { handledConflictSha: head }
       : {}),
   });
+
+  // Fail-closed thread resolution: only after replies and handled state are
+  // persisted, only when this round actually pushed the current head (tied to
+  // the round's snapshot `roundId` and invalidated on external `sync`), and
+  // only after re-reading the candidate thread and its parent PR state/head
+  // in one atomic GraphQL response immediately before resolving. Never calls
+  // unresolve.
+  const resolveCandidates = plan.replies.filter(
+    (reply) => reply.resolve === true,
+  );
+  if (resolveCandidates.length > 0) {
+    const pushedThisRound =
+      state.pushedShas.includes(head) &&
+      roundSnap.headSha !== null &&
+      roundSnap.headSha !== head &&
+      roundSnap.roundId !== null &&
+      state.lastPush?.sha === head &&
+      state.lastPush?.snapshotRoundId === roundSnap.roundId;
+    const globalSkip: ResolveSkipReason | null = !args.post
+      ? 'no_post'
+      : !allowResolve
+        ? 'disabled'
+        : !pushedThisRound
+          ? 'not_pushed'
+          : null;
+    if (globalSkip) {
+      for (const reply of resolveCandidates) {
+        outcome.resolveSkipped.push({
+          replyTo: reply.replyTo,
+          reason: globalSkip,
+        });
+      }
+    } else {
+      const expectedRepo = `${state.owner}/${state.repo}`.toLowerCase();
+      for (const reply of resolveCandidates) {
+        const initialThread = pr.reviewThreads.nodes.find(
+          (t) => t.root.nodes[0]?.databaseId === reply.replyTo,
+        );
+        if (!initialThread || !initialThread.id) {
+          outcome.resolveSkipped.push({
+            replyTo: reply.replyTo,
+            reason: 'thread_not_found',
+          });
+          continue;
+        }
+        // Retry at most once on a transient mutation transport error, always
+        // re-running `fetchLiveThread` and every live guard before attempting
+        // the mutation again.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const liveResult = fetchLiveThread(initialThread.id);
+          if (!liveResult.ok) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'recheck_failed',
+            });
+            break;
+          }
+          const live = liveResult.thread;
+          if (
+            !live ||
+            live.id !== initialThread.id ||
+            live.pullRequest.number !== args.pr ||
+            live.pullRequest.repository?.nameWithOwner?.toLowerCase() !==
+              expectedRepo ||
+            live.root?.nodes?.[0]?.databaseId !== reply.replyTo
+          ) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'thread_not_found',
+            });
+            break;
+          }
+          if (live.pullRequest.state !== 'OPEN') {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'pr_not_open',
+            });
+            break;
+          }
+          if (live.pullRequest.headRefOid !== head) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'head_mismatch',
+            });
+            break;
+          }
+          if (live.isResolved) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'already_resolved',
+            });
+            break;
+          }
+          if (live.comments.pageInfo.hasPreviousPage) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'incomplete_history',
+            });
+            break;
+          }
+          const replyBodyHash = bodyHash(reply.body);
+          const replied = live.comments.nodes.some(
+            (node) =>
+              isOwnReply(node, state.viewer) &&
+              bodyHash(node.body) === replyBodyHash,
+          );
+          if (!replied || !reply.handled.every((id) => done.has(id))) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'not_replied',
+            });
+            break;
+          }
+          const liveThreadNode: PrData['reviewThreads']['nodes'][number] = {
+            id: live.id,
+            isResolved: live.isResolved,
+            isOutdated: initialThread.isOutdated,
+            path: initialThread.path,
+            line: initialThread.line,
+            root: live.root,
+            comments: live.comments,
+          };
+          const singleThreadPr: PrData = {
+            ...pr,
+            state: live.pullRequest.state,
+            headRefOid: live.pullRequest.headRefOid,
+            author: live.pullRequest.author,
+            reviewThreads: {
+              pageInfo: { hasNextPage: false },
+              nodes: [liveThreadNode],
+            },
+            reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+            comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+          };
+          const freshOffer = actionable(buildSnapshot(singleThreadPr, state));
+          const threadOpen = freshOffer.threads.get(reply.replyTo);
+          if (threadOpen && [...threadOpen].some((id) => !done.has(id))) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'new_comment_in_thread',
+            });
+            break;
+          }
+          const resolved = resolveReviewThread(live.id);
+          if (resolved.resolved) {
+            outcome.resolvedThreads.push(live.id);
+            break;
+          }
+          if (
+            resolved.reason === 'request_failed' &&
+            resolved.transient === true &&
+            attempt === 0
+          ) {
+            continue;
+          }
+          outcome.resolveSkipped.push({
+            replyTo: reply.replyTo,
+            reason: resolved.reason,
+          });
+          break;
+        }
+      }
+    }
+  }
   return outcome;
 }
 
@@ -724,6 +1151,12 @@ export const replyCommand: CommandModule = {
         describe:
           'Post the replies and the summary; --no-post only records what was handled',
       })
+      .option('resolve', {
+        type: 'boolean',
+        default: true,
+        describe:
+          'Resolve review threads marked fixed in the plan; --no-resolve leaves them open',
+      })
       .option('task', TASK_OPTION),
   handler: (argv) => {
     writeStdoutLine(
@@ -732,6 +1165,7 @@ export const replyCommand: CommandModule = {
           pr: Number(argv['pr']),
           planPath: String(argv['plan']),
           post: Boolean(argv['post']),
+          resolve: Boolean(argv['resolve']),
           task: taskArg(argv),
         }),
       ),

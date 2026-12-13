@@ -2,14 +2,22 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DurableCronTask } from './cronTasksFile.js';
+import type {
+  CronTaskDeletionObservation,
+  DurableCronTask,
+} from './cronTasksFile.js';
 import {
   addCronTask,
   annotateCronRunSession,
   appendCronRun,
+  cronTaskDeliveryFields,
   cronTaskSessionDeletionId,
+  cronTaskLegacyDeletionId,
   generateCronTaskId,
   getCronFilePath,
+  getCronTaskDeliveries,
+  isCronTaskDeletionObservationIntact,
+  MAX_SCHEDULED_TASK_DELIVERIES,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   MAX_TASK_RUNS,
   readCronTasks,
@@ -113,6 +121,33 @@ describe('cronTasksFile', () => {
     });
   });
 
+  describe('deletion guard ids', () => {
+    it('does not collide ordinary, owner, session or tagged guards', () => {
+      const composite = JSON.stringify(['session-a', 'shared']);
+      const ids = [
+        'ordinary',
+        composite,
+        'session:session-a',
+        'legacy:"ordinary"',
+      ];
+      const guards = [
+        composite,
+        cronTaskSessionDeletionId('session-a'),
+        ...ids.map(cronTaskLegacyDeletionId),
+      ];
+
+      expect(new Set(guards).size).toBe(guards.length);
+      expect(guards).toHaveLength(6);
+      expect(cronTaskLegacyDeletionId('ordinary')).toBe('ordinary');
+      expect(cronTaskLegacyDeletionId(composite)).toBe(
+        `legacy:${JSON.stringify(composite)}`,
+      );
+      expect(cronTaskLegacyDeletionId('legacy:"ordinary"')).toBe(
+        'legacy:' + JSON.stringify('legacy:"ordinary"'),
+      );
+    });
+  });
+
   describe('readCronTasks', () => {
     const seedTask = (fields: object) =>
       seedTasksFile(tmpDir, JSON.stringify([{ ...makeTask(), ...fields }]));
@@ -126,6 +161,18 @@ describe('cronTasksFile', () => {
 
     it('returns [] when file does not exist', async () => {
       expect(await readCronTasks(tmpDir)).toEqual([]);
+    });
+
+    it.each([42, null])('rejects a non-string runId: %j', async (runId) => {
+      await seedTask({ runs: [{ at: 1, runId }] });
+      await expectInvalidEntry();
+    });
+
+    it('accepts a string runId', async () => {
+      await seedTask({ runs: [{ at: 1, runId: 'natural-run' }] });
+      expect((await readCronTasks(tmpDir))[0]?.runs?.[0]?.runId).toBe(
+        'natural-run',
+      );
     });
 
     // A file that exists but doesn't parse must throw, not read as an
@@ -203,6 +250,87 @@ describe('cronTasksFile', () => {
       },
     ])('rejects malformed delivery metadata %#', async (delivery) => {
       await seedTask({ delivery });
+      await expectInvalidEntry();
+    });
+
+    const configuredChannel = (channelName: string) => ({
+      kind: 'channel' as const,
+      target: { channelName, type: 'chat' as const, id: 'default' },
+    });
+    const feishu = configuredChannel('feishu-project');
+    const dingtalk = configuredChannel('dingtalk');
+    const replacement = configuredChannel('feishu-team');
+
+    it.each([
+      { destinations: [], stored: {} },
+      { destinations: [feishu], stored: { delivery: feishu } },
+      {
+        destinations: [feishu, dingtalk],
+        stored: { deliveries: [feishu, dingtalk] },
+      },
+    ])(
+      'round-trips the canonical destination fields %#',
+      async ({ destinations, stored }) => {
+        const fields = cronTaskDeliveryFields(destinations);
+        expect(fields).toEqual(stored);
+        const task = makeTask(fields);
+        await writeCronTasks(tmpDir, [task]);
+        const [loaded] = await readCronTasks(tmpDir);
+        expect(loaded).toEqual(task);
+        expect(getCronTaskDeliveries(loaded!)).toEqual(destinations);
+      },
+    );
+
+    it.each([
+      { edit: { delivery: replacement }, expected: { delivery: replacement } },
+      {
+        edit: { sessionMode: 'per_run' as const, groupId: 'team' },
+        expected: { sessionMode: 'per_run' as const, groupId: 'team' },
+      },
+    ])(
+      'recovers a single-destination daemon edit %#',
+      async ({ edit, expected }) => {
+        const unrelated = makeTask({ id: 'unrelated' });
+        const edited = makeTask({ deliveries: [feishu, dingtalk], ...edit });
+        await writeCronTasks(tmpDir, [edited, unrelated]);
+
+        const recovered = [makeTask(expected), unrelated];
+        expect(await readCronTasks(tmpDir)).toEqual(recovered);
+
+        const added = makeTask({ id: 'added' });
+        await addCronTask(tmpDir, added);
+        const raw = await fs.readFile(getCronFilePath(tmpDir), 'utf8');
+        expect(JSON.parse(raw)).toEqual([...recovered, added]);
+      },
+    );
+
+    it.each([
+      { deliveries: 'dingtalk' },
+      { deliveries: [] },
+      { deliveries: [feishu] },
+      { delivery: feishu, deliveries: [feishu, feishu] },
+      { delivery: {}, deliveries: [feishu, dingtalk] },
+      { sessionMode: 'per_run', deliveries: [feishu, feishu] },
+      {
+        deliveries: [
+          feishu,
+          { ...feishu, target: { ...feishu.target, id: 'other' } },
+        ],
+      },
+      {
+        deliveries: [
+          feishu,
+          { ...dingtalk, target: { ...dingtalk.target, id: '' } },
+        ],
+      },
+      {
+        deliveries: Array.from(
+          { length: MAX_SCHEDULED_TASK_DELIVERIES + 1 },
+          (_, i) => configuredChannel(String(i)),
+        ),
+      },
+    ])('rejects invalid stored delivery collections %#', async (fields) => {
+      await seedTask(fields);
       await expectInvalidEntry();
     });
 
@@ -522,6 +650,17 @@ describe('cronTasksFile', () => {
       expect(tasks[1]!.id).toBe('second');
     });
 
+    it('rejects an id collision without duplicating the existing task', async () => {
+      await addCronTask(tmpDir, makeTask({ id: 'shared-id' }));
+
+      await expect(
+        addCronTask(tmpDir, makeTask({ id: 'shared-id', prompt: 'other' })),
+      ).rejects.toThrow('scheduled task id already exists: shared-id');
+      const tasks = await readCronTasks(tmpDir);
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]!.prompt).toBe('echo hello');
+    });
+
     it('creates file when none exists', async () => {
       await addCronTask(tmpDir, makeTask());
       expect(await readCronTasks(tmpDir)).toHaveLength(1);
@@ -600,7 +739,10 @@ describe('cronTasksFile', () => {
   describe('updateCronTasks', () => {
     type DeletionState = {
       version: number;
+      incarnation: string;
       watermark: number;
+      evictedThrough: number;
+      historyLost: boolean;
       entries: Array<[string, number]>;
     };
     const statePath = () => `${getCronFilePath(tmpDir)}.deletions`;
@@ -630,6 +772,10 @@ describe('cronTasksFile', () => {
 
       expect(await removeCronTasks(tmpDir, ['newest'])).toBe(0);
       let state = await readState();
+      expect(state.version).toBe(3);
+      expect(state.incarnation).toBe('v2');
+      expect(state.evictedThrough).toBe(1);
+      expect(state.historyLost).toBe(false);
       expect(state.entries).toHaveLength(10_000);
       expect(state.entries.at(-1)).toEqual(['newest', 2]);
       expect(state.entries.some(([id]) => id === 'old-0')).toBe(false);
@@ -639,6 +785,7 @@ describe('cronTasksFile', () => {
       expect(state.entries).toHaveLength(10_000);
       expect(state.entries.at(-1)).toEqual(['old-0', 3]);
       expect(state.watermark).toBe(3);
+      expect(state.evictedThrough).toBe(1);
     });
 
     it('rebuilds a corrupt deletion sidecar instead of failing the update', async () => {
@@ -663,10 +810,131 @@ describe('cronTasksFile', () => {
 
       expect(await readCronTasks(tmpDir)).toEqual([]);
       expect(await readState()).toEqual({
-        version: 2,
+        version: 3,
+        incarnation: expect.any(String),
         watermark: 1,
+        evictedThrough: 0,
+        historyLost: true,
         entries: [['task-1', 1]],
       });
+    });
+
+    it('treats lost deletion history from corrupt rebuild, eviction, or sidecar removal as changed while keeping intact controls valid', async () => {
+      const observe = async (ids: string[]) => {
+        let observation: CronTaskDeletionObservation | undefined;
+        await updateCronTasks(tmpDir, (tasks) => tasks, {
+          observeDeletionIds: ids,
+          onDeletionGenerations: (generations, history) => {
+            observation = { generations, history };
+          },
+        });
+        return observation;
+      };
+
+      await writeIds('target', 'other');
+      const atEnoent = await observe(['target']);
+      expect(atEnoent?.history).toEqual({
+        incarnation: null,
+        watermark: 0,
+        evictedThrough: 0,
+        historyLost: false,
+      });
+
+      // Intact no-delete and unrelated-delete controls stay valid.
+      expect(
+        isCronTaskDeletionObservationIntact(
+          atEnoent,
+          await observe(['target']),
+          ['target'],
+        ),
+      ).toBe(true);
+      await updateCronTasks(tmpDir, (tasks) => tasks, {
+        deletionIds: ['other'],
+      });
+      const afterUnrelated = await observe(['target']);
+      expect(
+        isCronTaskDeletionObservationIntact(atEnoent, afterUnrelated, [
+          'target',
+        ]),
+      ).toBe(true);
+
+      // Corrupt rebuild after deleting target rejects both ENOENT and pre-rebuild observations.
+      await updateCronTasks(tmpDir, (tasks) => tasks, {
+        deletionIds: ['target'],
+      });
+      await seedFile(statePath(), '{corrupt');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await updateCronTasks(tmpDir, (tasks) => tasks, {
+          deletionIds: ['unrelated-after-corrupt'],
+        });
+      } finally {
+        warn.mockRestore();
+      }
+      const afterRebuild = await observe(['target']);
+      expect(afterRebuild?.generations.get('target')).toBe(0);
+      expect(
+        isCronTaskDeletionObservationIntact(atEnoent, afterRebuild, ['target']),
+      ).toBe(false);
+      expect(
+        isCronTaskDeletionObservationIntact(afterUnrelated, afterRebuild, [
+          'target',
+        ]),
+      ).toBe(false);
+
+      // New observations taken after rebuild still allow intact unrelated deletes.
+      await updateCronTasks(tmpDir, (tasks) => tasks, {
+        deletionIds: ['unrelated-2'],
+      });
+      const afterPostRebuildUnrelated = await observe(['target']);
+      expect(
+        isCronTaskDeletionObservationIntact(
+          afterRebuild,
+          afterPostRebuildUnrelated,
+          ['target'],
+        ),
+      ).toBe(true);
+
+      // Evicting target past the 10,000-entry cap rejects pre-eviction observations.
+      await updateCronTasks(tmpDir, (tasks) => tasks, {
+        deletionIds: ['target'],
+      });
+      await updateCronTasks(tmpDir, (tasks) => tasks, {
+        deletionIds: Array.from({ length: 10_000 }, (_, i) => `evict-${i}`),
+      });
+      const afterEviction = await observe(['target']);
+      expect(afterEviction?.generations.get('target')).toBe(0);
+      expect(
+        isCronTaskDeletionObservationIntact(
+          afterPostRebuildUnrelated,
+          afterEviction,
+          ['target'],
+        ),
+      ).toBe(false);
+
+      // An observation taken after eviction still allows a newer unrelated delete.
+      await updateCronTasks(tmpDir, (tasks) => tasks, {
+        deletionIds: ['unrelated-after-eviction'],
+      });
+      const afterPostEvictionUnrelated = await observe(['target']);
+      expect(
+        isCronTaskDeletionObservationIntact(
+          afterEviction,
+          afterPostEvictionUnrelated,
+          ['target'],
+        ),
+      ).toBe(true);
+
+      // Removing the sidecar file invalidates any prior non-ENOENT observation.
+      await fs.rm(statePath(), { force: true });
+      const afterSidecarRemoved = await observe(['target']);
+      expect(
+        isCronTaskDeletionObservationIntact(
+          afterPostEvictionUnrelated,
+          afterSidecarRemoved,
+          ['target'],
+        ),
+      ).toBe(false);
     });
 
     it('skips the deletion observation when the sidecar is unreadable', async () => {

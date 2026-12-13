@@ -9,7 +9,6 @@ import { createWriteStream, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   escapeXml,
-  SessionService,
   stripTerminalControlSequences,
   type SessionListItem,
 } from '@qwen-code/qwen-code-core';
@@ -44,15 +43,20 @@ import type {
   LiveSessionLocator,
 } from './types.js';
 import { buildRealtimeStartupContext } from './realtime-startup-context.js';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type { LiveProviderCredential } from './provider-credentials.js';
 import {
   isCompatibleLiveSessionSource,
   LIVE_SESSION_SOURCE_PREFIX,
-} from '../../runtime/live-session-source.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { getErrorMessage } from '../../utils/errors.js';
 
-export { LIVE_SESSION_SOURCE_PREFIX } from '../../runtime/live-session-source.js';
+export { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 
 const MAX_COORDINATOR_REQUEST_CHARS = 32_000;
 const MAX_COORDINATOR_RESULT_CHARS = 48_000;
@@ -411,7 +415,7 @@ function workerIdFromEvent(event: BridgeEvent): string | undefined {
   const rawOutput = update['rawOutput'];
   if (typeof rawOutput !== 'string') return undefined;
   const match =
-    /^\[🧵 ([A-Za-z0-9._:-]{1,8})\]\(qwen-session:\/\/([A-Za-z0-9._:-]{1,128})\) (?:started|completed(?: \(stopReason: [A-Za-z0-9._:-]{1,64}\))?)$/.exec(
+    /^\[([A-Za-z0-9._:-]{1,8})\]\(qwen-session:\/\/([A-Za-z0-9._:-]{1,128})\) (?:started|completed(?: \(stopReason: [A-Za-z0-9._:-]{1,64}\))?)$/.exec(
       rawOutput,
     );
   if (!match?.[1] || !match[2] || match[1] !== match[2].slice(0, 8)) {
@@ -769,9 +773,9 @@ export class LiveSessionCoordinator {
   private async findRecentCompatibleSession(
     runtime: WorkspaceRuntime,
   ): Promise<SessionListItem | undefined> {
-    const service = new SessionService(runtime.workspaceCwd);
-    let cursor: number | undefined;
-    const seenCursors = new Set<number>();
+    const service = createWorkspaceRuntimeSessionService(runtime);
+    let cursor: number | string | undefined;
+    const seenCursors = new Set<number | string>();
     while (true) {
       const page = await service.listSessions({
         size: SESSION_SCAN_SIZE,
@@ -1089,6 +1093,24 @@ export class LiveSessionCoordinator {
           undefined,
         );
       },
+      onUsage: ({ usage, durationMs }) => {
+        const runtime = context.runtime;
+        const sessionId = context.coordinator?.sessionId;
+        const model = context.credential?.realtimeModel;
+        if (!runtime || !sessionId || !model) return;
+        runtime.bridge
+          .recordSessionModelUsage(sessionId, {
+            model,
+            source: 'live',
+            ...usage,
+            durationMs,
+          })
+          .catch((error: unknown) =>
+            diagnostic('usage_record_failed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+      },
       onResponseDone: ({ responseId, inputItemId, status }) => {
         if (!this.isCurrentSocket(context, generation)) return;
         if (diagnosticResponseId !== responseId) {
@@ -1363,12 +1385,13 @@ export class LiveSessionCoordinator {
         error: 'Live Voice could not persist the final transcript.',
       };
     }
-    if (!this.isActive(context)) return;
-    if (discardPendingInput) {
-      this.invalidateRealtime(context);
-      realtime?.close({ discardPendingInput: true });
+    if (this.isActive(context)) {
+      if (discardPendingInput) {
+        this.invalidateRealtime(context);
+        realtime?.close({ discardPendingInput: true });
+      }
+      await this.closeContext(context);
     }
-    await this.closeContext(context);
     if (!this.isActive(context) && !context.finishStop) return;
     if (context.stopDrainTimer) clearTimeout(context.stopDrainTimer);
     context.stopDrainTimer = undefined;
@@ -1382,19 +1405,24 @@ export class LiveSessionCoordinator {
     error: string,
     discardPendingInput: boolean,
   ): void {
-    if (!this.isActive(context) || !context.finishStop) return;
+    if (!context.finishStop) return;
     context.stopDrainTimer = undefined;
-    if (discardPendingInput) {
-      const realtime = context.realtime;
-      this.invalidateRealtime(context);
-      realtime?.close({ discardPendingInput: true });
+    if (this.isActive(context)) {
+      if (discardPendingInput) {
+        const realtime = context.realtime;
+        this.invalidateRealtime(context);
+        realtime?.close({ discardPendingInput: true });
+      }
+      if (context.runtime && context.coordinator) {
+        void context.runtime.bridge
+          .setSessionLiveConversationActive(
+            context.coordinator.sessionId,
+            false,
+          )
+          .catch(() => undefined);
+      }
+      this.closeContextNow(context);
     }
-    if (context.runtime && context.coordinator) {
-      void context.runtime.bridge
-        .setSessionLiveConversationActive(context.coordinator.sessionId, false)
-        .catch(() => undefined);
-    }
-    this.closeContextNow(context);
     const finish = context.finishStop;
     context.finishStop = undefined;
     finish({ error });
@@ -1763,8 +1791,8 @@ export class LiveSessionCoordinator {
     if (!sessionClosed) return;
     if (removeFreshTranscript) {
       try {
-        const transcriptRemoved = await new SessionService(
-          runtime.workspaceCwd,
+        const transcriptRemoved = await createWorkspaceRuntimeSessionService(
+          runtime,
         ).removeSession(session.sessionId);
         if (transcriptRemoved) bridge.markSessionCatalogChanged();
       } catch {
@@ -1792,6 +1820,13 @@ export class LiveSessionCoordinator {
     const runtime = context.runtime;
     if (!runtime) throw new Error('Conversation workspace is unavailable.');
     const bridge = runtime.bridge;
+    const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+      bridge,
+      locator.sessionId,
+    );
+    if (!this.isActive(context) || context.stopping) {
+      throw new DOMException('Live call ended.', 'AbortError');
+    }
     const promptId = randomUUID();
     const lastEventId = bridge.getSessionLastEventId(locator.sessionId);
     const turnAbort = new AbortController();
@@ -1871,22 +1906,28 @@ export class LiveSessionCoordinator {
     })();
     try {
       try {
-        const turn = bridge.sendPrompt(
+        const turn = withPrimedTranscriptTailUuid(
+          bridge,
           locator.sessionId,
-          {
-            sessionId: locator.sessionId,
-            prompt: [{ type: 'text', text: prompt }],
-          },
-          signal,
-          {
-            promptId,
-            modelPrompt,
-            deadlineMs: this.turnTimeoutMs,
-            onPromptAdmitted: () => {
-              context.coordinatorPromptAdmitted = true;
-              onPromptAdmitted?.();
-            },
-          },
+          primedTailUuid,
+          () =>
+            bridge.sendPrompt(
+              locator.sessionId,
+              {
+                sessionId: locator.sessionId,
+                prompt: [{ type: 'text', text: prompt }],
+              },
+              signal,
+              {
+                promptId,
+                modelPrompt,
+                deadlineMs: this.turnTimeoutMs,
+                onPromptAdmitted: () => {
+                  context.coordinatorPromptAdmitted = true;
+                  onPromptAdmitted?.();
+                },
+              },
+            ),
         );
         await turn;
         await collect;
@@ -2031,9 +2072,10 @@ export class LiveSessionCoordinator {
     }
     context.pendingWorkerIds.add(sessionId);
     try {
-      const parentSessionId = await new SessionService(
-        runtime.workspaceCwd,
-      ).readParentSessionId(sessionId);
+      const parentSessionId =
+        await createWorkspaceRuntimeSessionService(runtime).readParentSessionId(
+          sessionId,
+        );
       if (
         !this.isActive(context) ||
         context.coordinator?.sessionId !== coordinatorId ||

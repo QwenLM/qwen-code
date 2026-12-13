@@ -1,6 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import {
+  ListErrorRetry,
+  ListLoadMore,
+} from '../../sidebar-core/AsyncListFeedback';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -82,13 +86,27 @@ export function ManagedArchivedSessions({
     () => onSessionsChange(page.sessions),
     [onSessionsChange, page.sessions],
   );
+  // Hold the host callback in a ref: it is commonly an inline arrow whose
+  // identity changes on every host render, and re-running on that identity
+  // would emit a fresh status object forever (render → emit → render).
+  const statusChange = useRef(onStatusChange);
   useEffect(() => {
-    onStatusChange?.({
-      count: page.sessions.length,
-      loading: page.loading,
-      error: Boolean(page.error),
+    statusChange.current = onStatusChange;
+  }, [onStatusChange]);
+  const statusCount = page.sessions.length;
+  const statusLoading = page.loading;
+  const statusError = Boolean(page.error);
+  // Presence, not identity: a host may supply the callback only after the
+  // list has settled (a props update or `shell.update`), and the ref alone
+  // would never deliver the current status to it.
+  const hasStatusChange = onStatusChange !== undefined;
+  useEffect(() => {
+    statusChange.current?.({
+      count: statusCount,
+      loading: statusLoading,
+      error: statusError,
     });
-  }, [onStatusChange, page.sessions.length, page.loading, page.error]);
+  }, [statusCount, statusLoading, statusError, hasStatusChange]);
 
   return (
     <div data-managed-archived-sessions>
@@ -98,7 +116,7 @@ export function ManagedArchivedSessions({
             variant={
               active && sessionId === session.sessionId ? 'secondary' : 'ghost'
             }
-            className="h-auto min-w-0 flex-1 justify-start py-2 text-left"
+            className="h-auto min-w-0 flex-1 justify-start py-2 text-start"
             aria-current={
               active && sessionId === session.sessionId ? 'page' : undefined
             }
@@ -115,25 +133,20 @@ export function ManagedArchivedSessions({
       ))}
       {page.loading && <p role="status">{t('managed.loading')}</p>}
       {page.error && (
-        <div>
-          <p role="alert">{page.error}</p>
-          <Button
-            variant="ghost"
-            onClick={() => setAttempt((value) => value + 1)}
-          >
-            {t('managed.retry')}
-          </Button>
-        </div>
+        <ListErrorRetry
+          error={page.error}
+          retryLabel={t('managed.retry')}
+          onRetry={() => setAttempt((value) => value + 1)}
+        />
       )}
       {page.nextCursor && !page.error && (
-        <Button
-          variant="ghost"
-          disabled={page.loading}
-          aria-label={`${t('managed.more')} ${t('sidebar.archivedTitle')}`}
+        <ListLoadMore
+          ghost
+          label={t('managed.more')}
+          ariaLabel={`${t('managed.more')} ${t('sidebar.archivedTitle')}`}
+          loading={page.loading}
           onClick={() => setCursor(page.nextCursor)}
-        >
-          {t('managed.more')}
-        </Button>
+        />
       )}
     </div>
   );

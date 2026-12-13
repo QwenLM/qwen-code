@@ -6,9 +6,9 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -44,7 +44,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -74,6 +73,7 @@ import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.camel;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -107,6 +107,10 @@ import static org.awaitility.Awaitility.await;
  * handed-over one is never answered "not sent". FG9e cuts the sender's
  * and a recipient's public or WebShell stream mid-relay and resumes
  * each from its cursor: no gap, no duplicate, the ledger frame for frame.
+ * The same letter's `cursor-expired-resync` case advances the replay
+ * floor through projected coverage: a cursor below it gets one
+ * `agent.session.resync_required` frame on both surfaces, the JSON route
+ * answers `409 cursor_expired`, and the floor itself remains readable.
  * FG9b refuses one journal write of the pass at the store (a test-only
  * trigger): the sender's outbound, the lead's receipt, the copy-back.
  * The Session that met it latches its writes, so only a cold Harness
@@ -118,6 +122,7 @@ import static org.awaitility.Awaitility.await;
 class HostedSessionRelayFaultGatesIT {
     private static final String TOKEN = "fg9-fixture";
     private static final String DIGEST = "sha256:" + "b".repeat(64);
+    private static final String RESYNC = "agent.session.resync_required";
     /** The store client's bounded uncertain-error retry of one commit:
      * `ManagedSessionStoreHttpClient.appendTransaction`'s commit loop
      * (`packages/core/src/managed-runtime/http-managed-session-store.ts`),
@@ -159,7 +164,6 @@ class HostedSessionRelayFaultGatesIT {
     private HostedSessionRelayForwardingProxy storeProxy;
     private HostedSessionRelayForwardingProxy publicProxy;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private Path casesRoot;
 
@@ -237,7 +241,8 @@ class HostedSessionRelayFaultGatesIT {
     @Timeout(600)
     void fg9eRelayStreamsStayContinuousAcrossAbortAndResumeOnMySql()
             throws Exception {
-        runLetter("fg9e", List.of("public-resume", "webshell-resume"));
+        runLetter("fg9e", List.of("public-resume", "webshell-resume",
+                "cursor-expired-resync"));
     }
 
     @Test
@@ -287,6 +292,7 @@ class HostedSessionRelayFaultGatesIT {
                     case "cancel-during-handover" -> cancelDuringHandover();
                     case "public-resume" -> streamResume("public");
                     case "webshell-resume" -> streamResume("webshell");
+                    case "cursor-expired-resync" -> cursorExpiredResync();
                     case "outbound-commit-refused" -> outboundCommitRefused();
                     case "receipt-commit-refused" -> receiptCommitRefused();
                     case "answered-commit-refused" -> answeredCommitRefused();
@@ -504,9 +510,8 @@ class HostedSessionRelayFaultGatesIT {
             relay.countDown();
         }
         settleAndCheckDelivered(lead);
-        // The relay discovers only planned, accepting and unknown entries:
-        // one withdrawn before its first claim never enters the ledger,
-        // however many scans ran since the release.
+        // A cancelled command is discoverable through an existing open ledger row.
+        // This one was withdrawn before its first claim, so it has no row to reconcile.
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND"
                         + " delivery_id = ?",
@@ -680,6 +685,85 @@ class HostedSessionRelayFaultGatesIT {
                 .as("alice's answer after the relay, once").hasSize(1);
     }
 
+    // -------------------------------------------- case: FG9e-resync
+
+    /**
+     * A cursor below the Session stream's replay floor is not replayed
+     * partially. Both surfaces answer with one `resync_required` frame
+     * naming the floor and the snapshot through which the client must
+     * reload, and the frame has no event id for a reconnect to anchor on;
+     * the plain JSON route answers the same window as `409
+     * cursor_expired`, while the floor itself stays a readable cursor.
+     */
+    private void cursorExpiredResync() throws Exception {
+        String lead = newTeam("expiredresync", "bob");
+        awaitLeadSettled(lead);
+        ManagedAgentStore store = spring.getBean(ManagedAgentStore.class);
+        AtomicReference<ReplayWindow> advanced = new AtomicReference<>();
+        waiting().atMost(Duration.ofSeconds(120))
+                .pollInterval(Duration.ofMillis(250)).untilAsserted(() -> {
+                    ReplayWindow current = store.findReplayWindow(tenant,
+                            lead);
+                    // The floor only advances through projected message
+                    // coverage; the lead's settled Turn must be covered
+                    // before the advance can move past its events. An
+                    // assertion, not an early return: Awaitility treats a
+                    // lambda that returns without failing as satisfied.
+                    assertThat(current.snapshotThroughSequence())
+                            .as("message projection covers the lead's Turn")
+                            .isGreaterThanOrEqualTo(1L);
+                    ReplayWindow moved = store.advanceReplayFloor(tenant,
+                            lead, Long.MAX_VALUE);
+                    assertThat(moved.floorSequence()).isGreaterThan(0L);
+                    advanced.set(moved);
+                });
+        ReplayWindow window = advanced.get();
+        assertThat(window).as("the replay floor advanced").isNotNull();
+        assertThat(window.floorSequence())
+                .isLessThanOrEqualTo(window.snapshotThroughSequence());
+
+        JsonNode expired = request("GET", eventsPath(lead) + "?after=0",
+                null, null, 409);
+        JsonNode error = expired.path("error");
+        assertThat(error.path("code").asText()).isEqualTo("cursor_expired");
+        assertThat(error.path("replay_floor_sequence").asLong())
+                .isEqualTo(window.floorSequence());
+        assertThat(error.path("snapshot_through_sequence").asLong())
+                .isGreaterThanOrEqualTo(window.floorSequence());
+        assertThat(request("GET", eventsPath(lead) + "?after="
+                + window.floorSequence(), null, null, 200)
+                .path("error").isMissingNode())
+                .as("the floor is a readable cursor").isTrue();
+
+        for (String surface : List.of("public", "webshell")) {
+            Observer stale = new Observer(surface, lead, 0);
+            JsonNode frame = stale.awaitResync();
+            assertThat(stale.frames).as("%s: no partial replay", surface)
+                    .isEmpty();
+            assertThat(frame.has("sequence"))
+                    .as("%s: the resync frame has no reconnect anchor",
+                            surface).isFalse();
+            assertThat(frame.path("type").asText()).isEqualTo(RESYNC);
+            assertThat(frame.path("action").asText())
+                    .isEqualTo("reload_snapshot");
+            if ("public".equals(surface)) {
+                assertThat(frame.path("session_id").asText())
+                        .isEqualTo(lead);
+                assertThat(frame.path("replay_floor_sequence").asLong())
+                        .isEqualTo(window.floorSequence());
+                assertThat(frame.path("snapshot_through_sequence").asLong())
+                        .isGreaterThanOrEqualTo(window.floorSequence());
+            } else {
+                assertThat(frame.path("sessionId").asText()).isEqualTo(lead);
+                assertThat(frame.path("replayFloorSequence").asLong())
+                        .isEqualTo(window.floorSequence());
+                assertThat(frame.path("snapshotThroughSequence").asLong())
+                        .isGreaterThanOrEqualTo(window.floorSequence());
+            }
+            stale.abort();
+        }
+    }
+
     // --------------------------------------------------- case: FG9b-1
 
     /** alice's outbound commit is refused at the store: nothing of the
@@ -697,10 +781,21 @@ class HostedSessionRelayFaultGatesIT {
         long mark = harnessLogMark();
         refuse(name, "INSERT", "NEW.session_id = '" + alice
                 + "' AND NEW.domain = 'session_command'");
+        // The Harness can report its local block before SIGKILL. Once Java
+        // accepts that marker, its read-only park intentionally skips takeover.
+        // Hold the marker at the wire so this case cuts before that acknowledgement.
+        String park = "outbound-recovery-block";
+        storeProxy.arm(HostedSessionRelayForwardingProxy.Rule.swallow(
+                (method, path, body) -> "POST".equals(method)
+                        && path.endsWith("/sessions/" + alice + "/events:ingest")
+                        && body.contains("\"end\":\"recovery_blocked\""), park));
         openSend();
         awaitRefusals(name);
         awaitHarnessLog(mark, "is recovery blocked: "
                 + "ManagedSessionAppendUnsettledError");
+        waiting().atMost(Duration.ofSeconds(30))
+                .pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
+                        assertThat(countOps(storeProxy, "swallowing " + park)).isEqualTo(1));
         String turn = onlyTurn(alice);
         // Unsettled, not answered: no entry, no ledger row, no answer, and
         // the Turn stays open rather than settling over its call.
@@ -708,8 +803,10 @@ class HostedSessionRelayFaultGatesIT {
         assertThat(deliveryRows()).isZero();
         assertThat(sendAnswers(alice)).isEmpty();
         assertThat(turnStatus(alice, turn)).isEqualTo("RUNNING");
-        dropRefusals();
-        restartHarness(alice);
+        restartHarness(alice, () -> {
+            dropRefusals();
+            storeProxy.release(park);
+        });
         awaitTurnStatus(alice, turn, "COMPLETED");
         assertThat(sendAnswers(alice)).containsExactly(
                 "The leader did not take the command before the wait ended;"
@@ -895,6 +992,7 @@ class HostedSessionRelayFaultGatesIT {
         } finally {
             relay.countDown();
         }
+        awaitMsgcMinted(lead, 1);
         releases.get("bob").countDown();
         awaitCommandConsumed(lead, "alice");
         assertSingleCommandChain(lead, "alice");
@@ -1091,10 +1189,9 @@ class HostedSessionRelayFaultGatesIT {
     /** The receipt's reply document on the lead, via its replyRef. */
     private JsonNode receiptReply(String lead, String member) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT CAST(res.inline_bytes AS CHAR) AS body,"
-                        + " r.session_scope_key AS scope FROM"
+                "SELECT CAST(res.inline_bytes AS CHAR) AS body FROM"
                         + " ma_session_record r JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = 'session_command'"
@@ -1106,12 +1203,11 @@ class HostedSessionRelayFaultGatesIT {
         JsonNode receipt = body(rows.get(0));
         String replyRef = receipt.required("replyRef")
                 .required("resourceId").asText();
-        String scope = rows.get(0).get("scope").toString();
         List<Map<String, Object>> resources = jdbc.queryForList(
                 "SELECT CAST(inline_bytes AS CHAR) AS body"
                         + " FROM ma_resource WHERE tenant_id = ? AND"
-                        + " session_scope_key = ? AND resource_id = ?",
-                tenant, scope, replyRef);
+                        + " session_id = ? AND resource_id = ?",
+                tenant, lead, replyRef);
         assertThat(resources).as("replyRef resource").hasSize(1);
         return body(resources.get(0));
     }
@@ -1157,7 +1253,7 @@ class HostedSessionRelayFaultGatesIT {
         List<Map<String, Object>> records = jdbc.queryForList(
                 "SELECT CAST(res.inline_bytes AS CHAR) AS body FROM"
                         + " ma_session_record r JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = ? ORDER BY r.record_id,"
@@ -1202,7 +1298,7 @@ class HostedSessionRelayFaultGatesIT {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT CAST(res.inline_bytes AS CHAR) AS body FROM"
                         + " ma_session_record r JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = 'child_run' AND r.record_id = ?"
@@ -1250,7 +1346,7 @@ class HostedSessionRelayFaultGatesIT {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT CAST(res.inline_bytes AS CHAR) AS body FROM"
                         + " ma_session_record r JOIN ma_resource res ON"
-                        + " res.session_scope_key = r.session_scope_key"
+                        + " res.tenant_id = r.tenant_id AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.session_id = ?"
                         + " AND r.domain = 'child_run' AND r.record_id = ?"
@@ -1335,12 +1431,34 @@ class HostedSessionRelayFaultGatesIT {
     private long cancelRouteMillis(String session) throws IOException {
         Matcher route = Pattern.compile("route=POST /session/"
                 + Pattern.quote(session) + "/cancel .*durationMs=(\\d+)")
-                .matcher(Files.readString(harnessLog));
+                .matcher("");
         long longest = -1;
-        while (route.find()) {
-            longest = Math.max(longest, Long.parseLong(route.group(1)));
+        for (Path log : harnessRequestLogs()) {
+            route.reset(Files.readString(log));
+            while (route.find()) {
+                longest = Math.max(longest, Long.parseLong(route.group(1)));
+            }
         }
         return longest;
+    }
+
+    /** A routine access log record stays in the daemon log file while that
+     * sink is healthy, and a second daemon instance falls back to a
+     * per-run log, so the record can be in either place — or on stderr. */
+    private List<Path> harnessRequestLogs() throws IOException {
+        List<Path> logs = new ArrayList<>();
+        Path daemon = temporary.resolve("runtime").resolve("debug")
+                .resolve("daemon");
+        if (Files.isDirectory(daemon)) {
+            try (Stream<Path> files = Files.walk(daemon)) {
+                files.filter(Files::isRegularFile)
+                        .filter(path -> path.getFileName().toString()
+                                .equals("daemon.log"))
+                        .forEach(logs::add);
+            }
+        }
+        logs.add(harnessLog);
+        return logs;
     }
 
     private static String eventsPath(String session) {
@@ -1403,10 +1521,10 @@ class HostedSessionRelayFaultGatesIT {
                         + " CAST(turn_id AS CHAR) AS turn_id,"
                         + " CAST(item_id AS CHAR) AS item_id,"
                         + " CAST(content_part_id AS CHAR) AS content_part_id,"
-                        + " event_type, gmt_create, data_json, terminal"
+                        + " event_type, gmt_create, data_json, is_terminal"
                         + " FROM ma_public_event WHERE tenant_id = ? AND"
                         + " session_id = ? AND stream_kind = 'SESSION' AND"
-                        + " stream_id = X'' ORDER BY sequence_id",
+                        + " stream_id = '' ORDER BY sequence_id",
                 tenant, session);
     }
 
@@ -1429,7 +1547,7 @@ class HostedSessionRelayFaultGatesIT {
         fields.put("type", row.get("event_type"));
         fields.put("created_at", web ? created : created / 1000);
         fields.put("data", json.readTree(row.get("data_json").toString()));
-        Object terminal = row.get("terminal");
+        Object terminal = row.get("is_terminal");
         fields.put("terminal", terminal instanceof Boolean flag ? flag
                 : ((Number) terminal).intValue() != 0);
         ObjectNode node = json.createObjectNode();
@@ -1448,7 +1566,7 @@ class HostedSessionRelayFaultGatesIT {
                                 "SELECT COUNT(*) FROM ma_public_event"
                                         + " WHERE tenant_id = ? AND"
                                         + " session_id = ? AND turn_id = ?"
-                                        + " AND terminal",
+                                        + " AND is_terminal",
                                 Integer.class, tenant, session, turn))
                                 .isEqualTo(1));
     }
@@ -1472,10 +1590,12 @@ class HostedSessionRelayFaultGatesIT {
     /**
      * One client of a Session's public or WebShell event stream. It owns
      * its HttpClient, so {@link #abort} cuts the connection mid-stream the
-     * way a lost client does; {@link #frames} is everything it read.
+     * way a lost client does; {@link #frames} is the replayed events it
+     * read and {@link #resyncs} the resync frames, normally none or one.
      */
     private final class Observer {
         private final List<JsonNode> frames = new CopyOnWriteArrayList<>();
+        private final List<JsonNode> resyncs = new CopyOnWriteArrayList<>();
         private final AtomicReference<Throwable> failure =
                 new AtomicReference<>();
         private final HttpClient client = HttpClient.newBuilder()
@@ -1535,14 +1655,27 @@ class HostedSessionRelayFaultGatesIT {
                                 .append(line.substring(5).stripLeading());
                     } else if (line.isEmpty() && data.length() > 0) {
                         JsonNode frame = json.readTree(data.toString());
-                        if (!frame.path("sequence").asText().equals(id)
-                                || !frame.path("type").asText()
-                                        .equals(event)) {
-                            throw new IllegalStateException("SSE id/event "
-                                    + id + "/" + event + " do not name "
-                                    + frame);
+                        if (RESYNC.equals(event)) {
+                            // The resync frame carries no id on purpose:
+                            // a reconnect must not move past the events the
+                            // client still lacks, it reloads the Snapshot.
+                            if (id != null || !frame.path("type").asText()
+                                    .equals(event)) {
+                                throw new IllegalStateException("SSE id/event "
+                                        + id + "/" + event + " do not name "
+                                        + frame);
+                            }
+                            resyncs.add(frame);
+                        } else {
+                            if (!frame.path("sequence").asText().equals(id)
+                                    || !frame.path("type").asText()
+                                            .equals(event)) {
+                                throw new IllegalStateException("SSE id/event "
+                                        + id + "/" + event + " do not name "
+                                        + frame);
+                            }
+                            frames.add(frame);
                         }
-                        frames.add(frame);
                         id = null;
                         event = null;
                         data.setLength(0);
@@ -1559,6 +1692,23 @@ class HostedSessionRelayFaultGatesIT {
             return frames.isEmpty() ? 0
                     : frames.get(frames.size() - 1).path("sequence")
                             .asLong();
+        }
+
+        /** The one resync frame an expired cursor earns, once it arrived
+         * and the server closed the stream. */
+        JsonNode awaitResync() {
+            waiting().atMost(Duration.ofSeconds(30))
+                    .pollInterval(Duration.ofMillis(100)).untilAsserted(() -> {
+                        assertThat(failure.get()).isNull();
+                        assertThat(resyncs).as("%s resync frame", surface)
+                                .isNotEmpty();
+                        assertThat(reader.isAlive())
+                                .as("%s resync stream closed", surface)
+                                .isFalse();
+                    });
+            assertThat(resyncs).as("%s resync frames", surface)
+                    .hasSize(1);
+            return resyncs.getFirst();
         }
 
         /** Every event the ledger holds now has reached this client. */
@@ -1859,16 +2009,11 @@ class HostedSessionRelayFaultGatesIT {
         // FG9d's lost cancel reply: only the client's own request passes it.
         publicProxy = HostedSessionRelayForwardingProxy.start("public",
                 casesRoot.resolve("public-proxy.log"));
-        // Reserve the Harness port while the other fixture listeners bind.
-        try (ServerSocket reservation = new ServerSocket(0)) {
-            harnessPort = reservation.getLocalPort();
-            startSpring(cli, node, caseCount, letter);
-            port = spring.getWebServer().getPort();
-            brokerPort = spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri()
-                    .getPort();
-            storeProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
-            publicProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
-        }
+        startSpring(cli, node, caseCount, letter);
+        port = spring.getWebServer().getPort();
+        brokerPort = port;
+        storeProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
+        publicProxy.forwardTo(URI.create("http://127.0.0.1:" + port));
         startHarness();
     }
 
@@ -1929,16 +2074,15 @@ class HostedSessionRelayFaultGatesIT {
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url="
                         + storeProxy.baseUrl(),
+                "--qwen.managed-agent.session-store.binding-key="
+                        + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.session-store.writer-lease-duration=15s",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                "--qwen.managed-agent.harness.base-url="
-                        + "http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=0",
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.durable-local-process=false",
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -1962,6 +2106,12 @@ class HostedSessionRelayFaultGatesIT {
             // 30 s window; a short heartbeat is that write.
             arguments.add(
                     "--qwen.managed-agent.events.heartbeat-interval=2s");
+            // `cursor-expired-resync` advances the floor itself and then
+            // asserts that exact value. The flag is false by default; pin
+            // it so a future default flip cannot move the floor underneath
+            // the assertions.
+            arguments.add(
+                    "--qwen.managed-agent.events.replay-floor-enabled=false");
         }
         for (int i = 0; i < caseCount; i++) {
             arguments.add("--qwen.managed-agent.runtime-broker.workspace-mounts["
@@ -1999,10 +2149,10 @@ class HostedSessionRelayFaultGatesIT {
                         Map.of("openai", List.of(Map.of("id", "fg9-fixture",
                                 "envKey", "OPENAI_API_KEY", "baseUrl",
                                 modelUrl))))));
+        Path healthFile = home.resolve("hosted-harness-health.json");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web",
+                "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("harness-decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
                         + brokerPort,
@@ -2020,10 +2170,14 @@ class HostedSessionRelayFaultGatesIT {
                 "USERPROFILE", home.toString(),
                 "QWEN_HOME", config.toString(),
                 "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                 "OPENAI_API_KEY", "fake-local-key",
                 "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
+                "http://127.0.0.1:" + port);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -2034,26 +2188,8 @@ class HostedSessionRelayFaultGatesIT {
                     temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            if (!harness.isAlive()) {
-                throw new IllegalStateException(
-                        "Hosted Harness exited: "
-                                + Files.readString(harnessLog));
-            }
-            int status;
-            try {
-                HttpResponse<String> ready = http.send(
-                        HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                                + harnessPort + "/health"))
-                                .header("authorization", "Bearer " + TOKEN)
-                                .build(),
-                        HttpResponse.BodyHandlers.ofString());
-                status = ready.statusCode();
-            } catch (IOException ignored) {
-                status = -1;
-            }
-            assertThat(status).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     /** #13746 F2: the member's task on the lead names the member's child

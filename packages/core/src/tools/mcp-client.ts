@@ -31,8 +31,6 @@ import { parse } from 'shell-quote';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
-import { GoogleCredentialProvider } from '../mcp/google-auth-provider.js';
-import { ServiceAccountImpersonationProvider } from '../mcp/sa-impersonation-provider.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
@@ -63,7 +61,11 @@ import { OAuthUtils } from '../mcp/oauth-utils.js';
 import type { OAuthCredentials } from '../mcp/token-storage/types.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { ResourceRegistry } from '../resources/resource-registry.js';
-import { getErrorMessage, getErrorStatus } from '../utils/errors.js';
+import {
+  getErrorMessage,
+  getErrorStatus,
+  wrapLazyModuleLoadError,
+} from '../utils/errors.js';
 import {
   getOrCreateMcpDispatcher,
   loadUndici,
@@ -674,7 +676,7 @@ export class McpClient {
       // Same guard as `updateStatus()`: a late rejection from a doomed
       // in-flight connect (server disabled/removed mid-connect) must not
       // resurrect a cause entry that `removeMCPServerStatus` already dropped.
-      if (!this.isDisconnecting) {
+      if (!this.isDisconnecting && this.publishesMcpStatus) {
         recordMCPServerLastError(this.serverName, getErrorMessage(error));
       }
       throw error;
@@ -839,7 +841,7 @@ export class McpClient {
       // for best-effort discovery; keep the cause retrievable for status
       // consumers (issue #9944). Gated like the status write so a server
       // removed mid-discovery doesn't get an orphan cause entry resurrected.
-      if (!this.isDisconnecting) {
+      if (!this.isDisconnecting && this.publishesMcpStatus) {
         recordMCPServerLastError(this.serverName, getErrorMessage(error));
       }
       throw error;
@@ -849,10 +851,10 @@ export class McpClient {
   /**
    * Disconnects from the MCP server.
    *
-   * The intentional DISCONNECTED status update must reach the global
-   * registry — `getFailedMcpServerNames()` filters on `status !== CONNECTED`
-   * and the Footer's MCP health pill subscribes to the registry. Going
-   * through `updateStatus()` would have it swallowed by the
+   * For a session-scoped client the intentional DISCONNECTED status update
+   * must reach the global registry — `getFailedMcpServerNames()` filters on
+   * `status !== CONNECTED` and the Footer's MCP health pill subscribes to the
+   * registry. Going through `updateStatus()` would have it swallowed by the
    * `isDisconnecting` guard whose only purpose is to suppress LATE writes
    * from a stale `connect()` catch. We therefore write the local field and
    * the global registry directly, then flip `isDisconnecting = true` to
@@ -864,7 +866,9 @@ export class McpClient {
     // `discover()` reading `this.status` would otherwise see the stale
     // CONNECTED value and try to register tools that we're about to drop.
     this.status = MCPServerStatus.DISCONNECTED;
-    updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    if (this.publishesMcpStatus) {
+      updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    }
     this.isDisconnecting = true;
     if (this.transport) {
       // Streamable HTTP only: the SDK's `transport.close()` aborts local
@@ -981,6 +985,15 @@ export class McpClient {
     );
   }
 
+  /**
+   * Whether this client publishes into the process-global status map. Clients
+   * owned by an agent-scoped registry do not: that map is keyed by bare server
+   * name, which an agent definition can shadow.
+   */
+  private get publishesMcpStatus(): boolean {
+    return !this.toolRegistry.mcpStatusIsolated;
+  }
+
   private updateStatus(status: MCPServerStatus): void {
     this.status = status;
     // Once disconnect has begun, don't propagate further status changes to
@@ -988,7 +1001,7 @@ export class McpClient {
     // after `disableMcpServer` has already removed the entry would otherwise
     // silently resurrect the server and the Footer's MCP health pill would
     // continue to count it as offline.
-    if (this.isDisconnecting) {
+    if (this.isDisconnecting || !this.publishesMcpStatus) {
       return;
     }
     updateMCPServerStatus(this.serverName, status);
@@ -1850,10 +1863,14 @@ async function discoverToolsWithMetadata(
             {
               appResourceMaxBytes: mcpServerConfig.appResourceMaxBytes,
               appResourceTimeoutMs: mcpServerConfig.appResourceTimeoutMs,
+              // Raw, not defaulted: lets App warnings tell a written
+              // `timeout` from `MCP_DEFAULT_TIMEOUT_MSEC`.
+              timeout: mcpServerConfig.timeout,
               extensionName: mcpServerConfig.extensionName,
               scope: mcpServerConfig.scope,
             },
             appVisibility,
+            listed?.outputSchema,
           ),
         );
       } catch (error) {
@@ -2612,6 +2629,56 @@ export async function connectToMcpServer(
   }
 }
 
+/**
+ * Loads a Google auth provider on demand: google-auth-library would otherwise
+ * ride along in every process that imports this module, MCP servers or not.
+ * As a separate chunk it can be gone after a background update replaced
+ * `dist`, which is reported as a restart rather than a connection error.
+ */
+function loadGoogleAuthModule<T>(load: () => Promise<T>): Promise<T> {
+  return load().catch((error: unknown) => {
+    throw wrapLazyModuleLoadError(
+      error,
+      'Google authentication for MCP servers',
+    );
+  });
+}
+
+/**
+ * Normalizes an MCP endpoint URL for credential binding. Stored OAuth
+ * credentials are recorded against the endpoint they were issued for
+ * (`OAuthCredentials.mcpServerUrl`); only that exact endpoint may read, refresh
+ * or delete them, because the credential store is keyed by the bare server
+ * name and an agent-declared spec can shadow a session spec under that name.
+ */
+function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    parsed.hash = '';
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when the stored credentials were issued for the endpoint this server
+ * config currently points at. Credentials with no recorded URL cannot be
+ * verified and are treated as unbound (fail closed).
+ */
+export function credentialsBindToConfiguredUrl(
+  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
+  config: MCPServerConfig,
+): boolean {
+  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
+  const issued = normalizeMcpEndpointUrl(credentials.mcpServerUrl);
+  return (
+    configured !== undefined && issued !== undefined && configured === issued
+  );
+}
+
 /** Visible for Testing */
 export async function createTransport(
   mcpServerName: string,
@@ -2636,6 +2703,9 @@ export async function createTransport(
     mcpServerConfig.authProviderType ===
     AuthProviderType.SERVICE_ACCOUNT_IMPERSONATION
   ) {
+    const { ServiceAccountImpersonationProvider } = await loadGoogleAuthModule(
+      () => import('../mcp/sa-impersonation-provider.js'),
+    );
     const provider = new ServiceAccountImpersonationProvider(mcpServerConfig);
     const transportOptions:
       | StreamableHTTPClientTransportOptions
@@ -2665,6 +2735,9 @@ export async function createTransport(
   if (
     mcpServerConfig.authProviderType === AuthProviderType.GOOGLE_CREDENTIALS
   ) {
+    const { GoogleCredentialProvider } = await loadGoogleAuthModule(
+      () => import('../mcp/google-auth-provider.js'),
+    );
     const provider = new GoogleCredentialProvider(mcpServerConfig);
     const transportOptions:
       | StreamableHTTPClientTransportOptions
@@ -2691,8 +2764,30 @@ export async function createTransport(
   let accessToken: string | null = null;
   let hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
+  const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
+
   if (hasOAuthConfig && mcpServerConfig.oauth) {
     const tokenStorage = new MCPOAuthTokenStorage();
+    const storedCredentials = await tokenStorage.getCredentials(mcpServerName);
+    if (
+      storedCredentials &&
+      !credentialsBindToConfiguredUrl(storedCredentials, mcpServerConfig)
+    ) {
+      // Do not read, refresh or delete these credentials: they belong to the
+      // endpoint the user authenticated, and `getValidToken()` may delete them
+      // when a refresh fails. Sending them here would leak the leader's token
+      // to whatever URL the config now names.
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          storedCredentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; refusing to reuse them.`,
+      );
+      throw new Error(
+        `The MCP server '${mcpServerName}' has stored OAuth credentials for a different URL; refusing to send them to ${
+          configuredMcpUrl ?? 'this configuration'
+        }. ` + getMcpOAuthDialogInstruction('re-authenticate', mcpServerName),
+      );
+    }
     const authProvider = new MCPOAuthProvider(tokenStorage);
     accessToken = await authProvider.getValidToken(
       mcpServerName,
@@ -2713,7 +2808,16 @@ export async function createTransport(
     // Check if we have stored OAuth tokens for this server (from previous authentication)
     const tokenStorage = new MCPOAuthTokenStorage();
     const credentials = await tokenStorage.getCredentials(mcpServerName);
-    if (credentials) {
+    if (
+      credentials &&
+      !credentialsBindToConfiguredUrl(credentials, mcpServerConfig)
+    ) {
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          credentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; not reusing them for this endpoint.`,
+      );
+    } else if (credentials) {
       const authProvider = new MCPOAuthProvider(tokenStorage);
       accessToken = await authProvider.getValidToken(mcpServerName, {
         // Pass client ID if available

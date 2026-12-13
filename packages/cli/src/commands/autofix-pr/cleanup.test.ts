@@ -52,6 +52,7 @@ vi.mock('./worktree.js', async (importOriginal) => {
 });
 
 import { runCleanup } from './cleanup.js';
+import { runStatus } from './status.js';
 import {
   autofixPrPaths,
   historyPath,
@@ -261,6 +262,72 @@ describe('runCleanup (real git)', () => {
     }
   });
 
+  // Another checkout has the watch's branch (a `sync --discard` that could
+  // not switch back answers so, and the skill then stops the watch): git
+  // refuses to delete the branch, so nothing goes, --force or not, and the
+  // watch ends until that checkout lets the branch go.
+  describe('a branch another checkout has', () => {
+    let holder: string;
+    beforeEach(() => {
+      run(paths.worktreePath, 'switch', '-q', '-c', 'fix/ci');
+      holder = join(repo, 'other-wt');
+      run(repo, 'worktree', 'add', '-q', holder, paths.branch);
+    });
+    afterEach(() => rmSync(holder, { recursive: true, force: true }));
+
+    it.each([false, true])(
+      'keeps all three and ends the watch (force: %s)',
+      (force) => {
+        runCleanup(7, force);
+        expect(existsSync(paths.worktreePath)).toBe(true);
+        expect(branchExists()).toBe(true);
+        expect(readState(paths.statePath)?.ended).toEqual({
+          at: expect.any(String),
+          reason: `${paths.branch} is checked out in ${holder}`,
+        });
+        expect(lastReport()).toEqual({
+          removed: false,
+          worktreePath: paths.worktreePath,
+          heldBy: holder,
+          reason: expect.stringMatching(
+            /^kept because qwen-autofix\/pr-7 is checked out in .*other-wt\. Switch that checkout to another branch or remove it \(`git -C '.*' worktree remove '.*other-wt'`\); then run `qwen autofix-pr cleanup 7` again$/,
+          ),
+        });
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'removes all three once the command it gave has freed the branch',
+      () => {
+        runCleanup(7, false);
+        const [, command] =
+          /`(git -C [^`]+)`/.exec(String(lastReport()['reason'])) ?? [];
+        execFileSync('sh', ['-c', command!], { cwd: tmpdir(), stdio: 'pipe' });
+        runCleanup(7, false);
+        expect(lastReport()).toMatchObject({ removed: true });
+        expect(existsSync(paths.worktreePath)).toBe(false);
+        expect(existsSync(paths.statePath)).toBe(false);
+        expect(branchExists()).toBe(false);
+      },
+    );
+
+    it('keeps the branch and the state when the worktree was deleted by hand', () => {
+      rmSync(paths.worktreePath, { recursive: true, force: true });
+      runCleanup(7, false);
+      expect(existsSync(paths.statePath)).toBe(true);
+      expect(branchExists()).toBe(true);
+      expect(lastReport()).toMatchObject({ removed: false, heldBy: holder });
+    });
+  });
+
+  it("removes a watch whose own worktree, deleted by hand, is git's only holder of the branch", () => {
+    rmSync(paths.worktreePath, { recursive: true, force: true });
+    runCleanup(7, true);
+    expect(lastReport()).toMatchObject({ removed: true });
+    expect(existsSync(paths.statePath)).toBe(false);
+    expect(branchExists()).toBe(false);
+  });
+
   it('keeps everything when the worktree has uncommitted changes', () => {
     writeFileSync(join(paths.worktreePath, 'wip.txt'), 'wip');
     runCleanup(7, false);
@@ -272,10 +339,16 @@ describe('runCleanup (real git)', () => {
     });
   });
 
-  it('ends the watch it keeps, so resume does not start it again over the kept work', () => {
+  it('ends the watch it keeps, preserving restart settings apart from the ended task id', () => {
     writeState(paths.statePath, {
       ...readState(paths.statePath)!,
-      watch: { every: 2, reply: true, instructions: '' },
+      watch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+        task: 'feedc0ffee12',
+      },
     });
     writeFileSync(join(paths.worktreePath, 'wip.txt'), 'wip');
     writeFileSync(paths.checkedPath, '');
@@ -283,6 +356,13 @@ describe('runCleanup (real git)', () => {
     expect(lastReport()).toMatchObject({ removed: false });
     const kept = readState(paths.statePath)!;
     expect(kept.watch).toBeUndefined();
+    expect(kept.lastWatch).toEqual({
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    });
+    expect('task' in (kept.lastWatch ?? {})).toBe(false);
     // No check of its gate looks recent: the gate answers watch_ended now.
     expect(existsSync(paths.checkedPath)).toBe(false);
     // The rounds' helpers refuse it until a start resumes it.
@@ -291,6 +371,64 @@ describe('runCleanup (real git)', () => {
       reason: expect.stringMatching(/uncommitted changes/),
     });
     expect(kept.lastKnownHeadSha).toBe(headSha);
+
+    expect(kept.activity?.events).toMatchObject([{ kind: 'stopped' }]);
+    // A second cleanup on the already-ended watch keeps lastWatch intact.
+    runCleanup(7, false);
+    expect(readState(paths.statePath)?.activity).toEqual(kept.activity);
+    expect(readState(paths.statePath)!.lastWatch).toEqual({
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    });
+  });
+
+  it('preserves restart settings when another worktree holds the PR branch so status exposes them for restart', () => {
+    run(paths.worktreePath, 'switch', '-q', '-c', 'fix/ci');
+    const holder = join(repo, 'other-wt');
+    run(repo, 'worktree', 'add', '-q', holder, paths.branch);
+    writeState(paths.statePath, {
+      ...readState(paths.statePath)!,
+      watch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+        task: 'feedc0ffee12',
+      },
+    });
+    try {
+      runCleanup(7, false);
+      expect(lastReport()).toMatchObject({ removed: false, heldBy: holder });
+      const kept = readState(paths.statePath)!;
+      expect(kept.watch).toBeUndefined();
+      expect(kept.ended).toEqual({
+        at: expect.any(String),
+        reason: `${paths.branch} is checked out in ${holder}`,
+      });
+      expect(kept.lastWatch).toEqual({
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+      });
+      // Real `status` output on the cleanup-ended state carries watch: null,
+      // ended, and lastWatch so restart commands preserve every user setting.
+      expect(runStatus({ pr: 7, work: false }).watches[0]).toMatchObject({
+        pr: 7,
+        watch: null,
+        ended: kept.ended,
+        lastWatch: {
+          every: 10,
+          reply: false,
+          resolve: false,
+          instructions: 'keep the API',
+        },
+      });
+    } finally {
+      rmSync(holder, { recursive: true, force: true });
+    }
   });
 
   describe('a fix attempt that opens while it runs', () => {
@@ -563,11 +701,31 @@ describe('runCleanup (real git)', () => {
     expect(existsSync(paths.statePath)).toBe(false);
   });
 
-  it('keeps the state file when the branch cannot be deleted', () => {
+  it('keeps the branch and the state of one the clone checkout has', () => {
     rmSync(paths.worktreePath, { recursive: true, force: true });
     run(repo, 'worktree', 'prune');
     run(repo, 'switch', '-q', paths.branch);
-    expect(() => runCleanup(7, false)).toThrow();
+    runCleanup(7, true);
+    expect(branchExists()).toBe(true);
+    expect(existsSync(paths.statePath)).toBe(true);
+    expect(lastReport()).toMatchObject({
+      removed: false,
+      heldBy: repo,
+      reason: expect.stringMatching(
+        /checked out in .*\. Switch that checkout to another branch; then run/,
+      ),
+    });
+  });
+
+  it('keeps the state file when the branch cannot be deleted', () => {
+    rmSync(paths.worktreePath, { recursive: true, force: true });
+    run(repo, 'worktree', 'prune');
+    // A lock git left on the ref stops the delete.
+    writeFileSync(
+      run(repo, 'rev-parse', '--git-path', `refs/heads/${paths.branch}.lock`),
+      '',
+    );
+    expect(() => runCleanup(7, false)).toThrow(/branch -D/);
     expect(branchExists()).toBe(true);
     expect(existsSync(paths.statePath)).toBe(true);
   });
@@ -754,6 +912,41 @@ describe('runCleanup (real git)', () => {
       expect(existsSync(paths.lockPath)).toBe(false);
       expect(existsSync(`${paths.lockPath}.break`)).toBe(false);
       expect(existsSync(paths.gatePath)).toBe(false);
+      expect(run(repo, 'symbolic-ref', 'HEAD')).toBe('refs/heads/main');
+    });
+
+    it('refuses a prNumber-mismatched state without --force, and --force removes only the argument PR files leaving the other PR intact', () => {
+      makeInPlace();
+      const base = readState(paths.statePath)!;
+      // Live PR #99 watch with its own ref, lock, and state.
+      const paths99 = autofixPrPaths(repo, 99);
+      writeState(paths99.statePath, {
+        ...base,
+        prNumber: 99,
+      });
+      run(repo, 'update-ref', paths99.headRef, headSha);
+      writeFileSync(paths99.lockPath, 'lock99');
+      // PR #7's own gate cursor and private ref, plus a corrupted state claiming prNumber: 99.
+      writeFileSync(paths.gatePath, JSON.stringify({ version: 1 }));
+      run(repo, 'update-ref', paths.headRef, headSha);
+      writeState(paths.statePath, {
+        ...base,
+        prNumber: 99,
+      });
+
+      expect(() => runCleanup(7, false)).toThrow(
+        /records PR #99.*cleanup 7 --force/,
+      );
+      expect(existsSync(paths.statePath)).toBe(true);
+
+      // --force removes only PR #7's watch files and ref; PR #99 is untouched, and PR #7's gate stays.
+      runCleanup(7, true);
+      expect(existsSync(paths.statePath)).toBe(false);
+      expect(existsSync(paths.gatePath)).toBe(true);
+      expect(run(repo, 'for-each-ref', paths.headRef)).toBe('');
+      expect(existsSync(paths99.statePath)).toBe(true);
+      expect(existsSync(paths99.lockPath)).toBe(true);
+      expect(run(repo, 'for-each-ref', paths99.headRef)).not.toBe('');
       expect(run(repo, 'symbolic-ref', 'HEAD')).toBe('refs/heads/main');
     });
   });

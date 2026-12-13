@@ -32,7 +32,7 @@ import {
   type AutofixPrPaths,
   type AutofixPrState,
 } from './state.js';
-import { assertNoFixInFlight } from './fix.js';
+import { assertNoFixInFlight, readSnapshotRoundId } from './fix.js';
 import {
   checkoutHoldsWork,
   hasUncommittedChanges,
@@ -41,6 +41,8 @@ import {
   remoteRef,
   requireWorktree,
 } from './worktree.js';
+import { appendActivity } from './activity.js';
+import { AutofixPrRefusal } from './refusal.js';
 
 /**
  * Pre-push hooks may run a test suite; the 2-minute git default is short.
@@ -215,11 +217,22 @@ function pushRef(
   }
 }
 
-export function runPush(prNumber: number, task?: string): PushOutcome {
+const SNAPSHOT_ROUND_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+export function runPush(
+  prNumber: number,
+  task?: string,
+  snapshotRound?: string,
+): PushOutcome {
+  if (snapshotRound !== undefined && !SNAPSHOT_ROUND_RE.test(snapshotRound)) {
+    throw new TypeError(
+      `--snapshot-round must be a valid round id; got ${JSON.stringify(snapshotRound)}.`,
+    );
+  }
   const root = resolveWatchRoot(prNumber);
   const paths = autofixPrPaths(root, prNumber);
   return withWatchLock(paths, prNumber, () =>
-    pushLocked(paths, prNumber, root, task),
+    pushLocked(paths, prNumber, root, task, snapshotRound),
   );
 }
 
@@ -228,6 +241,7 @@ function pushLocked(
   prNumber: number,
   root: string,
   task: string | undefined,
+  snapshotRound: string | undefined,
 ): PushOutcome {
   const state = requireState(paths.statePath, prNumber);
   assertWatching(state, task);
@@ -235,6 +249,18 @@ function pushLocked(
   // An in-place watch works in the checkout the state names, not the
   // worktree path the PR number alone derives.
   paths = statePaths(root, state);
+  // Require the caller to pass the `roundId` from the snapshot that supplied
+  // this round's work, and verify it still matches the active snapshot on disk
+  // before any network call or `git push` (which may pause in a pre-push hook).
+  // If omitted or already replaced by a newer snapshot, withhold `lastPush` so
+  // neither round can mis-authorize review thread resolution.
+  const diskSnapshotRoundId = readSnapshotRoundId(paths, prNumber);
+  const authorizedSnapshotRoundId =
+    snapshotRound !== undefined &&
+    diskSnapshotRoundId !== null &&
+    diskSnapshotRoundId === snapshotRound
+      ? snapshotRound
+      : null;
   const worktree = paths.worktreePath;
   requireWorktree(
     paths,
@@ -251,7 +277,8 @@ function pushLocked(
       ? (checkoutHoldsWork(worktree) ?? true)
       : hasUncommittedChanges(worktree);
   if (dirty) {
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'worktree_dirty',
       `${worktree} has uncommitted changes; commit them, or discard what should not be pushed, before pushing.`,
     );
   }
@@ -342,16 +369,22 @@ function pushLocked(
       };
     }
     const detail = (result.stderr || result.stdout).trim().split('\n');
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'push_failed',
       `git push to ${state.headRefName} failed:\n${detail.slice(-20).join('\n')}`,
     );
   }
 
+  const { lastPush: _prevPush, ...baseState } = current;
   writeState(paths.statePath, {
-    ...current,
+    ...baseState,
+    activity: appendActivity(current.activity, 'pushed'),
     lastKnownHeadSha: head,
     pushedShas: [...state.pushedShas, head],
     pushCount: pushes + 1,
+    ...(authorizedSnapshotRoundId
+      ? { lastPush: { sha: head, snapshotRoundId: authorizedSnapshotRoundId } }
+      : {}),
   });
   return {
     pushed: true,
@@ -372,8 +405,20 @@ export const pushCommand: CommandModule = {
         demandOption: true,
         describe: 'PR number',
       })
-      .option('task', TASK_OPTION),
+      .option('task', TASK_OPTION)
+      .option('snapshot-round', {
+        type: 'string',
+        requiresArg: true,
+        describe:
+          'Round id from the initiating snapshot; required to authorize review thread resolution',
+      }),
   handler: (argv) => {
-    writeStdoutLine(JSON.stringify(runPush(Number(argv['pr']), taskArg(argv))));
+    const snapshotRound =
+      typeof argv['snapshot-round'] === 'string'
+        ? argv['snapshot-round']
+        : undefined;
+    writeStdoutLine(
+      JSON.stringify(runPush(Number(argv['pr']), taskArg(argv), snapshotRound)),
+    );
   },
 };

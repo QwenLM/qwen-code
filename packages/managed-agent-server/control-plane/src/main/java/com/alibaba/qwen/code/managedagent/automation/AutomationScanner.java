@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.automation;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.session.HarnessConflictCodes;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceRow;
@@ -79,6 +81,12 @@ public class AutomationScanner {
     private final Supplier<Long> clock;
     private final String owner;
     private final Executor executor;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value;
+    }
 
     @Autowired
     public AutomationScanner(AutomationLedgerStore store,
@@ -251,7 +259,9 @@ public class AutomationScanner {
         for (OccurrenceRow firing : store.findFiring(row.tenantId(),
                 row.scheduleId(), now)) {
             try {
-                if (fire(row, firing, owner, fence, now)) {
+                if (fireSpan(row, firing.occurrenceKey(), firing.trigger()).root()
+                        .link(firing.traceContext())
+                        .call(span -> fire(row, firing, owner, fence, now))) {
                     fired++;
                 }
             } catch (RuntimeException error) {
@@ -399,18 +409,34 @@ public class AutomationScanner {
                     AutomationLedgerStore.OUTCOME_SKIPPED, refusal, now);
             return false;
         }
-        Optional<OccurrenceRow> occurrence = record(row, fence, key, slot,
-                trigger, AutomationLedgerStore.OUTCOME_FIRING, null, now);
-        if (occurrence.isEmpty() || !AutomationLedgerStore.OUTCOME_FIRING
-                .equals(occurrence.get().outcome())) {
-            return false;
-        }
-        try {
-            return fire(row, occurrence.get(), owner, fence, now);
-        } catch (RuntimeException error) {
-            defer(row, occurrence.get(), owner, fence, error, now);
-            return false;
-        }
+        // Recorded inside the span, so a re-drive links to this first fire.
+        return fireSpan(row, key, trigger).root().call(span -> {
+            Optional<OccurrenceRow> occurrence = record(row, fence, key, slot,
+                    trigger, AutomationLedgerStore.OUTCOME_FIRING, null, now);
+            if (occurrence.isEmpty() || !AutomationLedgerStore.OUTCOME_FIRING
+                    .equals(occurrence.get().outcome())) {
+                return false;
+            }
+            try {
+                return fire(row, occurrence.get(), owner, fence, now);
+            } catch (RuntimeException error) {
+                span.setError(error.getClass().getSimpleName(), null);
+                defer(row, occurrence.get(), owner, fence, error, now);
+                return false;
+            }
+        });
+    }
+
+    ManagedTracer.SpanBuilder fireSpan(ScheduleRow row, String occurrenceKey,
+            String trigger) {
+        // A manual key holds the caller's Idempotency-Key: name the run instead.
+        return tracer.spanBuilder("managed_agent.automation.fire")
+                .attribute("managed_agent.tenant_id", row.tenantId())
+                .attribute("session.id", row.sessionId())
+                .attribute("managed_agent.schedule_id", row.scheduleId())
+                .attribute("managed_agent.run_id", AutomationLedgerStore
+                        .automationRunId(row.scheduleId(), occurrenceKey))
+                .attribute("managed_agent.trigger", trigger);
     }
 
     /**
@@ -691,15 +717,8 @@ public class AutomationScanner {
     }
 
     static String errorCode(HarnessHttpFailure error) {
-        String body = error.getResponseBody();
-        if (body == null) {
-            return null;
-        }
-        int at = body.indexOf("\"code\":\"");
-        if (at < 0) {
-            return null;
-        }
-        int end = body.indexOf('"', at + 8);
-        return end > at ? body.substring(at + 8, end) : null;
+        String code = error.getErrorCode();
+        return code != null ? code
+                : HarnessConflictCodes.bodyCode(error.getResponseBody());
     }
 }

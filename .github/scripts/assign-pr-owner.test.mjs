@@ -90,6 +90,7 @@ describe('assign-pr-owner: pure routing', () => {
         'packages/core/src/tools/',
         'packages/core/src/utils/',
       ],
+      harness: ['packages/harness/', 'packages/qwen/'],
     };
     const mapped = policy.areas.filter((area) => area.paths?.length);
     for (const area of mapped) {
@@ -736,7 +737,7 @@ describe('assign-pr-owner: workflow invariants', () => {
     assert.match(assignJob.if, /github\.repository == 'QwenLM\/qwen-code'/);
   });
 
-  it('keeps the privileged pull_request_target trigger and never cancels in flight', () => {
+  it('receives privileged PR events through Qwen Triage and never cancels in flight', () => {
     // pull_request_target is the whole safety case: fork PRs get owners
     // while the checkout stays on the trusted base. Flipping it to
     // pull_request makes the token read-only on fork PRs, and the
@@ -745,17 +746,35 @@ describe('assign-pr-owner: workflow invariants', () => {
     // ready_for_review leaves drafts ownerless after they are marked
     // ready, and cancel-in-progress would kill an in-flight assignment
     // mid-write on a synchronize burst.
-    assert.deepEqual(triggers.pull_request_target.types, [
-      'opened',
-      'synchronize',
-      'reopened',
-      'ready_for_review',
-    ]);
+    const triage = parse(
+      readFileSync(
+        join(repoRoot, '.github', 'workflows', 'qwen-triage.yml'),
+        'utf8',
+      ),
+    );
+    const caller = triage.jobs['assign-pr-owner'];
+    const actions = ['opened', 'synchronize', 'reopened', 'ready_for_review'];
+    assert.ok(Object.hasOwn(triggers, 'workflow_call'));
+    assert.equal(triggers.pull_request_target, undefined);
+    assert.equal(caller.uses, './.github/workflows/assign-pr-owner.yml');
+    assert.equal(caller.permissions['pull-requests'], 'write');
+    assert.match(caller.if, /github\.event_name == 'pull_request_target'/);
+    assert.deepEqual(
+      JSON.parse(caller.if.match(/fromJSON\('([^']+)'\)/)?.[1]),
+      actions,
+    );
+    const callerActions = (triage.on ?? triage[true]).pull_request_target.types;
+    for (const action of actions) {
+      assert.ok(
+        callerActions.includes(action),
+        `Qwen Triage receives ${action}`,
+      );
+    }
     assert.equal(
-      doc.concurrency.group,
+      assignJob.concurrency.group,
       'assign-pr-owner-${{ github.event.pull_request.number || inputs.number }}',
     );
-    assert.equal(doc.concurrency['cancel-in-progress'], false);
+    assert.equal(assignJob.concurrency['cancel-in-progress'], false);
   });
 
   it('scopes the write permission to the job and the token to the step', () => {
@@ -787,15 +806,15 @@ describe('assign-pr-owner: workflow invariants', () => {
     );
     assert.match(checkout.with.ref, /pull_request\.base\.sha/);
     assert.equal(checkout.with['persist-credentials'], false);
-    // One cone-mode directory carries everything the run step needs: both
-    // entry scripts (the run step's guard skips without assign-pr-owner.mjs,
-    // and it statically imports assign-issue-owner.mjs), plus
-    // issue-owners.json, which cone mode adds as a direct child of .github/.
+    // All of .github/ carries everything the run step needs: both entry
+    // scripts (the run step's guard skips without assign-pr-owner.mjs, and
+    // it statically imports assign-issue-owner.mjs) plus issue-owners.json.
+    // A narrower pattern relies on cone mode adding the direct children of
+    // .github/, but git sparse-checkout set reuses the mode stored in the
+    // workspace, and non-cone residue from another job drops the owner map.
     // File entries break on a reused ECS workspace — cone mode dies with
-    // "is not a directory" once the index holds them as files — and
-    // non-cone mode leaves core.sparseCheckout behind, so the next full
-    // checkout on that runner comes out sparse.
-    assert.equal(checkout.with['sparse-checkout'], '.github/scripts');
+    // "is not a directory" once the index holds them as files.
+    assert.equal(checkout.with['sparse-checkout'], '.github');
     assert.equal(checkout.with['sparse-checkout-cone-mode'], undefined);
     // Nothing from the PR head can execute: the checkout never follows it.
     assert.doesNotMatch(checkout.with.ref, /head\.sha/);

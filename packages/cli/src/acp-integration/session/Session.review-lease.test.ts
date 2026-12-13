@@ -65,6 +65,7 @@ describe('Session review-worktree lease sweep', () => {
   /** promptIdContext store observed inside each model send. */
   let observedPromptIds: Array<string | undefined>;
   let mockChat: LlmChat;
+  let mockLlmClient: Record<string, ReturnType<typeof vi.fn>>;
   let mockConfig: Config;
   let mockClient: AgentSideConnection;
   let mockSettings: LoadedSettings;
@@ -74,10 +75,6 @@ describe('Session review-worktree lease sweep', () => {
     observedPromptIds = [];
 
     mockChat = {
-      sendMessageStream: vi.fn().mockImplementation(async () => {
-        observedPromptIds.push(promptIdContext.getStore());
-        return createEmptyStream();
-      }),
       addHistory: vi.fn(),
       getHistory: vi.fn().mockReturnValue([]),
       getHistoryShallow: vi.fn().mockReturnValue([]),
@@ -86,8 +83,13 @@ describe('Session review-worktree lease sweep', () => {
       stripThoughtsFromHistory: vi.fn(),
     } as unknown as LlmChat;
 
-    const mockLlmClient = {
+    mockLlmClient = {
       getChat: vi.fn().mockReturnValue(mockChat),
+      admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
+      sendMessageStream: vi.fn(() => {
+        observedPromptIds.push(promptIdContext.getStore());
+        return createEmptyStream();
+      }),
       tryCompressChat: vi.fn().mockResolvedValue({
         originalTokenCount: 0,
         newTokenCount: 0,
@@ -103,6 +105,7 @@ describe('Session review-worktree lease sweep', () => {
       finishManagedAutoMemoryRecall: vi.fn(),
       captureCacheSafeParams: vi.fn(),
       recordCompletedToolCall: vi.fn(),
+      consumePendingMemoryTaskPromises: vi.fn().mockReturnValue([]),
     };
 
     mockConfig = {
@@ -143,7 +146,10 @@ describe('Session review-worktree lease sweep', () => {
       }),
       getSessionService: vi.fn().mockReturnValue({
         setSessionPrBoundCallback: vi.fn(),
+        setSessionGoalChangedCallback: vi.fn(),
       }),
+      setCurrentSessionScheduledTaskCreator: vi.fn(),
+      getCurrentSessionScheduledTaskCreator: vi.fn(),
       getToolRegistry: vi.fn().mockReturnValue({
         getTool: vi.fn(),
         ensureTool: vi.fn().mockResolvedValue(true),
@@ -160,6 +166,8 @@ describe('Session review-worktree lease sweep', () => {
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getLlmClient: vi.fn().mockReturnValue(mockLlmClient),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
+      isEventBusAgentLoopEnabled: vi.fn().mockReturnValue(true),
       getManagedAutoMemoryEnabled: vi.fn().mockReturnValue(false),
       getMemoryManager: vi.fn().mockReturnValue({
         resetExhaustedBodyRefsForCurrentTurn: vi.fn(),
@@ -260,9 +268,9 @@ describe('Session review-worktree lease sweep', () => {
   });
 
   it('RL3: the sweep still runs when the model stream throws', async () => {
-    (
-      mockChat.sendMessageStream as ReturnType<typeof vi.fn>
-    ).mockRejectedValueOnce(new Error('stream exploded'));
+    mockLlmClient['sendMessageStream'].mockImplementationOnce(() => {
+      throw new Error('stream exploded');
+    });
     const session = new Session(
       SESSION_ID,
       mockConfig,

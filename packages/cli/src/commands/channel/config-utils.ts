@@ -9,10 +9,8 @@ import {
   parseChannelOutputMode,
   resolvePrivatePolicy,
 } from '@qwen-code/channel-base';
-import {
-  APPROVAL_MODES,
-  isInternalSecretEnvVar,
-} from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { isInternalSecretEnvVar } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
 import { resolveChannelCwd } from './channel-cwd.js';
 import { getPlugin, supportedTypes } from './channel-registry.js';
 
@@ -731,6 +729,13 @@ export async function parseChannelConfig(
     'purgeLegacySessions',
     rawConfig['purgeLegacySessions'],
   );
+  // Validated like multiSession so a stringified "true" cannot silently leave
+  // bot-message forwarding off.
+  const forwardBotMessages = optionalBooleanField(
+    name,
+    'forwardBotMessages',
+    rawConfig['forwardBotMessages'],
+  );
   const configuredSessionScope = effectiveSessionScope(
     rawConfig,
     multiSession,
@@ -767,6 +772,7 @@ export async function parseChannelConfig(
     sessionScope: configuredSessionScope,
     multiSession,
     purgeLegacySessions,
+    forwardBotMessages,
     sessionRotation,
     cwd: resolveChannelCwd(rawConfig['cwd'] as string | undefined, defaultCwd),
     approvalMode: parseApprovalModeConfig(name, rawConfig),

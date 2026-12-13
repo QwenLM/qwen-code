@@ -14,10 +14,11 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellEvent;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionRecordStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedSessionStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedToolDetailsStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedActionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedToolDetailsStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationArtifactReader;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -89,14 +90,14 @@ class ManagedArtifactApiIntegrationTest {
         }
         sessions = new ManagedAgentService(fixture.sessions(), new RequestDigests(),
                 mock(HarnessCoordinator.class), mock(HarnessConnector.class),
-                new ManagedWorkspaceRegistry(fixture.jdbc()), new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+                new JdbcManagedWorkspaceRegistry(fixture.jdbc()), new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext();
         context.registerBean(com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties.class,
                 fixture::properties);
-        context.registerBean(com.alibaba.qwen.code.managedagent.persistence.ManagedArtifactReader.class,
+        context.registerBean(ToolPublicationArtifactReader.class,
                 fixture::reader);
-        context.registerBean(com.alibaba.qwen.code.managedagent.persistence.ManagedActionStore.class,
-                () -> mock(com.alibaba.qwen.code.managedagent.persistence.ManagedActionStore.class));
+        context.registerBean(JdbcManagedActionStore.class,
+                () -> mock(JdbcManagedActionStore.class));
         context.registerBean("managedAgentClock", java.time.Clock.class, () -> java.time.Clock.systemUTC());
         context.registerBean(ManagedAgentService.class, () -> sessions);
         context.refresh();
@@ -110,9 +111,9 @@ class ManagedArtifactApiIntegrationTest {
             }
         };
         var service = new ManagedArtifactService(sessions, fixture.results(), fixture.reader(),
-                policy, fixture.properties());
+                policy, fixture.properties(), new JdbcManagedWorkspaceRegistry(fixture.jdbc()));
         var details = new ManagedToolDetailsService(sessions,
-                new ManagedToolDetailsStore(fixture.jdbc(), new ManagedExtensionRecordStore(fixture.jdbc()), JSON));
+                new JdbcManagedToolDetailsStore(fixture.jdbc(), new JdbcManagedExtensionRecordStore(fixture.jdbc()), JSON));
         mvc = MockMvcBuilders.standaloneSetup(new ManagedArtifactController(service), new ManagedToolDetailsController(details))
                 .setCustomArgumentResolvers(new TenantContextArgumentResolver())
                 .setControllerAdvice(new ApiExceptionHandler())
@@ -322,12 +323,13 @@ class ManagedArtifactApiIntegrationTest {
                 JSON.createObjectNode().put("command", "x".repeat(5000)));
         mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.input").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.inputStatus").value("too_large"))
                 .andExpect(jsonPath("$.output").value("complete output"))
                 .andExpect(jsonPath("$.truncated").value(false));
     }
 
     @Test
-    void toolDetailsExcludeUnsupportedToolsAndPrivateArgumentFields() throws Exception {
+    void toolDetailsExcludePrivateShellArgumentsAndMismatchedNames() throws Exception {
         savedDetails("run_shell_command", "output", "saved output",
                 JSON.createObjectNode().put("command", "true").put("timeout", "not-a-number")
                         .put("captureRef", "private"));
@@ -347,6 +349,125 @@ class ManagedArtifactApiIntegrationTest {
         mvc.perform(asReader(toolDetails())).andExpect(status().isNotFound());
         fixture.jdbc().update("UPDATE ma_session SET status='DELETING'");
         mvc.perform(asReader(toolDetails())).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void readsRecordedMcpCallsThroughTheExistingDetailsRoute() throws Exception {
+        var input = JSON.createObjectNode().put("query", "open pull requests");
+        input.putObject("filter").put("limit", 3);
+        savedDetails("mcp_" + "0123456789abcdef".repeat(2), input,
+                JSON.createObjectNode().put("output", "[{\"number\":1}]").put("executionStatus", "success"));
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input.query").value("open pull requests"))
+                .andExpect(jsonPath("$.input.filter.limit").value(3))
+                .andExpect(jsonPath("$.inputStatus").value("available"))
+                .andExpect(jsonPath("$.output").value("[{\"number\":1}]"))
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.resultStatus").value("available"))
+                .andExpect(jsonPath("$.truncated").value(false))
+                .andExpect(jsonPath("$.mediaOmitted").value(false))
+                .andExpect(jsonPath("$.shellResult").doesNotExist())
+                .andExpect(response -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        response.getResponse().getContentAsString()));
+    }
+
+    @Test
+    void separatesTheRecordedErrorOfADeniedCall() throws Exception {
+        savedDetails("write_file", JSON.createObjectNode().put("file_path", "notes.md").put("content", "draft"),
+                JSON.createObjectNode().put("error", "Denied by the Session permission rules.")
+                        .put("executionStatus", "not_started"));
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input.file_path").value("notes.md"))
+                .andExpect(jsonPath("$.input.content").value("draft"))
+                .andExpect(jsonPath("$.error").value("Denied by the Session permission rules."))
+                .andExpect(jsonPath("$.output").value("Denied by the Session permission rules."))
+                .andExpect(jsonPath("$.resultStatus").value("available"));
+    }
+
+    @Test
+    void reportsOversizedInputOmittedOutputAndMediaWithoutPrivateResponseFields() throws Exception {
+        var response = JSON.createObjectNode().put("error", "Output exceeds the durable Session limit and was omitted.")
+                .put("executionStatus", "success").put("outputOmitted", true);
+        response.putObject("runtimeError").put("message", "private runtime detail");
+        response.putObject("manifestRef").put("resourceId", "private-manifest");
+        var media = JSON.createArrayNode();
+        media.addObject().putObject("inlineData").put("mimeType", "image/png").put("data", "iVBORw0KGgo=");
+        savedDetails("web_fetch", JSON.createObjectNode().put("url", "https://example.com/" + "x".repeat(5000)),
+                response, null, null, media);
+        String body = mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.inputStatus").value("too_large"))
+                .andExpect(jsonPath("$.error").value("Output exceeds the durable Session limit and was omitted."))
+                .andExpect(jsonPath("$.resultStatus").value("omitted"))
+                .andExpect(jsonPath("$.truncated").value(false))
+                .andExpect(jsonPath("$.mediaOmitted").value(true))
+                .andExpect(result -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        result.getResponse().getContentAsString()))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).doesNotContain("private runtime detail", "private-manifest", "iVBORw0KGgo=");
+    }
+
+    @Test
+    void reportsUpstreamTruncationAndBoundsTheSeparateErrorPreview() throws Exception {
+        savedDetails("agent", JSON.createObjectNode().put("prompt", "summarize"),
+                JSON.createObjectNode().put("output", "folded child result").put("outputTruncated", true));
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.output").value("folded child result"))
+                .andExpect(jsonPath("$.truncated").value(true));
+        fixture.jdbc().update("DELETE FROM ma_resource WHERE resource_id IN (?, ?)", "details-call", "details-result");
+        savedDetails("glob", JSON.createObjectNode().put("pattern", "**/*.md"),
+                JSON.createObjectNode().put("error", "界".repeat(4000)));
+        String body = mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(JSON.readTree(body).path("error").asText().getBytes(StandardCharsets.UTF_8).length)
+                .isLessThanOrEqualTo(8192).isGreaterThan(0);
+    }
+
+    @Test
+    void answersACallWithoutARecordedResultWithoutScanningOlderHistory() throws Exception {
+        savedDetails("run_shell_command", "output", "never committed");
+        long last = fixture.jdbc().queryForObject("SELECT MAX(journal_revision) FROM ma_session_journal_tx", Long.class);
+        byte[] full = fixture.jdbc().queryForObject("SELECT record_bytes FROM ma_session_journal_tx WHERE journal_revision = ?",
+                byte[].class, last);
+        byte[] call = new String(full, StandardCharsets.UTF_8).split("\n")[0].getBytes(StandardCharsets.UTF_8);
+        byte[] oversized = new byte[8 * 1024 * 1024 + 1];
+        fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE journal_revision = ?", call, call.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(call), last);
+        assertThat(fixture.jdbc().update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?,"
+                        + " record_digest = ? WHERE journal_revision < ?", oversized, oversized.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(oversized), last)).isPositive();
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.input.command").value("printf sentinel"))
+                .andExpect(jsonPath("$.inputStatus").value("available"))
+                .andExpect(jsonPath("$.output").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.resultStatus").value("unavailable"))
+                .andExpect(jsonPath("$.truncated").value(false))
+                .andExpect(response -> contract("getWebShellToolDetails", "WebShellToolDetails",
+                        response.getResponse().getContentAsString()));
+    }
+
+    @Test
+    void refusesAnItemRequestedThroughAnotherReadableSession() throws Exception {
+        savedDetails("read_file", "error", "private error");
+        fixture.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified,"
+                + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,"
+                + " context_revision, workspace_config_ref, workspace_policy_ref)"
+                + " SELECT tenant_id, 'session-2', agent_id, gmt_create, gmt_modified, workspace_id,"
+                + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
+                + " workspace_config_ref, workspace_policy_ref FROM ma_session"
+                + " WHERE tenant_id = 'tenant-1' AND session_id = 'session-1'");
+        fixture.jdbc().update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, gmt_modified)"
+                + " VALUES ('tenant-1', 'session-2', 'SESSION', '', 1)");
+        sessions.requireReadableSession("tenant-1", "reader", "session-2");
+        mvc.perform(asReader(post("/api/agent/web-shell/v1/tool-details/get").contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.createObjectNode().put("sessionId", "session-2").put("itemId", itemId).toString())))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("tool_details_not_found"));
+        mvc.perform(asReader(toolDetails())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.output").value("private error"));
     }
 
     @Test
@@ -424,6 +545,11 @@ class ManagedArtifactApiIntegrationTest {
     }
 
     private void savedDetails(String tool, JsonNode input, JsonNode result, JsonNode display, String displayCallId) throws Exception {
+        savedDetails(tool, input, result, display, displayCallId, null);
+    }
+
+    private void savedDetails(String tool, JsonNode input, JsonNode result, JsonNode display, String displayCallId,
+            JsonNode mediaParts) throws Exception {
         String prompt = fixture.jdbc().queryForObject("SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
                 String.class, "tenant-1", "session-1");
         var attributes = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(fixture.jdbc().queryForObject(
@@ -431,8 +557,11 @@ class ManagedArtifactApiIntegrationTest {
         attributes.put("name", tool);
         fixture.jdbc().update("UPDATE ma_message SET attributes_json = ? WHERE item_id = ?", attributes.toString(), itemId);
         var call = JSON.createObjectNode().put("id", "model-1").put("name", tool).set("args", input);
-        var response = JSON.createObjectNode().put("id", "model-1").put("name", tool)
-                .set("response", result);
+        var response = JSON.createObjectNode().put("id", "model-1").put("name", tool);
+        response.set("response", result);
+        if (mediaParts != null) {
+            response.set("parts", mediaParts);
+        }
         var callRecord = JSON.createObjectNode().put("uuid", "details-call").put("daemonPromptId", prompt);
         callRecord.putObject("message").putArray("parts").addObject().set("functionCall", call);
         var resultRecord = JSON.createObjectNode().put("uuid", "details-result").put("daemonPromptId", prompt);
@@ -469,11 +598,10 @@ class ManagedArtifactApiIntegrationTest {
 
     private JsonNode detailsResource(String id, String kind, byte[] bytes) {
         String digest = org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes);
-        String scope = com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey("tenant-1", "session-1");
-        fixture.jdbc().update("INSERT INTO ma_resource (resource_key, session_scope_key, tenant_id, workspace_id, session_id,"
+        fixture.jdbc().update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id,"
                         + " resource_id, kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
-                org.apache.commons.codec.digest.DigestUtils.sha256Hex(id), scope, "tenant-1", "workspace-1", "session-1",
+                        + " VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                "tenant-1", "workspace-1", "session-1",
                 id, kind, bytes.length, digest, bytes);
         return JSON.createObjectNode().put("resourceId", id).put("kind", kind)
                 .put("schemaVersion", 1).put("byteLength", bytes.length).put("digest", digest);
@@ -506,7 +634,8 @@ class ManagedArtifactApiIntegrationTest {
     void contentAdmissionChecksCatalogOnceAndChunkGuardsStillRun() throws Exception {
         var reader = org.mockito.Mockito.spy(fixture.reader());
         var policy = org.mockito.Mockito.spy(fixture.policy());
-        var service = new ManagedArtifactService(sessions, fixture.results(), reader, policy, fixture.properties());
+        var service = new ManagedArtifactService(sessions, fixture.results(), reader, policy, fixture.properties(),
+                new JdbcManagedWorkspaceRegistry(fixture.jdbc()));
         var response = new org.springframework.mock.web.MockHttpServletResponse();
         service.content(new com.alibaba.qwen.code.managedagent.model.TenantContext("tenant-1", "reader"),
                 "session-1", stdout.path("id").asText(), stdout.path("revision").asText(), "bytes=0-2", null, null, response);
@@ -521,7 +650,7 @@ class ManagedArtifactApiIntegrationTest {
         assertThat(sessions.getWebShellSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isTrue();
         assertThat(sessions.getPublicSession("tenant-1", "reader", "session-1").capabilities().sessionClose()).isFalse();
         assertThat(sessions.getWebShellSession("tenant-1", "reader", "session-1").capabilities().sessionClose()).isFalse();
-        fixture.jdbc().update("UPDATE ma_session SET status = 'DELETING' WHERE session_id = X'73657373696f6e2d31'");
+        fixture.jdbc().update("UPDATE ma_session SET status = 'DELETING' WHERE session_id = 'session-1'");
         assertThat(sessions.getPublicSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isFalse();
         assertThat(sessions.getWebShellSession("tenant-1", "reader", "session-1").capabilities().artifacts()).isFalse();
     }
@@ -529,7 +658,7 @@ class ManagedArtifactApiIntegrationTest {
     @Test
     void exposesOriginalCommittedBytesAfterWriterSealAndSessionClose() throws Exception {
         new TransactionTemplate(fixture.manager()).executeWithoutResult(ignored ->
-                com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new ManagedSessionStore(fixture.jdbc())).sealWriter("tenant-1", "session-1", "a".repeat(32),
+                com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(fixture.jdbc()).sealWriter("tenant-1", "session-1", "a".repeat(32),
                         new SealWriterRequest("workspace-1", "writer-1", 1)));
         assertThat(fixture.jdbc().queryForObject("SELECT state FROM ma_session_head", String.class))
                 .isEqualTo("SEALED");
@@ -675,20 +804,20 @@ class ManagedArtifactApiIntegrationTest {
                 .andExpect(jsonPath("$.access.can_read_content").value(false));
         mvc.perform(asReader(get(ROOT + "/artifacts"))).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "private, no-store"))
                 .andExpect(jsonPath("$.data").isEmpty());
-        assertThat(fixture.jdbc().queryForObject("SELECT quarantined FROM ma_output_capture", Boolean.class))
+        assertThat(fixture.jdbc().queryForObject("SELECT is_quarantined FROM ma_output_capture", Boolean.class))
                 .isTrue();
     }
 
     @Test
     void deletionAndQuarantineHideContentWithoutChangingExecutionFacts() throws Exception {
-        fixture.jdbc().update("UPDATE ma_output_capture SET quarantined = TRUE WHERE publication_id = X'7075622d31'");
+        fixture.jdbc().update("UPDATE ma_output_capture SET is_quarantined = TRUE WHERE publication_id = 'pub-1'");
         mvc.perform(asReader(get(ROOT + "/artifacts/" + stdout.path("id").asText())))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.artifact.availability").value("unavailable"))
                 .andExpect(jsonPath("$.access.can_read_content").value(false));
         mvc.perform(asReader(bytes(stdout))).andExpect(status().isServiceUnavailable());
         mvc.perform(asReader(get(ROOT + "/items/" + itemId + "/tool-result")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.result.execution_status").value("success"));
-        fixture.jdbc().update("UPDATE ma_session SET status = 'DELETING' WHERE session_id = X'73657373696f6e2d31'");
+        fixture.jdbc().update("UPDATE ma_session SET status = 'DELETING' WHERE session_id = 'session-1'");
         mvc.perform(asReader(get(ROOT + "/artifacts"))).andExpect(status().isNotFound());
         mvc.perform(asReader(bytes(stdout))).andExpect(status().isNotFound());
     }
@@ -796,11 +925,12 @@ class ManagedArtifactApiIntegrationTest {
     void deletionDuringLeaseAdmissionPreservesPublicNotFound() {
         var reader = org.mockito.Mockito.spy(fixture.reader());
         org.mockito.Mockito.doAnswer(call -> {
-            fixture.jdbc().update("UPDATE ma_session SET status = 'DELETED' WHERE session_id = X'73657373696f6e2d31'");
+            fixture.jdbc().update("UPDATE ma_session SET status = 'DELETED' WHERE session_id = 'session-1'");
             throw new com.alibaba.qwen.code.managedagent.exception.ManagedAgentException(409,
                     "tool_output_session_retired", "Retired during lease admission");
         }).when(reader).lease(org.mockito.ArgumentMatchers.any());
-        var service = new ManagedArtifactService(sessions, fixture.results(), reader, fixture.policy(), fixture.properties());
+        var service = new ManagedArtifactService(sessions, fixture.results(), reader, fixture.policy(), fixture.properties(),
+                new JdbcManagedWorkspaceRegistry(fixture.jdbc()));
         assertThatThrownBy(() -> service.content(new com.alibaba.qwen.code.managedagent.model.TenantContext("tenant-1", "reader"),
                 "session-1", stdout.path("id").asText(), stdout.path("revision").asText(), null, null, null,
                 new org.springframework.mock.web.MockHttpServletResponse()))

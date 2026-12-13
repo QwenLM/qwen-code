@@ -43,7 +43,8 @@ that never changes between rounds should be configured once.
   unset, so the skill keeps reading the variables it already documents and a
   one-off export still wins.
 - The skill states the three-tier order — flag, variable (export, `.env`, or
-  settings), default — and keeps publishing consent per invocation.
+  settings), default — and leaves publishing consent to the skill's
+  session-consent rule, never to a coordinate.
 
 ## Design decisions
 
@@ -72,7 +73,9 @@ that never changes between rounds should be configured once.
 - The bridge runs from `loadSettings` where the environment is applied. Callers
   that skip environment loading are per-request config reads and do not need
   it.
-- Coordinates are not consent: `--publish` still gates every comment, and the
+- Coordinates are not consent: every comment still requires an explicit
+  publish request — given in the round's invocation or inherited within the
+  same session as the skill's **Manual re-verification** defines — and the
   pre-post guard and read-back are unchanged.
 
 ## Validation plan
@@ -90,6 +93,34 @@ that never changes between rounds should be configured once.
 - The same keys in a workspace file change nothing.
 - An exported variable overrides the configured value.
 - An empty export does not block the configured value.
+
+## Shared CI and local uploader
+
+`scripts/verify-pr-assets.mjs` implements the skill's GitHub Contents API
+upload flow for both local publishing and `publish-verify`. Flags override
+`QWEN_VERIFY_ASSETS_REPO` and `QWEN_VERIFY_ASSETS_BRANCH`; the local settings
+bridge stays unchanged. A missing repository no longer falls back to the
+reviewed source repository. The destination must be public and external, and
+the branch must differ from its default source branch.
+
+CI supplies the same environment variables from repository variables, with
+defaults `qwen-code-review-bot/qwen-code` and `pr-assets`. Its isolated,
+trusted publisher uses `CI_BOT_PAT`, which must have write access to the
+destination. It no longer installs ossutil or receives OSS credentials.
+The untrusted verification container still receives no publishing credential.
+
+Each run and attempt gets a separate directory. The uploader creates a
+missing branch from the destination's default branch, retries Contents API
+conflicts at most three times per file, and caps the batch at four minutes.
+URLs use the final upload commit SHA. Retaining the assets branch and its
+history preserves old reports; the existing main-repository cleanup does not
+target this external repository. Partial upload failures produce no image
+section and disclose the error with a run-artifact link instead.
+
+Validation covers PNG filtering, immutable run/attempt paths, branch creation,
+conflict retries, and visible authentication failures using a stubbed GitHub
+API. Live acceptance still requires CI credentials: an upload must land in the
+bot repository and its images must render in the PR report.
 
 ## Open questions
 

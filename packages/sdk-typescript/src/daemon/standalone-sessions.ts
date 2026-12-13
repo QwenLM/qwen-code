@@ -12,6 +12,7 @@ import type {
   DaemonRestoredSession,
   DaemonSession,
   DaemonSessionArchiveState,
+  DaemonSessionListPageOptions,
   DaemonSessionSummary,
   DaemonWorkspaceProvidersStatus,
 } from './types.js';
@@ -73,6 +74,8 @@ export type DaemonStandaloneSessionLookup =
   | DaemonStandaloneSessionCreating;
 
 export interface DaemonStandaloneSessionListOptions {
+  /** Same descending order and capabilities as workspace session lists. */
+  sortBy?: DaemonSessionListPageOptions['sortBy'];
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;

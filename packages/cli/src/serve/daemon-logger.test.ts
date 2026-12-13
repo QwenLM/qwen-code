@@ -29,6 +29,12 @@ import {
   type DaemonLogger,
 } from './daemon-logger.js';
 
+// The access log's message text. The mirror policy keys on the emitter's
+// explicit opt-in, not on this string, so one case below logs the same text
+// without the flag and must still reach stderr.
+const DAEMON_ACCESS_LOG_MESSAGE = 'request completed';
+const ACCESS_LOG_OPTIONS = { accessLog: true } as const;
+
 const openLoggers = new Set<DaemonLogger>();
 const TRACE_ID = '1'.repeat(32);
 const SPAN_ID = '2'.repeat(16);
@@ -168,6 +174,155 @@ describe('buildDaemonLogLine', () => {
         '  Plain: no stack\n',
     );
   });
+
+  it('renders pid and port identity when provided', () => {
+    expect(
+      buildDaemonLogLine({
+        level: 'INFO',
+        message: 'listening',
+        now: FIXED,
+        pid: 1234,
+        port: 4170,
+      }),
+    ).toBe(
+      '2026-05-26T03:14:15.926Z [INFO] [DAEMON] pid=1234 port=4170 listening\n',
+    );
+  });
+
+  it('renders pid alone when the port is not yet known', () => {
+    expect(
+      buildDaemonLogLine({
+        level: 'INFO',
+        message: 'starting',
+        now: FIXED,
+        pid: 1234,
+      }),
+    ).toBe('2026-05-26T03:14:15.926Z [INFO] [DAEMON] pid=1234 starting\n');
+  });
+});
+
+describe('daemon log identity attribution', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), 'daemon-log-identity-'));
+  });
+  afterEach(() => {
+    try {
+      rmSync(tmp, { recursive: true, force: true });
+    } catch {
+      // Lease release may lag on some platforms; OS tmp cleanup owns it.
+    }
+  });
+
+  it('tees pid before the port is known and pid+port after setPort', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (s) => stderr.push(s),
+    });
+    logger.info('before listen');
+    expect(stderr.at(-1)).toContain('[DAEMON] pid=1 before listen');
+    expect(stderr.at(-1)).not.toContain('port=');
+    logger.setPort(4170);
+    logger.info('after listen');
+    expect(stderr.at(-1)).toContain('[DAEMON] pid=1 port=4170 after listen');
+  });
+
+  it('file records gain port only after setPort, including raw lines', async () => {
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+    });
+    logger.info('before listen');
+    await logger.flush();
+    logger.setPort(4170);
+    logger.info('after listen');
+    logger.raw('raw line', 'warn');
+    await logger.flush();
+    const lines = readFileSync(logger.getLogPath(), 'utf8').split('\n');
+    const before = lines.find((line) => line.endsWith('before listen'));
+    const after = lines.find((line) => line.endsWith('after listen'));
+    const raw = lines.find((line) => line.endsWith('raw line'));
+    expect(before).toMatch(
+      /\[INFO\] \[DAEMON\] runId=[0-9a-f]{32} pid=1 before listen\n?$/,
+    );
+    expect(before).not.toContain('port=');
+    expect(after).toMatch(
+      /\[INFO\] \[DAEMON\] runId=[0-9a-f]{32} pid=1 port=4170 after listen\n?$/,
+    );
+    expect(raw).toMatch(
+      /\[WARN\] \[DAEMON\] runId=[0-9a-f]{32} pid=1 port=4170 raw line\n?$/,
+    );
+  });
+
+  it('renders one identity key per meaning and keeps the worker pid readable as childPid', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (s) => stderr.push(s),
+    });
+    logger.setPort(4170);
+    // A stray caller `pid`/`port` must not produce a second, conflicting key;
+    // the worker pid travels as childPid and stays readable in both sinks.
+    logger.info('channel worker ready', {
+      pid: 4242,
+      port: 9999,
+      childPid: 4242,
+    });
+    const tee = stderr.at(-1) ?? '';
+    expect(tee).toContain(
+      '[DAEMON] pid=1 port=4170 childPid=4242 channel worker ready',
+    );
+    expect(tee.match(/pid=/g)).toHaveLength(1);
+    expect(tee.match(/port=/g)).toHaveLength(1);
+    await logger.flush();
+    const file = readFileSync(logger.getLogPath(), 'utf8')
+      .split('\n')
+      .find((line) => line.endsWith('channel worker ready'));
+    expect(file).toContain(
+      'pid=1 port=4170 childPid=4242 channel worker ready',
+    );
+    expect(file?.match(/pid=/g)).toHaveLength(1);
+    expect(file?.match(/port=/g)).toHaveLength(1);
+  });
+
+  it('carries the daemon identity on the bare write-failure diagnostic', async () => {
+    const stderr: string[] = [];
+    let failAppends = false;
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (s) => stderr.push(s),
+      fs: {
+        ...fsPromises,
+        appendFile: async (...args) => {
+          if (failAppends) {
+            throw Object.assign(new Error('disk gone'), { code: 'EIO' });
+          }
+          return fsPromises.appendFile(...args);
+        },
+      },
+    });
+    // Let the boot record land, bind the port, then fail a runtime write so the
+    // diagnostic carries the late-bound port too.
+    logger.setPort(4170);
+    failAppends = true;
+    logger.info('trigger a write');
+    await logger.flush();
+    // The write-failure line bypasses the tee; it must still be attributable
+    // to this daemon in a shared sink (the line an operator greps for).
+    const failure = stderr.find((line) =>
+      line.includes('daemon log write failed'),
+    );
+    expect(failure).toBeDefined();
+    expect(failure).toContain('pid=1 port=4170');
+  });
 });
 
 describe('initDaemonLogger opt-out', () => {
@@ -227,6 +382,22 @@ describe('initDaemonLogger opt-out', () => {
     for (const line of stderr) {
       expect(line).toContain(`[trace_id=${TRACE_ID} span_id=${SPAN_ID}]`);
     }
+  });
+
+  it('carries pid and port identity in stderr-only mode', async () => {
+    process.env['QWEN_DAEMON_LOG_FILE'] = 'off';
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/tmp/ws',
+      pid: 7,
+      stderr: (line) => stderr.push(line),
+    });
+    logger.info('hello');
+    expect(stderr.at(-1)).toContain('[DAEMON] pid=7 hello');
+    expect(stderr.at(-1)).not.toContain('port=');
+    logger.setPort(4170);
+    logger.warn('there');
+    expect(stderr.at(-1)).toContain('[DAEMON] pid=7 port=4170 there');
   });
 });
 
@@ -400,7 +571,9 @@ describe('initDaemonLogger info/warn/error', () => {
       stderr: (s) => stderr.push(s),
     });
 
-    logger.info('request completed', {
+    // A non-access INFO record: the access log's routine record is file-only
+    // on a healthy stable sink, so it cannot exercise the stderr arm here.
+    logger.info('prompt enqueued', {
       route: 'GET /daemon/status',
       trace_id: 'spoofed-trace',
       span_id: 'spoofed-span',
@@ -411,9 +584,9 @@ describe('initDaemonLogger info/warn/error', () => {
     const stderrRecord = stderr.at(-1) ?? '';
     const fileRecord = readFileSync(logger.getLogPath(), 'utf8')
       .split('\n')
-      .find((line) => line.endsWith('request completed'));
+      .find((line) => line.endsWith('prompt enqueued'));
     expect(getActiveSpan).toHaveBeenCalledOnce();
-    expect(stderrRecord).toContain(`[DAEMON] ${tracePrefix} route=`);
+    expect(stderrRecord).toContain(`[DAEMON] pid=1 ${tracePrefix} route=`);
     expect(fileRecord).toContain(
       `[DAEMON] runId=${logger.getStatus().runId} pid=1 ${tracePrefix} route=`,
     );
@@ -442,7 +615,7 @@ describe('initDaemonLogger info/warn/error', () => {
     logger.warn('still logged');
     await logger.flush();
 
-    expect(stderr.at(-1)).toContain('[WARN] [DAEMON] still logged');
+    expect(stderr.at(-1)).toContain('[WARN] [DAEMON] pid=1 still logged');
     expect(stderr.at(-1)).not.toContain('trace_id=');
     expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
       '[WARN] [DAEMON] runId=',
@@ -502,7 +675,7 @@ describe('initDaemonLogger info/warn/error', () => {
     logger.error('still logged');
     await logger.flush();
 
-    expect(stderr.at(-1)).toContain('[ERROR] [DAEMON] still logged');
+    expect(stderr.at(-1)).toContain('[ERROR] [DAEMON] pid=1 still logged');
     expect(stderr.at(-1)).not.toContain('trace_id=');
   });
 
@@ -554,6 +727,501 @@ describe('initDaemonLogger info/warn/error', () => {
       issues: ['write_failed'],
       droppedRecords: 1,
     });
+  });
+});
+
+describe('access-log stderr mirror policy', () => {
+  let tmp: string;
+  beforeEach(() => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), 'daemon-log-access-'));
+  });
+  afterEach(() => {
+    try {
+      rmSync(tmp, { recursive: true, force: true });
+    } catch {
+      // cleanup best-effort
+    }
+  });
+
+  const accessCtx = { route: 'GET /daemon/status', status: 200 };
+
+  it('keeps a routine access record file-only on a healthy stable sink', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+    expect(logger.getStatus()).toMatchObject({ mode: 'stable', health: 'ok' });
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
+    logger.info('prompt enqueued', { sessionId: 's-1' });
+    await logger.flush();
+
+    expect(
+      stderr.filter((line) => line.includes(DAEMON_ACCESS_LOG_MESSAGE)),
+    ).toHaveLength(0);
+    // Only the non-access INFO record reaches stderr.
+    expect(stderr.filter((line) => line.includes('[INFO]'))).toHaveLength(1);
+    expect(stderr.at(-1)).toContain('prompt enqueued');
+    // The file copy is unchanged: same record, same immutable run identity.
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      `[INFO] [DAEMON] runId=${logger.getStatus().runId} pid=1 ` +
+        'route=GET /daemon/status status=200 request completed',
+    );
+  });
+
+  it('mirrors an unrelated caller that logs the same message text', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+
+    // Same text, no opt-in: the policy is keyed on the emitter, not the string.
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    await logger.flush();
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      DAEMON_ACCESS_LOG_MESSAGE,
+    );
+  });
+
+  it('keeps the file copy when the stderr write throws', async () => {
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: () => {
+        throw new Error('EPIPE: broken pipe');
+      },
+    });
+
+    // A suppressed record never writes stderr at emit time, so a dead
+    // supervisor pipe cannot cost it the file copy.
+    expect(() =>
+      logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS),
+    ).not.toThrow();
+    await logger.flush();
+
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      DAEMON_ACCESS_LOG_MESSAGE,
+    );
+  });
+
+  it('does not propagate a throwing stderr write from the drop-point fallback', async () => {
+    let releaseAppend: (() => void) | undefined;
+    let blockAppends = false;
+    const gate = new Promise<void>((resolve) => {
+      releaseAppend = resolve;
+    });
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      // Only the record's own line fails; the one-time queue-limit banner
+      // still lands, so the fallback is the write under test.
+      stderr: (line) => {
+        if (line.includes(DAEMON_ACCESS_LOG_MESSAGE)) {
+          throw new Error('EPIPE: broken pipe');
+        }
+      },
+      fs: {
+        ...fsPromises,
+        appendFile: async (...args) => {
+          if (blockAppends) await gate;
+          return fsPromises.appendFile(...args);
+        },
+      },
+      policy: {
+        maxBytes: 4 * 1024,
+        maxRecordBytes: 256,
+        maxPendingBytes: 400,
+      },
+    });
+    blockAppends = true;
+    // The third record overflows the queue synchronously and its fallback
+    // writes to a stderr that throws; the caller must not see that throw.
+    expect(() => {
+      for (let i = 0; i < 3; i += 1) {
+        logger.info(
+          DAEMON_ACCESS_LOG_MESSAGE,
+          { route: `GET /probe/${i}`, status: 200 },
+          ACCESS_LOG_OPTIONS,
+        );
+      }
+    }).not.toThrow();
+    expect(logger.getStatus().issues).toContain('queue_overflow');
+
+    releaseAppend?.();
+    await expect(logger.flush()).resolves.toBeUndefined();
+  });
+
+  it('keeps the active trace context on the file-only access record', async () => {
+    vi.spyOn(trace, 'getActiveSpan').mockReturnValue(fakeSpan());
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
+    await logger.flush();
+
+    expect(
+      stderr.filter((line) => line.includes(DAEMON_ACCESS_LOG_MESSAGE)),
+    ).toHaveLength(0);
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      `[trace_id=${TRACE_ID} span_id=${SPAN_ID}] route=GET /daemon/status`,
+    );
+  });
+
+  it.each(['warn', 'error'] as const)(
+    'still tees %s access records on a healthy stable sink',
+    async (level) => {
+      const stderr: string[] = [];
+      const logger = await createLogger({
+        boundWorkspace: '/w',
+        pid: 1,
+        baseDir: tmp,
+        stderr: (line) => stderr.push(line),
+      });
+
+      if (level === 'warn') {
+        logger.warn(DAEMON_ACCESS_LOG_MESSAGE, { ...accessCtx, status: 404 });
+      } else {
+        logger.error(DAEMON_ACCESS_LOG_MESSAGE, null, accessCtx);
+      }
+      await logger.flush();
+
+      expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+      expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+        DAEMON_ACCESS_LOG_MESSAGE,
+      );
+    },
+  );
+
+  it('restores the stderr copy once the stable sink degrades', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+    // Sabotage the parent directory so an append result becomes unknown.
+    rmSync(path.dirname(logger.getLogPath()), { recursive: true, force: true });
+    logger.info('probe');
+    await logger.flush();
+    expect(logger.getStatus()).toMatchObject({
+      mode: 'stable',
+      health: 'degraded',
+    });
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
+    await logger.flush();
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+  });
+
+  it('keeps the first access record after the sink fails on stderr', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+    await logger.flush();
+    // The transition record: health is still ok when tee decides, and the
+    // append only fails afterwards.
+    rmSync(path.dirname(logger.getLogPath()), { recursive: true, force: true });
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
+    await logger.flush();
+
+    expect(logger.getStatus().issues).toContain('write_failed');
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+  });
+
+  it('keeps the overflow-triggering access record on stderr', async () => {
+    let releaseAppend: (() => void) | undefined;
+    let blockAppends = false;
+    const gate = new Promise<void>((resolve) => {
+      releaseAppend = resolve;
+    });
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        appendFile: async (...args) => {
+          if (blockAppends) await gate;
+          return fsPromises.appendFile(...args);
+        },
+      },
+      policy: {
+        maxBytes: 4 * 1024,
+        maxRecordBytes: 256,
+        maxPendingBytes: 400,
+      },
+    });
+    blockAppends = true;
+    const routes = Array.from({ length: 6 }, (_, i) => `GET /probe/${i}`);
+    for (const route of routes) {
+      logger.info(
+        DAEMON_ACCESS_LOG_MESSAGE,
+        { route, status: 200 },
+        ACCESS_LOG_OPTIONS,
+      );
+    }
+    expect(logger.getStatus().issues).toContain('queue_overflow');
+
+    releaseAppend?.();
+    await logger.flush();
+
+    const file = existsSync(logger.getLogPath())
+      ? readFileSync(logger.getLogPath(), 'utf8')
+      : '';
+    const err = stderr.join('\n');
+    for (const route of routes) {
+      expect(file.includes(route) || err.includes(route)).toBe(true);
+    }
+  });
+
+  it('re-emits queued access records the sink drops after it fails', async () => {
+    let releaseAppend: (() => void) | undefined;
+    let blockAppends = false;
+    const gate = new Promise<void>((resolve) => {
+      releaseAppend = resolve;
+    });
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        appendFile: async (...args) => {
+          if (blockAppends) await gate;
+          return fsPromises.appendFile(...args);
+        },
+      },
+      policy: { maxRecordBytes: 256, maxPendingBytes: 4 * 1024 },
+    });
+    blockAppends = true;
+    const routes = Array.from({ length: 3 }, (_, i) => `GET /queued/${i}`);
+    for (const route of routes) {
+      logger.info(
+        DAEMON_ACCESS_LOG_MESSAGE,
+        { route, status: 200 },
+        ACCESS_LOG_OPTIONS,
+      );
+    }
+    // All three are in flight and the sink still reports healthy.
+    expect(logger.getStatus().health).toBe('ok');
+    rmSync(path.dirname(logger.getLogPath()), { recursive: true, force: true });
+
+    releaseAppend?.();
+    await logger.flush();
+
+    const err = stderr.join('\n');
+    for (const route of routes) {
+      expect(err).toContain(route);
+    }
+  });
+
+  it('re-emits an access record dropped by a failed rotation', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        rename: async () => {
+          throw new Error('rename denied');
+        },
+      },
+      policy: {
+        maxBytes: 256,
+        maxRecordBytes: 256,
+        maxPendingBytes: 4 * 1024,
+      },
+    });
+
+    logger.info(
+      DAEMON_ACCESS_LOG_MESSAGE,
+      { ...accessCtx, note: 'x'.repeat(200) },
+      ACCESS_LOG_OPTIONS,
+    );
+    await logger.flush();
+
+    const status = logger.getStatus();
+    expect(status.issues).toContain('rotation_failed');
+    expect(status.issues).not.toContain('write_failed');
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+  });
+
+  it('does not re-emit a record that already kept its stderr copy', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        rename: async () => {
+          throw new Error('rename denied');
+        },
+      },
+      policy: {
+        maxBytes: 256,
+        maxRecordBytes: 256,
+        maxPendingBytes: 4 * 1024,
+      },
+    });
+
+    // Both records lose their file copy to the failed rotation, and both
+    // already mirrored at emit time: the fallback must not double them.
+    logger.warn(DAEMON_ACCESS_LOG_MESSAGE, { ...accessCtx, status: 404 });
+    logger.info('prompt enqueued', { sessionId: 's-1' });
+    await logger.flush();
+
+    expect(
+      stderr.filter((line) => line.includes(DAEMON_ACCESS_LOG_MESSAGE)),
+    ).toHaveLength(1);
+    expect(
+      stderr.filter((line) => line.includes('prompt enqueued')),
+    ).toHaveLength(1);
+    expect(
+      stderr.findIndex((line) => line.includes('prompt enqueued')),
+    ).toBeGreaterThan(
+      stderr.findIndex((line) => line.includes(DAEMON_ACCESS_LOG_MESSAGE)),
+    );
+  });
+
+  it('mirrors again for any issue, even while the file still takes records', async () => {
+    // Seed more archives than the policy keeps and refuse the pruning unlink:
+    // boot reports retention_failed while the sink stays writable, so the file
+    // copy succeeds and only the breadth of the health term can mirror it.
+    const archiveDir = path.join(tmp, 'daemon', 'archive');
+    await fsPromises.mkdir(archiveDir, { recursive: true });
+    for (const generation of ['000000000001', '000000000002']) {
+      writeFileSync(
+        path.join(
+          archiveDir,
+          `daemon-${generation}-20260101T000000000Z-aaaaaaaa.log`,
+        ),
+        'seed\n',
+      );
+    }
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+      fs: {
+        ...fsPromises,
+        unlink: async () => {
+          throw new Error('unlink denied');
+        },
+      },
+      policy: { maxArchives: 1 },
+    });
+    expect(logger.getStatus().issues).toContain('retention_failed');
+    expect(logger.getStatus().issues).not.toContain('write_failed');
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
+    await logger.flush();
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      DAEMON_ACCESS_LOG_MESSAGE,
+    );
+  });
+
+  it('keeps the stderr copy in fallback mode', async () => {
+    const owner = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      runId: '11111111111111111111111111111111',
+      policy: { stableAcquireBudgetMs: 0 },
+      stderr: () => {},
+    });
+    const stderr: string[] = [];
+    const contender = await createLogger({
+      boundWorkspace: '/w',
+      pid: 2,
+      baseDir: tmp,
+      runId: '22222222222222222222222222222222',
+      policy: { stableAcquireBudgetMs: 0 },
+      stderr: (line) => stderr.push(line),
+    });
+    expect(contender.getStatus()).toMatchObject({
+      mode: 'fallback',
+      health: 'ok',
+    });
+    expect(owner.getStatus().mode).toBe('stable');
+
+    contender.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
+    await contender.flush();
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+    expect(readFileSync(contender.getLogPath(), 'utf8')).toContain(
+      DAEMON_ACCESS_LOG_MESSAGE,
+    );
+  });
+
+  it('keeps the stderr copy when file logging is opted out', async () => {
+    const original = process.env['QWEN_DAEMON_LOG_FILE'];
+    process.env['QWEN_DAEMON_LOG_FILE'] = '0';
+    try {
+      const stderr: string[] = [];
+      const logger = await createLogger({
+        boundWorkspace: '/w',
+        pid: 1,
+        baseDir: tmp,
+        stderr: (line) => stderr.push(line),
+      });
+      expect(logger.getStatus()).toMatchObject({ mode: 'stderr-only' });
+
+      logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
+
+      expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+      expect(logger.getLogPath()).toBe('');
+    } finally {
+      if (original === undefined) delete process.env['QWEN_DAEMON_LOG_FILE'];
+      else process.env['QWEN_DAEMON_LOG_FILE'] = original;
+    }
+  });
+
+  it('keeps the stderr copy after close stopped accepting file records', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+    await logger.close();
+
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
   });
 });
 
@@ -650,7 +1318,11 @@ describe('initDaemonLogger bounded storage', () => {
       'runId=22222222222222222222222222222222 pid=22 second run',
     );
     expect(content).not.toContain('spoofed');
-    expect(stderr.join('\n')).toContain('pid=999 runId=spoofed first run');
+    // Both sinks reserve the identity keys for the daemon prefix: a caller
+    // cannot spoof runId/pid into either the file record or the tee.
+    expect(stderr.join('\n')).toContain('[DAEMON] pid=11 first run');
+    expect(stderr.join('\n')).not.toContain('spoofed');
+    expect(stderr.join('\n')).not.toContain('pid=999');
   });
 
   it('truncates a file record on a UTF-8 boundary without truncating stderr', async () => {
@@ -866,6 +1538,46 @@ describe('initDaemonLogger bounded storage', () => {
       `[trace_id=${TRACE_ID} span_id=${SPAN_ID}]`,
     );
     expect(getActiveSpan).toHaveBeenCalledTimes(6);
+  });
+
+  it('carries pid and port in the queue-loss summary after setPort', async () => {
+    let releaseAppend: (() => void) | undefined;
+    let blockAppends = false;
+    const gate = new Promise<void>((resolve) => {
+      releaseAppend = resolve;
+    });
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: () => {},
+      fs: {
+        ...fsPromises,
+        appendFile: async (...args) => {
+          if (blockAppends) await gate;
+          return fsPromises.appendFile(...args);
+        },
+      },
+      policy: {
+        maxBytes: 4 * 1024,
+        maxRecordBytes: 256,
+        maxPendingBytes: 400,
+      },
+    });
+    logger.setPort(4170);
+    blockAppends = true;
+    for (let i = 0; i < 5; i += 1) {
+      logger.info(`queued-${i}-${'x'.repeat(90)}`);
+    }
+    expect(logger.getStatus().droppedRecords).toBeGreaterThan(0);
+    releaseAppend?.();
+    await logger.flush();
+    logger.info('after-recovery');
+    await logger.flush();
+    const summaryLine = readFileSync(logger.getLogPath(), 'utf8')
+      .split('\n')
+      .find((line) => line.includes('daemon file log records dropped'));
+    expect(summaryLine).toContain('pid=1 port=4170');
   });
 
   it('attempts the final queue-loss summary during close', async () => {

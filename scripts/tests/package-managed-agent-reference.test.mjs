@@ -58,8 +58,6 @@ async function fixture(root) {
     `,
     'packages/managed-agent-server/server/target/qwen-managed-agent-server-0.4.0-alpha-exec.jar':
       'server',
-    'packages/managed-agent-server/server/target/qwen-managed-agent-server-0.4.0-alpha-operator-recovery.jar':
-      'recovery',
     'packages/managed-agent-server/server/src/main/resources/application.yml':
       "workspace-shell-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED:false}'\n",
     'packages/managed-agent-server/distribution/config/application.example.yml':
@@ -89,12 +87,17 @@ async function fixture(root) {
       'select 1;',
     'packages/managed-agent-server/src/main/java/db/migration/V9__latest.java':
       'class Latest {}',
-    'packages/cli/src/serve/capabilities.ts':
+    'packages/sdk-typescript/src/daemon/capabilities.ts':
       "export const SERVE_PROTOCOL_VERSION = 'v1' as const;\n",
     'packages/cli/src/serve/managed-runtime-broker-client.ts':
       'export const MANAGED_RUNTIME_BROKER_PROTOCOL_VERSION = 2 as const;\n',
-    'packages/cli/src/serve/hosted-harness-contract.ts':
-      "const profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? 'hosted-workspace-shell/1'\n).split(',');\n",
+    'packages/cli/src/serve/hosted-harness-contract.ts': await readFile(
+      new URL(
+        '../../packages/cli/src/serve/hosted-harness-contract.ts',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
     'docs/users/managed-agent-reference-deployment.md': 'deploy\n',
     'docs/users/managed-agent-reference-deployment.zh-CN.md': '部署\n',
     'docs/users/hosted-workspace-recovery.md': 'recover\n',
@@ -146,7 +149,7 @@ test('packages an independently verifiable reference distribution', async () => 
     });
     assert.deepEqual(
       result.manifest.components.map(({ name }) => name),
-      ['qwen-managed-agent-server', 'qwen-managed-agent-operator-recovery'],
+      ['qwen-managed-agent-server'],
     );
     assert.deepEqual(result.manifest.defaults, {
       publicShellEnabled: false,
@@ -289,10 +292,6 @@ test('launchers load the distribution config only when it exists', async () => {
     delete baseEnv.SPRING_CONFIG_ADDITIONAL_LOCATION;
     const env = { ...baseEnv, PATH: `${fakeBin}:${process.env.PATH}` };
     const launcherPath = path.join(bundle, 'bin/qwen-managed-agent-server');
-    const recoveryPath = path.join(
-      bundle,
-      'bin/qwen-managed-agent-operator-recovery',
-    );
     const run = (script, args, overrides = {}) =>
       execFileSync('sh', [script, ...args], {
         env: { ...env, ...overrides },
@@ -359,14 +358,6 @@ test('launchers load the distribution config only when it exists', async () => {
         error.status === 2 &&
         String(error.stderr).includes('unknown command: no-such-command'),
     );
-
-    const recovery = run(recoveryPath, ['inspect', 'binding-1', '7']);
-    assert.ok(recovery.includes(`ENV=file:${config}`));
-    assert.ok(recovery.includes('ARG=-jar'));
-    assert.ok(recovery.includes('ARG=inspect'));
-    assert.ok(recovery.includes('ARG=binding-1'));
-    assert.ok(recovery.includes('ARG=7'));
-    assert.ok(!recovery.includes('ARG=--spring.config.additional-location'));
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
@@ -570,7 +561,7 @@ test('ships systemd units with the documented kill modes', async () => {
   );
   assert.match(
     harness,
-    /^ExecStart=\/usr\/local\/bin\/qwen serve --profile hosted-harness --hostname 127\.0\.0\.1 --port 4170 --no-web$/m,
+    /^ExecStart=\/usr\/local\/bin\/qwen serve --profile hosted-harness --no-web$/m,
   );
   assert.ok(server.endsWith('\n'));
   assert.ok(harness.endsWith('\n'));
@@ -582,10 +573,16 @@ test('bootstrap renders matching credentials and a 32-byte key', () => {
   const secrets = generateSecrets('reference-test');
   assert.match(secrets.digest, /^sha256:[0-9a-f]{64}$/);
   assert.equal(Buffer.from(secrets.credentialKey, 'base64').length, 32);
+  assert.match(secrets.sessionStoreBindingKey, /^[0-9a-f]{64}$/);
   const harness = renderHarnessEnv(secrets);
   assert.ok(harness.includes(secrets.token));
   // The control plane refuses a `;` comment, which a shell stops reading the file at.
   assert.doesNotMatch(harness, /^\s*;/m);
+  assert.match(harness, /^QWEN_HOSTED_HARNESS_INSTANCE_ID=harness$/m);
+  assert.match(
+    harness,
+    /^QWEN_MANAGED_HARNESS_WORK_URL=http:\/\/127\.0\.0\.1:8080$/m,
+  );
   assert.ok(
     harness
       .split('\n')
@@ -593,16 +590,24 @@ test('bootstrap renders matching credentials and a 32-byte key', () => {
   );
   assert.match(
     harness,
-    /^QWEN_MANAGED_RUNTIME_BROKER_URL=http:\/\/127\.0\.0\.1:4182$/m,
+    /^QWEN_MANAGED_RUNTIME_BROKER_URL=http:\/\/127\.0\.0\.1:8080$/m,
   );
   const paths = {
     databasePassword: secrets.databasePassword,
+    sessionStoreBindingKey: secrets.sessionStoreBindingKey,
     applicationConfigPath: '/tmp/application.yml',
     harnessEnvPath: '/tmp/harness.env',
   };
   const server = renderServerEnv(paths);
   assertReadsHarnessCredentials(server, secrets, '/tmp/harness.env');
   assertDerivesSessionStoreWiring(server);
+  assert.ok(
+    server
+      .split('\n')
+      .includes(
+        `QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY=${secrets.sessionStoreBindingKey}`,
+      ),
+  );
   assert.ok(
     server
       .split('\n')
@@ -1026,8 +1031,14 @@ test('leaves the Session Store wiring to the server defaults in the env template
 
 // The server derives the store switch, URL and workspace ID; an explicit
 // workspace ID would conflict with the local-process Broker's derived one.
+// Pull scheduling requires the writer-credential binding key.
 function assertDerivesSessionStoreWiring(env) {
-  assert.doesNotMatch(env, /^QWEN_MANAGED_AGENT_SESSION_STORE_/m);
+  assert.doesNotMatch(
+    env,
+    /^QWEN_MANAGED_AGENT_SESSION_STORE_(ENABLED|BASE_URL)=/m,
+  );
+  assert.match(env, /^QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY=\S+$/m);
+  assert.doesNotMatch(env, /^QWEN_MANAGED_AGENT_HARNESS_BASE_URL=/m);
   assert.doesNotMatch(env, /^QWEN_MANAGED_AGENT_WORKSPACE_ID=/m);
   assert.match(
     env,
@@ -1075,7 +1086,7 @@ test('ships the Harness credential keys the control plane reads', async () => {
   // The tool path's pair ships commented, for the operator to enable together.
   assert.match(
     template,
-    /^# QWEN_MANAGED_RUNTIME_BROKER_URL=http:\/\/127\.0\.0\.1:4182$/m,
+    /^# QWEN_MANAGED_RUNTIME_BROKER_URL=http:\/\/127\.0\.0\.1:8080$/m,
   );
   assert.match(
     template,
@@ -1121,9 +1132,17 @@ test('rejects stale or ambiguous safety defaults', async (context) => {
       name: 'commented lifecycle v2 default',
       file: 'packages/cli/src/serve/hosted-harness-contract.ts',
       contents:
-        "/*\nprocess.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? 'hosted-workspace-shell/1'\n*/\nconst profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? ''\n).split(',');\n",
+        "/*\nprocess.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? 'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'\n*/\nconst profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? ''\n).split(',');\n",
       error:
-        /Hosted lifecycle v2 profiles must default to canonical Shell only/,
+        /Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell/,
+    },
+    {
+      name: 'legacy lifecycle v2 default omits confined Shell',
+      file: 'packages/cli/src/serve/hosted-harness-contract.ts',
+      contents:
+        "const profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ??\n  'hosted-workspace-files/1,hosted-workspace-shell/1'\n).split(',');\n",
+      error:
+        /Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell/,
     },
     {
       name: 'duplicate public Shell default',
@@ -1156,6 +1175,94 @@ test('rejects stale or ambiguous safety defaults', async (context) => {
         await rm(temporary, { recursive: true, force: true });
       }
     });
+  }
+});
+
+test('verifies archives in fresh directories on a reused runner', async () => {
+  const workflow = await readFile(
+    new URL(
+      '../../.github/workflows/release-managed-agent-reference.yml',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  const stepStart = workflow.indexOf(
+    "      - name: 'Verify and boot the exact archive'",
+  );
+  const runMarker = '        run: |-\n';
+  const runStart = workflow.indexOf(runMarker, stepStart);
+  const boundary = workflow.indexOf('          server_port=', runStart);
+  assert.ok(stepStart >= 0);
+  assert.ok(runStart > stepStart);
+  assert.ok(boundary > runStart);
+  const script = workflow
+    .slice(runStart + runMarker.length, boundary)
+    .replace(/^ {10}/gm, '');
+  const temporary = await mkdtemp(
+    path.join(os.tmpdir(), 'qwen-reference pool-'),
+  );
+  try {
+    const root = path.join(temporary, 'repo');
+    const output = path.join(temporary, 'managed-agent-reference');
+    const version = '0.1.0-alpha.1';
+    const name = `qwen-managed-agent-reference-${version}`;
+    await fixture(root);
+    // The archive probe reads migrations before Java starts.
+    const serverJar = Buffer.from(
+      'UEsDBBQAAAAAAAAAIQA5b9fWCQAAAAkAAAAzAAAAQk9PVC1JTkYvY2xhc3Nlcy9kYi9tYW5hZ2Vk' +
+        'LXNjaGVtYS9WMV9fYmFzZWxpbmUuc3Fsc2VsZWN0IDE7UEsBAhQDFAAAAAAAAAAhADlv19YJAAAA' +
+        'CQAAADMAAAAAAAAAAAAAAIABAAAAAEJPT1QtSU5GL2NsYXNzZXMvZGIvbWFuYWdlZC1zY2hlbWEv' +
+        'VjFfX2Jhc2VsaW5lLnNxbFBLBQYAAAAAAQABAGEAAABaAAAAAAA=',
+      'base64',
+    );
+    await writeFile(
+      path.join(
+        root,
+        'packages/managed-agent-server/server/target/qwen-managed-agent-server-0.4.0-alpha-exec.jar',
+      ),
+      serverJar,
+    );
+    const upgradeModule =
+      'packages/managed-agent-server/distribution/bin/qwen-managed-agent-upgrade.mjs';
+    await writeFile(
+      path.join(root, upgradeModule),
+      await readFile(new URL(`../../${upgradeModule}`, import.meta.url)),
+    );
+    await createReferenceDistribution({
+      repoRoot: root,
+      outputDirectory: output,
+      version,
+      sourceRevision: 'a'.repeat(40),
+    });
+    const legacy = path.join(output, 'extracted', name, 'stale.txt');
+    await mkdir(path.dirname(legacy), { recursive: true });
+    await writeFile(legacy, 'previous job');
+    const bundles = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = execFileSync(
+        'bash',
+        ['-c', `${script}\nprintf '%s\\n' "$PWD"`],
+        {
+          env: {
+            ...process.env,
+            RUNNER_TEMP: temporary,
+            RELEASE_VERSION: version,
+          },
+          encoding: 'utf8',
+        },
+      );
+      const bundle = result.trim().split('\n').at(-1);
+      assert.equal(path.basename(bundle), name);
+      assert.ok(!bundles.includes(bundle));
+      await assert.rejects(readFile(path.join(bundle, 'stale.txt')), {
+        code: 'ENOENT',
+      });
+      await writeFile(path.join(bundle, 'stale.txt'), 'current job');
+      bundles.push(bundle);
+    }
+    assert.equal(await readFile(legacy, 'utf8'), 'previous job');
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
   }
 });
 

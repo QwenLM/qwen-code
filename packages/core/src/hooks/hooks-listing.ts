@@ -6,8 +6,19 @@
 
 import type { Config } from '../config/config.js';
 import type { HookConfig } from './types.js';
-import { hookRegistryIdentity } from './hookRegistry.js';
-import { HookEventName, HookType, HooksConfigSource } from './types.js';
+import {
+  hasInvalidCommandHookArgs,
+  hookRegistryIdentity,
+} from './hookRegistry.js';
+import { computeHookKey } from './hook-key.js';
+import { getCircuitBreakerKey } from './hook-circuit-breaker.js';
+import { inspectHookHealth, type HookHealthStatus } from './hook-health.js';
+import {
+  formatCommandHook,
+  HookEventName,
+  HookType,
+  HooksConfigSource,
+} from './types.js';
 
 /**
  * Where a listed hook lives. `registry` rows come from settings files and
@@ -28,11 +39,28 @@ export type HooksListingDisabledReason =
   | 'safeMode'
   | 'allHooksDisabled'
   | 'untrusted'
-  | 'registryDisabled';
+  | 'pendingApproval'
+  | 'rejected'
+  | 'registryDisabled'
+  | 'settingsDisabled'
+  | 'autoMuted';
 
 /** One configured hook, flattened for display. */
 export interface HooksListingRow {
   eventName: HookEventName;
+  /**
+   * Stable cross-restart identity (`v1:<event>:<matcher>:<hash>`), the handle
+   * a persistent `hooks.disabled` entry uses to address this hook.
+   */
+  hookKey: string;
+  /**
+   * Read-only local diagnosis; never executes the hook. Populated only when
+   * the listing's `includeHealth` predicate returns `true` for this hook;
+   * omitted otherwise.
+   */
+  health?: HookHealthStatus;
+  /** Set when the session circuit breaker auto-muted this hook. */
+  muteMessage?: string;
   /** The matcher as configured; omitted when the entry has none. */
   matcher?: string;
   sequential?: boolean;
@@ -106,11 +134,24 @@ export type HooksListingConfig = Pick<
   | 'getBareMode'
   | 'getSessionId'
   | 'isTrustedFolder'
+  | 'isExplicitlyTrustedFolder'
   | 'getSystemHooks'
   | 'getUserHooks'
   | 'getProjectHooks'
+  | 'getTrustWithheldProjectHooks'
   | 'getExtensions'
->;
+> &
+  Partial<
+    Pick<Config, 'getWithheldProjectHooks' | 'isProjectHooksRejected'>
+  > & {
+    /**
+     * Optional predicate for opting into synchronous local health probes. When
+     * absent, no row is probed; return `true` for the rows that should be
+     * diagnosed (for example an expanded row, avoiding network-filesystem
+     * stalls per row).
+     */
+    includeHealth?: (config: HookConfig) => boolean;
+  };
 
 const PROMPT_DISPLAY_LIMIT = 50;
 
@@ -122,7 +163,7 @@ const PROMPT_DISPLAY_LIMIT = 50;
 export function describeHookConfig(config: HookConfig): string {
   switch (config.type) {
     case HookType.Command:
-      return config.command || '';
+      return config.command ? formatCommandHook(config) : '';
     case HookType.Http:
       return config.name || config.url || '';
     case HookType.Function:
@@ -145,7 +186,7 @@ export function describeHookConfig(config: HookConfig): string {
 function commandTextFor(config: HookConfig): string | undefined {
   switch (config.type) {
     case HookType.Command:
-      return config.command;
+      return formatCommandHook(config);
     case HookType.Http:
       return config.url;
     case HookType.Prompt:
@@ -163,7 +204,13 @@ interface RowPlacement {
   origin: HooksListingOrigin;
   /** The entry's own switch; `true` for entries that have none. */
   entryEnabled: boolean;
+  /** Settings-driven persistent disable (survives restarts), if any. */
+  settingsDisabled?: boolean;
+  /** The circuit breaker's mute notice, when this entry is auto-muted. */
+  muteMessage?: string;
   trustGated?: boolean;
+  /** A project hook the approval gate keeps out of the registry. */
+  pendingApproval?: boolean | 'rejected';
   agentScope?: string;
   hookId?: string;
   skillRoot?: string;
@@ -175,15 +222,25 @@ export interface HooksListingGates {
   safeMode: boolean;
   allDisabled: boolean;
   trustedFolder: boolean;
+  /** See HooksListingConfig.includeHealth; omitted skips health probes. */
+  includeHealth?: (config: HookConfig) => boolean;
 }
 
 /**
  * Whether a hook with this placement would run, and if not, the outermost
  * reason: bare mode, then safe mode, then `disableAllHooks`, then folder trust
- * for trust-gated entries, then the entry's own switch.
+ * for trust-gated entries, then project hooks approval, then persistent
+ * settings disable (`hooks.disabled` or `enabled: false`), then the entry's
+ * own in-memory switch, then the session circuit breaker's auto-mute.
  */
 export function resolveRowEnabled(
-  placement: { entryEnabled: boolean; trustGated?: boolean },
+  placement: {
+    entryEnabled: boolean;
+    settingsDisabled?: boolean;
+    muteMessage?: string;
+    trustGated?: boolean;
+    pendingApproval?: boolean | 'rejected';
+  },
   gates: HooksListingGates,
 ): { enabled: true } | { enabled: false; reason: HooksListingDisabledReason } {
   if (gates.bareMode) return { enabled: false, reason: 'bareMode' };
@@ -192,8 +249,20 @@ export function resolveRowEnabled(
   if (placement.trustGated === true && !gates.trustedFolder) {
     return { enabled: false, reason: 'untrusted' };
   }
+  if (placement.pendingApproval === 'rejected') {
+    return { enabled: false, reason: 'rejected' };
+  }
+  if (placement.pendingApproval === true) {
+    return { enabled: false, reason: 'pendingApproval' };
+  }
+  if (placement.settingsDisabled) {
+    return { enabled: false, reason: 'settingsDisabled' };
+  }
   if (!placement.entryEnabled) {
     return { enabled: false, reason: 'registryDisabled' };
+  }
+  if (placement.muteMessage !== undefined) {
+    return { enabled: false, reason: 'autoMuted' };
   }
   return { enabled: true };
 }
@@ -208,9 +277,17 @@ function toRow(
   const runsInBackground =
     config.type === HookType.Command && config.async === true;
   const runsOnce = config.type === HookType.Http && config.once === true;
-  const condition = config.type === HookType.Http ? config.if : undefined;
+  const condition =
+    config.type === HookType.Function ? undefined : config.if || undefined;
   return {
     eventName: placement.eventName,
+    hookKey: computeHookKey(config, placement.eventName, placement.matcher),
+    ...(gates.includeHealth?.(config) === true
+      ? { health: inspectHookHealth(config) }
+      : {}),
+    ...(placement.muteMessage !== undefined
+      ? { muteMessage: placement.muteMessage }
+      : {}),
     ...(placement.matcher ? { matcher: placement.matcher } : {}),
     ...(placement.sequential !== undefined
       ? { sequential: placement.sequential }
@@ -265,7 +342,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * reaches display text is coerced to a string.
  */
 function displayableSettingsHook(raw: unknown): HookConfig | undefined {
-  if (!isRecord(raw)) return undefined;
+  if (!isRecord(raw) || hasInvalidCommandHookArgs(raw)) return undefined;
   const literalField = LITERAL_FIELD[String(raw['type'])];
   const literal = literalField === undefined ? undefined : raw[literalField];
   if (typeof literal !== 'string' || literal === '') return undefined;
@@ -277,6 +354,7 @@ function displayableSettingsHook(raw: unknown): HookConfig | undefined {
   if (typeof raw['timeout'] !== 'number') delete copy['timeout'];
   if (typeof raw['async'] !== 'boolean') delete copy['async'];
   if (typeof raw['once'] !== 'boolean') delete copy['once'];
+  if (typeof raw['enabled'] !== 'boolean') delete copy['enabled'];
   return copy as unknown as HookConfig;
 }
 
@@ -288,6 +366,33 @@ function displayableSettingsHook(raw: unknown): HookConfig | undefined {
 function rowsFromSettings(
   config: HooksListingConfig,
   gates: HooksListingGates,
+): HooksListingRow[] {
+  const scopes: Array<[unknown, HooksConfigSource]> = [
+    [config.getSystemHooks(), HooksConfigSource.System],
+    [config.getUserHooks(), HooksConfigSource.User],
+    // The gates withhold the block from the execution accessor; the listing
+    // still shows what is configured (allDisabled outranks the other reasons).
+    // Approval decision first, matching the registry path's reason priority.
+    [
+      config.getWithheldProjectHooks?.() ??
+        config.getTrustWithheldProjectHooks?.() ??
+        config.getProjectHooks(),
+      HooksConfigSource.Project,
+    ],
+  ];
+  for (const extension of config.getExtensions()) {
+    if (extension.isActive && extension.hooks) {
+      scopes.push([extension.hooks, HooksConfigSource.Extensions]);
+    }
+  }
+  return settingsRows(scopes, gates);
+}
+
+function settingsRows(
+  scopes: ReadonlyArray<[unknown, HooksConfigSource]>,
+  gates: HooksListingGates,
+  pendingApproval: boolean | 'rejected' = false,
+  trustGated = false,
 ): HooksListingRow[] {
   const rows: HooksListingRow[] = [];
   // The registry drops a hook whose source, event, identity, matcher and
@@ -306,7 +411,9 @@ function rowsFromSettings(
     definition: Record<string, unknown>,
   ): boolean => {
     const parts = [
-      keyPart(hookRegistryIdentity(raw as HookConfig)),
+      keyPart(
+        hookRegistryIdentity(raw as HookConfig, eventName as HookEventName),
+      ),
       keyPart(definition['matcher']),
       keyPart(definition['sequential']),
     ];
@@ -348,6 +455,8 @@ function rowsFromSettings(
                 source,
                 origin: 'registry',
                 entryEnabled: true,
+                ...(pendingApproval ? { pendingApproval } : {}),
+                ...(trustGated ? { trustGated: true } : {}),
               },
               gates,
             ),
@@ -357,14 +466,7 @@ function rowsFromSettings(
     }
   };
 
-  addScope(config.getSystemHooks(), HooksConfigSource.System);
-  addScope(config.getUserHooks(), HooksConfigSource.User);
-  addScope(config.getProjectHooks(), HooksConfigSource.Project);
-  for (const extension of config.getExtensions()) {
-    if (extension.isActive && extension.hooks) {
-      addScope(extension.hooks, HooksConfigSource.Extensions);
-    }
-  }
+  for (const [hooks, source] of scopes) addScope(hooks, source);
   return rows;
 }
 
@@ -374,7 +476,10 @@ function rowsFromSettings(
  * would run now and, when it would not, why. Rows are not dropped when hooks
  * are disabled, so a caller can show what is configured but switched off.
  */
-export function buildHooksListing(config: HooksListingConfig): HooksListing {
+export function buildHooksListing(
+  config: HooksListingConfig,
+  options?: Pick<HooksListingConfig, 'includeHealth'>,
+): HooksListing {
   const listing: HooksListing = {
     rows: [],
     allDisabled: config.getDisableAllHooks(),
@@ -386,6 +491,7 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
     safeMode: listing.safeMode,
     allDisabled: listing.allDisabled,
     trustedFolder: config.isTrustedFolder(),
+    includeHealth: options?.includeHealth ?? config.includeHealth,
   };
   const hookSystem = config.getHookSystem();
   if (!hookSystem) {
@@ -402,6 +508,19 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
     return listing;
   }
 
+  // Optional access: a partial hook-system double (tests) lists without
+  // breaker state rather than throwing.
+  const breaker = hookSystem.getHookCircuitBreaker?.();
+  const muteMessageFor = (
+    config: HookConfig,
+    eventName: HookEventName,
+  ): string | undefined =>
+    breaker?.getMuteState(
+      getCircuitBreakerKey(config, eventName),
+      config,
+      eventName,
+    )?.message;
+
   for (const entry of hookSystem.getAllHooks()) {
     listing.rows.push(
       toRow(
@@ -413,6 +532,8 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
           source: entry.source,
           origin: 'registry',
           entryEnabled: entry.enabled,
+          settingsDisabled: entry.settingsDisabled,
+          muteMessage: muteMessageFor(entry.config, entry.eventName),
           agentScope: entry.agentScope,
           trustGated: entry.isSourceTrusted !== undefined,
         },
@@ -422,12 +543,36 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
       ),
     );
   }
+  // Withheld project hooks are not in the registry; list them once, with the
+  // most specific reason: a pending/rejected approval decision outranks the
+  // trust gate (the decision is the remedy the user can act on right now).
+  const withheld = config.getWithheldProjectHooks?.();
+  if (withheld) {
+    listing.rows.push(
+      ...settingsRows(
+        [[withheld, HooksConfigSource.Project]],
+        gates,
+        config.isProjectHooksRejected?.() ? 'rejected' : true,
+      ),
+    );
+  } else {
+    const trustWithheld = config.getTrustWithheldProjectHooks?.();
+    if (trustWithheld) {
+      listing.rows.push(
+        ...settingsRows(
+          [[trustWithheld, HooksConfigSource.Project]],
+          { ...gates, trustedFolder: false },
+          false,
+          true,
+        ),
+      );
+    }
+  }
 
   const sessionId = config.getSessionId();
   if (sessionId) {
-    const sessionHooks = hookSystem
-      .getSessionHooksManager()
-      .getAllSessionHooks(sessionId);
+    const sessionHooksManager = hookSystem.getSessionHooksManager();
+    const sessionHooks = sessionHooksManager.getAllSessionHooks(sessionId);
     for (const entry of sessionHooks) {
       listing.rows.push(
         toRow(
@@ -438,13 +583,21 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
             sequential: entry.sequential,
             source: HooksConfigSource.Session,
             origin: 'session',
-            // Session hooks have no switch of their own.
-            entryEnabled: true,
+            // Session hooks have no registry switch; they honor their own
+            // persisted `enabled` field.
+            entryEnabled: !(
+              'enabled' in entry.config && entry.config.enabled === false
+            ),
+            settingsDisabled:
+              sessionHooksManager.isSessionHookDisabledBySettings?.(entry),
+            muteMessage: muteMessageFor(entry.config, entry.eventName),
             trustGated: entry.trustGated,
             hookId: entry.hookId,
             skillRoot: entry.skillRoot,
           },
-          gates,
+          entry.trustGated
+            ? { ...gates, trustedFolder: config.isExplicitlyTrustedFolder() }
+            : gates,
         ),
       );
     }

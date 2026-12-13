@@ -9,6 +9,9 @@
 // and escaping is consistent across macOS, Linux, and Windows.
 
 import { execFileSync } from 'node:child_process';
+import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
+
+export { HOSTNAME_RE };
 
 // ---------------------------------------------------------------------------
 // Transient-error retry
@@ -25,7 +28,7 @@ function sleepSync(ms: number): void {
 const TRANSIENT_RE =
   /HTTP 5\d{2}|server is currently unavailable|service unavailable|bad gateway|internal server error/i;
 
-function isTransientGhError(err: unknown): boolean {
+export function isTransientGhError(err: unknown): boolean {
   const stderr =
     typeof (err as { stderr?: unknown }).stderr === 'string'
       ? ((err as { stderr: string }).stderr as string)
@@ -80,12 +83,6 @@ function execGhWithRetry(
 }
 
 let ghHost: string | undefined;
-
-// First char must be alphanumeric: without it the class admits flag-shaped
-// values like `--help`/`-x`, which are interpolated into CLI invocations
-// downstream and misparsed as options (measured: a tampered plan carrying
-// host "--help" turned the welded issue-context call into a help print).
-export const HOSTNAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?$/;
 
 // A leading dash makes the value flag-shaped on the command line
 // (`--repo -evil/repo` misparses as flags). Only the OWNER half bans it:
@@ -399,8 +396,37 @@ export function parseNdjson(
   return values;
 }
 
-/** Login of the currently authenticated GitHub user. */
+/**
+ * Env the trusted review workflow publishes the reviewing account in.
+ *
+ * The fork lane runs the review agent under the read-only job token, and
+ * `GET /user` answers 403 to it, so `gh api user` cannot name the account that
+ * will post the review. The trusted `authorize` job resolves it once with
+ * `CI_BOT_PAT` and passes only the login (public data) down; the CLI adopts it
+ * verbatim so the ledger split, the critical-marker re-check and the supersede
+ * witness all see the same identity the posting credential has.
+ */
+export const REVIEW_IDENTITY_ENV = 'REVIEW_IDENTITY_LOGIN';
+
+/** A GitHub login: the shape the API returns, and nothing an env can forge. */
+function configuredReviewIdentity(): string {
+  const value = (process.env[REVIEW_IDENTITY_ENV] ?? '').trim();
+  return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(value)
+    ? value
+    : '';
+}
+
+/**
+ * Login of the currently authenticated GitHub user.
+ *
+ * When the workflow already resolved it (see {@link REVIEW_IDENTITY_ENV}) that
+ * value wins and no `gh api user` call is made: the fork lane's token cannot
+ * answer one, and paying a failing round-trip before every identity-dependent
+ * decision is what made the cancel/witness paths disagree with the poster.
+ */
 export function currentUser(): string {
+  const configured = configuredReviewIdentity();
+  if (configured !== '') return configured;
   return gh('api', 'user', '--jq', '.login');
 }
 

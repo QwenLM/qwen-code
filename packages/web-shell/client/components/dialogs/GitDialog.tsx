@@ -29,6 +29,7 @@ import { GitDiffContent } from './GitDiffDialog';
 import { GitLogContent } from './GitLogDialog';
 import { GitHubPrsContent } from './GitHubPrsDialog';
 import { GitWorktreesContent } from './GitWorktreesDialog';
+import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import styles from './GitDialog.module.css';
 
 export type GitDialogView = 'diff' | 'log' | 'prs' | 'worktrees' | 'commit';
@@ -77,7 +78,7 @@ export function GitDialog({
   onNewWorktreeSession?: () => void;
   onClose: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const { client, capabilities } = useWorkspace();
   const gitSessionId = gitCwd ? sessionId : undefined;
@@ -113,6 +114,7 @@ export function GitDialog({
     msg: string;
     type: 'error' | 'success';
     url?: string;
+    number?: number;
   } | null>(null);
   const [commitStatus, setCommitStatus] = useState<{
     msg: string;
@@ -256,14 +258,16 @@ export function GitDialog({
   };
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const forwardKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
+    const backwardKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
     if (isCommit) {
-      // Commit is the rightmost tab. Arrow keys and Home move into the regular
+      // Commit is the trailing tab. Arrow keys and Home move into the regular
       // tabs so keyboard users aren't trapped on the commit tab; End stays put
       // because commit is already the last tab.
-      if (event.key === 'ArrowLeft') {
+      if (event.key === backwardKey) {
         event.preventDefault();
         selectAndFocus(tabViews[tabViews.length - 1]);
-      } else if (event.key === 'ArrowRight' || event.key === 'Home') {
+      } else if (event.key === forwardKey || event.key === 'Home') {
         event.preventDefault();
         selectAndFocus(tabViews[0]);
       } else if (event.key === 'End') {
@@ -274,7 +278,7 @@ export function GitDialog({
     const index = tabViews.indexOf(clampedTab as (typeof tabViews)[number]);
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault();
-      const delta = event.key === 'ArrowRight' ? 1 : -1;
+      const delta = event.key === forwardKey ? 1 : -1;
       selectAndFocus(
         tabViews[(index + delta + tabViews.length) % tabViews.length],
       );
@@ -583,6 +587,7 @@ export function GitDialog({
         msg: t('gitCommit.prCreated', { number: result.number ?? '' }),
         type: 'success',
         url: result.url,
+        ...(typeof result.number === 'number' ? { number: result.number } : {}),
       });
       setPrFormOpen(false);
       // Bind the PR to the current session so the sidebar can badge and
@@ -705,6 +710,7 @@ export function GitDialog({
             <GitHubPrsContent
               workspaceCwd={workspaceCwd}
               onSubtitleChange={setSubtitle}
+              onActionTriggered={onClose}
             />
           )}
         </div>
@@ -857,7 +863,7 @@ export function GitDialog({
             )}
             {prStatus && (
               <div
-                className={`${styles.commitStatus} ${
+                className={`${styles.commitStatus} ${styles.prStatusRow} ${
                   prStatus.type === 'error'
                     ? styles.commitStatusError
                     : styles.commitStatusSuccess
@@ -873,8 +879,20 @@ export function GitDialog({
                     {prStatus.msg}
                   </a>
                 ) : (
-                  prStatus.msg
+                  <span>{prStatus.msg}</span>
                 )}
+                {prStatus.type === 'success' &&
+                  prStatus.url &&
+                  typeof prStatus.number === 'number' && (
+                    <AutofixPrActionButton
+                      prNumber={prStatus.number}
+                      prUrl={prStatus.url}
+                      prState="open"
+                      workspaceCwd={workspaceCwd}
+                      prominent
+                      onTriggered={onClose}
+                    />
+                  )}
               </div>
             )}
           </div>

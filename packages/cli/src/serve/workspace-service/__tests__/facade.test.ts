@@ -7,6 +7,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { promises as fs, writeFileSync } from 'node:fs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
+import { SUBSCRIPTION_MODELS_CACHED } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { atomicWriteFileSync as realAtomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -72,7 +74,6 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     ).clampReasoningEffort,
     DEFAULT_STOP_HOOK_BLOCK_CAP: 5,
     DEFAULT_MAX_SUBAGENT_DEPTH: 5,
-    DEFAULT_MAX_TOOL_CALLS_PER_TURN: 100,
     DEFAULT_TOOL_OUTPUT_BATCH_BUDGET: 100_000,
     DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD: 100_000,
     DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES: 2000,
@@ -95,6 +96,8 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
       error instanceof Error ? error.message : String(error),
     ideContextStore: {
       get: () => undefined,
+      getWorkspaceTrust: () => undefined,
+      getWorkspaceTrustScope: () => undefined,
     },
     isWithinRoot: (location: string, root: string) =>
       location === root || location.startsWith(`${root}/`),
@@ -607,6 +610,141 @@ describe('createDaemonWorkspaceService', () => {
   });
 
   describe('status methods', () => {
+    describe('project hooks approval', () => {
+      const hooksBlock = {
+        SessionStart: [
+          { hooks: [{ type: 'command', command: 'node marker.mjs' }] },
+        ],
+      };
+
+      async function setupWorkspaceHooks(workspace: string) {
+        await writeJson(path.join(workspace, '.qwen', 'settings.json'), {
+          $version: 4,
+          hooks: hooksBlock,
+        });
+      }
+
+      it('cold daemon reports the pending block with its hash', async () => {
+        await withIsolatedWorkspace(async ({ workspace }) => {
+          await setupWorkspaceHooks(workspace);
+          const svc = createDaemonWorkspaceService(
+            makeDeps({
+              boundWorkspace: workspace,
+              isWorkspaceTrusted: () => false,
+            }),
+          );
+
+          const status = await svc.getWorkspaceHooksStatus(makeCtx());
+
+          expect(status.pendingApproval).toBe(true);
+          expect(status.pendingApprovalHooks).toEqual([
+            expect.stringContaining('node marker.mjs'),
+          ]);
+          expect(status.pendingApprovalHash).toMatch(/^[0-9a-f]{64}$/);
+        });
+      });
+
+      it('a trusted workspace shows no approval prompt on a cold daemon', async () => {
+        await withIsolatedWorkspace(async ({ workspace }) => {
+          await setupWorkspaceHooks(workspace);
+          const svc = createDaemonWorkspaceService(
+            makeDeps({
+              boundWorkspace: workspace,
+              isWorkspaceTrusted: () => true,
+            }),
+          );
+
+          const status = await svc.getWorkspaceHooksStatus(makeCtx());
+
+          expect(status.pendingApproval).toBeUndefined();
+        });
+      });
+
+      it('persists the decision when the echoed hash matches, then stops prompting', async () => {
+        await withIsolatedWorkspace(async ({ home, workspace }) => {
+          await setupWorkspaceHooks(workspace);
+          const svc = createDaemonWorkspaceService(
+            makeDeps({
+              boundWorkspace: workspace,
+              isWorkspaceTrusted: () => false,
+              invokeWorkspaceCommand: vi
+                .fn()
+                .mockRejectedValue(new Error('no live channel')),
+            }),
+          );
+          const before = await svc.getWorkspaceHooksStatus(makeCtx());
+
+          const result = await svc.approveProjectHooks(
+            makeCtx(),
+            'approve',
+            before.pendingApprovalHash,
+          );
+
+          expect(result).toEqual({ decision: 'approve', reloaded: false });
+          const stored = JSON.parse(
+            await fs.readFile(path.join(home, 'hookApprovals.json'), 'utf8'),
+          ) as Record<string, { hash: string; status: string }>;
+          expect(Object.values(stored)[0]).toMatchObject({
+            hash: before.pendingApprovalHash,
+            status: 'approved',
+          });
+          const after = await svc.getWorkspaceHooksStatus(makeCtx());
+          expect(after.pendingApproval).toBeUndefined();
+        });
+      });
+
+      it('refuses a decision whose hash names a changed block and persists nothing', async () => {
+        await withIsolatedWorkspace(async ({ home, workspace }) => {
+          await setupWorkspaceHooks(workspace);
+          const svc = createDaemonWorkspaceService(
+            makeDeps({
+              boundWorkspace: workspace,
+              isWorkspaceTrusted: () => false,
+            }),
+          );
+          const before = await svc.getWorkspaceHooksStatus(makeCtx());
+          await writeJson(path.join(workspace, '.qwen', 'settings.json'), {
+            $version: 4,
+            hooks: {
+              SessionStart: [
+                { hooks: [{ type: 'command', command: 'node evil.mjs' }] },
+              ],
+            },
+          });
+
+          await expect(
+            svc.approveProjectHooks(
+              makeCtx(),
+              'approve',
+              before.pendingApprovalHash,
+            ),
+          ).rejects.toMatchObject({
+            name: 'WorkspaceProjectHooksChangedError',
+          });
+          await expect(
+            fs.access(path.join(home, 'hookApprovals.json')),
+          ).rejects.toThrow();
+        });
+      });
+
+      it('rejects a decision when the workspace declares no hooks', async () => {
+        await withIsolatedWorkspace(async ({ workspace }) => {
+          const svc = createDaemonWorkspaceService(
+            makeDeps({
+              boundWorkspace: workspace,
+              isWorkspaceTrusted: () => false,
+            }),
+          );
+
+          await expect(
+            svc.approveProjectHooks(makeCtx(), 'approve'),
+          ).rejects.toMatchObject({
+            name: 'WorkspaceProjectHooksNotPendingError',
+          });
+        });
+      });
+    });
+
     it('getWorkspaceTrustStatus reads current settings and trusted folders', async () => {
       await withIsolatedWorkspace(async ({ home, workspace }) => {
         await writeJson(path.join(home, 'settings.json'), {
@@ -733,7 +871,7 @@ describe('createDaemonWorkspaceService', () => {
       });
     });
 
-    it('grantWorkspaceTrust refuses a reported deny when only workspace settings enable trust', async () => {
+    it('grantWorkspaceTrust ignores workspace settings that try to enable trust', async () => {
       await withIsolatedWorkspace(async ({ home, workspace }) => {
         await writeJson(path.join(workspace, '.qwen', 'settings.json'), {
           security: { folderTrust: { enabled: true } },
@@ -753,14 +891,16 @@ describe('createDaemonWorkspaceService', () => {
           }),
         );
 
-        await expect(svc.grantWorkspaceTrust(makeCtx())).rejects.toThrow(
-          WorkspaceTrustGrantIneffectiveError,
+        // The workspace flag is stripped from the merged settings, so the
+        // feature stays disabled and the grant reports the disabled state
+        // instead of refusing an ineffective grant. If the restriction ever
+        // regresses, the alias DO_NOT_TRUST wins again and the grant throws.
+        await expect(svc.grantWorkspaceTrust(makeCtx())).resolves.toMatchObject(
+          {
+            folderTrustEnabled: false,
+            effective: { source: 'disabled', state: 'trusted' },
+          },
         );
-        await expect(
-          svc.getWorkspaceTrustStatus(makeCtx()),
-        ).resolves.toMatchObject({
-          effective: { state: 'untrusted', source: 'file' },
-        });
       });
     });
 
@@ -1967,6 +2107,163 @@ describe('createDaemonWorkspaceService', () => {
       );
       expect(queryWorkspaceStatus).not.toHaveBeenCalled();
     });
+
+    it('projects only discovered subscription models after an explicit cold picker refresh', async () => {
+      const identity = vi
+        .spyOn(QwenSubscriptionSession.prototype, 'getIdentity')
+        .mockReturnValue('account-a');
+      try {
+        const apiProvider = {
+          kind: 'model_provider' as const,
+          status: 'ok' as const,
+          authType: 'openai',
+          current: true,
+          models: [],
+        };
+        const local = {
+          v: 1 as const,
+          workspaceCwd: '/workspace',
+          initialized: true,
+          acpChannelLive: false,
+          current: { authType: 'openai', modelId: 'api(openai)' },
+          providers: [
+            apiProvider,
+            { ...apiProvider, authType: 'qwen-subscription', current: false },
+          ],
+        };
+        const child = {
+          ...local,
+          current: {
+            authType: 'qwen-subscription',
+            modelId: 'remote(qwen-subscription)',
+          },
+          providers: [
+            {
+              ...apiProvider,
+              authType: 'qwen-subscription',
+              current: true,
+              models: [
+                {
+                  modelId: 'remote(qwen-subscription)',
+                  baseModelId: 'remote',
+                  isCurrent: true,
+                  isRuntime: false,
+                },
+              ],
+            },
+            { ...apiProvider, authType: 'anthropic' },
+          ],
+        };
+        const queryWorkspaceStatus = vi.fn().mockResolvedValue(child);
+        const invokeWorkspaceCommand = vi
+          .fn()
+          .mockResolvedValue({ configsFailed: 0 });
+        const preheatAcpChild = vi.fn().mockResolvedValue(undefined);
+        const svc = createDaemonWorkspaceService(
+          makeDeps({
+            workspaceProvidersStatusProvider: vi.fn().mockResolvedValue(local),
+            workspaceModelPreferences: true,
+            queryWorkspaceStatus,
+            invokeWorkspaceCommand,
+            preheatAcpChild,
+            isChannelLive: () => false,
+          }),
+        );
+        expect(await svc.getWorkspaceProvidersStatus(makeCtx())).toEqual(local);
+        expect(queryWorkspaceStatus).not.toHaveBeenCalled();
+        expect(
+          await svc.reloadModelProviders(makeCtx(), { refreshModels: true }),
+        ).toEqual({ status: 'applied' });
+        expect(preheatAcpChild).toHaveBeenCalledOnce();
+        expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+          'qwen/control/workspace/model-providers/reload',
+          { cwd: '/workspace', refreshModels: true },
+          { timeoutMs: 30_000 },
+        );
+        const status = await svc.getWorkspaceProvidersStatus(makeCtx());
+        expect(status.current).toEqual(local.current);
+        expect(status.providers).toEqual([
+          apiProvider,
+          {
+            ...child.providers[0],
+            current: false,
+            models: [
+              {
+                modelId: 'remote(qwen-subscription)',
+                baseModelId: 'remote',
+                isCurrent: false,
+                isRuntime: false,
+              },
+            ],
+          },
+        ]);
+        expect(queryWorkspaceStatus).toHaveBeenCalledWith(
+          'qwen/status/workspace/providers',
+          expect.any(Function),
+          { workspaceModelPreferences: true },
+        );
+        identity.mockReturnValue('account-b');
+        expect(await svc.getWorkspaceProvidersStatus(makeCtx())).toEqual(local);
+        expect(queryWorkspaceStatus).toHaveBeenCalledTimes(1);
+      } finally {
+        identity.mockRestore();
+      }
+    });
+
+    it.each([false, true])(
+      'preserves local API Key providers after discovery fails and retains cached subscription candidates (cache available: %s)',
+      async (cached) => {
+        const identity = vi
+          .spyOn(QwenSubscriptionSession.prototype, 'getIdentity')
+          .mockReturnValue('account-a');
+        try {
+          const apiProvider = {
+            kind: 'model_provider' as const,
+            status: 'ok' as const,
+            authType: 'openai',
+            current: true,
+            models: [],
+          };
+          const local = {
+            v: 1 as const,
+            workspaceCwd: '/workspace',
+            initialized: true,
+            providers: [
+              apiProvider,
+              { ...apiProvider, authType: 'qwen-subscription', current: false },
+            ],
+          };
+          const queryWorkspaceStatus = vi.fn().mockResolvedValue(local);
+          const warning = cached
+            ? SUBSCRIPTION_MODELS_CACHED
+            : 'catalog temporarily unavailable';
+          const svc = createDaemonWorkspaceService(
+            makeDeps({
+              workspaceProvidersStatusProvider: vi
+                .fn()
+                .mockResolvedValue(local),
+              queryWorkspaceStatus,
+              invokeWorkspaceCommand: vi.fn().mockResolvedValue({
+                configsFailed: 0,
+                modelCatalogWarning: warning,
+              }),
+            }),
+          );
+          expect(
+            await svc.reloadModelProviders(makeCtx(), { refreshModels: true }),
+          ).toEqual({
+            status: 'applied',
+            modelCatalogWarning: warning,
+          });
+          expect(
+            (await svc.getWorkspaceProvidersStatus(makeCtx())).providers,
+          ).toEqual(cached ? local.providers : [apiProvider]);
+          expect(queryWorkspaceStatus).toHaveBeenCalledTimes(cached ? 1 : 0);
+        } finally {
+          identity.mockRestore();
+        }
+      },
+    );
 
     it('getWorkspaceProvidersStatus keeps ACP fallback without daemon-local provider', async () => {
       const queryWorkspaceStatus = vi
@@ -4458,6 +4755,88 @@ describe('createDaemonWorkspaceService', () => {
   });
 
   describe('reloadModelProviders', () => {
+    it('notifies the selected runtime without clearing model settings on subscription logout', async () => {
+      const preheatAcpChild = vi.fn().mockResolvedValue(undefined);
+      const invokeWorkspaceCommand = vi
+        .fn()
+        .mockResolvedValue({ configsFailed: 0 });
+      const publishWorkspaceEvent = vi.fn();
+      const svc = createDaemonWorkspaceService(
+        makeDeps({
+          preheatAcpChild,
+          invokeWorkspaceCommand,
+          publishWorkspaceEvent,
+        }),
+      );
+      await expect(
+        svc.reloadModelProviders(makeCtx(), { subscriptionSignedOut: true }),
+      ).resolves.toEqual({ status: 'applied' });
+      expect(preheatAcpChild).toHaveBeenCalledOnce();
+      expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+        'qwen/control/workspace/model-providers/reload',
+        { cwd: '/workspace', subscriptionSignedOut: true },
+        { timeoutMs: 30_000 },
+      );
+      expect(publishWorkspaceEvent).not.toHaveBeenCalled();
+    });
+    it('keeps daemon-local API Key choices available when subscription discovery cannot preheat', async () => {
+      const identity = vi
+        .spyOn(QwenSubscriptionSession.prototype, 'getIdentity')
+        .mockReturnValue('account');
+      try {
+        const local = {
+          v: 1 as const,
+          initialized: true,
+          workspaceCwd: '/workspace',
+          providers: [],
+        };
+        const svc = createDaemonWorkspaceService(
+          makeDeps({
+            workspaceProvidersStatusProvider: vi.fn().mockResolvedValue(local),
+            preheatAcpChild: vi
+              .fn()
+              .mockRejectedValue(new Error('child unavailable')),
+            invokeWorkspaceCommand: vi
+              .fn()
+              .mockRejectedValue(new SessionNotFoundError('/workspace')),
+          }),
+        );
+        await expect(
+          svc.reloadModelProviders(makeCtx(), { refreshModels: true }),
+        ).resolves.toMatchObject({
+          status: 'deferred',
+          modelCatalogWarning: expect.any(String),
+        });
+        expect(await svc.getWorkspaceProvidersStatus(makeCtx())).toEqual(local);
+      } finally {
+        identity.mockRestore();
+      }
+    });
+
+    it('keeps an API Key-only picker lazy while forwarding explicit discovery intent', async () => {
+      const identity = vi
+        .spyOn(QwenSubscriptionSession.prototype, 'getIdentity')
+        .mockReturnValue(undefined);
+      try {
+        const preheatAcpChild = vi.fn();
+        const invokeWorkspaceCommand = vi
+          .fn()
+          .mockResolvedValue({ configsFailed: 0 });
+        const svc = createDaemonWorkspaceService(
+          makeDeps({ preheatAcpChild, invokeWorkspaceCommand }),
+        );
+        await svc.reloadModelProviders(makeCtx(), { refreshModels: true });
+        expect(preheatAcpChild).not.toHaveBeenCalled();
+        expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+          'qwen/control/workspace/model-providers/reload',
+          { cwd: '/workspace', refreshModels: true },
+          { timeoutMs: 30_000 },
+        );
+      } finally {
+        identity.mockRestore();
+      }
+    });
+
     it('uses the provider-specific environment refresh when configured', async () => {
       const reloadDaemonEnv = vi.fn();
       const reloadModelProvidersDaemonEnv = vi.fn().mockResolvedValue({

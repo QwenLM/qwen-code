@@ -21,6 +21,7 @@ import { t } from '../../i18n/index.js';
 interface LoadingIndicatorProps {
   currentLoadingPhrase?: string;
   elapsedTime: number;
+  showCancelHint?: boolean;
   rightContent?: React.ReactNode;
   candidatesTokens?: number;
   taskStartTokens?: number;
@@ -47,6 +48,7 @@ interface LoadingIndicatorProps {
 export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
   currentLoadingPhrase,
   elapsedTime,
+  showCancelHint = true,
   rightContent,
   candidatesTokens,
   taskStartTokens = 0,
@@ -109,13 +111,15 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
       ? ` · ${formatTokensPerSecond(outputTokensSinceTimerStart / elapsedTime)}`
       : '';
 
+  const tokens = `${tokenStr}${tokenRateStr}`;
+  const timerContent = showCancelHint
+    ? t('({{time}}{{tokens}} · esc to cancel)', { time: timeStr, tokens })
+    : `(${timeStr}${tokens})`;
   const cancelAndTimerContent =
     streamingState !== StreamingState.WaitingForConfirmation
-      ? t('({{time}}{{tokens}} · esc to cancel)', {
-          time: timeStr,
-          tokens: `${tokenStr}${tokenRateStr}`,
-        })
+      ? timerContent
       : null;
+  const stackCancelAndTimer = isNarrow && Boolean(primaryText);
 
   return (
     <Box paddingLeft={2} flexDirection="column">
@@ -140,14 +144,18 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
               {primaryText}
             </Text>
           )}
-          {!isNarrow && cancelAndTimerContent && (
-            <Text color={theme.text.secondary}> {cancelAndTimerContent}</Text>
+          {!stackCancelAndTimer && cancelAndTimerContent && (
+            <Text color={theme.text.secondary}>
+              {primaryText
+                ? ` ${cancelAndTimerContent}`
+                : cancelAndTimerContent}
+            </Text>
           )}
         </Box>
         {!isNarrow && <Box flexGrow={1}>{/* Spacer */}</Box>}
         {!isNarrow && rightContent && <Box>{rightContent}</Box>}
       </Box>
-      {isNarrow && cancelAndTimerContent && (
+      {stackCancelAndTimer && cancelAndTimerContent && (
         <Box>
           <Text color={theme.text.secondary}>{cancelAndTimerContent}</Text>
         </Box>
