@@ -359,4 +359,57 @@ describe('daemon-status-export disk freshness', () => {
     expect(cardText).not.toContain('pending');
     expect(exportText).not.toContain('not yet sampled');
   });
+
+  it('keeps the reading time a timed first partial tick already has', () => {
+    // The aggregate sentinel is still 0 because no complete sample landed, but
+    // this mount was stamped on the current tick. The card prints that time;
+    // the export must not drop evidence the client holds.
+    const base = makeSummaryReport();
+    const t0 = Date.parse('2026-12-10T09:59:59.000Z');
+    const snapshot = {
+      enabled: true,
+      level: 'warning' as const,
+      sampledAtMs: 0,
+      tickSampledAtMs: t0,
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/home/dev',
+          paths: ['/home/dev/.qwen'],
+          roles: ['qwen_home'],
+          level: 'warning' as const,
+          reason: 'bytes' as const,
+          freeBytes: 2 * 1024 ** 3,
+          totalBytes: 100 * 1024 ** 3,
+          freeRatio: 0.02,
+          freeInodes: null,
+          totalInodes: null,
+          freeInodeRatio: null,
+          warnEnterBytes: 5 * 1024 ** 3,
+          warnExitBytes: 6 * 1024 ** 3,
+          critEnterBytes: 1024 ** 3,
+          critExitBytes: 1.5 * 1024 ** 3,
+          warnEnterInodes: null,
+          warnExitInodes: null,
+          critEnterInodes: null,
+          critExitInodes: null,
+          sampledAtMs: t0,
+        },
+      ],
+    };
+    const exportText = formatDaemonDiagnosticsSummary({
+      report: makeSummaryReport({
+        runtime: { ...base.runtime, diskSpace: snapshot as never },
+      }),
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    const cardText = formatDiskDiagnosticsText(snapshot as never);
+    expect(cardText).toContain(
+      'Sampled at: 2026-12-10T09:59:59.000Z (partial sample)',
+    );
+    expect(exportText).toContain(
+      '(partial sample; sampled 2026-12-10T09:59:59.000Z)',
+    );
+  });
 });

@@ -650,10 +650,14 @@ export function formatDaemonDiagnosticsSummary({
           ? ` (no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`
           : state.kind === 'stalledPartial'
             ? ` (partial sample; no reading since ${new Date(newestReading).toISOString()}; last attempt ${new Date(tickAtMs).toISOString()})`
-            : diskSpace.sampledAtMs === 0
-              ? // Older daemons omit per-mount stamps, so a cold-start tick with
-                // mounts is still partial even when no reading time is known.
-                ' (partial sample)'
+            : state.kind === 'partial'
+              ? // A first partial tick that did stamp its mount has a reading
+                // time the client holds; omitting it here would drop evidence
+                // the card prints. Older daemons omit per-mount stamps, and
+                // that untimed shape keeps the bare qualifier.
+                state.at
+                ? ` (partial sample; sampled ${state.at})`
+                : ' (partial sample)'
               : state.kind === 'partialAfterComplete'
                 ? ` (last complete ${new Date(diskSpace.sampledAtMs).toISOString()})`
                 : '';
