@@ -204,6 +204,73 @@ afterEach(() => {
 });
 
 describe('sidebar brand', () => {
+  it('omits the default parameter when only creation sorting is supported', () => {
+    mocks.connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_created_at_sort'],
+    };
+    renderSidebar();
+    expect(catalogOptions).toHaveBeenCalled();
+    expect(
+      catalogOptions.mock.calls.every(
+        ([options]) => options.sortBy === undefined,
+      ),
+    ).toBe(true);
+  });
+
+  it('restores creation order when the daemon regains support', () => {
+    const key = `web-shell:session-sort:${window.location.origin}`;
+    localStorage.setItem(key, 'createdAt');
+    for (const [features, expected] of [
+      [['session_created_at_sort'], 'createdAt'],
+      [['session_recency_sort'], 'recencyAt'],
+      [[], undefined],
+      [['session_created_at_sort', 'session_recency_sort'], 'createdAt'],
+    ] as const) {
+      catalogOptions.mockClear();
+      mocks.connection.capabilities = {
+        qwenCodeVersion: '1.2.3',
+        features: [...features],
+      };
+      renderSidebar();
+      const active = catalogOptions.mock.calls.filter(
+        ([options]) =>
+          options.archiveState === 'active' && options.group !== 'pinned',
+      );
+      expect(active.length).toBeGreaterThan(0);
+      expect(active.every(([options]) => options.sortBy === expected)).toBe(
+        true,
+      );
+      expect(localStorage.getItem(key)).toBe('createdAt');
+    }
+  });
+
+  it('switches the recent catalog to recency when supported without sending it to old servers', () => {
+    renderSidebar();
+    expect(
+      catalogOptions.mock.calls
+        .filter(([options]) => options.archiveState === 'active')
+        .every(([options]) => options.sortBy === undefined),
+    ).toBe(true);
+    catalogOptions.mockClear();
+    mocks.connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_recency_sort'],
+    };
+    renderSidebar();
+    expect(
+      catalogOptions.mock.calls.some(
+        ([options]) =>
+          options.archiveState === 'active' && options.sortBy === 'recencyAt',
+      ),
+    ).toBe(true);
+    expect(
+      catalogOptions.mock.calls
+        .filter(([options]) => options.archiveState === 'archived')
+        .every(([options]) => options.sortBy !== 'recencyAt'),
+    ).toBe(true);
+  });
+
   it('uses external history without loading or invalidating daemon catalogs, and restores local catalogs when removed', async () => {
     const onNewSession = vi.fn(() => true);
     renderSidebar(undefined, undefined, {

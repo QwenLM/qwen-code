@@ -449,14 +449,14 @@ export async function createReferenceDistribution({
     /^[ \t]*process\.env\[HOSTED_LIFECYCLE_V2_PROFILES_ENV\][ \t]*\?\?[ \t]*\r?\n?[ \t]*'([^'\r\n]*)'[ \t]*$/gm,
     'Hosted lifecycle v2 profile default',
   );
-  // D3: ordinary files closes on v2 too, so the reference distribution advertises
-  // files alongside canonical Shell by default; external-files keeps v1.
+  // External files stay on v1. Confined Shell advertises lifecycle v2 so saved
+  // confined Sessions can be recovered even when new admission is disabled.
   if (
     lifecycleV2ProfilesDefault !==
-    'hosted-workspace-files/1,hosted-workspace-shell/1'
+    'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'
   ) {
     throw new Error(
-      'Hosted lifecycle v2 profiles must default to canonical files and Shell.',
+      'Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell.',
     );
   }
 

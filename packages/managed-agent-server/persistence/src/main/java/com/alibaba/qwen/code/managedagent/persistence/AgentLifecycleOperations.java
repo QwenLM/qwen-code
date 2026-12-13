@@ -14,7 +14,9 @@ import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
@@ -89,7 +91,8 @@ final class AgentLifecycleOperations {
                         // against the creator-keyed facts alone.
                         AgentStoreRows.hasColumn(result, "actor_id")
                                 ? actorBytes(result.getString("actor_id")) : null,
-                        AgentStoreRows.additiveString(result, "task_id"));
+                        AgentStoreRows.additiveString(result, "task_id"),
+                        AgentStoreRows.readTraceContext(result));
         this.operationTargetMapper = (result, row) -> new OperationTarget(
                         result.getString("tenant_id"),
                         result.getString("session_id"),
@@ -144,7 +147,7 @@ final class AgentLifecycleOperations {
         String namespace = "UNARCHIVE_WORKSPACE_SESSION";
         // Replay first, like every other mutation path: a recorded success
         // must not 404 after a later delete.
-        Optional<CommandRecord> existing = sessionCommands.findCommand(tenantId, namespace, scopedKey, true);
+        Optional<CommandRecord> existing = sessionCommands.findCommand(tenantId, namespace, scopedKey, false);
         if (existing.isPresent()) {
             if (!existing.get().requestDigest().equals(requestDigest) || !existing.get().sessionId().equals(sessionId)) {
                 throw new ManagedAgentException(409, "idempotency_conflict",
@@ -163,7 +166,7 @@ final class AgentLifecycleOperations {
                         || !List.of("CLOSED", "ARCHIVED").contains(session.status()))) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
-        WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, session.workspace().getStorageId());
+        WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
         AgentSessionPolicies.requireSessionStatus(session.status(), "ARCHIVED");
         sessionPolicies.requireNoOpenOperation(tenantId, sessionId);
         if (!sessionQueries.hasCompletedWorkspaceClose(tenantId, sessionId)) {
@@ -219,7 +222,7 @@ final class AgentLifecycleOperations {
                             }
                             return operationMapper.mapRow(result, row);
                         },
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
                         operationId)
                 .stream()
                 .findFirst();
@@ -240,12 +243,41 @@ final class AgentLifecycleOperations {
                             }
                             return operationMapper.mapRow(result, row);
                         },
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(sessionId),
                         kind.name(),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         actorDigest,
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
+                        ManagedSchemaKeys.key(
                                 idempotencyKey))
+                .stream()
+                .findFirst();
+    }
+
+    record LockedOperation(OperationRecord operation, boolean leaseLive) {
+    }
+
+    Optional<LockedOperation> findLockedSessionOperation(String tenantId, String sessionId, String operationId) {
+        return jdbc
+                .query(
+                        "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                                + ", CASE WHEN claim_until > " + ManagedSchemaTime.SQL_NOW
+                                + " THEN 1 ELSE 0 END AS lease_live"
+                                + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
+                                + " AND operation_kind IN " + AgentStoreRows.SESSION_OPERATION_KINDS
+                                + " AND target_id = ? AND operation_id = ? FOR UPDATE",
+                        (result, row) -> {
+                            if (!tenantId.equals(result.getString("tenant_id"))
+                                    || !sessionId.equals(result.getString("session_id"))) {
+                                throw new IllegalStateException(
+                                        "Session operation identity does not match its index key");
+                            }
+                            return new LockedOperation(
+                                    operationMapper.mapRow(result, row),
+                                    result.getInt("lease_live") == 1);
+                        },
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        operationId)
                 .stream()
                 .findFirst();
     }
@@ -265,8 +297,8 @@ final class AgentLifecycleOperations {
                             }
                             return operationMapper.mapRow(result, row);
                         },
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         operationId)
                 .stream()
                 .findFirst();
@@ -386,7 +418,7 @@ final class AgentLifecycleOperations {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         if (session.workspace() != null) {
-            WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, session.workspace().getStorageId());
+            WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
         }
         if (kind == OperationKind.DELETE && List.of("CLOSED", "ARCHIVED").contains(session.status())) {
             protocolVersion = 0;
@@ -442,13 +474,13 @@ final class AgentLifecycleOperations {
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
                     + " actor_digest, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, receipt_id, available_at,"
-                    + " gmt_create, gmt_modified, completed_at, lifecycle_protocol_version) VALUES"
-                    + " (?, 'SESSION', ?, 'SESSION', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'JAVA_DURABLE',"
-                    + " ?, ?, ?, ?, ?, ?, ?, ?)",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(
+                    + " gmt_create, gmt_modified, completed_at, lifecycle_protocol_version,"
+                    + " traceparent, tracestate) VALUES (?, 'SESSION', ?, 'SESSION', ?, ?, ?, ?, ?, ?, ?,"
+                    + " ?, ?, ?, ?, ?, 'JAVA_DURABLE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ManagedSchemaKeys.identity(
                         AgentStoreRows.sessionOperationKey(tenantId, sessionId, kind, operationId)),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                 archive ? "COMPLETED" : "PENDING",
                 storeRows.writeJson(
                         Map.of(
@@ -462,7 +494,7 @@ final class AgentLifecycleOperations {
                                 sessionStatusBefore,
                                 "protocolVersion",
                                 protocolVersion)),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
+                ManagedSchemaKeys.key(
                         idempotencyKey),
                 tenantId,
                 sessionId,
@@ -479,7 +511,8 @@ final class AgentLifecycleOperations {
                 now,
                 now,
                 archive ? now : null,
-                protocolVersion);
+                protocolVersion,
+                storeRows.traceparent(), storeRows.tracestate());
         if (resumed && WorkspaceToolProfiles.lifecycleProtocol(protocolVersion)) {
             // failOperation kept the fence row and released the dead
             // operation's claim on it, so the re-admitted operation rebinds
@@ -519,7 +552,7 @@ final class AgentLifecycleOperations {
                         carriedEffects, tenantId, sessionId, operationId);
             }
         } else if (WorkspaceToolProfiles.lifecycleProtocol(protocolVersion)) {
-            jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+            jdbc.execute((ConnectionCallback<Void>) connection -> {
                 RuntimeAdmissionFences.beginHarnessLifecycle(connection, tenantId, sessionId, operationId);
                 return null;
             });
@@ -555,8 +588,7 @@ final class AgentLifecycleOperations {
                         operationId));
     }
 
-    List<OperationTarget> findDeliverableOperations(long now, int limit) {
-        now = storeRows.lifecycleDatabaseTime();
+    List<OperationTarget> findDeliverableOperations(int limit) {
         List<OperationTarget> targets =
                 new ArrayList<>(
                         jdbc.query(
@@ -572,9 +604,9 @@ final class AgentLifecycleOperations {
                                     + " operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE',"
                                     + " 'CWD_CHANGE') AND state IN ('PENDING', 'RUNNING',"
                                     + " 'RECOVERY_BLOCKED') AND delivery_state IN ('PENDING',"
-                                    + " 'BLOCKED') AND available_at <= ? ORDER BY available_at LIMIT ?",
+                                    + " 'BLOCKED') AND available_at <= " + ManagedSchemaTime.SQL_NOW
+                                    + " ORDER BY available_at LIMIT ?",
                                 operationTargetMapper,
-                                now,
                                 limit));
         if (targets.size() < limit) {
             targets.addAll(
@@ -605,8 +637,8 @@ final class AgentLifecycleOperations {
                         owner,
                         leaseDuration.toMillis(),
                         now,
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId,
@@ -634,21 +666,10 @@ final class AgentLifecycleOperations {
         if (WorkspaceToolProfiles.lifecycleProtocol(target.lifecycleProtocolVersion()) && target.kind() == OperationKind.DELETE) {
             ToolPublicationRetentionStore.lockDeletion(jdbc, tenantId, sessionId);
         }
-        OperationRecord operation = findSessionOperation(tenantId, sessionId, operationId, true)
+        LockedOperation locked = findLockedSessionOperation(tenantId, sessionId, operationId)
                 .orElseThrow(() -> new IllegalStateException("Session operation is unavailable"));
-        Boolean leaseLive =
-                jdbc.queryForObject(
-                        "SELECT claim_until > " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
-                                + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
-                                + " operation_id = ? FOR UPDATE",
-                        Boolean.class,
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
-                        tenantId,
-                        sessionId,
-                        operationId);
-        if (!Boolean.TRUE.equals(leaseLive)
+        OperationRecord operation = locked.operation();
+        if (!locked.leaseLive()
                 || !"RUNNING".equals(operation.state())
                 || !"LEASED".equals(operation.deliveryState())
                 || !owner.equals(operation.leaseOwner())
@@ -703,8 +724,8 @@ final class AgentLifecycleOperations {
                 AgentStoreRows.publicId("rcpt"),
                 now,
                 now,
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                 tenantId,
                 sessionId,
                 operationId);
@@ -743,8 +764,8 @@ final class AgentLifecycleOperations {
                         + " AND claim_owner = ? AND claim_generation = ?"
                         + " AND claim_until > " + ManagedSchemaTime.SQL_NOW,
                 failureCode, AgentStoreRows.publicId("rcpt"), now, now,
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)), tenantId, sessionId,
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)), tenantId, sessionId,
                 operationId, owner, claimGeneration);
         if (updated == 1) {
             // The terminal write also releases the lifecycle claim mirror a
@@ -779,8 +800,8 @@ final class AgentLifecycleOperations {
                                 + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND operation_id = ? AND state = 'RUNNING' AND delivery_state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + "",
                         duration.toMillis(),
                         now,
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId,
@@ -799,8 +820,8 @@ final class AgentLifecycleOperations {
                                 + AgentStoreRows.SESSION_OPERATION_KINDS
                                 + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
                                 + " operation_id = ?",
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId);
@@ -843,8 +864,8 @@ final class AgentLifecycleOperations {
                         failureCode,
                         Math.addExact(now, Math.max(0, availableAt - clock.millis())),
                         now,
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId,
@@ -884,8 +905,8 @@ final class AgentLifecycleOperations {
                                 + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND operation_id = ? AND state = 'RUNNING' AND delivery_state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + "",
                         availableAt,
                         now,
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                        ManagedSchemaKeys.identity(sessionId),
+                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                         tenantId,
                         sessionId,
                         operationId,
@@ -925,8 +946,8 @@ final class AgentLifecycleOperations {
                         + " 'LEASED' AND claim_owner = ? AND claim_generation = ? AND"
                         + " claim_until > " + ManagedSchemaTime.SQL_NOW,
                 now,
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(sessionId),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
                 tenantId,
                 sessionId,
                 operationId,

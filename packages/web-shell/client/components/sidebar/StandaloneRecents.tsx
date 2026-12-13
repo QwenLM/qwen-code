@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -14,6 +15,7 @@ import {
 import {
   STANDALONE_SESSIONS_CAPABILITY,
   type DaemonSessionArchiveState,
+  type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -32,27 +34,39 @@ import {
 import { useI18n } from '../../i18n';
 import { DialogShell } from '../dialogs/DialogShell';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
+import { isSessionTitleSuggestionSupported } from './sessionTitleSuggestion';
 import { Button } from '../ui/button';
+import {
+  compareArchivedSessions,
+  matchesArchivedSearch,
+  type ArchivedSessionSort,
+} from './archived-session-sort';
 import {
   readWorkspaceExpanded,
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
+import { SessionList } from './SessionList';
 import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
+import type { SessionSort } from './SessionSortMenu';
 
 interface StandaloneRecentsProps {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: SessionSort;
+  clientSort?: ArchivedSessionSort;
   archiveState: DaemonSessionArchiveState;
   currentSessionId?: string;
   currentSessionReady?: boolean;
   refreshKey?: number;
   searchQuery?: string;
+  hideWhenSearchEmpty?: boolean;
+  groupCountLabel?: (count: number, hasMore: boolean) => string;
   onNewSession?: () => void;
+  newSessionDisabled?: boolean;
   renderSession: (
     session: DaemonStandaloneSessionSummary,
     options: {
-      active: boolean;
       busy: boolean;
+      actionsBusy: boolean;
       isArchived: boolean;
       onOpen: () => void;
       onRename: () => void;
@@ -62,6 +76,8 @@ interface StandaloneRecentsProps {
       onDelete: () => void;
     },
   ) => ReactNode;
+  renderRecent?: (adapter?: StandaloneAdapter) => ReactNode;
+  onSessionIdsChange?: (sessionIds: ReadonlySet<string>) => void;
   onLoadSession: (
     sessionId: string,
     displayName?: string,
@@ -70,6 +86,8 @@ interface StandaloneRecentsProps {
   onMutated?: () => void;
   onStatusChange?: (status: {
     count: number;
+    matchedCount?: number;
+    hasMore?: boolean;
     loading: boolean;
     error: boolean;
   }) => void;
@@ -77,8 +95,12 @@ interface StandaloneRecentsProps {
   onNotice: (message: string) => void;
 }
 
+type StandaloneAdapter = (
+  session: DaemonSessionSummary,
+) => Parameters<StandaloneRecentsProps['renderSession']>[1];
+
 const PAGE_SIZE = 50;
-function sessionLabel(session: DaemonStandaloneSessionSummary): string {
+function sessionLabel(session: DaemonSessionSummary): string {
   return session.displayName?.trim() || session.sessionId.slice(0, 8);
 }
 
@@ -121,16 +143,22 @@ function downloadExport(result: {
 
 export function StandaloneRecents({
   sortBy,
+  clientSort,
   archiveState,
   currentSessionId,
   currentSessionReady = false,
   refreshKey,
   searchQuery = '',
+  hideWhenSearchEmpty = false,
+  groupCountLabel,
   onNewSession,
+  newSessionDisabled = false,
   renderSession,
+  renderRecent,
   onLoadSession,
   onRenameSession,
   onMutated,
+  onSessionIdsChange,
   onStatusChange,
   onError,
   onNotice,
@@ -161,6 +189,7 @@ export function StandaloneRecents({
   const [visibleCount, setVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
+  const [loadedSort, setLoadedSort] = useState(sortBy);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<{ cursor?: string }>();
@@ -172,10 +201,10 @@ export function StandaloneRecents({
     retry: () => void;
   }>();
   const [renameCandidate, setRenameCandidate] =
-    useState<DaemonStandaloneSessionSummary>();
+    useState<DaemonSessionSummary>();
   const [renameValue, setRenameValue] = useState('');
   const [deleteCandidate, setDeleteCandidate] =
-    useState<DaemonStandaloneSessionSummary>();
+    useState<DaemonSessionSummary>();
   const supported =
     workspace.capabilities?.features?.includes(
       STANDALONE_SESSIONS_CAPABILITY,
@@ -211,6 +240,7 @@ export function StandaloneRecents({
           loaded = appendUnique(loaded, withoutChildren(page.sessions));
         }
         loadedRef.current = true;
+        setLoadedSort(sortBy);
         setSessions(loaded);
         setCursor(page.nextCursor);
         setLoadError(undefined);
@@ -267,9 +297,44 @@ export function StandaloneRecents({
     }
   }, [archiveState, connection.sessionContext?.kind, load, streamingState]);
 
+  const query = searchQuery.trim().toLowerCase();
+  const visibleSessions = useMemo(() => {
+    const filtered = query
+      ? sessions.filter((session) =>
+          archiveState === 'archived'
+            ? matchesArchivedSearch(session, query)
+            : sessionLabel(session).toLowerCase().includes(query) ||
+              session.sessionId.toLowerCase().includes(query),
+        )
+      : sessions;
+    if (
+      archiveState === 'archived' &&
+      (clientSort === 'createdAt' || clientSort === 'alphabetical')
+    ) {
+      return [...filtered].sort((a, b) =>
+        compareArchivedSessions(a, b, clientSort),
+      );
+    }
+    return filtered;
+  }, [archiveState, clientSort, query, sessions]);
+
+  const hasMore = Boolean(cursor);
   useEffect(() => {
-    onStatusChange?.({ count: sessions.length, loading, error: !!loadError });
-  }, [loadError, loading, onStatusChange, sessions.length]);
+    onStatusChange?.({
+      count: sessions.length,
+      matchedCount: visibleSessions.length,
+      hasMore,
+      loading,
+      error: !!loadError,
+    });
+  }, [
+    hasMore,
+    loadError,
+    loading,
+    onStatusChange,
+    sessions.length,
+    visibleSessions.length,
+  ]);
 
   useEffect(() => {
     if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -337,14 +402,20 @@ export function StandaloneRecents({
           setDeleteCandidate((current) =>
             current?.sessionId === sessionId ? undefined : current,
           );
-          setSessionError({
-            sessionId,
-            kind: 'action',
-            messageKey: 'session.writerBlocked',
-            retry: () => {
-              void run(sessionId, action);
-            },
-          });
+          if (
+            sessionsRef.current.some((entry) => entry.sessionId === sessionId)
+          ) {
+            setSessionError({
+              sessionId,
+              kind: 'action',
+              messageKey: 'session.writerBlocked',
+              retry: () => {
+                void run(sessionId, action);
+              },
+            });
+          } else {
+            onError(error, t('session.writerBlocked'));
+          }
         } else {
           onError(error, t('sidebar.standaloneActionFailed'));
         }
@@ -368,7 +439,7 @@ export function StandaloneRecents({
   );
 
   const archiveSession = useCallback(
-    async (session: DaemonStandaloneSessionSummary) => {
+    async (session: DaemonSessionSummary) => {
       await run(session.sessionId, async () => {
         const result = await workspace.client.archiveStandaloneSessions([
           session.sessionId,
@@ -394,7 +465,7 @@ export function StandaloneRecents({
   );
 
   const unarchiveSession = useCallback(
-    async (session: DaemonStandaloneSessionSummary) => {
+    async (session: DaemonSessionSummary) => {
       await run(session.sessionId, async () => {
         const result = await workspace.client.unarchiveStandaloneSessions([
           session.sessionId,
@@ -420,7 +491,7 @@ export function StandaloneRecents({
   );
 
   const deleteSession = useCallback(
-    async (session: DaemonStandaloneSessionSummary): Promise<boolean> => {
+    async (session: DaemonSessionSummary): Promise<boolean> => {
       const succeeded = await run(session.sessionId, async () => {
         const result = await workspace.client.deleteStandaloneSessions([
           session.sessionId,
@@ -448,7 +519,8 @@ export function StandaloneRecents({
   );
 
   const openSession = useCallback(
-    async (sessionId: string) => {
+    async (session: DaemonSessionSummary) => {
+      const { sessionId } = session;
       const generation = ++openGenerationRef.current;
       openingSessionIdRef.current = sessionId;
       setSessionError(undefined);
@@ -456,50 +528,113 @@ export function StandaloneRecents({
         await onLoadSession(
           sessionId,
           sessionsRef.current.find((session) => session.sessionId === sessionId)
-            ?.displayName,
+            ?.displayName ?? session.displayName,
         );
       } catch (error) {
         if (generation !== openGenerationRef.current) return;
         if (isSessionWriterBlockedCode(getDaemonErrorCode(error))) return;
         console.warn('[web-shell] standalone session load failed:', error);
-        setSessionError({
-          sessionId,
-          kind: 'open',
-          messageKey: 'session.loadFailed',
-          retry: () => {
-            void openSession(sessionId);
-          },
-        });
+        if (
+          sessionsRef.current.some((entry) => entry.sessionId === sessionId)
+        ) {
+          setSessionError({
+            sessionId,
+            kind: 'open',
+            messageKey: 'session.loadFailed',
+            retry: () => {
+              void openSession(session);
+            },
+          });
+        } else {
+          onError(error, t('session.loadFailed'));
+        }
       }
     },
-    [onLoadSession],
+    [onError, onLoadSession, t],
   );
 
-  if (!supported) return null;
-  if (
+  const lastEmittedSessionIdsRef = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (!onSessionIdsChange) return;
+    const next: ReadonlySet<string> = supported
+      ? new Set(sessions.map((entry) => entry.sessionId))
+      : new Set();
+    const prev = lastEmittedSessionIdsRef.current;
+    if (
+      prev &&
+      prev.size === next.size &&
+      Array.from(next).every((id) => prev.has(id))
+    )
+      return;
+    lastEmittedSessionIdsRef.current = next;
+    onSessionIdsChange(next);
+  }, [onSessionIdsChange, sessions, supported]);
+
+  useEffect(() => {
+    if (!onSessionIdsChange) return;
+    return () => {
+      lastEmittedSessionIdsRef.current = null;
+      onSessionIdsChange(new Set());
+    };
+  }, [onSessionIdsChange]);
+
+  if (!supported) return renderRecent?.(undefined) ?? null;
+  const groupSessionError =
+    sessionError &&
+    sessions.some((entry) => entry.sessionId === sessionError.sessionId)
+      ? sessionError
+      : undefined;
+  const hideGroup =
     !loadError &&
-    !sessionError &&
+    !groupSessionError &&
     !loading &&
-    sessions.length === 0 &&
-    !cursor
-  ) {
-    return null;
-  }
-  const query = searchQuery.trim().toLowerCase();
-  const visibleSessions = query
-    ? sessions.filter(
-        (session) =>
-          sessionLabel(session).toLowerCase().includes(query) ||
-          session.sessionId.toLowerCase().includes(query),
-      )
-    : sessions;
-  const sessionsLimited = !query && visibleSessions.length > visibleCount;
+    !hasMore &&
+    (sessions.length === 0 ||
+      (hideWhenSearchEmpty && Boolean(query) && visibleSessions.length === 0));
+  const sessionsLimited =
+    archiveState === 'active' &&
+    !query &&
+    visibleSessions.length > visibleCount;
   const displayedSessions = sessionsLimited
     ? visibleSessions.slice(0, visibleCount)
     : visibleSessions;
 
-  return (
-    <>
+  const adapter: StandaloneAdapter = (session) => ({
+    busy: busySessionId === session.sessionId,
+    actionsBusy: busySessionId !== undefined,
+    isArchived: archiveState === 'archived',
+    onOpen: () => void openSession(session),
+    onRename: () => {
+      setRenameCandidate(session);
+      setRenameValue(sessionLabel(session));
+    },
+    onExport: () => {
+      void run(session.sessionId, async () => {
+        downloadExport(
+          await workspace.client.exportStandaloneSession(session.sessionId, {
+            format: 'html',
+          }),
+        );
+      });
+    },
+    onArchive:
+      archiveState === 'active'
+        ? () => void archiveSession(session)
+        : undefined,
+    onUnarchive:
+      archiveState === 'archived'
+        ? () => void unarchiveSession(session)
+        : undefined,
+    onDelete: () => setDeleteCandidate(session),
+  });
+  const renderRows = () =>
+    displayedSessions.map((session) =>
+      renderSession(session, adapter(session)),
+    );
+
+  function renderGroup() {
+    if (hideGroup) return null;
+    return (
       <section
         className={
           archiveState === 'active'
@@ -542,7 +677,11 @@ export function StandaloneRecents({
                 {expanded ? (
                   <ChevronDownIcon size={14} aria-hidden="true" />
                 ) : (
-                  <ChevronRightIcon size={14} aria-hidden="true" />
+                  <ChevronRightIcon
+                    size={14}
+                    className="rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
                 )}
               </>
             ) : (
@@ -561,6 +700,11 @@ export function StandaloneRecents({
               </>
             )}
           </button>
+          {archiveState === 'archived' && groupCountLabel && (
+            <span className="ml-auto shrink-0 pr-1 text-xs tabular-nums text-muted-foreground">
+              {groupCountLabel(visibleSessions.length, Boolean(cursor))}
+            </span>
+          )}
           {archiveState === 'active' && onNewSession && (
             <div className={sidebarStyles.projectsHeaderActions}>
               <button
@@ -568,6 +712,7 @@ export function StandaloneRecents({
                 type="button"
                 title={t('sidebar.newTask')}
                 aria-label={t('sidebar.newTask')}
+                disabled={newSessionDisabled}
                 onClick={onNewSession}
               >
                 <SquarePenIcon size={16} strokeWidth={1.2} />
@@ -575,16 +720,17 @@ export function StandaloneRecents({
             </div>
           )}
         </div>
-        {sessionError && (
+        {groupSessionError && (
           <div role="alert" className="px-2 py-1 text-xs text-muted-foreground">
             <span>
-              {sessionError.sessionId.slice(0, 8)}: {t(sessionError.messageKey)}
+              {groupSessionError.sessionId.slice(0, 8)}:{' '}
+              {t(groupSessionError.messageKey)}
             </span>
             <Button
               variant="ghost"
               size="sm"
               disabled={!!busySessionId}
-              onClick={sessionError.retry}
+              onClick={groupSessionError.retry}
             >
               {t('common.retry')}
             </Button>
@@ -606,52 +752,35 @@ export function StandaloneRecents({
           </div>
         )}
         {(expanded || Boolean(query)) && (
-          <div
+          <SessionList
+            scope={
+              archiveState === 'active' && !query && loadedSort === sortBy
+                ? sortBy
+                : null
+            }
             className={
               archiveState === 'active'
                 ? sidebarStyles.pinnedSessionList
-                : 'flex flex-col gap-0.5'
+                : 'flex flex-col gap-1.5'
             }
           >
-            {displayedSessions.map((session) => {
-              const isCurrent = session.sessionId === currentSessionId;
-              return renderSession(session, {
-                active: isCurrent,
-                busy: busySessionId === session.sessionId,
-                isArchived: archiveState === 'archived',
-                onOpen: () => void openSession(session.sessionId),
-                onRename: () => {
-                  setRenameCandidate(session);
-                  setRenameValue(sessionLabel(session));
-                },
-                onExport: () => {
-                  void run(session.sessionId, async () => {
-                    downloadExport(
-                      await workspace.client.exportStandaloneSession(
-                        session.sessionId,
-                        { format: 'html' },
-                      ),
-                    );
-                  });
-                },
-                onArchive:
-                  archiveState === 'active'
-                    ? () => void archiveSession(session)
-                    : undefined,
-                onUnarchive:
-                  archiveState === 'archived'
-                    ? () => void unarchiveSession(session)
-                    : undefined,
-                onDelete: () => setDeleteCandidate(session),
-              });
-            })}
-            {!loading && !loadError && visibleSessions.length === 0 && (
-              <div className={workspaceStyles.empty}>
-                {archiveState === 'active'
-                  ? t('sidebar.noSessions')
-                  : t('sidebar.archivedEmpty')}
-              </div>
-            )}
+            {archiveState === 'archived'
+              ? displayedSessions.length > 0 && (
+                  <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                    {renderRows()}
+                  </div>
+                )
+              : renderRows()}
+            {!loading &&
+              !loadError &&
+              visibleSessions.length === 0 &&
+              (archiveState === 'active' || !hasMore) && (
+                <div className={workspaceStyles.empty}>
+                  {archiveState === 'active'
+                    ? t('sidebar.noSessions')
+                    : t('sidebar.archivedEmpty')}
+                </div>
+              )}
             {sessionsLimited && (
               <button
                 type="button"
@@ -682,15 +811,31 @@ export function StandaloneRecents({
                 {t('sidebar.showAllSessions')}
               </Button>
             )}
-          </div>
+          </SessionList>
         )}
       </section>
+    );
+  }
+
+  return (
+    <>
+      {renderGroup()}
+      {renderRecent?.(adapter)}
       {renameCandidate && (
         <SessionRenameDialog
           value={renameValue}
           busy={busySessionId === renameCandidate.sessionId}
           onChange={setRenameValue}
           onClose={() => setRenameCandidate(undefined)}
+          onSuggestTitle={
+            isSessionTitleSuggestionSupported(workspace.capabilities)
+              ? (signal) =>
+                  workspace.client.suggestStandaloneSessionTitle(
+                    renameCandidate.sessionId,
+                    { signal },
+                  )
+              : undefined
+          }
           onSubmit={(displayName) => {
             void run(renameCandidate.sessionId, async () => {
               await workspace.client.renameStandaloneSession(
@@ -705,6 +850,7 @@ export function StandaloneRecents({
                 ),
               );
               onRenameSession?.(renameCandidate.sessionId, displayName);
+              onMutated?.();
             }).then((succeeded) => {
               if (succeeded) setRenameCandidate(undefined);
             });

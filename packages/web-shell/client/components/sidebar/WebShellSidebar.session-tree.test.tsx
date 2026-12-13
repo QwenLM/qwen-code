@@ -1,0 +1,447 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
+import {
+  clickSidebarElement as click,
+  createSidebarMocks,
+  DAEMON_APPROVAL_MODES,
+  flushSidebar,
+  installSidebarDomShims,
+  makeSidebarSession as makeSession,
+  sidebarSessionPage,
+  useResolvedWebShellSessions,
+  useSidebarSessionCatalogQuery,
+} from '../../test/sidebarHarness';
+import { WebShellPortalRootContext } from '../../portalRoot';
+
+const mocks = createSidebarMocks({
+  colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
+  searchWorkspaceSessions: true,
+  connection: { capabilities: undefined },
+});
+const {
+  connection,
+  workspace,
+  workspaceActions,
+  active,
+  pinned,
+  archived,
+  refreshSessionCatalogQueries,
+  useSessionCatalogQueries,
+  loadSession,
+} = mocks;
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  DAEMON_APPROVAL_MODES,
+  useConnection: () => mocks.connection,
+  useActions: () => mocks.actions,
+  useWorkspace: () => mocks.workspace,
+  useWorkspaceActions: () => mocks.workspaceActions,
+  useChannels: () => mocks.channels,
+  useSessions: (options?: { archiveState?: string; group?: string }) =>
+    sidebarSessionPage(mocks, options),
+}));
+
+let secondarySessionsOverride: (() => DaemonSessionSummary[]) | undefined;
+
+vi.mock('../../session-catalog/session-catalog-hooks', () => ({
+  useWebShellSessions: (options?: {
+    enabled?: boolean;
+    archiveState?: string;
+    group?: string;
+  }) => useResolvedWebShellSessions(mocks, options),
+  useSessionCatalogController: () => ({
+    refreshQueries: refreshSessionCatalogQueries,
+    invalidateWorkspace: vi.fn(),
+    refreshWorkspace: vi.fn(),
+    renamed: vi.fn(),
+    toggleSessionPinned: vi.fn(),
+  }),
+  useSessionCatalogPolling: () => undefined,
+  useSessionCatalogQuery: (
+    client: typeof mocks.workspace.client,
+    query: { workspaceCwd: string; options?: Record<string, unknown> },
+    options: { autoLoad?: boolean; enabled?: boolean },
+  ) => {
+    const base = useSidebarSessionCatalogQuery(client, query, options);
+    if (query.workspaceCwd === '/tmp/secondary' && secondarySessionsOverride) {
+      return { ...base, sessions: secondarySessionsOverride() };
+    }
+    return base;
+  },
+  useSessionCatalogQueries,
+}));
+
+const { I18nProvider } = await import('../../i18n');
+const { WebShellSidebar } = await import('./WebShellSidebar');
+const { writeWorkspaceExpanded } = await import('./workspaceExpansion');
+
+installSidebarDomShims();
+
+const flatCapabilities = {
+  qwenCodeVersion: '1.2.3',
+  features: [] as string[],
+};
+
+const organizationCapabilities = {
+  qwenCodeVersion: '1.2.3',
+  features: ['session_organization'],
+};
+
+let root: Root;
+let container: HTMLDivElement;
+
+function renderSidebar(collapsed = false): void {
+  act(() => {
+    root.render(
+      <WebShellPortalRootContext.Provider value={null}>
+        <I18nProvider language="en">
+          <WebShellSidebar
+            collapsed={collapsed}
+            onCollapsedChange={() => {}}
+            onOpenSettings={() => {}}
+            onOpenDaemonStatus={() => {}}
+            onOpenScheduledTasks={() => {}}
+            onOpenGoals={() => {}}
+            onOpenSessions={() => {}}
+            onOpenSplitView={() => {}}
+            onNewSession={() => false}
+            onLoadSession={loadSession}
+            onError={() => {}}
+          />
+        </I18nProvider>
+      </WebShellPortalRootContext.Provider>,
+    );
+  });
+}
+
+function rowOf(label: string): HTMLElement | undefined {
+  return [...container.querySelectorAll<HTMLElement>('[role="button"]')].find(
+    (candidate) => candidate.textContent?.includes(label),
+  );
+}
+
+function toggleOf(label: string): HTMLElement | null {
+  return (
+    rowOf(label)?.querySelector<HTMLElement>('[class*="sessionTreeToggle"]') ??
+    null
+  );
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  connection.sessionId = 'other';
+  connection.workspaceCwd = '/tmp/project';
+  connection.capabilities = organizationCapabilities;
+  workspace.capabilities = organizationCapabilities;
+  active.sessions = [];
+  active.data = [];
+  pinned.sessions = [];
+  pinned.data = [];
+  archived.sessions = [];
+  archived.data = [];
+  workspaceActions.listSessionGroups.mockResolvedValue({
+    groups: [],
+    colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
+  });
+});
+
+afterEach(() => {
+  secondarySessionsOverride = undefined;
+  act(() => root.unmount());
+  container.remove();
+  window.localStorage.clear();
+  vi.clearAllMocks();
+});
+
+describe('WebShellSidebar session tree enhancements', () => {
+  it('shows a visible child count badge and rolls up collapsed child status until expanded', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      makeSession('child-running', {
+        displayName: 'Running child',
+        parentSessionId: 'parent',
+        hasActivePrompt: true,
+      }),
+      makeSession('child-approval', {
+        displayName: 'Blocked child',
+        parentSessionId: 'parent',
+        isWaitingForPermission: true,
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+
+    const badge = container.querySelector<HTMLElement>(
+      '[data-web-shell-session-tree-count]',
+    );
+    expect(badge?.tagName).toBe('BUTTON');
+    expect(badge?.textContent).toBe('2');
+    expect(badge?.getAttribute('data-child-status')).toBe('approval');
+    expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
+      '2 sub-sessions · Waiting for approval',
+    );
+    // Parent rows keep ordinary top-level left alignment (no sessionTreeRow)
+    // and reserve hover-action width so the inline toggle pill never shifts on hover.
+    const parentRow = rowOf('Parent session');
+    expect(parentRow?.className).not.toMatch(/sessionTreeRow/);
+    expect(
+      parentRow?.querySelector('[class*="sessionMetaSlot"]')?.className,
+    ).toMatch(/sessionMetaSlotReserved/);
+
+    act(() => click(toggleOf('Parent session')!));
+    await flushSidebar();
+
+    const expandedBadge = container.querySelector<HTMLElement>(
+      '[data-web-shell-session-tree-count]',
+    );
+    expect(expandedBadge?.textContent).toBe('2');
+    expect(expandedBadge?.getAttribute('data-child-status')).toBeNull();
+    expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
+      '2 sub-sessions',
+    );
+    expect(rowOf('Running child')?.className).toMatch(/sessionTreeRow/);
+  });
+
+  it('reveals all children when expanding the 5th root without clipping', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('r1', { displayName: 'Root 1' }),
+      makeSession('r2', { displayName: 'Root 2' }),
+      makeSession('r3', { displayName: 'Root 3' }),
+      makeSession('r4', { displayName: 'Root 4' }),
+      makeSession('r5', { displayName: 'Root 5 Parent' }),
+      makeSession('c5-1', {
+        displayName: 'Fifth Child A',
+        parentSessionId: 'r5',
+      }),
+      makeSession('c5-2', {
+        displayName: 'Fifth Child B',
+        parentSessionId: 'r5',
+      }),
+      makeSession('r6', { displayName: 'Root 6' }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+
+    expect(container.textContent).toContain('Root 5 Parent');
+    expect(container.textContent).not.toContain('Fifth Child A');
+    expect(container.textContent).toContain('Show 1 more');
+
+    act(() => click(toggleOf('Root 5 Parent')!));
+    await flushSidebar();
+
+    expect(container.textContent).toContain('Fifth Child A');
+    expect(container.textContent).toContain('Fifth Child B');
+    expect(container.textContent).toContain('Show 1 more');
+    const childB = rowOf('Fifth Child B');
+    expect(childB?.getAttribute('data-session-tree-depth')).toBe('1');
+    expect(childB?.getAttribute('data-session-tree-last-child')).toBe('true');
+  });
+
+  it('widens the preview root budget to reveal an active child under the 6th root while keeping Show more for remaining roots', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    connection.sessionId = 'c6-active';
+    active.sessions = [
+      makeSession('r1', { displayName: 'Root 1' }),
+      makeSession('r2', { displayName: 'Root 2' }),
+      makeSession('r3', { displayName: 'Root 3' }),
+      makeSession('r4', { displayName: 'Root 4' }),
+      makeSession('r5', { displayName: 'Root 5' }),
+      makeSession('r6', { displayName: 'Sixth Parent' }),
+      makeSession('c6-active', {
+        displayName: 'Deep Active Child',
+        parentSessionId: 'r6',
+      }),
+      makeSession('r7', { displayName: 'Root 7 Hidden' }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+
+    expect(container.textContent).toContain('Sixth Parent');
+    const activeChild = rowOf('Deep Active Child');
+    expect(activeChild).toBeDefined();
+    expect(activeChild?.getAttribute('aria-current')).toBe('page');
+    expect(activeChild?.getAttribute('data-session-tree-depth')).toBe('1');
+    expect(container.textContent).not.toContain('Root 7 Hidden');
+    expect(container.textContent).toContain('Show 1 more');
+  });
+
+  it('keeps organized group counts equal to root sessions on toggle and widens group preview for an active child beyond slot 5', async () => {
+    workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [
+        {
+          id: 'g1',
+          name: 'Work',
+          color: 'blue',
+          order: 0,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
+    });
+    connection.sessionId = 'g-c6';
+    active.sessions = [
+      makeSession('g-r1', { displayName: 'Group R1', groupId: 'g1' }),
+      makeSession('g-r2', { displayName: 'Group R2', groupId: 'g1' }),
+      makeSession('g-r3', { displayName: 'Group R3', groupId: 'g1' }),
+      makeSession('g-r4', { displayName: 'Group R4', groupId: 'g1' }),
+      makeSession('g-r5', { displayName: 'Group R5', groupId: 'g1' }),
+      makeSession('g-r6', { displayName: 'Group Parent 6', groupId: 'g1' }),
+      makeSession('g-c6', {
+        displayName: 'Group Deep Child',
+        groupId: 'g1',
+        parentSessionId: 'g-r6',
+      }),
+      makeSession('g-r7', { displayName: 'Group R7', groupId: 'g1' }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+
+    const groupBefore = container.querySelector('section[aria-label="Work"]');
+    expect(groupBefore?.textContent).toContain('· 7');
+    expect(groupBefore?.textContent).toContain('Group Deep Child');
+    expect(groupBefore?.textContent).toContain('Show 1 more');
+
+    act(() =>
+      click(
+        rowOf('Group Parent 6')!.querySelector<HTMLElement>(
+          '[class*="sessionTreeToggle"]',
+        )!,
+      ),
+    );
+    await flushSidebar();
+    const groupAfter = container.querySelector('section[aria-label="Work"]');
+    expect(groupAfter?.textContent).not.toContain('Group Deep Child');
+    expect(groupAfter?.textContent).toContain('· 7');
+  });
+
+  it('auto-expands the active child session parent without persisting it and forwards isSessionUnread to secondary workspaces', async () => {
+    const primaryWs: DaemonWorkspaceCapability = {
+      id: 'primary',
+      cwd: '/tmp/project',
+      primary: true,
+      trusted: true,
+      removable: false,
+    };
+    const secondaryWs: DaemonWorkspaceCapability = {
+      id: 'secondary',
+      cwd: '/tmp/secondary',
+      primary: false,
+      trusted: true,
+      removable: true,
+    };
+    const multiWsCapabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [] as string[],
+      workspaces: [primaryWs, secondaryWs],
+    };
+    connection.capabilities = multiWsCapabilities;
+    workspace.capabilities = multiWsCapabilities;
+    connection.sessionId = 'child';
+
+    writeWorkspaceExpanded('/tmp/secondary', true);
+    const secondaryParent: DaemonSessionSummary = makeSession('sec-parent', {
+      workspaceCwd: '/tmp/secondary',
+      displayName: 'Secondary Parent',
+    });
+    let secondaryChildRunning = true;
+    const secondarySessions = () => [
+      secondaryParent,
+      makeSession('sec-child-unread', {
+        workspaceCwd: '/tmp/secondary',
+        parentSessionId: 'sec-parent',
+        displayName: 'Secondary Unread Child',
+        hasActivePrompt: secondaryChildRunning,
+      }),
+    ];
+    secondarySessionsOverride = secondarySessions;
+    workspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      listWorkspaceSessions: vi
+        .fn()
+        .mockImplementation(async () =>
+          cwd === '/tmp/secondary' ? secondarySessions() : active.sessions,
+        ),
+      listSessionGroups: vi.fn().mockResolvedValue({
+        groups: [],
+        colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
+      }),
+    }));
+    useSessionCatalogQueries.mockImplementation(
+      (_client: unknown, queries: ReadonlyArray<{ workspaceCwd: string }>) =>
+        queries.map((query) => ({
+          loading: false,
+          error: undefined,
+          updatedAt: Date.now(),
+          page: {
+            sessions:
+              query.workspaceCwd === '/tmp/secondary'
+                ? secondarySessions()
+                : [],
+            hasMore: false,
+          },
+        })),
+    );
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      makeSession('child', {
+        displayName: 'Derived session',
+        parentSessionId: 'parent',
+      }),
+    ];
+    active.data = active.sessions;
+
+    // Step 1: sidebar is collapsed while secondary child finishes its turn
+    // (running -> idle), which records it in completedUnreadIds.
+    renderSidebar(true);
+    await flushSidebar();
+    secondaryChildRunning = false;
+    renderSidebar(true);
+    await flushSidebar();
+
+    // Step 2: user opens the sidebar; primary active child auto-expands without
+    // persisting, and secondary collapsed parent rolls up 'unread'.
+    renderSidebar(false);
+    await flushSidebar();
+    await flushSidebar();
+
+    expect(container.textContent).toContain('Derived session');
+    expect(
+      window.localStorage.getItem(
+        'qwen.web-shell.sidebar.session-tree-expanded:primary:/tmp/project',
+      ),
+    ).toBeNull();
+
+    const secBadge = rowOf('Secondary Parent')?.querySelector<HTMLElement>(
+      '[data-web-shell-session-tree-count]',
+    );
+    expect(secBadge?.textContent).toBe('1');
+    expect(secBadge?.getAttribute('data-child-status')).toBe('unread');
+
+    // Manual collapse on the auto-expanded primary parent still works.
+    act(() => click(toggleOf('Parent session')!));
+    await flushSidebar();
+    expect(container.textContent).not.toContain('Derived session');
+  });
+});

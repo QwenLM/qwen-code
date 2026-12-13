@@ -439,24 +439,12 @@ describe('mcp add command', () => {
 
       it('should use user scope by default', async () => {
         await parser.parseAsync(`add ${serverName} ${command}`);
+        expect(mockSetValue).toHaveBeenCalledTimes(1);
         expect(mockSetValue).toHaveBeenCalledWith(
           SettingScope.User,
           'mcpServers',
           expect.any(Object),
         );
-      });
-
-      it('should write to the USER scope by default', async () => {
-        await parser.parseAsync(`add my-new-server echo`);
-
-        // We expect setValue to be called once.
-        expect(mockSetValue).toHaveBeenCalledTimes(1);
-
-        // We get the scope that setValue was called with.
-        const calledScope = mockSetValue.mock.calls[0][0];
-
-        // We assert that the scope was User by default.
-        expect(calledScope).toBe(SettingScope.User);
       });
     });
 

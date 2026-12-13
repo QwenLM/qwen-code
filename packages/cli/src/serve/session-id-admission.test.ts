@@ -37,43 +37,48 @@ const sessionServiceMock = vi.hoisted(() => ({
     >(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    SessionService: class {
-      constructor(
-        private readonly cwd: string,
-        private readonly options: { runtimeBaseDir: string },
-      ) {}
+vi.mock(
+  '@qwen-code/qwen-code-core/services/sessionService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/sessionService.js')
+      >();
+    return {
+      ...actual,
+      SessionService: class {
+        constructor(
+          private readonly cwd: string,
+          private readonly options: { runtimeBaseDir: string },
+        ) {}
 
-      async findSessionIdIgnoringCase(
-        sessionId: string,
-      ): Promise<string | undefined> {
-        return (await sessionServiceMock.exists(
-          this.cwd,
-          this.options.runtimeBaseDir,
-          sessionId,
-        ))
-          ? sessionId
-          : undefined;
-      }
+        async findSessionIdIgnoringCase(
+          sessionId: string,
+        ): Promise<string | undefined> {
+          return (await sessionServiceMock.exists(
+            this.cwd,
+            this.options.runtimeBaseDir,
+            sessionId,
+          ))
+            ? sessionId
+            : undefined;
+        }
 
-      getWorktreeSessionPathForArchiveState(
-        sessionId: string,
-        state: 'active' | 'archived',
-      ): string {
-        return sessionServiceMock.sidecarPath(
-          this.cwd,
-          this.options.runtimeBaseDir,
-          sessionId,
-          state,
-        );
-      }
-    },
-  };
-});
+        getWorktreeSessionPathForArchiveState(
+          sessionId: string,
+          state: 'active' | 'archived',
+        ): string {
+          return sessionServiceMock.sidecarPath(
+            this.cwd,
+            this.options.runtimeBaseDir,
+            sessionId,
+            state,
+          );
+        }
+      },
+    };
+  },
+);
 
 const SESSION_ID = '550e8400-e29b-41d4-a716-446655440000';
 const tempDirs: string[] = [];

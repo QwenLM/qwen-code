@@ -146,6 +146,59 @@ class HostedCleanupDebtStoreTest {
                 .satisfies(debt -> assertThat(debt.promptId()).isEqualTo(prompt));
     }
 
+    // S4 (#18149): a parked Turn owes its own cleanup through the wait; a
+    // wake-started Turn has no Turn row to keep the scan away, so the park
+    // certificate does.
+    @Test
+    void skipsADebtWhoseSealParkedItsTurn() {
+        String session = session("parked");
+        String prompt = UUID.randomUUID().toString();
+        owed(TENANT, WORKSPACE, session, prompt, null);
+        certifiedHead(session, 0, 3);
+        jdbc.update("UPDATE ma_session_head SET wake_seal_parked_prompt_id = ?, wake_seal_parked_owner = 'wake'"
+                + " WHERE session_id = ?", prompt, session);
+
+        assertThat(store.findOwed(10, -1, "").debts()).isEmpty();
+
+        jdbc.update("UPDATE ma_session_head SET wake_seal_revision = 2 WHERE session_id = ?", session);
+        assertThat(store.findOwed(10, -1, "").debts()).singleElement()
+                .satisfies(debt -> assertThat(debt.promptId()).isEqualTo(prompt));
+    }
+
+    @Test
+    void claimExcludesDebtFromFindOwedUntilLeaseExpiresAndSharesBackoffLadder() {
+        String session = session("leased");
+        String prompt = UUID.randomUUID().toString();
+        owed(TENANT, WORKSPACE, session, prompt, null);
+
+        var debt = store.findOwed(10, -1, "").debts().getFirst();
+        var replicaB = new JdbcHostedCleanupDebtStore(jdbc);
+
+        assertThat(store.claim(debt, 30_000)).isTrue();
+        assertThat(replicaB.claim(debt, 30_000)).isFalse();
+        assertThat(replicaB.findOwed(10, -1, "").debts()).isEmpty();
+
+        assertThat(store.recordFailure(debt, 10_000, 300_000)).isEqualTo(1);
+        assertThat(replicaB.recordFailure(debt, 10_000, 300_000)).isEqualTo(2);
+        assertThat(replicaB.findOwed(10, -1, "").debts()).isEmpty();
+
+        store.recordAccepted(debt, 10_000);
+        assertThat(jdbc.queryForObject("SELECT failure_count FROM ma_hosted_cleanup_retry WHERE tenant_id = ?",
+                Integer.class, TENANT)).isZero();
+
+        jdbc.update("UPDATE ma_hosted_cleanup_retry SET claim_lease_until = 1 WHERE tenant_id = ?", TENANT);
+        assertThat(replicaB.findOwed(10, -1, "").debts()).singleElement()
+                .satisfies(found -> assertThat(found.promptId()).isEqualTo(prompt));
+        assertThat(replicaB.claim(debt, 30_000)).isTrue();
+        assertThat(store.claim(debt, 30_000)).isFalse();
+
+        // Once confirmation deletes the retry row, recordFailure returns 0 without re-inserting an orphan.
+        jdbc.update("DELETE FROM ma_hosted_cleanup_retry WHERE tenant_id = ?", TENANT);
+        assertThat(store.recordFailure(debt, 10_000, 300_000)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_hosted_cleanup_retry WHERE tenant_id = ?",
+                Integer.class, TENANT)).isZero();
+    }
+
     private void certifiedHead(String session, int background, long revision) {
         jdbc.update("INSERT INTO ma_session_head (tenant_id,"
                 + " workspace_id, session_id, harness_session_id, head_kind, state,"

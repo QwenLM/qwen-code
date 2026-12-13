@@ -1176,3 +1176,220 @@ it.each([
     });
   },
 );
+
+describe('VirtualSubagentSessions.detachClient', () => {
+  it('closes only the detaching client subscriber, stops polling on the last detach, and isolates workspaces', async () => {
+    const tmpA = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-vs-detach-a-'));
+    const tmpB = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-vs-detach-b-'));
+    tempDirs.push(tmpA, tmpB);
+
+    const parentSessionId = 'parent-detach';
+    const agentId = 'agent-detach';
+    const outputFileA = path.join(tmpA, 'agent.jsonl');
+    const outputFileB = path.join(tmpB, 'agent.jsonl');
+    await fs.writeFile(
+      outputFileA,
+      `${JSON.stringify(record('u1', null, 'user', 'start A'))}\n`,
+    );
+    await fs.writeFile(
+      outputFileB,
+      `${JSON.stringify(record('u1', null, 'user', 'start B'))}\n`,
+    );
+
+    const makeRuntime = (workspaceId: string, outputFile: string) =>
+      ({
+        workspaceId,
+        workspaceCwd: path.dirname(outputFile),
+        sessionRuntimeBaseDir: path.dirname(outputFile),
+        bridge: {
+          getSessionTasksStatus: async () => ({
+            tasks: [
+              {
+                kind: 'agent',
+                id: agentId,
+                label: 'Inspect',
+                status: 'running',
+                outputFile,
+                startTime: 1_000,
+              },
+            ],
+          }),
+        },
+      }) as unknown as WorkspaceRuntime;
+
+    const runtimeA = makeRuntime('ws-a', outputFileA);
+    const runtimeB = makeRuntime('ws-b', outputFileB);
+    const sessions = new VirtualSubagentSessions();
+    const virtualId = createVirtualSubagentSessionId(parentSessionId, agentId);
+
+    // Uncached target or missing clientId is a safe no-op returning 0.
+    expect(
+      sessions.detachClient(runtimeA, virtualId, 'subagent-detail:a'),
+    ).toBe(0);
+    expect(sessions.detachClient(runtimeA, virtualId, undefined)).toBe(0);
+
+    const abortA = new AbortController();
+    const abortB = new AbortController();
+    const abortOtherWs = new AbortController();
+    const iterA = (await sessions.subscribe(runtimeA, virtualId, {
+      signal: abortA.signal,
+      clientId: 'subagent-detail:a',
+      lastEventId: 0,
+    }))![Symbol.asyncIterator]();
+    const iterB = (await sessions.subscribe(runtimeA, virtualId, {
+      signal: abortB.signal,
+      clientId: 'subagent-detail:b',
+      lastEventId: 0,
+    }))![Symbol.asyncIterator]();
+    const iterOtherWs = (await sessions.subscribe(runtimeB, virtualId, {
+      signal: abortOtherWs.signal,
+      clientId: 'subagent-detail:a',
+      lastEventId: 0,
+    }))![Symbol.asyncIterator]();
+
+    const cleared = vi.spyOn(globalThis, 'clearInterval');
+    try {
+      const drainInitial = async (
+        iter: AsyncIterator<unknown>,
+      ): Promise<void> => {
+        for (;;) {
+          const step = await iter.next();
+          expect(step.done).toBe(false);
+          if (
+            typeof step.value === 'object' &&
+            step.value !== null &&
+            (step.value as { type?: unknown }).type === 'replay_complete'
+          ) {
+            return;
+          }
+        }
+      };
+      await Promise.all([
+        drainInitial(iterA),
+        drainInitial(iterB),
+        drainInitial(iterOtherWs),
+      ]);
+
+      // Missing clientId does not touch any open subscribers.
+      expect(sessions.detachClient(runtimeA, virtualId, undefined)).toBe(0);
+
+      // Detach client A on ws-a: closes iterA, keeps iterB and ws-b's client A alive.
+      const pendingA = iterA.next();
+      const pendingB = iterB.next();
+      const pendingOtherWs = iterOtherWs.next();
+
+      expect(
+        sessions.detachClient(runtimeA, virtualId, 'subagent-detail:a'),
+      ).toBe(1);
+      expect(await pendingA).toEqual({ value: undefined, done: true });
+
+      // Sibling on ws-a and same clientId on ws-b still receive appended updates.
+      await fs.appendFile(
+        outputFileA,
+        `${JSON.stringify(record('a1', 'u1', 'assistant', 'still alive on B'))}\n`,
+      );
+      await fs.appendFile(
+        outputFileB,
+        `${JSON.stringify(record('a1', 'u1', 'assistant', 'still alive on ws-b'))}\n`,
+      );
+      const targets = (
+        sessions as unknown as {
+          targets: Map<string, { refreshLive: () => Promise<void> }>;
+        }
+      ).targets;
+      await targets.get(`ws-a:${virtualId}`)!.refreshLive();
+      await targets.get(`ws-b:${virtualId}`)!.refreshLive();
+
+      const evB = await pendingB;
+      expect(evB.done).toBe(false);
+      expect(JSON.stringify(evB.value)).toContain('still alive on B');
+      const evOtherWs = await pendingOtherWs;
+      expect(evOtherWs.done).toBe(false);
+      expect(JSON.stringify(evOtherWs.value)).toContain('still alive on ws-b');
+
+      // Detach last client on ws-a: closes iterB and stops the polling timer.
+      cleared.mockClear();
+      const finalB = iterB.next();
+      expect(
+        sessions.detachClient(runtimeA, virtualId, 'subagent-detail:b'),
+      ).toBe(1);
+      expect(await finalB).toEqual({ value: undefined, done: true });
+      expect(cleared).toHaveBeenCalled();
+    } finally {
+      abortA.abort();
+      abortB.abort();
+      abortOtherWs.abort();
+      await iterA.return?.();
+      await iterB.return?.();
+      await iterOtherWs.return?.();
+      cleared.mockRestore();
+    }
+  });
+
+  it('aborts an in-flight subscribe if detachClient arrives while refreshLive is pending', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-vs-inflight-'));
+    tempDirs.push(tmp);
+    const parentSessionId = 'parent-inflight';
+    const agentId = 'agent-inflight';
+    const outputFile = path.join(tmp, 'agent.jsonl');
+    await fs.writeFile(
+      outputFile,
+      `${JSON.stringify(record('u1', null, 'user', 'hello'))}\n`,
+    );
+
+    const runtime = {
+      workspaceId: 'ws-inflight',
+      workspaceCwd: tmp,
+      sessionRuntimeBaseDir: tmp,
+      bridge: {
+        getSessionTasksStatus: async () => ({
+          tasks: [
+            {
+              kind: 'agent',
+              id: agentId,
+              label: 'Inflight',
+              status: 'running',
+              outputFile,
+              startTime: 1_000,
+            },
+          ],
+        }),
+      },
+    } as unknown as WorkspaceRuntime;
+
+    const sessions = new VirtualSubagentSessions();
+    const virtualId = createVirtualSubagentSessionId(parentSessionId, agentId);
+    await sessions.load(runtime, virtualId, 'subagent-detail:race');
+
+    const target = activeTarget(sessions);
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const origRefresh = target.refreshLive.bind(target);
+    target.refreshLive = async () => {
+      await refreshGate;
+      await origRefresh();
+    };
+
+    const abort = new AbortController();
+    const iter = (await sessions.subscribe(runtime, virtualId, {
+      signal: abort.signal,
+      clientId: 'subagent-detail:race',
+      lastEventId: 0,
+    }))![Symbol.asyncIterator]();
+
+    const firstNext = iter.next();
+    // Wait a tick so iterate() enters refreshLive() and registers inFlightSubscribes.
+    await new Promise((r) => setTimeout(r, 10));
+    expect(target.subscribers).toBe(1);
+
+    expect(
+      sessions.detachClient(runtime, virtualId, 'subagent-detail:race'),
+    ).toBe(1);
+    releaseRefresh();
+
+    expect(await firstNext).toEqual({ value: undefined, done: true });
+    expect(target.subscribers).toBe(0);
+  });
+});

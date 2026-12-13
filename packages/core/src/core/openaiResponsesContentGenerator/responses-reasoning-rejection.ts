@@ -5,8 +5,10 @@
  */
 
 import type {
+  ResponsesApiContentPart,
   ResponsesApiFunctionCallItem,
   ResponsesApiInputItem,
+  ResponsesApiMessageItem,
   ResponsesApiReasoningItem,
 } from './types.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
@@ -15,12 +17,41 @@ const debugLogger = createDebugLogger('RESPONSES_REASONING_REJECTION');
 
 const TOOL_MEDIA_CAPTION = '(attached media from previous tool call)';
 
-/**
- * True for the user message the converter flushes after a turn's tool outputs
- * to carry tool-returned media: a content array whose first part is the
- * caption. Detected positionally, the same way the converter emits it.
- */
-function isToolMediaFollowUp(item: ResponsesApiInputItem | undefined): boolean {
+type ToolMediaMessage = ResponsesApiMessageItem & {
+  content: ResponsesApiContentPart[];
+};
+
+export interface ToolMediaFollowUp {
+  outputKey: string;
+  message: ToolMediaMessage;
+}
+
+// The retry sees the grouped wire items. Retain the original output ownership
+// locally so it can drop just those media parts whose tool calls it removes.
+const toolMediaGroups = new WeakMap<
+  ResponsesApiInputItem,
+  ToolMediaFollowUp[]
+>();
+
+export function groupToolMediaFollowUps(
+  followUps: ToolMediaFollowUp[],
+): ToolMediaMessage {
+  const first = followUps[0]!.message;
+  let message = first;
+  if (followUps.length > 1) {
+    const content: ResponsesApiContentPart[] = [];
+    for (const { message } of followUps) {
+      for (const part of message.content) content.push(part);
+    }
+    message = { ...first, content };
+  }
+  toolMediaGroups.set(message, followUps);
+  return message;
+}
+
+export function isToolMediaFollowUp(
+  item: ResponsesApiInputItem | undefined,
+): item is ToolMediaMessage {
   if (
     typeof item !== 'object' ||
     item === null ||
@@ -262,7 +293,6 @@ export function downgradeRejectedReasoningItems(
   // reasoning item with its call group, not with a neighbouring reasoning.
   const unitDroppedOriginals = new Set<ResponsesApiInputItem>();
   let droppedUnits = 0;
-  let justDroppedUnit = false;
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (
@@ -276,21 +306,22 @@ export function downgradeRejectedReasoningItems(
       changed = true;
       continue;
     }
-    // A tool-media follow-up message captions media from a call the unit drop
-    // just removed; keeping it would retry a user message advertising an
-    // attachment whose tool call is nowhere in the request.
-    if (justDroppedUnit && isToolMediaFollowUp(item)) {
+    const media =
+      droppedCallIds.size > 0 ? toolMediaGroups.get(item) : undefined;
+    if (media?.some(({ outputKey }) => droppedCallIds.has(outputKey))) {
       changed = true;
-      justDroppedUnit = false;
+      const kept = media.filter(
+        ({ outputKey }) => !droppedCallIds.has(outputKey),
+      );
+      if (kept.length > 0) rewritten.push(groupToolMediaFollowUps(kept));
       continue;
     }
-    justDroppedUnit = false;
     if (!isReasoningItem(item) || !exceedsMax(item, maxLength)) {
       rewritten.push(item);
       continue;
     }
     changed = true;
-    const summary = readSummaryTexts(item);
+    const fallbackTexts = extractReasoningFallbackTexts(item);
     // The endpoint pairs the reasoning item with the call group that follows
     // it, so removing the reasoning removes the whole group and its outputs.
     // Keeping any member would retry into a call without its required
@@ -305,11 +336,10 @@ export function downgradeRejectedReasoningItems(
       }
       i += unitCalls.length;
       droppedUnits++;
-      justDroppedUnit = true;
     }
     // A signature-only item has nothing human-readable to preserve; keeping
     // it as an empty assistant message would add a blank turn.
-    if (summary.length === 0) {
+    if (fallbackTexts.length === 0) {
       if (unitCalls.length > 0) {
         unitDroppedOriginals.add(item);
       }
@@ -318,7 +348,7 @@ export function downgradeRejectedReasoningItems(
     rewritten.push({
       type: 'message',
       role: 'assistant',
-      content: summary.join('\n'),
+      content: fallbackTexts.join('\n'),
     });
   }
   // A kept reasoning item can still end up bare: two episodes replay
@@ -343,12 +373,12 @@ export function downgradeRejectedReasoningItems(
         : undefined;
     if (successor !== undefined && unitDroppedOriginals.has(successor)) {
       changed = true;
-      const summary = readSummaryTexts(item);
-      if (summary.length > 0) {
+      const fallbackTexts = extractReasoningFallbackTexts(item);
+      if (fallbackTexts.length > 0) {
         finalized.push({
           type: 'message',
           role: 'assistant',
-          content: summary.join('\n'),
+          content: fallbackTexts.join('\n'),
         });
       } else {
         unitDroppedOriginals.add(item);
@@ -385,18 +415,41 @@ function isReasoningItem(
   );
 }
 
-function readSummaryTexts(item: ResponsesApiReasoningItem): string[] {
-  if (!Array.isArray(item.summary)) return [];
+/**
+ * Extracts human-readable fallback text when a rejected or orphaned `reasoning`
+ * item is downgraded into a plain assistant message. Prefers `summary_text`
+ * entries (encrypted OpenAI reasoning items) and falls back to plaintext
+ * `reasoning_text` entries in `item.content` when `summary` is empty so
+ * plaintext reasoning items preserve their context instead of being dropped.
+ */
+function extractReasoningFallbackTexts(
+  item: ResponsesApiReasoningItem,
+): string[] {
   const texts: string[] = [];
-  for (const entry of item.summary) {
-    if (
-      typeof entry === 'object' &&
-      entry !== null &&
-      entry.type === 'summary_text' &&
-      typeof entry.text === 'string' &&
-      entry.text.length > 0
-    ) {
-      texts.push(entry.text);
+  if (Array.isArray(item.summary)) {
+    for (const entry of item.summary) {
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        entry.type === 'summary_text' &&
+        typeof entry.text === 'string' &&
+        entry.text.length > 0
+      ) {
+        texts.push(entry.text);
+      }
+    }
+  }
+  if (texts.length === 0 && Array.isArray(item.content)) {
+    for (const entry of item.content) {
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        entry.type === 'reasoning_text' &&
+        typeof entry.text === 'string' &&
+        entry.text.length > 0
+      ) {
+        texts.push(entry.text);
+      }
     }
   }
   return texts;

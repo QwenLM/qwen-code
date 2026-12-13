@@ -164,10 +164,19 @@ public final class BrokerValues {
      * them rather than relying on the column to preserve exactness.
      */
     public static String requireIdempotencyKey(String value, String name) {
+        return requireIdempotencyKey(value, name, 128);
+    }
+
+    /** A Tool reservation joins a 128-character Runtime Session ID and a 128-character call ID with ':'. */
+    public static String requireExecutionIdempotencyKey(String value) {
+        return requireIdempotencyKey(value, "idempotencyKey", 257);
+    }
+
+    private static String requireIdempotencyKey(String value, String name, int maxLength) {
         String id = requireId(value, name);
-        if (!isWellFormed(id) || id.length() > 128 || id.endsWith(" ")) {
+        if (!isWellFormed(id) || id.length() > maxLength || id.endsWith(" ")) {
             throw new IllegalArgumentException(name
-                    + " must be 1-128 well-formed characters without trailing spaces");
+                    + " must be 1-" + maxLength + " well-formed characters without trailing spaces");
         }
         return id;
     }

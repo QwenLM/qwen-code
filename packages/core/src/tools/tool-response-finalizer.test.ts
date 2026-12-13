@@ -7,6 +7,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Part } from '@google/genai';
 import type { Config } from '../config/config.js';
+import {
+  codeModeResultText,
+  shellReceipt,
+} from '../code-mode/tool-call-runtime.js';
 import { getPlanModeSystemReminder } from '../core/prompts.js';
 import { ToolNames } from './tool-names.js';
 import {
@@ -696,6 +700,38 @@ describe('tool response finalization', () => {
     );
     expect(persist).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    'projects the batch recovery file into a shell result when persistence succeeds (%s)',
+    async (saved) => {
+      if (!saved) persist.mockRejectedValueOnce(new Error('disk unavailable'));
+      const output = 'x'.repeat(8000);
+      const receipt = `Output: ${output}\nExit Code: 7`;
+      const [finalized] = await finalizeToolResponses(config(20), [
+        entry('shell-call', [
+          fnResponse(ToolNames.SHELL, { error: receipt }, 'shell-call'),
+        ]),
+      ]);
+      const parts = finalized.responseParts;
+      const settled = parts[0].functionResponse!.response!['error'] as string;
+      expect(settled).toHaveLength(20);
+      expect(settled).not.toContain('/tmp/shell-call.txt');
+      expect(
+        codeModeResultText(
+          true,
+          settled,
+          parts,
+          shellReceipt(receipt, output, { exit_code: 7 }),
+        ),
+      ).toEqual({
+        output: '',
+        truncated: true,
+        exit_code: 7,
+        notices: [settled],
+        ...(saved && { output_file: '/tmp/shell-call.txt' }),
+      });
+    },
+  );
 
   it('enforces the cap when persistence throws', async () => {
     persist.mockRejectedValueOnce(new Error('disk unavailable'));
