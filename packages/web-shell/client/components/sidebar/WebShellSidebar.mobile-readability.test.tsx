@@ -305,6 +305,9 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       menu()!.querySelector<HTMLButtonElement>(
         `[data-web-shell-sidebar-custom-item="${id}"]`,
       )!;
+    expect(
+      menu()!.querySelectorAll('[data-web-shell-sidebar-custom-item]'),
+    ).toHaveLength(2);
     expect(custom('disabled').disabled).toBe(true);
     act(() => custom('custom').click());
     expect(onClick).toHaveBeenCalledOnce();
