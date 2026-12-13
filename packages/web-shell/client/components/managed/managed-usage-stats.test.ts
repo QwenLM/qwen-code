@@ -394,29 +394,123 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
         },
       },
     },
-    {
-      label: 'no known token counts',
-      stats: {
-        ...diagnosticStats,
-        statistics: {
-          ...base,
-          totals: {
-            ...bucket,
-            usageKnown: {
-              prompt: 0,
-              candidates: 0,
-              total: 0,
-              cached: 0,
-              thoughts: 0,
-            },
-          },
-        },
-      },
-    },
   ])('fails closed with empty models on $label', ({ stats }) => {
     const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, labels);
     expect(snapshot.promptCount).toBe(0);
     expect(snapshot.models).toEqual({});
     expect(summarizeSessionUsage(snapshot).total).toBe(0);
+  });
+
+  it.each([
+    {
+      label: 'unsupported availability',
+      stats: { ...diagnosticStats, availability: 'unsupported' as const },
+    },
+    {
+      label: 'not_recorded availability',
+      stats: { ...diagnosticStats, availability: 'not_recorded' as const },
+    },
+    {
+      label: 'null statistics',
+      stats: { ...diagnosticStats, statistics: null },
+    },
+  ])('marks the snapshot unavailable on $label', ({ stats }) => {
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, labels);
+    expect(snapshot.unavailable).toBe(true);
+    expect(snapshot.models).toEqual({});
+  });
+
+  it('keeps request and failure counts when no request reported tokens', () => {
+    const failed = {
+      ...bucket,
+      requests: {
+        total: 3,
+        success: 0,
+        error: 3,
+        cancelled: 0,
+        interrupted: 0,
+      },
+      tokens: { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 },
+      usageKnown: {
+        prompt: 0,
+        candidates: 0,
+        total: 0,
+        cached: 0,
+        thoughts: 0,
+      },
+      failures: { http: 3, transport: 0, timeout: 0, other: 0 },
+    };
+    const stats: ManagedDiagnosticStats = {
+      ...diagnosticStats,
+      statistics: { ...base, totals: failed, models: [] },
+    };
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, labels);
+    expect(snapshot.unavailable).toBeUndefined();
+    expect(snapshot.cacheHitUnknown).toBe(true);
+    const aggregate = snapshot.models.totals!;
+    expect(aggregate.api).toEqual({
+      totalRequests: 3,
+      totalErrors: 3,
+      totalLatencyMs: failed.latencyMs,
+    });
+    expect(aggregate.failures?.byKind).toEqual({ http: 3 });
+    expect(aggregate.tokens.total).toBe(0);
+  });
+
+  it('projects timedRequests over the TTFT population, windows separately', () => {
+    const metrics = {
+      ...bucket,
+      timing: {
+        ttftCount: 5,
+        totalTtftMs: 1_000,
+        generationCount: 2,
+        totalGenerationMs: 400,
+        throughputOutputTokens: 100,
+      },
+    };
+    const stats: ManagedDiagnosticStats = {
+      ...diagnosticStats,
+      statistics: {
+        ...base,
+        totals: metrics,
+        models: [
+          { key: modelKey, name: 'model-a', nameTruncated: false, metrics },
+        ],
+      },
+    };
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, labels);
+    expect(snapshot.models[modelKey]!.generation).toEqual({
+      timedRequests: 5,
+      generationWindowCount: 2,
+      totalTtftMs: 1_000,
+      totalGenerationDurationMs: 400,
+      totalThroughputOutputTokens: 100,
+    });
+    const composer = managedDiagnosticStatsToUsageSnapshot(stats);
+    expect(composer.models.totals!.generation!.timedRequests).toBe(5);
+    expect(composer.models.totals!.generation!.generationWindowCount).toBe(2);
+  });
+
+  it('carries the trimmed observation window flag and size', () => {
+    const stats: ManagedDiagnosticStats = {
+      ...diagnosticStats,
+      statistics: {
+        ...base,
+        samplesTruncated: true,
+        recent: [
+          recentCall({ executionId: 't1' }),
+          recentCall({ executionId: 't2', at: 200 }),
+        ],
+      },
+    };
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, labels);
+    expect(snapshot.timingSamplesTruncated).toBe(true);
+    expect(snapshot.timingWindowSize).toBe(2);
+    const untrimmed = managedDiagnosticStatsToPanelSnapshot(
+      { ...diagnosticStats, statistics: { ...base, samplesTruncated: false } },
+      labels,
+    );
+    expect(untrimmed.timingSamplesTruncated).toBeUndefined();
+    expect(untrimmed.timingWindowSize).toBeUndefined();
   });
 });

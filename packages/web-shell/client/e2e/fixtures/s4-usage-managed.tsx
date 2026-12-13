@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../styles/globals.css';
 import { I18nProvider } from '../../i18n';
@@ -90,7 +91,7 @@ const bucketA = bucket({
     ttftCount: 5,
     totalTtftMs: 1_500,
     generationCount: 5,
-    totalGenerationMs: 12_000,
+    totalGenerationMs: 6_000,
     throughputOutputTokens: 11_000,
   },
   failures: { http: 1 },
@@ -110,7 +111,7 @@ const bucketB = bucket({
     ttftCount: 2,
     totalTtftMs: 600,
     generationCount: 2,
-    totalGenerationMs: 3_000,
+    totalGenerationMs: 1_600,
     throughputOutputTokens: 2_800,
   },
 });
@@ -127,7 +128,7 @@ const bucketO = bucket({
     ttftCount: 1,
     totalTtftMs: 200,
     generationCount: 1,
-    totalGenerationMs: 600,
+    totalGenerationMs: 400,
     throughputOutputTokens: 380,
   },
 });
@@ -146,7 +147,7 @@ const totals = bucket({
     ttftCount: 8,
     totalTtftMs: 2_300,
     generationCount: 8,
-    totalGenerationMs: 15_600,
+    totalGenerationMs: 8_000,
     throughputOutputTokens: 14_180,
   },
   failures: { http: 1 },
@@ -187,6 +188,7 @@ const recent: ManagedRecentCall[] = [
     outputTokens: 2_200,
   }),
   call('r3', KEY_A, AT - 30_000, {
+    durationMs: 2_100,
     ttftMs: 320,
     generationMs: 1_700,
     outputTokens: 2_100,
@@ -267,7 +269,7 @@ const sparseStatistics: NonNullable<ManagedDiagnosticStats['statistics']> = {
       ttftCount: 3,
       totalTtftMs: 900,
       generationCount: 3,
-      totalGenerationMs: 6_000,
+      totalGenerationMs: 3_300,
       throughputOutputTokens: 3_600,
     },
   }),
@@ -358,19 +360,34 @@ const content =
     />
   );
 
+// Portalled surfaces (drawer, add menu) must mount inside the token scope:
+// the host carries the same attributes production sets on its portal root.
+function Fixture() {
+  const [portalHost, setPortalHost] = useState<HTMLDivElement | null>(null);
+  return (
+    <WebShellPortalRootContext.Provider value={portalHost ?? rootEl}>
+      <div
+        data-web-shell-root
+        data-web-shell-shadcn
+        className="dark"
+        style={{ height: '100%', overflow: 'auto', padding: 16 }}
+      >
+        {content}
+        <div
+          ref={setPortalHost}
+          data-web-shell-portal-root
+          data-web-shell-shadcn
+          className="dark"
+        />
+      </div>
+    </WebShellPortalRootContext.Provider>
+  );
+}
+
 createRoot(rootEl).render(
   <ThemeProvider value={WebShellThemeId.Dark}>
     <I18nProvider language={language}>
-      <WebShellPortalRootContext.Provider value={rootEl}>
-        <div
-          data-web-shell-root
-          data-web-shell-shadcn
-          className="dark"
-          style={{ height: '100%', overflow: 'auto', padding: 16 }}
-        >
-          {content}
-        </div>
-      </WebShellPortalRootContext.Provider>
+      <Fixture />
     </I18nProvider>
   </ThemeProvider>,
 );

@@ -4205,6 +4205,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.tools': '工具',
   'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次計時請求`,
+  'tokenUsage.trendWindow': (v) => `僅顯示最近 ${v?.count ?? 0} 次觀測`,
   'tokenUsage.trendTitle': '速度趨勢',
   'tokenUsage.trendSeconds': '秒',
   'tokenUsage.trendFailed': '失敗',

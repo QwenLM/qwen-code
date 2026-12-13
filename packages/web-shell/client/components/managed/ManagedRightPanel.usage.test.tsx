@@ -211,11 +211,13 @@ describe('ManagedRightPanel usage contribution', () => {
     await act(async () => buttons(emptyActions()!)[0]!.click());
     await flush();
     expect(document.body.querySelectorAll('[role="tab"]').length).toBe(1);
+    // Only the capability flag changes; the provider keeps diagnostics so
+    // the gate's capability clause is the sole load-bearing input.
     await act(async () => {
       root.render(
         <I18nProvider language="en">
           <ManagedRightPanel
-            provider={{} as ManagedAgentProvider}
+            provider={provider}
             capabilities={caps()}
             running={false}
             sessionId={SESSION}

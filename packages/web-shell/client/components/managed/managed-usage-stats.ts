@@ -75,7 +75,8 @@ export function managedDiagnosticStatsToUsageSnapshot(
         // full-request output-speed duration; omitting totalOutputSpeedDurationMs
         // selects the matching generation-window rate formula in outputSpeed.
         generation: {
-          timedRequests: totals.timing.generationCount,
+          timedRequests: totals.timing.ttftCount,
+          generationWindowCount: totals.timing.generationCount,
           totalTtftMs: totals.timing.totalTtftMs,
           totalGenerationDurationMs: totals.timing.totalGenerationMs,
           totalThroughputOutputTokens: totals.timing.throughputOutputTokens,
@@ -165,8 +166,11 @@ function bucketMetrics(
     tokens: bucketTokens(bucket),
     // Generation-window timing only; omitting totalOutputSpeedDurationMs
     // selects the matching legacy rate formula, as in the composer snapshot.
+    // timedRequests keeps the TTFT sum's population; the generation-window
+    // count rides separately so each average divides by its own population.
     generation: {
-      timedRequests: bucket.timing.generationCount,
+      timedRequests: bucket.timing.ttftCount,
+      generationWindowCount: bucket.timing.generationCount,
       totalTtftMs: bucket.timing.totalTtftMs,
       totalGenerationDurationMs: bucket.timing.totalGenerationMs,
       totalThroughputOutputTokens: bucket.timing.throughputOutputTokens,
@@ -182,8 +186,10 @@ function bucketMetrics(
  * breakdown is present, an aggregate row otherwise, real trend samples and
  * failure kinds from the recent window. Tool time and subagent attribution
  * are not part of the statistics envelope and stay omitted so the panel
- * renders them unavailable instead of fabricating zeros. Fails closed with
- * the same rules as the composer snapshot above.
+ * renders them unavailable instead of fabricating zeros. Unsupported or
+ * unrecorded statistics carry the unavailable marker; a session that recorded
+ * requests but never reported tokens keeps its request and failure counts
+ * with zero tokens instead of claiming "no API calls".
  */
 export function managedDiagnosticStatsToPanelSnapshot(
   stats: ManagedDiagnosticStats,
@@ -199,15 +205,11 @@ export function managedDiagnosticStatsToPanelSnapshot(
     stats.availability === 'not_recorded' ||
     !stats.statistics
   ) {
-    return empty;
+    return { ...empty, unavailable: true };
   }
   const statistics = stats.statistics;
   const totals = statistics.totals;
-  const hasKnownTokens =
-    totals.usageKnown.total > 0 ||
-    totals.usageKnown.prompt > 0 ||
-    totals.usageKnown.candidates > 0;
-  if (totals.requests.total <= 0 || !hasKnownTokens) {
+  if (totals.requests.total <= 0) {
     return empty;
   }
   const models: Record<string, SessionUsageModelMetrics> = {};
@@ -249,5 +251,11 @@ export function managedDiagnosticStatsToPanelSnapshot(
     promptCount: 0,
     cacheHitUnknown: totals.usageKnown.cached <= 0,
     models,
+    ...(statistics.samplesTruncated
+      ? {
+          timingSamplesTruncated: true,
+          timingWindowSize: statistics.recent.length,
+        }
+      : {}),
   };
 }

@@ -740,13 +740,28 @@ function ManagedSessionsContent({
       setOutputTarget(undefined);
   }, [detail.summary]);
   const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  // Revision bumps briefly drop the summary while the panel stays mounted;
+  // keep the last known capabilities so the open tab and its gates survive
+  // the reload window instead of falling back to provider-wide readers.
+  const lastCapabilitiesRef = useRef<
+    ManagedAgentSessionSummary['capabilities'] | undefined
+  >(undefined);
+  useEffect(() => {
+    lastCapabilitiesRef.current = undefined;
+  }, [provider, sessionId]);
+  useEffect(() => {
+    if (summary && summary.sessionId === sessionId)
+      lastCapabilitiesRef.current = summary.capabilities;
+  }, [summary, sessionId]);
+  const panelCapabilities =
+    summary?.capabilities ?? lastCapabilitiesRef.current;
   // The right panel hosts capability-gated contributions (tool results,
-  // usage & time); either capability keeps it reachable.
+  // usage & time); either capability keeps it reachable. A transient failed
+  // summary read must not unmount the panel: the usage tab surfaces its own
+  // read failure, mirroring the tool-results branch.
   const rightPanelAvailable = Boolean(
-    (summary?.capabilities.artifacts && provider.toolResults) ||
-      (summary?.capabilities.diagnostics &&
-        !detail.signals?.session &&
-        provider.diagnostics),
+    (panelCapabilities?.artifacts && provider.toolResults) ||
+      (panelCapabilities?.diagnostics && provider.diagnostics),
   );
   const outputPanelVisible = Boolean(
     interactive &&
@@ -2843,7 +2858,7 @@ function ManagedSessionsContent({
                   {t('managed.modelPreset')}: {displayedModel}
                 </span>
               )}
-              {summary.capabilities.artifacts && provider.toolResults && (
+              {rightPanelAvailable && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -2854,7 +2869,9 @@ function ManagedSessionsContent({
                     })
                   }
                 >
-                  {t('managed.result.outputs')}
+                  {summary.capabilities.artifacts && provider.toolResults
+                    ? t('managed.result.outputs')
+                    : t('tokenUsage.title')}
                 </Button>
               )}
             </div>
@@ -3843,14 +3860,14 @@ function ManagedSessionsContent({
             <ManagedRightPanel
               key={sessionId}
               reader={
-                summary
-                  ? summary.capabilities.artifacts
+                panelCapabilities
+                  ? panelCapabilities.artifacts
                     ? provider.toolResults
                     : undefined
                   : provider.toolResults
               }
               provider={provider}
-              capabilities={summary?.capabilities}
+              capabilities={panelCapabilities}
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}

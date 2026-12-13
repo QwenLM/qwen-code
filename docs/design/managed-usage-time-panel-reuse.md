@@ -20,7 +20,7 @@ Initiative constraints: one UI with two data adapters, capability-gated display,
 
 - Both Managed entries can render the same `TokenUsagePanel` UI and its usage-and-time interactions (refresh, retry, collapsible boards, trend) through a narrow statistics adapter.
 - Missing fields render as unavailable, never as fabricated zeros: tool time is absent from the statistics envelope, and cache usage can be unknown.
-- The Daemon experience is unchanged: same DOM, same polling cadence, same call sites, zero edits to `App.tsx`, `ArtifactPanel.tsx`, or `ManagedSessionsPage.tsx` (S1-owned).
+- The Daemon experience is unchanged: same DOM, same polling cadence, same call sites, zero edits to `App.tsx` or `ArtifactPanel.tsx`; the S1-owned `ManagedSessionsPage.tsx` / `ManagedRightPanel.tsx` are touched only through the two user-authorized extensions in section 6.
 - Existing Managed diagnostics capabilities are preserved untouched: the diagnostics dialog, its statistics/resources/agents/context tabs, and the composer bar keep their current behavior.
 
 ## Non-goals and scope boundaries
@@ -29,7 +29,7 @@ Initiative constraints: one UI with two data adapters, capability-gated display,
 - No context usage (S5), tool results (S6), trajectory (S2/S3), tasks (S7), or terminal (S8).
 - No change to `ComposerUsageStats`, `managedDiagnosticStatsToUsageSnapshot`, `ManagedDiagnosticsPanel`, or any daemon route.
 - No new Managed backend routes; the adapter consumes the existing `session-stats/query` surface through `ManagedDiagnosticsProvider.getStatistics`.
-- Mounting wiring is limited to the one contribution entry plus the three user-authorized contract extensions in section 6; no other S1-owned code changes, and no composer-bar retarget in this slice.
+- Mounting wiring is limited to the one contribution entry plus the two user-authorized contract extensions in section 6; no other S1-owned code changes, and no composer-bar retarget in this slice.
 
 ## Proposed changes
 
@@ -46,16 +46,20 @@ The module already hosts the backend-neutral `SessionUsageStatsSnapshot` consume
 - The `sessionActions` prop type widens from `DaemonSessionActions` to `UsageStatsReader` (prop name kept so S1-owned call sites need no edit). All internal types move to the neutral snapshot.
 - New optional `pollIntervalMs` prop (default 2000, the daemon cadence). The Managed tab passes 5000, matching the Managed diagnostics polling rhythm; Managed reads are POST side-queries, heavier than the daemon's local GET.
 - `tools === undefined` (Managed): the time board shows API rows only, an explicit "tool time unavailable" note instead of the tool legend, and no approval-wait note or excluded-time details; the hero time figure is labeled "API time" instead of "Total time". The tool board already renders nothing without `byName`.
-- `cacheHitUnknown` (Managed with no reported cache usage): the hero cache-hit figure reads "Unavailable" instead of `0.0%`; the tokens board legend marks the cache segment unknown, per-row cache-rate captions are hidden, and token details show plain input without a cache rate and an unknown cache value. The composition bar already omits a zero cache segment.
+- `cacheHitUnknown` (Managed with no reported cache usage): the hero cache-hit figure reads "Unavailable" instead of `0.0%`; the tokens board legend marks the cache segment unknown, per-row cache-rate captions are hidden, and token details show plain input without a cache rate and an unknown cache value. The composition bar omits the zero cache segment, and the uncached legend entry and bar share are suppressed as well so the zeroed cache never reappears as a fabricated "all input uncached" figure.
+- `tools === undefined` also drops the percent from the API time legend (a share over a total without tool time would claim tools take 0%), and the collapsed time board keeps its composition label as an accessible `role="img"` name when the bar is absent.
+- `unavailable` snapshot marker: the panel renders its unavailable state instead of "no API calls" when the backend never measured usage.
+- `timingSamplesTruncated` / `timingWindowSize`: the speed board summary discloses that the scatter is a trimmed tail window of the stated size.
 
 ### 3. Managed adapter (`components/managed/managed-usage-stats.ts`)
 
 New `managedDiagnosticStatsToPanelSnapshot(stats, labels?)` beside the existing composer projection, sharing its fail-closed rules:
 
-- `unsupported` / `not_recorded` / null statistics / zero requests / no known token counts → empty snapshot (`promptCount` 0, no models), which the panel renders as "no data". `partial` availability is accepted, the established convention of the composer adapter.
+- `unsupported` / `not_recorded` / null statistics → empty snapshot with `unavailable: true`, which the panel renders as its unavailable state (the composer projection keeps its established fail-closed empty shape). Zero requests → empty snapshot rendered as "no data". A session that recorded requests but never reported token counts keeps its request and failure counts with zero tokens and `cacheHitUnknown`, instead of claiming "no API calls". `partial` availability is accepted, the established convention of the composer adapter.
 - Per-model entries when the breakdown is present: key = `model.key`, `label` = display name (with `…` when `nameTruncated`) or the first 12 key characters, matching the diagnostics dialog's convention. An `overflow` entry is added when it carries requests. When `models` is empty (breakdown omitted), a single aggregate `totals` entry is projected exactly like the composer adapter; its label comes from the caller (`labels.aggregate`) so the adapter stays i18n-free.
 - Token fields follow the composer convention: `cached` is zeroed when `usageKnown.cached` is 0, and `cacheHitUnknown` is set from `totals.usageKnown.cached <= 0`.
-- Generation timing maps the generation-window fields (`generationCount`, `totalTtftMs`, `totalGenerationMs`, `throughputOutputTokens`) and omits `totalOutputSpeedDurationMs`, selecting the legacy generation-window speed formula already used by the composer bar.
+- Generation timing maps the generation-window fields and omits `totalOutputSpeedDurationMs`, selecting the legacy generation-window speed formula already used by the composer bar. `timedRequests` projects `ttftCount` — the population the TTFT sum was taken over, matching the neutral field's daemon semantics — while `generationWindowCount` carries `generationCount` separately so the generation average divides by its own population; backends without the optional field fall back to `timedRequests`.
+- `samplesTruncated` rides on the snapshot as `timingSamplesTruncated` with `timingWindowSize` = the retained `recent` length, so the trend discloses the window instead of presenting a trimmed tail as the full history.
 - `recent` samples become per-model `timingSamples`: only `main`-source, successful, fully timed entries (TTFT, generation window, and output tokens all present), sorted oldest-first — matching the daemon's "timed, non-internal responses" semantics; hook/compression maintenance calls are excluded. Failed entries become `failures.recent` with kind = HTTP status code when present, else the failure kind, else `unknown`; `failures.byKind` comes from the bucket's failure counters. Samples attach to the matching model entry, or to the aggregate entry in fallback mode.
 - `tools` and `sources` stay undefined; `promptCount` stays 0 (Managed tracks LLM requests, not user turns).
 
@@ -65,40 +69,55 @@ The tab content S1's composition will mount. Props: `diagnostics: ManagedDiagnos
 
 ### 5. i18n
 
-Six new keys in all five catalogs (EN/ZH/RU/AR in `token-usage-messages.ts`, plus `i18n-zh-tw.ts`): `tokenUsage.unknown`, `tokenUsage.apiTimeOnly`, `tokenUsage.toolTimeUnavailable`, `tokenUsage.allModels`, `tokenUsage.otherModels`, `tokenUsage.tokenCompositionNoCache`.
+Seven new keys in all five catalogs (EN/ZH/RU/AR in `token-usage-messages.ts`, plus `i18n-zh-tw.ts`): `tokenUsage.unknown`, `tokenUsage.apiTimeOnly`, `tokenUsage.toolTimeUnavailable`, `tokenUsage.allModels`, `tokenUsage.otherModels`, `tokenUsage.tokenCompositionNoCache`, `tokenUsage.trendWindow`.
 
 ### 6. Composition integration (user-authorized minimal cross-slice wiring)
 
 This PR stacks on S1's `ManagedRightPanel` (PR #20197), whose neutral host is `{ reader?, provider, capabilities?, running, sessionId, clientId }`. S4 adds exactly one contribution entry — `kind: 'usage'`, title `tokenUsage.title`, hint `tokenUsage.open`, a GaugeIcon, `tabId: () => 'usage'` — rendering `ManagedUsageTab` from `host.provider.diagnostics`. Gating follows S1's contract idiom: conditional spreads in the contributions array (`tool_results` on `reader !== undefined`, `usage` on `capabilities?.diagnostics && provider.diagnostics`), with `capabilities`/`provider` in the memo deps; an absent contribution renders no tab, menu entry, or empty action, and the visible tab set is derived from the current contributions so a capability dropping mid-session removes its open tab. Two minimal contract extensions remain, explicitly authorized by the user because they live in S1-owned files:
 
 - `reader` stays optional on the panel props/host, so a diagnostics-only session can mount the panel without a tool-results reader.
-- `ManagedSessionsPage` derives `rightPanelAvailable` = (artifacts capability && toolResults reader) OR (diagnostics capability && no session signal && diagnostics provider), mirroring `diagnosticsAvailable`'s signal condition, and uses it for the header toggle, the panel mount gate, and the capability-loss reset effect. The Outputs button keeps its artifacts-only gate.
+- `ManagedSessionsPage` derives `rightPanelAvailable` = (artifacts capability && toolResults reader) OR (diagnostics capability && diagnostics provider) from the effective capabilities (`summary?.capabilities` falling back to a last-known ref while a revision bump reloads the summary), and uses it for the home header toggle, the embedded header opener (labeled Outputs with the artifacts capability, Usage & Time otherwise), the panel mount gate, and the reader/capabilities props. A transient failed summary read no longer unmounts the panel — the usage tab surfaces its own read failure — and the reload window keeps the open tab instead of re-registering Outputs from the provider-wide reader.
 
 The composer bar keeps opening the diagnostics statistics dialog; retargeting it to the usage tab remains a follow-up decision. The diagnostics dialog and all its tabs are untouched.
+
+### 7. Review round 4 refinements (R1 ledger)
+
+The first full review of the stacked head produced 19 findings; all are addressed in this revision:
+
+- **TTFT population (R1-1).** `timedRequests` now projects `ttftCount` in both projections; the optional `generationWindowCount` keeps the generation average exact. Panel averages divide each sum by its own population, and a session with recorded TTFT but no qualifying generation windows still shows its First token figure.
+- **Unavailable vs no-data (R1-5, R1-16).** `unsupported` / `not_recorded` / null statistics carry `unavailable: true`; the all-failed shape (requests recorded, tokens never reported) keeps request/failure counts with zero tokens and unknown cache instead of asserting "no API calls".
+- **Unknown-cache honesty (R1-4).** The uncached legend entry and bar share are suppressed under `cacheHitUnknown`.
+- **Time board honesty and accessibility (R1-18, R1-19).** The API-only legend drops the fabricated 100% share; the collapsed board exposes its composition label as an accessible name when the bar is absent.
+- **Truncation disclosure (R1-13).** `timingSamplesTruncated` + `timingWindowSize` ride on the snapshot; the speed summary states the retained window.
+- **Panel lifetime (R1-8, R1-15).** `rightPanelAvailable` no longer keys on the transient session signal; a last-known capabilities ref (cleared on provider/session change) keeps the reader, capabilities, and open tab stable across the summary reload window.
+- **Embedded entry (R1-12).** The embedded header opener is gated on `rightPanelAvailable` and labels itself Usage & Time when only diagnostics exist, so both Managed entries reach the tab.
+- **Test topology (R1-3, R1-7, R1-11).** The page-level usage cases live in a focused sibling `ManagedSessionsPage.usage.test.tsx` (the oversized page suite shrinks); `renderLoaded` accepts the neutral snapshot so the contract cases type-check; the capability-loss case changes only the capability flag.
+- **Evidence honesty (R1-9, R1-10, R1-14, R1-17).** The E2E fixture mounts a themed portal host inside the token scope, rebalances every timing bucket so TTFT + generation ≤ latency (asserted in the rich case), the mobile overflow assertions measure the actual scroll container, and the new specs carry `@smoke` so the smoke lane and the WebKit mobile project collect them.
+- **Merge hygiene (R1-2).** The unrelated CLI-test import edit is dropped; the file matches the base byte-for-byte.
 
 ## Design decisions and rationale
 
 - **Widen the prop type in place instead of adding a parallel prop.** A second `source` prop would duplicate the read path and force edits in S1-owned call sites. Structural compatibility of `DaemonSessionStatsStatus` with the neutral snapshot is enforced by typecheck, and the existing 2000-line panel test suite is the Daemon regression gate.
 - **Optional `label` on model metrics.** Managed model keys are opaque 64-character hashes; rendering them raw would be unreadable. The neutral optional field keeps the daemon (which omits it) byte-identical while letting Managed show display names.
 - **No activity-stats tool time in v1.** Honesty over completeness: execution-only, partially measured durations cannot be presented as the daemon's full-call time without a semantic flag and partial-coverage policy. The diagnostics dialog remains the full-fidelity surface; the usage panel states tool time is unavailable. A follow-up can add it with explicit semantics.
-- **Fail-closed rules identical to the shipped composer adapter.** One convention for both Managed usage surfaces; `partial` acceptance and `usageKnown` gating are already documented in the 2026-11-27 managed usage stats design.
+- **Fail-closed rules shared with the shipped composer adapter, with two panel-only honesty refinements.** `partial` acceptance and `usageKnown` gating follow the 2026-11-27 managed usage stats design. The panel projection additionally marks `unsupported` / `not_recorded` / null statistics unavailable (R1-5) and keeps request/failure counts with zero tokens for the all-failed shape (R1-16); the composer projection keeps its established empty fail-closed shape.
 - **5 s Managed polling.** Matches `useManagedDiagnostics`' statistics cadence; the panel's visibility gating, in-flight dedup, manual refresh, and error pause/retry are reused unchanged.
 - **Session identity via the panel's existing mismatch guard.** The reader never rewrites a foreign `sessionId` to the expected one; the mismatch path renders "unavailable", preserving tenant isolation without new state.
 
 ## Files affected
 
-| File                                                                     | Change                                                                 |
-| ------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `packages/web-shell/client/components/artifacts/tokenUsageTotals.ts`     | Neutral panel snapshot, reader interface, optional metric fields       |
-| `packages/web-shell/client/components/artifacts/TokenUsagePanel.tsx`     | Neutral types, missing-tools/unknown-cache rendering, `pollIntervalMs` |
-| `packages/web-shell/client/components/artifacts/token-usage-messages.ts` | New keys (EN/ZH/RU/AR)                                                 |
-| `packages/web-shell/client/i18n-zh-tw.ts`                                | New keys (zh-TW)                                                       |
-| `packages/web-shell/client/components/managed/managed-usage-stats.ts`    | Panel projection adapter                                               |
-| `packages/web-shell/client/components/managed/ManagedUsageTab.tsx`       | New tab content                                                        |
-| `packages/web-shell/client/components/managed/ManagedRightPanel.tsx`     | One usage contribution + authorized `available` gate / optional reader |
-| `packages/web-shell/client/components/managed/ManagedSessionsPage.tsx`   | Authorized `rightPanelAvailable` derivation and gates                  |
-| Collocated tests                                                         | Adapter, tab, panel missing-data, composition gating cases             |
-| `docs/design/managed-usage-time-panel-reuse{,.zh-CN}.md`                 | This design                                                            |
+| File                                                                     | Change                                                                                   |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `packages/web-shell/client/components/artifacts/tokenUsageTotals.ts`     | Neutral panel snapshot, reader interface, optional metric fields                         |
+| `packages/web-shell/client/components/artifacts/TokenUsagePanel.tsx`     | Neutral types, missing-tools/unknown-cache rendering, `pollIntervalMs`                   |
+| `packages/web-shell/client/components/artifacts/token-usage-messages.ts` | New keys (EN/ZH/RU/AR)                                                                   |
+| `packages/web-shell/client/i18n-zh-tw.ts`                                | New keys (zh-TW)                                                                         |
+| `packages/web-shell/client/components/managed/managed-usage-stats.ts`    | Panel projection adapter                                                                 |
+| `packages/web-shell/client/components/managed/ManagedUsageTab.tsx`       | New tab content                                                                          |
+| `packages/web-shell/client/components/managed/ManagedRightPanel.tsx`     | One usage contribution via conditional spread; optional reader                           |
+| `packages/web-shell/client/components/managed/ManagedSessionsPage.tsx`   | Authorized `rightPanelAvailable` derivation, embedded opener, reload-window capabilities |
+| Collocated tests                                                         | Adapter, tab, panel missing-data, composition gating cases                               |
+| `docs/design/managed-usage-time-panel-reuse{,.zh-CN}.md`                 | This design                                                                              |
 
 ## Validation plan
 
@@ -112,7 +131,7 @@ The composer bar keeps opening the diagnostics statistics dialog; retargeting it
 - Tool time and unknown cache usage render explicit unavailable states; no fabricated zeros appear for missing fields.
 - Daemon rendering, cadence, and call sites are unchanged (existing suites green; DOM parity on fixture).
 - A foreign-session statistics envelope never renders data in the tab.
-- No S1-owned file is edited; no daemon API is called from Managed code; diagnostics capabilities are untouched.
+- S1-owned files are edited only through the two authorized extensions in section 6; no daemon API is called from Managed code; diagnostics capabilities are untouched.
 
 ## Open questions
 

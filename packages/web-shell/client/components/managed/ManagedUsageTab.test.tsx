@@ -88,7 +88,7 @@ describe('ManagedUsageTab', () => {
     ).toBe('Usage is unavailable for this session.');
   });
 
-  it('shows the no-data state when statistics are unsupported', async () => {
+  it('shows the unavailable state when statistics are unsupported', async () => {
     const getStatistics = vi.fn().mockResolvedValue({
       ...diagnosticStats,
       availability: 'unsupported',
@@ -98,7 +98,7 @@ describe('ManagedUsageTab', () => {
     await act(async () => {});
     expect(
       container.querySelector('[data-testid="token-usage-panel"]')?.textContent,
-    ).toBe('No API calls in this session yet.');
+    ).toBe('Usage is unavailable for this session.');
   });
 
   it('surfaces a schema mismatch as a retryable error', async () => {

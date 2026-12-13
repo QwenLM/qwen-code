@@ -17,7 +17,13 @@ async function openBoard(
   }, id);
 }
 
-test('Managed usage tab reuses the daemon panel with real per-model data', async ({
+function parseDurationMs(text: string): number {
+  const match = text.trim().match(/^([\d.]+)(ms|s)$/);
+  if (!match) throw new Error(`unparseable duration: ${text}`);
+  return Number(match[1]) * (match[2] === 's' ? 1000 : 1);
+}
+
+test('Managed usage tab reuses the daemon panel with real per-model data @smoke', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=rich`);
@@ -43,6 +49,29 @@ test('Managed usage tab reuses the daemon panel with real per-model data', async
   await expect(
     page.locator('[data-testid="token-usage-performance"]'),
   ).toContainText('Failed: http ×1');
+  // A request's TTFT plus its generation window cannot exceed its latency;
+  // pin the relation so impossible fixture numbers cannot ship as evidence.
+  const card = await page.evaluate(() => {
+    const lists = document.querySelectorAll(
+      '[data-testid="token-usage-performance"] dl',
+    );
+    for (const dl of lists) {
+      const card = dl.closest('div[data-color]');
+      if (!card?.textContent?.includes('qwen3-coder-plus')) continue;
+      const values: Record<string, string> = {};
+      for (const row of dl.querySelectorAll(':scope > div')) {
+        values[row.querySelector('dt')!.textContent ?? ''] =
+          row.querySelector('dd')!.textContent ?? '';
+      }
+      return values;
+    }
+    return null;
+  });
+  expect(card).toBeTruthy();
+  expect(
+    parseDurationMs(card!['First token']!) +
+      parseDurationMs(card!['Generation']!),
+  ).toBeLessThanOrEqual(parseDurationMs(card!['Avg latency']!));
   await openBoard(page, 'speed');
   const speed = page.locator('[data-testid="token-usage-speed"]');
   await expect(
@@ -52,7 +81,7 @@ test('Managed usage tab reuses the daemon panel with real per-model data', async
   await expect(speed).toContainText('Failed');
 });
 
-test('aggregate fallback and unknown cache render unavailable, never zero', async ({
+test('aggregate fallback and unknown cache render unavailable, never zero @smoke', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=sparse`);
@@ -71,21 +100,25 @@ test('aggregate fallback and unknown cache render unavailable, never zero', asyn
   ).toBeVisible();
 });
 
-test('a foreign-session envelope renders unavailable', async ({ page }) => {
+test('a foreign-session envelope renders unavailable @smoke', async ({
+  page,
+}) => {
   await page.goto(`${FIXTURE}?view=foreign`);
   await expect(page.locator('[data-testid="token-usage-panel"]')).toHaveText(
     'Usage is unavailable for this session.',
   );
 });
 
-test('unsupported statistics render the no-data state', async ({ page }) => {
+test('unsupported statistics render the unavailable state @smoke', async ({
+  page,
+}) => {
   await page.goto(`${FIXTURE}?view=unavailable`);
   await expect(page.locator('[data-testid="token-usage-panel"]')).toHaveText(
-    'No API calls in this session yet.',
+    'Usage is unavailable for this session.',
   );
 });
 
-test('a failed read surfaces a retryable error and recovers', async ({
+test('a failed read surfaces a retryable error and recovers @smoke', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=error`);
@@ -95,7 +128,7 @@ test('a failed read surfaces a retryable error and recovers', async ({
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
 });
 
-test('the shared right panel offers usage without tool results and opens it', async ({
+test('the shared right panel offers usage without tool results and opens it @smoke', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=panel`);
@@ -114,7 +147,7 @@ test('the shared right panel offers usage without tool results and opens it', as
   ).toBeVisible();
 });
 
-test('the add menu lists both contributions when both capabilities exist', async ({
+test('the add menu lists both contributions when both capabilities exist @smoke', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=panel-both`);
@@ -129,7 +162,7 @@ test('the add menu lists both contributions when both capabilities exist', async
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
 });
 
-test('reads carry the tenant client id and poll at the Managed cadence', async ({
+test('reads carry the tenant client id and poll at the Managed cadence @smoke', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=rich`);

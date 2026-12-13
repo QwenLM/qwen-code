@@ -143,7 +143,7 @@ function renderPanel(
 }
 
 async function renderLoaded(
-  stats: DaemonSessionStatsStatus,
+  stats: SessionUsagePanelSnapshot,
   language: 'en' | 'zh-CN' = 'en',
 ): Promise<HTMLElement> {
   const container = renderPanel(vi.fn().mockResolvedValue(stats), language);
@@ -2076,7 +2076,13 @@ describe('TokenUsagePanel neutral backend contract', () => {
       time.querySelector('[data-testid="token-usage-tool-time-unavailable"]')
         ?.textContent,
     ).toBe('Tool time is unavailable from this backend.');
-    expect(legend(time)).toEqual(['API 4.4s · 100.0%']);
+    // Without the tool legend the API share would claim tools take 0% of a
+    // total that no longer includes them; the legend drops the percent.
+    expect(legend(time)).toEqual(['API time · 4.4s']);
+    // The collapsed board keeps an accessible summary even without the bar.
+    expect(
+      time.querySelector('summary [role="img"]')?.getAttribute('aria-label'),
+    ).toBe('API time · 4.4s');
     expect(time.textContent).not.toContain(
       'Tool durations include time spent waiting for approval.',
     );
@@ -2107,6 +2113,11 @@ describe('TokenUsagePanel neutral backend contract', () => {
     );
     const tokens = section(container, 'tokens');
     expect(legend(tokens)).toContain('Cache: Unavailable');
+    // The zeroed cache must not reappear as a fabricated uncached figure.
+    expect(
+      legend(tokens).some((entry) => entry.startsWith('Uncached input')),
+    ).toBe(false);
+    expect(tokens.querySelectorAll('[data-kind="uncached"]')).toHaveLength(0);
     const [first] = rows(tokens);
     expect(rowCells(first!)[1]).toBeNull();
     await act(async () => {
@@ -2162,5 +2173,109 @@ describe('TokenUsagePanel neutral backend contract', () => {
     });
     await act(async () => {});
     expect(getStats).toHaveBeenCalledTimes(2);
+  });
+
+  it('averages TTFT and generation over their own populations', async () => {
+    const stats: SessionUsagePanelSnapshot = {
+      sessionId: 's-1',
+      promptCount: 0,
+      models: {
+        m: {
+          api: { totalRequests: 10, totalErrors: 0, totalLatencyMs: 5_000 },
+          tokens: {
+            prompt: 100,
+            candidates: 10,
+            total: 110,
+            cached: 0,
+            thoughts: 0,
+          },
+          generation: {
+            timedRequests: 5,
+            totalTtftMs: 1_000,
+            generationWindowCount: 2,
+            totalGenerationDurationMs: 400,
+            totalThroughputOutputTokens: 100,
+          },
+        },
+      },
+    };
+    const container = await renderLoaded(stats);
+    expect(section(container, 'hero').textContent).toContain(
+      'First token200ms',
+    );
+    const [card] = Array.from(container.querySelectorAll('[data-color]'));
+    const rows = modelStats(card!);
+    expect(rows).toContainEqual(['First token', '200ms']);
+    expect(rows).toContainEqual(['Generation', '200ms']);
+  });
+
+  it('keeps the generation average when no request recorded a first token', async () => {
+    const stats: SessionUsagePanelSnapshot = {
+      sessionId: 's-1',
+      promptCount: 0,
+      models: {
+        m: {
+          api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 1_000 },
+          tokens: {
+            prompt: 100,
+            candidates: 10,
+            total: 110,
+            cached: 0,
+            thoughts: 0,
+          },
+          generation: {
+            timedRequests: 0,
+            totalTtftMs: 0,
+            generationWindowCount: 2,
+            totalGenerationDurationMs: 400,
+            totalThroughputOutputTokens: 100,
+          },
+        },
+      },
+    };
+    const container = await renderLoaded(stats);
+    expect(section(container, 'hero').textContent).not.toContain('First token');
+    const [card] = Array.from(container.querySelectorAll('[data-color]'));
+    const rows = modelStats(card!);
+    expect(rows).not.toContainEqual(['First token', '0s']);
+    expect(rows).toContainEqual(['Generation', '200ms']);
+  });
+
+  it('renders the unavailable state for backends that never measured usage', async () => {
+    const container = await renderLoaded({
+      ...neutralFixture(),
+      unavailable: true,
+    });
+    expect(
+      container.querySelector('[data-testid="token-usage-panel"]')!.textContent,
+    ).toBe('Usage is unavailable for this session.');
+  });
+
+  it('discloses a trimmed observation window in the speed summary', async () => {
+    const container = await renderLoaded({
+      sessionId: 's-1',
+      promptCount: 0,
+      models: {
+        m: {
+          api: { totalRequests: 60, totalErrors: 0, totalLatencyMs: 60_000 },
+          tokens: {
+            prompt: 100,
+            candidates: 10,
+            total: 110,
+            cached: 0,
+            thoughts: 0,
+          },
+          timingSamples: [
+            { at: 1, ttftMs: 100, generationMs: 900, outputTokens: 90 },
+            { at: 2, ttftMs: 200, generationMs: 800, outputTokens: 80 },
+          ],
+        },
+      },
+      timingSamplesTruncated: true,
+      timingWindowSize: 20,
+    });
+    const summary = section(container, 'speed').querySelector('summary')!;
+    expect(summary.textContent).toContain('2 timed requests');
+    expect(summary.textContent).toContain('showing the last 20 observations');
   });
 });

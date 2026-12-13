@@ -2,7 +2,16 @@ import { expect, test } from './utils/test';
 
 const FIXTURE = '/e2e/fixtures/s4-usage-managed.html';
 
-test('the right panel drawer offers and opens usage on a phone', async ({
+// The fixture wrapper is the scroll container, so document-level overflow
+// would stay 0 through a real horizontal regression; measure the wrapper.
+async function wrapperOverflow(page: import('@playwright/test').Page) {
+  return page.evaluate(() => {
+    const root = document.querySelector('[data-web-shell-root]')!;
+    return root.scrollWidth - root.clientWidth;
+  });
+}
+
+test('the right panel drawer offers and opens usage on a phone @smoke', async ({
   page,
 }) => {
   await page.goto(`${FIXTURE}?view=panel`);
@@ -10,16 +19,11 @@ test('the right panel drawer offers and opens usage on a phone', async ({
   await expect(actions).toBeVisible();
   await actions.getByRole('button').click();
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
-  const overflow = await page.evaluate(
-    () =>
-      document.documentElement.scrollWidth -
-      document.documentElement.clientWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(0);
+  expect(await wrapperOverflow(page)).toBeLessThanOrEqual(0);
 });
 
 for (const view of ['rich', 'sparse'] as const) {
-  test(`Managed usage tab fits a phone viewport (${view})`, async ({
+  test(`Managed usage tab fits a phone viewport (${view}) @smoke`, async ({
     page,
   }) => {
     await page.goto(`${FIXTURE}?view=${view}`);
@@ -38,11 +42,6 @@ for (const view of ['rich', 'sparse'] as const) {
     await expect(
       page.locator('[data-testid="token-usage-tool-time-unavailable"]'),
     ).toBeVisible();
-    const overflow = await page.evaluate(
-      () =>
-        document.documentElement.scrollWidth -
-        document.documentElement.clientWidth,
-    );
-    expect(overflow).toBeLessThanOrEqual(0);
+    expect(await wrapperOverflow(page)).toBeLessThanOrEqual(0);
   });
 }

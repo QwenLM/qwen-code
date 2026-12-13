@@ -87,6 +87,8 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.tools': 'Tools',
   'tokenUsage.toolAverage': (v) => `avg ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} timed requests`,
+  'tokenUsage.trendWindow': (v) =>
+    `showing the last ${v?.count ?? 0} observations`,
   'tokenUsage.trendTitle': 'Speed over time',
   'tokenUsage.trendSeconds': 'seconds',
   'tokenUsage.trendFailed': 'Failed',
@@ -192,6 +194,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.tools': '工具',
   'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次计时请求`,
+  'tokenUsage.trendWindow': (v) => `仅显示最近 ${v?.count ?? 0} 次观测`,
   'tokenUsage.trendTitle': '速度趋势',
   'tokenUsage.trendSeconds': '秒',
   'tokenUsage.trendFailed': '失败',
@@ -300,6 +303,8 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.tools': 'Инструменты',
   'tokenUsage.toolAverage': (v) => `в среднем ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `запросов с замером: ${v?.count ?? 0}`,
+  'tokenUsage.trendWindow': (v) =>
+    `показаны последние ${v?.count ?? 0} наблюдений`,
   'tokenUsage.trendTitle': 'Скорость во времени',
   'tokenUsage.trendSeconds': 'секунды',
   'tokenUsage.trendFailed': 'Ошибка',
@@ -410,6 +415,7 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.tools': 'الأدوات',
   'tokenUsage.toolAverage': (v) => `المتوسط ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `طلبات مسجّلة المدة: ${v?.count ?? 0}`,
+  'tokenUsage.trendWindow': (v) => `يعرض آخر ${v?.count ?? 0} مشاهدة`,
   'tokenUsage.trendTitle': 'السرعة عبر الزمن',
   'tokenUsage.trendSeconds': 'ثوانٍ',
   'tokenUsage.trendFailed': 'فشل',

@@ -217,6 +217,8 @@ export function TokenUsagePanel({
         <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
       ) : status === null ? (
         <div className={styles.empty}>{t('common.loading')}</div>
+      ) : status.unavailable ? (
+        <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
       ) : !hasModels ? (
         <div className={styles.empty}>{t('tokenUsage.noData')}</div>
       ) : (
@@ -348,7 +350,12 @@ function TokenUsageBody({
         <TimeSection time={time} />
         <PerformanceSection entries={entries} totals={totals} />
         <ToolSection status={status} />
-        <TrendSection entries={entries} legacySpeed={totals.legacySpeed} />
+        <TrendSection
+          entries={entries}
+          legacySpeed={totals.legacySpeed}
+          truncated={status.timingSamplesTruncated === true}
+          windowSize={status.timingWindowSize ?? 0}
+        />
       </div>
     </>
   );
@@ -651,7 +658,10 @@ function TokenSection({
           }
           parts={[
             { key: 'cached', kind: 'cached', share: cached },
-            { key: 'uncached', kind: 'uncached', share: uncached },
+            // A zeroed cache must not reappear as a fabricated uncached share.
+            ...(cacheHitUnknown
+              ? []
+              : [{ key: 'uncached', kind: 'uncached', share: uncached }]),
             { key: 'output', kind: 'output', share: totals.output },
           ]}
         />
@@ -691,9 +701,11 @@ function TokenSection({
                 percent: cacheRate,
               })}
         </li>
-        <li data-kind="uncached">
-          {t('tokenUsage.uncachedDetail', { count: formatCompact(uncached) })}
-        </li>
+        {!cacheHitUnknown && (
+          <li data-kind="uncached">
+            {t('tokenUsage.uncachedDetail', { count: formatCompact(uncached) })}
+          </li>
+        )}
         <li data-kind="output">
           {t('tokenUsage.outputDetail', {
             count: formatCompact(totals.output),
@@ -884,7 +896,13 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
       id="time"
       title={t('tokenUsage.time')}
       summary={
-        <span className={styles.timeComposition}>
+        // Without the bar the label is the board's only accessible summary,
+        // so it must live outside the aria-hidden subtree.
+        <span
+          className={styles.timeComposition}
+          role={time.toolsUnavailable ? 'img' : undefined}
+          aria-label={time.toolsUnavailable ? compositionLabel : undefined}
+        >
           <span className={styles.timeCompositionLabel} aria-hidden="true">
             {compositionLabel}
           </span>
@@ -914,10 +932,12 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
       </div>
       <ul className={styles.legend}>
         <li data-kind="api">
-          {t('tokenUsage.apiTime', {
-            duration: formatDuration(time.apiMs),
-            percent: apiShare,
-          })}
+          {time.toolsUnavailable
+            ? compositionLabel
+            : t('tokenUsage.apiTime', {
+                duration: formatDuration(time.apiMs),
+                percent: apiShare,
+              })}
         </li>
         {!time.toolsUnavailable && (
           <li data-kind="tools">
@@ -1115,9 +1135,13 @@ function ToolSection({ status }: { status: SessionUsagePanelSnapshot }) {
 function TrendSection({
   entries,
   legacySpeed,
+  truncated = false,
+  windowSize = 0,
 }: {
   entries: ModelEntry[];
   legacySpeed: boolean;
+  truncated?: boolean;
+  windowSize?: number;
 }) {
   const { t } = useI18n();
   const trendSeries: TrendSeries[] = entries
@@ -1143,18 +1167,28 @@ function TrendSection({
       id="speed"
       lazy
       title={t('tokenUsage.speedDetails')}
-      summary={t('tokenUsage.timedRequests', {
-        count: formatCount(
-          entries.reduce(
-            (sum, { metrics }) =>
-              sum +
-              (metrics.generation?.timedRequests ??
-                metrics.timingSamples?.length ??
-                0),
-            0,
-          ),
-        ),
-      })}
+      summary={
+        <>
+          {t('tokenUsage.timedRequests', {
+            count: formatCount(
+              entries.reduce(
+                (sum, { metrics }) =>
+                  sum +
+                  (metrics.generation?.timedRequests ??
+                    metrics.timingSamples?.length ??
+                    0),
+                0,
+              ),
+            ),
+          })}
+          {truncated && (
+            <>
+              {' · '}
+              {t('tokenUsage.trendWindow', { count: formatCount(windowSize) })}
+            </>
+          )}
+        </>
+      }
     >
       <TokenUsageTrend series={trendSeries} />
       {trendSeries.map(
@@ -1203,17 +1237,23 @@ function ModelPerformance({
   const showGeneration =
     speed !== undefined ||
     (generationTotal !== undefined && generationTotal > 0);
-  const timing =
-    generation && generation.timedRequests > 0
-      ? {
-          ttft: generation.totalTtftMs / generation.timedRequests,
-          generation:
-            showGeneration && generationTotal !== undefined
-              ? generationTotal / generation.timedRequests
-              : undefined,
-          speed,
-        }
-      : undefined;
+  // Each average divides by its own population: TTFT by timedRequests, the
+  // generation sum by the window count when the backend reports one.
+  const windowCount =
+    generation?.generationWindowCount ?? generation?.timedRequests ?? 0;
+  const timing = generation
+    ? {
+        ttft:
+          generation.timedRequests > 0
+            ? generation.totalTtftMs / generation.timedRequests
+            : undefined,
+        generation:
+          showGeneration && generationTotal !== undefined && windowCount > 0
+            ? generationTotal / windowCount
+            : undefined,
+        speed,
+      }
+    : undefined;
   const stats: Array<{ label: string; value: string }> = [
     ...(timing?.speed !== undefined
       ? [
@@ -1225,7 +1265,7 @@ function ModelPerformance({
           },
         ]
       : []),
-    ...(timing
+    ...(timing?.ttft !== undefined
       ? [
           {
             label: t('tokenUsage.firstToken'),

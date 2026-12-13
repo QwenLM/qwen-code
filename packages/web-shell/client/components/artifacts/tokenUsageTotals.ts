@@ -13,10 +13,17 @@ export interface SessionUsageTokens {
 }
 
 export interface SessionUsageGeneration {
+  /** Requests with a recorded time to first token; the TTFT sum's population. */
   readonly timedRequests: number;
   readonly totalTtftMs: number;
   readonly totalGenerationDurationMs: number;
   readonly totalThroughputOutputTokens: number;
+  /**
+   * Population of the generation-window sum when it differs from the TTFT
+   * population (Managed counts windows above a minimum duration). Absent
+   * backends average the generation sum over `timedRequests`.
+   */
+  readonly generationWindowCount?: number;
   readonly totalTimedGenerationDurationMs?: number;
   readonly totalOutputSpeedTokens?: number;
   readonly totalOutputSpeedDurationMs?: number;
@@ -69,6 +76,12 @@ export interface SessionUsageStatsSnapshot {
    * so the bar omits the cache-hit segment instead of showing `0%`.
    */
   readonly cacheHitUnknown?: boolean;
+  /**
+   * True when the backend cannot provide usage for this session at all
+   * (unsupported or never recorded). Distinct from a foreign-session
+   * mismatch: the panel renders its unavailable state, not "no API calls".
+   */
+  readonly unavailable?: boolean;
 }
 
 export interface SessionUsageToolMetrics {
@@ -104,6 +117,10 @@ export interface SessionUsagePanelSnapshot extends SessionUsageStatsSnapshot {
     readonly byName?: Readonly<Record<string, SessionUsageToolMetrics>>;
   };
   readonly sources?: ReadonlyArray<SessionUsageSource>;
+  /** The backend trimmed its recent-observation window; samples are a tail. */
+  readonly timingSamplesTruncated?: boolean;
+  /** Observations retained in the trimmed window, for the trend's disclosure. */
+  readonly timingWindowSize?: number;
 }
 
 /** The narrow statistics read both backends satisfy; no daemon protocol. */
