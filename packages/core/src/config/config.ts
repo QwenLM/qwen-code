@@ -2734,9 +2734,7 @@ export class Config {
   >();
   private pendingSessionRestoreProjection?: SessionRestoreProjection;
   private sessionRestoreRuntime?: SessionRuntimeResumeState;
-  private readonly sessionRestoreProjectionSource?: () => Promise<
-    SessionRestoreProjection | undefined
-  >;
+  private sessionRestoreProjectionSource?: ConfigParameters['sessionRestoreProjectionSource'];
   private readonly sessionExecutionEngine?: SessionExecutionEngine;
   private readonly managedRuntimeEnvironmentFactory?: (
     config: Config,
@@ -6165,6 +6163,7 @@ export class Config {
   }
 
   finalizeSessionRestore(): void {
+    this.sessionRestoreProjectionSource = undefined;
     const runtime = this.sessionRestoreRuntime;
     if (!runtime) return;
     this.sessionRestoreRuntime = undefined;
@@ -8054,8 +8053,6 @@ export class Config {
     oldStorage: Storage,
     newStorage: Storage,
   ): Array<{ from: string; to: string }> {
-    const oldChatsDir = path.join(oldStorage.getProjectDir(), 'chats');
-    const newChatsDir = path.join(newStorage.getProjectDir(), 'chats');
     return [
       `${this.sessionId}.jsonl`,
       `${this.sessionId}.prompt-time.json`,
@@ -8067,9 +8064,10 @@ export class Config {
       `${this.sessionId}.branch.json`,
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
+      `${this.sessionId}.attribution.json`,
     ].map((fileName) => ({
-      from: path.join(oldChatsDir, fileName),
-      to: path.join(newChatsDir, fileName),
+      from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
+      to: path.join(newStorage.getProjectDir(), 'chats', fileName),
     }));
   }
 
@@ -13222,6 +13220,7 @@ export class Config {
 
   private clearSessionRestoreProjection(): void {
     this.pendingSessionRestoreProjection = undefined;
+    this.sessionRestoreProjectionSource = undefined;
     this.sessionRestoreRuntime = undefined;
     this.restoredFileHistory = false;
     this.rejectGoalRestoreActivation?.(
