@@ -410,6 +410,22 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **仓库门禁：** 全仓 build、cli 与 core 的 `tsc --noEmit`（均 exit 0）、对每个改动文件跑 ESLint、Prettier、diff-scoped `check-test-file-size`（**0 red**）、TS 行数棘轮（本树实测 **4245** 个生产文件、**35** 个 pin）。
 - **公开缺口：** 兄弟目录并集（§3.5.11 第 8 条）在本树无可达夹具，仅由契约支撑；双次 SIGTERM 重试由真实 `--retry-signal` 链覆盖而非进程内，因为生命周期控制器短路重复 close；macOS/BSD `/dev/fd` 行为由 fdesc 源码定性并在此以平台注入验证，未在 darwin 主机实跑；Windows 与跨进程 containment 仍如既往不在范围内。
 
+### 5.11 R9 合并 main 与遗留意见闭合（`86d15fbf654b` 历史快照）
+
+在 `86d15fbf654b`（merge base 为 `origin/main` `8b7c0261e223`）上测量；§5.10 为 R7 历史快照。
+
+- **冲突解决：** 与上游五个 main 提交唯一重叠的文件是 `scripts/tests/hosted-process-ci.test.js`——#20236 落了与本 PR 已有的同一行 build 调用 pin。解决保留本 PR 的超集（该行、两条注释与 `QWEN_CI_TEST_TREE: '1'` 取值 pin），并对被 #20236 重写的合并后 `scripts/ci-build-cache.mjs` 重新核对三条 pin 均成立。套件 103/103。
+- **gitdir 快路径与 git 自身的拒绝对齐（round-8 Finding 1，先复现再修）：** linked worktree 的 `.git` 文件指向一个存在但非仓库的目录时，纯文件系统快路径会接受，而 `git rev-parse --absolute-git-dir` 以 128 退出，于是 claim 被发布进无关目录。现快路径只在解析出的 gitdir 带有 regular-file `HEAD` 时短路（用 `lstat`，因此软链 HEAD 形态仍交给 git 回退判定）；其余一律走未改动的 `runGit` 回退，后者仍拒绝非根路径。没有删除任何守卫，也没有新增 git 之外的拒绝。两条新用例分别钉住两个臂（`R9-1` 指针→非仓库、`R9-2` 空 `.git` 目录），第三条钉住软链 HEAD 形态（`R9-4`）。
+- **删除后严格读已钉住（round-8 Finding 4 / round-6 Suggestion 1）：** `R9-3` 构造代码注释所述状态——调用方已 unlink 自己的 sidecar，竞争发布留下 `nlink === 2` 的完整记录——并断言拒绝理由是 `unreadable sidecar (unsafe sidecar file type)` 而非 `sidecar reappeared after delete`。两种读法都拒绝、checkout 都保留；pin 落在诊断保真上。
+- **R5-15 承重站点已定位：** 在五个兄弟/共享根套件（59 例）上跑四行变异，把机制与其冗余再断言分开。从 `mergeRepoSiblingDirs` 去掉 fresh scopes 的 `nonActiveRepoSiblings` 被五条既有具名用例杀死；去掉外层并集项、`freshUniqueSiblingSidecars` 的内层 merge、或 `collectRepoHistorySidecarDirs` 的准入侧纳入则各自存活，因为 fresh 侧 merge 会把同一批目录重新加回。并集按 §3.5.4 契约与该赋值处的局部纵深防御保留，不声称其独立承重；未删除任何既有机制。
+- **精确 26 文件 CLI daemon/retention 矩阵 — 26 个文件，655 通过，0 失败，0 跳过（共 655 例）：** 沿用 §5.10 的文件集，`worktree-retention-claims.test.ts` 23 → 27、`worktree-sidecar-residue.test.ts` 7 → 8。
+- **core 快照清理套件：** 18 通过、0 失败。
+- **变异见证 — 绿基线上 11 行中 8 行击杀，每行按字节还原并校验 SHA-256，每个锚点唯一：** 六行 gitdir（两臂同时去守卫、仅文件臂、仅目录臂、helper 恒真、helper 恒假——由零 spawn 契约 `R7-S5` + `R9-5` 杀死、`lstat` 换回跟随软链的 `stat`——仅由 `R9-4` 杀死）、own-sidecar 换宽松读一行（仅由 `R9-3` 杀死，residue + orphan-cleanup 两套件其余 50 例全绿），以及上述四行兄弟目录变异（`N3` 被五条具名用例杀死；`N1`/`N2`/`N4` 作为已披露的冗余再断言存活）。逐臂逐子句行点名各自夹具，因此没有哪个调用点只靠兄弟站点被钉住。
+- **真实隔离 `qwen serve` daemon rig：** 四条链全部 exit 0，跑在由已提交源码重建的 `packages/cli/dist/index.js` 上，跑链前已确认修复存在于该产物（`hasGitHead` 与 `lstat` HEAD 检查）——默认持久生命周期、`--retry-signal` SIGTERM 恢复、`--reregister` claim 退役、`--residue` 良性 `nlink === 2` 捕获。
+- **暴露并消除一处 rig 竞态（未改产品代码）：** 第一遍 `--reregister` 失败，因为 rig 先归档会话再期望 checkout 撑过 forget → re-register，而 `selectWorktreeEvictionOrder` 对 archived 候选一律淘汰、与 `maxRetained` 无关（切片 2 的「归档释放 worktree」契约）。落在该窗口内的一次调度 tick 会合法释放 checkout，rig 下一次 `git -C <cwd>` 便以 `spawnSync git ENOENT` 失败。归因：本轮唯一生产文件是 `worktree-retention-claims.ts`，上游 main 提交未碰任何 worktree/retention/archive 文件，且 `git diff 85143a6282b6..HEAD` 对 `worktree-retention-priority.ts`、`worktree-retention.ts`、`worktree-orphan-cleanup.ts`、`session-archive.ts` 为空——淘汰策略与四链曾全绿的 head 逐字节相同。对重建产物再跑一整遍四链全过。该场景现保持会话 active（发 prompt、不归档），于是 `active.length <= maxRetained` 不产生淘汰，断言观察退役而非与释放赛跑；确定化后的 rig 重跑四条链并另加三次 `--reregister` 重复，全部 exit 0。
+- **全仓门禁：** 全仓 `npm run build` 与 `npm run typecheck`（均 exit 0）、三个改动 TS 文件的 ESLint 逐文件 JSON 条目（0 error、0 warning）、六个改动文件 Prettier 全清、diff-scoped `check-test-file-size`（**red = []**；三条既有 >1000 行 yellow 咨询项，本轮无新增）、`node scripts/ts-file-size-ratchet.mjs`（**4245** 个生产文件、**35** 个 pin），以及 `scripts/tests/hosted-process-ci.test.js` 对合并后被重写的 build-cache 脚本 **103/103**。全量 `npm run test:scripts:unit`：6265 通过 / 32 失败 / 22 跳过，32 红与合并前 `85143a6282b6` 那次逐文件一一对应——属本机环境限制（五个 `verify-pr-vm-*` 套件需要比本机 3.6 更新的 Python、Node 26 的 `MODULE_TYPELESS_PACKAGE_JSON` 撞上断言空 stderr、本机 git `pre-push` hook 输出与负载下的 `spawnSync bash ETIMEDOUT`），不是本 PR 回归。
+- **残余（公开披露）：** 快路径不复刻 git 配置覆盖。当 `extensions.worktreeConfig=true` 且每工作树 `core.worktree` 指向另一目录时，`git rev-parse --show-toplevel` 报告那个目录而 `--absolute-git-dir` 不变，因此回退的根校验会拒绝、快路径会接受。已用真实 git 复现；后果有界：写入方与所有读取方共用同一解析器（claim 保护内部自洽），且真正的工作树位于配置指向的目录而非被移除的 checkout。触达它需要手改每工作树配置，`git worktree add` 不会写入该配置。在快路径里复刻 git 的配置语义（include、extensions、环境变量）会引入比它省下的两次 `rev-parse` 更大的正确性面，因此选择记录该分歧而不是解析绕过。macOS/BSD 的 `/dev/fd` 行为、Windows 与跨进程 containment 仍如前不在范围内；双 SIGTERM 重试仍由真实 `--retry-signal` 链覆盖而非进程内用例。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不
