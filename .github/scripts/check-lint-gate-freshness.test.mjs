@@ -1498,10 +1498,10 @@ test('a base-side edit inside a non-gate job does not stale the branch', async (
   const { start, end } = jobSpan(realCi, 'test_build');
   const job = realCi.slice(start, end);
   const patched = job.replace(
-    'echo "key=$(node scripts/ci-build-cache.mjs key)"',
-    'echo "key=$(node scripts/ci-build-cache.mjs --key)"',
+    'node scripts/ci-build-cache.mjs build .qwen-build-cache',
+    'node scripts/ci-build-cache.mjs build .other-build-cache',
   );
-  assert.notEqual(patched, job, 'build-key anchor not found in test_build');
+  assert.notEqual(patched, job, 'build command not found in test_build');
   const stale = await findStaleGateFiles({
     ...CI_OPTS,
     ...ciFetch(realCi.slice(0, start) + patched + realCi.slice(end), realCi),
