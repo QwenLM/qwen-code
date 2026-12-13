@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import '../styles/globals.css';
 import '../styles/standalone.css';
 import appStyles from '../App.module.css';
+import { DaemonSessionProvider } from '../daemon/session/DaemonSessionProvider';
 import { DaemonWorkspaceProvider } from '../daemon/workspace/DaemonWorkspaceProvider';
 import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
@@ -35,30 +36,38 @@ function HarnessRoot() {
             workspaceCwd={cwd}
             autoConnect
           >
-            <div
-              className={rootClassName}
-              data-web-shell-root
-              data-web-shell-shadcn
-              style={{ minHeight: '100vh', padding: '24px' }}
+            {/* The dialog reads the session connection, so the harness must
+                nest the session provider exactly as the app shell does. */}
+            <DaemonSessionProvider
+              workspaceCwd={cwd}
+              prefetchGitBranch={false}
+              prefetchSkills={false}
             >
-              <DialogShell title="Hooks" size="md" onClose={() => {}}>
-                <WorkspaceHooksDialog workspaceCwd={cwd} />
-              </DialogShell>
               <div
-                ref={setPortalRoot}
-                data-web-shell-portal-root
-                data-web-shell-shadcn
                 className={rootClassName}
-                style={{
-                  position: 'relative',
-                  height: 0,
-                  minHeight: 0,
-                  overflow: 'visible',
-                  padding: 0,
-                  background: 'transparent',
-                }}
-              />
-            </div>
+                data-web-shell-root
+                data-web-shell-shadcn
+                style={{ minHeight: '100vh', padding: '24px' }}
+              >
+                <DialogShell title="Hooks" size="md" onClose={() => {}}>
+                  <WorkspaceHooksDialog workspaceCwd={cwd} />
+                </DialogShell>
+                <div
+                  ref={setPortalRoot}
+                  data-web-shell-portal-root
+                  data-web-shell-shadcn
+                  className={rootClassName}
+                  style={{
+                    position: 'relative',
+                    height: 0,
+                    minHeight: 0,
+                    overflow: 'visible',
+                    padding: 0,
+                    background: 'transparent',
+                  }}
+                />
+              </div>
+            </DaemonSessionProvider>
           </DaemonWorkspaceProvider>
         </WebShellPortalRootContext.Provider>
       </I18nProvider>
