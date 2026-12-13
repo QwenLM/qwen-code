@@ -281,8 +281,9 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   clause, shrinking the watch-loss code set, adding `task_replaced` to it,
   tightening the host or task segment of the anchored regex, resolving the live
   gate by level instead of by name, deleting the cron arm of
-  `hasAutofixPrWatch()`, dropping either provenance arm's session or task
-  equality, dropping either arm's task-less relaxation, dropping the `pr`
+  `hasAutofixPrWatch()`, dropping the state-file arm's session equality,
+  dropping either arm's task equality, dropping either arm's task-less
+  relaxation, dropping the `pr`
   filter of the `status` sweep, mirroring `targetDir` scoping onto the
   recorded-task arm, and deleting the `knownSkills` shadow spread — each
   reddens its own named test. A rotation that deletes durable watch tasks
