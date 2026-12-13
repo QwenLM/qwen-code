@@ -559,6 +559,25 @@ describe('qwen hooks disable/enable', () => {
     expect(state.out.join('\n')).toContain('Added');
   });
 
+  it('disable --scope workspace does not add a redundant key for a name-disabled workspace copy', () => {
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [
+        commandHook('/bin/echo cross-scope', { name: 'u-copy' }),
+      ]),
+    });
+    fixture.writeWorkspace({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('/bin/echo cross-scope', { name: 'ws-copy' }),
+        ]),
+        disabled: ['ws-copy'],
+      },
+    });
+    handleDisable({ target: 'ws-copy', scope: 'workspace' });
+    expect(disabledOf(fixture.readWorkspace())).toEqual(['ws-copy']);
+    expect(state.out.join('\n')).toContain('Already disabled');
+  });
+
   it('disable --broken is idempotent and does not rewrite an unchanged list', () => {
     fixture.writeUser({
       hooks: hookBlock('PreToolUse', [commandHook('/Deps/dev/no-tool')]),

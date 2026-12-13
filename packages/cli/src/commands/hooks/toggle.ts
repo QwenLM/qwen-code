@@ -150,7 +150,12 @@ export function handleDisable(argv: DisableArgs): void {
   const disabledNow = readDisabledEntries(settings, scope);
   if (
     hooks
-      .filter((candidate) => candidate.key === hook.key)
+      .filter(
+        (candidate) =>
+          candidate.key === hook.key &&
+          (scope !== SettingScope.Workspace ||
+            candidate.scope === SettingScope.Workspace),
+      )
       .every((candidate) =>
         ownDisabledHookEntries(candidate).some((entry) =>
           disabledNow.includes(entry),

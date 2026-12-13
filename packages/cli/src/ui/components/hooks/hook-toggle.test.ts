@@ -120,6 +120,24 @@ describe('toggleHookFromDialog', () => {
     expect(disabledOf(fixture.readUser())).toEqual([key]);
   });
 
+  it('reports the all-hooks switch the reload just read from an administrator file', async () => {
+    // The in-memory merged view still says false; the system file on disk has
+    // already been flipped by an administrator and is only re-read by reload.
+    fixture.writeSystem({ disableAllHooks: true });
+    const active = {
+      ...config(),
+      getDisableAllHooks: () => true,
+      setDisableAllHooks: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Config;
+    const notice = await toggleHookFromDialog(active, settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toBe('All hooks are disabled by disableAllHooks.');
+    expect(notice).not.toContain('Hook disabled in user settings.');
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
   it('reports a persisted write when scope readback fails', async () => {
     const readback = vi
       .spyOn(settings, 'reloadScopesFromDiskAtomically')
@@ -429,7 +447,9 @@ describe('toggleHookFromDialog', () => {
       skipLoadEnvironment: true,
       workspaceTrusted: true,
     });
-    const notice = await toggleHookFromDialog(undefined, settings, {
+    // An enumerated Config isolates the shared-name protection: with no
+    // Config the unknown-runtime-identity rule would also keep the alias.
+    const notice = await toggleHookFromDialog(config(), settings, {
       key: firstKey,
       name: 'shared',
     });

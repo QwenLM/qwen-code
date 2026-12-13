@@ -178,16 +178,18 @@ export async function toggleHookFromDialog(
           ? 'workspace'
           : 'user';
     persisted = true;
-    const allDisabled = settings.merged.disableAllHooks === true;
+    const allDisabledBeforeReload = settings.merged.disableAllHooks === true;
     // With no HookSystem and every hook paused there is nothing to reload and
     // the switch is only read at session init. An active HookSystem must still
     // reload, or its registry keeps a stale disabled list that runs again as
     // soon as the all-hooks switch is cleared.
-    if (config && !(allDisabled && !config.getHookSystem())) {
+    if (config && !(allDisabledBeforeReload && !config.getHookSystem())) {
       const reloadError = await reloadHooksFromSettings(config, settings, true);
       if (reloadError) throw reloadError;
     }
-    if (allDisabled) {
+    // Re-read after the reload: it re-reads every scope, so an administrator
+    // file may have flipped the switch since the write above.
+    if (settings.merged.disableAllHooks === true) {
       return t('All hooks are disabled by disableAllHooks.');
     }
     if (!disabled) {

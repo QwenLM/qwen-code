@@ -477,12 +477,57 @@ describe('/hooks management subcommands', () => {
 
   it('enable clears the key and the name form and names the written scope', async () => {
     const key = keyOf('echo healthy');
-    await run(`disable ${key}`);
-    const result = await run('enable healthy');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('/Users/dev/.local/bin/notify'),
+          commandHook('echo healthy', { name: 'healthy' }),
+        ]),
+        disabled: [key, 'healthy'],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const ctx = context();
+    // A completed enumeration is what makes clearing the name form safe.
+    ctx.services.config = {
+      getHookSystem: () => undefined,
+      getExtensions: () => [],
+    } as unknown as Config;
+    const request = parseHooksManagementRequest('enable healthy')!;
+    const result = await runHooksManagementSubcommand(ctx, request, reload);
     expect((result as { content: string }).content).toContain(
       'Hook enabled in user settings.',
     );
     expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
+
+  it('enable keeps a name alias when no Config can enumerate the runtime hooks', async () => {
+    const key = keyOf('echo healthy');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('echo healthy', { name: 'healthy' }),
+        ]),
+        disabled: [key, 'healthy'],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const ctx = context();
+    ctx.services.config = null;
+    const request = parseHooksManagementRequest(
+      `enable ${JSON.stringify(key)}`,
+    )!;
+    const result = await runHooksManagementSubcommand(ctx, request, reload);
+    expect((result as { content: string }).content).toContain(
+      'Still disabled by hooks.disabled in: user.',
+    );
+    expect(disabledOf(fixture.readUser())).toEqual(['healthy']);
   });
 
   it('refuses an ambiguous target without writing', async () => {
