@@ -6,8 +6,6 @@
 
 import {
   AcpParamError,
-  parseOptionalPositiveInteger,
-  parseOptionalSafeIntegerInRange,
   parseOptionalWorkspaceCwd,
   parsePermissionResponse,
   pickSessionArtifactInput,
@@ -91,7 +89,6 @@ import {
   createSubSessionPrepareCoordinator,
   type SubSessionPrepareCoordinator,
 } from '../sub-session-prepare.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
@@ -125,6 +122,11 @@ import {
   SessionArtifactValidationError,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  parseOptionalPositiveInteger,
+  parseOptionalSafeIntegerInRange,
+} from './parse-optional-integer.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   MAX_READ_BYTES,
   MAX_TEXT_CURSOR_CHARS,
@@ -1219,8 +1221,11 @@ export class AcpDispatcher {
       sessionRuntimeBaseDir,
     }),
     private readonly standaloneSessionService?: LegacyStandaloneSessionRestorer,
-    private readonly subSessionPrepare: SubSessionPrepareCoordinator = createSubSessionPrepareCoordinator(),
+    private readonly isClaimWorkspaceActive: (
+      workspaceCwd: string,
+    ) => boolean = () => false,
     private readonly workspaceRegistry?: WorkspaceRegistry,
+    private readonly subSessionPrepare: SubSessionPrepareCoordinator = createSubSessionPrepareCoordinator(),
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
@@ -5511,6 +5516,8 @@ export class AcpDispatcher {
                 requireIdle,
                 assertCanMutate: assertGenerationOpen,
                 runtimeWorkspaceCwd: this.boundWorkspace,
+                isClaimWorkspaceActive: this.isClaimWorkspaceActive,
+                workspaceRegistry: this.workspaceRegistry,
                 onError: ({ phase, sessionId, error }) => {
                   const safeSessionId = logSafe(sessionId.slice(0, 8));
                   const safeMessage = logSafe(error);

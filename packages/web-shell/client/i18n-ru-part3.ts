@@ -774,6 +774,8 @@ export const RU_PART3: Record<
   'sidebar.sessionLinkCopied': 'Ссылка на сессию скопирована',
   'sidebar.sessionLinkCopyFailed': 'Не удалось скопировать ссылку на сессию',
   'sidebar.actionBusy': 'Операция выполняется',
+  'sidebar.pullRequests': 'Запросы на слияние',
+  'sidebar.sessionDetails': 'Сведения о сессии',
   'sidebar.workspaceUntrusted': 'нет доверия',
   'sidebar.manageWorkspaces': 'Управление рабочими областями…',
   'sidebar.collapseAllWorkspaces': 'Свернуть все рабочие области',

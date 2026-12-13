@@ -946,8 +946,9 @@ export function mountAcpHttp(
           };
     },
     undefined,
-    opts.subSessionPrepare,
+    (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) !== undefined,
     opts.workspaceRegistry,
+    opts.subSessionPrepare,
   );
   dispatcherRef.current = dispatcher;
 
@@ -1490,8 +1491,9 @@ export function mountAcpHttp(
       rt.provenance === 'live-conversation'
         ? opts.standaloneSessionService
         : undefined,
-      opts.subSessionPrepare,
+      (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) === rt,
       opts.workspaceRegistry,
+      opts.subSessionPrepare,
     );
     secondaryDispatcherRef.current = secondaryDispatcher;
     return {

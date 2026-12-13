@@ -22,40 +22,6 @@ export const INVALID_PERMISSION_OUTCOME_ERROR =
 
 export class AcpParamError extends Error {}
 
-export function parseOptionalPositiveInteger(
-  value: unknown,
-  fallback: number,
-  max: number,
-): number | null {
-  if (value === undefined) return fallback;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
-}
-
-export function parseOptionalSafeIntegerInRange(
-  value: unknown,
-  min: number,
-  max: number,
-): number | null | undefined {
-  if (value === undefined) return undefined;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < min ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
-}
-
 /**
  * Validate an optional `cwd` param the same way the REST `POST /session`
  * route does: when present it must be a string, ≤ PATH_MAX, and absolute.
