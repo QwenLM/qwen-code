@@ -224,7 +224,7 @@ describe('explicit workspace runtime stop', () => {
       expect(sharedSessionReaper.activeCount).toBe(1);
       expect(sharedSessionReaper.timerActive).toBe(true);
 
-      await bridge.detachClient(second.sessionId, second.clientId);
+      expect(bridge.sessionCount).toBe(1);
       await vi.advanceTimersByTimeAsync(100);
       expect(bridge.sessionCount).toBe(0);
       expect(sharedSessionReaper.activeCount).toBe(0);

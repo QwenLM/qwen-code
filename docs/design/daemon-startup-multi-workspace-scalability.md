@@ -713,6 +713,25 @@ cycle. Default daemon wiring still gives every bridge the same reaper interval;
 this is neither a claim that the default daemon was already seeing the mixed
 period nor evidence about native asynchronous latency or wall-clock speedup.
 
+The trusted-folder stat fingerprint is a complete value containing the real
+path and its signature, not another filename to stat. It is included as a
+value in the workspace fingerprint; the subsequent operation stats only the
+actual workspace settings path. The pass supplies one lazy stat for the
+trusted-folder file itself on each pass, and every workspace settings file
+still has its own stat. A regression supplies a sentinel signature for the
+trusted-folder path and checks that no subsequent stat receives the composed
+path-plus-sentinel value, so valid real paths containing `=` are not rejected.
+
+Running-abort during drain likewise has an independent safety role and is not
+reduced to testing `generationGuard.closed`. The drain regression has separate
+`drainWorkspace` and `drainAll` arms. Each creates a real worktree, branch and
+journal through the production Git abstractions, starts recovery while its
+session query is held, begins drain before releasing it, and observes that
+the destructive callback does not remove those artifacts. The generation
+guard stays open, and final resolution alone is not treated as proof that it
+is safe to delete. The real-Fs interrogation remains bounded; no native
+session-stop timing or unspecified platform semantics are inferred from it.
+
 A scoped before/after comparison used the preceding PR head (`2ff0afa81690`)
 versus this repair. The daemon was warmed with 23 valid trusted workspaces;
 three workspace settings files were then replaced with directories, preserving

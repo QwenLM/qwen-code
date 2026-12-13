@@ -504,10 +504,10 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     // Pin the production default value directly rather than only comparing the
     // constant to itself; otherwise changing the constant to 0 only trips the
     // indirect boot-read budget above.
-    expect(worktreeRetention.DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS).toBe(
-      30_000,
-    );
     try {
+      expect(
+        worktreeRetention.DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS,
+      ).toBe(30_000);
       await hDefault.runtimeReady;
       expect(startRetentionSpy).toHaveBeenCalledWith(
         expect.objectContaining({ workspaceCwd: ws }),

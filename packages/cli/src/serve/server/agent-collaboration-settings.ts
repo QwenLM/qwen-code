@@ -78,17 +78,15 @@ function settingsFingerprint(
 ): string | null {
   if (globalFp === null) return null;
   try {
-    const paths = [
-      trustedFoldersFingerprint(),
-      new Storage(workspaceCwd).getWorkspaceSettingsPath(),
-    ];
+    const workspaceSettingsPath = new Storage(
+      workspaceCwd,
+    ).getWorkspaceSettingsPath();
     const ideTrust = ideContextStore.get()?.workspaceState?.isTrusted;
     const ideScope = ideContextStore.getWorkspaceTrustScope(workspaceCwd);
+    // The argument already contains a stat fingerprint, not a path to stat.
     return `${globalFp}\0${realpathOr(workspaceCwd)}\0${String(
       ideTrust,
-    )}\0${String(ideScope?.isTrusted)}:${ideScope?.root ?? ''}\0${paths
-      .map((p) => `${p}=${statSig(p)}`)
-      .join('\n')}`;
+    )}\0${String(ideScope?.isTrusted)}:${ideScope?.root ?? ''}\0${trustedFoldersFingerprint()}\0${workspaceSettingsPath}=${statSig(workspaceSettingsPath)}`;
   } catch {
     return null;
   }

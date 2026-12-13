@@ -56,4 +56,19 @@ describe('createRetentionStopTracker', () => {
     expect(retentions.has('ws')).toBe(false);
     expect(stops.size).toBe(0);
   });
+
+  it('removes the stopped controller after a successful stop without a replacement', async () => {
+    const retentions = new Map<string, WorktreeRetentionController>([
+      ['ws', controller(async () => {})],
+    ]);
+    const stops = new Set<Promise<void>>();
+    const failures = new Set<unknown>();
+    const stop = createRetentionStopTracker(retentions, stops, failures);
+
+    await stop('ws');
+
+    expect(retentions.size).toBe(0);
+    expect(stops.size).toBe(0);
+    expect(failures.size).toBe(0);
+  });
 });

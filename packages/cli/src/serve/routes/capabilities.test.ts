@@ -639,12 +639,20 @@ describe('GET /capabilities caching and ETag / 304', () => {
     });
     const trusted: Record<string, string> = {};
     for (const dir of wsDirs) trusted[dir] = 'TRUST_FOLDER';
-    writeJson(path.join(home, 'trustedFolders.json'), trusted);
+    const trustedPath = path.join(home, 'trustedFolders.json');
+    writeJson(trustedPath, trusted);
 
     const prevQwenHome = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = home;
     resetHomeEnvBootstrapForTesting();
-    const statSpy = vi.spyOn(statCacheUtils, 'statSig');
+    const actualStatSig = statCacheUtils.statSig;
+    const statSpy = vi
+      .spyOn(statCacheUtils, 'statSig')
+      .mockImplementation((target) =>
+        target === trustedPath
+          ? 'cached-folder-signature'
+          : actualStatSig(target),
+      );
     const realpathSpy = vi.spyOn(statCacheUtils, 'realpathOr');
     const countStat = (target: string) =>
       statSpy.mock.calls.filter(([p]) => p === target).length;
@@ -666,7 +674,13 @@ describe('GET /capabilities caching and ETag / 304', () => {
       const pass1 = readCollab.forPass();
       expect(wsDirs.map((d) => pass1(d))).toEqual([false, false, false]);
       expect(countStat(userSettings)).toBe(1);
+      expect(countStat(trustedPath)).toBe(1);
       expect(countRealpath(os.homedir())).toBe(1);
+      expect(
+        statSpy.mock.calls.every(
+          ([p]) => p !== `${trustedPath}=cached-folder-signature`,
+        ),
+      ).toBe(true);
       for (const dir of wsDirs) {
         expect(countStat(path.join(dir, '.qwen', 'settings.json'))).toBe(1);
       }
@@ -678,7 +692,13 @@ describe('GET /capabilities caching and ETag / 304', () => {
       const pass2 = readCollab.forPass();
       expect(wsDirs.map((d) => pass2(d))).toEqual([false, false, false]);
       expect(countStat(userSettings)).toBe(1);
+      expect(countStat(trustedPath)).toBe(1);
       expect(countRealpath(os.homedir())).toBe(1);
+      expect(
+        statSpy.mock.calls.every(
+          ([p]) => p !== `${trustedPath}=cached-folder-signature`,
+        ),
+      ).toBe(true);
       expect(globalLayersCapture.calls).toBe(1);
 
       // Per-workspace edit is observed on the very next pass (same tick).

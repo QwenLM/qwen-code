@@ -4,12 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  GitWorktreeService,
+  createWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
   createWorkspaceGenerationGuard,
   WorkspaceGenerationClosedError,
 } from './workspace-registry.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
+import {
+  createBranchWorktreeJournal,
+  getBranchWorktreeJournalPath,
+  updateBranchWorktreeJournal,
+} from './branch-worktree-preparation.js';
 import * as worktreeRoot from './server/worktree-root.js';
 import {
   createBranchWorktreeRecoveryTracker,
@@ -275,6 +288,184 @@ describe('createBranchWorktreeRecoveryTracker', () => {
     expect(reachedAfterAssertion).toBe(false);
     expect(onError).not.toHaveBeenCalled();
   });
+});
+
+describe('running recovery drain with an open generation guard', () => {
+  const exists = async (filePath: string): Promise<boolean> => {
+    try {
+      await fs.lstat(filePath);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  };
+
+  it.each(['drainWorkspace', 'drainAll'] as const)(
+    '%s preserves the real worktree after draining',
+    async (drainMethod) => {
+      const repo = await fs.mkdtemp(
+        path.join(os.tmpdir(), `pr19900-aborted-${drainMethod}-`),
+      );
+      try {
+        execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+        execFileSync('git', ['config', 'user.name', 'Qwen Test'], {
+          cwd: repo,
+        });
+        execFileSync('git', ['config', 'user.email', 'qwen@example.invalid'], {
+          cwd: repo,
+        });
+        execFileSync('git', ['commit', '--allow-empty', '-qm', 'initial'], {
+          cwd: repo,
+        });
+        const baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], {
+          cwd: repo,
+          encoding: 'utf8',
+        }).trim();
+        const slug = 'drain-race';
+        const service = new GitWorktreeService(repo);
+        const created = await service.createUserWorktree(slug, baseCommit);
+        if (!created.success || !created.worktree) {
+          throw new Error(created.error ?? 'worktree creation failed');
+        }
+        const targetSessionId = '11111111-1111-4111-8111-111111111111';
+        const chatsDir = path.join(repo, 'chats');
+        const sidecarPath = path.join(
+          chatsDir,
+          `${targetSessionId}.worktree.json`,
+        );
+        const journalPath = getBranchWorktreeJournalPath(
+          sidecarPath,
+          targetSessionId,
+        );
+        let journal = await createBranchWorktreeJournal({
+          journalPath,
+          targetSessionId,
+          slug,
+          worktreePath: created.worktree.path,
+          worktreeBranch: created.worktree.branch,
+          repoTop: repo,
+          baseCommit,
+          sidecarPath,
+        });
+        journal = await updateBranchWorktreeJournal(
+          journalPath,
+          journal,
+          'worktree-created',
+        );
+        await createWorktreeSessionMarker(
+          created.worktree.path,
+          targetSessionId,
+        );
+        journal = await updateBranchWorktreeJournal(
+          journalPath,
+          journal,
+          'marker-created',
+        );
+        await fs.writeFile(
+          journalPath,
+          `${JSON.stringify({
+            ...journal,
+            pid: 2_147_483_647,
+            createdAt: '2000-01-01T00:00:00.000Z',
+          })}\n`,
+          'utf8',
+        );
+
+        const sessionCheckStarted = createDeferred<void>();
+        const releaseSessionCheck = createDeferred<void>();
+        let sessionChecks = 0;
+        const sessionService = {
+          getWorktreeSessionPath(sessionId: string) {
+            return path.join(chatsDir, `${sessionId}.worktree.json`);
+          },
+          async sessionExistsInAnyState() {
+            sessionChecks += 1;
+            sessionCheckStarted.resolve();
+            await releaseSessionCheck.promise;
+            return false;
+          },
+        };
+        const onErrors: unknown[] = [];
+        const tracker = createBranchWorktreeRecoveryTracker({
+          onError: (_workspaceCwd, error) => onErrors.push(error),
+        });
+        const generationGuard = createWorkspaceGenerationGuard();
+        const waitForRecovery = tracker.schedule({
+          workspaceCwd: repo,
+          generationGuard,
+          run: (assertOpen) =>
+            runBranchWorktreeRecoveryPass({
+              runtime: {
+                workspaceId: 'ws-drain-race',
+                workspaceCwd: repo,
+                sessionRuntimeBaseDir: path.join(repo, '.runtime'),
+                primary: true,
+                trusted: true,
+                env: {},
+              } as never,
+              bridge: {
+                listWorkspaceSessions: () => [],
+                getSessionExecutionSnapshot: () => ({ effectiveCwd: repo }),
+              } as never,
+              createSessionService: async () => sessionService as never,
+              assertOpen,
+              warn: () => {},
+            }),
+        });
+
+        const worktreeBefore = await exists(created.worktree.path);
+        const branchTipBefore =
+          await service.getPreparedUserWorktreeBranchTip(slug);
+        tracker.startPending();
+        const barrier = waitForRecovery();
+        await sessionCheckStarted.promise;
+        const guardClosedBeforeDrain = generationGuard.closed;
+        let drainSettled = false;
+        const draining =
+          drainMethod === 'drainWorkspace'
+            ? tracker.drainWorkspace(repo, generationGuard)
+            : tracker.drainAll();
+        const observedDrain = draining.then(() => {
+          drainSettled = true;
+        });
+        await Promise.resolve();
+        const drainSettledBeforeRelease = drainSettled;
+        releaseSessionCheck.resolve();
+        await Promise.all([observedDrain, barrier]);
+
+        const branchTipAfter =
+          await service.getPreparedUserWorktreeBranchTip(slug);
+        expect({
+          worktreeBefore,
+          branchExistedBefore: branchTipBefore !== null,
+          guardClosedBeforeDrain,
+          drainSettledBeforeRelease,
+          drainSettled,
+          guardClosedAfterDrain: generationGuard.closed,
+          worktreeAfter: await exists(created.worktree.path),
+          journalAfter: await exists(journalPath),
+          branchExistedAfter: branchTipAfter !== null,
+          sessionChecks,
+          onErrorCount: onErrors.length,
+        }).toEqual({
+          worktreeBefore: true,
+          branchExistedBefore: true,
+          guardClosedBeforeDrain: false,
+          drainSettledBeforeRelease: false,
+          drainSettled: true,
+          guardClosedAfterDrain: false,
+          worktreeAfter: true,
+          journalAfter: true,
+          branchExistedAfter: true,
+          sessionChecks: 1,
+          onErrorCount: 0,
+        });
+      } finally {
+        await fs.rm(repo, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe('runBranchWorktreeRecoveryPass', () => {
