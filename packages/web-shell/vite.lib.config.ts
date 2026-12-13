@@ -325,6 +325,14 @@ const TRANSCRIPT_STUBS = new Map(
       './client/browser-notifications/messages.transcript-stub.ts',
     ],
     [
+      './client/read-aloud/messages.ts',
+      './client/read-aloud/messages.transcript-stub.ts',
+    ],
+    [
+      './client/read-aloud/ReadAloudButton.tsx',
+      './client/read-aloud/ReadAloudButton.transcript-stub.tsx',
+    ],
+    [
       './client/mcp-app/messages.ts',
       './client/mcp-app/messages.transcript-stub.ts',
     ],

@@ -86,6 +86,7 @@ const BUILTIN_IDS = [
   'builtin:chat-width',
   'builtin:arrow-key-history',
   'builtin:browser-notifications',
+  'builtin:read-aloud',
   'builtin:live-setup',
   'builtin:local-control',
   'builtin:connections',

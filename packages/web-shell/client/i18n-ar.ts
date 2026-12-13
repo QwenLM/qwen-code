@@ -1,5 +1,6 @@
 import type { Messages } from './i18n.js';
 import { BROWSER_NOTIFICATION_MESSAGES_AR } from './browser-notifications/messages.js';
+import { READ_ALOUD_MESSAGES_AR } from './read-aloud/messages.js';
 import { COLLAB_MESSAGES_AR } from './components/workspace-agents/messages.js';
 import { FILES_MESSAGES_AR } from './components/artifacts/files-messages.js';
 import { LIVE_MESSAGES_AR } from './live/messages.js';
@@ -23,6 +24,7 @@ export const AR: Messages = {
   ...AR_TRANSCRIPT_MESSAGES,
   ...AR_INTERACTIVE_MESSAGES,
   ...BROWSER_NOTIFICATION_MESSAGES_AR,
+  ...READ_ALOUD_MESSAGES_AR,
   ...COLLAB_MESSAGES_AR,
   ...FILES_MESSAGES_AR,
   ...LIVE_MESSAGES_AR,

@@ -18,7 +18,8 @@ export type SettingsScope = 'workspace' | 'user';
 export type LocalSettingKey =
   | 'chatWidth'
   | 'arrowKeyHistory'
-  | 'browserNotifications';
+  | 'browserNotifications'
+  | 'readAloud';
 export type SectionCardKey = 'live' | 'local-control';
 
 type TranslateFn = (
@@ -182,6 +183,18 @@ export function matchesLocalSettingQuery(
       'ui.arrowKeyHistory',
       t('settings.arrowKeyHistory.label'),
       t('settings.arrowKeyHistory.description'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
+  if (localKey === 'readAloud') {
+    const terms = [
+      'ui.readAloud',
+      'tts',
+      'speech',
+      t('readAloud.settings.title'),
+      t('readAloud.settings.description'),
+      t('readAloud.settings.localOnly'),
+      t('readAloud.settings.localOnlyHint'),
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }

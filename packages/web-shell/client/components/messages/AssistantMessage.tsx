@@ -57,6 +57,7 @@ import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './AssistantMessage.module.css';
 import { HookStatistics } from './HookStatistics';
 import type { HookStatisticsTurn } from './hook-statistics-context';
+import { ReadAloudButton } from '../../read-aloud/ReadAloudButton';
 
 export interface AssistantMessageProps {
   hookTurn?: HookStatisticsTurn;
@@ -312,6 +313,12 @@ export const AssistantMessage = memo(function AssistantMessage({
                     {t('assistant.copyMarkdownSource')}
                   </TooltipContent>
                 </Tooltip>
+                <ReadAloudButton
+                  content={displayContent}
+                  className={`${styles.copyButton} ${styles.readAloudButton}`}
+                  activeClassName={styles.readAloudButtonActive}
+                  errorClassName={styles.readAloudError}
+                />
               </>
             )}
             {showFooterActions && showAssistantFeedback && (
