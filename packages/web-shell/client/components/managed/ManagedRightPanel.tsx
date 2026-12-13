@@ -27,6 +27,7 @@ import {
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
+import { managedTrajectoryContribution } from '../../trajectory/managed-trajectory-contribution';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -176,8 +177,11 @@ export function ManagedRightPanel({
         ),
       },
       // S3–S8: add one contribution per slice here, from its own module.
+      ...(typeof provider.getTranscript === 'function'
+        ? [managedTrajectoryContribution(t)]
+        : []),
     ],
-    [t],
+    [t, provider],
   );
 
   const openTab = useCallback(
