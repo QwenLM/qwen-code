@@ -3053,6 +3053,8 @@ export function createSessionControlPlane(
     isChannelCondemned: channelIsCondemned,
     isShuttingDown: () => shuttingDown || !!runtimeStop,
     isTrustedOwner: opts.isWorkflowModeWriteAllowed,
+    hasActiveWork: (entry) =>
+      entryHasLocalWork(entry) || hasInFlightPromptActivity(entry),
     isStandaloneSourceType: isReservedStandaloneSessionSourceType,
     onDiagnostic: (line) =>
       opts.onDiagnosticLine?.(`qwen serve: ${line}`, 'warn'),
@@ -3694,13 +3696,11 @@ export function createSessionControlPlane(
           entry.activeWorkCloseFailures = 0;
           entry.activeWorkCloseRetryAt = null;
         }
-        // Cadence reports repeat this branch for every idle Session. Only a
-        // hold release changes the context payload, so dropping the snapshot
-        // on every heartbeat would leave a wedged child with nothing to fall
-        // back on. Stats still refresh: per-subagent token totals move while
-        // the child reports no holds.
+        // Steady idle reports must not evict the fallback snapshot. Only a
+        // hold release, or the first report establishing the baseline, changes
+        // context; stats move independently, so they always refresh.
         statusCache.invalidate(entry.events, 'stats');
-        if (previouslyHeld === true) {
+        if (previouslyHeld !== false) {
           statusCache.invalidate(entry.events, 'context');
         }
         void maybeCloseIdleSession(

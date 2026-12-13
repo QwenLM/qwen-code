@@ -248,9 +248,6 @@ export interface SessionStatusReadEntryLike {
   readonly closing: boolean;
   readonly activeWorkCloseInFlight: boolean;
   readonly workspaceChangeFence?: unknown;
-  readonly promptActive: boolean;
-  readonly goalTurnActive?: boolean;
-  readonly backgroundTurn?: unknown;
 }
 export interface SessionStatusReadChannelLike {
   readonly channel: object;
@@ -277,6 +274,12 @@ interface Dependencies<
   isChannelCondemned: (info: C) => boolean;
   isShuttingDown: () => boolean;
   isTrustedOwner?: (sessionId: string) => boolean;
+  /**
+   * The control plane's own busy predicate. Re-deriving a narrower flag set
+   * here would miss queued prompts, in-flight side requests and parked
+   * deferred-restore prompts, all of which load the same child pipe.
+   */
+  hasActiveWork: (entry: E) => boolean;
   isStandaloneSourceType: (sourceType: string | undefined) => boolean;
   onDiagnostic?: (line: string) => void;
   cache?: SessionStatusReadCache;
@@ -400,10 +403,7 @@ export function createSessionStatusReadCoordinator<
           return false;
         for (const sid of info.sessionIds) {
           const peer = deps.getEntry(sid);
-          if (
-            peer?.channel === info.channel &&
-            (peer.promptActive || peer.goalTurnActive || peer.backgroundTurn)
-          )
+          if (peer?.channel === info.channel && deps.hasActiveWork(peer))
             return true;
         }
         return false;
