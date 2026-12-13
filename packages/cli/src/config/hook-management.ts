@@ -365,16 +365,11 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
         if (!isRecord(definition) || !Array.isArray(definition['hooks'])) {
           return;
         }
-        // Mirror the registry's disable-key coercion (`matcher || '*'`): a
-        // truthy non-string matcher (e.g. an injected array) must produce the
-        // same key the runtime compares against, not the matcher-less '*' key.
-        const rawMatcher = definition['matcher'];
-        const matcher =
-          typeof rawMatcher === 'string'
-            ? rawMatcher
-            : rawMatcher
-              ? String(rawMatcher)
-              : undefined;
+        // Pass the raw matcher through so the `matcher || '*'` coercion happens
+        // exactly once, inside core computeHookKey, identically to the registry:
+        // a truthy non-string matcher (e.g. ['Bash'] or []) interpolates the same
+        // way the runtime's disable key does, instead of being pre-folded to '*'.
+        const matcher = definition['matcher'] as string | undefined;
         (definition['hooks'] as unknown[]).forEach((raw, hookIndex) => {
           const config = asSettingsHookConfig(raw);
           if (!config) return;

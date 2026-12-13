@@ -186,9 +186,15 @@ export async function toggleHookFromDialog(
     }
     if (!disabled) {
       if (target.configDisabled) {
-        return t(
-          'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
-        );
+        // Same scope-aware wording as the pre-toggle notice: an extension
+        // hook's enabled:false lives in the extension hooks file.
+        return target.source === HooksConfigSource.Extensions
+          ? t(
+              'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
+            )
+          : t(
+              'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+            );
       }
       return t('Hook enabled in {{scopes}} settings.', {
         scopes: scopeNames,

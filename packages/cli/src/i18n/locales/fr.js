@@ -2417,6 +2417,8 @@ export default {
     'Ce hook est désactivé par "enabled": false dans la définition de l\'extension ; modifiez le fichier de hooks de l\'extension pour le réactiver.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'Ce hook est désactivé par "enabled": false dans sa définition ; modifiez settings.json pour le réactiver.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Toujours désactivé par "enabled": false dans la définition de l\'extension ; modifiez le fichier de hooks de l\'extension pour le réactiver.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'Toujours désactivé par "enabled": false dans sa définition ; modifiez settings.json pour le réactiver.',
   'Space or d to toggle · Enter to select · Esc to go back':

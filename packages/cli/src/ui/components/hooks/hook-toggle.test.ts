@@ -542,6 +542,34 @@ describe('toggleHookFromDialog', () => {
     expect(notice).toContain('extension');
   });
 
+  it('keeps the extension wording for enabled:false after clearing hooks.disabled', async () => {
+    const offHook = { ...commandHook('echo ext-off'), enabled: false };
+    const offKey = computeHookKey(
+      offHook as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [commandHook('echo unrelated')]),
+        disabled: [offKey],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const notice = await toggleHookFromDialog(undefined, settings, {
+      key: offKey,
+      source: HooksConfigSource.Extensions,
+      configDisabled: true,
+    });
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(notice).toContain('"enabled": false');
+    expect(notice).toContain('extension');
+    expect(notice).not.toContain('settings.json');
+  });
+
   it('protects shared active-extension name aliases even when disableAllHooks removes HookSystem', async () => {
     const userHook = commandHook('echo user-shared', {
       name: 'shared-ext-name',

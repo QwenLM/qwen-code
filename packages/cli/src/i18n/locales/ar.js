@@ -3082,6 +3082,8 @@ export default {
     'هذا hook معطل بواسطة "enabled": false في تعريف الإضافة؛ عدّل ملف hooks الخاص بالإضافة لإعادة تمكينه.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'هذا hook معطل بواسطة "enabled": false في تعريفه؛ عدّل settings.json لإعادة تمكينه.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'لا يزال معطلاً بواسطة "enabled": false في تعريف الإضافة؛ عدّل ملف hooks الخاص بالإضافة لإعادة تمكينه.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'لا يزال معطلاً بواسطة "enabled": false في تعريفه؛ عدّل settings.json لإعادة تمكينه.',
   'Space or d to toggle · Enter to select · Esc to go back':

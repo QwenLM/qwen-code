@@ -2933,6 +2933,8 @@ export default {
     'Aquest hook està desactivat per "enabled": false a la definició de l\'extensió; edita el fitxer de hooks de l\'extensió per reactivar-lo.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'Aquest hook està desactivat per "enabled": false a la seva definició; edita settings.json per reactivar-lo.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Continu desactivat per "enabled": false a la definició de l\'extensió; edita el fitxer de hooks de l\'extensió per reactivar-lo.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'Continu desactivat per "enabled": false a la seva definició; edita settings.json per reactivar-lo.',
   'Space or d to toggle · Enter to select · Esc to go back':

@@ -3179,6 +3179,8 @@ export default {
     'Этот хук отключён через "enabled": false в определении расширения; отредактируйте файл хуков расширения, чтобы включить его снова.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'Этот хук отключён через "enabled": false в своём определении; отредактируйте settings.json, чтобы включить его снова.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'По-прежнему отключён через "enabled": false в определении расширения; отредактируйте файл хуков расширения, чтобы включить его снова.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'По-прежнему отключён через "enabled": false в своём определении; отредактируйте settings.json, чтобы включить его снова.',
   'Space or d to toggle · Enter to select · Esc to go back':

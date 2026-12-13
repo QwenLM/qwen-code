@@ -183,6 +183,23 @@ describe('qwen hooks remove', () => {
     expect(fixture.readUser()).toEqual(userBefore);
   });
 
+  it('removing a system hook by its unique name keeps the administrator-owned explanation', () => {
+    fixture.writeSystem({
+      hooks: hookBlock('Stop', [
+        commandHook('echo same', { timeout: 10, name: 'sys-only' }),
+      ]),
+    });
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo same', { timeout: 20, name: 'user-only' }),
+      ]),
+    });
+    expect(() => handleRemove({ target: 'sys-only' })).toThrow('exit:1');
+    const err = state.err.join('\n');
+    expect(err).toContain('administrator-owned');
+    expect(err).not.toContain('--scope user');
+  });
+
   it('clears deleted identities only when no matching definition remains', () => {
     const key = keyOf('echo removed');
     fixture.writeUser({

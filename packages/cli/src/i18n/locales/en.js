@@ -3140,6 +3140,8 @@ export default {
     'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
   'Space or d to toggle · Enter to select · Esc to go back':

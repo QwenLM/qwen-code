@@ -165,4 +165,5 @@ export const MUST_TRANSLATE_KEYS = [
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.',
   'Project hook settings are not available in this session.',
   'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.',
 ] as const;

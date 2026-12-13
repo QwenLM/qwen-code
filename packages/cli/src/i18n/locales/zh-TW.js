@@ -2809,6 +2809,8 @@ export default {
     '此 hook 因其擴充定義中的 "enabled": false 而停用；請編輯擴充的 hooks 檔案以重新啟用。',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     '此 Hook 在定義中設定了 "enabled": false；請編輯 settings.json 以重新啟用。',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '仍因其擴充定義中的 "enabled": false 而停用；請編輯擴充的 hooks 檔案以重新啟用。',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     '仍被定義中的 "enabled": false 停用；請編輯 settings.json 以重新啟用。',
   'Space or d to toggle · Enter to select · Esc to go back':

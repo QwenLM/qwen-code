@@ -942,4 +942,37 @@ describe('hook management with real settings files', () => {
     expect(bareRow).toBeDefined();
     expect(arrayRow!.key).not.toBe(bareRow!.key);
   });
+
+  it('keeps an empty-array matcher key aligned with the registry empty segment', () => {
+    const guard = commandHook('echo guard');
+    fixture.writeUser({
+      hooks: {
+        PreToolUse: [{ matcher: [], hooks: [guard] }, { hooks: [guard] }],
+      },
+    });
+    const settings = loadSettings(fixture.workspace, {
+      workspaceTrusted: true,
+    });
+    const managed = collectManagedHooks(settings).hooks;
+    // core interpolates a truthy [] as '' (single `matcher || '*'` evaluation),
+    // so the persisted key must carry the empty segment, not '*'.
+    const emptyRow = managed.find(
+      (hook) =>
+        hook.key ===
+        computeHookKey(
+          guard as unknown as HookConfig,
+          'PreToolUse',
+          [] as unknown as string,
+        ),
+    );
+    const bareRow = managed.find(
+      (hook) =>
+        hook.key ===
+        computeHookKey(guard as unknown as HookConfig, 'PreToolUse', undefined),
+    );
+    expect(emptyRow).toBeDefined();
+    expect(bareRow).toBeDefined();
+    expect(emptyRow!.key).toContain('v1:PreToolUse::');
+    expect(emptyRow!.key).not.toBe(bareRow!.key);
+  });
 });

@@ -12,6 +12,7 @@ import {
   removableHookIdentifier,
   safeUniqueNameForRemoval,
 } from '../../config/hook-management.js';
+import { resolveHookTarget } from '../../config/hook-key.js';
 import {
   commandArgument,
   hookToJson,
@@ -37,11 +38,21 @@ function disableSuggestion(
   hooks: readonly ManagedHook[],
 ): string | null {
   let target = commandArgument(hook.key);
-  if (target === null) {
-    // Mirror the removal path: a unique pasteable name still resolves through
-    // resolveHookTarget's name tier even when the key cannot be shell-quoted.
-    const identifier = safeUniqueNameForRemoval(hooks, hook);
-    target = identifier === null ? null : commandArgument(identifier);
+  if (
+    target === null &&
+    typeof hook.name === 'string' &&
+    hook.name.length > 0 &&
+    !hook.name.startsWith('-')
+  ) {
+    // `qwen hooks disable` resolves its target over ALL scopes (its --scope
+    // only chooses the write file), so a name that is unique within this
+    // hook's scope could still prefix-match or collide elsewhere. Validate the
+    // name against the same full pool handleDisable uses, and only suggest it
+    // when it resolves back to this exact hook.
+    const resolved = resolveHookTarget(hooks, hook.name);
+    if (resolved.ok && resolved.hook.key === hook.key) {
+      target = commandArgument(hook.name);
+    }
   }
   return target === null ? null : `qwen hooks disable ${target}`;
 }
@@ -90,7 +101,7 @@ export function handleDoctor(argv: DoctorArgs): void {
           disableCommand:
             hook.health.status === 'broken' &&
             !isHookDisabled(hook, disableAllHooks, trusted)
-              ? disableSuggestion(hook, candidates)
+              ? disableSuggestion(hook, hooks)
               : null,
           removeCommand:
             hook.health.status === 'broken'
@@ -126,7 +137,7 @@ export function handleDoctor(argv: DoctorArgs): void {
       const removal = removalSuggestion(hook, candidates);
       if (removal !== null) writeStdoutLine(`  Remove: ${removal}`);
       if (!isHookDisabled(hook, disableAllHooks, trusted)) {
-        const suggestion = disableSuggestion(hook, candidates);
+        const suggestion = disableSuggestion(hook, hooks);
         writeStdoutLine(
           suggestion === null
             ? '  This key cannot be represented by a safe pasteable command here. Edit or remove this hook from settings.json instead.'

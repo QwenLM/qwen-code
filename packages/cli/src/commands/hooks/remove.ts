@@ -56,13 +56,18 @@ export function handleRemove(argv: RemoveArgs): void {
     if (!writable) {
       // A writable row sharing the key but with a different definition is
       // still removable via --scope; point at it instead of claiming the key
-      // is administrator-only.
-      const sameKeyWritable = pool.find(
-        (candidate) =>
-          candidate.key === hook.key &&
-          (candidate.scope === SettingScope.User ||
-            candidate.scope === SettingScope.Workspace),
-      );
+      // is administrator-only. Only when the user passed the full key: a
+      // unique name already identifies this system row, and --scope would not
+      // find that name elsewhere.
+      const sameKeyWritable =
+        argv.target === hook.key
+          ? pool.find(
+              (candidate) =>
+                candidate.key === hook.key &&
+                (candidate.scope === SettingScope.User ||
+                  candidate.scope === SettingScope.Workspace),
+            )
+          : undefined;
       if (sameKeyWritable !== undefined) {
         failWith(
           'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',

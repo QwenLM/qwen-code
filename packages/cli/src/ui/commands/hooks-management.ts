@@ -303,6 +303,30 @@ export async function runHooksManagementSubcommand(
               candidate.scope === SettingScope.Workspace),
         );
         if (!writable) {
+          // Mirror the standalone CLI: when the full key also names a writable
+          // row with a different definition, point at --scope instead of
+          // claiming the key is administrator-only. Under a workspace-write
+          // ban only the user scope is a honest suggestion.
+          const allowWorkspace =
+            context.executionPolicy?.allowWorkspaceSettingsWrite !== false;
+          const sameKeyWritable =
+            picked.target === hook.key
+              ? pool.find(
+                  (candidate) =>
+                    candidate.key === hook.key &&
+                    (candidate.scope === SettingScope.User ||
+                      (allowWorkspace &&
+                        candidate.scope === SettingScope.Workspace)),
+                )
+              : undefined;
+          if (sameKeyWritable !== undefined) {
+            return message(
+              t(
+                'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.',
+              ),
+              true,
+            );
+          }
           return message(
             t(
               'System hooks live in an administrator-owned settings file and cannot be removed here.',

@@ -2267,6 +2267,8 @@ export default {
     'このフックは拡張定義内の "enabled": false により無効です。再有効化するには拡張のフックファイルを編集してください。',
   'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     'このフックは定義内の "enabled": false により無効です。再有効化するには settings.json を編集してください。',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '拡張定義内の "enabled": false により依然無効です。再有効化するには拡張のフックファイルを編集してください。',
   'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
     '定義内の "enabled": false により依然無効です。再有効化するには settings.json を編集してください。',
   'Space or d to toggle · Enter to select · Esc to go back':

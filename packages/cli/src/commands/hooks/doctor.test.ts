@@ -385,6 +385,34 @@ describe('qwen hooks doctor', () => {
     );
   });
 
+  it('does not suggest a name that prefix-matches a healthy hook in another scope', () => {
+    vi.mocked(getShellConfiguration).mockReturnValue({
+      executable: 'cmd.exe',
+      argsPrefix: ['/d', '/s', '/c'],
+      shell: 'cmd',
+    });
+    // User broken hook whose name looks like a key prefix of the healthy
+    // workspace Stop hook; the key itself is cmd-refused.
+    fixture.writeUser({
+      hooks: hookBlock(
+        'PreToolUse',
+        [commandHook('/Users/dev/no-tool', { name: 'v1:Stop' })],
+        'Bash%X%',
+      ),
+    });
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [commandHook('echo healthy-ws')]),
+    });
+    handleDoctor({ json: true });
+    const report = JSON.parse(state.out[0]!);
+    const userFinding = report.findings.find(
+      (f: { hookKey: string }) => !f.hookKey.startsWith('v1:Stop:*:'),
+    );
+    // Pasting `qwen hooks disable v1:Stop` would prefix-match the healthy
+    // workspace hook, so no name suggestion may be emitted.
+    expect(userFinding.disableCommand).toBeNull();
+  });
+
   it('reports a healthy configuration', () => {
     fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo ok')]) });
     fixture.writeWorkspace({});

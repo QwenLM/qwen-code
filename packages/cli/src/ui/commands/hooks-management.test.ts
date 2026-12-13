@@ -207,6 +207,29 @@ describe('/hooks management subcommands', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('points at --scope when a full key names a system row and a different writable user row', async () => {
+    const key = computeHookKey(
+      commandHook('echo same') as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    fixture.writeSystem({
+      hooks: hookBlock('Stop', [commandHook('echo same', { timeout: 10 })]),
+    });
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [commandHook('echo same', { timeout: 20 })]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const result = await run(`remove ${JSON.stringify(key)}`);
+    expect(result).toMatchObject({ type: 'message', messageType: 'error' });
+    const content = (result as { content: string }).content;
+    expect(content).toContain('--scope user');
+    expect(content).not.toContain('administrator-owned');
+  });
+
   it('requires a scope for distinct same-key definitions across scopes', async () => {
     fixture.writeUser({
       hooks: hookBlock('Stop', [
