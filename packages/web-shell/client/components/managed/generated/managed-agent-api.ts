@@ -50,6 +50,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/acp/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Mint a short-lived, single-use ticket that a browser offers on the GET /acp WebSocket upgrade via Sec-WebSocket-Protocol (qwen-ws, qwen-bearer.<ticket>). The request travels the normal authenticated WebShell surface and binds the ticket to the authenticated tenant and actor; the upgrade itself consumes the ticket once and never echoes the bearer subprotocol. */
+        post: operations["webShellAcpTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/terminal-ticket": {
         parameters: {
             query?: never;
@@ -1757,6 +1774,11 @@ export interface components {
             terminalId: string;
         };
         WebShellTerminalTicket: {
+            ticket: string;
+            /** Format: int64 */
+            expiresInSeconds: number;
+        };
+        WebShellAcpTicket: {
             ticket: string;
             /** Format: int64 */
             expiresInSeconds: number;
@@ -4300,6 +4322,30 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellAcpTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Single-use ACP WebSocket upgrade ticket and its lifetime in seconds. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellAcpTicket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             503: components["responses"]["Unavailable"];
         };
     };
