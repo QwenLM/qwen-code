@@ -42,6 +42,9 @@ for (const [name, blocked] of [
 function fixture(t, options = {}) {
   const events = [];
   const children = [];
+  // The fixture pid is hard-coded, so every test that reaches a group kill
+  // must mock process.kill here or it would signal a real host group.
+  const kill = t.mock.method(process, 'kill', options.kill ?? (() => true));
   const directories = [
     candidates,
     root,
@@ -141,7 +144,7 @@ function fixture(t, options = {}) {
     await Promise.resolve();
     events.push(name);
   };
-  return { events, onPhase, journal, children };
+  return { events, onPhase, journal, children, kill };
 }
 
 test('only advertises a higher numeric release with a matching manifest', async (t) => {
@@ -267,9 +270,8 @@ test('unmigrated harness settings stop at start; only safe diagnostics reach the
 for (const hang of [2, 3]) {
   test(`command ${hang} timeout kills the group even without close`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const kill = t.mock.method(process, 'kill', () => true);
     const started = Promise.withResolvers();
-    const { events, onPhase, journal } = fixture(t, {
+    const { events, onPhase, journal, kill } = fixture(t, {
       hang,
       started: started.resolve,
     });
@@ -359,10 +361,7 @@ test(
 );
 
 test('check report over 1MiB is rejected', async (t) => {
-  // The fixture pid is hard-coded; without this mock the abort would send a
-  // real SIGKILL to whatever process group 12345 is on the host.
-  const kill = t.mock.method(process, 'kill', () => true);
-  const { events, onPhase, journal } = fixture(t, {
+  const { events, onPhase, journal, kill } = fixture(t, {
     report: report + 'x'.repeat(1024 * 1024 + 1 - report.length),
   });
   await assert.rejects(upgrade(version, onPhase), {
@@ -394,9 +393,8 @@ test(
   'an oversized check report is aborted mid-stream, not after buffering',
   { timeout: 3000 },
   async (t) => {
-    const kill = t.mock.method(process, 'kill', () => true);
     const half = 'x'.repeat(600 * 1024);
-    const { events, onPhase, journal, children } = fixture(t, {
+    const { events, onPhase, journal, children, kill } = fixture(t, {
       chunks: [half, half],
     });
     await assert.rejects(upgrade(version, onPhase), {
@@ -461,7 +459,6 @@ for (const [stderr, classification] of [
 
 test('close after timeout does not journal a second failure', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  t.mock.method(process, 'kill', () => true);
   const started = Promise.withResolvers();
   const { events, onPhase, journal } = fixture(t, {
     hang: 2,
@@ -481,8 +478,7 @@ test('close after timeout does not journal a second failure', async (t) => {
 
 test('happy path leaves no armed timeout behind', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const kill = t.mock.method(process, 'kill', () => true);
-  const { onPhase, journal } = fixture(t);
+  const { onPhase, journal, kill } = fixture(t);
   await upgrade(version, onPhase);
   t.mock.timers.tick(30 * 60 * 1000 + 1);
   assert.equal(kill.mock.callCount(), 0);
@@ -516,13 +512,13 @@ for (const [edge, stderr, classification] of [
 for (const code of ['ESRCH', 'EPERM']) {
   test(`timeout survives a ${code} group kill`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    t.mock.method(process, 'kill', () => {
-      throw Object.assign(new Error(code), { code });
-    });
     const started = Promise.withResolvers();
     const { onPhase, journal } = fixture(t, {
       hang: 3,
       started: started.resolve,
+      kill: () => {
+        throw Object.assign(new Error(code), { code });
+      },
     });
     const pending = upgrade(version, onPhase);
     await started.promise;
