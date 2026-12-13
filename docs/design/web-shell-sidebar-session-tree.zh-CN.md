@@ -249,6 +249,9 @@ advertise 工作区目录中」的父会话，因为它的守卫只在目录里�
   这样保留了「未 advertise 目录的主工作区」场景，而不是把可达的父会话藏起来。
 - 其余情况 scope 必须是 `primary`、`locked` 或 `restricted`；`untrusted` 始终拒绝。
 
+在 `unknown` 下，如果已匹配到当前子会话摘要，则顶栏用该子会话自身 cwd 判定当前工作区，
+优先于连接 cwd。details 的 `readOnly` 是独立的禁用动作条件，不是父会话工作区自身的可信判定。
+
 顶栏不再内联重实现这条规则：它与详情面共用同一个 `resolveSessionPrWorkspaceScope` 与
 `canOpenParentWorkspace`，并使用同一份完整工作区清单（含 `kind: 'live'` 条目）以及相同的
 `workspaceCatalogAdvertised` / `primaryWorkspaceCwd` 事实。因此受信任 `live` 工作区中的父会话、

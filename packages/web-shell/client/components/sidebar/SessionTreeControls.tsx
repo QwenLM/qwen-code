@@ -56,10 +56,7 @@ export function resolveParentNavigationWorkspaceFacts(options: {
     | null
     | undefined;
   connectionCapabilities:
-    | {
-        workspaces?: readonly DaemonWorkspaceCapability[];
-        workspaceCwd?: string;
-      }
+    | { workspaces?: readonly DaemonWorkspaceCapability[] }
     | null
     | undefined;
   connectionWorkspaceCwd: string | undefined;
@@ -328,7 +325,7 @@ export function resolveHeaderParentSession(
     }).kind,
     targetCwd: parentInfo.workspaceCwd,
     lockedWorkspaceCwd: options.lockedWorkspaceCwd,
-    currentWorkspaceCwd: options.workspaceCwd,
+    currentWorkspaceCwd: matchingSummary?.workspaceCwd ?? options.workspaceCwd,
   });
   if (!openable) {
     return {

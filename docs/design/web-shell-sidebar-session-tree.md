@@ -356,6 +356,11 @@ Both surfaces now share one predicate:
 - Otherwise the scope must be `primary`, `locked`, or `restricted`; `untrusted`
   stays refused.
 
+For `unknown` scopes, the current child summary's cwd takes precedence over
+the connection cwd when it is available. The details `readOnly` restriction
+is an independent action guard, separate from the parent workspace's trust
+classification.
+
 The header no longer re-implements the rule inline: it shares
 `resolveSessionPrWorkspaceScope` and `canOpenParentWorkspace` with the details
 surfaces and is fed the same full workspace list (including `kind: 'live'`

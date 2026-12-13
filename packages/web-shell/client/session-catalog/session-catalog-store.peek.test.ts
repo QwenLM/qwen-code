@@ -193,8 +193,8 @@ describe('SessionCatalogStore.peekSessionSummary sessionId index', () => {
   it('breaks equal updatedAt by entry insertion order, ignores foreign-cwd rows, and keeps the first row of a repeated id', async () => {
     vi.useFakeTimers();
     try {
-      // One frozen clock gives both snapshots the same updatedAt, so the
-      // fallback winner is decided by entry insertion order alone.
+      // A frozen clock plus snapshots with no local commit sequence makes
+      // the insertion-order fallback, rather than freshness, decisive.
       vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
       const client = clientServing(
         new Map([
@@ -218,6 +218,15 @@ describe('SessionCatalogStore.peekSessionSummary sessionId index', () => {
       await store.loadOnce(query('/ws-b'), { fresh: true });
       await store.loadOnce(query('/ws-c'), { fresh: true });
       await store.loadOnce(query('/ws-d'), { fresh: true });
+      // Test the fallback with optional sequence metadata absent, rather than
+      // relying on the distinct values produced by these fresh page loads.
+      const entries = Reflect.get(store, 'entries') as Map<
+        string,
+        { lastCommittedSeq?: number }
+      >;
+      for (const entry of entries.values()) {
+        entry.lastCommittedSeq = undefined;
+      }
 
       expect(store.peekSessionSummary('shared', '/ws-c')?.displayName).toBe(
         'Loaded second',
@@ -244,8 +253,11 @@ describe('SessionCatalogStore.peekSessionSummary sessionId index', () => {
       const store = new SessionCatalogStore(client);
       await store.loadOnce(query('/ws-a'), { fresh: true });
       expect(store.peekSessionSummary('parent-a', '/ws-a')).toBeDefined();
+      expect(Reflect.get(store, 'peekIndex')).not.toBeNull();
 
       await vi.advanceTimersByTimeAsync(SESSION_CATALOG_RETENTION_MS);
+      // Inspect before peeking: the next unanswered peek builds an empty index.
+      expect(Reflect.get(store, 'peekIndex')).toBeNull();
       expect(store.peekSessionSummary('parent-a', '/ws-a')).toBeUndefined();
     } finally {
       vi.useRealTimers();

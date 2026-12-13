@@ -113,7 +113,7 @@ function mount(element: React.ReactNode): void {
   });
 }
 
-function expectLiveDelegation(): void {
+function expectLiveDelegation(connection: 'none' | 'scope'): void {
   const helper = vi.mocked(resolveParentNavigationWorkspaceFacts);
   const callIndex = helper.mock.calls.findIndex(
     ([options]) =>
@@ -121,6 +121,12 @@ function expectLiveDelegation(): void {
       options.workspaceCapabilities?.workspaces?.includes(live),
   );
   expect(callIndex).toBeGreaterThanOrEqual(0);
+  const options = helper.mock.calls[callIndex]?.[0];
+  expect(options?.connectionCapabilities).toBe(
+    connection === 'scope' ? scope : undefined,
+  );
+  expect(options?.workspaceCapabilities).toBe(scope);
+  expect(options?.connectionWorkspaceCwd).toBe(primary.cwd);
   expect(helper.mock.results[callIndex]?.value).toMatchObject({
     workspaceCatalogAdvertised: true,
     primaryWorkspaceCwd: primary.cwd,
@@ -164,13 +170,13 @@ describe('parent-navigation caller delegation', () => {
         onError={() => {}}
       />,
     );
-    await vi.waitFor(expectLiveDelegation);
+    await vi.waitFor(() => expectLiveDelegation('none'));
   });
 
   it('passes the complete workspace facts from the real overview to the helper', async () => {
     mocks.connection.capabilities = scope;
     vi.mocked(resolveParentNavigationWorkspaceFacts).mockClear();
     mount(<SessionOverviewPanel onOpenSession={() => {}} />);
-    await vi.waitFor(expectLiveDelegation);
+    await vi.waitFor(() => expectLiveDelegation('scope'));
   });
 });
