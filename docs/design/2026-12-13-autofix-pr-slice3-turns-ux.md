@@ -141,17 +141,22 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      - `{ status: 'ok', path, jobs, unavailableJobs? }` on success;
      - `{ status: 'rerun', reason }` when `fetchCiLog` refuses with
        `no_failed_job` (without aborting the rest of `round-begin`).
-     - Structural refusals (`task_replaced`, `watched_elsewhere`, `pr_closed`,
-       `failed`, etc.) still throw fail-closed.
+     - `{ status: 'unavailable', reason }` for a non-`AutofixPrRefusal`
+       transport or log-write failure: the snapshot, its `roundId` and its
+       events are already persisted, so only that run's log degrades — the
+       same treatment a job whose log could not be read already gets via
+       `unavailableJobs`.
+     - Other structural refusals (`task_replaced`, `watched_elsewhere`,
+       `pr_closed`, `failed`, etc.) still throw fail-closed.
 5. **Compact event summary**:
    - Summarizes up to 100 events (`MAX_SUMMARY_EVENTS`), normalizing whitespace
      and truncating each body excerpt to 200 Unicode code points (never slicing
      UTF-16 surrogate pairs) while keeping full text in `snapshotPath`.
    - Includes `type`, `ref` fields (`key`, `threadId`, `replyTo`, `id`,
      `commentIds`, `path`, `line`, `outdated`, `author`, `trust`, `state`,
-     `deferredOnly`, `startupFailure`, `exhausted`, `url`, `excerpt`), so the
-     main session can write `brief.md` and render `--in-place` proposals without
-     paging `snapshot.json`.
+     `deferredOnly`, `startupFailure`, `exhausted`, `url`, `excerpt`, plus
+     `jobId` on `ci_failed`), so the main session can write `brief.md` and
+     render `--in-place` proposals without paging `snapshot.json`.
 
 ### 3.2 `qwen autofix-pr round-finish <pr> <plan> [--task <id>] [--snapshot-round <roundId>] [--skip-push] [--discard] [--no-post] [--no-resolve]`
 
@@ -178,19 +183,31 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
    - Retries once after a short backoff (default 1500 ms, overridable via
      `AUTOFIX_PR_RETRY_DELAY_MS` for tests) on transient post/lock errors
      (non-`AutofixPrRefusal` `failed` or `busy`).
-   - **Never hides a successful push**: if `push` already succeeded (`pushed: true`)
-     and `reply` still fails (e.g. `plan_invalid` or repeated network error),
-     returns JSON with exit 0 containing `phase: 'reply_failed'`, `pushed: true`,
-     `sha`, `pushes`, `maxPushes`, `reachedMaxPushes`, `replied: false`, and
-     `replyError: refusalOf('reply', err)` so the model fixes the plan or retries
-     `reply` without losing push state or re-pushing. When `skipPush: true`,
-     throws normally for standard coded refusal output.
-   - When `reply` succeeds with transient `resolveSkipped` reasons
-     (`head_mismatch`, `recheck_failed`, `request_failed`), waits briefly
-     (default 2000 ms, overridable via `AUTOFIX_PR_RETRY_DELAY_MS`) and runs
-     `runReply` once more with the same plan, unioning `resolvedThreads`,
-     accumulating counts, and preserving the first reply result if the retry
-     itself throws.
+   - **A failed reply is always reported under `reply`'s own next step, and a
+     successful push is never hidden**: when `reply` ultimately fails (e.g.
+     `plan_invalid` or a repeated network error), returns JSON with exit 0
+     containing `phase: 'reply_failed'`, `replied: false`, and
+     `replyError: refusalOf('reply', err)` — so `next` carries `reply`'s
+     semantics (`retry`, `fix_plan`, …), not the composite's push-stage
+     `needs_human`. When a push already succeeded it also carries `pushed: true`,
+     `sha`, `pushes`, `maxPushes`, `reachedMaxPushes`, so the model fixes the plan
+     or retries `reply` without losing push state or re-pushing. Under
+     `--skip-push` the same structured answer is returned (`pushed: false`)
+     instead of rethrowing.
+   - When `reply` succeeds with retryable `resolveSkipped` entries —
+     `head_mismatch`, `recheck_failed`, or `request_failed` that `reply` itself
+     marked `transient: true` — waits briefly (default 2000 ms, overridable via
+     `AUTOFIX_PR_RETRY_DELAY_MS`) and runs `runReply` once more with the same
+     plan, unioning `resolvedThreads`, accumulating counts, and preserving the
+     first reply result if the retry itself throws (recording
+     `resolveRetryError`). Permanent failures (a revoked-token `request_failed`,
+     `graphql_error`) are not retried, so a 600 s composite call never re-runs a
+     whole `reply` pass over an error that fails identically.
+   - CLI options are declared positive (`post` / `resolve`, default `true`) as
+     `reply` and `schedule` already do, reading `argv['post'] === false`: yargs'
+     boolean-negation parses `--no-post` into `post: false`, so declaring a
+     literal `no-post` option would leave `.strict()` rejecting the very
+     spelling the tool emits.
 
 ### 3.3 Core Tool Layer (`autofix-pr.ts` & `autofix-pr-grants.ts`)
 
@@ -209,6 +226,16 @@ Implemented in `packages/cli/src/commands/autofix-pr/round.ts`:
      invocation records a read-only `roundBeginSkip` payload and returns
      `'allow'`; `execute()` returns that JSON immediately **without spawning
      any subprocess**.
+   - The freshness predicate is bound-for-bound equivalent to the CLI's
+     `freshAttempt`, including the mtime upper bound
+     (`mtimeMs <= now + FIX_CLOCK_SKEW_MS`): without it an ahead-of-clock mtime
+     makes `now - mtime` negative, the probe answers `fix_in_flight` on every
+     tick, and no helper ever gets to clear the marker.
+   - "Absent in this root" (`lstat` ENOENT) is strictly distinguished from
+     "present but not a plain file" (symlink, directory, redirected ancestor,
+     unreadable, unparseable, another PR's): the latter always sets
+     `sawInvalidState` and falls through to the full fail-closed check, never
+     read as `not_prepared`, which would have the model delete the task.
    - If the watch belongs to this session with `ended === null`, matching task,
      and no fresh fix in flight, `stillPrepared` runs in-process
      `inspectConfirmedWatch` + cached `hooksMayRunPrCode`: daemon-restarted
@@ -289,10 +316,24 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
     `ci-log`, `push`, `reply`, `rerun`, `fix-end`) — i.e., before any untrusted
     PR text enters the conversation.
 - **Risk: `round-finish` pushing and then failing `reply`, causing a retry loop
-  to lose the pushed SHA.**
-  - _Mitigation:_ When `push` succeeded and `reply` fails, `round-finish` exits
-    0 with `phase: 'reply_failed'`, `pushed: true`, `sha`, and structured
-    `replyError` so the caller fixes/retries `reply` directly without re-pushing.
+  to lose the pushed SHA — or describing an unpushed reply failure as a push
+  failure that needs a person.**
+  - _Mitigation:_ Whenever `reply` fails, `round-finish` exits 0 with
+    `phase: 'reply_failed'` and `replyError: refusalOf('reply', err)`, so the
+    next step is `reply`'s own (`retry`, `fix_plan`, `end_task`, …). When a push
+    succeeded it also carries `pushed: true` and `sha`, so the caller
+    fixes/retries `reply` directly without re-pushing; under `--skip-push` it
+    reports `pushed: false` rather than throwing the composite's push-stage
+    `needs_human`.
+- **Risk: a clock skewed forward stalls a watch silently.**
+  - _Mitigation:_ the probe's fix-marker freshness carries the same mtime upper
+    bound as the CLI's `freshAttempt`, so an ahead-of-clock marker is not a live
+    fix and the round proceeds (where `sync` clears the abandoned marker).
+- **Risk: a tampered or half-written state file reads as "no watch" and has the
+  cron task of a live watch deleted.**
+  - _Mitigation:_ only `lstat` ENOENT counts as absence; a symlink, directory,
+    redirected ancestor, unreadable, unparseable or foreign-PR state file falls
+    through to the full fail-closed check and prompts.
 - **Risk: `--in-place` accidentally discarding user work in `round-begin` or
   `round-finish`.**
   - _Mitigation:_ Both `round.ts` and `sync.ts` independently reject `--discard`
@@ -301,24 +342,37 @@ entry-points design (`2026-11-28-web-shell-autofix-pr-entry-points.md`):
 
 ## 7. Validation Plan
 
-1. CLI unit tests (`packages/cli/src/commands/autofix-pr/round.test.ts` and
-   `refusal.test.ts`): full matrix for `round-begin`, `round-finish`,
-   auto-discard vs `--in-place` protection, `resync` retry cap, `ci-log`
-   `no_failed_job` and `unavailableJobs`, `reply` post/resolve retries,
-   `reply_failed` push preservation, and coded refusal mapping.
+1. CLI unit tests (`packages/cli/src/commands/autofix-pr/round.test.ts`,
+   `ci-log.test.ts` and `refusal.test.ts`): full matrix for `round-begin`,
+   `round-finish`, auto-discard vs `--in-place` protection, `resync` retry cap,
+   `ci-log` `no_failed_job`, a degraded `unavailable` run beside a successful
+   one, a structural refusal still throwing, `unavailableJobs` asserted at its
+   producer (`fetchCiLog`) for the 404, empty-log and out-of-time jobs,
+   `reply` post retries, resolve retries gated on `transient` (a permanent
+   `request_failed` and `graphql_error` get one call), `reply_failed` push
+   preservation and its `pushed: false` form under `--skip-push`, and coded
+   refusal mapping.
 2. CLI integration tests (`packages/cli/src/commands/autofix-pr/chain.integration.test.ts`):
    real temporary git clone + bare remote end-to-end chain through `prepare` →
    `round-begin` → commit → `round-finish` in both worktree mode (leftover
    auto-discard, CI log download, push, reply, and thread resolution) and
    `--in-place` mode (`--discard` refusal, clean local `unpushed` commit
-   preservation, push, reply, and thread resolution).
+   preservation, push, reply, and thread resolution), plus a case driving the
+   real command module with the literal `--no-post --no-resolve` spelling the
+   tool emits and asserting nothing was posted and no thread resolved.
 3. Core tool & skill tests (`packages/core/src/tools/autofix-pr.test.ts`,
    `packages/core/src/skills/bundled/autofix-pr/SKILL.test.ts`,
    `packages/core/src/config/autofix-pr-tool-activation.test.ts`):
    `WATCH_COMMANDS` / `HOOK_COMMANDS` / `misplacedPlan` enforcement for
    `round-begin` and `round-finish`; `roundBeginSkip` read-only short-circuit
-   vs `preparedHere: false` prompting; `watch:initial` single-use consumption
-   and revocation on round entry; `SKILL.md` frontmatter and safety contracts.
+   vs `preparedHere: false` prompting; an ahead-of-clock fix marker not read as
+   a live fix (and one within the skew still read as live); a truncated,
+   non-JSON, foreign-PR, symlinked or directory state file falling through to
+   `ask` while absence stays a quiet skip; `watch:initial` single-use
+   consumption enumerated over an independent list of all ten revoke commands
+   (plus set equality, so dropping any member reds); `SKILL.md` frontmatter,
+   every `round-finish` phase and `sync_blocked`, the `autoDiscarded` report,
+   the four hooks-clone helpers, and the safety contracts.
 4. Web Shell regression verification (`WebShellSidebar.bind-pr.test.tsx`,
    `SessionDetailsTooltip.test.tsx`, `AutofixPrActionButton.test.tsx`).
 5. Full repository build, typecheck, lint, format check, and size-ratchet check.

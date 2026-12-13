@@ -20,6 +20,7 @@ import {
   autofixPrArgs,
   resetAutofixPrLaunchForTests,
   codedRefusal,
+  INITIAL_SCHEDULE_REVOKE_COMMANDS,
   STDERR_CAP_CHARS,
   resolveAutofixPrLaunch,
   runAutofixPrHelper,
@@ -2573,6 +2574,11 @@ describe('background fixes', () => {
                 startedAt: new Date().toISOString(),
               }),
             );
+            // A live fix's mtime is on this session's clock. This describe
+            // runs on a fake clock, so the file's real mtime would otherwise
+            // lie far ahead of it — the very skew the probe must reject.
+            const now = Date.now() / 1000;
+            fs.utimesSync(fixPath, now, now);
           },
           expectedReason: 'fix_in_flight',
         },
@@ -2610,6 +2616,111 @@ describe('background fixes', () => {
       expect(restartInv.getPermissionMatchParams?.()['watch']).toBe(
         'unconfirmed',
       );
+    });
+
+    it('never reads a fix marker whose mtime lies ahead of the clock as a live fix', async () => {
+      const fixPath = path.join(dir, '.qwen', 'tmp', 'autofix-pr-12-fix.json');
+      writeWatchState();
+      fs.writeFileSync(
+        fixPath,
+        JSON.stringify({
+          version: 1,
+          attempt: '0123456789ab',
+          task: 'aaaaaaaaaaaa',
+          head: 'a'.repeat(40),
+          startedAt: new Date().toISOString(),
+        }),
+      );
+      // A clock skewed forward (or a marker written by a machine ahead of us)
+      // makes `now - mtime` negative. Without the upper bound the probe would
+      // answer `fix_in_flight` on every tick and no helper could clear it.
+      const ahead = (Date.now() + 3 * 60 * 60_000) / 1000;
+      fs.utimesSync(fixPath, ahead, ahead);
+
+      const inv = invocation({ command: 'round-begin', pr: 12 });
+      expect(await inv.getDefaultPermission(signal())).not.toBe('allow');
+      const res = await inv.execute(signal());
+      expect(String(res.llmContent)).not.toContain('"action":"skip"');
+
+      // Within the skew tolerance it is still a live fix.
+      const near = (Date.now() + 30_000) / 1000;
+      fs.utimesSync(fixPath, near, near);
+      const liveInv = invocation({ command: 'round-begin', pr: 12 });
+      expect(await liveInv.getDefaultPermission(signal())).toBe('allow');
+      expect(
+        JSON.parse(String((await liveInv.execute(signal())).llmContent)),
+      ).toMatchObject({ action: 'skip', reason: 'fix_in_flight' });
+      fs.rmSync(fixPath);
+    });
+
+    it('falls through to the fail-closed check for a state file that is present but not a readable plain file', async () => {
+      const statePath = path.join(
+        dir,
+        '.qwen',
+        'tmp',
+        'autofix-pr-12-state.json',
+      );
+      const cases: Array<{ label: string; setup: () => void }> = [
+        {
+          label: 'truncated JSON',
+          setup: () => fs.writeFileSync(statePath, '{"version":1,"prNum'),
+        },
+        {
+          label: 'not JSON',
+          setup: () => fs.writeFileSync(statePath, 'not json at all'),
+        },
+        {
+          label: 'another PR',
+          setup: () => {
+            writeWatchState();
+            const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+            fs.writeFileSync(
+              statePath,
+              JSON.stringify({ ...raw, prNumber: 13 }),
+            );
+          },
+        },
+        {
+          label: 'symlink',
+          setup: () => {
+            const target = path.join(dir, 'elsewhere.json');
+            writeWatchState();
+            fs.copyFileSync(statePath, target);
+            fs.rmSync(statePath, { force: true });
+            fs.symlinkSync(target, statePath);
+          },
+        },
+        {
+          label: 'directory',
+          setup: () => {
+            fs.rmSync(statePath, { force: true });
+            fs.mkdirSync(statePath);
+          },
+        },
+      ];
+
+      for (const tc of cases) {
+        if (fs.existsSync(statePath)) {
+          fs.rmSync(statePath, { recursive: true, force: true });
+        }
+        tc.setup();
+        const inv = invocation({ command: 'round-begin', pr: 12 });
+        // Reading any of these as "no watch" would have the model delete the
+        // cron task of a live watch.
+        expect(`${tc.label}: ${await inv.getDefaultPermission(signal())}`).toBe(
+          `${tc.label}: ask`,
+        );
+        const res = await inv.execute(signal());
+        expect(String(res.llmContent)).not.toContain('"action":"skip"');
+        fs.rmSync(statePath, { recursive: true, force: true });
+      }
+
+      // Absence stays a quiet skip: a cleaned-up watch must not prompt.
+      const absent = invocation({ command: 'round-begin', pr: 12 });
+      expect(await absent.getDefaultPermission(signal())).toBe('allow');
+      expect(
+        JSON.parse(String((await absent.execute(signal())).llmContent)),
+      ).toMatchObject({ action: 'skip', reason: 'not_prepared' });
     });
 
     it('annotates round-begin output with preparedHere and unattended', async () => {
@@ -2662,6 +2773,13 @@ describe('background fixes', () => {
     });
 
     it('grants one-shot watch:initial for schedule right after prepare, consumes it on schedule or any round helper, and withholds it for one-shot --in-place or authorCanPush: false', async () => {
+      const planPath = path.join(
+        dir,
+        '.qwen',
+        'tmp',
+        'autofix-pr-12-plan.json',
+      );
+      fs.writeFileSync(planPath, JSON.stringify({ replies: [] }));
       const watchMatchForSchedule = async () => {
         const inv = invocation({ command: 'schedule', pr: 12, every: 2 });
         await inv.getDefaultPermission(signal());
@@ -2681,11 +2799,43 @@ describe('background fixes', () => {
       expect(firstSched.error).toBeUndefined();
       expect(await watchMatchForSchedule()).toBe('confirmed');
 
-      // Running any round helper before `schedule` also revokes `initial` before PR content enters context.
-      await prepare();
-      expect(await watchMatchForSchedule()).toBe('initial');
-      await invocation({ command: 'round-begin', pr: 12 }).execute(signal());
-      expect(await watchMatchForSchedule()).toBe('confirmed');
+      // An independent list, never the set under test: iterating the set
+      // would delete a dropped member's own case along with the member.
+      const mustRevoke: Array<AutofixPrParams['command']> = [
+        'schedule',
+        'round-begin',
+        'round-finish',
+        'snapshot',
+        'ci-log',
+        'sync',
+        'push',
+        'reply',
+        'rerun',
+        'fix-end',
+      ];
+      expect([...INITIAL_SCHEDULE_REVOKE_COMMANDS].sort()).toEqual(
+        [...mustRevoke].sort(),
+      );
+      // Each one consumes `initial` before untrusted PR content can enter the
+      // context — `snapshot` most of all, which reads the PR's own bodies.
+      for (const command of mustRevoke) {
+        await prepare();
+        expect(await watchMatchForSchedule()).toBe('initial');
+        await invocation(
+          command === 'schedule'
+            ? { command, pr: 12, every: 2 }
+            : command === 'ci-log' || command === 'rerun'
+              ? { command, pr: 12, run_id: '456' }
+              : command === 'reply' || command === 'round-finish'
+                ? { command, pr: 12, plan: planPath }
+                : command === 'fix-end'
+                  ? { command, pr: 12, attempt: '0123456789ab' }
+                  : { command, pr: 12 },
+        ).execute(signal());
+        expect(`${command}: ${await watchMatchForSchedule()}`).toBe(
+          `${command}: confirmed`,
+        );
+      }
 
       // Scheduled --in-place --watch grants `initial`; one-shot --in-place does NOT.
       vi.stubEnv('FAKE_IN_PLACE', '1');

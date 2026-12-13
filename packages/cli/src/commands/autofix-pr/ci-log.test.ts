@@ -59,6 +59,7 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
 import {
   CI_LOG_CONCURRENCY,
   MAX_DIRECT_JOB_IDS,
+  fetchCiLog,
   parseJobIdsOption,
   runCiLog,
   tailJob,
@@ -235,6 +236,10 @@ describe('runCiLog', () => {
       }
       return 'real error line';
     });
+    // `fetchCiLog` is the producer `round-begin` reads: `runCiLog` drops
+    // `unavailableJobs`, so the field is asserted here, at its source.
+    const outcome = await fetchCiLog(7, 456, 200, undefined, [301, 302, 303]);
+    expect(outcome.unavailableJobs).toEqual(['job-301', 'job-302']);
     await runCiLog(7, 456, 200, undefined, [301, 302, 303]);
     expect(mocks.gh).not.toHaveBeenCalled();
     const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
@@ -348,11 +353,16 @@ describe('runCiLog', () => {
       if (id === 2) clock += 9 * 60_000;
       return `boom ${id}`;
     });
+    let unavailable: string[];
     try {
+      unavailable = (await fetchCiLog(7, 456, 200)).unavailableJobs;
+      clock = 1_000_000;
       await runCiLog(7, 456, 200);
     } finally {
       now.mockRestore();
     }
+    // Every job the budget cut off is named, in job order.
+    expect(unavailable).toEqual(['Job-3', 'Job-4', 'Job-5', 'Job-6']);
     const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
     expect(jobs).toEqual(ids.map((id) => `Job-${id}`));
     const content = readFileSync(path, 'utf8');
@@ -375,11 +385,16 @@ describe('runCiLog', () => {
       return '{"id":2,"name":"Test","conclusion":"failure"}';
     });
     mocks.ghAsync.mockResolvedValue('boom');
+    let unavailable: string[];
     try {
+      unavailable = (await fetchCiLog(7, 456, 200)).unavailableJobs;
+      clock = 1_000_000;
+      mocks.gh.mockClear();
       await runCiLog(7, 456, 200);
     } finally {
       now.mockRestore();
     }
+    expect(unavailable).toEqual(['Test']);
     const { path } = JSON.parse(mocks.stdout.mock.calls[0][0]);
     expect(readFileSync(path, 'utf8')).toBe(
       'Test\tlog unavailable: ci-log ran out of time; the jobs above were read\n',
@@ -404,12 +419,19 @@ describe('runCiLog', () => {
       }
       return 'boom';
     });
+    expect((await fetchCiLog(7, 456, 200)).unavailableJobs).toEqual(['E2E']);
     await runCiLog(7, 456, 200);
     const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
     expect(jobs).toEqual(['Test', 'E2E']);
     expect(readFileSync(path, 'utf8')).toBe(
       'Test\tboom\nE2E\tlog unavailable: HTTP 404: Not Found\n',
     );
+  });
+
+  it('names no unavailable job when every log was read', async () => {
+    mocks.gh.mockReturnValue('{"id":2,"name":"Test","conclusion":"failure"}');
+    mocks.ghAsync.mockResolvedValue('boom');
+    expect((await fetchCiLog(7, 456, 200)).unavailableJobs).toEqual([]);
   });
 
   it('refuses a run with no finished failed job instead of writing an empty log', async () => {

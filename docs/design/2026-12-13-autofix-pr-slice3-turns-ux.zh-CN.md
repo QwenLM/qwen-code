@@ -71,10 +71,11 @@
    - 写入 `ciLogs[String(runId)]`：
      - 成功：`{ status: 'ok', path, jobs, unavailableJobs? }`；
      - `no_failed_job` 拒绝：`{ status: 'rerun', reason }`（不中断本轮其余事件）；
-     - 结构性拒绝（`task_replaced`、`watched_elsewhere`、`pr_closed`、`failed` 等）仍 fail-closed 向上抛出。
+     - 非 `AutofixPrRefusal` 的传输/写盘失败：`{ status: 'unavailable', reason }`——快照与其 `roundId`、事件此时已落盘，故只降级该 run 的日志、不中止整轮（与单个 job 日志不可读时的 `unavailableJobs` 同一处置）；
+     - 其余结构性拒绝（`task_replaced`、`watched_elsewhere`、`pr_closed`、`failed` 等）仍 fail-closed 向上抛出。
 5. **紧凑事件摘要**：
    - 最多内联 100 条事件摘要（`MAX_SUMMARY_EVENTS`），规范化空白并按 Unicode 码点截断正文前 200 字符（不截碎 UTF-16 代理对），完整正文继续保留在 `snapshotPath` 供 fix agent 读取。
-   - 摘要包含写 `brief.md` 和 `--in-place` 询问框所需的全部字段，主会话在绝大多数场景下无需再分页 `read_file(snapshot.json)`。
+   - 摘要包含 `type` 与 `ref` 字段（`key`、`threadId`、`replyTo`、`id`、`commentIds`、`path`、`line`、`outdated`、`author`、`trust`、`state`、`deferredOnly`、`startupFailure`、`exhausted`、`url`、`excerpt`，`ci_failed` 另带 `jobId`），主会话在绝大多数场景下无需再分页 `read_file(snapshot.json)`。
 
 ### 3.2 `qwen autofix-pr round-finish <pr> <plan> [--task <id>] [--snapshot-round <roundId>] [--skip-push] [--discard] [--no-post] [--no-resolve]`
 
@@ -89,8 +90,9 @@
 4. **`reply` 与内置瞬态自动重试**：
    - 运行 `runReply({ pr, planPath, post: !noPost, resolve: !noResolve, task })`。
    - 若发生可重试的提交/锁异常（非 `AutofixPrRefusal` 的 `failed` 或 `busy`），短退避（默认 1500 ms，测试可用 `AUTOFIX_PR_RETRY_DELAY_MS` 覆盖）后自动重试 1 次。
-   - **绝不丢失已成功的 `push` 成果**：若前面已经 `pushed: true` 但 `reply` 最终失败（如 `plan_invalid` 或二次网络失败），返回 exit 0 JSON，携带 `phase: 'reply_failed'`、`pushed: true`、`sha`、`pushes`、`maxPushes`、`reachedMaxPushes`、`replied: false` 与 `replyError: refusalOf('reply', err)`，让模型直接修正 plan 或重试 `reply` 而不会误判未推或重复 push；若 `skipPush: true`，则正常抛出由 `withRefusals` 输出标准 coded refusal。
-   - 若 `reply` 成功但 `resolveSkipped` 含瞬态原因（`head_mismatch`、`recheck_failed`、`request_failed`），短退避（默认 2000 ms，测试可配置）后使用同一 plan 自动重试 1 次 `runReply`，对 `resolvedThreads` 做去重并集、累加计数，并在重试意外抛错时保留首次 `reply` 的成功结果不丢失。
+   - **回复失败一律按 `reply` 自己的下一步报告，且绝不丢失已成功的 `push` 成果**：`reply` 最终失败（如 `plan_invalid` 或二次网络失败）时返回 exit 0 JSON，携带 `phase: 'reply_failed'`、`replied: false` 与 `replyError: refusalOf('reply', err)`（因此 `next` 是 `retry` / `fix_plan` 等 `reply` 的语义，而不是复合命令 push 阶段的 `needs_human`）；已 `pushed: true` 时另带 `sha`、`pushes`、`maxPushes`、`reachedMaxPushes`，让模型直接修正 plan 或重试 `reply`，不会误判未推或重复 push。`--skip-push` 下同样返回该结构化结果（`pushed: false`），不再重抛。
+   - 若 `reply` 成功但 `resolveSkipped` 含可重试原因——`head_mismatch`、`recheck_failed`，或被 `reply` 判定为 `transient: true` 的 `request_failed`——短退避（默认 2000 ms，测试可配置）后使用同一 plan 自动重试 1 次 `runReply`，对 `resolvedThreads` 做去重并集、累加计数，并在重试意外抛错时保留首次 `reply` 的成功结果不丢失（记 `resolveRetryError`）。永久性失败（如令牌失效的 `request_failed`、`graphql_error`）不重试，避免在 600 秒复合调用里对必然失败的错误重跑整段 `reply`。
+   - CLI 选项按 `reply` / `schedule` 的既有写法声明为正向 `post` / `resolve`（默认 `true`），读取 `argv['post'] === false`：yargs 的 boolean-negation 会把 `--no-post` 解析成 `post: false`，声明字面 `no-post` 会让 `.strict()` 直接拒绝工具发出的拼写。
 
 ### 3.3 Core 工具层（`autofix-pr.ts` 与 `autofix-pr-grants.ts`）
 
@@ -98,6 +100,8 @@
 2. **`round-begin` 进程内只读预检短路**：
    - 在 `getDefaultPermission` 中，当调用 `round-begin`（且未被 shell deny/ask 规则拦截、非 `PLAN`/`YOLO` 模式）时，先通过 `autofix-pr-watch-check.ts` 中的进程内 `probeRoundBeginSkip`（0 次 CLI 子进程冷启动）检查本地状态与后台修复 marker。
    - 若 watch 不存在（`not_prepared`）、已结束（`watch_stopped`）、归属其他会话（`watched_elsewhere`）、与传入 `--task` 不匹配（`task_replaced`）或存在新鲜后台修复 marker（`fix_in_flight`），记录只读 `roundBeginSkip` 并返回 `'allow'`；`execute()` 直接返回该只读 JSON，**绝不启动任何子进程**。
+   - 新鲜度谓词与 CLI `freshAttempt` 逐项等价，含 mtime 上界（`mtimeMs <= now + FIX_CLOCK_SKEW_MS`）：缺上界时超前 mtime 会让 `now - mtime` 为负，探针每个 tick 都答 `fix_in_flight`，而没有 helper 有机会清理该 marker。
+   - 「本根目录下不存在」（`lstat` ENOENT）与「存在但不是普通文件」（符号链接、目录、被重定向的祖先、不可读、不可解析、属于别的 PR）严格区分：后者一律 `sawInvalidState` 落回完整 fail-closed 检查，绝不被读成 `not_prepared` 而让模型删掉任务。
    - 若 watch 活跃且归属本会话，继续走切片 2 的进程内 `stillPrepared`（`inspectConfirmedWatch` + 缓存 `hooksMayRunPrCode`）：daemon 重启恢复（`preparedHere: false`）、git 目录不可信或存在 PR git hooks 均不短路，照常按审批模式弹窗确认。
    - 正常 `round-begin` 执行完毕后，`annotateRoundBegin` 将 `preparedHere` 与 `unattended` 注入返回 JSON，彻底省去首轮与定时轮开头的单独 `status` 往返。
 3. **一次性 `watch:initial` 消除 Start/Resume 重复 `schedule` 确认**：
@@ -132,15 +136,19 @@
 
 - **风险：PR 评论中的 prompt injection 试图利用 `watch:initial` 免确认修改 `schedule`。**
   - _缓解_：`initialSchedule` 在执行首次 `schedule` 或**任意轮次 helper**（`round-begin`、`snapshot`、`sync`、`ci-log`、`push`、`reply`、`rerun`、`fix-end`）之前立即永久吊销，绝不可能在不可信 PR 内容进入上下文后存活。
-- **风险：`round-finish` 推送成功后 `reply` 失败导致模型丢失已推送 SHA 或重复推送。**
-  - _缓解_：在已发生 `push` 成功的前提下若 `reply` 失败，`round-finish` 以 exit 0 返回结构化 JSON（`phase: 'reply_failed'`、`pushed: true`、`sha`、`replyError`），确保不可逆推送成果不丢失，调用方只需修正 plan 或重试 `reply`。
+- **风险：`round-finish` 推送成功后 `reply` 失败导致模型丢失已推送 SHA 或重复推送；或把未推送的回复失败说成需要人工的推送失败。**
+  - _缓解_：只要 `reply` 失败，`round-finish` 一律以 exit 0 返回 `phase: 'reply_failed'` 与 `replyError: refusalOf('reply', err)`，因此下一步是 `reply` 自己的语义（`retry`、`fix_plan`、`end_task` 等）。已推送成功时另带 `pushed: true` 与 `sha`，调用方只需修正 plan 或重试 `reply`，不会重复推送；`--skip-push` 下报 `pushed: false`，不再抛出复合命令 push 阶段的 `needs_human`。
+- **风险：时钟偏快导致 watch 静默停摆。**
+  - _缓解_：探针的 fix marker 新鲜度判断带上与 CLI `freshAttempt` 相同的 mtime 上界，超前于本机时钟的 marker 不算进行中的修复，本轮照常继续（由 `sync` 清理废弃 marker）。
+- **风险：被篡改或写了一半的状态文件被读成「没有 watch」，导致正在运行的 watch 的定时任务被删除。**
+  - _缓解_：只有 `lstat` ENOENT 才算不存在；符号链接、目录、被重定向的祖先、不可读、不可解析或属于别的 PR 的状态文件一律落回完整 fail-closed 检查并弹窗。
 - **风险：`--in-place` 模式下误触发自动 `--discard` 丢弃用户本地改动。**
   - _缓解_：`round.ts` 与 `sync.ts` 双重拒绝 `inPlace: true` 的 `--discard`，`round-begin` 在 `inPlace: true` 时绝不自动 discard 且完整保留干净的 `unpushed` 提交。
 
 ## 7. 验证计划
 
-1. CLI 单元测试（`packages/cli/src/commands/autofix-pr/round.test.ts`、`refusal.test.ts`）：覆盖 `round-begin`、`round-finish` 全部路径、自动 discard 与 `--in-place` 保护、`resync` 重试上限、`ci-log` 的 `no_failed_job` 与 `unavailableJobs`、`reply` 瞬态提交/resolve 重试、`reply_failed` 保留 push 成果及 coded refusal 映射。
-2. CLI 集成测试（`packages/cli/src/commands/autofix-pr/chain.integration.test.ts`）：在真实临时 git 仓库与 bare remote 上跑通 `prepare` → `round-begin` → commit → `round-finish`，覆盖 worktree 模式（前轮残留自动 discard、CI 日志抓取、push、reply 与线程 resolve）以及 `--in-place` 模式（拒绝 `--discard`、保留本地 `unpushed` 提交、push、reply 与线程 resolve）。
-3. Core 工具与 Skill 测试（`packages/core/src/tools/autofix-pr.test.ts`、`packages/core/src/skills/bundled/autofix-pr/SKILL.test.ts`、`packages/core/src/config/autofix-pr-tool-activation.test.ts`）：验证 `round-begin`/`round-finish` 的 `WATCH_COMMANDS`/`HOOK_COMMANDS`/`misplacedPlan`、`roundBeginSkip` 只读短路与 `preparedHere: false` 仍询问、`watch:initial` 一次性消费与轮次吊销，以及 `SKILL.md` frontmatter 与全部安全契约。
+1. CLI 单元测试（`packages/cli/src/commands/autofix-pr/round.test.ts`、`ci-log.test.ts`、`refusal.test.ts`）：覆盖 `round-begin`、`round-finish` 全部路径、自动 discard 与 `--in-place` 保护、`resync` 重试上限、`ci-log` 的 `no_failed_job`、一个 run 降级为 `unavailable` 而另一个成功、结构性拒绝仍向上抛出、在真实生产者 `fetchCiLog` 处断言 404/空日志/超时 job 的 `unavailableJobs`、`reply` 提交重试、按 `transient` 门控的 resolve 重试（永久 `request_failed` 与 `graphql_error` 只调用一次）、`reply_failed` 保留 push 成果及其 `--skip-push` 下的 `pushed: false` 形态，以及 coded refusal 映射。
+2. CLI 集成测试（`packages/cli/src/commands/autofix-pr/chain.integration.test.ts`）：在真实临时 git 仓库与 bare remote 上跑通 `prepare` → `round-begin` → commit → `round-finish`，覆盖 worktree 模式（前轮残留自动 discard、CI 日志抓取、push、reply 与线程 resolve）以及 `--in-place` 模式（拒绝 `--discard`、保留本地 `unpushed` 提交、push、reply 与线程 resolve）；另有一例以工具发出的字面 `--no-post --no-resolve` 驱动真实命令模块，断言未发布任何评论且未 resolve 任何线程。
+3. Core 工具与 Skill 测试（`packages/core/src/tools/autofix-pr.test.ts`、`packages/core/src/skills/bundled/autofix-pr/SKILL.test.ts`、`packages/core/src/config/autofix-pr-tool-activation.test.ts`）：验证 `round-begin`/`round-finish` 的 `WATCH_COMMANDS`/`HOOK_COMMANDS`/`misplacedPlan`、`roundBeginSkip` 只读短路与 `preparedHere: false` 仍询问、超前时钟的 fix marker 不被当作进行中修复（skew 容差内仍算进行中）、截断/非 JSON/属于别的 PR/符号链接/目录状态文件落回 `ask` 而不存在仍静默跳过、`watch:initial` 一次性消费按独立固定清单遍历全部十个撤销命令（并断言集合相等，删任一成员必红），以及 `SKILL.md` frontmatter、`round-finish` 全部 phase 与 `sync_blocked`、`autoDiscarded` 报告、hooks clone 四个 helper 与全部安全契约。
 4. Web Shell 回归测试（`WebShellSidebar.bind-pr.test.tsx`、`SessionDetailsTooltip.test.tsx`、`AutofixPrActionButton.test.tsx`）。
 5. 全仓 `npm run build`、`npm run typecheck`、受影响文件 ESLint / Prettier 与文件体积棘轮检查。

@@ -115,7 +115,12 @@ export interface ReplyOutcome {
   /** Review threads resolved on GitHub by this run (their GraphQL ids). */
   resolvedThreads: string[];
   /** Threads marked `resolve: true` that were left open (fail-closed). */
-  resolveSkipped: Array<{ replyTo: number; reason: ResolveSkipReason }>;
+  resolveSkipped: Array<{
+    replyTo: number;
+    reason: ResolveSkipReason;
+    /** Set when the failure was judged transient: a second pass may work. */
+    transient?: true;
+  }>;
 }
 
 function stringList(value: unknown, what: string): string[] {
@@ -1299,6 +1304,9 @@ function replyLocked(
           outcome.resolveSkipped.push({
             replyTo: reply.replyTo,
             reason: resolved.reason,
+            ...(resolved.transient === true
+              ? { transient: true as const }
+              : {}),
           });
           break;
         }

@@ -467,12 +467,13 @@ describe('bundled autofix-pr skill', () => {
   it("lists every item step 3 sets aside under the brief's own items, which the after-fix turn answers from", () => {
     const { body } = loadSkill();
     const ciLogs = /3\. \*\*CI logs\.\*\*([^\n]*)/.exec(body)?.[1] ?? '';
-    // A workflow that could not start, a run with no log, a log unavailable.
+    // A run with no finished failed job, a job whose log is unavailable, and
+    // a whole run whose log could not be fetched.
     expect(
       ciLogs.match(
         /out of the brief's events, list (?:it|them) under `## The round's own items`/g,
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     // A workflow that could not start, and a check its fix pushes left red.
     expect(
       ciLogs.match(
@@ -726,5 +727,64 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain('within 255 minutes');
     expect(body).not.toContain('after 10 pushes');
     expect(body).not.toContain('within 45 minutes');
+  });
+
+  it('names every round-finish phase and action the helper can answer with', () => {
+    const { body } = loadSkill();
+    const roundSection =
+      body.split('## Round')[1]?.split('## In-place')[0] ?? '';
+    // Every `RoundFinishOutcome.phase`, plus the `sync_blocked` fallback for
+    // `synced: false` with no action — the commonest sync failure.
+    for (const answer of [
+      'phase: "done"',
+      'phase: "reply_failed"',
+      'phase: "sync"',
+      'phase: "push"',
+      'phase: "discard"',
+      'sync_blocked',
+    ]) {
+      expect(roundSection).toContain(answer);
+    }
+    // A pushed SHA must never be re-synced or re-pushed: `push` would answer
+    // "nothing to push", which the standalone rules read as "left no commit".
+    expect(roundSection).toContain(
+      'never for `phase: "reply_failed"`, where nothing may be synced or pushed again',
+    );
+    // `replyError` is reply's own refusal, so every next it can carry —
+    // `end_task` included — defers to the Refusals table.
+    expect(roundSection).toContain(
+      '`replyError` is `reply`\'s own refusal: act on its `next` as Section "Refusals" says',
+    );
+    // A done answer that could not resolve its threads is not a resolved round.
+    expect(roundSection).toContain('`resolveRetryError`');
+    expect(roundSection).toContain('were **not** resolved');
+  });
+
+  it('reports a skip by its reason through end_task, and reports an auto-discarded worktree', () => {
+    const { body } = loadSkill();
+    // A skip payload carries no `watch` object, so the `status`-keyed
+    // one-liners cannot select its report.
+    expect(body).toContain(
+      'the one line `end_task` gives for that `reason` (Section "Refusals")',
+    );
+    expect(body).toContain('a skip payload carries no `watch` object');
+    // The only signal that a previous round's unpushed work was reset.
+    expect(body).toContain('`autoDiscarded` in its answer');
+    expect(body).toContain('this call reset it to the PR head');
+  });
+
+  it('names all four helpers that ask in a hooks clone, and the degraded CI-log statuses', () => {
+    const { body } = loadSkill();
+    expect(body).toContain(
+      'except `sync`, `push`, `round-begin` and `round-finish` in a clone with a git hook they run',
+    );
+    expect(body).toContain(
+      "so a prompt at the round's first call is expected there",
+    );
+    // A run whose whole log could not be fetched degrades, not aborts.
+    expect(body).toContain('`ciLogs[runId].status` is `"unavailable"`');
+    expect(body).toContain('the snapshot and its events still stand');
+    // Only a `request_failed` judged transient is retried.
+    expect(body).toContain('`request_failed` marked `transient`');
   });
 });

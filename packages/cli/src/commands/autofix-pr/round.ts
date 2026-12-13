@@ -42,11 +42,26 @@ const MAX_SUMMARY_EVENTS = 100;
 const DEFAULT_POST_RETRY_DELAY_MS = 1_500;
 const DEFAULT_RESOLVE_RETRY_DELAY_MS = 2_000;
 
-const TRANSIENT_RESOLVE_REASONS = new Set([
+/**
+ * Reasons a second `reply` may resolve what the first could not: the head
+ * moved, or re-reading the thread failed in transport. `request_failed` is
+ * retryable only when `reply` itself judged the transport error transient —
+ * a revoked token or a 403 fails identically on a second full pass.
+ */
+const ALWAYS_RETRYABLE_RESOLVE_REASONS = new Set([
   'head_mismatch',
   'recheck_failed',
-  'request_failed',
 ]);
+
+function isRetryableResolveSkip(entry: {
+  reason: string;
+  transient?: boolean;
+}): boolean {
+  return (
+    ALWAYS_RETRYABLE_RESOLVE_REASONS.has(entry.reason) ||
+    (entry.reason === 'request_failed' && entry.transient === true)
+  );
+}
 
 export interface RoundWatchSummary {
   worktreePath: string;
@@ -126,6 +141,10 @@ export type RoundCiLogEntry =
     }
   | {
       status: 'rerun';
+      reason: string;
+    }
+  | {
+      status: 'unavailable';
       reason: string;
     };
 
@@ -459,10 +478,23 @@ export async function runRoundBegin(
             : {}),
         };
       } catch (err) {
-        if (err instanceof AutofixPrRefusal && err.code === 'no_failed_job') {
-          ciLogs[String(runId)] = { status: 'rerun', reason: err.message };
+        if (err instanceof AutofixPrRefusal) {
+          if (err.code === 'no_failed_job') {
+            ciLogs[String(runId)] = { status: 'rerun', reason: err.message };
+          } else {
+            // A refusal about the watch itself (ended, taken over, replaced
+            // task) is not this run's business to swallow.
+            throw err;
+          }
         } else {
-          throw err;
+          // The snapshot, its roundId and its events are already persisted.
+          // A transport failure or an unwritable log path costs this run's
+          // log, not the round: report it degraded, as a job whose log could
+          // not be read already is.
+          ciLogs[String(runId)] = {
+            status: 'unavailable',
+            reason: err instanceof Error ? err.message : String(err),
+          };
         }
       }
     }
@@ -660,49 +692,39 @@ export async function runRoundFinish(
     task: args.task,
   };
 
+  // A reply that failed is still owed whether or not a push went out: it is
+  // reported under `reply`'s own next step (`retry`, `fix_plan`, …), never
+  // as the composite's push-stage `needs_human`.
+  const replyFailed = (err: unknown, retried: boolean): RoundFinishOutcome => ({
+    phase: 'reply_failed',
+    pushed,
+    ...(pushed
+      ? {
+          sha: push?.sha,
+          pushes: push?.pushes,
+          maxPushes: push?.maxPushes,
+          reachedMaxPushes,
+        }
+      : {}),
+    ...(sync ? { sync } : {}),
+    ...(push ? { push } : {}),
+    replied: false,
+    replyError: refusalOf('reply', err),
+    ...(retried ? { postRetried: true as const } : {}),
+  });
+
   let firstReply: ReplyOutcome;
   let postRetried = false;
   try {
     firstReply = runReply(replyArgs);
   } catch (err) {
-    if (isRetryableReplyError(err)) {
-      postRetried = true;
-      await sleep(retryDelayMs(DEFAULT_POST_RETRY_DELAY_MS));
-      try {
-        firstReply = runReply(replyArgs);
-      } catch (retryErr) {
-        if (pushed) {
-          return {
-            phase: 'reply_failed',
-            pushed: true,
-            sha: push?.sha,
-            pushes: push?.pushes,
-            maxPushes: push?.maxPushes,
-            reachedMaxPushes,
-            sync,
-            push,
-            replied: false,
-            replyError: refusalOf('reply', retryErr),
-            postRetried: true,
-          };
-        }
-        throw retryErr;
-      }
-    } else if (pushed) {
-      return {
-        phase: 'reply_failed',
-        pushed: true,
-        sha: push?.sha,
-        pushes: push?.pushes,
-        maxPushes: push?.maxPushes,
-        reachedMaxPushes,
-        sync,
-        push,
-        replied: false,
-        replyError: refusalOf('reply', err),
-      };
-    } else {
-      throw err;
+    if (!isRetryableReplyError(err)) return replyFailed(err, false);
+    postRetried = true;
+    await sleep(retryDelayMs(DEFAULT_POST_RETRY_DELAY_MS));
+    try {
+      firstReply = runReply(replyArgs);
+    } catch (retryErr) {
+      return replyFailed(retryErr, true);
     }
   }
 
@@ -710,11 +732,7 @@ export async function runRoundFinish(
   let resolveRetried = false;
   let resolveRetryError: string | undefined;
 
-  if (
-    firstReply.resolveSkipped.some((entry) =>
-      TRANSIENT_RESOLVE_REASONS.has(entry.reason),
-    )
-  ) {
+  if (firstReply.resolveSkipped.some(isRetryableResolveSkip)) {
     resolveRetried = true;
     await sleep(retryDelayMs(DEFAULT_RESOLVE_RETRY_DELAY_MS));
     try {
@@ -818,15 +836,21 @@ export const roundFinishCommand: CommandModule = {
         describe:
           'With --skip-push: discard unpushed worktree changes before replying (refused for --in-place)',
       })
-      .option('no-post', {
+      // Declared positive, as `reply` and `schedule` do: yargs' boolean
+      // negation turns `--no-post` into `post: false`, so a literal
+      // `no-post` option would keep its default and `.strict()` would
+      // reject the very spelling the tool emits.
+      .option('post', {
         type: 'boolean',
-        default: false,
-        describe: 'Record handled items without posting replies on GitHub',
+        default: true,
+        describe:
+          'Post the replies and the summary; --no-post only records what was handled',
       })
-      .option('no-resolve', {
+      .option('resolve', {
         type: 'boolean',
-        default: false,
-        describe: 'Post replies without resolving fixed review threads',
+        default: true,
+        describe:
+          'Resolve review threads marked fixed in the plan; --no-resolve leaves them open',
       }),
   handler: async (argv) => {
     const snapshotRound =
@@ -840,8 +864,8 @@ export const roundFinishCommand: CommandModule = {
       snapshotRound,
       skipPush: Boolean(argv['skip-push']),
       discard: Boolean(argv['discard']),
-      noPost: Boolean(argv['no-post']),
-      noResolve: Boolean(argv['no-resolve']),
+      noPost: argv['post'] === false,
+      noResolve: argv['resolve'] === false,
     });
     writeStdoutLine(JSON.stringify(outcome));
   },

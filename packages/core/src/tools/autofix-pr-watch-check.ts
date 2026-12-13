@@ -672,6 +672,11 @@ function readFreshFixMarker(
     return null;
   }
   if (!st.isFile() || st.isSymbolicLink()) return null;
+  // Same bounds as the CLI's `freshAttempt`: a marker whose mtime lies ahead
+  // of this clock is not a live fix. Without the upper bound `now - mtime`
+  // goes negative, the probe would answer `fix_in_flight` on every tick, and
+  // no helper would ever get to clear the marker.
+  if (st.mtimeMs > now + FIX_CLOCK_SKEW_MS) return null;
   if (now - st.mtimeMs > FIX_FRESH_MS) return null;
   const read = readRegularFileUtf8(fixPath, MAX_STATE_BYTES);
   if (read.kind !== 'ok') return null;
@@ -697,7 +702,7 @@ function readFreshFixMarker(
   if (
     !Number.isFinite(started) ||
     started > now + FIX_CLOCK_SKEW_MS ||
-    now - started > FIX_MAX_AGE_MS
+    now - started >= FIX_MAX_AGE_MS
   ) {
     return null;
   }
@@ -735,8 +740,26 @@ export async function probeRoundBeginSkip(
       'tmp',
       `autofix-pr-${pr}-state.json`,
     );
-    if (redirectedAncestor(statePath, root) !== null) continue;
-    if (!isRegularFileNoFollow(statePath)) continue;
+    // Absent in this root is normal: a watch lives in one clone only, and a
+    // cleaned-up watch leaves nothing behind. Present but not a plain file
+    // is not absence — it must fall through to the full fail-closed check,
+    // never read as "no watch", which would have the task deleted.
+    let st;
+    try {
+      st = lstatSync(statePath);
+    } catch (err) {
+      if ((err as { code?: unknown }).code === 'ENOENT') continue;
+      sawInvalidState = true;
+      continue;
+    }
+    if (
+      !st.isFile() ||
+      st.isSymbolicLink() ||
+      redirectedAncestor(statePath, root) !== null
+    ) {
+      sawInvalidState = true;
+      continue;
+    }
     const read = readRegularFileUtf8(statePath, MAX_STATE_BYTES);
     if (read.kind !== 'ok') {
       sawInvalidState = true;

@@ -371,6 +371,90 @@ describe('autofix-pr round helpers', () => {
       });
     });
 
+    it('degrades one run whose log could not be fetched instead of aborting the round', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, {
+          action: 'fix',
+          events: [
+            {
+              type: 'ci_failed',
+              check: 'unit-test',
+              key: `unit-test@${HEAD}`,
+              runId: 501,
+              url: 'https://github.com/o/r/actions/runs/501',
+            },
+            {
+              type: 'ci_failed',
+              check: 'e2e',
+              key: `e2e@${HEAD}`,
+              runId: 502,
+              url: 'https://github.com/o/r/actions/runs/502',
+            },
+          ],
+        }),
+      );
+      mocks.fetchCiLog.mockImplementation(async (_pr, runId) => {
+        if (runId === 501) {
+          throw new Error('gh: HTTP 403 (rate limited)');
+        }
+        return {
+          path: join(root, '.qwen', 'tmp', 'autofix-pr-12-ci-502.log'),
+          jobs: ['e2e'],
+          unavailableJobs: [],
+        };
+      });
+
+      const outcome = await runRoundBegin({ pr: 12 });
+
+      // The snapshot, its roundId and its events already stand.
+      expect(outcome).toMatchObject({
+        action: 'fix',
+        roundId: 'round-1',
+        eventCount: 2,
+        ciLogs: {
+          '501': {
+            status: 'unavailable',
+            reason: 'gh: HTTP 403 (rate limited)',
+          },
+          '502': { status: 'ok', jobs: ['e2e'] },
+        },
+      });
+    });
+
+    it('still throws a structural refusal raised while fetching a CI log', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, {
+          action: 'fix',
+          events: [
+            {
+              type: 'ci_failed',
+              check: 'unit-test',
+              key: `unit-test@${HEAD}`,
+              runId: 501,
+              url: 'https://github.com/o/r/actions/runs/501',
+            },
+          ],
+        }),
+      );
+      mocks.fetchCiLog.mockRejectedValue(
+        new AutofixPrRefusal('watched_elsewhere', 'another session owns it'),
+      );
+
+      await expect(runRoundBegin({ pr: 12 })).rejects.toThrow(
+        /another session owns it/,
+      );
+    });
+
     it('auto-discards prior worktree leftovers on worktree_dirty or unpushed commits and preserves abandonedFix', async () => {
       mocks.runSync
         .mockReturnValueOnce({
@@ -664,6 +748,92 @@ describe('autofix-pr round helpers', () => {
           resolveSkipped: [{ replyTo: 1001, reason: 'already_resolved' }],
         },
       });
+    });
+
+    it('retries request_failed only when reply judged it transient, never a permanent one', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+        unpushed: 1,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: true,
+        sha: NEW_HEAD,
+        pushes: 2,
+        maxPushes: 20,
+      });
+
+      // Permanent: a revoked token fails identically on a second full pass.
+      mocks.runReply.mockReturnValueOnce(
+        makeReplyOutcome({
+          resolveSkipped: [{ replyTo: 1002, reason: 'request_failed' }],
+        }),
+      );
+      const permanent = await runRoundFinish({ pr: 12, planPath });
+      expect(mocks.runReply).toHaveBeenCalledTimes(1);
+      expect(permanent.resolveRetried).toBeUndefined();
+
+      // `graphql_error` carries no transience judgement: not retried either.
+      mocks.runReply.mockReturnValueOnce(
+        makeReplyOutcome({
+          resolveSkipped: [{ replyTo: 1002, reason: 'graphql_error' }],
+        }),
+      );
+      const graphql = await runRoundFinish({ pr: 12, planPath });
+      expect(mocks.runReply).toHaveBeenCalledTimes(2);
+      expect(graphql.resolveRetried).toBeUndefined();
+
+      // Transient transport error: the second pass may resolve it.
+      mocks.runReply
+        .mockReturnValueOnce(
+          makeReplyOutcome({
+            resolveSkipped: [
+              { replyTo: 1002, reason: 'request_failed', transient: true },
+            ],
+          }),
+        )
+        .mockReturnValueOnce(
+          makeReplyOutcome({
+            posted: [],
+            skipped: 1,
+            handledCommentIds: 0,
+            resolvedThreads: ['PRRT_2'],
+          }),
+        );
+      const transient = await runRoundFinish({ pr: 12, planPath });
+      expect(mocks.runReply).toHaveBeenCalledTimes(4);
+      expect(transient).toMatchObject({
+        phase: 'done',
+        resolveRetried: true,
+        reply: { resolvedThreads: ['PRRT_1', 'PRRT_2'] },
+      });
+    });
+
+    it('reports a reply failure under reply own next step when nothing was pushed', async () => {
+      mocks.runReply.mockImplementation(() => {
+        throw new Error('gh: HTTP 502');
+      });
+
+      const outcome = await runRoundFinish({
+        pr: 12,
+        planPath,
+        skipPush: true,
+      });
+
+      expect(mocks.runSync).not.toHaveBeenCalled();
+      expect(mocks.runPush).not.toHaveBeenCalled();
+      expect(mocks.runReply).toHaveBeenCalledTimes(2);
+      // `retry`, not the composite's push-stage `needs_human`: nothing was
+      // pushed, nothing was lost, and re-posting is idempotent.
+      expect(outcome).toMatchObject({
+        phase: 'reply_failed',
+        pushed: false,
+        replied: false,
+        postRetried: true,
+        replyError: { refused: 'failed', next: 'retry' },
+      });
+      expect(outcome.sha).toBeUndefined();
     });
 
     it('keeps first reply result if the resolve retry itself throws', async () => {

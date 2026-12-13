@@ -1916,6 +1916,103 @@ describe.skipIf(process.platform === 'win32')(
       expect(checkoutState()).toBe(checkoutBefore);
     });
 
+    it('honours the literal --no-post / --no-resolve spelling the tool emits on round-finish', async () => {
+      const [prep] = await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+      );
+      const wt = prep['worktreePath'] as string;
+      const head = prep['headSha'] as string;
+
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_960',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_960',
+              databaseId: 960,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Remove the + 1 off-by-one bug.',
+            },
+          ],
+        });
+      });
+      const [began] = await cli('round-begin', '7');
+      const fixedSha = agentCommits(
+        wt,
+        'export const sum = (a, b) => a + b;\n',
+        'fix off-by-one',
+      );
+      const planPath = join(clone, '.qwen', 'tmp', 'autofix-pr-7-plan.json');
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 960,
+              body: `Fixed in ${fixedSha.slice(0, 7)}.`,
+              handled: ['PRRC_960'],
+              resolve: true,
+            },
+          ],
+          summary: { body: 'handled', handled: [] },
+        }),
+      );
+
+      const callsBefore = ghCalls().length;
+      // The exact spelling `autofix_pr` emits for `no_post` / `no_resolve`.
+      // yargs' boolean negation parses these into `post: false` /
+      // `resolve: false`, so a literal `no-post` option would make the
+      // shipped `.strict()` CLI exit 1 with `Unknown argument: post`.
+      const [finished] = await cli(
+        'round-finish',
+        '7',
+        planPath,
+        '--snapshot-round',
+        String(began['roundId']),
+        '--no-post',
+        '--no-resolve',
+      );
+      expect(finished).toMatchObject({
+        phase: 'done',
+        pushed: true,
+        sha: fixedSha,
+        replied: true,
+        reply: {
+          posted: [],
+          resolvedThreads: [],
+          resolveSkipped: [{ replyTo: 960, reason: 'no_post' }],
+        },
+      });
+      // Nothing was posted and no thread was resolved on GitHub.
+      expect(
+        ghCalls()
+          .slice(callsBefore)
+          .filter((args) => args.includes('--method') && args.includes('POST'))
+          .filter((args) => args.some((a) => a.includes('/comments'))),
+      ).toEqual([]);
+      const worldAfter = JSON.parse(readFileSync(worldPath, 'utf8')) as {
+        threads: Array<{
+          id: string;
+          isResolved?: boolean;
+          comments: unknown[];
+        }>;
+      };
+      const thread = worldAfter.threads.find((t) => t.id === 'PRRT_960')!;
+      expect(thread.isResolved ?? false).toBe(false);
+      expect(thread.comments).toHaveLength(1);
+
+      expect(await cli('cleanup', '7')).toMatchObject({ 0: { removed: true } });
+      expectPushes([[head, fixedSha]]);
+    });
+
     it('preserves user commits and never discards in --in-place mode with round-begin + round-finish', async () => {
       // Switch the user's checkout onto a clean copy of the PR branch.
       const userClone = join(dir, 'user-in-place');

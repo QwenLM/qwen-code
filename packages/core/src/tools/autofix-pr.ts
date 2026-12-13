@@ -358,7 +358,7 @@ const WATCH_COMMANDS = new Set<AutofixPrCommand>([
  * running: `schedule` itself (at most once) and every round helper that may
  * surface untrusted PR content into the session.
  */
-const INITIAL_SCHEDULE_REVOKE_COMMANDS = new Set<AutofixPrCommand>([
+export const INITIAL_SCHEDULE_REVOKE_COMMANDS = new Set<AutofixPrCommand>([
   'schedule',
   'round-begin',
   'round-finish',
