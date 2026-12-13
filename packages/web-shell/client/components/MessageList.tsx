@@ -2740,6 +2740,15 @@ export function findDisplayItemIndex(
       }
     }
   }
+  // The exact display identity outranks a records match: a thought or
+  // assistant row can share its record with the tool card that folded it,
+  // and a records-only scan would retarget the jump onto that card.
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.type === 'message' && item.message.id === messageId) {
+      return i;
+    }
+  }
   if (records?.length) {
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -2763,12 +2772,6 @@ export function findDisplayItemIndex(
   // A call id that matches nothing must not fall back to the message id:
   // the id may name a sibling segment or another occurrence entirely.
   if (callId) return -1;
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (item.type === 'message' && item.message.id === messageId) {
-      return i;
-    }
-  }
   return -1;
 }
 

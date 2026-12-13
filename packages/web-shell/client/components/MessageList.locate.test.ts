@@ -111,6 +111,35 @@ describe('findDisplayItemIndex occurrence identity', () => {
   });
 });
 
+describe('findDisplayItemIndex exact identity outranks records', () => {
+  it('keeps a thought or assistant row instead of the tool card sharing its record', () => {
+    const thought: Message = {
+      id: 'th-1',
+      role: 'thinking',
+      sourceRecordIds: ['rec-1'],
+      content: 'hmm',
+    };
+    const answer: Message = {
+      id: 'a-1',
+      role: 'assistant',
+      sourceRecordIds: ['rec-2'],
+      content: 'done',
+    };
+    const group: Message = {
+      id: 'g-1',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-1', 'rec-2'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const items = groupParallelAgents([thought, answer, group]);
+    expect(findDisplayItemIndex(items, 'th-1', undefined, ['rec-1'])).toBe(0);
+    expect(findDisplayItemIndex(items, 'a-1', undefined, ['rec-2'])).toBe(1);
+    // Folded thought: the standalone row is gone, records resolve the group.
+    const folded = groupParallelAgents([group]);
+    expect(findDisplayItemIndex(folded, 'th-1', undefined, ['rec-1'])).toBe(0);
+  });
+});
+
 describe('findCollapsedBackgroundRoundGroupId', () => {
   const hidden = (groupId: string, messageId: string): DisplayItem => ({
     type: 'background_round_collapse',
