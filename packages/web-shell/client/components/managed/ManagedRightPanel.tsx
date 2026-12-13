@@ -15,6 +15,7 @@ import {
 } from 'react';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { languageDirection, useI18n } from '../../i18n';
+import { setBoundedMapEntry } from '../../utils/bounded-map';
 import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
@@ -31,6 +32,8 @@ import type {
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
+
+const MAX_OPEN_TABS = 20;
 
 /**
  * Managed consumer of the shared right-panel shell. Tab state belongs to the
@@ -110,13 +113,12 @@ export function ManagedRightPanel({
   // Every open tab body stays mounted (keep-alive), so bound how many a single
   // session can accumulate: past the cap, evict the least-recently-used
   // inactive tab. Daemon bounds cross-session tab state at LRU 20; this is the
-  // in-session analogue for mounted artifact lists and paged bytes.
-  const maxOpenTabs = 20;
-  const tabRecencyRef = useRef(new Map<string, number>());
-  const recencySeqRef = useRef(0);
+  // in-session analogue for mounted artifact lists and paged bytes. The map's
+  // insertion order IS recency order (setBoundedMapEntry re-records on touch).
+  const tabsRef = useRef<ManagedRightPanelTab[]>([]);
+  const tabRecencyRef = useRef(new Map<string, true>());
   const touchTab = useCallback((id: string) => {
-    recencySeqRef.current += 1;
-    tabRecencyRef.current.set(id, recencySeqRef.current);
+    setBoundedMapEntry(tabRecencyRef.current, id, true, MAX_OPEN_TABS);
   }, []);
   // Autofocus the drawer only when the panel genuinely opened as a drawer,
   // not on a docked -> floating hand-over triggered by opening the task panel.
@@ -183,29 +185,24 @@ export function ManagedRightPanel({
       const contribution = contributions.find((entry) => entry.kind === kind);
       if (!contribution) return;
       const id = contribution.tabId(itemId);
-      touchTab(id);
-      setTabs((current) => {
-        const next = current.some((tab) => tab.id === id)
-          ? current
-          : [...current, { id, kind, itemId }];
-        if (next.length <= maxOpenTabs) return next;
-        let evictId: string | undefined;
-        let oldest = Infinity;
-        for (const tab of next) {
-          if (tab.id === id) continue;
-          const recency = tabRecencyRef.current.get(tab.id) ?? 0;
-          if (recency < oldest) {
-            oldest = recency;
-            evictId = tab.id;
-          }
+      const current = tabsRef.current;
+      const exists = current.some((tab) => tab.id === id);
+      let next = exists ? current : [...current, { id, kind, itemId }];
+      if (!exists && next.length > MAX_OPEN_TABS) {
+        // Oldest map key is the LRU victim; the active tab is always touched
+        // last, so it is never the oldest. Eviction stays outside the state
+        // updater to keep the updater pure.
+        const victim = tabRecencyRef.current.keys().next().value;
+        if (victim !== undefined) {
+          next = next.filter((tab) => tab.id !== victim);
         }
-        if (evictId === undefined) return next;
-        tabRecencyRef.current.delete(evictId);
-        return next.filter((tab) => tab.id !== evictId);
-      });
+      }
+      tabsRef.current = next;
+      setTabs(next);
+      touchTab(id);
       setActiveTabId(id);
     },
-    [contributions, touchTab, maxOpenTabs],
+    [contributions, touchTab],
   );
 
   const selectTab = useCallback(
@@ -240,14 +237,18 @@ export function ManagedRightPanel({
   const closeTab = (tabId: string) => {
     const index = tabs.findIndex((tab) => tab.id === tabId);
     const next = tabs.filter((tab) => tab.id !== tabId);
+    tabsRef.current = next;
     tabRecencyRef.current.delete(tabId);
     setTabs(next);
     if (activeTabId === tabId) {
-      setActiveTabId(
+      const fallbackId =
         next.length > 0
           ? (next[Math.min(index, next.length - 1)]?.id ?? null)
-          : null,
-      );
+          : null;
+      // The neighbour the user lands on is a view too: refresh its recency so
+      // it is not the next LRU victim.
+      if (fallbackId) touchTab(fallbackId);
+      setActiveTabId(fallbackId);
     }
   };
 
