@@ -74,6 +74,8 @@ if (isBundledAutofixPr(skill)) {
 
 ## 风险
 
+- **状态文件那条臂读的是 `targetDir`，不是 watch 根目录。** 生产端把该文件根植于克隆的主工作树，因此在子目录或链接工作树中启动的会话里两者不同，轮换抹掉内存记录后这条臂无法重新提供技能。fail-closed：用户用 `/autofix-pr resume <pr>` 重新武装。`isSkillActive` 是同步的，而 core 没有同步获取主工作树的接口，因此闭合它属设计变更，登记在 #20339，而不是在此换个路径。
+
 - **可发现性。** 在没有 watch 的会话中，用自然语言要求模型去 watch 某个 PR 不再能触达技能；拒绝消息会点名斜杠命令（或沙箱、或 cron）。这是为节省上下文而有意接受的取舍，已记录在 `docs/users/features/autofix-pr.md`。
 - **技能根本无法运行的会话。** `BundledSkillLoader` 在 cron 禁用时本就隐藏依赖 cron 的内置斜杠命令，并在 `tools.executionSandbox` 下拒绝技能命令，因此这些会话里的模型调用会收到点名真实阻塞因素的拒绝消息，而不是无条件广告该技能、或指向一个会话内改不了的设置。
 - **`/cd` 到另一个克隆之后**，本会话在原目录**确认**的 watch 不再提供该技能（切回原目录后恢复）；已经排过任务的 watch 仍保持可达——gate 信号有意不按目录隔离，否则 `/cd` 之后该 watch 自己的定时轮次会被拒绝加载它需要的技能。
@@ -103,7 +105,7 @@ if (isBundledAutofixPr(skill)) {
   - 真实 Config 上的 `restoreLoadedSkillsFromHistory()` → 有重水合的已绑定 durable watch 时重装 `autofix_pr`，没有时不重装；
   - 沙箱开启且 cron 关闭 → 两条校验路径都返回沙箱消息，而非 cron 消息。
 - `packages/core/src/tools/autofix-pr.test.ts`：验证 `status`（`thisSession: false`、已 `ended` 的 watch、不带 `pr` 的裸 `status` 空列表、`unreadable` 非空时保留、带 `pr` 的空列表不清除同根下另一个 PR 的确认项）与全部失去所有权的拒绝码（`not_prepared`、`watch_stopped`、`watched_elsewhere` 清除；`pr_closed`、`task_replaced` 保留）。
-- `packages/cli/src/commands/autofix-pr/schedule.test.ts`：契约测试，把真实 `runSchedule` 的输出喂给 core 的 `isAutofixPrWatchGate()`。
+- `packages/cli/src/commands/autofix-pr/schedule.test.ts`：契约测试，把真实 `runSchedule` 的输出喂给 core 的 `autofixPrWatchGate(...)`。
 - `packages/cli/src/ui/commands/clearCommand.test.ts`：`/clear` 以离开会话的 id 调用 `dropSessionWatchTasks`，恰好一次，且早于 `startNewSession`——这条接线把删除动作挡在轮换路径之外。
 - `packages/cli/src/ui/opentui/session-switch.test.ts`：提交成功的 resume 删除离开会话的 watch 任务；客户端初始化失败而回滚的 resume 一个都不删。
 - `packages/cli/src/commands/autofix-pr/schedule.test.ts` 另以真实 `scheduledTask` 输出建表，覆盖生产端会打印的各形态（默认、带端口主机、无任务 id 的 watch），逐一喂给 core 匹配器；每种形态还写出生产端留下的状态文件并喂给 `watchStateConfirmsTask`：会话与任务 id 都对上才确认，换任务 id 或换会话都不确认。

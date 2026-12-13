@@ -218,6 +218,14 @@ liveOnly = true)` here handles both transitions without needing a
 
 ## Risks
 
+- **The state-file arm reads `targetDir`, not the watch root.** The producer
+  roots that file at the clone's main worktree, so for a session started in a
+  subdirectory or a linked worktree the two differ, and the arm cannot re-offer
+  the skill after a rotation wipes the in-memory records. Fail-closed: the user
+  re-arms with `/autofix-pr resume <pr>`. `isSkillActive` is synchronous and core
+  has no synchronous main-worktree accessor, so closing this is a design change
+  tracked in #20339, not a path swap here.
+
 - **Discoverability.** In a session with no watch, asking the model in plain
   words to watch a PR no longer reaches the skill; the refusal names the slash
   command (or the sandbox, or cron). This is the intended trade for the context
@@ -302,7 +310,7 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   (`not_prepared`, `watch_stopped`, `watched_elsewhere` forget; `pr_closed` and
   `task_replaced` preserve).
 - `packages/cli/src/commands/autofix-pr/schedule.test.ts`: contract test
-  feeding real `runSchedule` output to core's `isAutofixPrWatchGate()`, plus a
+  feeding real `runSchedule` output to core's `autofixPrWatchGate(...)`, plus a
   table over the shapes the real `scheduledTask` emits — default, port-bearing
   host, watch without a task id. Each shape also writes the state file the
   producer leaves and feeds it to `watchStateConfirmsTask`: the matching

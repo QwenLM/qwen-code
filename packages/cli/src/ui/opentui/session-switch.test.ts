@@ -774,3 +774,47 @@ describe('watch tasks across a session switch', () => {
     expect(calls.droppedWatchTasks).toEqual([]);
   });
 });
+
+describe('watch tasks across a branch switch and a same-id resume', () => {
+  beforeEach(() => {
+    vi.spyOn(
+      SessionService.prototype,
+      'assertLegacySessionExecution',
+    ).mockImplementation(() => {});
+    vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
+      emptySession() as never,
+    );
+    vi.spyOn(SessionService.prototype, 'getSessionTitle').mockReturnValue('T');
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('drops the departing session watch tasks once a branch commits', async () => {
+    const { config, calls } = createFakeConfig();
+    const host = createFakeHost(config);
+
+    await handleBranchSession(host);
+
+    expect(calls.droppedWatchTasks).toEqual(['old-session']);
+  });
+
+  it('keeps them when a branch rolls back to the departing session', async () => {
+    const { config, calls } = createFakeConfig({ failClientInitialize: true });
+    const host = createFakeHost(config);
+
+    await handleBranchSession(host);
+
+    expect(calls.startNewSession.at(-1)?.[0]).toBe('old-session');
+    expect(calls.droppedWatchTasks).toEqual([]);
+  });
+
+  it('keeps its own watch tasks when resuming the session already current', async () => {
+    // Not a lifecycle transition: the confirmed watch survives, so cancelling
+    // its task would stop a live watch while the skill stays listed.
+    const { config, calls } = createFakeConfig();
+    const host = createFakeHost(config);
+
+    await handleResumeSession(host, 'old-session');
+
+    expect(calls.droppedWatchTasks).toEqual([]);
+  });
+});

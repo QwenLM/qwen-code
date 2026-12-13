@@ -298,7 +298,11 @@ export function useBranchCommand(
         uiSwapped = true;
         // Past the commit point: a failed switch rolls back before here,
         // so the session it returns to keeps its watch tasks.
-        config.dropSessionWatchTasks(oldSessionId);
+        // A resume onto the session already current is not a transition:
+        // its watch is still its own, so there is nothing to drop.
+        if (oldSessionId !== newSessionId) {
+          config.dropSessionWatchTasks(oldSessionId);
+        }
         flushRunUsageOnSessionSwap(config, oldSessionId);
         config.getLlmClient()?.commitTelemetrySwap?.();
         await getInteractiveModSession(config)?.syncSession('resume');
