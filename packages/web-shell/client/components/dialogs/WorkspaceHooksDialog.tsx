@@ -154,8 +154,7 @@ export function WorkspaceHooksDialog({
     (entry) => entry.cwd === workspaceCwd,
   );
   const useRuntimeEvents =
-    Boolean(signals) &&
-    workspaceCwd === (connection.workspaceCwd ?? workspace.workspaceCwd);
+    Boolean(signals) && workspaceCwd === connection.workspaceCwd;
   const [status, setStatus] = useState<DaemonWorkspaceHooksStatus>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -234,6 +233,7 @@ export function WorkspaceHooksDialog({
   // active session id to subscribe on another workspace's transcript stream;
   // the read-only poll above is the compatible management-view fallback for
   // views whose workspace differs from the provider's active session.
+  // Standalone and Live contexts have no product workspace binding.
 
   const decide = useCallback(
     async (decision: 'approve' | 'reject') => {

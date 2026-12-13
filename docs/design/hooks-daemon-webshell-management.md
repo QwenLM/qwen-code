@@ -709,8 +709,10 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   read-only management queries every five seconds through the selected
   workspace route. Each poll is scheduled only after the previous read
   settles. Converting to a primary-session subscription is never a fallback.
-  This is explicitly a polling compatibility behavior, not a claim of live
-  workspace-wide SSE.
+  Standalone and Live connections have no product workspace cwd: the daemon's
+  primary cwd must not enable event-driven refresh for them. They use the same
+  serialized read-only polling fallback. This is explicitly a polling
+  compatibility behavior, not a claim of live workspace-wide SSE.
 - **Unsupported or unavailable observation degrades conservatively.** An
   untrusted secondary cannot be promoted to a primary subscription, and an
   untyped legacy transport is not used as evidence of scoped observation.

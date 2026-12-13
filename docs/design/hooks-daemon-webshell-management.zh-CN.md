@@ -564,8 +564,9 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   事件流。只有弹窗展示的 workspace 与当前 session 一致时，才使用 provider
   现成的事件信号。其它 workspace 经由各自的 management read route 顺序
   执行每五秒一次的只读查询，上一轮结束后再排下一轮，绝不将 primary
-  session 的订阅当作降级。这明确是轮询兼容行为，不宣称 workspace 级实时
-  SSE。
+  session 的订阅当作降级。standalone/Live 连接没有 product workspace cwd，
+  不能拿 daemon primary cwd 将弹窗误判为事件驱动刷新场景；它们使用同样的
+  串行只读轮询。这明确是轮询兼容行为，不宣称 workspace 级实时 SSE。
 - **不可观察或不受支持的通道采用保守降级。** 不把 untrusted secondary
   提升为 primary 订阅，也不把未知旧 transport 当作 scoped observation
   的证据。只读轮询以所选 workspace 为权威；写入、generation、审批与

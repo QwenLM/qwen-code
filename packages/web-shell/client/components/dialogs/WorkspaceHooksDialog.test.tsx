@@ -40,12 +40,13 @@ let capabilities:
   | undefined;
 
 let settingsVersion: number | undefined;
+let connectionWorkspaceCwd: string | undefined;
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => ({
     status: 'connected',
     sessionId: 'session-a',
-    workspaceCwd: '/work/a',
+    workspaceCwd: connectionWorkspaceCwd,
   }),
   useWorkspace: () => ({
     client,
@@ -68,6 +69,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   settingsVersion = undefined;
+  connectionWorkspaceCwd = '/work/a';
 });
 
 afterEach(async () => {
@@ -1094,6 +1096,24 @@ describe('selected workspace refresh', () => {
       await vi.advanceTimersByTimeAsync(5000);
     });
     expect(workspaceHooks).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+
+  it('polls when an unbound standalone connection sees the primary workspace', async () => {
+    vi.useFakeTimers();
+    connectionWorkspaceCwd = undefined;
+    settingsVersion = 1;
+    await renderDialog(
+      { ...statusWith([userHook]), workspaceCwd: '/work/a' },
+      { workspaceCwd: '/work/a' },
+    );
+    expect(workspaceHooks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(workspaceHooks).toHaveBeenCalledTimes(2);
+    expect(workspaceByCwd).toHaveBeenCalledWith('/work/a');
+    expect(subscribeEvents).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
 
