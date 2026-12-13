@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as settingsRuntime from '../config/settings.js';
 import { runQwenServe } from './run-qwen-serve.js';
 
@@ -52,6 +52,13 @@ if (process.env.QWEN_CODE_PRIVATE_ACP_STANDBY_TOKEN) {
 `;
 
 describe('runQwenServe standby lifecycle', () => {
+  // Vitest's module runner can leave the daemon loader's concurrent dynamic
+  // imports unsettled forever; awaiting the heaviest one first avoids the race.
+  // The bundled daemon is unaffected, and the runtime below is still real.
+  beforeAll(async () => {
+    await import('./server.js');
+  }, 120_000);
+
   const dirs: string[] = [];
   const originalEnv: Record<string, string | undefined> = {};
   const managedEnvKeys = [
