@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type Root } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -448,5 +450,23 @@ describe('platform-aware default footer', () => {
     expect(localFilesTrigger()).not.toBeNull();
     expect(desktopRelayTrigger()).toBeNull();
     expect(probeDesktopRelay).not.toHaveBeenCalled();
+  });
+});
+
+describe('footer helper module direction', () => {
+  it('keeps footerDefaults free of any back-edge to WebShellSidebar', () => {
+    const source = readFileSync(
+      resolve(__dirname, 'footerDefaults.ts'),
+      'utf8',
+    );
+    // Strip comments rather than scan line-anchored statements: a multi-line
+    // `import type {\n X,\n} from './WebShellSidebar'` puts the specifier on a
+    // line that does not start with `import`, so a per-line scan would miss the
+    // very form Prettier produces. Commented-out imports must still not count.
+    const code = source
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:])\/\/.*$/gm, '$1');
+    expect(code).toContain('resolveDefaultFooterItems');
+    expect(code).not.toContain('./WebShellSidebar');
   });
 });

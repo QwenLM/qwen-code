@@ -6,7 +6,22 @@
 
 import { isDesktopShell } from '../../utils/externalOpen';
 import { isDesktopMacPlatform, isMobilePlatform } from '../../utils/platform';
-import type { WebShellSidebarFooterItem } from './WebShellSidebar';
+
+// Defined here rather than in WebShellSidebar so the dependency runs strictly
+// component → helper; a back-edge would make the module graph cyclic and the
+// first value import would give it initialization-order risk.
+export type WebShellSidebarFooterItem =
+  | 'settings'
+  | 'update'
+  | 'version'
+  | 'theme'
+  | 'sessionsOverview'
+  | 'workspacesOverview'
+  | 'splitView'
+  | 'daemonStatus'
+  | 'localFiles'
+  | 'desktopRelay'
+  | 'collapse';
 
 export const DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] = [
   'settings',

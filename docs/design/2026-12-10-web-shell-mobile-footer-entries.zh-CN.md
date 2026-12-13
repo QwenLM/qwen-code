@@ -106,15 +106,19 @@
 并在那里新增 `resolveDefaultFooterItems()`。此抽取让 `WebShellSidebar.tsx` 保持在
 其 TS 行数棘轮上限之下（棘轮只允许上限下调，并要求超限文件抽取 helper）。侧边栏
 重新导出这两个名字。原先导出的 `DESKTOP_DEFAULT_FOOTER_ITEMS` 已无消费者，也不在
-包的公开 `exports` 之列，因此已被移除（§11）；重新导出面即剩下的两个名字。桌面壳
-规则位于 `resolveDefaultFooterItems()` 内部，而不是一个单独的常量。
+包的公开 `exports` 之列，因此已被移除（§11）；重新导出面即剩下的两个值名字，外加
+`WebShellSidebarFooterItem` 类型（§19）。桌面壳规则位于
+`resolveDefaultFooterItems()` 内部，而不是一个单独的常量。
 
-`resolveDefaultFooterItems()` 过滤传入的默认列表：独立壳与直接挂载的侧边栏
-提供完整列表，嵌入式 `App` 归一化只提供 `['collapse']`。两种形态中，桌面壳
-都移除两个桥接入口（即便存在 `window.showDirectoryPicker`），移动端在缺少
-`typeof window.showDirectoryPicker === 'function'` 且来源不是不安全上下文
+`resolveDefaultFooterItems()` 过滤传入的默认列表，独立壳与直接挂载的侧边栏都提供
+完整列表。桌面壳移除两个桥接入口（即便存在 `window.showDirectoryPicker`），移动端
+在缺少 `typeof window.showDirectoryPicker === 'function'` 且来源不是不安全上下文
 （`window.isSecureContext === false`）时移除本地文件，非 macOS 平台移除使用这台电脑。
-过滤绝不会向较小的嵌入默认列表添加条目。
+
+嵌入式 `App` 归一化刻意**不**作为调用方：它保留固定的 `['collapse']` 兜底（§19）。
+解析器的每条谓词都只针对 `localFiles` 或 `desktopRelay`，因此传入 `['collapse']`
+永远不可能改变参数——只会在一个必须保持固定的位置平添五次环境读取与一次新数组分配。
+过滤同样绝不会向更小的列表添加条目。
 
 两个移动端例外都是为了保住可用路径。选择器例外在 Chrome for Android 132+ 等
 安全源自带目录选择器的移动浏览器上保留可用入口。不安全来源例外之所以必要，是因为
@@ -127,7 +131,9 @@
 非 Chromium 桌面浏览器的既有行为。
 
 宿主显式传入的 `footer.items` 绕过该解析器并继续优先，与今天完全一致。
-`footerDefaults.ts` 以纯类型导入从侧边栏取底栏条目类型，因此不存在运行时导入环。
+`WebShellSidebarFooterItem` 定义在 `footerDefaults.ts` 并由 `WebShellSidebar.tsx`
+重新导出（§19），依赖严格为组件 → helper，模块图完全无环——连「首个值导入就会变成
+真环」的纯类型回边也不复存在。
 
 ### 4.3 Managed 本地文件保持能力门控
 
@@ -181,7 +187,8 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
 - `packages/web-shell/client/components/sidebar/footerDefaults.ts`（新增）
 - `packages/web-shell/client/components/sidebar/WebShellSidebar.tsx`
 - `packages/web-shell/client/main.tsx`
-- `packages/web-shell/client/App.tsx`（嵌入归一化）
+- `packages/web-shell/client/App.tsx` —— 已不再改动：§19 恢复了其嵌入式
+  `['collapse']` 字面量，该文件与 main 逐字节一致
 - `packages/web-shell/client/components/ManagedLocalFilesControl.tsx`
 - `packages/web-shell/client/components/DesktopRelayControl.tsx`
 - `packages/web-shell/client/components/LocalFilesControl.tsx`
@@ -622,3 +629,83 @@ directory access` 的文案、0 个 SSH 按钮以及 tooltip `Local files — Un
 here`。真机 iOS/iPadOS/macOS/Windows/Android 核验保持手工，Linux Playwright WebKit
 不等于 iOS Safari。R1-1 / R6-1 已披露的匿名 ARM 保守边界（§10）保持不变，继续开放待
 人工维护者签字。
+
+## 19. 跟进：维护者评审——移除空转的嵌入解析器调用、反转类型回边、删除子集用例
+
+维护者评审（`yiliang114`，review `6320051543`）确认了平台门控、中继的不探测行为与
+五语言文案，并提出一条阻断项与两条非阻断项，本轮全部处理。
+
+**P1（阻断）——行数棘轮**：某次 main 合并把 `App.tsx` 顶到上限，本 PR 自己的
+`+9/-1` 使其越界：在 head `9516fb9999a9` 实测 31372 行对上限 31354（评审者在
+`323dca3b` 测得 31362，两者都是各自基线上的同一 `+8` 净增）。已用
+`node scripts/ts-file-size-ratchet.mjs` 本地复现。
+
+修法采用评审者的建议，且是简化而非绕过：`resolveDefaultFooterItems(['collapse'])`
+**永远不可能改变参数**。解析器的每条谓词都只针对 `localFiles` 或 `desktopRelay`
+（见 `footerDefaults.ts`），因此对 `['collapse']` 三条全部空转——该调用只是在一个
+本就必须保持固定的位置做了五次环境读取并分配一个新数组。故 `App.tsx` 恢复基线字面量
+`options.footer?.items ?? ['collapse']` 并删除该导入。该文件现与 main **逐字节一致**，
+完全退出本 PR 的改动面（24 个文件，原为 25）。
+
+`App.custom-sidebar.test.tsx` 的断言由 `toHaveBeenCalledWith(['collapse'])` 翻转为
+`not.toHaveBeenCalled()`，钉住更强的契约：嵌入归一化根本不咨询平台解析器。三条显式
+优先用例保留其 `not.toHaveBeenCalled()` 与渲染按钮断言。
+
+**非阻断 1——模块图回边**：`WebShellSidebarFooterItem` 现定义于 `footerDefaults.ts`
+并由 `WebShellSidebar.tsx` 重新导出，依赖严格为组件 → helper。此前 helper 从 11k 行
+的组件反向导入该类型，仅因 `import type` 被擦除才运行时安全，首个值导入就会让环成真。
+公开面不变：`index.tsx` 与底栏测试仍从 `WebShellSidebar` 导入该类型，后者改为再导出。
+`WebShellSidebar.local-files-footer.test.tsx` 新增守卫，读取 helper 源码并断言没有任何
+`import`/`export` 语句引用 `./WebShellSidebar`；该守卫忽略注释行，故被注释掉的导入
+无法满足它。
+
+**非阻断 2——子集用例**：`platform.test.ts` 的
+`keeps ambiguous ARM touch input in the Local files defaults` 是其下方
+`does not classify ambiguous ARM touch input as desktop macOS` 的严格子集（同夹具、
+同两条断言，后者多一条 `isDesktopMacPlatform()`），且它位于 `isDesktopMacPlatform`
+describe 内却不断言该函数。已删除；ARM 启发式变异仍由留存的兄弟用例击杀。
+
+已与 `origin/main` `5a176891176e` 调和（干净合并、无冲突），该合并同时带入此前阻塞
+轮次的两处上游构建断链修复（`acp-bridge` 的 `sessionStatsCache`、
+`cli/src/serve/routes/session.ts` 的 `errorMessage`）。
+
+本 head 验证结果：**14 套件 533/533**——11 个 PR 受影响套件合计 **505**
+（platform 54、i18n 142、main 34、App.custom-sidebar 18、DesktopRelayPanel 32、
+LocalFilesControl 61、LocalFilesPanel 77、ManagedLocalFilesControl 9、
+WebShellSidebar.local-files-footer 21、capabilities 6、build-artifact 51），
+另加 `#20227` 的三个 sidebar-core 套件作交叉验证（SidebarFooter 7、parity 14、
+ManagedStandaloneSidebar 7 = 28）。全仓 `npm run build`（`0`）与
+`npm run typecheck`（`0`）；Oxlint / ESLint 22 文件 0/0；Prettier 净；
+`ts-file-size-ratchet` **通过**；`check-test-file-size` 0 RED（一条非阻断 advisory）。
+导出文档渲染器实测 **2,196,549 字节**，现已同时低于 2,196,802 警告线与硬上限。
+
+**7/7 变异全部符合预期**，各有指名见证：重新引入空转的解析器调用击杀两条嵌入兜底
+用例（`N1`）；重新引入类型回边击杀新增方向守卫（`N2`）；**被注释掉的**回边保持绿
+（`N3`）；删除子集用例后 ARM 启发式仍被击杀（`N4`）；三条既有底栏钉子——不安全例外、
+`=== false` 写法、选择器门——仍全部变红（`N5`–`N7`）。
+
+**随后对抗审计在该新增守卫自身中发现了一处缺陷。** 其初版按行首锚定扫描
+`import`/`export` 语句，因此多行回边——`import type {\n  X,\n} from
+'./WebShellSidebar'`，正是 Prettier 对长类型导入产出的形式——会把模块说明符放在
+不以 `import` 开头的行上，从而**绕过检查**。在改动工作树前先用只读探针实测：单行
+可捕获、多行 import 漏掉、多行 re-export 漏掉。守卫现改为剥离块注释与行注释后，
+断言剩余代码中不含该说明符，既更简单也严格更强。五种形态复验 **5/5 符合预期**：
+单行（`G1`）、多行 import（`G2`）、多行 re-export（`G3`）全部击杀；行注释（`G4`）
+与块注释（`G5`）的回边正确保持绿。本轮合计 **12 次变异运行，全部符合预期**。
+
+基于 merge-base `5a176891176e` 的真实浏览器 A/B 双引擎零失败：真实 Chromium
+**46 observations / 406 checks**、容器 `hooks19964-wk:r6` 真实 Playwright WebKit
+**32 observations / 294 checks**，两者运行的 `packages/web-shell` 代码 diff sha256
+同为 `b181f0fc82a5bd88cd68037e0dcb476387ce395fe3e63755646f1fc04b6eaf5c`，与提交携带
+的代码 diff 一致（跑完后仅编辑本设计记录）。两引擎仍在独立壳默认底栏的明文 HTTP
+移动端格渲染含 `Chrome 132+ on Android` 与 `iOS browsers do not support directory
+access` 的指引、0 个 SSH 按钮以及 tooltip `Local files — Unavailable here`。
+
+**harness 需要一处适配，且首轮的红不是本 PR 回归。** main 已把手机端 rail 的底栏
+移入 _Main navigation_ 抽屉（`data-web-shell-navigation-trigger`），harness 旧的
+「More」路径在移动端因此完全找不到底栏。在动任何代码之前，负向控制已定性：失败仅
+限于五个移动端独立壳格、**两臂都出现**，且 base 侧更多（Chromium base 25 / head
+15；WebKit base 14 / head 10）——本 PR 的回归不可能让 base 臂失败得更厉害。DOM
+dump 证实抽屉渲染的是 `_railLayout_`，在导航抽屉打开前不存在
+`[data-web-shell-sidebar-footer]`。harness 现在在手机布局下点击导航触发器，此后
+两引擎全绿。

@@ -442,7 +442,10 @@ describe('App embedded footer normalization', () => {
       expect(footerButton('Settings')).toBeNull();
       expect(footerButton('Local files')).toBeNull();
       expect(footerButton('Use this computer')).toBeNull();
-      expect(defaultFooterResolverSpy).toHaveBeenCalledWith(['collapse']);
+      // The embedded safety net is the fixed literal ['collapse']: the resolver
+      // only filters localFiles/desktopRelay, so consulting it here could never
+      // change the argument and would only add platform reads.
+      expect(defaultFooterResolverSpy).not.toHaveBeenCalled();
     },
   );
 

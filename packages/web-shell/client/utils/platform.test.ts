@@ -344,14 +344,6 @@ describe('isDesktopMacPlatform', () => {
     expect(isDesktopMacPlatform()).toBe(false);
   });
 
-  it('keeps ambiguous ARM touch input in the Local files defaults', () => {
-    stubNavigator(ARM_WITHOUT_UA_CH);
-    expect(isMobilePlatform()).toBe(false);
-    expect(
-      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
-    ).toEqual(['localFiles', 'collapse']);
-  });
-
   it('does not classify ambiguous ARM touch input as desktop macOS', () => {
     stubNavigator(ARM_WITHOUT_UA_CH);
     expect(isMobilePlatform()).toBe(false);

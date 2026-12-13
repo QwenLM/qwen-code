@@ -596,7 +596,6 @@ import {
   SIDEBAR_RAIL_WIDTH,
   isCustomSidebarPageKey,
   normalizeCustomSidebarItems,
-  resolveDefaultFooterItems,
   toCustomSidebarPageKey,
   type CustomSidebarPageKey,
   type WebShellSidebarBranding,
@@ -2090,14 +2089,7 @@ function resolveSidebarOptions(sidebar: WebShellProps['sidebar']): {
     footer:
       options.footer === false
         ? false
-        : {
-            ...options.footer,
-            // Embedded hosts deliberately opt into footer entries. Keep their
-            // collapse-only safety net instead of substituting standalone's
-            // full defaults; explicit items always take precedence.
-            items:
-              options.footer?.items ?? resolveDefaultFooterItems(['collapse']),
-          },
+        : { ...options.footer, items: options.footer?.items ?? ['collapse'] },
     lockedWorkspace: options.lockedWorkspace,
     workspaceOverview: options.workspaceOverview,
   };

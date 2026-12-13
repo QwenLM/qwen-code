@@ -123,17 +123,23 @@ and add `resolveDefaultFooterItems()` there. The extraction keeps
 lets ceilings go down and tells oversized files to extract helpers). The sidebar
 re-exports both names. The formerly exported `DESKTOP_DEFAULT_FOOTER_ITEMS` had
 no consumer and is not part of the package's public `exports`, so it was removed
-(§11); the re-export surface is the two remaining names. The desktop-shell rule
-lives inside `resolveDefaultFooterItems()` rather than in a separate constant.
+(§11); the re-export surface is the two remaining value names plus the
+`WebShellSidebarFooterItem` type (§19). The desktop-shell rule lives inside
+`resolveDefaultFooterItems()` rather than in a separate constant.
 
-`resolveDefaultFooterItems()` filters its supplied default list: the standalone
-shell and a directly mounted sidebar supply the full list, while embedded `App`
-normalization supplies only `['collapse']`. In either case the desktop shell
-loses both bridges (even when `window.showDirectoryPicker` is present), mobile
-loses Local files unless `typeof window.showDirectoryPicker === 'function'` or
-the origin is insecure (`window.isSecureContext === false`), and non-macOS
-platforms lose Use this computer. Filtering never adds entries to the smaller
-embedded default.
+`resolveDefaultFooterItems()` filters its supplied default list, which the
+standalone shell and a directly mounted sidebar both supply in full. The desktop
+shell loses both bridges (even when `window.showDirectoryPicker` is present),
+mobile loses Local files unless
+`typeof window.showDirectoryPicker === 'function'` or the origin is insecure
+(`window.isSecureContext === false`), and non-macOS platforms lose Use this
+computer.
+
+Embedded `App` normalization is deliberately **not** a caller: it keeps its
+fixed `['collapse']` safety net (§19). Every predicate in the resolver keys on
+`localFiles` or `desktopRelay`, so passing `['collapse']` could never change the
+argument — it would only add five environment reads and a fresh array at a site
+that must stay fixed. Filtering never adds entries to a smaller list either.
 
 The two mobile exceptions keep working paths reachable. The picker exception
 preserves directory access on browsers such as Chrome for Android 132+ on a
@@ -148,8 +154,10 @@ keeps callers that never set the flag (jsdom, SSR) on the secure-origin
 behaviour. Non-Chromium desktop browsers are untouched by either exception.
 
 An explicit `footer.items` from a host bypasses this resolver and still wins,
-exactly as today. `footerDefaults.ts` imports the footer-item type from the
-sidebar as a type-only import, so there is no runtime import cycle.
+exactly as today. `WebShellSidebarFooterItem` is defined in `footerDefaults.ts`
+and re-exported from `WebShellSidebar.tsx` (§19), so the dependency runs strictly
+component → helper and the module graph has no cycle at all — not even a
+type-only back-edge that the first value import would turn into a real one.
 
 ### 4.3 Managed local files keep capability gating
 
@@ -216,7 +224,8 @@ render-time reads.
 - `packages/web-shell/client/components/sidebar/footerDefaults.ts` (new)
 - `packages/web-shell/client/components/sidebar/WebShellSidebar.tsx`
 - `packages/web-shell/client/main.tsx`
-- `packages/web-shell/client/App.tsx` (embedded normalization)
+- `packages/web-shell/client/App.tsx` — no longer changed: §19 restored its
+  embedded `['collapse']` literal, so the file is byte-identical to main
 - `packages/web-shell/client/components/ManagedLocalFilesControl.tsx`
 - `packages/web-shell/client/components/DesktopRelayControl.tsx`
 - `packages/web-shell/client/components/LocalFilesControl.tsx`
@@ -777,3 +786,108 @@ tooltip `Local files — Unavailable here`. Physical iOS/iPadOS/macOS/Windows/An
 checks remain manual, and Linux Playwright WebKit is not iOS Safari. R1-1 / R6-1's
 disclosed anonymous-ARM conservative boundary (§10) remains unchanged and open
 for human maintainer sign-off.
+
+## 19. Follow-up: maintainer review — drop the vacuous embedded resolver call, invert the type back-edge, remove a subset test
+
+Maintainer review (`yiliang114`, review `6320051543`) confirmed the platform
+gating, the relay's no-probe behaviour and the five-locale copy, and raised one
+blocking plus two non-blocking items. All three are addressed here.
+
+**P1 (blocking) — the size ratchet.** A main merge landed `App.tsx` on its
+ceiling, so this PR's own `+9/-1` hunk pushed it over: measured 31372 lines
+against the 31354 ceiling at head `9516fb9999a9` (the reviewer measured 31362 at
+`323dca3b`; both are the same `+8` net over their respective bases). Reproduced
+locally with `node scripts/ts-file-size-ratchet.mjs`.
+
+The fix is the reviewer's, and it is a simplification rather than a workaround:
+`resolveDefaultFooterItems(['collapse'])` **can never change its argument**.
+Every predicate in the resolver keys on `localFiles` or `desktopRelay`
+(`footerDefaults.ts`), so for `['collapse']` all three are vacuous — the call
+only performed five environment reads and allocated a fresh array at a site
+whose whole purpose is to stay fixed. `App.tsx` therefore keeps the base literal
+`options.footer?.items ?? ['collapse']` and drops the import. The file is now
+**byte-identical to main** and leaves this PR's changed-file set entirely
+(24 files, down from 25).
+
+`App.custom-sidebar.test.tsx` flips its assertion from
+`toHaveBeenCalledWith(['collapse'])` to `not.toHaveBeenCalled()`, which pins the
+stronger contract: embedded normalization never consults the platform resolver
+at all. The three explicit-precedence cases keep their `not.toHaveBeenCalled()`
+assertions and their rendered-button checks.
+
+**Non-blocking 1 — module-graph back-edge.** `WebShellSidebarFooterItem` is now
+defined in `footerDefaults.ts` and re-exported from `WebShellSidebar.tsx`, so the
+dependency runs strictly component → helper. Previously the helper imported the
+type back from the 11k-line component; that was runtime-safe only because
+`import type` is erased, and the first value import would have made the cycle
+real. The public surface is unchanged: `index.tsx` and the footer test both
+import the type from `WebShellSidebar`, which now re-exports it. A new guard in
+`WebShellSidebar.local-files-footer.test.tsx` reads the helper's source and
+asserts no `import`/`export` statement references `./WebShellSidebar`; it
+ignores comment lines so a commented-out import cannot satisfy it.
+
+**Non-blocking 2 — subset test.** `platform.test.ts`'s
+`keeps ambiguous ARM touch input in the Local files defaults` was a strict
+subset of `does not classify ambiguous ARM touch input as desktop macOS`
+directly below it (same fixture, same two assertions, the latter adds
+`isDesktopMacPlatform()`), and it sat in the `isDesktopMacPlatform` describe
+without asserting that function. Deleted; the ARM heuristic mutation is still
+killed by the surviving sibling.
+
+Reconciled with `origin/main` `5a176891176e` (clean merge, no conflicts), which
+also carries the upstream fixes for the two build breaks that had blocked earlier
+rounds (`sessionStatsCache` in `acp-bridge`, `errorMessage` in
+`cli/src/serve/routes/session.ts`).
+
+Verification at this head: **14 suites, 533/533** — the 11 PR-affected suites
+total **505** (platform 54, i18n 142, main 34, App.custom-sidebar 18,
+DesktopRelayPanel 32, LocalFilesControl 61, LocalFilesPanel 77,
+ManagedLocalFilesControl 9, WebShellSidebar.local-files-footer 21, capabilities 6,
+build-artifact 51), plus the three `#20227` sidebar-core suites as a cross-check
+(SidebarFooter 7, parity 14, ManagedStandaloneSidebar 7 = 28). Full workspace
+`npm run build` (`0`) and `npm run typecheck` (`0`); Oxlint / ESLint 22 files 0/0;
+Prettier clean; `ts-file-size-ratchet` **passes**; `check-test-file-size` 0 RED
+(one non-blocking advisory). The exported document renderer measures **2,196,549
+bytes**, now below the 2,196,802 warning threshold as well as the ceiling.
+
+**7/7 mutations behaved as expected**, each with a named witness:
+re-introducing the vacuous resolver call kills both embedded safety-net cases
+(`N1`); re-introducing the type back-edge kills the new direction guard (`N2`);
+a _commented-out_ back-edge leaves it green (`N3`); the ARM heuristic is still
+killed after the subset test's removal (`N4`); and the three existing footer pins
+— insecure exception, `=== false` form, picker gate — still die (`N5`–`N7`).
+
+**Adversarial audit then found a defect in that new guard itself.** Its first
+version scanned line-anchored `import`/`export` statements, so a multi-line
+back-edge — `import type {\n  X,\n} from './WebShellSidebar'`, which is exactly
+what Prettier emits for a long type import — put the specifier on a line that
+does not start with `import` and **evaded the check**. Measured with a read-only
+probe before touching the tree: single-line caught, multi-line import missed,
+multi-line re-export missed. The guard now strips block and line comments and
+asserts the specifier is absent from the remaining code, which is both simpler
+and strictly stronger. Five forms re-verified, **5/5 as expected**: single-line
+(`G1`), multi-line import (`G2`) and multi-line re-export (`G3`) all kill it;
+line-commented (`G4`) and block-commented (`G5`) back-edges correctly leave it
+green. Total for the round: **12 mutation runs, all as expected**.
+
+Real-browser A/B against merge-base `5a176891176e` passes zero failures on both
+engines: real Chromium **46 observations / 406 checks** and container
+`hooks19964-wk:r6` real Playwright WebKit **32 observations / 294 checks**, both
+on the exact `packages/web-shell` code diff sha256
+`b181f0fc82a5bd88cd68037e0dcb476387ce395fe3e63755646f1fc04b6eaf5c` that the commit
+carries (only this design record was edited after the runs). Both engines still
+render the standalone default-footer plain-HTTP mobile panel with the
+`Chrome 132+ on Android` and `iOS browsers do not support directory access`
+guidance, 0 SSH buttons and tooltip `Local files — Unavailable here`.
+
+**The harness needed one adaptation, and the first run's red was not a PR
+regression.** Main moved the phone rail's footer into the _Main navigation_
+drawer (`data-web-shell-navigation-trigger`), so the harness's old "More" path
+found no footer at all on mobile. The negative control settled the attribution
+before any code was touched: the failures were confined to the five mobile
+standalone cells, appeared on **both arms**, and were _more_ numerous on base
+(Chromium base 25 / head 15; WebKit base 14 / head 10) — a PR regression cannot
+make the base arm fail harder. A DOM dump confirmed the drawer renders
+`_railLayout_` with no `[data-web-shell-sidebar-footer]` until the navigation
+drawer opens. The harness now clicks the navigation trigger on phone layouts;
+after that both engines are fully green.
