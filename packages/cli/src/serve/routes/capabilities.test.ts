@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import express from 'express';
@@ -938,6 +939,75 @@ describe('GET /capabilities caching and ETag / 304', () => {
       expect(globalLayersCapture.calls).toBe(3);
     } finally {
       globalLayersCapture.failures = 0;
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('retries capture-returned global errors instead of caching that snapshot', () => {
+    const tmp = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qws-collab-capture-errors-'),
+    );
+    const home = path.join(tmp, 'home');
+    const workspace = path.join(tmp, 'workspace');
+    const userSettingsFile = path.join(home, 'settings.json');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      userSettingsFile,
+      JSON.stringify({
+        $version: SETTINGS_VERSION,
+        experimental: { agentCollaboration: true },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(home, 'trustedFolders.json'),
+      JSON.stringify({ [workspace]: 'TRUST_FOLDER' }),
+    );
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    let userReads = 0;
+    const actualReadFileSync = fs.readFileSync;
+    const readFileSpy = vi
+      .spyOn(fs, 'readFileSync')
+      .mockImplementation((target, options) => {
+        if (String(target) === userSettingsFile) {
+          userReads += 1;
+          // Operator preflight reads this file before the global layer capture.
+          if (userReads === 2) {
+            throw Object.assign(
+              new Error('transient second global read failure'),
+              { code: 'EIO' },
+            );
+          }
+        }
+        return actualReadFileSync(target, options);
+      });
+    // Named builtin-FS imports observe the module-object change after sync.
+    syncBuiltinESMExports();
+    try {
+      const readCollab = createAgentCollaborationSettingsReader();
+      globalLayersCapture.calls = 0;
+      globalLayersCapture.snapshots.length = 0;
+      const first = readCollab(workspace);
+      expect(globalLayersCapture.snapshots.at(-1)).toMatchObject({
+        errors: [{ message: 'transient second global read failure' }],
+      });
+      expect(first).toBe(false);
+      expect(globalLayersCapture.calls).toBe(1);
+      expect(userReads).toBe(2);
+
+      expect(readCollab(workspace)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(2);
+      expect(readCollab(workspace)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(2);
+    } finally {
+      readFileSpy.mockRestore();
+      syncBuiltinESMExports();
       if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = prevQwenHome;
       resetHomeEnvBootstrapForTesting();

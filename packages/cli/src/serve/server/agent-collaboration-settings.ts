@@ -160,7 +160,12 @@ export function createAgentCollaborationSettingsReader(
               cachedGlobal = undefined;
               throw error;
             }
-            cachedGlobal = { fingerprint: globalFp, snapshot: freshGlobal };
+            if (freshGlobal.errors.length === 0) {
+              cachedGlobal = {
+                fingerprint: globalFp,
+                snapshot: freshGlobal,
+              };
+            }
             globalLayersSnapshot = freshGlobal;
           }
         }

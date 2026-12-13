@@ -520,6 +520,54 @@ describe('createSharedSessionReaper', () => {
     }
   });
 
+  it('restores the nominal interval after rescaling to a shorter remaining delay', async () => {
+    vi.useFakeTimers();
+    const intervals: number[] = [];
+    const realSetInterval = globalThis.setInterval;
+    const intervalsSpy = vi
+      .spyOn(globalThis, 'setInterval')
+      .mockImplementation(((fn: () => void, ms?: number) => {
+        intervals.push(ms!);
+        return realSetInterval(fn, ms);
+      }) as typeof setInterval);
+    const reaper = createSharedSessionReaper({ writeLine: () => {} });
+    const fastActive = true;
+    const slowReap = vi.fn();
+    const fast: SessionReaperParticipant = {
+      intervalMs: 1_000,
+      idleTimeoutMs: 1_000,
+      hasSessions: () => fastActive,
+      reap: vi.fn(),
+    };
+    const slow: SessionReaperParticipant = {
+      intervalMs: 60_000,
+      idleTimeoutMs: 1_000,
+      hasSessions: () => true,
+      reap: slowReap,
+    };
+    try {
+      reaper.register(fast);
+      reaper.register(slow);
+      reaper.notifyActive(fast);
+      reaper.notifyActive(slow);
+      await vi.advanceTimersByTimeAsync(59_000);
+      reaper.notifyIdle(fast);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(slowReap).toHaveBeenCalledTimes(1);
+      expect(reaper.timerActive).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(slowReap).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(slowReap).toHaveBeenCalledTimes(2);
+      expect(intervals.at(-1)).toBe(60_000);
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      reaper.dispose();
+      intervalsSpy.mockRestore();
+    }
+  });
+
   it.each([Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])(
     'rejects an invalid reaper interval without arming a timer: %s',
     (intervalMs) => {

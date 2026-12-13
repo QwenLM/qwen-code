@@ -690,7 +690,28 @@ answer (or false) without caching the fallback as a valid answer. Each later
 pass still re-stats the global layers; a repaired workspace file is read again,
 and a genuine global capture failure is retried rather than frozen into the
 cache. Regression coverage includes consecutive malformed workspaces, a
-repaired workspace, and a global capture failure followed by recovery.
+repaired workspace, and a global capture failure followed by recovery. A capture
+can instead return a snapshot carrying `errors`, so the normal `loadSettings()`
+processing throws without `readGlobalSettingsLayersSnapshot()` throwing
+itself. Such a snapshot still reaches the default loader for that attempt, but
+is not published to the shared cache: the next call recaptures even when the
+stat fingerprint is unchanged, and only a later error-free snapshot is cached.
+The focused regression makes operator preflight read the user file once,
+injects a one-time EIO into the subsequent global-layer read, verifies the
+error actually reaches the snapshot, then observes both recovery on the next
+call and a valid cache hit after that.
+
+For heterogeneous intervals supported by the exported reaper API, it records
+the current actual timer delay separately from the minimum nominal interval.
+When preserving a slower participant's elapsed wait requires a shorter timer,
+its first firing restores the proper nominal period rather than leaving the
+shorter delay permanently armed for the surviving participant, still with one
+timer. The regression keeps that slower participant active past its first reap
+and checks the following full interval: the former implementation reaped 60
+times where it should reap once, while the repair restores the expected next
+cycle. Default daemon wiring still gives every bridge the same reaper interval;
+this is neither a claim that the default daemon was already seeing the mixed
+period nor evidence about native asynchronous latency or wall-clock speedup.
 
 A scoped before/after comparison used the preceding PR head (`2ff0afa81690`)
 versus this repair. The daemon was warmed with 23 valid trusted workspaces;

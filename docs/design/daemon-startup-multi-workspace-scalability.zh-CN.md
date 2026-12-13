@@ -316,7 +316,21 @@ workspace settings 文件损坏或暂时不可读时，只清理该工作区的 
 （或 false），但不把 fallback 当成有效答案缓存。后续每一轮仍重新检查
 全局文件的 stat；workspace 文件修复后会立即重读，真正的全局 capture
 失败会重试，而不会冻结进缓存。回归覆盖包括连续坏工作区、修复后的工作区，
-以及全局 capture 失败后的恢复。
+以及全局 capture 失败后的恢复。`readGlobalSettingsLayersSnapshot()` 也可能正常
+返回一个带 `errors` 的快照，让默认 `loadSettings()` 抛出原配置错误，而不是
+capture 自身直接抛出。这类快照仍交给默认 loader 处理本次读取，却不发布到共享
+缓存，因此下一次调用即使 stat 指纹不变也会重新 capture；恢复成功后再次命中的
+只有新捕获的无错快照。新任回归让 operator reusable preflight 的首次读取成功，
+第二次实际全局层读取只注入一次 EIO，先核实错误确实进入快照，再核实下一次调用
+恢复而不缓存旧错误，最后核实后续有效缓存命中。
+
+对于导出接口允许的异构 interval，共享 reaper 同时记录最小名义周期与当前 timer
+实际 delay。若因保留较慢参与者已经等待的时间而提前预约一次短周期，首次触发后
+会把实际周期恢复为最小名义周期，而不是把短 delay 永久留给幸存 participant；仍然
+只有一个 timer。回归保留较慢 participant 在首次回收后继续注册，覆盖下一次完整
+周期：旧实现复现了 60 次（应为 1 次），新实现按预期再次回收。默认 daemon 仍给各
+bridge 同一个 session reaper interval，因此这不是对默认 daemon 已发生该异构周期
+问题的声称，也不是原生异步时序或墙钟受益承诺。
 
 专项前后对照取 PR 的前一个 head（`2ff0afa81690`）与本修复。先用 23 个
 有效且 trusted 的工作区预热 daemon，再把其中三个 workspace settings 文件
