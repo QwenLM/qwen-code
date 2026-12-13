@@ -469,6 +469,40 @@ fn two() {}`;
     ]);
   });
 
+  it('does not duplicate a module binding for a body-bearing sibling', () => {
+    const baseline = [
+      'mod a {',
+      ' #[cfg(unix)] fn get() -> u8 { 1 }',
+      '}',
+      'trait B {',
+      ' #[cfg(windows)]',
+      ' fn get(&self) -> u8;',
+      '}',
+    ].join('\n');
+    const changed = [
+      'mod a {',
+      ' #[cfg(windows)] fn get() -> u8 { 1 }',
+      '}',
+      'trait B {',
+      ' #[cfg(unix)]',
+      ' fn get(&self) -> u8;',
+      '}',
+    ].join('\n');
+    const result = audit({
+      monolithLines: baseline.split('\n'),
+      moduleMap: new Map([['lib.rs', changed.split('\n')]]),
+      monolithModuleMap: new Map([['lib.rs', baseline.split('\n')]]),
+      stats: {},
+    });
+    const bindings = result.filter((finding) =>
+      finding.startsWith('attribute-stack:'),
+    );
+    expect(bindings).toEqual([
+      'attribute-stack: fn get @ lib.rs:2 binds the attributes to a different source module',
+      'attribute-stack: fn get @ lib.rs:6 binds the attributes to a different source module',
+    ]);
+  });
+
   it('keeps four-slash comments out of the documentation stack', () => {
     const baseline = '//// Alpha\nfn one() {}\n//// Beta\nfn two() {}';
     const changed = '//// Beta\nfn one() {}\n//// Alpha\nfn two() {}';

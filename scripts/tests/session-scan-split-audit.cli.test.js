@@ -483,6 +483,72 @@ describe('session-scan split audit CLI', () => {
     }
   });
 
+  it('keeps enclosing-module identity for order-preserving declaration moves', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-move-'));
+    const baseline = path.join(root, 'baseline');
+    const crate = path.join(root, 'crate');
+    const emptyRoot = path.join(root, 'empty');
+    fs.mkdirSync(baseline, { recursive: true });
+    fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+    fs.mkdirSync(emptyRoot, { recursive: true });
+    const declarations = [
+      ['const', 'const N: u32 = 7;'],
+      ['static', 'static N: u32 = 7;'],
+      ['type', 'type N = u8;'],
+      ['trait', 'trait T { fn f(&self); }'],
+      ['module', 'mod inner {}'],
+      ['impl', 'impl Row { fn a(&self) {} }'],
+      ['struct', 'struct Row { a: u32 }'],
+      ['enum', 'enum E { A }'],
+      ['union', 'union U { a: u32 }'],
+      ['fn', 'fn file_stamp() -> u32 { 1 }'],
+    ];
+    const run = () => {
+      const output = [];
+      const code = runCli(
+        ['--monolith-dir', baseline, '--crate-dir', crate, '--json'],
+        {
+          root: emptyRoot,
+          stdout: (line) => output.push(line),
+          stderr: () => {},
+        },
+      );
+      return { code, report: JSON.parse(output.join('\n')) };
+    };
+    try {
+      for (const [label, declaration] of declarations) {
+        const inside = [
+          'mod a {',
+          '  fn member() {}',
+          '  #[cfg(unix)]',
+          `  ${declaration}`,
+          '}',
+        ].join('\n');
+        const outside = [
+          'mod a {',
+          '  fn member() {}',
+          '}',
+          '#[cfg(unix)]',
+          declaration,
+        ].join('\n');
+        fs.writeFileSync(path.join(baseline, 'lib.rs'), inside);
+        fs.writeFileSync(path.join(crate, 'src', 'lib.rs'), inside);
+        expect(run().report.findings, label).toEqual([]);
+        fs.writeFileSync(path.join(crate, 'src', 'lib.rs'), outside);
+        const moved = run();
+        expect(moved.code, label).toBe(1);
+        expect(
+          moved.report.findings.some(
+            (finding) => finding.kind === 'attribute-stack',
+          ),
+          label,
+        ).toBe(true);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('fails closed when --monolith-dir or --crate-dir/src has no .rs files', () => {
     const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
     const opts = { cwd: repoRoot, encoding: 'utf8' };

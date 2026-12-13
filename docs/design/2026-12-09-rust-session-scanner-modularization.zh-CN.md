@@ -122,15 +122,15 @@
 
 ## 最新词法作用域跟进
 
-最新的独立审计跟进保留嵌套模块的有序 enclosing chain，覆盖无函数体的 trait 声明与待决函数属性，并防止文档属性豁免连带豁免单函数 scope 变更。outer 块文档与 inner 模块文档现在按 owner/ordinal 建立索引，不再作为无分类注释忽略。带属性的 import 同时保留 gate 与 canonical target；换行 mutable static 保留完整名字；条目标识使用 Unicode `ID_Start`/`ID_Continue`，不会在第一个非 ASCII 字符处静默截断。找不到可分类声明边界的折行 `impl` 头部产生命名的 unsupported-input 错误，而不是解引用空值或产生空的 item 索引。明确枚举的八套 session-scan 脚本通过 **135** 项测试；四个既有 scope/alias 变异和八个新增 scope/文档/标识变异均在真实执行入口失败。
+最新的独立审计跟进保留嵌套模块的有序 enclosing chain，覆盖无函数体的 trait 声明与待决函数属性，并防止文档属性豁免连带豁免单函数 scope 变更。outer 块文档与 inner 模块文档现在按 owner/ordinal 建立索引，不再作为无分类注释忽略。带属性的 import 同时保留 gate 与 canonical target；换行 mutable static 保留完整名字；条目标识使用 Unicode `ID_Start`/`ID_Continue`，不会在第一个非 ASCII 字符处静默截断。找不到可分类声明边界的折行 `impl` 头部产生命名的 unsupported-input 错误，而不是解引用空值或产生空的 item 索引。明确枚举的八套 session-scan 脚本通过 **137** 项测试；四个既有 scope/alias 变异和八个新增 scope/文档/标识变异均在真实执行入口失败。
 
 这仍是轻量词法审计，不声称支持全部 Rust 语法。不支持的文档位置与折行 impl 声明会产生明确诊断。这些审计脚本变化不依赖新的 native 或 worker 行为：本次跟进没有改动 native `.rs` 或 vendored helper。
 
-后续边界回归将 Unicode 声明扩展到 field、variant 与待决函数，以及 macro path 和 alias。普通注释前缀后的文档也能正确归属；字符串字面量（包括多行 raw string）不再进入 canonical import 发现。相同八套脚本通过 **135** 项测试；四个定向变异分别复现 Unicode field/variant 丢失、pending 名字分裂、前缀文档丢失和虚构字符串 import。
+后续边界回归将 Unicode 声明扩展到 field、variant 与待决函数，以及 macro path 和 alias。普通注释前缀后的文档也能正确归属；字符串字面量（包括多行 raw string）不再进入 canonical import 发现。相同八套脚本通过 **137** 项测试；四个定向变异分别复现 Unicode field/variant 丢失、pending 名字分裂、前缀文档丢失和虚构字符串 import。
 
-最新归属回归在每个 `(file, scope, key)` 所有者内为同名声明分配稳定的兄弟出现序号。这既覆盖两个 inline module 中重复的 `const`、`static`、`trait`、`mod` 与 `impl` 声明，也覆盖同一 enclosing scope 内的同名 struct；这些声明之间的 `#[cfg]` 门互换不再坍缩为 crate 级多重集而得到假绿。块 inner 文档按每个源码行登记一次，不再按每个字符登记。无正文的外部函数、四斜线普通注释以及嵌套 const-expression opener 的失败关闭检查现在都有直接回归。此前重复的 `////` masking 规则已删除，`items()` 是唯一负责把这类普通注释排除出文档栈的判定者。
+最新归属回归将每个声明的外层 `moduleScope` 与其 `impl`/`trait` 成员 scope 分开记录，再在 `(file, moduleScope, key)` 所有者内为同名声明分配稳定的兄弟出现序号。该所有者覆盖标量与容器声明，因此将模块最后一个成员移到模块外，不能再冒充分内容不变、仅行序保持的正常搬迁。这既覆盖两个 inline module 中重复的 `const`、`static`、`trait`、`mod` 与 `impl` 声明，也覆盖同一 enclosing scope 内的同名 struct；这些声明之间的 `#[cfg]` 门互换不再坍缩为 crate 级多重集而得到假绿。块 inner 文档按每个源码行登记一次，不再按每个字符登记。无正文的外部函数、四斜线普通注释以及嵌套 const-expression opener 的失败关闭检查现在都有直接回归。此前重复的 `////` masking 规则已删除，`items()` 是唯一负责把这类普通注释排除出文档栈的判定者。
 
-`--monolith <rev>` 正向对照的输入仍是一条拼接的单体源码流，而不是逐文件基线，因此单凭这一项不能证明现代多文件 crate 中所有同名声明的模块归属。对上游模块化源码树，必须配套运行上文 merge-forward 的 `--monolith-dir <origin/main .../src>` 反向对照。随仓反向对照直接绑定文件、enclosing scope 与出现序号。明确枚举的八套 session-scan 脚本通过 **135** 项测试；真实 crate 反向对照为零发现，全部七条限定豁免都得到消费。
+`--monolith <rev>` 正向对照的输入仍是一条拼接的单体源码流，而不是逐文件基线，因此单凭这一项不能证明现代多文件 crate 中所有同名声明的模块归属。对上游模块化源码树，必须配套运行上文 merge-forward 的 `--monolith-dir <origin/main .../src>` 反向对照。随仓反向对照直接绑定文件、enclosing scope 与出现序号。明确枚举的八套 session-scan 脚本通过 **137** 项测试；真实 crate 反向对照为零发现，全部七条限定豁免都得到消费。
 
 ## 后续工作
 

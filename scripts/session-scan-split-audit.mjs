@@ -642,8 +642,13 @@ function items(lines) {
       indent,
       ...extra,
     };
-    if (entry.scope === undefined && /^(?:fn|use|field|variant) /.test(key))
-      entry.scope = enclosingScope(line);
+    const moduleScope = enclosingScope(line);
+    entry.moduleScope = moduleScope;
+    if (
+      entry.scope === undefined &&
+      /^(?:struct|enum|union|fn|use|field|variant) /.test(key)
+    )
+      entry.scope = moduleScope;
     arr.push(entry);
     if (entry.end !== undefined && typeof entry.scope === 'string')
       scopeEntries.push(entry);
@@ -1527,15 +1532,16 @@ function sourceNamespaces(files) {
       for (const entry of entries) {
         // Repeat declarations need a stable sibling index, not a shared
         // nullable item ordinal, even within one file and enclosing scope.
-        const owner = JSON.stringify([file, entry.scope ?? '', key]);
+        const moduleScope = entry.moduleScope ?? entry.scope ?? '';
+        const owner = JSON.stringify([file, moduleScope, key]);
         const ordinal = ordinals.get(owner) ?? 0;
         ordinals.set(owner, ordinal + 1);
         const attributes = entry.attrs.slice().sort().join('|');
         list.push({
           file,
           line: entry.sourceLine ?? entry.line,
-          position: JSON.stringify([file, entry.scope ?? '', ordinal]),
-          binding: JSON.stringify([entry.scope ?? '', ordinal]),
+          position: JSON.stringify([file, moduleScope, ordinal]),
+          binding: JSON.stringify([moduleScope, ordinal]),
           attributes,
         });
       }
@@ -1741,6 +1747,7 @@ export function audit({
     let bindingUp = entries;
     let bindingMine = mine;
     if (key.startsWith('fn ')) {
+      bindingUp = entries.filter((entry) => !entry.hasBody);
       bindingMine = mine.filter(
         (entry) =>
           !ourItemIndexes
