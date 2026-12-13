@@ -1057,9 +1057,14 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   // Live chat cannot load remote images directly: the shell CSP is
   // `img-src 'self' data: blob:`. Relay them through the daemon's
   // authenticated same-origin /image-proxy instead of contacting the host.
-  const proxied = !documentMode && !localPath && !!src && /^https?:/i.test(src);
+  const trimmedSrc = src?.trim();
+  const proxied =
+    !documentMode &&
+    !localPath &&
+    !!trimmedSrc &&
+    /^https?:\/\//i.test(trimmedSrc);
   const safeSrc = proxied
-    ? `/image-proxy?url=${encodeURIComponent(src)}`
+    ? `/image-proxy?url=${encodeURIComponent(trimmedSrc)}`
     : !localPath && isSafeImageSrc(src, documentMode)
       ? src
       : undefined;

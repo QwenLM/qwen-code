@@ -5,10 +5,12 @@
  */
 
 import { lookup } from 'node:dns/promises';
-import type { LookupOptions } from 'node:dns';
 import type { Application, Request, Response } from 'express';
 import { isIP } from 'node:net';
-import { extractMappedIPv4 } from '@qwen-code/qwen-code-core/hooks/ssrfGuard.js';
+import {
+  expandIPv6Groups,
+  extractMappedIPv4,
+} from '@qwen-code/qwen-code-core/hooks/ssrfGuard.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('IMAGE_PROXY');
@@ -45,24 +47,81 @@ function isPrivateAddress(address: string): boolean {
   }
   if (kind === 6) {
     const lower = address.toLowerCase();
-    if (lower === '::' || lower === '::1') return true;
     const mappedV4 = extractMappedIPv4(lower);
     if (mappedV4 !== null) return isPrivateAddress(mappedV4);
-    // Well-known NAT64 prefix (RFC 6052): a synthesizing gateway can reach
-    // private IPv4 through it, so refuse the literal outright. 6to4/Teredo are
-    // left out: they have no default routes on macOS/Linux.
-    if (lower.startsWith('64:ff9b:')) return true;
-    return (
-      lower.startsWith('fc') ||
-      lower.startsWith('fd') ||
-      lower.startsWith('fe8') ||
-      lower.startsWith('fe9') ||
-      lower.startsWith('fea') ||
-      lower.startsWith('feb') ||
-      lower.startsWith('ff')
-    );
+    const groups = expandIPv6Groups(lower);
+    if (!groups) return true;
+    const g0 = groups[0]!;
+    const g1 = groups[1]!;
+    const g2 = groups[2]!;
+    // Allow only Global Unicast (2000::/3). This rejects ::/96 (unspecified,
+    // loopback, deprecated IPv4-compatible), NAT64 (64:ff9b::/96 &
+    // 64:ff9b:1::/48), discard (100::/64), ULA (fc00::/7), link-local
+    // (fe80::/10), site-local (fec0::/10), and multicast (ff00::/8) numerically.
+    if ((g0 & 0xe000) !== 0x2000) return true;
+    // Exclude IPv4-embedding tunnels and reserved/documentation ranges inside
+    // 2000::/3: 6to4 (2002::/16), Teredo (2001::/32 — numeric so WHATWG's
+    // `2001::` canonicalization cannot slip past), benchmarking (2001:2::/48),
+    // ORCHID (2001:10::/28 & 2001:20::/28), and documentation (2001:db8::/32).
+    if (g0 === 0x2002) return true;
+    if (g0 === 0x2001) {
+      if (g1 === 0x0000) return true;
+      if (g1 === 0x0002 && g2 === 0x0000) return true;
+      if (g1 >= 0x0010 && g1 <= 0x002f) return true;
+      if (g1 === 0x0db8) return true;
+    }
+    return false;
   }
   return true;
+}
+
+// node:dns/promises.lookup ignores AbortSignal on Node 22, so race it against
+// the request signal to bound request latency to the deadline. The underlying
+// libuv getaddrinfo call itself cannot be cancelled once started.
+function lookupWithSignal(
+  host: string,
+  signal: AbortSignal,
+): Promise<Array<{ address: string; family: number }>> {
+  const makeAbortError = () =>
+    Object.assign(new Error('dns lookup aborted'), { name: 'AbortError' });
+  if (signal.aborted) return Promise.reject(makeAbortError());
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(makeAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    lookup(host, { all: true, verbatim: true }).then(
+      (records) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(records);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function redactUrlForLog(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.username || parsed.password) {
+      parsed.username = parsed.username ? '***' : '';
+      parsed.password = parsed.password ? '***' : '';
+      return parsed.toString();
+    }
+    return raw;
+  } catch {
+    return raw.replace(/(\/\/)[^/@\s]+@/, '$1***@');
+  }
 }
 
 async function assertPublicTarget(
@@ -81,16 +140,7 @@ async function assertPublicTarget(
     if (isPrivateAddress(host)) throw new Error('private address');
     return;
   }
-  // The signal bounds DNS too: a blackholing resolver must not stall the
-  // request past the advertised deadline or hold a threadpool slot forever.
-  // Runtime dns.lookup honors AbortSignal; the bundled LookupOptions type
-  // predates it, so widen the options locally.
-  const options: LookupOptions & { all: true; signal: AbortSignal } = {
-    all: true,
-    verbatim: true,
-    signal,
-  };
-  const records = await lookup(host, options);
+  const records = await lookupWithSignal(host, signal);
   if (records.length === 0) throw new Error('unresolvable host');
   for (const { address } of records) {
     if (isPrivateAddress(address)) throw new Error('private address');
@@ -107,10 +157,11 @@ async function assertPublicTarget(
  * bearer policy (loopback without a configured token is locally trusted).
  * SSRF guards: http/https on port 80/443 only, no credentials, every resolved
  * address (and every redirect hop) must be public — IPv4-mapped IPv6 expanded
- * via core ssrfGuard, well-known NAT64 refused — image content types only
- * (SVG excluded), a byte cap (declared and streamed) and a deadline that also
- * bounds DNS. Cross-site fetch metadata is refused; a client disconnect aborts
- * the upstream pull and backpressure is honored.
+ * via core ssrfGuard, IPv6 restricted to public Global Unicast `2000::/3`
+ * excluding 6to4/Teredo/reserved ranges — image content types only (SVG
+ * excluded), a byte cap (declared and streamed) and a deadline raced against
+ * DNS lookup as well as fetch. Cross-site fetch metadata is refused; a client
+ * disconnect aborts the upstream pull and backpressure is honored.
  */
 export function registerImageProxyRoutes(
   app: Application,
@@ -121,14 +172,15 @@ export function registerImageProxyRoutes(
   app.get('/image-proxy', async (req: Request, res: Response) => {
     // A drive-by page can embed <img src=daemon/image-proxy>; image loads carry
     // no Origin, so the origin wall does not apply. Fetch metadata does.
-    if (req.get('sec-fetch-site') === 'cross-site') {
+    if (req.get('sec-fetch-site')?.trim().toLowerCase() === 'cross-site') {
       res.status(403).json({ error: 'cross-site request refused' });
       return;
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     // Stop pulling upstream bytes once the browser cancels the load.
-    res.on('close', () => controller.abort());
+    const onClose = () => controller.abort();
+    res.on('close', onClose);
     try {
       const raw = typeof req.query['url'] === 'string' ? req.query['url'] : '';
       let target: URL;
@@ -137,7 +189,11 @@ export function registerImageProxyRoutes(
         await assertPublicTarget(target, controller.signal);
       } catch (error) {
         if (controller.signal.aborted) throw error;
-        debugLogger.debug('image-proxy rejected url:', raw, error);
+        debugLogger.debug(
+          'image-proxy rejected url:',
+          redactUrlForLog(raw),
+          error,
+        );
         if (res.destroyed) return;
         res.status(400).json({ error: 'invalid image url' });
         return;
@@ -152,7 +208,7 @@ export function registerImageProxyRoutes(
         });
         if (upstream.status >= 300 && upstream.status < 400) {
           const location = upstream.headers.get('location');
-          upstream.body?.cancel();
+          void upstream.body?.cancel().catch(() => {});
           if (!location || hop === MAX_REDIRECTS) {
             res.status(502).json({ error: 'too many redirects' });
             return;
@@ -164,7 +220,7 @@ export function registerImageProxyRoutes(
             if (controller.signal.aborted) throw error;
             debugLogger.debug(
               'image-proxy rejected redirect:',
-              location,
+              redactUrlForLog(current.toString()),
               error,
             );
             if (res.destroyed) return;
@@ -177,7 +233,7 @@ export function registerImageProxyRoutes(
       }
       if (!upstream || !upstream.ok) {
         debugLogger.debug('image-proxy upstream status:', upstream?.status);
-        upstream?.body?.cancel();
+        void upstream?.body?.cancel().catch(() => {});
         res.status(502).json({ error: 'upstream fetch failed' });
         return;
       }
@@ -186,14 +242,18 @@ export function registerImageProxyRoutes(
         .trim()
         .toLowerCase();
       if (!ALLOWED_IMAGE_TYPES.has(contentType)) {
-        upstream.body?.cancel();
+        void upstream.body?.cancel().catch(() => {});
         res.status(415).json({ error: 'not an image content type' });
         return;
       }
       const declared = Number(upstream.headers.get('content-length') ?? 0);
       if (declared > maxBytes) {
-        upstream.body?.cancel();
+        void upstream.body?.cancel().catch(() => {});
         res.status(413).json({ error: 'image too large' });
+        return;
+      }
+      if (res.destroyed || controller.signal.aborted) {
+        void upstream.body?.cancel().catch(() => {});
         return;
       }
       res.status(200);
@@ -213,18 +273,30 @@ export function registerImageProxyRoutes(
         sent += value.byteLength;
         if (sent > maxBytes) {
           debugLogger.debug('image-proxy stream cap exceeded:', sent);
-          reader.cancel();
+          void reader.cancel().catch(() => {});
           res.destroy();
           return;
         }
         if (!res.write(Buffer.from(value))) {
-          // Bound memory on a slow client; wake on drain or on disconnect.
+          // Bound memory on a slow client; wake on drain, disconnect, or deadline.
           await new Promise<void>((resolve) => {
-            res.once('drain', resolve);
-            res.once('close', resolve);
+            if (controller.signal.aborted) {
+              resolve();
+              return;
+            }
+            const onWake = () => {
+              res.off('drain', onWake);
+              res.off('close', onWake);
+              controller.signal.removeEventListener('abort', onWake);
+              resolve();
+            };
+            res.once('drain', onWake);
+            res.once('close', onWake);
+            controller.signal.addEventListener('abort', onWake, { once: true });
           });
           if (controller.signal.aborted) {
-            reader.cancel();
+            void reader.cancel().catch(() => {});
+            if (!res.destroyed) res.destroy();
             return;
           }
         }
@@ -239,6 +311,7 @@ export function registerImageProxyRoutes(
       else res.destroy();
     } finally {
       clearTimeout(timer);
+      res.off('close', onClose);
     }
   });
 }

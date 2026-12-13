@@ -4,19 +4,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { promises as fs } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { connect } from 'node:net';
 import { setTimeout as wait } from 'node:timers/promises';
-import { lookup } from 'node:dns/promises';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  resetDebugLoggingState,
+  setDebugLogSession,
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { registerImageProxyRoutes } from './image-proxy.js';
 
 vi.mock('node:dns/promises', () => ({
-  lookup: vi.fn(async (host: string, _opts?: object) =>
-    host === 'rebind.example'
-      ? [{ address: '10.0.0.5', family: 4 }]
-      : [{ address: '93.184.216.34', family: 4 }],
-  ),
+  lookup: vi.fn(async (host: string, _opts?: object) => {
+    if (host === 'rebind.example') {
+      return [{ address: '10.0.0.5', family: 4 }];
+    }
+    if (host === 'stall.example') {
+      // Mimics Node 22 dns.promises.lookup: ignores AbortSignal and resolves late.
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      return [{ address: '93.184.216.34', family: 4 }];
+    }
+    return [{ address: '93.184.216.34', family: 4 }];
+  }),
 }));
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -76,8 +87,17 @@ describe('GET /image-proxy', () => {
       'http://[::ffff:a9fe:a9fe]/latest/meta-data',
       'http://[::ffff:127.0.0.1]/x.png',
       'http://[0:0:0:0:0:ffff:7f00:1]/x.png',
-      // Well-known NAT64 can synthesize routes to private IPv4.
+      // Non-public and IPv4-embedding IPv6 ranges: NAT64 (well-known & local),
+      // 6to4, IPv4-compatible, Teredo (both canonicalized forms), site-local,
+      // documentation.
       'http://[64:ff9b::7f00:1]/x.png',
+      'http://[64:ff9b:1::7f00:1]/x.png',
+      'http://[2002:7f00:1::]/x.png',
+      'http://[::7f00:1]/x.png',
+      'http://[2001::1]/x.png',
+      'http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/x.png',
+      'http://[fec0::1]/x.png',
+      'http://[2001:db8::1]/x.png',
     ]) {
       const res = await get(url);
       expect(res.status).toBe(400);
@@ -144,16 +164,22 @@ describe('GET /image-proxy', () => {
     expect((await get('https://example.com/redir.png')).status).toBe(400);
   });
 
-  it('relays a public IPv4-mapped IPv6 target', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(PNG, {
-        status: 200,
-        headers: { 'content-type': 'image/png' },
-      }),
+  it('relays public IPv6 and public IPv4-mapped IPv6 targets', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(PNG, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
     );
-    const res = await get('https://[::ffff:808:808]/a.png');
-    expect(res.status).toBe(200);
-    expect(Buffer.from(await res.arrayBuffer())).toEqual(PNG);
+    for (const url of [
+      'https://[::ffff:808:808]/a.png',
+      'https://[2606:4700:4700::1111]/a.png',
+    ]) {
+      const res = await get(url);
+      expect(res.status).toBe(200);
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(PNG);
+    }
   });
 
   it('truncates a streamed body that exceeds the cap without content-length', async () => {
@@ -174,23 +200,36 @@ describe('GET /image-proxy', () => {
     ).rejects.toThrow();
   });
 
-  it('bounds a blackholing DNS resolver by the deadline', async () => {
-    // Real dns.lookup rejects on abort; the stall must honor the signal too.
-    vi.mocked(lookup).mockImplementationOnce(
-      (_host: string, opts?: { signal?: AbortSignal }) =>
-        new Promise((_resolve, reject) => {
-          opts?.signal?.addEventListener('abort', () =>
-            reject(new Error('aborted')),
-          );
-        }),
-    );
-    const started = Date.now();
-    const res = await get('https://stall.example/x.png');
-    expect(res.status).toBe(502);
-    expect(Date.now() - started).toBeLessThan(4000);
+  it('bounds a slow DNS resolver that ignores AbortSignal by the deadline', async () => {
+    // Node 22 dns.promises.lookup ignores AbortSignal; the mock mimics that
+    // contract by resolving after 1200ms regardless of any signal.
+    const shortApp = express();
+    registerImageProxyRoutes(shortApp, { maxBytes: 64, timeoutMs: 200 });
+    const shortServer = createServer(shortApp);
+    await new Promise<void>((ok) => shortServer.listen(0, '127.0.0.1', ok));
+    const addr = shortServer.address();
+    const shortPort = typeof addr === 'object' && addr ? addr.port : 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const started = Date.now();
+      const res = await clientFetch(
+        `http://127.0.0.1:${shortPort}/image-proxy?url=${encodeURIComponent('https://stall.example/x.png')}`,
+      );
+      expect(res.status).toBe(502);
+      expect(Date.now() - started).toBeLessThan(800);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((ok) => shortServer.close(() => ok()));
+    }
   });
 
   it('aborts a stalled upstream fetch at the deadline', async () => {
+    const shortApp = express();
+    registerImageProxyRoutes(shortApp, { maxBytes: 64, timeoutMs: 200 });
+    const shortServer = createServer(shortApp);
+    await new Promise<void>((ok) => shortServer.listen(0, '127.0.0.1', ok));
+    const addr = shortServer.address();
+    const shortPort = typeof addr === 'object' && addr ? addr.port : 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(
       (_url: unknown, init?: RequestInit) =>
         new Promise((_resolve, reject) => {
@@ -199,10 +238,198 @@ describe('GET /image-proxy', () => {
           );
         }),
     );
-    const started = Date.now();
-    const res = await get('https://example.com/slow.png');
-    expect(res.status).toBe(502);
-    expect(Date.now() - started).toBeLessThan(4000);
+    try {
+      const started = Date.now();
+      const res = await clientFetch(
+        `http://127.0.0.1:${shortPort}/image-proxy?url=${encodeURIComponent('https://example.com/slow.png')}`,
+      );
+      expect(res.status).toBe(502);
+      expect(Date.now() - started).toBeLessThan(800);
+    } finally {
+      await new Promise<void>((ok) => shortServer.close(() => ok()));
+    }
+  });
+
+  it('redacts URL userinfo before writing debug rejection logs', async () => {
+    const logged: string[] = [];
+    const prevFlag = process.env['QWEN_DEBUG_LOG_FILE'];
+    process.env['QWEN_DEBUG_LOG_FILE'] = '1';
+    vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
+    vi.spyOn(fs, 'appendFile').mockImplementation(async (_p, data) => {
+      logged.push(String(data));
+    });
+    setDebugLogSession({ getSessionId: () => 'image-proxy-redact-test' });
+    try {
+      const initialRes = await get(
+        'https://alice:secret-initial-pw@example.com/a.png',
+      );
+      expect(initialRes.status).toBe(400);
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: 'https://bob:secret-redir-pw@example.com/b.png',
+          },
+        }),
+      );
+      const redirRes = await get('https://example.com/redir.png');
+      expect(redirRes.status).toBe(400);
+
+      await wait(50);
+      const joined = logged.join('\n');
+      expect(joined).toContain('credentials in url');
+      expect(joined).not.toContain('secret-initial-pw');
+      expect(joined).not.toContain('secret-redir-pw');
+      expect(joined).not.toContain('alice');
+      expect(joined).not.toContain('bob');
+    } finally {
+      setDebugLogSession(null);
+      resetDebugLoggingState();
+      if (prevFlag === undefined) delete process.env['QWEN_DEBUG_LOG_FILE'];
+      else process.env['QWEN_DEBUG_LOG_FILE'] = prevFlag;
+    }
+  });
+
+  it('honors socket backpressure without accumulating listeners and wakes on deadline', async () => {
+    const chunkSize = 64 * 1024;
+    const totalChunks = 96; // 6 MiB — exceeds loopback socket send+recv buffers
+    const totalBytes = chunkSize * totalChunks;
+    const bpApp = express();
+    registerImageProxyRoutes(bpApp, {
+      maxBytes: totalBytes,
+      timeoutMs: 5000,
+    });
+    const bpServer = createServer(bpApp);
+    await new Promise<void>((ok) => bpServer.listen(0, '127.0.0.1', ok));
+    const addr = bpServer.address();
+    const bpPort = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const warnings: Error[] = [];
+    const onWarning = (w: Error) => warnings.push(w);
+    process.on('warning', onWarning);
+    try {
+      let pulled = 0;
+      const chunk = new Uint8Array(chunkSize);
+      chunk.set(PNG, 0);
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (pulled >= totalChunks) {
+            controller.close();
+            return;
+          }
+          pulled += 1;
+          controller.enqueue(chunk);
+        },
+      });
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      );
+
+      const sock = connect({ host: '127.0.0.1', port: bpPort });
+      const rawChunks: Buffer[] = [];
+      let doneResolve!: () => void;
+      const done = new Promise<void>((resolve) => {
+        doneResolve = resolve;
+      });
+      sock.on('data', (buf: Buffer) => rawChunks.push(buf));
+      sock.on('end', () => doneResolve());
+      sock.on('close', () => doneResolve());
+      await new Promise<void>((ok) => sock.once('connect', ok));
+      sock.pause();
+      sock.write(
+        `GET /image-proxy?url=${encodeURIComponent('https://example.com/big.png')} HTTP/1.1\r\nHost: 127.0.0.1:${bpPort}\r\nConnection: close\r\n\r\n`,
+      );
+      await wait(150);
+      // While the client socket is paused, backpressure must stop the proxy
+      // from draining the whole upstream body into memory.
+      expect(pulled).toBeGreaterThan(0);
+      expect(pulled).toBeLessThan(totalChunks);
+
+      sock.resume();
+      await done;
+      const raw = Buffer.concat(rawChunks);
+      const headerEnd = raw.indexOf('\r\n\r\n');
+      expect(headerEnd).toBeGreaterThan(0);
+      const headerText = raw.subarray(0, headerEnd).toString('latin1');
+      expect(headerText).toContain('HTTP/1.1 200 OK');
+      // Chunked transfer encoding delivers all 6 MiB intact.
+      expect(pulled).toBe(totalChunks);
+      expect(
+        warnings.filter((w) => w.name === 'MaxListenersExceededWarning'),
+      ).toEqual([]);
+    } finally {
+      process.off('warning', onWarning);
+      await new Promise<void>((ok) => bpServer.close(() => ok()));
+    }
+
+    // Deadline wake while stalled on drain: a paused client must not hang past timeoutMs.
+    let serverClosedResolve!: () => void;
+    const serverClosed = new Promise<void>((resolve) => {
+      serverClosedResolve = resolve;
+    });
+    const stallApp = express();
+    stallApp.use((_req, res, next) => {
+      res.once('close', () => serverClosedResolve());
+      next();
+    });
+    registerImageProxyRoutes(stallApp, {
+      maxBytes: totalBytes,
+      timeoutMs: 250,
+    });
+    const stallServer = createServer(stallApp);
+    await new Promise<void>((ok) => stallServer.listen(0, '127.0.0.1', ok));
+    const stallAddr = stallServer.address();
+    const stallPort =
+      typeof stallAddr === 'object' && stallAddr ? stallAddr.port : 0;
+    let sock: ReturnType<typeof connect> | undefined;
+    try {
+      let stalledPulled = 0;
+      const chunk = new Uint8Array(chunkSize);
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (stalledPulled >= totalChunks) {
+            controller.close();
+            return;
+          }
+          stalledPulled += 1;
+          controller.enqueue(chunk);
+        },
+      });
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      );
+      const started = Date.now();
+      sock = connect({ host: '127.0.0.1', port: stallPort });
+      let receivedBytes = 0;
+      sock.on('data', (buf: Buffer) => {
+        receivedBytes += buf.byteLength;
+      });
+      const clientDone = new Promise<void>((resolve) =>
+        sock!.once('close', resolve),
+      );
+      await new Promise<void>((ok) => sock!.once('connect', ok));
+      sock.pause();
+      sock.write(
+        `GET /image-proxy?url=${encodeURIComponent('https://example.com/stall.png')} HTTP/1.1\r\nHost: 127.0.0.1:${stallPort}\r\nConnection: close\r\n\r\n`,
+      );
+      await serverClosed;
+      expect(Date.now() - started).toBeLessThan(1500);
+      expect(stalledPulled).toBeLessThan(totalChunks);
+      // Draining the paused client socket reveals the truncated response.
+      sock.resume();
+      await clientDone;
+      expect(receivedBytes).toBeLessThan(totalBytes);
+    } finally {
+      sock?.destroy();
+      await new Promise<void>((ok) => stallServer.close(() => ok()));
+    }
   });
 
   it('stops pulling upstream when the client disconnects', async () => {
@@ -238,10 +465,12 @@ describe('GET /image-proxy', () => {
 
   it('refuses cross-site fetch metadata but allows same-origin', async () => {
     const url = `${base}/image-proxy?url=${encodeURIComponent('https://example.com/a.png')}`;
-    const cross = await clientFetch(url, {
-      headers: { 'Sec-Fetch-Site': 'cross-site' },
-    });
-    expect(cross.status).toBe(403);
+    for (const value of ['cross-site', 'Cross-Site']) {
+      const cross = await clientFetch(url, {
+        headers: { 'Sec-Fetch-Site': value },
+      });
+      expect(cross.status).toBe(403);
+    }
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(PNG, {
         status: 200,

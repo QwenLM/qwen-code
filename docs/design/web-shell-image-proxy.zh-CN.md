@@ -19,12 +19,17 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
   80/443；URL 不带凭据；每个解析地址与每个重定向跳（≤3）必须为公网
   （回环/私网/链路本地/CGNAT/组播拒绝，含 IPv4 映射 IPv6——映射字面量用
   core `ssrfGuard.extractMappedIPv4` 展开，覆盖 `new URL()` 产出的十六进制
-  写法 `::ffff:7f00:1` 及点分、展开写法；众所周知 NAT64 `64:ff9b::/96` 拒绝，
-  6to4/Teredo 因 macOS/Linux 无默认路由而不纳入）；仅图片
-  content-type（排除 SVG）；声明与流式 bodies 均受 10 MiB 上限；超时 10 s
-  且覆盖 DNS 解析；拒绝跨站 `Sec-Fetch-Site`；客户端断开即中止上游拉取并
-  尊重背压；`nosniff`、`Content-Disposition: inline`、
-  `Cache-Control: private, max-age=300`。
+  写法 `::ffff:7f00:1` 及点分、展开写法；非映射 IPv6 用
+  `ssrfGuard.expandIPv6Groups` 数值限定为 Global Unicast `2000::/3` 且排除
+  6to4（`2002::/16`）、Teredo（`2001::/32`）、benchmarking、ORCHID 与文档段
+  （`2001:db8::/32`），一并拒绝 `::/96`（IPv4-compatible）、NAT64（众所周知与
+  本地前缀）、site-local（`fec0::/10`）、ULA、链路本地与组播）；仅图片
+  content-type（排除 SVG）；声明与流式 bodies 均受 10 MiB 上限；10 s 超时同时
+  与 DNS 解析及 fetch 竞速（Node 22 的 `dns.promises.lookup` 忽略 `AbortSignal`，
+  竞速将请求延迟约束在 deadline 内，但已启动的底层 libuv `getaddrinfo` 无法取消）；
+  拒绝跨站 `Sec-Fetch-Site`；客户端断开即中止上游拉取并尊重背压（等待 drain、
+  断开或超时唤醒且不堆积监听器）；debug 拒绝日志脱敏 URL `userinfo`；`nosniff`、
+  `Content-Disposition: inline`、`Cache-Control: private, max-age=300`。
 - 前端：直播模式下 `MarkdownImage` 把远程 `http(s)` src 改写为
   `/image-proxy?url=…`；同源/data/本地图不变。代理失败仍回退现有 alt 占位。
   文档/导出模式不变。
@@ -48,8 +53,11 @@ origin 墙不适用。拒绝跨站 `Sec-Fetch-Site` 以在发送 fetch metadata 
 ## 验收
 
 单测：SSRF/私网/协议/端口/类型/体积/重定向拒绝与同源中继；映射回环/元数据
-字面量（`::ffff:7f00:1`、`::ffff:a9fe:a9fe`、展开写法）与 NAT64 在初始 URL 与
-重定向跳被拒绝、公网映射放行；无 content-length 的流式上限截断；DNS 与上游
-停滞在 deadline 被中止；跨站拒绝/同源放行；直播改写 + 复制保真与 escaping。
+字面量（`::ffff:7f00:1`、`::ffff:a9fe:a9fe`、展开写法）及 NAT64（众所周知与
+本地前缀）、6to4、IPv4-compatible、Teredo、site-local、文档段 IPv6 在默认端口与
+重定向跳被拒绝，公网 IPv6 与公网映射放行；无 content-length 的流式上限截断；
+忽略 signal 的慢 DNS 与上游停滞在 deadline 被中止；debug 拒绝日志脱敏 URL
+userinfo；TCP socket 背压与背压等待超时唤醒；跨站拒绝/同源放行；直播改写 +
+复制保真与 escaping。
 E2E：真实 daemon + WebKit，含远程图的助手 markdown 经 `/image-proxy` 加载且
 `naturalWidth>0`，浏览器对远程主机零请求。

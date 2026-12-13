@@ -159,7 +159,7 @@ function isBlockedV6(address: string): boolean {
  * represented as exactly 8 hex groups. Returns null if expansion is not
  * well-formed.
  */
-function expandIPv6Groups(addr: string): number[] | null {
+export function expandIPv6Groups(addr: string): number[] | null {
   // Handle trailing dotted-decimal IPv4 (e.g. ::ffff:169.254.169.254).
   let tailHextets: number[] = [];
   if (addr.includes('.')) {
