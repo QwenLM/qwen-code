@@ -22,6 +22,7 @@ mod prune;
 mod search;
 mod search_text;
 mod sha256;
+mod turn_projection;
 mod usage;
 mod verify_prefix;
 
@@ -41,6 +42,7 @@ use crate::prune::{
 use crate::search::cmd_search_sessions;
 use crate::search_text::{cmd_build_search_text, cmd_search_sessions_text, TextCacheOptions};
 use crate::sha256::{hex_decode, is_valid_prefix_chunk_size, DEFAULT_PREFIX_CHUNK_SIZE};
+use crate::turn_projection::{cmd_collapse_turn_projection, CollapseTurnProjectionOptions};
 use crate::usage::cmd_summarize_usage;
 use crate::verify_prefix::cmd_verify_prefix;
 
@@ -83,6 +85,8 @@ fn main() {
     let mut emit_hash = false;
     let mut chunk_only = false;
     let mut compact_turn_projection = false;
+    let mut collapse_turn_projection = false;
+    let mut initial_state_stdin = false;
     let mut chunk_size: u64 = DEFAULT_PREFIX_CHUNK_SIZE;
     let mut has_chunk_size = false;
     let mut initial_linear_midstate: Option<String> = None;
@@ -281,6 +285,12 @@ fn main() {
             "--compact-turn-projection" => {
                 compact_turn_projection = true;
             }
+            "--collapse-turn-projection" => {
+                collapse_turn_projection = true;
+            }
+            "--initial-state-stdin" => {
+                initial_state_stdin = true;
+            }
             "--chunk-size" => {
                 i += 1;
                 match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
@@ -420,6 +430,20 @@ fn main() {
         eprintln!("--compact-turn-projection is only valid for prune-transcript");
         std::process::exit(2);
     }
+    if collapse_turn_projection
+        && (subcmd != "prune-transcript"
+            || !compact_turn_projection
+            || expected_session_id.is_none())
+    {
+        eprintln!(
+            "--collapse-turn-projection requires prune-transcript --compact-turn-projection --expected-session-id"
+        );
+        std::process::exit(2);
+    }
+    if initial_state_stdin && !collapse_turn_projection {
+        eprintln!("--initial-state-stdin requires --collapse-turn-projection");
+        std::process::exit(2);
+    }
     if chunk_only
         && (subcmd != "prune-transcript" || !emit_hash || initial_linear_midstate.is_some())
     {
@@ -459,6 +483,7 @@ fn main() {
 
     if subcmd != "project-export"
         && subcmd != "build-search-text"
+        && !(subcmd == "prune-transcript" && collapse_turn_projection)
         && (expected_session_id.is_some()
             || expected_size.is_some()
             || expected_dev.is_some()
@@ -468,6 +493,16 @@ fn main() {
         eprintln!(
             "--expected-session-id/--expected-size/--expected-dev/--expected-ino/--max-bytes are only valid for project-export or build-search-text"
         );
+        std::process::exit(2);
+    }
+    if subcmd == "prune-transcript"
+        && collapse_turn_projection
+        && (expected_size.is_some()
+            || expected_dev.is_some()
+            || expected_ino.is_some()
+            || max_bytes.is_some())
+    {
+        eprintln!("--expected-size/--expected-dev/--expected-ino/--max-bytes are not valid for prune-transcript");
         std::process::exit(2);
     }
     if subcmd == "build-search-text"
@@ -567,21 +602,41 @@ fn main() {
     }
 
     if subcmd == "prune-transcript" {
-        match cmd_prune_transcript(
-            target,
-            PruneTranscriptOptions {
-                start_offset,
-                end_offset,
-                max_line_bytes,
-                threads,
-                emit_hash,
-                chunk_only,
-                compact_turn: compact_turn_projection,
-                chunk_size,
-                initial_linear_midstate: initial_linear_midstate.as_deref(),
-                initial_tail_midstate: initial_tail_midstate.as_deref(),
-            },
-        ) {
+        let res = if collapse_turn_projection {
+            cmd_collapse_turn_projection(
+                target,
+                CollapseTurnProjectionOptions {
+                    start_offset,
+                    end_offset,
+                    max_line_bytes,
+                    threads,
+                    emit_hash,
+                    chunk_only,
+                    chunk_size,
+                    initial_linear_midstate: initial_linear_midstate.as_deref(),
+                    initial_tail_midstate: initial_tail_midstate.as_deref(),
+                    expected_session_id: expected_session_id.as_deref().unwrap_or(""),
+                    initial_state_stdin,
+                },
+            )
+        } else {
+            cmd_prune_transcript(
+                target,
+                PruneTranscriptOptions {
+                    start_offset,
+                    end_offset,
+                    max_line_bytes,
+                    threads,
+                    emit_hash,
+                    chunk_only,
+                    compact_turn: compact_turn_projection,
+                    chunk_size,
+                    initial_linear_midstate: initial_linear_midstate.as_deref(),
+                    initial_tail_midstate: initial_tail_midstate.as_deref(),
+                },
+            )
+        };
+        match res {
             Ok(()) => return,
             Err(PruneError::LineTooLarge(measured)) => {
                 eprintln!(
