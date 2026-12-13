@@ -42,6 +42,7 @@ const root = resolve(
 const TREE = 'tree.tgz';
 const HASHES = 'hashes.json';
 const splitOutputs = ['core', 'cli', 'web-shell'];
+const splitOutputsWithTests = new Set(['core', 'cli']);
 
 // Not built by the root build, as in scripts/build.js.
 const UNBUILT = new Set(['@qwen-code/mobile-mcp']);
@@ -282,15 +283,18 @@ export async function main(argv) {
     const files = trackedFiles(argv[2]);
     const hashes = hashWorkspaces(workspaces, files, Boolean(scope));
     if (!scope && !argv[2] && process.env.QWEN_CI_KEYS_OUTPUT) {
-      // Core and CLI compile tests. Include those inputs in the workspace's
-      // exact output key without forcing a rebuild of every dependent.
+      // Core and CLI compile tests; Web Shell's build excludes them. Include
+      // test inputs only for workspaces whose build compiles them, without
+      // forcing a rebuild of every dependent.
       const keys = Object.fromEntries(
         splitOutputs.map((dir) => {
           const name = workspaceName(workspaces, `packages/${dir}`);
           const hash = createHash('sha256').update(hashes[name]);
-          for (const { path, blob } of files) {
-            if (path.startsWith(`packages/${dir}/`) && isTestFile(path))
-              hash.update(`${path}\0${blob}\n`);
+          if (splitOutputsWithTests.has(dir)) {
+            for (const { path, blob } of files) {
+              if (path.startsWith(`packages/${dir}/`) && isTestFile(path))
+                hash.update(`${path}\0${blob}\n`);
+            }
           }
           return [dir, hash.digest('hex')];
         }),

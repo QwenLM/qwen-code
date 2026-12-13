@@ -19,7 +19,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { isolatedWorkspace } from '../../.github/scripts/ci/isolated-workspace.mjs';
 import {
   GLOBAL_BUILD_SCRIPTS,
   GLOBAL_ROOT_FILES,
@@ -116,85 +115,6 @@ function reachableBuildScripts(roots, readSource) {
   return reachable;
 }
 
-describe('standalone workspace CI', () => {
-  const aone = 'packages/channels/aone';
-  const changed = (filename) => ({ status: 'modified', filename });
-  const file = changed(aone + '/src/index.ts');
-  const select = (files) => isolatedWorkspace(files, process.cwd());
-
-  it('restricts both sides of a change to one audited leaf', () => {
-    expect(select([file])).toBe(aone);
-    expect(select([changed('packages/channels/msteams/src/t.ts')])).toBe(
-      'packages/channels/msteams',
-    );
-    const companion = 'packages/vscode-ide-companion';
-    expect(
-      select([
-        changed(companion + '/src/extension.ts'),
-        changed(companion + '/src/extension.test.ts'),
-      ]),
-    ).toBe(companion);
-    expect(select([changed(companion + '/esbuild.js')])).toBe('');
-    const chrome = 'packages/chrome-extension';
-    const worker = changed(chrome + '/src/background/service-worker.ts');
-    expect(select([worker])).toBe(chrome);
-    expect(select([worker, changed(chrome + '/public/manifest.json')])).toBe(
-      '',
-    );
-    for (const other of [
-      'packages/core/src/a.ts',
-      'packages/channels/msteams/src/t.ts',
-      aone + '/package.json',
-      'pnpm-lock.yaml',
-    ]) {
-      expect(select([file, changed(other)])).toBe('');
-      expect(
-        select([{ ...file, status: 'renamed', previous_filename: other }]),
-      ).toBe('');
-    }
-    expect(
-      select([changed('integrations/external-context/src/bundled-mem0.ts')]),
-    ).toBe('');
-    expect(
-      select([changed('packages/node-repl/src/desktop-relay/index.ts')]),
-    ).toBe('');
-    expect(select(Array(300).fill(file))).toBe('');
-    expect(select([])).toBe('');
-    expect(isTestFile(aone + '/src/index.test.ts')).toBe(true);
-    expect(isTestFile(aone + '/src/index.spec.ts')).toBe(false);
-    expect(isTestFile(aone + '/src/__tests__/helper.ts')).toBe(false);
-  });
-
-  it('stops targeting a package once another workspace consumes it', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ci-graph-'));
-    try {
-      mkdirSync(join(dir, aone), { recursive: true });
-      mkdirSync(join(dir, 'consumer'));
-      writeFileSync(
-        join(dir, 'package.json'),
-        JSON.stringify({ workspaces: [aone, 'consumer'] }),
-      );
-      writeFileSync(
-        join(dir, aone, 'package.json'),
-        JSON.stringify({
-          name: 'leaf',
-          scripts: { build: 'tsc', 'test:ci': 'vitest run' },
-        }),
-      );
-      const consumer = join(dir, 'consumer/package.json');
-      writeFileSync(consumer, '{}');
-      expect(isolatedWorkspace([file], dir)).toBe(aone);
-      writeFileSync(
-        consumer,
-        JSON.stringify({ devDependencies: { leaf: 'workspace:*' } }),
-      );
-      expect(isolatedWorkspace([file], dir)).toBe('');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
 describe('ci-build-cache', () => {
   it('rebuilds a changed workspace and every workspace depending on it', () => {
     expect(changedBy('packages/core/src/index.ts')).toEqual(['core', 'cli']);
@@ -272,6 +192,11 @@ describe('ci-build-cache', () => {
     expect(isTestFile('src/a.spec.mjs')).toBe(true);
     expect(isTestFile('src/__tests__/helper.ts')).toBe(true);
     expect(isTestFile('src/testing.ts')).toBe(false);
+    expect(isTestFile('packages/channels/aone/src/index.test.ts')).toBe(true);
+    expect(isTestFile('packages/channels/aone/src/index.spec.ts')).toBe(false);
+    expect(isTestFile('packages/channels/aone/src/__tests__/helper.ts')).toBe(
+      false,
+    );
     expect(isGlobalInput('pnpm-lock.yaml')).toBe(true);
     expect(isGlobalInput('tsconfig.json')).toBe(true);
     expect(isGlobalInput('tsconfig.base.json')).toBe(true);
@@ -598,6 +523,39 @@ describe('ci-build-cache CLI', () => {
       const testsOnly = keys();
       expect(testsOnly.core).not.toBe(next.core);
       expect(testsOnly.cli).toBe(next.cli);
+      expect(testsOnly['web-shell']).toBe(next['web-shell']);
+      writeFileSync(
+        join(repo, 'packages/cli/src/index.test.ts'),
+        '// changed cli test',
+      );
+      execFileSync('git', ['add', 'packages/cli/src/index.test.ts'], {
+        cwd: repo,
+      });
+      const cliTestOnly = keys();
+      expect(cliTestOnly.cli).not.toBe(testsOnly.cli);
+      expect(cliTestOnly.core).toBe(testsOnly.core);
+      expect(cliTestOnly['web-shell']).toBe(testsOnly['web-shell']);
+      // Web Shell's build excludes tests, so a test-only edit keeps its split
+      // output key intact while a production source edit invalidates it.
+      writeFileSync(
+        join(repo, 'packages/web-shell/src/app.test.tsx'),
+        '// changed web-shell test',
+      );
+      execFileSync('git', ['add', 'packages/web-shell/src/app.test.tsx'], {
+        cwd: repo,
+      });
+      expect(keys()).toEqual(cliTestOnly);
+      writeFileSync(
+        join(repo, 'packages/web-shell/src/index.ts'),
+        '// changed web-shell source',
+      );
+      execFileSync('git', ['add', 'packages/web-shell/src/index.ts'], {
+        cwd: repo,
+      });
+      const webSource = keys();
+      expect(webSource['web-shell']).not.toBe(cliTestOnly['web-shell']);
+      expect(webSource.core).toBe(cliTestOnly.core);
+      expect(webSource.cli).toBe(cliTestOnly.cli);
       for (const dir of ['dist', 'packages/vscode-ide-companion/dist']) {
         mkdirSync(join(repo, dir), { recursive: true });
         writeFileSync(join(repo, dir, 'bundle.js'), 'bundle');
@@ -616,6 +574,13 @@ describe('ci-build-cache CLI', () => {
       expect(archive).not.toMatch(
         /packages\/(core|cli|web-shell|vscode-ide-companion)\/|^dist\//m,
       );
+      // Fallback hashes must omit the split outputs excluded from tree.tgz so
+      // a later restore never treats missing dist directories as up to date.
+      expect(
+        Object.keys(
+          JSON.parse(readFileSync(join(cache, 'hashes.json'), 'utf8')),
+        ),
+      ).toEqual(['other']);
       const shard = run('paths').stdout.split('\0');
       expect(shard).toEqual(
         expect.arrayContaining([

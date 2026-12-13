@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { getWorkspacePackageJsonPaths } from '../../../scripts/workspaces.js';
 
 // A graph leaf alone is insufficient: no-AK, the CLI bundle and Web Shell
@@ -62,10 +62,19 @@ export function isolatedWorkspace(files, root) {
   return dir;
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+function isEntryPoint() {
+  if (!process.argv[1]) return false;
+  try {
+    return (
+      realpathSync(fileURLToPath(import.meta.url)) ===
+      realpathSync(process.argv[1])
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) {
   const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
   console.log(isolatedWorkspace(JSON.parse(readFileSync(0, 'utf8')), root));
 }
