@@ -1281,6 +1281,7 @@ class ManagedApprovalChangeTest {
             "active-turn,true", "active-turn,false",
             "decidable-action,true", "decidable-action,false",
             "retained-runtime,true", "retained-runtime,false",
+            "user-shell-hold,true", "user-shell-hold,false",
             "live-domain-run,true", "live-domain-run,false",
             "owed-cleanup,true", "owed-cleanup,false",
             "staged-wake,true", "staged-wake,false",
@@ -1352,6 +1353,26 @@ class ManagedApprovalChangeTest {
                     "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), ".",
                     "cap".getBytes(java.nio.charset.StandardCharsets.UTF_8), "standard",
                     session, "shell", "binding-1", 1L, "ACTIVE", 1L, 0L);
+            // The runtime session stays RELEASED so hasRetainedRuntimeSession
+            // does not fire first: this shape decides on the shell hold alone.
+            case "user-shell-hold" -> {
+                jdbc.update(
+                        "INSERT INTO ma_runtime_session (scope_id,runtime_session_id,tenant_id,workspace_id,"
+                            + "workspace_generation,canonical_cwd,capability_digest,isolation_class,"
+                            + "harness_session_id,turn_kind,binding_id,runtime_generation,session_state,"
+                            + "record_version,last_active_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        ("scope-" + tenant).getBytes(java.nio.charset.StandardCharsets.UTF_8), "rt-" + tenant, tenant, "ws",
+                        "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), ".",
+                        "cap".getBytes(java.nio.charset.StandardCharsets.UTF_8), "standard",
+                        session, "terminal", "binding-1", 1L, "RELEASED", 1L, 0L);
+                jdbc.update(
+                        "INSERT INTO ma_tool_execution (execution_call_id,idempotency_key,binding_id,"
+                            + "runtime_generation,harness_session_id,runtime_session_id,turn_id,tool_call_id,"
+                            + "request_digest,reference_json,execution_state,last_sequence,is_cancel_requested,"
+                            + "dispatch_generation,record_version) VALUES (?,?, 'binding-1',1,?,?,'turn-1',"
+                            + "'cmd-1','sha256:digest','{}','PREPARED',0,0,0,0)",
+                        "call-shell-" + tenant, "idem-shell-" + tenant, session, "rt-" + tenant);
+            }
             case "live-domain-run" -> jdbc.update(
                     "INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,domain,record_id,revision,"
                             + "record_resource_id,gmt_create,record_kind,state,runtime_state)"

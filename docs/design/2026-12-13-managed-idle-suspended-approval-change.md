@@ -220,7 +220,8 @@ edges.
      with null/stale stamp), `wake_seal_parked_approval_revision` and
      `wake_seal_parked_owner` each on its own, `wake_seal_parked_prompt_id`
      paired with `wake_seal_parked_until`, mismatched Action-parked certificate,
-     retained runtime session, open operation, live domain `runtime_state`,
+     retained runtime session, terminal user-shell hold, open operation, live
+     domain `runtime_state`,
      `REFERENCED` `HOSTED_CLEANUP`,
      wake-worthy `ma_runtime_stage` row, queued `ma_user_message`, and
      `RECOVERY_BLOCKED` Turn. Two shapes answer differently, and correctly: an
