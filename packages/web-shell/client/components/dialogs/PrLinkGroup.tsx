@@ -153,7 +153,7 @@ export function PrLinkGroup({
     <>
       {pr?.kind === 'url' && (
         <a
-          className="font-medium hover:underline break-all"
+          className="font-medium text-primary hover:underline break-all"
           href={pr.url}
           target="_blank"
           rel="noreferrer noopener"
@@ -171,8 +171,11 @@ export function PrLinkGroup({
         {t('prLinks.history')}: {[...group.channels].join(', ') || unknown}
       </div>
       {group.links.map((link, index) => (
-        <div key={index} className="flex flex-wrap items-center gap-2 text-xs">
-          <span>
+        <div
+          key={index}
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs min-w-0"
+        >
+          <span className="shrink-0">
             {link.kind === 'verify'
               ? t('prLinks.verify')
               : `${t('prLinks.bound')} · ${link.role ?? unknown}`}
@@ -181,7 +184,7 @@ export function PrLinkGroup({
             type="button"
             size="sm"
             variant="link"
-            className="h-auto whitespace-normal break-all text-left"
+            className="h-auto min-w-0 max-w-full shrink whitespace-normal break-all px-0 py-0.5 text-left"
             onClick={() => onOpenSession(link.sessionId, link.cwd)}
           >
             {link.cwd} · {link.sessionId}

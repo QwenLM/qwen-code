@@ -64,8 +64,8 @@ export function PrLifecycleControls({
     </Button>
   );
   return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <span>
+    <div className="flex flex-wrap items-center gap-2 text-sm min-w-0">
+      <span className="min-w-0 break-words">
         {link.role} · {link.repo}#{link.pr} · {task.id} {link.state}
       </span>
       {!link.state && button('link')}
