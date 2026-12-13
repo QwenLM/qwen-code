@@ -84,6 +84,10 @@ import {
   STREAMING_DISPATCH_GATE_ROWS,
   probeStreamingDispatchGate,
 } from './nonInteractiveCli.streaming-dispatch.fixture.js';
+import {
+  finishedEvent,
+  registerTerminalReasonTests,
+} from './terminal-reason.fixture.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
 import {
   CommandKind,
@@ -575,13 +579,6 @@ describe('runNonInteractive', () => {
     const output = String(processStdoutSpy.mock.calls.at(-1)?.[0]);
     const result = JSON.parse(output).at(-1);
     expect(result).toMatchObject({ terminal_reason: reason, is_error: false });
-  }
-
-  function finishedEvent(reason: FinishReason): ServerLlmStreamEvent {
-    return {
-      type: LlmEventType.Finished,
-      value: { reason, usageMetadata: undefined },
-    };
   }
 
   /** Queues one monitor notification, which makes the loop run a drain round. */
@@ -1168,58 +1165,6 @@ describe('runNonInteractive', () => {
           )?.result,
         ).toContain('prefix suffix');
       }
-    },
-  );
-
-  it.each([
-    [
-      'non-continuation Retry',
-      { type: LlmEventType.Retry } as ServerLlmStreamEvent,
-    ],
-    [
-      'ModelFallback',
-      {
-        type: LlmEventType.ModelFallback,
-        fromModel: 'model-a',
-        toModel: 'model-b',
-      } as ServerLlmStreamEvent,
-    ],
-  ] as const)(
-    'keeps the foreground terminal_reason when a drained round discards its text on %s',
-    async (_label, discardEvent) => {
-      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
-      setupMetricsMock();
-      queueMonitorNotification('mon_discard');
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            {
-              type: LlmEventType.Content,
-              value: 'truncated foreground answer',
-            },
-            finishedEvent(FinishReason.MAX_TOKENS),
-          ]),
-        )
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'discarded draft' },
-            discardEvent,
-            finishedEvent(FinishReason.STOP),
-          ]),
-        );
-
-      await expect(
-        runNonInteractive(mockConfig, mockSettings, 'test', 'drain-discard'),
-      ).resolves.toBe(0);
-
-      const output = String(processStdoutSpy.mock.calls.at(-1)?.[0]);
-      const result = JSON.parse(output).at(-1);
-      expect(result).toMatchObject({
-        subtype: 'success',
-        is_error: false,
-        terminal_reason: 'max_tokens',
-        result: 'truncated foreground answer',
-      });
     },
   );
 
@@ -9890,110 +9835,16 @@ describe('runNonInteractive', () => {
     expect(errorOutput).toContain('Incorrect API key provided');
   });
 
-  it.each([
-    [FinishReason.STOP, 'completed'],
-    [FinishReason.SAFETY, 'model_refusal'],
-    [FinishReason.RECITATION, 'model_refusal'],
-    [FinishReason.BLOCKLIST, 'model_refusal'],
-    [FinishReason.PROHIBITED_CONTENT, 'model_refusal'],
-    [FinishReason.SPII, 'model_refusal'],
-    [FinishReason.IMAGE_SAFETY, 'model_refusal'],
-    [FinishReason.IMAGE_RECITATION, 'model_refusal'],
-    [FinishReason.IMAGE_PROHIBITED_CONTENT, 'model_refusal'],
-    [FinishReason.IMAGE_OTHER, 'model_refusal'],
-    [FinishReason.MAX_TOKENS, 'max_tokens'],
-  ] as const)(
-    'reports a %s finish in JSON results',
-    async (reason, expected) => {
-      setupMetricsMock();
-      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
-      mockLlmClient.sendMessageStream.mockReturnValue(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'partial answer' },
-          finishedEvent(reason),
-        ]),
-      );
-      await runNonInteractive(mockConfig, mockSettings, 'Test', 'finish');
-      expectJsonSuccess(expected);
-    },
-  );
-
-  it.each([
-    [429, '429 Too Many Requests', 'api_error'],
-    [400, 'maximum context length exceeded', 'prompt_too_long'],
-  ] as const)(
-    'fails stream-json runs when the model stream emits an API error (%s)',
-    async (status, message, expected) => {
-      (mockConfig.getOutputFormat as Mock).mockReturnValue(
-        OutputFormat.STREAM_JSON,
-      );
-      setupMetricsMock();
-      mockLlmClient.sendMessageStream.mockReturnValue(
-        createStreamFromEvents([
-          { type: LlmEventType.Error, value: { error: { message, status } } },
-        ]),
-      );
-
-      await expect(
-        runNonInteractive(mockConfig, mockSettings, 'Test input', 'api-error'),
-      ).rejects.toBeInstanceOf(AlreadyReportedError);
-
-      const results = processStdoutSpy.mock.calls
-        .map((call) => String(call[0]).trim())
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as { [key: string]: unknown })
-        .filter((message) => message['type'] === 'result');
-
-      expect(results).toHaveLength(1);
-      expect(results[0]).toMatchObject({
-        subtype: 'error_during_execution',
-        is_error: true,
-        terminal_reason: expected,
-        error: { message: expect.stringContaining(message) },
-      });
-    },
-  );
-
-  it.each([
-    [
-      'UnauthorizedError',
-      () => new UnauthorizedError('Token expired'),
-      'api_error',
-    ],
-    [
-      'HTTP 503 error',
-      () =>
-        Object.assign(new Error('503 Service Unavailable'), { status: 503 }),
-      'api_error',
-    ],
-    [
-      'context length error',
-      () => new Error('maximum context length exceeded'),
-      'prompt_too_long',
-    ],
-    ['generic Error', () => new Error('unexpected failure'), 'execution_error'],
-  ] as const)(
-    'classifies thrown %s in JSON results',
-    async (_label, createError, expected) => {
-      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
-      setupMetricsMock();
-      mockLlmClient.sendMessageStream.mockImplementation(() => {
-        throw createError();
-      });
-
-      await expect(
-        runNonInteractive(mockConfig, mockSettings, 'Test input', 'thrown-err'),
-      ).rejects.toThrow();
-
-      const output = String(processStdoutSpy.mock.calls.at(-1)?.[0]);
-      const result = JSON.parse(output).at(-1);
-      expect(result).toMatchObject({
-        type: 'result',
-        is_error: true,
-        terminal_reason: expected,
-      });
-    },
-  );
+  registerTerminalReasonTests(() => ({
+    mockConfig,
+    mockSettings,
+    mockLlmClient,
+    processStdoutSpy,
+    setupMetricsMock,
+    createStreamFromEvents,
+    queueMonitorNotification,
+    expectJsonSuccess,
+  }));
 
   it('reports budget_exceeded rather than cancelled when a run budget aborts JSON output', async () => {
     vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
