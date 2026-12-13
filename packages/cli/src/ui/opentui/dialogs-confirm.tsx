@@ -89,7 +89,11 @@ import {
   PROJECT_HOOKS_DIALOG_TITLE,
   ProjectHooksApprovalChoice,
 } from '../components/hooks/ProjectHooksApprovalDialog.js';
-import { computeHeaderCap } from '../components/messages/AskUserQuestionDialog.js';
+import {
+  computeHeaderCap,
+  formatRecommendedOptionLabel,
+  formatStructuredAnswerDisplay,
+} from '../components/messages/AskUserQuestionDialog.js';
 import type { PendingMcpServer } from '../hooks/useMcpApproval.js';
 import { t } from '../../i18n/index.js';
 
@@ -683,6 +687,9 @@ function AskUserQuestionFlow(props: {
   const [tab, setTab] = useState(0);
   const [selected, setSelected] = useState(0);
   const [picked, setPicked] = useState<Record<number, string>>({});
+  const [pickedIsCustom, setPickedIsCustom] = useState<Record<number, boolean>>(
+    {},
+  );
   const [checked, setChecked] = useState<Record<number, string[]>>({});
   const [typed, setTyped] = useState<Record<number, string>>({});
   const [typedChecked, setTypedChecked] = useState<Record<number, boolean>>({});
@@ -695,6 +702,7 @@ function AskUserQuestionFlow(props: {
   const selectedRef = useRef(0);
   const checkedRef = useRef<Record<number, string[]>>({});
   const pickedRef = useRef<Record<number, string>>({});
+  const pickedIsCustomRef = useRef<Record<number, boolean>>({});
   const typedCheckedRef = useRef<Record<number, boolean>>({});
   const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { width } = useTerminalDimensions();
@@ -724,6 +732,8 @@ function AskUserQuestionFlow(props: {
   // for the chip ✓ and the review list, where a ref-only read would report a
   // question unanswered until the first write lands.
   const pickedValue = (idx: number) => pickedRef.current[idx] ?? picked[idx];
+  const pickedCustomFor = (idx: number) =>
+    pickedIsCustomRef.current[idx] ?? pickedIsCustom[idx] ?? false;
   const typedCheckedFor = (idx: number) =>
     typedCheckedRef.current[idx] ?? typedChecked[idx] ?? false;
   const customValue = typedValue(tab);
@@ -731,7 +741,7 @@ function AskUserQuestionFlow(props: {
     question !== undefined &&
     !isMultiSelect &&
     pickedValue(tab) !== undefined &&
-    !question.options.some((option) => option.label === pickedValue(tab));
+    pickedCustomFor(tab);
 
   const answerFor = (idx: number): string | undefined => {
     const current = questions[idx];
@@ -740,6 +750,29 @@ function AskUserQuestionFlow(props: {
     const own = typedValue(idx).trim();
     if (typedCheckedFor(idx) && own) labels.push(own);
     return labels.length > 0 ? labels.join(', ') : undefined;
+  };
+
+  const answerDisplayFor = (idx: number): string | undefined => {
+    const current = questions[idx];
+    if (!current) return undefined;
+    if (current.multiSelect) {
+      const own = typedValue(idx).trim();
+      return formatStructuredAnswerDisplay(
+        {
+          selectedOptions: checkedLabels(idx),
+          customText: typedCheckedFor(idx) ? own : undefined,
+        },
+        current.options,
+      );
+    }
+    const value = pickedValue(idx);
+    if (value === undefined) return undefined;
+    return formatStructuredAnswerDisplay(
+      pickedCustomFor(idx)
+        ? { selectedOptions: [], customText: value }
+        : { selectedOptions: [value] },
+      current.options,
+    );
   };
 
   const moveToTab = (next: number) => {
@@ -786,11 +819,16 @@ function AskUserQuestionFlow(props: {
    * reject this one, and a caller that latches a field on success has to hear
    * about that rather than assume it.
    */
-  const selectAndAdvance = (value: string): boolean => {
+  const selectAndAdvance = (value: string, isCustom = false): boolean => {
     if (answerIsLocked()) return false;
     const idx = tabRef.current;
     pickedRef.current = { ...pickedRef.current, [idx]: value };
     setPicked((prev) => ({ ...prev, [idx]: value }));
+    pickedIsCustomRef.current = {
+      ...pickedIsCustomRef.current,
+      [idx]: isCustom,
+    };
+    setPickedIsCustom((prev) => ({ ...prev, [idx]: isCustom }));
     if (!hasMultipleQuestions) {
       onAnswered({ [idx]: value });
       return true;
@@ -858,7 +896,7 @@ function AskUserQuestionFlow(props: {
     if (answer === undefined) return;
     // Settle on the verdict, not before it: a submit the pause rejects has to
     // leave the row editable, or the answer the user retypes is swallowed too.
-    if (selectAndAdvance(answer)) custom.settle();
+    if (selectAndAdvance(answer, !isMulti)) custom.settle();
   };
 
   useEffect(
@@ -1035,6 +1073,11 @@ function AskUserQuestionFlow(props: {
         return (
           <text
             key={idx}
+            id={
+              active
+                ? 'screen-reader-selected-question-tab'
+                : 'screen-reader-unselected-question-tab'
+            }
             fg={active ? C.accent : C.dim}
             attributes={active ? 1 : 0}
           >
@@ -1045,6 +1088,11 @@ function AskUserQuestionFlow(props: {
         );
       })}
       <text
+        id={
+          isSubmitTab
+            ? 'screen-reader-selected-submit-tab'
+            : 'screen-reader-unselected-submit-tab'
+        }
         fg={isSubmitTab ? C.accent : C.dim}
         attributes={isSubmitTab ? 1 : 0}
       >
@@ -1062,12 +1110,14 @@ function AskUserQuestionFlow(props: {
             {t('Your answers:')}
           </text>
           {questions.map((q, idx) => {
-            const answer = answerFor(idx);
+            const answerDisplay = answerDisplayFor(idx);
             return (
               <box key={idx} flexDirection="row" marginLeft={2}>
                 <text fg={C.text}>{sanitizeTerminalText(q.header) + ': '}</text>
-                {answer ? (
-                  <text fg={C.accent}>{sanitizeTerminalText(answer)}</text>
+                {answerDisplay ? (
+                  <text fg={C.accent}>
+                    {sanitizeTerminalText(answerDisplay)}
+                  </text>
                 ) : (
                   <text fg={C.dim}>{t('(not answered)')}</text>
                 )}
@@ -1080,12 +1130,22 @@ function AskUserQuestionFlow(props: {
         </box>
         <box flexDirection="column">
           <text
+            id={
+              selected === 0
+                ? 'screen-reader-selected-submit'
+                : 'screen-reader-unselected-submit'
+            }
             fg={selected === 0 ? C.accent : C.text}
             attributes={selected === 0 ? 1 : 0}
           >
             {(selected === 0 ? '❯ ' : '  ') + `1. ${t('Submit answers')}`}
           </text>
           <text
+            id={
+              selected === 1
+                ? 'screen-reader-selected-cancel'
+                : 'screen-reader-unselected-cancel'
+            }
             fg={selected === 1 ? C.accent : C.text}
             attributes={selected === 1 ? 1 : 0}
           >
@@ -1141,17 +1201,28 @@ function AskUserQuestionFlow(props: {
           const isSelected = selected === idx;
           const isChecked =
             isMultiSelect && (checked[tab] ?? []).includes(option.label);
-          const isAnswered = !isMultiSelect && picked[tab] === option.label;
+          const isAnswered =
+            !isMultiSelect &&
+            !pickedCustomFor(tab) &&
+            picked[tab] === option.label;
           const highlighted = isSelected || isAnswered || isChecked;
           return (
-            <box key={idx} flexDirection="column">
+            <box
+              key={idx}
+              id={
+                isSelected
+                  ? 'screen-reader-selected-answer'
+                  : 'screen-reader-unselected-answer'
+              }
+              flexDirection="column"
+            >
               <text
                 fg={highlighted ? C.accent : C.text}
                 attributes={highlighted ? 1 : 0}
               >
                 {(isSelected ? '❯ ' : '  ') +
                   (isMultiSelect ? (isChecked ? '[✓] ' : '[ ] ') : '') +
-                  `${idx + 1}. ${sanitizeTerminalText(option.label)}` +
+                  `${idx + 1}. ${sanitizeTerminalText(formatRecommendedOptionLabel(option.label, option.recommended))}` +
                   (isAnswered ? ' ✓' : '')}
               </text>
               {option.description ? (
@@ -1169,7 +1240,7 @@ function AskUserQuestionFlow(props: {
           );
         })}
         {isCustomRow ? (
-          <box flexDirection="row">
+          <box id="screen-reader-input-line" flexDirection="row">
             <text fg={C.accent} attributes={1}>
               {'❯ ' + customMark + customLabel}
             </text>

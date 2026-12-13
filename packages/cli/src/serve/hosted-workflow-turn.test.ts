@@ -40,6 +40,7 @@ const configDouble = vi.hoisted(() => {
     refreshAuth: ReturnType<typeof vi.fn>;
     shutdownImpl: ReturnType<typeof vi.fn>;
     switchModel: ReturnType<typeof vi.fn>;
+    setUserMemory: ReturnType<typeof vi.fn>;
   };
   return {
     current: undefined as State | undefined,
@@ -71,6 +72,7 @@ vi.mock('../config/config.js', () => ({
         state.shut = true;
       }),
       switchModel: vi.fn(async () => undefined),
+      setUserMemory: vi.fn(),
     };
     configDouble.current = state;
     return {
@@ -78,6 +80,7 @@ vi.mock('../config/config.js', () => ({
       refreshAuth: state.refreshAuth,
       shutdown: state.shutdownImpl,
       switchModel: state.switchModel,
+      setUserMemory: state.setUserMemory,
       getAllConfiguredModels: () => configDouble.models,
       getModelsConfig: () => ({
         getCurrentAuthType: () => state.authType,
@@ -277,6 +280,45 @@ describe('runHostedWorkflowTurn', () => {
     expect(configDouble.current?.switchModel).not.toHaveBeenCalled();
   });
 
+  it("gives every agent() dispatch the Session's pinned instructions after initialize()", async () => {
+    let memoryAtStart: unknown;
+    start.mockImplementation(async () => {
+      memoryAtStart = configDouble.current?.setUserMemory.mock.calls.at(-1);
+      return handleWith({
+        ok: true,
+        outcome: {
+          runId: 'wf_0123456789abcdef',
+          result: 'ok',
+          phases: [],
+          logs: [],
+          meta: {},
+        },
+      });
+    });
+    await runHostedWorkflowTurn({
+      ...base,
+      launch: { definition: pin(SCRIPT), script: SCRIPT, args: null },
+      signal: new AbortController().signal,
+      userInstructions: 'Answer briefly.',
+      workspaceInstructions: 'project rules',
+    });
+    expect(memoryAtStart).toEqual([
+      '# User instructions\n\nAnswer briefly.\n\nproject rules',
+    ]);
+    const state = configDouble.current!;
+    expect(state.setUserMemory.mock.invocationCallOrder[0]).toBeGreaterThan(
+      state.initialize.mock.invocationCallOrder[0]!,
+    );
+
+    await runHostedWorkflowTurn({
+      ...base,
+      launch: { definition: pin(SCRIPT), script: SCRIPT, args: null },
+      signal: new AbortController().signal,
+      workspaceInstructions: '',
+    });
+    expect(configDouble.current?.setUserMemory).not.toHaveBeenCalled();
+  });
+
   it('renders a completed run as the turn content, bounded and readable', async () => {
     start.mockResolvedValue(
       handleWith({
@@ -337,7 +379,12 @@ describe('runHostedWorkflowTurn', () => {
       sessionId: base.sessionId,
       sessionIdGenerated: true,
       chatRecording: false,
+      // The managed attribution fallback only fires for ACP-shaped argv
+      // without an explicit channel; a builder adding one would silently
+      // drop every Hosted turn out of the managed bucket.
+      acp: true,
     });
+    expect(loadCalls[0]![1]).not.toHaveProperty('channel');
     expect(loadCalls[0]).toHaveLength(10);
     expect((loadCalls[0]![1] as { safeMode?: boolean }).safeMode).toBe(true);
     // #13858: the agents' chats open without this Harness's cwd listing.

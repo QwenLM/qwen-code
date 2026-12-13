@@ -13,9 +13,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 public interface ManagedExtensionRecordStore {
     public JsonNode currentMcpSettings(String tenant, String session);
@@ -30,7 +33,8 @@ public interface ManagedExtensionRecordStore {
             "managed_session_extension_record_rejected";
 
     public record TaskRow(String taskId, String kind,
-            TaskProjection projection, String resourceId) {
+            TaskProjection projection, String resourceId,
+            String domain, String recordId) {
     }
 
     public record TaskPage(List<TaskRow> tasks, boolean hasMore) {
@@ -48,6 +52,10 @@ public interface ManagedExtensionRecordStore {
     public String diagnosticReadRevision(String tenantId, String sessionId);
 
     public Optional<JsonNode> diagnosticConfigRef(String tenantId, String sessionId);
+
+    public default Optional<JsonNode> diagnosticSkillActivationRef(String tenantId, String sessionId) {
+        return Optional.empty();
+    }
 
     public List<JsonNode> diagnosticMcpRecordRefs(String tenantId, String sessionId, int limit);
 
@@ -76,6 +84,14 @@ public interface ManagedExtensionRecordStore {
     public Optional<TaskTarget> findTaskTarget(String tenantId,
             String sessionId, String taskId);
 
+    /**
+     * The task target keyed by its raw (domain, record_id) tuple, for callers
+     * that already hold the row (a task page item) and must not re-resolve the
+     * public task id hash through a Session-wide scan.
+     */
+    public Optional<TaskTarget> findTaskTargetByRecord(String tenantId,
+            String sessionId, String domain, String recordId);
+
     public JsonNode readRecordResource(String tenantId, String sessionId,
             JsonNode ref);
 
@@ -90,6 +106,14 @@ public interface ManagedExtensionRecordStore {
 
     public Optional<TaskRow> findTask(String tenantId, String sessionId,
             String taskId);
+
+    /**
+     * Resolves a page of public task ids in one Session-wide scan, keyed by
+     * task id, so a caller looping over page items does not pay a scan per
+     * item. Ids absent from the Session are simply not returned.
+     */
+    public Map<String, TaskRow> findTasks(String tenantId, String sessionId,
+            List<String> taskIds);
 
     public record ChildTaskDetails(String sessionId, Boolean stopRequested, String approvalMode) { }
 
@@ -107,6 +131,12 @@ public interface ManagedExtensionRecordStore {
         } catch (JsonProcessingException error) {
             return null;
         }
+    }
+
+    /** One entry per record line; null where {@link #parse} refuses the line. */
+    public static List<JsonNode> parseRecords(byte[] bytes) {
+        return Arrays.stream(new String(bytes, StandardCharsets.UTF_8).split("\n"))
+                .map(ManagedExtensionRecordStore::parse).collect(Collectors.toList());
     }
 
     public static boolean finite(JsonNode node) {

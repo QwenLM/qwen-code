@@ -26,6 +26,7 @@ import { recordAutoSkillUsage } from '../skills/skill-curator.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { ToolNames } from './tool-names.js';
 import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 
 // Type for accessing protected methods in tests
 type SkillToolWithProtectedMethods = SkillTool & {
@@ -145,6 +146,7 @@ describe('SkillTool', () => {
     config = {
       getProjectRoot: vi.fn().mockReturnValue('/test/project'),
       enableReviewWorkflow: vi.fn().mockResolvedValue(undefined),
+      enableAutofixPrTool: vi.fn().mockResolvedValue(undefined),
       getAutoSkillEnabled: vi.fn().mockReturnValue(true),
       getSessionId: vi.fn().mockReturnValue('test-session-id'),
       isExplicitlyTrustedFolder: vi.fn().mockReturnValue(true),
@@ -647,6 +649,42 @@ describe('SkillTool', () => {
     expect(result).toContain('hook registration failed');
     expect(result).not.toContain('already loaded');
     expect(config.enableReviewWorkflow).toHaveBeenCalledOnce();
+  });
+
+  const bundledAutofixPr: SkillConfig = {
+    name: 'autofix-pr',
+    description: 'Autofix PR',
+    level: 'bundled',
+    filePath: '/bundled/autofix-pr/SKILL.md',
+    body: 'Autofix PR body.',
+  };
+
+  it('activates the autofix_pr tool when loading bundled autofix-pr and retries on initial failure', async () => {
+    loads(bundledAutofixPr);
+    vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+      new Error('autofix tool refresh failed'),
+    );
+    expect(await execText('autofix-pr')).toContain(
+      'autofix tool refresh failed',
+    );
+    const retry = await execText('autofix-pr');
+    expect(retry).toContain('Autofix PR body.');
+    expect(retry).not.toContain('already loaded');
+    expect(config.enableAutofixPrTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a resident autofix-pr loaded and warns when tool activation fails', async () => {
+    loads(bundledAutofixPr);
+    await exec('autofix-pr');
+    vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+      new Error('autofix tool refresh failed'),
+    );
+    const result = await execText('autofix-pr');
+    expect(result).toContain('already loaded');
+    expect(result).toContain('Warning:');
+    expect(result).toContain('autofix tool refresh failed');
+    expect(result).not.toContain('Failed to load skill');
+    expect(result).not.toContain('Autofix PR body.');
   });
 
   describe('project skill side effects require a trusted folder', () => {
@@ -1244,6 +1282,44 @@ describe('SkillTool', () => {
       );
     });
 
+    it('does not register a Code Mode skill that finishes loading after cancellation', async () => {
+      let releaseOldLoad!: (skill: SkillConfig) => void;
+      const oldLoad = new Promise<SkillConfig>((resolve) => {
+        releaseOldLoad = resolve;
+      });
+      vi.mocked(mockSkillManager.loadSkillForRuntime).mockReturnValueOnce(
+        oldLoad,
+      );
+      const controller = new AbortController();
+      const pending = runWithToolCallSource({ kind: 'code_mode' }, () =>
+        inv('code-review').execute(controller.signal),
+      );
+      controller.abort();
+      const current = await execText('code-review');
+      releaseOldLoad({ ...mockRuntimeConfig, body: 'obsolete skill body' });
+      await expect(pending).rejects.toThrow();
+
+      expectLoadedContents(current);
+      expect(await execText('code-review')).toBe(alreadyLoaded);
+    });
+
+    it('forgets only the new skill body when its Code Mode batch aborts', async () => {
+      const review = await execText('code-review');
+      loads(mockSkills[1]);
+      const controller = new AbortController();
+      const result = await runWithToolCallSource(
+        { kind: 'code_mode', signal: controller.signal },
+        () => inv('testing').execute(controller.signal),
+      );
+      expectLoadedContents(review, partToString(result.llmContent));
+      controller.abort();
+      expectLoadedNames('code-review');
+      expectLoadedContents(review);
+      expect(await execText('testing')).toContain(
+        'Help write comprehensive tests.',
+      );
+    });
+
     it('restores loaded Skill state from full bodies in resumed history', async () => {
       const output = bodyOf(mockSkills[0]);
       await restore(skillPair('skill-call', 'code-review', output));
@@ -1561,6 +1637,33 @@ describe('SkillTool', () => {
           await expect(
             restore(resumedHistory(reviewSkill)),
           ).resolves.toBeUndefined();
+          expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
+            trustGated: false,
+          });
+        });
+      });
+
+      describe('bundled autofix-pr activation on resume', () => {
+        const autofixPrSkill: SkillConfig = {
+          ...gatedSkill,
+          name: 'autofix-pr',
+          level: 'bundled',
+          filePath: '/bundled/autofix-pr/SKILL.md',
+        };
+
+        beforeEach(() => {
+          caches([autofixPrSkill]);
+        });
+
+        it('re-activates the autofix_pr tool and does not fail resume on activation error', async () => {
+          vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+            new Error('autofix registry unavailable'),
+          );
+
+          await expect(
+            restore(resumedHistory(autofixPrSkill)),
+          ).resolves.toBeUndefined();
+          expect(config.enableAutofixPrTool).toHaveBeenCalledTimes(1);
           expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
             trustGated: false,
           });

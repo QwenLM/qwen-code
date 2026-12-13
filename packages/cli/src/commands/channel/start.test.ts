@@ -9,7 +9,6 @@ const mockEnvHttpProxyAgent = vi.hoisted(() =>
     proxyUrl: opts.httpProxy,
   })),
 );
-const mockNormalizeProxyUrl = vi.hoisted(() => vi.fn((url?: string) => url));
 const mockStorageGetGlobalQwenDir = vi.hoisted(() =>
   vi.fn(() => '/tmp/qwen-home'),
 );
@@ -118,8 +117,6 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
   getChannelMemoryRevision: mockGetChannelMemoryRevision,
   listChannelMemoryEntries: mockListChannelMemoryEntries,
   nextFireTime: mockNextFireTime,
-  normalizeProxyUrl: mockNormalizeProxyUrl,
-  parseCron: mockParseCron,
   readChannelMemory: mockReadChannelMemory,
   recordChannelMemoryRecallMetrics: mockRecordChannelMemoryRecallMetrics,
   removeChannelMemoryEntries: mockRemoveChannelMemoryEntries,
@@ -128,6 +125,17 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
     getGlobalQwenDir: mockStorageGetGlobalQwenDir,
   },
 }));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/cronParser.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/cronParser.js')
+    >()),
+    nextFireTime: mockNextFireTime,
+    parseCron: mockParseCron,
+  }),
+);
 
 vi.mock('../../config/settings.js', () => ({
   loadSettings: mockLoadSettings,
@@ -214,7 +222,6 @@ beforeEach(() => {
   mockGetExtensionManager.mockResolvedValue({ getLoadedExtensions: () => [] });
   mockGetPlugin.mockResolvedValue({ createChannel: mockCreateChannel });
   mockLoadSettings.mockReturnValue({ merged: { channels: {} } });
-  mockNormalizeProxyUrl.mockImplementation((url?: string) => url);
   mockNextFireTime.mockImplementation((cron: string) => {
     if (cron === '0 0 31 2 *') {
       throw new Error('No next fire time');
@@ -985,7 +992,15 @@ describe('startCommand.handler', () => {
     const options = mockCreateChannel.mock.calls[0]?.[3] as
       | ChannelBaseOptions
       | undefined;
-    expect(() => options?.loopController?.validateCron('0 0 31 2 *')).toThrow();
+    const impossibleCron = '0 0 31 2 *';
+    expect(() => options?.loopController?.validateCron(impossibleCron)).toThrow(
+      'No next fire time',
+    );
+    expect(mockParseCron).toHaveBeenCalledWith(impossibleCron);
+    expect(mockNextFireTime).toHaveBeenCalledWith(
+      impossibleCron,
+      expect.any(Date),
+    );
   });
 
   it('does not expose channel loops when cron is disabled', async () => {

@@ -16,6 +16,7 @@
  * Auto-stops after max_events or idle_timeout_ms of silence.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
@@ -768,6 +769,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
         `Events will be delivered as notifications. ` +
         `The monitor auto-stops after ${maxEvents} events or ${idleTimeoutMs}ms of silence.\n` +
         `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates).`,
+      ...codeModeFields(() => ({
+        task_id: monitorId,
+        max_events: maxEvents,
+        idle_timeout_ms: idleTimeoutMs,
+      })),
       returnDisplay: `Monitor started: ${displayDescription} (${monitorId})`,
     };
   }
@@ -777,6 +783,9 @@ export class MonitorTool extends BaseDeclarativeTool<
   MonitorToolParams,
   ToolResult
 > {
+  override readonly alwaysListsWhenToUse = true;
+  override readonly codeModeResultSignature =
+    'task_id?: string; max_events?: number; idle_timeout_ms?: number; truncated?: boolean';
   static readonly Name = ToolNames.MONITOR;
 
   constructor(private readonly config: Config) {

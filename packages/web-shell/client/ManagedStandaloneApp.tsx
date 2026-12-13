@@ -8,6 +8,7 @@ import {
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
 import { ManagedAgentWebShell } from './ManagedAgentWebShell';
+import { ManagedGatewayContext } from './components/managed/ManagedStandaloneSidebar';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import type { WebShellLanguage } from './i18n';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
@@ -140,20 +141,31 @@ export function ManagedStandaloneApp({
   }
   if (state.gatewayOptions) {
     return (
-      <ManagedGatewaySurface
-        options={state.gatewayOptions}
-        language={language}
-      />
+      <ManagedGatewayContext.Provider value>
+        <ManagedGatewaySurface
+          options={state.gatewayOptions}
+          language={language}
+        />
+      </ManagedGatewayContext.Provider>
     );
   }
   if (!state.provider) {
     return (
-      <div role="status" style={{ padding: '2rem' }}>
-        {language === 'zh-CN'
-          ? '正在连接…'
-          : language === 'ru'
-            ? 'Подключение…'
-            : 'Connecting…'}
+      <div
+        role="status"
+        style={{ padding: '2rem' }}
+        lang={language}
+        dir={language === 'ar' ? 'rtl' : 'ltr'}
+      >
+        {language === 'zh-TW'
+          ? '正在連線…'
+          : language === 'zh-CN'
+            ? '正在连接…'
+            : language === 'ru'
+              ? 'Подключение…'
+              : language === 'ar'
+                ? 'جارٍ الاتصال…'
+                : 'Connecting…'}
       </div>
     );
   }

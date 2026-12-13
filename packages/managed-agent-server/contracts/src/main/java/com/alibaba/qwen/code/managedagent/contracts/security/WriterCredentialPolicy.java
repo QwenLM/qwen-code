@@ -10,6 +10,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.Base64;
 
 /**
@@ -22,6 +23,7 @@ public class WriterCredentialPolicy {
     private static final String TOKEN_PREFIX = "qwt1_";
     private static final String PLACEMENT_PREFIX = "qwp1_";
     private static final int MIN_BINDING_KEY_BYTES = 32;
+    private static final SecureRandom RANDOM = new SecureRandom();
     private static final WriterCredentialPolicy UNBOUND =
             new WriterCredentialPolicy((String) null);
     private final byte[] bindingKey;
@@ -109,6 +111,32 @@ public class WriterCredentialPolicy {
 
     public static boolean isPlacementToken(String token) {
         return token != null && token.startsWith(PLACEMENT_PREFIX);
+    }
+
+    /**
+     * A side query's claim token. With a binding key it is derived from the claim, so a holder request body need not
+     * store it and the delivering poll issues it again; without one there is no holder channel, and it is random.
+     */
+    public String sideQueryClaim(String tenantId, String queryId, String instanceId, String bootId, long generation) {
+        return bodyToken("qwen-managed-side-query-claim/v1", tenantId, queryId, instanceId, bootId,
+                Long.toString(generation));
+    }
+
+    /** A client-files registration token, derived in the same way from the nonce its registration body carries. */
+    public String clientFilesToken(String tenantId, String sessionId, String serverId, String nonce) {
+        return bodyToken("qwen-managed-client-files/v1", tenantId, sessionId, serverId, nonce);
+    }
+
+    private String bodyToken(String purpose, String... parts) {
+        byte[] token;
+        if (isBound()) {
+            token = new HmacUtils(HmacAlgorithms.HMAC_SHA_256, bindingKey)
+                    .hmac((purpose + "\0" + String.join("\0", parts)).getBytes(StandardCharsets.UTF_8));
+        } else {
+            token = new byte[32];
+            RANDOM.nextBytes(token);
+        }
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(token);
     }
 
     private byte[] placementMac(String tenant, String workspace, String session, String claims) {

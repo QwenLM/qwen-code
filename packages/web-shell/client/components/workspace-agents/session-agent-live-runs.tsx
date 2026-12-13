@@ -4,7 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type RefObject,
+} from 'react';
 import {
   CheckIcon,
   LoaderCircleIcon,
@@ -12,6 +21,7 @@ import {
   SquareIcon,
 } from 'lucide-react';
 import type {
+  DaemonWorkspaceCapability,
   SessionAgentPermissionPrompt,
   SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
@@ -28,7 +38,13 @@ import {
 import { Button } from '../ui/button';
 import type { PermissionOption, PermissionRequest } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { formatElapsed } from './agents-view-logic';
+import type { DaemonTargetController } from '../../config/daemon-target';
+import {
+  RemoteAgentSession,
+  type RemoteAgentRun,
+} from './remote-agent-session';
 import { isTerminalRunStatus } from './use-session-agent-runs';
 import assistantStyles from '../messages/AssistantMessage.module.css';
 import detailStyles from '../messages/agent-message-details.module.css';
@@ -280,15 +296,26 @@ function RetryableRunActions({
   );
 }
 
+export type RemovedRunFocus = {
+  sessionId: string;
+  runId: string;
+  root: Node;
+};
+
 function LiveRun({
   run,
   now,
+  focusTarget,
+  onFocusedCardRemoved,
   onCancel,
   onRespond,
   onRetry,
+  onOpenSession,
 }: {
   run: SessionAgentRunFrame;
   now: number;
+  focusTarget?: RefObject<HTMLDivElement | null>;
+  onFocusedCardRemoved?: (focus: RemovedRunFocus) => void;
   onCancel: (runId: string) => Promise<void>;
   onRespond: (
     runId: string,
@@ -296,8 +323,24 @@ function LiveRun({
     optionId: string,
   ) => Promise<void>;
   onRetry?: (runId: string) => Promise<void>;
+  onOpenSession?: () => void;
 }) {
   const { t } = useI18n();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useImperativeHandle(focusTarget, () => cardRef.current!, []);
+  const { executionMode, sessionId, runId } = run;
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!card || !onFocusedCardRemoved || executionMode !== 'managed-host') {
+      return;
+    }
+    // The layout cleanup still sees the focused element before DOM removal.
+    return () => {
+      if (card.contains(getShadowAwareActiveElement(card))) {
+        onFocusedCardRemoved({ sessionId, runId, root: card.getRootNode() });
+      }
+    };
+  }, [executionMode, onFocusedCardRemoved, runId, sessionId]);
   const [stopping, setStopping] = useState(false);
   // A vote hides its card at once; a failed vote brings it back.
   const [answered, setAnswered] = useState<string | undefined>();
@@ -309,6 +352,8 @@ function LiveRun({
       : undefined;
   return (
     <div
+      ref={cardRef}
+      tabIndex={run.executionMode === 'managed-host' ? -1 : undefined}
       className={`${assistantStyles.message} ${styles.run}`}
       data-agent-run-status={run.status}
       data-run-id={run.runId}
@@ -316,6 +361,11 @@ function LiveRun({
       <div className={assistantStyles.author}>
         <AuthorAvatar name={run.author.name} color={run.author.color} />
         <span className={assistantStyles.authorName}>{run.author.name}</span>
+        {onOpenSession && (
+          <Button size="xs" variant="outline" onClick={onOpenSession}>
+            {t('collab.remote.openSession')}
+          </Button>
+        )}
         {!terminal && (
           <Button
             size="xs"
@@ -379,6 +429,13 @@ function LiveRun({
             request={toApprovalRequest(permission, run.author.name, t)}
             keyboardActive={false}
             onConfirm={(requestId, optionId) => {
+              const card = cardRef.current;
+              if (
+                executionMode === 'managed-host' &&
+                card?.contains(getShadowAwareActiveElement(card))
+              ) {
+                card.focus({ preventScroll: true });
+              }
               setAnswered(requestId);
               void onRespond(run.runId, requestId, optionId).catch(() =>
                 setAnswered((current) =>
@@ -542,17 +599,23 @@ export function SquadEngagementBar({
  */
 export function SessionAgentLiveRuns({
   runs,
+  focusRequest,
+  onFocusedCardRemoved,
   onCancel,
   onRespond,
   onRetry,
+  onOpenRemoteSession,
 }: {
   runs: readonly SessionAgentRunFrame[];
+  focusRequest?: { runId: string; target: RefObject<HTMLDivElement | null> };
+  onFocusedCardRemoved?: (focus: RemovedRunFocus) => void;
   onCancel: (runId: string) => Promise<void>;
   onRespond: (
     runId: string,
     requestId: string,
     optionId: string,
   ) => Promise<void>;
+  onOpenRemoteSession?: (run: RemoteAgentRun) => void;
   /** Offered on a failed run the daemon marked retryable. */
   onRetry?: (runId: string) => Promise<void>;
 }) {
@@ -561,16 +624,30 @@ export function SessionAgentLiveRuns({
   return (
     <div className={styles.list} data-testid="session-agent-live-runs">
       <SquadEngagementBar runs={runs} />
-      {runs.map((run) => (
-        <LiveRun
-          key={run.runId}
-          run={run}
-          now={now}
-          onCancel={onCancel}
-          onRespond={onRespond}
-          onRetry={onRetry}
-        />
-      ))}
+      {runs.map((run) => {
+        const { remoteSession } = run;
+        return (
+          <LiveRun
+            key={run.runId}
+            run={run}
+            now={now}
+            focusTarget={
+              focusRequest?.runId === run.runId
+                ? focusRequest.target
+                : undefined
+            }
+            onFocusedCardRemoved={onFocusedCardRemoved}
+            onCancel={onCancel}
+            onRespond={onRespond}
+            onRetry={onRetry}
+            onOpenSession={
+              remoteSession && onOpenRemoteSession
+                ? () => onOpenRemoteSession({ ...run, remoteSession })
+                : undefined
+            }
+          />
+        );
+      })}
     </div>
   );
 }
@@ -624,4 +701,93 @@ export function StopAllAgentsButton({
       </Button>
     </div>
   );
+}
+
+export function useSessionAgentSurfaces({
+  sessionId,
+  mentions,
+  daemonTarget,
+  locked,
+  focusedHostOrigin,
+  ordinaryWorkspaces,
+  fanoutOrigins,
+  workspacesByOrigin,
+  runs,
+  focusRequest,
+  onFocusedCardRemoved,
+  onCancel,
+  onRespond,
+  onRetry,
+}: Omit<ComponentProps<typeof SessionAgentLiveRuns>, 'onOpenRemoteSession'> & {
+  sessionId?: string;
+  mentions: ComponentProps<typeof PendingAgentMentions>['mentions'];
+  daemonTarget?: DaemonTargetController;
+  locked: boolean;
+  focusedHostOrigin: string;
+  ordinaryWorkspaces: readonly DaemonWorkspaceCapability[];
+  fanoutOrigins: readonly string[];
+  workspacesByOrigin: ReadonlyMap<
+    string,
+    readonly DaemonWorkspaceCapability[] | undefined
+  >;
+}) {
+  const [remoteRun, setRemoteRun] = useState<RemoteAgentRun>();
+  useEffect(() => setRemoteRun(undefined), [sessionId]);
+  const onOpenRemoteSession =
+    daemonTarget && !locked ? setRemoteRun : undefined;
+  const sessionAgentTail = useMemo(
+    () =>
+      runs.length || mentions.length ? (
+        <>
+          <PendingAgentMentions mentions={mentions} />
+          <SessionAgentLiveRuns
+            runs={runs}
+            focusRequest={focusRequest}
+            onFocusedCardRemoved={onFocusedCardRemoved}
+            onCancel={onCancel}
+            onRespond={onRespond}
+            onRetry={onRetry}
+            onOpenRemoteSession={onOpenRemoteSession}
+          />
+        </>
+      ) : undefined,
+    [
+      runs,
+      mentions,
+      focusRequest,
+      onFocusedCardRemoved,
+      onCancel,
+      onRespond,
+      onRetry,
+      onOpenRemoteSession,
+    ],
+  );
+  let remoteAgentPanel;
+  if (
+    onOpenRemoteSession &&
+    daemonTarget &&
+    remoteRun &&
+    remoteRun.sessionId === sessionId
+  ) {
+    const origins = [focusedHostOrigin, ...fanoutOrigins].filter(
+      (origin) =>
+        daemonTarget.coversOrigin(origin) &&
+        (origin === focusedHostOrigin
+          ? ordinaryWorkspaces
+          : workspacesByOrigin.get(origin)
+        )?.some(
+          (entry) =>
+            entry.id === remoteRun.remoteSession.workspaceId && entry.trusted,
+        ),
+    );
+    remoteAgentPanel = (
+      <RemoteAgentSession
+        key={JSON.stringify([remoteRun.runId, remoteRun.remoteSession])}
+        run={remoteRun}
+        origins={origins}
+        onClose={() => setRemoteRun(undefined)}
+      />
+    );
+  }
+  return { sessionAgentTail, remoteAgentPanel };
 }

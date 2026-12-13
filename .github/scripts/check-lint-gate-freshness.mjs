@@ -109,6 +109,7 @@ export const GATE_FILES = [
   'scripts/lint.js',
   'scripts/lint-scope.js',
   'eslint.config.js',
+  '.oxlintrc.json',
   'eslint.legacy-filenames.mjs',
   'eslint.legacy-core-barrel-imports.mjs',
   '.prettierrc.json',
@@ -330,7 +331,7 @@ export const CI_GATE_JOBS = ['classify_pr', 'lint_and_static'];
 // `npx`. A manager followed by `config`/`set` is configuration, not an
 // invocation, so the form is anchored on the command that follows.
 const LINTER_INVOCATION =
-  /scripts\/lint\.js|node --test|\b(?:npx|pnpx|bunx)\b|(?:corepack\s+)?(?:npm|pnpm|yarn|bun)(?:\s+-\S+)*\s+(?:run|run-script|exec|dlx|test|ci|install|i|x|lint|prettier|eslint|format)\b|prettier|eslint|actionlint|shellcheck|yamllint/;
+  /scripts\/lint\.js|node --test|\b(?:npx|pnpx|bunx)\b|(?:corepack\s+)?(?:npm|pnpm|yarn|bun)(?:\s+-\S+)*\s+(?:run|run-script|exec|dlx|test|ci|install|i|x|lint|prettier|eslint|oxlint|format)\b|prettier|eslint|oxlint|actionlint|shellcheck|yamllint/;
 
 /**
  * Stable text for a parsed value: object keys sorted, no whitespace. Two

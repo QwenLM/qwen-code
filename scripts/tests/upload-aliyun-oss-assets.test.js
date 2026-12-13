@@ -87,20 +87,25 @@ describe('parseUploadArgs', () => {
 });
 
 describe('uploadAssets (integration)', () => {
-  function makeOssutilShim(workDir, behavior = 'success') {
+  function makeOssutilShim(workDir, behavior = 'success', accessDeniedOutput) {
     fs.mkdirSync(workDir, { recursive: true });
     const ossutilPath = path.join(workDir, 'ossutil-shim.cjs');
     const logPath = path.join(workDir, 'ossutil.log');
-    const exitLine =
+    const behaviorLines =
       behavior === 'hang'
-        ? 'setTimeout(() => {}, 60000);' // never exits on its own
-        : `process.exit(${behavior === 'fail' ? 1 : 0});`;
+        ? ['setTimeout(() => {}, 60000);'] // never exits on its own
+        : behavior === 'access-denied'
+          ? [
+              `console.error(${JSON.stringify(accessDeniedOutput)});`,
+              'process.exit(1);',
+            ]
+          : [`process.exit(${behavior === 'fail' ? 1 : 0});`];
     fs.writeFileSync(
       ossutilPath,
       [
         "const fs = require('node:fs');",
         `fs.appendFileSync(${JSON.stringify(logPath)}, process.argv.slice(2).join('\\n') + '\\n');`,
-        exitLine,
+        ...behaviorLines,
         '',
       ].join('\n'),
     );
@@ -180,6 +185,54 @@ describe('uploadAssets (integration)', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.each([
+    [
+      'ErrorCode=AccessDenied',
+      'Error: oss: service returned error: StatusCode=403, ErrorCode=AccessDenied, ErrorMessage="You have no right to access this object because of bucket acl."',
+    ],
+    [
+      'Ec=0003-00000001',
+      'Error: oss: service returned error: StatusCode=403, RequestId=ABC123, Ec=0003-00000001.',
+    ],
+  ])(
+    'fails fast with a RAM policy hint on 403 %s instead of retrying',
+    (_label, accessDeniedOutput) => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-upload-403-'));
+      try {
+        const { logPath, ossutilCommand, ossutilCommandArgs } = makeOssutilShim(
+          tmp,
+          'access-denied',
+          accessDeniedOutput,
+        );
+        const assetPath = path.join(tmp, 'app.js');
+        fs.writeFileSync(assetPath, 'console.log(1);');
+        const configPath = path.join(tmp, '.ossutilconfig');
+        fs.writeFileSync(configPath, '[Credentials]\n');
+
+        expect(() =>
+          uploadAssets(
+            {
+              assets: [assetPath],
+              bucket: 'qwen-test-bucket',
+              config: configPath,
+              prefix: 'export-renderer/sha384-abc',
+            },
+            { ossutilCommand, ossutilCommandArgs },
+          ),
+        ).toThrow(
+          /403 AccessDenied.*ALIYUN_OSS_ROLE_ARN.*acs:oss:\*:\*:qwen-test-bucket\/export-renderer\/sha384-abc\/\*/,
+        );
+        const uploadAttempts = fs
+          .readFileSync(logPath, 'utf8')
+          .split(/\r?\n/)
+          .filter((line) => line === assetPath);
+        expect(uploadAttempts).toHaveLength(1);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('kills a stalled attempt and retries it when attemptTimeoutMs is set', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-upload-hang-'));
@@ -277,5 +330,149 @@ describe('resolveAttemptTimeoutMs', () => {
         delete process.env[KEY];
       }
     }
+  });
+});
+
+describe('Aliyun OIDC RAM release policy prefixes', () => {
+  function extractOidcUploadTargets(workflowContent, rendererScript) {
+    const targets = new Set();
+
+    for (const invocation of workflowContent.matchAll(
+      /node\s+scripts\/upload-aliyun-oss-assets\.js(?:\\\r?\n|[^\n])*/g,
+    )) {
+      const prefixValues = [
+        ...invocation[0].matchAll(
+          /--prefix(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"']+))/g,
+        ),
+      ].map((match) => match[1] ?? match[2] ?? match[3]);
+      if (prefixValues.length !== 1) {
+        throw new Error(
+          `upload-aliyun-oss-assets.js invocation must declare exactly one --prefix (found ${prefixValues.length})`,
+        );
+      }
+      targets.add(prefixValues[0]);
+    }
+
+    for (const match of workflowContent.matchAll(
+      /oss:\/\/(?:\$\{ALIYUN_OSS_BUCKET\}|qwen-code-assets)\/([^\s"'`]+)/g,
+    )) {
+      targets.add(match[1]);
+    }
+
+    if (
+      workflowContent.includes('run-release-step.sh publish-export-renderer')
+    ) {
+      const objectKeys = [
+        ...rendererScript.matchAll(/^\s*const objectKey = `([^`]+)`/gm),
+      ].map((match) => match[1]);
+      if (objectKeys.length === 0) {
+        throw new Error(
+          'publish-export-renderer is wired but no objectKey was extracted from scripts/publish-export-renderer-oss.js',
+        );
+      }
+      for (const objectKey of objectKeys) {
+        targets.add(objectKey);
+      }
+    }
+
+    return targets;
+  }
+
+  it('keeps every ALIYUN_OSS_ROLE_ARN upload prefix covered by the documented RAM policy', () => {
+    const guide = fs.readFileSync(
+      'scripts/installation/INSTALLATION_GUIDE.md',
+      'utf8',
+    );
+    const documentedPrefixes = [
+      ...guide.matchAll(
+        /^- `acs:oss:\*:\*:qwen-code-assets\/([^`\s*<>]+)\*`$/gm,
+      ),
+    ].map((match) => match[1]);
+    expect(documentedPrefixes).toEqual([
+      'releases/qwen-code/',
+      'installation/',
+      'desktop/',
+      'live-host/',
+      'export-renderer/',
+    ]);
+
+    const workflowDir = '.github/workflows';
+    const oidcWorkflows = fs
+      .readdirSync(workflowDir)
+      .filter((name) => name.endsWith('.yml'))
+      .sort()
+      .filter((name) =>
+        fs
+          .readFileSync(path.join(workflowDir, name), 'utf8')
+          .includes('vars.ALIYUN_OSS_ROLE_ARN'),
+      );
+    expect(oidcWorkflows.length).toBeGreaterThan(0);
+
+    const rendererScript = fs.readFileSync(
+      'scripts/publish-export-renderer-oss.js',
+      'utf8',
+    );
+
+    const uncovered = [];
+    for (const workflowFile of oidcWorkflows) {
+      const content = fs.readFileSync(
+        path.join(workflowDir, workflowFile),
+        'utf8',
+      );
+      const targets = extractOidcUploadTargets(content, rendererScript);
+      expect(
+        targets.size,
+        `${workflowFile} uses vars.ALIYUN_OSS_ROLE_ARN but no OSS upload prefix was extracted`,
+      ).toBeGreaterThan(0);
+
+      for (const target of targets) {
+        const normalized = `${target.replace(/^\/+|\/+$/g, '')}/`;
+        const covered = documentedPrefixes.some((prefix) =>
+          normalized.startsWith(prefix),
+        );
+        if (!covered) {
+          uncovered.push(`${workflowFile}: ${target}`);
+        }
+      }
+    }
+
+    expect(
+      uncovered,
+      'New OSS upload prefixes must be added to the Aliyun RAM role policy for ALIYUN_OSS_ROLE_ARN and documented in scripts/installation/INSTALLATION_GUIDE.md',
+    ).toEqual([]);
+  });
+
+  it('rejects an upload invocation whose --prefix is missing', () => {
+    const workflow = [
+      'run: |',
+      '  node scripts/upload-aliyun-oss-assets.js \\',
+      '    --bucket "$ALIYUN_OSS_BUCKET" \\',
+      '    --config "$RUNNER_TEMP/.ossutilconfig" \\',
+      '    "${assets[@]}"',
+    ].join('\n');
+    expect(() => extractOidcUploadTargets(workflow, '')).toThrow(
+      /must declare exactly one --prefix \(found 0\)/,
+    );
+  });
+
+  it('rejects an upload invocation with more than one --prefix', () => {
+    const workflow = [
+      'run: |',
+      '  node scripts/upload-aliyun-oss-assets.js \\',
+      '    --prefix "releases/qwen-code/v1" \\',
+      '    --prefix "releases/qwen-code/v2" \\',
+      '    --bucket b --config c a.txt',
+    ].join('\n');
+    expect(() => extractOidcUploadTargets(workflow, '')).toThrow(
+      /must declare exactly one --prefix \(found 2\)/,
+    );
+  });
+
+  it('rejects a wired renderer publish step whose script exposes no objectKey', () => {
+    const workflow =
+      "run: '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer'";
+    expect(() =>
+      extractOidcUploadTargets(workflow, 'const somethingElse = 1;'),
+    ).toThrow(/no objectKey was extracted/);
   });
 });

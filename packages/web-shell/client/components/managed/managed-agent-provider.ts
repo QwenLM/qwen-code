@@ -18,7 +18,10 @@ import type {
   ManagedMcpManagementCommand,
   ManagedMcpManagementSnapshot,
 } from './managed-mcp-management-types';
-import type { ManagedToolResultReader } from './managed-tool-result-types';
+import type {
+  ManagedToolResultReader,
+  ManagedWorkspaceArtifactReader,
+} from './managed-tool-result-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -286,6 +289,7 @@ export interface ManagedAgentSessionSummary {
     btw?: boolean;
     recap?: boolean;
     terminal?: boolean | null;
+    userShell?: boolean | null;
     clientFiles?: boolean;
   };
   failure?: { code: string; message: string };
@@ -294,6 +298,7 @@ export interface ManagedAgentSessionSummary {
 
 export type ManagedAgentSessionEventType =
   | 'accepted'
+  | 'user_shell'
   | 'runtime_starting'
   | 'runtime_ready'
   | 'runtime_failed'
@@ -347,6 +352,22 @@ export interface ManagedAgentRequestOptions {
 
 export interface ManagedAgentCommandOptions extends ManagedAgentRequestOptions {
   idempotencyKey: string;
+}
+
+export interface ManagedAgentOperationAdmission {
+  readonly sessionId: string;
+  readonly operationId: string;
+  readonly turnId?: string;
+}
+
+export interface ManagedAgentOperationSettlement
+  extends ManagedAgentOperationAdmission {
+  readonly status: components['schemas']['WebShellOperation']['status'];
+}
+
+export interface ManagedAgentOperationObserver {
+  readonly onAccepted?: (admission: ManagedAgentOperationAdmission) => void;
+  readonly onSettlement?: (settlement: ManagedAgentOperationSettlement) => void;
 }
 
 export type ManagedContextCompressionOperation =
@@ -638,11 +659,18 @@ export interface ManagedAgentProvider {
     respond(
       action: ManagedAgentPendingAction,
       response: ManagedAgentActionResponse,
-      options: ManagedAgentCommandOptions,
+      options: ManagedAgentCommandOptions & ManagedAgentOperationObserver,
     ): Promise<void>;
   };
   readonly toolResults?: ManagedToolResultReader;
+  /** Present when the provider can list a Workspace's artifacts across Sessions. */
+  readonly workspaceArtifacts?: ManagedWorkspaceArtifactReader;
   readonly terminal?: ManagedAgentTerminalProvider;
+  runUserShell?(
+    sessionId: string,
+    command: string,
+    request: ManagedAgentRequestOptions,
+  ): Promise<void>;
   readonly toolDetails?: {
     get(
       sessionId: string,
@@ -753,6 +781,7 @@ export interface ManagedAgentProvider {
       canSelectDirectory?: boolean;
       canImportLocalDirectory?: boolean;
       supportsApprovalModeSelection?: boolean;
+      artifactLibrary?: boolean;
     }>;
     get(
       workspaceId: string,

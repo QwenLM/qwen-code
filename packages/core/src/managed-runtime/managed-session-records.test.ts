@@ -1015,6 +1015,14 @@ describe('managed session header', () => {
     expect(parseManagedSessionHeader(header()).engine).toBe('managed');
   });
 
+  it('accepts a header without a minimum-reader requirement', () => {
+    const withoutReader: Record<string, unknown> = { ...header() };
+    delete withoutReader['minimumReader'];
+    const parsed = parseManagedSessionHeader(withoutReader);
+    expect(parsed.engine).toBe('managed');
+    expect(parsed.minimumReader).toBeUndefined();
+  });
+
   it('refuses a newer format or reader requirement', () => {
     headerError({ formatVersion: 2 }, /is not supported by this reader/);
     headerError(
@@ -1253,6 +1261,17 @@ describe('managed session raw record parsing', () => {
 
   it('detects duplicate keys written with different escapes', () => {
     expect(parseJson('{"a":1,"\\u0061":2}')).toThrow(/duplicate JSON key "a"/);
+    expect(parseJson('{"x\\ty":1,"x\\u0009y":2}')).toThrow(
+      /duplicate JSON key/,
+    );
+  });
+
+  it('keeps the text on both sides of an escape in a key', () => {
+    expect(parseJson('{"ab\\"c":1,"b\\"c":2,"a\\"":3}')()).toEqual({
+      'ab"c': 1,
+      'b"c': 2,
+      'a"': 3,
+    });
   });
 
   it('allows the same key name in sibling objects and inside arrays', () => {
@@ -1304,6 +1323,9 @@ describe('managed session raw record parsing', () => {
 
   it('rejects non-finite numbers produced by JSON exponent overflow', () => {
     expect(parseJson('1e400')).toThrow(/numbers must be finite/);
+    expect(parseJson('{"a":[0,{"b":-1e400}]}')).toThrow(
+      'record.a[1].b numbers must be finite.',
+    );
   });
 
   it('uses the declared header byte cap', () => {

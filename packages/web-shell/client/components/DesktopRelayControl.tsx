@@ -95,6 +95,48 @@ const EN_COPY = {
 
 const COPY = {
   en: EN_COPY,
+  'zh-TW': {
+    'desktopRelay.title': '這臺電腦',
+    'desktopRelay.trigger': '使用這臺電腦',
+    'desktopRelay.hint':
+      '讓當前會話在這臺電腦上執行程式碼、檢視並操作螢幕，用於 Computer Use。每次連線都要在這臺電腦彈出的對話方塊裡確認。',
+    'desktopRelay.connect': '連線這臺電腦',
+    'desktopRelay.disconnect': '斷開',
+    'desktopRelay.checkAgain': '重新檢測',
+    'desktopRelay.copy': '複製命令',
+    'desktopRelay.copied': '已複製',
+    'desktopRelay.setupHint':
+      '若尚未安裝，請在這臺電腦的終端裡執行下面的命令，然後重新檢測；若已安裝，請檢查瀏覽器的連線錯誤。它註冊一個 macOS launchd socket，平時沒有程序在後臺執行。',
+    'desktopRelay.approveHint': '請在這臺電腦彈出的對話方塊裡確認。',
+    'desktopRelay.otherSessionHint':
+      '這臺電腦已連線到另一個會話。在這裡連線會替換那個連線。',
+    'desktopRelay.needsSessionHint': '請先建立一個會話。連線只繫結一個會話。',
+    'desktopRelay.status.checking': '檢測中…',
+    'desktopRelay.status.permissionRequired': '需要瀏覽器權限',
+    'desktopRelay.status.missing': '未檢測到中繼',
+    'desktopRelay.status.unknown': '連線狀態未知',
+    'desktopRelay.unknownHint':
+      '如果此前連線過，該會話可能仍能操作這臺電腦。可在這臺電腦的終端執行已安裝的中繼，請求本地斷開，無需瀏覽器或網路（自定義安裝路徑請替換命令路徑並新增 --home <目錄>）：',
+    'desktopRelay.status.idle': '未連線',
+    'desktopRelay.status.awaitingApproval': '等待確認',
+    'desktopRelay.status.connecting': '連線中…',
+    'desktopRelay.status.connected': '已連線',
+    'desktopRelay.status.otherSession': '被其他會話使用中',
+    'desktopRelay.status.failed': '連線失敗',
+    'desktopRelay.status.unavailable': '當前環境不可用',
+    'desktopRelay.status.needsSession': '等待會話',
+    'desktopRelay.blocker.insecureContext':
+      '瀏覽器只允許安全頁面訪問這臺電腦。請透過 https 訪問 Web Shell，或用 SSH 轉發 daemon 埠後開啟 http://localhost:<port>。',
+    'desktopRelay.blocker.unsupportedDaemon':
+      '該 daemon 未啟用反向工具通道（client_mcp_over_ws）。請以 QWEN_SERVE_CLIENT_MCP_OVER_WS=1 啟動它。',
+    'desktopRelay.blocker.workspaceIneligible':
+      '該會話的工作區不能使用這臺電腦（不受信任或 live 工作區）。',
+    'desktopRelay.blocker.workspaceResolving': '尚不能確定該會話所屬的工作區。',
+    'desktopRelay.permissionHint':
+      '請在瀏覽器提示或網站設定中允許本地網路訪問，然後重新檢測。',
+    'desktopRelay.error.denied': '請求在這臺電腦上被拒絕。',
+    'desktopRelay.error.unreachable': '無法連線到這臺電腦上的桌面中繼。',
+  },
   'zh-CN': {
     'desktopRelay.title': '这台电脑',
     'desktopRelay.trigger': '使用这台电脑',
@@ -182,6 +224,52 @@ const COPY = {
     'desktopRelay.error.denied': 'Запрос был отклонён на этом компьютере.',
     'desktopRelay.error.unreachable':
       'Не удалось связаться с настольным реле на этом компьютере.',
+  },
+  ar: {
+    'desktopRelay.title': 'هذا الحاسوب',
+    'desktopRelay.trigger': 'استخدام هذا الحاسوب',
+    'desktopRelay.hint':
+      'يتيح لهذه الجلسة تشغيل الكود ورؤية الشاشة والتحكم بها على هذا الحاسوب لاستخدام Computer Use. يتطلب كل اتصال موافقة في مربع الحوار الذي يظهر على هذا الحاسوب.',
+    'desktopRelay.connect': 'ربط هذا الحاسوب',
+    'desktopRelay.disconnect': 'قطع الاتصال',
+    'desktopRelay.checkAgain': 'إعادة الفحص',
+    'desktopRelay.copy': 'نسخ الأمر',
+    'desktopRelay.copied': 'تم النسخ',
+    'desktopRelay.setupHint':
+      'إذا لم يكن مثبّتاً، شغّل هذا الأمر مرة واحدة في طرفية على هذا الحاسوب ثم افحص مجدداً. وإذا كان مثبّتاً بالفعل، تحقق من أخطاء اتصال المتصفح. يسجّل مقبس launchd على macOS ولا يبقي أي عملية تعمل في الخلفية.',
+    'desktopRelay.approveHint':
+      'وافق على الطلب في مربع الحوار الذي فُتح على هذا الحاسوب.',
+    'desktopRelay.otherSessionHint':
+      'هذا الحاسوب متصل بجلسة أخرى. سيحل الاتصال هنا محل ذلك الاتصال.',
+    'desktopRelay.needsSessionHint':
+      'ابدأ جلسة أولاً. يرتبط الاتصال بجلسة واحدة فقط.',
+    'desktopRelay.status.checking': 'جارٍ الفحص…',
+    'desktopRelay.status.permissionRequired': 'مطلوب إذن المتصفح',
+    'desktopRelay.status.missing': 'لم يُكتشف المرحّل',
+    'desktopRelay.status.unknown': 'حالة الاتصال غير معروفة',
+    'desktopRelay.unknownHint':
+      'إذا كان متصلاً مسبقاً، فقد تتحكم تلك الجلسة بهذا الحاسوب ما دامت مفتوحة. لطلب فصل محلي دون المتصفح أو الشبكة، شغّل المرحّل المثبّت في طرفية على هذا الحاسوب (في التثبيتات المخصصة عدّل مسار الملف التنفيذي وأضف ‎--home <dir>):',
+    'desktopRelay.status.idle': 'غير متصل',
+    'desktopRelay.status.awaitingApproval': 'بانتظار الموافقة',
+    'desktopRelay.status.connecting': 'جارٍ الاتصال…',
+    'desktopRelay.status.connected': 'متصل',
+    'desktopRelay.status.otherSession': 'قيد الاستخدام في جلسة أخرى',
+    'desktopRelay.status.failed': 'فشل',
+    'desktopRelay.status.unavailable': 'غير متاح هنا',
+    'desktopRelay.status.needsSession': 'في انتظار جلسة',
+    'desktopRelay.blocker.insecureContext':
+      'يسمح المتصفح فقط للصفحة الآمنة بالوصول إلى هذا الحاسوب. افتح Web Shell عبر https، أو مرّر منفذ الخادم الخفي عبر SSH وافتح http://localhost:<port>.',
+    'desktopRelay.blocker.unsupportedDaemon':
+      'لا يعلن هذا الخادم الخفي عن قناة الأدوات العكسية (client_mcp_over_ws). شغّله مع QWEN_SERVE_CLIENT_MCP_OVER_WS=1.',
+    'desktopRelay.blocker.workspaceIneligible':
+      'لا يمكن لمساحة عمل هذه المحادثة استخدام هذا الحاسوب (مساحة عمل غير موثوقة أو live).',
+    'desktopRelay.blocker.workspaceResolving':
+      'لم يُعرف بعد أي مساحة عمل تنتمي إليها هذه المحادثة.',
+    'desktopRelay.permissionHint':
+      'اسمح بالوصول إلى الشبكة المحلية لهذا الموقع في نافذة المتصفح أو إعدادات الموقع، ثم افحص مجدداً.',
+    'desktopRelay.error.denied': 'تم رفض الطلب على هذا الحاسوب.',
+    'desktopRelay.error.unreachable':
+      'تعذر الوصول إلى مرحّل سطح المكتب على هذا الحاسوب.',
   },
 } as const;
 
@@ -366,7 +454,7 @@ export function DesktopRelayPanel({
       <div className="flex items-center gap-2">
         {BUSY.includes(phase) ? <Spinner /> : null}
         <h2 className="text-sm font-medium">{t('desktopRelay.title')}</h2>
-        <span className="ml-auto text-xs text-muted-foreground">
+        <span className="ms-auto text-xs text-muted-foreground">
           {t(STATUS_KEY[phase])}
         </span>
       </div>
@@ -390,7 +478,10 @@ export function DesktopRelayPanel({
           <p className="text-xs text-muted-foreground">
             {t('desktopRelay.unknownHint')}
           </p>
-          <code className="block break-all rounded bg-muted px-2 py-1 font-mono text-xs">
+          <code
+            dir="ltr"
+            className="block break-all rounded bg-muted px-2 py-1 font-mono text-xs"
+          >
             ~/.qwen/desktop-relay/node_modules/.bin/node-repl-mcp desktop-relay
             disconnect
           </code>
@@ -412,7 +503,10 @@ export function DesktopRelayPanel({
           <p className="text-xs text-muted-foreground">
             {t('desktopRelay.setupHint')}
           </p>
-          <code className="block break-all rounded bg-muted px-2 py-1 font-mono text-xs">
+          <code
+            dir="ltr"
+            className="block break-all rounded bg-muted px-2 py-1 font-mono text-xs"
+          >
             {installCommand}
           </code>
           <div className="flex gap-2">
@@ -684,7 +778,7 @@ export function DesktopRelayControl({
             <span
               aria-hidden="true"
               className={cn(
-                'absolute right-1 bottom-1 h-1.5 w-1.5 rounded-full',
+                'absolute end-1 bottom-1 h-1.5 w-1.5 rounded-full',
                 status.phase === 'connected'
                   ? 'bg-primary'
                   : 'bg-muted-foreground',

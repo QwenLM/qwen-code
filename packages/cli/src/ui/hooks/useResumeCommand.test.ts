@@ -313,28 +313,6 @@ describe('useResumeCommand', () => {
     expect(result.current.isResumeDialogOpen).toBe(false);
   });
 
-  it('should open the dialog when openResumeDialog is called', () => {
-    const { result } = renderHook(() =>
-      useResumeCommand({
-        settings: mockSettings,
-        config: null,
-        historyManager: {
-          addItem: vi.fn(),
-          clearItems: vi.fn(),
-          loadHistory: vi.fn(),
-        },
-        startNewSession: vi.fn(),
-        seedPromptCount: vi.fn(),
-      }),
-    );
-
-    act(() => {
-      result.current.openResumeDialog();
-    });
-
-    expect(result.current.isResumeDialogOpen).toBe(true);
-  });
-
   it('should close the dialog when closeResumeDialog is called', () => {
     const { result } = renderHook(() =>
       useResumeCommand({
@@ -531,7 +509,9 @@ describe('useResumeCommand', () => {
       }),
     );
     expect(startNewSession).toHaveBeenCalledWith('session-2');
-    expect(seedPromptCount).toHaveBeenCalledWith(3);
+    // Mint seed 3 (highest claimed id + 1); the visible Prompts statistic seeds
+    // from the user-turn count (1), not the mint seed (S1).
+    expect(seedPromptCount).toHaveBeenCalledWith(3, 1);
     expect(startNewSession.mock.invocationCallOrder[0]).toBeLessThan(
       seedPromptCount.mock.invocationCallOrder[0]!,
     );

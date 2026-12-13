@@ -19,10 +19,24 @@ import {
   PR_BINDING_ROLES,
   type BoundActionKeyVocabulary,
 } from '@qwen-code/channel-base';
-import {
-  PR_TRANSITION_TYPES,
-  type PrTransitionType,
-} from './pr-watch-store.js';
+
+export type PrTransitionType =
+  | 'ci_failure'
+  | 'merge_conflict'
+  | 'head_change'
+  | 'state_change';
+
+/**
+ * The closed transition vocabulary. Exported so the operator setting's
+ * validation and the persisted-entry check cannot drift apart.
+ */
+export const PR_TRANSITION_TYPES: ReadonlySet<PrTransitionType> =
+  new Set<PrTransitionType>([
+    'ci_failure',
+    'merge_conflict',
+    'head_change',
+    'state_change',
+  ]);
 
 export const SESSION_PR_WATCH_EVENTS_ENV = 'QWEN_SESSION_PR_WATCH_EVENTS';
 export const SESSION_PR_WATCH_WAKE_DORMANT_ENV =
@@ -46,7 +60,7 @@ export class InvalidSessionPrWatchConfigError extends Error {
 }
 
 export interface SessionPrWatchConfig {
-  /** Empty means the watch is off: no view, no delivery, no ownership claim. */
+  /** Empty means prompt transition delivery and drain are off (UI observation still runs with the refresh timer). */
   events: ReadonlySet<PrTransitionType>;
   /**
    * True when the operator configured the subscription themselves: the

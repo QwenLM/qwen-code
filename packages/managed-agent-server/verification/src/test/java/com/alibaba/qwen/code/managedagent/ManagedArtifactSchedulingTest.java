@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.ManagedArtifactConfiguration;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedToolResultProjector;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationArtifactReader;
@@ -77,6 +79,7 @@ class ManagedArtifactSchedulingTest {
         context.registerBean(
                 ManagedAgentProperties.class,
                 fixture::properties);
+        context.registerBean(HarnessRules.class, SdkHarnessRules::new);
         context.registerBean(
                 com.alibaba.qwen.code.managedagent.contracts.artifact.ManagedArtifactPolicy.class,
                 fixture::policy);
@@ -152,6 +155,7 @@ class ManagedArtifactSchedulingTest {
                 ManagedArtifactConfiguration.class);
         context.registerBean(ManagedAgentProperties.class,
                 ManagedAgentProperties::new);
+        context.registerBean(HarnessRules.class, SdkHarnessRules::new);
         context.registerBean("materializer", MessageMaterializer.class,
                 () -> new MessageMaterializer(state));
         context.registerBean("defaultPoolHog", DefaultPoolHog.class,

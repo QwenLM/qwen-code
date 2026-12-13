@@ -830,6 +830,9 @@ export class ManagedHookRuntime {
               errorMessage: 'Managed hook handler failed.',
             }
           : { ...definition.config };
+      // Hosted dispatch does not evaluate `if`, so keep it out of the
+      // dedup key: copies that differ only in `if` stay one hook, as before.
+      if (config.type === HookType.Http) delete config.if;
       native.set(config, definition);
       const source = definition.source ?? HooksConfigSource.System;
       if (source === HooksConfigSource.Session) {

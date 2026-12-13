@@ -2,8 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { WebShellLanguage } from '../../i18n';
 import type { WebShellSidebarSessionActionsOptions } from './WebShellSidebar';
+import { TOUCH_COMPOSER_QUERY } from '../../hooks/useIsTouchComposer';
 import sidebarStyles from './WebShellSidebar.module.css';
+import { setLivePresence } from '../../live/live-presence';
 import {
   clickSidebarElement as click,
   createSidebarMocks,
@@ -101,6 +104,7 @@ function renderSidebar(
   props: {
     archivedSessionsTarget?: HTMLElement | null;
     onNewSession?: () => Promise<boolean> | boolean;
+    onError?: React.ComponentProps<typeof WebShellSidebar>['onError'];
     onSelectCurrentSession?: () => void;
     currentSessionActive?: boolean;
     onLoadStandaloneSession?: (sessionId: string) => void;
@@ -117,6 +121,7 @@ function renderSidebar(
     strict?: boolean;
     showLive?: boolean;
     onOpenLive?: () => void;
+    language?: WebShellLanguage;
   } = {},
 ) {
   const sidebar = (
@@ -146,17 +151,60 @@ function renderSidebar(
       mobileOpen={props.mobileOpen}
       onMobileClose={props.onMobileClose}
       footer={props.footer}
-      onError={() => {}}
+      onError={props.onError ?? (() => {})}
       sessionActions={props.sessionActions}
     />
   );
   act(() => {
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={props.language ?? 'en'}>
         {props.strict ? <StrictMode>{sidebar}</StrictMode> : sidebar}
       </I18nProvider>,
     );
   });
+}
+
+async function openCollapsedGroupActions(
+  props: Parameters<typeof renderSidebar>[1] = {},
+): Promise<{
+  switcher: HTMLElement;
+  moreActions: HTMLButtonElement;
+  groupItem: HTMLElement;
+}> {
+  renderSidebar(true, props);
+  await flushSidebar();
+
+  const trigger = container.querySelector<HTMLElement>(
+    '[data-web-shell-collapsed-session-trigger]',
+  );
+  act(() => {
+    trigger!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+  });
+  await flushSidebar();
+
+  const switcher = document.querySelector<HTMLElement>(
+    '[data-web-shell-collapsed-session-switcher]',
+  );
+  const moreActions = switcher?.querySelector<HTMLButtonElement>(
+    'button[aria-label="More actions"]',
+  );
+  expect(moreActions).not.toBeNull();
+  act(() => {
+    moreActions!.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  await flushSidebar();
+
+  const groupItem = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((item) => item.textContent?.includes('Group'));
+  expect(groupItem).not.toBeNull();
+  return {
+    switcher: switcher!,
+    moreActions: moreActions!,
+    groupItem: groupItem!,
+  };
 }
 
 function groupHeader(label: string): HTMLButtonElement {
@@ -533,6 +581,12 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       renderSidebar(false);
       await flushSidebar();
     };
+    const busyMarker = () =>
+      container.querySelector(`.${sidebarStyles.sessionLoading}`);
+    const isBackgroundBusy = () =>
+      busyMarker()?.classList.contains(
+        sidebarStyles.sessionLoadingBackground,
+      ) === true;
     await update(true, true);
     expect(
       container.querySelector('[data-web-shell-session-running]'),
@@ -540,6 +594,13 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
+    // The dot is prompt-gated, so during a turn the busy marker is the only
+    // surface left that can name the background work.
+    expect(busyMarker()?.getAttribute('aria-label')).toBe('Running');
+    expect(busyMarker()?.getAttribute('title')).toBe(
+      'Running · Background tasks running',
+    );
+    expect(isBackgroundBusy()).toBe(true);
     await update(false, true);
     expect(
       container.querySelector('[data-web-shell-session-running]'),
@@ -553,14 +614,118 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       container.querySelector('[data-web-shell-session-active-work]'),
     ).toBeNull();
+    // The dot is the named carrier in this shape, so the marker must stay
+    // unnamed and carry no title: the row would otherwise announce the same
+    // string twice, and the title only repeats it.
+    expect(busyMarker()?.getAttribute('aria-label')).toBeNull();
+    expect(busyMarker()?.getAttribute('title')).toBeNull();
+    expect(
+      container.querySelectorAll('[aria-label="Background tasks running"]')
+        .length,
+    ).toBe(1);
+    expect(isBackgroundBusy()).toBe(true);
     await update(false, false);
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
+    expect(isBackgroundBusy()).toBe(false);
+    expect(busyMarker()?.getAttribute('title')).toBeNull();
     await update(false);
     expect(
       container.querySelector('[data-web-shell-session-background-running]'),
     ).toBeNull();
+    expect(isBackgroundBusy()).toBe(false);
+  });
+
+  it('keeps the busy marker when background work is the only activity', async () => {
+    // A monitor holds no active-work category, so the daemon grades the row
+    // idle while background tasks are running. Reading only the turn and
+    // active-work terms would drop the marker here and leave the row looking
+    // finished — and would leave Archive enabled on a row that says it is busy.
+    const capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_organization',
+        'session_archive',
+        'workspace_qualified_rest_core',
+      ],
+    };
+    connection.capabilities = capabilities;
+    workspace.capabilities = capabilities;
+    active.sessions = [
+      makeSession('monitor-only', {
+        hasActivePrompt: false,
+        hasRunningBackgroundTasks: true,
+        activeWorkState: 'idle',
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar(false);
+    await flushSidebar();
+    const marker = container.querySelector(`.${sidebarStyles.sessionLoading}`);
+    expect(marker).not.toBeNull();
+    expect(marker?.getAttribute('aria-label')).toBeNull();
+    expect(
+      marker?.classList.contains(sidebarStyles.sessionLoadingBackground),
+    ).toBe(true);
+    expect(
+      container.querySelector('[data-web-shell-session-active-work]'),
+    ).toBeNull();
+
+    const row = [
+      ...container.querySelectorAll<HTMLElement>(
+        `div.${sidebarStyles.sessionRow}`,
+      ),
+    ].find((element) => element.textContent?.includes('monitor-only'))!;
+    const trigger = row.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    );
+    expect(trigger).not.toBeNull();
+    act(() => {
+      trigger!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    await flushSidebar();
+    const archiveItem = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((item) => item.textContent?.includes('Archive'));
+    expect(archiveItem).toBeDefined();
+    expect(archiveItem!.hasAttribute('data-disabled')).toBe(true);
+  });
+
+  it('names background work on the marker when a live-starting row hides the dot', async () => {
+    // A live-starting row swaps the status dot for its own spinner, so the
+    // marker becomes the only carrier and must take the name back.
+    active.sessions = [
+      makeSession('live-bg', {
+        hasRunningBackgroundTasks: true,
+        activeWorkState: 'idle',
+      }),
+    ];
+    active.data = active.sessions;
+    setLivePresence(workspace.client, {
+      state: 'starting',
+      coordinator: { workspaceCwd: '/tmp/project', sessionId: 'live-bg' },
+    });
+    try {
+      renderSidebar(false);
+      await flushSidebar();
+      expect(
+        container.querySelector('[data-web-shell-session-background-running]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-live-starting-session]'),
+      ).not.toBeNull();
+      const marker = container.querySelector(
+        `.${sidebarStyles.sessionLoading}`,
+      );
+      expect(marker?.getAttribute('aria-label')).toBe(
+        'Background tasks running',
+      );
+    } finally {
+      setLivePresence(workspace.client, undefined);
+    }
   });
 
   it('shows completion from a secondary workspace on the collapsed icon', async () => {
@@ -1088,6 +1253,30 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     ).toBe(true);
   });
 
+  it('forwards the session artifact count to onLoadSession when the summary carries one', async () => {
+    // The click-time hint path: a summary with artifactCount must reach
+    // onLoadSession as a third argument; without one the call keeps its
+    // two-argument shape (pinned by the collapsed-switcher tests below).
+    active.sessions = [
+      makeSession('session-a', {
+        displayName: 'API review',
+        groupId: 'group-1',
+        artifactCount: 3,
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar(false);
+    await flushSidebar();
+
+    const row = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+    ).find((el) => el.textContent?.includes('API review'));
+    expect(row).toBeDefined();
+    await act(async () => click(row!));
+
+    expect(loadSession).toHaveBeenCalledWith('session-a', '/tmp/project', 3);
+  });
+
   it('keeps project sessions available from the collapsed sidebar', async () => {
     connection.capabilities = {
       qwenCodeVersion: '1.2.3',
@@ -1249,6 +1438,81 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       'calc(var(--web-shell-popover-z-index, 1000) + 1)',
     );
     expect(switcher?.dataset.state).toBe('open');
+  });
+
+  it('keeps a coarse-pointer Recent menu inside the collapsed switcher', async () => {
+    const previousMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === TOUCH_COMPOSER_QUERY,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      active.sessions = [
+        makeSession('session-a', {
+          displayName: 'Recent coarse row',
+          isPinned: false,
+        }),
+      ];
+      active.data = active.sessions;
+      const capabilities = {
+        qwenCodeVersion: '1.2.3',
+        features: [
+          'session_organization',
+          'session_archive',
+          'workspace_qualified_rest_core',
+          'standalone_sessions_v1',
+        ],
+      };
+      connection.capabilities = capabilities;
+      workspace.capabilities = capabilities;
+      workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+        sessions: active.sessions,
+      });
+      renderSidebar(true, { layout: 'single' });
+      await flushSidebar();
+
+      const trigger = container.querySelector<HTMLElement>(
+        '[data-web-shell-collapsed-session-trigger]',
+      );
+      act(() => {
+        trigger?.dispatchEvent(
+          new PointerEvent('pointerover', { bubbles: true }),
+        );
+      });
+      await flushSidebar();
+
+      const switcher = document.querySelector<HTMLElement>(
+        '[data-web-shell-collapsed-session-switcher]',
+      );
+      const recent = switcher?.querySelector('[data-testid="recent-sessions"]');
+      const more = recent?.querySelector<HTMLElement>(
+        'button[aria-label="More actions"]',
+      );
+      expect(more).not.toBeNull();
+      act(() => {
+        more!.click();
+      });
+      await flushSidebar();
+      const sheet = document.querySelector<HTMLElement>(
+        '[data-web-shell-session-action-sheet]',
+      );
+      expect(sheet).not.toBeNull();
+
+      await act(async () => {
+        switcher?.dispatchEvent(
+          new PointerEvent('pointerout', { bubbles: true }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      });
+      expect(switcher?.dataset.state).toBe('open');
+      expect(
+        document.querySelector('[data-web-shell-session-action-sheet]'),
+      ).not.toBeNull();
+    } finally {
+      window.matchMedia = previousMatchMedia;
+    }
   });
 
   it('keeps the collapsed session switcher open when deleting a session', async () => {
@@ -1702,38 +1966,146 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(after === null || after.dataset.state === 'closed').toBe(true);
   });
 
-  it('keeps the switcher open while the group picker is open', async () => {
-    renderSidebar(true);
-    await flushSidebar();
-
-    const trigger = container.querySelector<HTMLElement>(
-      '[data-web-shell-collapsed-session-trigger]',
+  it('keeps the switcher open while the group catalog is pending', async () => {
+    const { switcher, moreActions, groupItem } =
+      await openCollapsedGroupActions();
+    let resolveGroups!: (catalog: {
+      groups: never[];
+      colorOptions: string[];
+    }) => void;
+    workspaceActions.listSessionGroups.mockImplementationOnce(
+      () =>
+        new Promise<{ groups: never[]; colorOptions: string[] }>((resolve) => {
+          resolveGroups = resolve;
+        }),
     );
+    await act(async () => {
+      click(groupItem!, true);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(groupItem!.isConnected).toBe(false);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(moreActions);
+
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).toBeNull();
+    moreActions!.blur();
+    expect(switcher?.contains(document.activeElement)).toBe(false);
     act(() => {
-      trigger!.dispatchEvent(
-        new PointerEvent('pointerover', { bubbles: true }),
+      switcher!.dispatchEvent(
+        new PointerEvent('pointerout', { bubbles: true }),
       );
     });
-    await flushSidebar();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(switcher?.dataset.state).toBe('open');
 
-    const switcher = document.querySelector<HTMLElement>(
+    await act(async () => {
+      resolveGroups({ groups: [], colorOptions: ['red'] });
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).not.toBeNull();
+    expect(switcher?.dataset.state).toBe('open');
+  });
+
+  it.each(['escape', 'outside'] as const)(
+    'allows explicit %s dismissal while the group catalog is pending',
+    async (kind) => {
+      const onError = vi.fn();
+      const { moreActions, groupItem } = await openCollapsedGroupActions({
+        onError,
+      });
+      let rejectGroups!: (reason: Error) => void;
+      workspaceActions.listSessionGroups.mockImplementationOnce(
+        () =>
+          new Promise<{ groups: never[]; colorOptions: string[] }>(
+            (_resolve, reject) => {
+              rejectGroups = reject;
+            },
+          ),
+      );
+      await act(async () => {
+        click(groupItem!, true);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+
+      act(() => {
+        if (kind === 'escape') {
+          moreActions.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
+        } else {
+          click(document.body, true);
+        }
+      });
+      await flushSidebar();
+      const closed = document.querySelector<HTMLElement>(
+        '[data-web-shell-collapsed-session-switcher]',
+      );
+      expect(closed === null || closed.dataset.state === 'closed').toBe(true);
+
+      await act(async () => {
+        rejectGroups(new Error('catalog arrived after explicit dismissal'));
+        await Promise.resolve();
+      });
+      expect(onError).not.toHaveBeenCalled();
+      expect(
+        document.querySelector('[data-web-shell-session-group-menu]'),
+      ).toBeNull();
+    },
+  );
+
+  it('releases the pending close guard after a catalog rejection', async () => {
+    const { switcher, moreActions, groupItem } =
+      await openCollapsedGroupActions();
+    let rejectGroups!: (reason: Error) => void;
+    workspaceActions.listSessionGroups.mockImplementationOnce(
+      () =>
+        new Promise<{ groups: never[]; colorOptions: string[] }>(
+          (_resolve, reject) => {
+            rejectGroups = reject;
+          },
+        ),
+    );
+    await act(async () => {
+      click(groupItem!, true);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    moreActions.blur();
+    await act(async () => {
+      rejectGroups(new Error('catalog failed'));
+      await Promise.resolve();
+    });
+
+    act(() => {
+      switcher.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    const closed = document.querySelector<HTMLElement>(
       '[data-web-shell-collapsed-session-switcher]',
     );
-    const moreActions = switcher?.querySelector<HTMLButtonElement>(
-      'button[aria-label="More actions"]',
-    );
-    expect(moreActions).not.toBeNull();
-    act(() => {
-      moreActions!.dispatchEvent(
-        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-    });
-    await flushSidebar();
+    expect(closed === null || closed.dataset.state === 'closed').toBe(true);
+  });
 
-    const groupItem = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent?.includes('Group'));
-    expect(groupItem).not.toBeNull();
+  it('keeps the switcher open while the group picker is open', async () => {
+    const { switcher, groupItem } = await openCollapsedGroupActions();
     act(() => {
       click(groupItem!, true);
     });
@@ -1855,6 +2227,50 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     await flushSidebar();
     expect(loadSession).toHaveBeenCalledWith('session-a', '/tmp/project');
     expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+  });
+
+  it('forwards the artifact count when search selects a counted session', async () => {
+    active.sessions = [
+      makeSession('session-a', {
+        displayName: 'API review',
+        groupId: 'group-1',
+        artifactCount: 3,
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar(true);
+    await flushSidebar();
+
+    const trigger = container.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-session-trigger]',
+    );
+    act(() => {
+      trigger!.dispatchEvent(
+        new PointerEvent('pointerover', { bubbles: true }),
+      );
+    });
+    await flushSidebar();
+
+    const switcher = document.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-session-switcher]',
+    );
+    const searchButton = switcher!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search sessions"]',
+    );
+    act(() => {
+      searchButton!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await flushSidebar();
+
+    const row = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="dialog"] [role="option"]'),
+    ).find((element) => element.textContent?.includes('API review'));
+    expect(row).not.toBeUndefined();
+    act(() => {
+      row!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await flushSidebar();
+    expect(loadSession).toHaveBeenCalledWith('session-a', '/tmp/project', 3);
   });
 
   it('resets collapsed search state when the sidebar expands', async () => {
@@ -2704,6 +3120,74 @@ describe('WebShellSidebar rail navigation', () => {
       '420px',
     );
   });
+
+  it('keeps a touch drag owned by its initiating pointer', async () => {
+    renderSidebar(false, { layout: 'rail' });
+    await flushSidebar();
+    const grip = container.querySelector(`.${sidebarStyles.touchGrip}`)!;
+    const bar = container.querySelector('aside')!;
+    const width = () => bar.style.getPropertyValue('--web-shell-sidebar-width');
+    function touch(type: string, pointerId: number, clientX: number) {
+      const event = new PointerEvent(type, { bubbles: true, clientX });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      grip.dispatchEvent(event);
+    }
+    act(() => touch('pointerdown', 1, 356));
+    act(() => touch('pointerdown', 2, 250));
+    act(() => touch('pointermove', 2, 280));
+    expect(width()).toBe('356px');
+    act(() => touch('pointercancel', 2, 280));
+    act(() => touch('pointerup', 3, 300));
+    act(() => touch('pointermove', 1, 390));
+    expect(width()).toBe('390px');
+    act(() => touch('pointerup', 1, 400));
+    const key = 'qwen-code-web-shell-sidebar-width';
+    expect(window.localStorage.getItem(key)).toBe('400');
+    act(() => {
+      touch('pointerdown', 4, 400);
+      touch('pointercancel', 4, 400);
+    });
+    expect(bar.classList.contains(sidebarStyles.resizing)).toBe(false);
+  });
+
+  it('mirrors pointer drag resize deltas in Arabic RTL mode', async () => {
+    renderSidebar(false, { layout: 'rail', language: 'ar' });
+    await flushSidebar();
+    const sidebar = container.querySelector<HTMLElement>('aside')!;
+    expect(sidebar.style.getPropertyValue('--web-shell-sidebar-width')).toBe(
+      '356px',
+    );
+    const handle = container.querySelector<HTMLElement>('[role="separator"]')!;
+    act(() => {
+      handle.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          clientX: 400,
+          pointerId: 1,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 350, pointerId: 1 }),
+      );
+    });
+    expect(sidebar.style.getPropertyValue('--web-shell-sidebar-width')).toBe(
+      '406px',
+    );
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 460, pointerId: 1 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointerup', { clientX: 460, pointerId: 1 }),
+      );
+    });
+    expect(sidebar.style.getPropertyValue('--web-shell-sidebar-width')).toBe(
+      '296px',
+    );
+    expect(
+      window.localStorage.getItem('qwen-code-web-shell-sidebar-width'),
+    ).toBe('296');
+  });
 });
 
 describe('Recent sessions shared rows', () => {
@@ -2776,6 +3260,28 @@ describe('Recent sessions shared rows', () => {
     expect(recent.textContent).not.toContain('API review');
   });
 
+  it('forwards the artifact count when opening a counted recent session', async () => {
+    enableRecentSessions();
+    active.sessions = [
+      makeSession('session-a', {
+        displayName: 'API review',
+        artifactCount: 3,
+      }),
+    ];
+    active.data = active.sessions;
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: active.sessions,
+    });
+    renderSidebar();
+    await flushSidebar();
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    const row = recent.querySelector<HTMLElement>(
+      `div.${sidebarStyles.sessionRow}`,
+    )!;
+    await act(async () => click(row));
+    expect(loadSession).toHaveBeenCalledWith('session-a', '/tmp/project', 3);
+  });
+
   it('hides a stale recent row when the pinned catalog already contains it', async () => {
     enableRecentSessions();
     pinned.sessions = [{ ...active.sessions[0], isPinned: true }];
@@ -2799,7 +3305,7 @@ describe('Recent sessions shared rows', () => {
     workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
       sessions: active.sessions,
     });
-    renderSidebar();
+    renderSidebar(false, { sessionActions: { inlineItems: ['pin'] } });
     await flushSidebar();
     const recent = container.querySelector('[data-testid="recent-sessions"]')!;
     expect(recent.textContent).not.toContain('Pinned chat');
@@ -3157,6 +3663,159 @@ describe('Recent sessions shared rows', () => {
     expect(active.archiveSession).not.toHaveBeenCalled();
   });
 
+  it.each(['session', 'group'] as const)(
+    'suppresses hover details while the %s menu is open',
+    async (kind) => {
+      enableRecentSessions();
+      if (kind === 'group') {
+        connection.capabilities = {
+          ...organizationCapabilities,
+          features: [
+            ...organizationCapabilities.features,
+            'workspace_qualified_rest_core',
+          ],
+          workspaces: [
+            {
+              id: 'primary',
+              cwd: '/tmp/project',
+              primary: true,
+              trusted: true,
+            },
+            {
+              id: 'untrusted-secondary',
+              cwd: '/tmp/second',
+              primary: false,
+              trusted: false,
+            },
+          ],
+        };
+        workspace.capabilities = connection.capabilities;
+        const baseWorkspaceClient =
+          workspace.client.workspaceByCwd('/tmp/project');
+        workspace.client.workspaceByCwd.mockImplementation((cwd) => {
+          const client = {
+            ...baseWorkspaceClient,
+            workspaceGit: vi.fn().mockResolvedValue({
+              v: 2,
+              workspaceCwd: cwd,
+              branch: 'main',
+            }),
+          };
+          if (cwd !== '/tmp/second') return client;
+          return {
+            ...client,
+            listWorkspaceSessions: vi.fn().mockResolvedValue([
+              makeSession('readonly-hover', {
+                displayName: 'Read-only hover',
+                workspaceCwd: '/tmp/second',
+              }),
+            ]),
+          };
+        });
+      }
+      workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+        sessions: [active.sessions[0]],
+      });
+      renderSidebar();
+      await flushSidebar();
+      const recent = container.querySelector(
+        '[data-testid="recent-sessions"]',
+      )!;
+      const hover = async (element: HTMLElement) => {
+        await act(async () => {
+          element.dispatchEvent(new Event('pointerover', { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 350));
+        });
+      };
+      const row = [
+        ...container.querySelectorAll<HTMLElement>(
+          `div.${sidebarStyles.sessionRow}`,
+        ),
+      ].find(
+        (candidate) =>
+          !recent.contains(candidate) &&
+          candidate.textContent?.includes('API review'),
+      )!;
+      const otherHoverTargets =
+        kind === 'group'
+          ? [
+              container.querySelector<HTMLElement>('[role="note"]')!,
+              container.querySelector<HTMLElement>(
+                '[data-sidebar-workspace="/tmp/project"] button[aria-expanded]',
+              )!,
+            ]
+          : [];
+      const more = row.querySelector<HTMLButtonElement>(
+        '[aria-label="More actions"]',
+      )!;
+      await hover(row);
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      for (const target of otherHoverTargets) {
+        await hover(target);
+        expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      }
+      await act(async () => {
+        click(more, true);
+        await flushSidebar();
+      });
+      if (kind === 'group') {
+        const groupItem = [
+          ...document.body.querySelectorAll<HTMLElement>(
+            '[data-slot="dropdown-menu-content"] [role="menuitem"]',
+          ),
+        ].find((item) => item.textContent === 'Group')!;
+        await act(async () => {
+          click(groupItem, true);
+          await flushSidebar();
+        });
+      }
+      const menu =
+        kind === 'group'
+          ? document.body.querySelector<HTMLElement>(
+              '[data-web-shell-session-group-menu]',
+            )
+          : document.body.querySelector<HTMLElement>(
+              '[data-slot="dropdown-menu-content"]',
+            );
+      expect(menu).not.toBeNull();
+      if (kind === 'group') {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+        expect(menu!.contains(document.activeElement)).toBe(true);
+      }
+      await act(async () => {
+        row.dispatchEvent(new Event('pointerover', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      });
+      expect(
+        document.querySelector('[data-web-shell-session-details-content]'),
+      ).toBeNull();
+      if (kind === 'group') {
+        expect(menu!.contains(document.activeElement)).toBe(true);
+      }
+      for (const target of otherHoverTargets) {
+        await hover(target);
+        expect(
+          document.querySelector('[data-web-shell-session-details-content]'),
+        ).toBeNull();
+        expect(menu!.contains(document.activeElement)).toBe(true);
+      }
+      await act(async () => {
+        const escapeTarget = kind === 'group' ? document.activeElement : menu!;
+        escapeTarget?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        await flushSidebar();
+      });
+      expect(document.body.contains(menu!)).toBe(false);
+      await hover(row);
+      expect(
+        document.querySelector('[data-web-shell-session-details-content]'),
+      ).not.toBeNull();
+    },
+  );
+
   it('disables archive for current and running sessions and provides the standard hover details', async () => {
     enableRecentSessions();
     connection.sessionId = 'session-a';
@@ -3189,5 +3848,300 @@ describe('Recent sessions shared rows', () => {
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       'API review',
     );
+  });
+
+  it('disables archive for a background-only recent row but not for an idle one', async () => {
+    enableRecentSessions();
+    connection.sessionId = 'some-other-session';
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        makeSession('idle-recent', { displayName: 'Idle recent' }),
+        makeSession('background-recent', {
+          displayName: 'Background recent',
+          hasRunningBackgroundTasks: true,
+          activeWorkState: 'idle',
+        }),
+      ],
+    });
+    renderSidebar();
+    await flushSidebar();
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    const archiveFor = (label: string) =>
+      [
+        ...recent.querySelectorAll<HTMLElement>(
+          `div.${sidebarStyles.sessionRow}`,
+        ),
+      ]
+        .find((row) => row.textContent?.includes(label))!
+        .querySelector<HTMLButtonElement>('[aria-label="Archive"]')!;
+    // The idle control keeps this from passing merely because every archive
+    // button in the list happens to be disabled.
+    expect(archiveFor('Idle recent').disabled).toBe(false);
+    expect(archiveFor('Background recent').disabled).toBe(true);
+  });
+
+  it('wires session_catalog_batch and live-state catalogVersion updates into RecentSessions', async () => {
+    vi.useFakeTimers();
+    try {
+      enableRecentSessions();
+      const features = [
+        'session_organization',
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'session_catalog_batch',
+        'workspace_session_live_state',
+      ];
+      const workspaces = [
+        { id: 'ws-a', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'ws-b', cwd: '/tmp/other', primary: false, trusted: true },
+      ];
+      connection.capabilities = { v: 1, features, workspaces };
+      workspace.capabilities = { v: 1, features, workspaces };
+
+      let revision = 1;
+      const listSessionsCatalog = vi.fn().mockImplementation(async () => ({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/tmp/project',
+            cwd: '/tmp/project',
+            sessions: [
+              makeSession(revision === 1 ? 'rev1-session' : 'rev2-session', {
+                displayName: revision === 1 ? 'Rev 1 session' : 'Rev 2 session',
+              }),
+            ],
+          },
+          {
+            workspace: '/tmp/other',
+            cwd: '/tmp/other',
+            sessions: [],
+          },
+        ],
+      }));
+      const getWorkspaceSessionLiveState = vi
+        .fn()
+        .mockImplementation(async () => ({
+          v: 1,
+          catalogVersion: { generation: 'gen-1', revision },
+          sessions: [],
+        }));
+      (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ] = listSessionsCatalog;
+      (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ] = getWorkspaceSessionLiveState;
+      workspace.client.listWorkspaceSessionsPage.mockClear();
+
+      renderSidebar();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+      expect(workspace.client.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Rev 1 session');
+
+      // Idle 15s tick must NOT re-poll RecentSessions (60s idle cadence when live-state covers workspaces).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+      // Bumping catalogVersion triggers an immediate RecentSessions refresh without waiting 60s.
+      revision = 2;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Rev 2 session');
+      const archiveButton = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="recent-sessions"] [aria-label="Archive"]',
+        );
+      // Idle control: archive button is enabled while Rev 2 session is idle.
+      expect(archiveButton()?.disabled).toBe(false);
+
+      // Volatile live-state change on an existing session with UNCHANGED
+      // catalogVersion (e.g. a prompt starting) must also refresh RecentSessions
+      // promptly without waiting 60s so status/archive guards stay in sync.
+      let runningActive = false;
+      listSessionsCatalog.mockImplementation(async () => ({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/tmp/project',
+            cwd: '/tmp/project',
+            sessions: [
+              makeSession('rev2-session', {
+                displayName: 'Rev 2 session',
+                hasActivePrompt: runningActive,
+              }),
+            ],
+          },
+          {
+            workspace: '/tmp/other',
+            cwd: '/tmp/other',
+            sessions: [],
+          },
+        ],
+      }));
+      getWorkspaceSessionLiveState.mockImplementation(async () => ({
+        v: 1,
+        catalogVersion: { generation: 'gen-1', revision: 2 },
+        sessions: runningActive
+          ? [
+              {
+                sessionId: 'rev2-session',
+                clientCount: 1,
+                hasActivePrompt: true,
+                isWaitingForPermission: false,
+                isWaitingForUserQuestion: false,
+                updatedAt: '2026-10-20T12:00:00Z',
+              },
+            ]
+          : [],
+      }));
+      runningActive = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+      expect(archiveButton()?.disabled).toBe(true);
+    } finally {
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ];
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ];
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a slow Recent reload commit while volatile live-state wakes keep arriving', async () => {
+    vi.useFakeTimers();
+    try {
+      enableRecentSessions();
+      const features = [
+        'session_organization',
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'session_catalog_batch',
+        'workspace_session_live_state',
+      ];
+      const workspaces = [
+        { id: 'ws-a', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'ws-b', cwd: '/tmp/other', primary: false, trusted: true },
+      ];
+      connection.capabilities = { v: 1, features, workspaces };
+      workspace.capabilities = { v: 1, features, workspaces };
+
+      const page = (displayName: string) => ({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/tmp/project',
+            cwd: '/tmp/project',
+            sessions: [makeSession('slow-session', { displayName })],
+          },
+          { workspace: '/tmp/other', cwd: '/tmp/other', sessions: [] },
+        ],
+      });
+      const resolvers: Array<() => void> = [];
+      const listSessionsCatalog = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolvers.push(() => resolve(page('Slow first read')));
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolvers.push(() => resolve(page('Coalesced follow-up')));
+            }),
+        )
+        .mockImplementation(async () => page('Later read'));
+
+      // `updatedAt` advances on every live-state tick while catalogVersion is
+      // pinned, so each tick is a volatile wake with no catalog change.
+      let tick = 0;
+      const getWorkspaceSessionLiveState = vi
+        .fn()
+        .mockImplementation(async () => ({
+          v: 1,
+          catalogVersion: { generation: 'gen-1', revision: 1 },
+          sessions: [
+            {
+              sessionId: 'slow-session',
+              clientCount: 1,
+              hasActivePrompt: true,
+              isWaitingForPermission: false,
+              isWaitingForUserQuestion: false,
+              updatedAt: `2026-10-20T12:00:${String(tick).padStart(2, '0')}Z`,
+            },
+          ],
+        }));
+      (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ] = listSessionsCatalog;
+      (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ] = getWorkspaceSessionLiveState;
+
+      renderSidebar();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+      // Three volatile wakes arrive while the first read is still in flight.
+      // Summing the wake counter into refreshKey would restart the load effect
+      // here and discard this read, so the list would never render a row.
+      for (let i = 0; i < 3; i++) {
+        tick += 1;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(6_000);
+        });
+      }
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolvers[0]?.();
+      });
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Slow first read');
+      // One coalesced follow-up, not one per wake.
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        resolvers[1]?.();
+      });
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Coalesced follow-up');
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ];
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ];
+      vi.useRealTimers();
+    }
   });
 });

@@ -23,6 +23,7 @@ import { createRestoreToolResponseBinding } from '../utils/restore-tool-response
 import { buildResumedHistoryItems } from '../utils/resumeHistoryUtils.js';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
 import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import {
   mkdtemp,
@@ -74,6 +75,7 @@ import type { HandleAtCommandResult } from '../hooks/atCommandProcessor.js';
 import { ToolCallStatus, type IndividualToolCallDisplay } from '../types.js';
 import type { Part } from '@google/genai';
 import { getToolCallFingerprint } from '@qwen-code/qwen-code-core/core/toolCallIdUtils.js';
+import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 
 function steering(...texts: string[]): OpenTuiSteeringSubmission[] {
@@ -403,6 +405,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
               __restoreResult?: Record<string, unknown>;
               __rewritten?: boolean;
               __terminate?: boolean;
+              __hookStop?: string;
             };
             return {
               nativeAttemptsObserved: a.__modOutput !== undefined,
@@ -440,6 +443,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                 executionStatus:
                   a.__modOutput !== undefined ? 'not_started' : undefined,
                 ...(a.__terminate ? { terminateTurn: true } : {}),
+                ...(a.__hookStop ? { hookStopReason: a.__hookStop } : {}),
               },
             };
           }),
@@ -535,9 +539,13 @@ function createFakeConfig(
     // completed batch's function responses to history before returning.
     addHistory,
     getChat: () => chat,
+    getHistoryToolCallFingerprints: () => new Map<string, string>(),
+    recordCompletedToolCall: vi.fn(),
   };
   return {
     initialize: vi.fn(async () => {}),
+    // Every round runs on the kernel, as in production.
+    isEventBusAgentLoopEnabled: vi.fn(() => true),
     getGeminiClient: () => client,
     getSessionId: () => 'session-1',
     getModel: () => 'test-model',
@@ -851,8 +859,14 @@ describe('livePromptEvents', () => {
       recordMidTurnUserMessage: vi.fn(),
       recordToolResult,
     } as Parameters<typeof createFakeConfig>[3]);
-    Object.assign(config, { getToolOutputBatchBudget: () => 1000 });
+    const markAllReadsEvictedFromHistory = vi.fn();
+    Object.assign(config, {
+      getToolOutputBatchBudget: () => 1000,
+      getFileReadCache: () => ({ markAllReadsEvictedFromHistory }),
+    });
     await drain(livePromptEvents(config, 'read', new AbortController().signal));
+    // The model gets the clipped body; the read is no longer in its history.
+    expect(markAllReadsEvictedFromHistory).toHaveBeenCalledOnce();
     expect(recordToolResult).toHaveBeenCalledOnce();
     const [parts, metadata] = recordToolResult.mock.calls[0];
     expect(metadata.responseParts).toBeUndefined();
@@ -905,16 +919,19 @@ describe('livePromptEvents', () => {
   it('forwards string prompts as an explicit UserQuery send', async () => {
     const sendMessageStream = vi.fn(function* () {});
     const config = createFakeConfig(sendMessageStream);
-    const signal = new AbortController().signal;
+    const controller = new AbortController();
 
-    await drain(livePromptEvents(config, 'hello', signal));
+    await drain(livePromptEvents(config, 'hello', controller.signal));
 
     expect(config.initialize).toHaveBeenCalled();
     expect(sendMessageStream).toHaveBeenCalledTimes(1);
     const [prompt, passedSignal, , options] = sendMessageStream.mock
-      .calls[0] as unknown[];
+      .calls[0] as unknown as [unknown, AbortSignal, unknown, unknown];
     expect(prompt).toBe('hello');
-    expect(passedSignal).toBe(signal);
+    // The send stops with the turn.
+    expect(passedSignal.aborted).toBe(false);
+    controller.abort();
+    expect(passedSignal.aborted).toBe(true);
     expect(options).toEqual({ type: SendMessageType.UserQuery });
   });
 
@@ -1282,6 +1299,7 @@ describe('livePromptEvents', () => {
       getGeminiClient: () => ({
         sendMessageStream,
         isInitialized: () => chatExists,
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
         getChat: () => ({ getGenerationConfig: () => ({ tools }) }),
       }),
     } as unknown as Config;
@@ -1308,8 +1326,8 @@ describe('livePromptEvents', () => {
 
   it('reports the client error once the startup chat wait is spent', async () => {
     // The bound is what keeps a config that never finishes initializing from
-    // polling forever: the turn falls through to the send and surfaces the
-    // client's own error instead of hanging the prompt.
+    // polling forever: the turn goes on and surfaces the client's own error
+    // instead of hanging the prompt.
     const sendMessageStream = vi.fn(function* () {
       throw new Error('Chat not initialized');
       yield { type: 'finished', value: {} };
@@ -1323,6 +1341,10 @@ describe('livePromptEvents', () => {
         sendMessageStream,
         isInitialized: () => false,
         getChat: () => {
+          throw new Error('Chat not initialized');
+        },
+        // Reads the chat, as the client does, before the round is sent.
+        getHistoryToolCallFingerprints: () => {
           throw new Error('Chat not initialized');
         },
       }),
@@ -1340,7 +1362,7 @@ describe('livePromptEvents', () => {
       vi.useRealTimers();
     }
 
-    expect(sendMessageStream).toHaveBeenCalledTimes(1);
+    expect(sendMessageStream).not.toHaveBeenCalled();
   });
 
   it('settles an Esc pressed during the startup wait without sending', async () => {
@@ -2200,7 +2222,12 @@ describe('livePromptEvents', () => {
       const config = createFakeConfig(sendMessageStream, undefined, undefined, {
         recordMidTurnUserMessage,
       });
-      const entry = {
+      const request = vi.fn().mockResolvedValue({
+        output: { hookSpecificOutput: { additionalContext: 'steer context' } },
+      });
+      config.getMessageBus = vi.fn().mockReturnValue({ request });
+      config.hasHooksForEvent = vi.fn((event) => event === 'UserPromptSubmit');
+      const entry: OpenTuiSteeringSubmission = {
         text: 'steered image',
         imagePaths: ['/owned/image.png'],
         submittedPrompt: 'raw steered image',
@@ -2229,6 +2256,8 @@ describe('livePromptEvents', () => {
       ).rejects.toThrow('not delivered');
       expect(restoreSteering).toHaveBeenCalledOnce();
       expect(restoreSteering.mock.calls[0][0][0]).toBe(entry);
+      expect(entry.promptHook).toEqual({ additionalContext: 'steer context' });
+      expect(request).toHaveBeenCalledOnce();
       expect(recordMidTurnUserMessage).not.toHaveBeenCalled();
       expect(events.filter((event) => event.type === 'user')).toEqual([]);
     },
@@ -2764,6 +2793,8 @@ describe('livePromptEvents', () => {
         sendMessageStream,
         addHistory,
         isInitialized: () => true,
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
         getChat: () => ({
           getGenerationConfig: () => ({
             tools: [{ functionDeclarations: [] }],
@@ -3700,6 +3731,8 @@ describe('livePromptEvents', () => {
         sendMessageStream,
         addHistory: vi.fn(),
         isInitialized: () => true,
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
         getChat: () => ({ getGenerationConfig: () => ({ tools: [] }) }),
       }),
     } as unknown as Config;
@@ -3732,6 +3765,8 @@ describe('livePromptEvents', () => {
         sendMessageStream,
         addHistory: vi.fn(),
         isInitialized: () => true,
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
         getChat: () => ({ getGenerationConfig: () => ({ tools: [] }) }),
       }),
     } as unknown as Config;
@@ -3928,6 +3963,8 @@ describe('livePromptEvents', () => {
         sendMessageStream,
         addHistory,
         isInitialized: () => true,
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
         getChat: () => ({ getGenerationConfig: () => ({ tools: [] }) }),
       }),
     } as unknown as Config;
@@ -4343,19 +4380,17 @@ describe.each([false, true])(
     });
 
     /**
-     * The config with the setting on. Its client answers the calls `history`
-     * holds by provider id and fingerprint, and counts completed calls.
+     * The config with the kernel switch at this block's value. Its client
+     * answers the calls `history` holds by provider id and fingerprint.
      */
     const shared = (config: Config, history = new Map<string, string>()) => {
       const client = config.getGeminiClient() as unknown as Record<
         string,
         unknown
       >;
-      client['getHistoryToolCallFingerprints'] ??= () => history;
-      client['recordCompletedToolCall'] ??= vi.fn();
+      client['getHistoryToolCallFingerprints'] = () => history;
       return {
         ...config,
-        isUnifiedAgentLoopEnabled: vi.fn(() => true),
         isEventBusAgentLoopEnabled: vi.fn(() => kernel),
       } as unknown as Config;
     };
@@ -4377,49 +4412,95 @@ describe.each([false, true])(
           (args[0] as Part[]).map((part) => part.functionResponse?.id),
         );
 
-    it('sends the same requests and yields the same events as the current path', async () => {
-      const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
-      const runs = [];
-      let sharedConfig: Config | undefined;
-      for (const onShared of [false, true]) {
-        // Assert per arm so the legacy arm losing its entry log is caught,
-        // not masked by the shared arm's call in an accumulated spy.
-        entrySpy.mockClear();
-        const send = oneToolBatchStream({
-          callId: 't1',
-          name: 'test_tool',
-          args: {},
+    it('binds the prompt ID for tool hooks on both scheduling paths', async () => {
+      const scheduledPromptIds: Array<string | undefined> = [];
+      const schedule = CoreToolScheduler.prototype.schedule;
+      const spy = vi
+        .spyOn(CoreToolScheduler.prototype, 'schedule')
+        .mockImplementation(async function (this: CoreToolScheduler, ...args) {
+          await Promise.resolve();
+          scheduledPromptIds.push(promptIdContext.getStore());
+          return schedule.apply(this, args);
         });
-        const config = createFakeConfig(send);
-        const effective = onShared ? shared(config) : config;
-        if (onShared) sharedConfig = effective;
-        const events = await drain(
-          livePromptEvents(effective, 'start', undefined, {
-            promptId: 'p1',
+      try {
+        // A model round's batch, then a client-initiated tool.
+        const request = {
+          ...call('tool-call').value,
+          prompt_id: 'model-prompt',
+        };
+        await drain(
+          livePromptEvents(
+            shared(createFakeConfig(oneToolBatchStream(request))),
+            'read',
+            undefined,
+            { promptId: 'model-prompt' },
+          ),
+        );
+        await drain(
+          livePromptEvents(shared(createFakeConfig(vi.fn())), '', undefined, {
+            promptId: 'client-prompt',
+            toolCall: { name: 'test_tool', args: {} },
           }),
         );
-        expect(entrySpy).toHaveBeenCalledWith(expect.anything(), 'opentui');
-        runs.push({
-          events,
-          requests: send.mock.calls.map(([parts, , promptId, options]) => ({
-            parts,
-            promptId,
-            options,
-          })),
-        });
+        expect(scheduledPromptIds).toEqual(['model-prompt', 'client-prompt']);
+        expect(promptIdContext.getStore()).toBeUndefined();
+      } finally {
+        spy.mockRestore();
       }
-      expect(runs[1].requests).toHaveLength(2);
-      expect(runs[1]).toEqual(runs[0]);
-      // Only the run on the shared loop ran its two rounds as loop calls.
+    });
+
+    it('sends each round of a tool turn as one loop call', async () => {
+      const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
+      const send = oneToolBatchStream({
+        callId: 't1',
+        name: 'test_tool',
+        args: {},
+      });
+      const config = shared(createFakeConfig(send));
+      const events = await drain(
+        livePromptEvents(config, 'start', undefined, { promptId: 'p1' }),
+      );
+      expect(entrySpy).toHaveBeenCalledWith(expect.anything(), 'opentui');
+      expect(events).toEqual([
+        { type: 'tool-start', id: 't1', tool: 'test_tool', title: 'test_tool' },
+        { type: 'confirm', id: 't1', tool: 'test_tool', title: '' },
+        { type: 'tool-output', id: 't1', output: 'live output\n' },
+        { type: 'tool-result', id: 't1', display: 'done' },
+        { type: 'tool-end', id: 't1', success: true, summary: 'ok' },
+        { type: 'retry-countdown-clear' },
+        { type: 'segment-end' },
+      ]);
+      expect(
+        send.mock.calls.map(([parts, , promptId, options]) => ({
+          parts,
+          promptId,
+          options,
+        })),
+      ).toEqual([
+        {
+          parts: 'start',
+          promptId: 'p1',
+          options: { type: SendMessageType.UserQuery },
+        },
+        {
+          parts: [
+            {
+              functionResponse: {
+                name: 'test_tool',
+                id: 't1',
+                response: { ok: true },
+              },
+            },
+          ],
+          promptId: 'p1',
+          options: { type: SendMessageType.ToolResult },
+        },
+      ]);
       expect(vi.mocked(runAgentLoop)).toHaveBeenCalledTimes(2);
-      // OpenTUI must resolve both switches for the 'opentui' surface.
-      const runtime = sharedConfig as unknown as {
-        isUnifiedAgentLoopEnabled: ReturnType<typeof vi.fn>;
+      // OpenTUI must resolve the kernel switch for the 'opentui' surface.
+      const runtime = config as unknown as {
         isEventBusAgentLoopEnabled: ReturnType<typeof vi.fn>;
       };
-      const loopCalls = runtime.isUnifiedAgentLoopEnabled.mock.calls;
-      expect(loopCalls.length).toBeGreaterThan(0);
-      expect(loopCalls.every(([surface]) => surface === 'opentui')).toBe(true);
       const kernelCalls = runtime.isEventBusAgentLoopEnabled.mock.calls;
       expect(kernelCalls.length).toBeGreaterThan(0);
       expect(kernelCalls.every(([surface]) => surface === 'opentui')).toBe(
@@ -4512,34 +4593,21 @@ describe.each([false, true])(
     });
 
     it('settles tool cards when a round detects a loop', async () => {
-      const runs = [];
-      for (const onShared of [false, true]) {
-        let sends = 0;
-        const send = vi.fn(function* () {
-          if (++sends > 1) return;
-          yield call('t1');
-          yield { type: 'loop_detected' };
-        });
-        const config = createFakeConfig(send);
-        const events = await drain(
-          livePromptEvents(onShared ? shared(config) : config, 'start'),
-        );
-        const items = events.reduce<readonly LiveHistoryItem[]>(
-          foldLiveEvent,
-          [],
-        );
-        runs.push({
-          sends: send.mock.calls.length,
-          card: items.find((item) => item.kind === 'tool' && item.id === 't1'),
-        });
-      }
-      expect(runs).toMatchObject([
-        { sends: 2, card: { done: true, success: true } },
-        {
-          sends: 1,
-          card: { done: true, success: false, summary: 'cancelled' },
-        },
-      ]);
+      const send = vi.fn(function* () {
+        yield call('t1');
+        yield { type: 'loop_detected' };
+      });
+      const events = await drain(
+        livePromptEvents(shared(createFakeConfig(send)), 'start'),
+      );
+      const items = events.reduce<readonly LiveHistoryItem[]>(
+        foldLiveEvent,
+        [],
+      );
+      expect(send).toHaveBeenCalledOnce();
+      expect(
+        items.find((item) => item.kind === 'tool' && item.id === 't1'),
+      ).toMatchObject({ done: true, success: false, summary: 'cancelled' });
     });
 
     it('pairs sidecar tool uses before yielding cancelled cards', async () => {
@@ -4859,121 +4927,130 @@ describe.each([false, true])(
       expect(send).toHaveBeenCalledOnce();
     });
 
-    it.skipIf(!kernel)(
-      'settles tool cards and tasks owned by the turn at the cancellation cap',
-      async () => {
-        vi.useFakeTimers();
-        try {
-          schedulerControl.finish = null;
-          const abort = new AbortController();
-          const running = {
-            type: 'task_execution',
-            subagentName: 'worker',
-            taskDescription: 'Run a task',
-            taskPrompt: 'Run a task',
-            executionMode: 'foreground',
-            status: 'running',
-          };
-          const send = batchStream([
-            {
-              callId: 'foreground',
-              name: 'agent',
-              args: { __heldMod: true, __liveChunks: [running] },
+    it('settles tool cards and tasks owned by a cancelled turn once its running tool stops', async () => {
+      vi.useFakeTimers();
+      try {
+        schedulerControl.finish = null;
+        const abort = new AbortController();
+        const running = {
+          type: 'task_execution',
+          subagentName: 'worker',
+          taskDescription: 'Run a task',
+          taskPrompt: 'Run a task',
+          executionMode: 'foreground',
+          status: 'running',
+        };
+        const send = batchStream([
+          {
+            callId: 'foreground',
+            name: 'agent',
+            args: { __heldMod: true, __liveChunks: [running] },
+          },
+          {
+            callId: 'completed',
+            name: 'agent',
+            args: {
+              __liveChunks: [running, { ...running, status: 'completed' }],
             },
-            {
-              callId: 'completed',
-              name: 'agent',
-              args: {
-                __liveChunks: [running, { ...running, status: 'completed' }],
-              },
+          },
+          {
+            callId: 'background',
+            name: 'agent',
+            args: {
+              __liveChunks: [
+                { ...running, executionMode: 'background' },
+                {
+                  ...running,
+                  executionMode: 'background',
+                  status: 'background',
+                },
+              ],
             },
-            {
-              callId: 'background',
-              name: 'agent',
-              args: {
-                __liveChunks: [
-                  { ...running, executionMode: 'background' },
-                  {
-                    ...running,
-                    executionMode: 'background',
-                    status: 'background',
-                  },
-                ],
-              },
+          },
+          {
+            callId: 'starting-background',
+            name: 'agent',
+            args: {
+              __liveChunks: [{ ...running, executionMode: 'background' }],
             },
-            {
-              callId: 'starting-background',
-              name: 'agent',
-              args: {
-                __liveChunks: [{ ...running, executionMode: 'background' }],
-              },
+          },
+          {
+            callId: 'starting-teammate',
+            name: 'agent',
+            args: {
+              __liveChunks: [{ ...running, executionMode: undefined }],
             },
-            {
-              callId: 'starting-teammate',
-              name: 'agent',
-              args: {
-                __liveChunks: [{ ...running, executionMode: undefined }],
-              },
-            },
-          ]);
-          const config = shared(createFakeConfig(send));
-          const recordCompletedToolCall = vi.fn();
-          const client = config.getGeminiClient();
-          Object.assign(config, {
-            getLlmClient: () => client,
-            getProjectRoot: () => '/tmp',
-          });
-          Object.assign(client, { recordCompletedToolCall });
-          const turn = drain(
-            livePromptEvents(config, 'start', abort.signal, {
-              checkpointHistory: { allocateId: () => 1, snapshot: () => [] },
-            }),
-          );
-          await vi.advanceTimersByTimeAsync(0);
-          expect(schedulerControl.finish).not.toBeNull();
-          abort.abort();
-          await vi.advanceTimersByTimeAsync(10_000);
-          const events = await turn;
-          const rows = events.reduce<readonly LiveHistoryItem[]>(
-            foldLiveEvent,
-            [],
-          );
-          expect(rows.find((row) => row.kind === 'tool')).toMatchObject({
-            id: 'foreground',
-            done: true,
-            success: false,
-            summary: 'cancelled',
-            canonicalPending: false,
-            canonicalHistoryItem: {
-              tools: [
-                'foreground',
-                'completed',
-                'background',
-                'starting-background',
-                'starting-teammate',
-              ].map((callId) => ({
-                callId,
-                status: ToolCallStatus.Canceled,
-              })),
-            },
-          });
-          expect(events.filter((ev) => ev.type === 'task-end')).toEqual([
-            { type: 'task-end', id: 'completed' },
-            { type: 'task-end', id: 'foreground' },
-            { type: 'task-end', id: 'starting-background' },
-            { type: 'task-end', id: 'starting-teammate' },
-          ]);
-          expect(
-            rows.filter((row) => row.kind === 'task').map((row) => row.id),
-          ).toEqual(['background']);
-          await schedulerControl.finish!();
-          expect(recordCompletedToolCall).not.toHaveBeenCalled();
-          expect(send).toHaveBeenCalledOnce();
-        } finally {
-          vi.useRealTimers();
-        }
-      },
-    );
+          },
+        ]);
+        const config = shared(createFakeConfig(send));
+        const recordCompletedToolCall = vi.fn();
+        const client = config.getGeminiClient();
+        Object.assign(config, {
+          getLlmClient: () => client,
+          getProjectRoot: () => '/tmp',
+        });
+        Object.assign(client, { recordCompletedToolCall });
+        const turn = drain(
+          livePromptEvents(config, 'start', abort.signal, {
+            checkpointHistory: { allocateId: () => 1, snapshot: () => [] },
+          }),
+        );
+        let ended = false;
+        void turn.finally(() => {
+          ended = true;
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(schedulerControl.finish).not.toBeNull();
+        abort.abort();
+        // The foreground agent keeps running past the cancellation cap; the
+        // turn waits for it, as on the procedural loop.
+        await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
+        expect(ended).toBe(false);
+        await schedulerControl.finish!();
+        const events = await turn;
+        const rows = events.reduce<readonly LiveHistoryItem[]>(
+          foldLiveEvent,
+          [],
+        );
+        const callIds = [
+          'foreground',
+          'completed',
+          'background',
+          'starting-background',
+          'starting-teammate',
+        ];
+        expect(
+          rows
+            .filter((row) => row.kind === 'tool')
+            .map(({ id, done, summary }) => ({ id, done, summary })),
+        ).toEqual(callIds.map((id) => ({ id, done: true, summary: 'ok' })));
+        expect(rows.find((row) => row.kind === 'tool')).toMatchObject({
+          canonicalPending: false,
+          canonicalHistoryItem: {
+            tools: callIds.map((callId) => ({
+              callId,
+              status: ToolCallStatus.Success,
+            })),
+          },
+        });
+        expect(events.filter((ev) => ev.type === 'task-end')).toEqual([
+          { type: 'task-end', id: 'completed' },
+          { type: 'task-end', id: 'foreground' },
+          { type: 'task-end', id: 'starting-background' },
+          { type: 'task-end', id: 'starting-teammate' },
+        ]);
+        expect(
+          rows.filter((row) => row.kind === 'task').map((row) => row.id),
+        ).toEqual(['background']);
+        expect(recordCompletedToolCall).toHaveBeenCalledOnce();
+        expect(send).toHaveBeenCalledOnce();
+        expect(runAgentLoop).toHaveBeenCalledWith(
+          expect.objectContaining({ waitForCancelledToolBatch: true }),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     /** The calls made to the fake sidecar, by method. */
     const calls: Record<string, ReturnType<typeof vi.fn>> = {};
@@ -5259,6 +5336,57 @@ describe.each([false, true])(
       ).toEqual(['t1']);
     });
 
+    it('ends the turn with the results in history when a tool hook stops it', async () => {
+      const send = batchStream([
+        { callId: 't1', name: 'test_tool', args: { __hookStop: 'halt' } },
+      ]);
+      const config = shared(createFakeConfig(send));
+      const events = await drain(livePromptEvents(config, 'start'));
+      expect(send).toHaveBeenCalledOnce();
+      const [history] = vi.mocked(config.getGeminiClient().addHistory).mock
+        .calls[0];
+      expect(
+        (history.parts as Part[]).map((part) => part.functionResponse?.id),
+      ).toEqual(['t1']);
+      expect(events).toContainEqual({
+        type: 'info',
+        text: 'A hook stopped the turn: halt',
+      });
+    });
+
+    it('finishes the Goal turn a tool hook stops', async () => {
+      const permit = { goalId: 'goal', revision: 1, turnId: 'goal-turn' };
+      const finishTurn = vi.fn(async () => {});
+      const runtime = {
+        permitForTurn: () => permit,
+        finishTurn,
+        dispatch: vi.fn(async () => {}),
+        getSnapshot: () => ({ goal: permit, activity: 'verifying' }),
+        subscribe: () => () => {},
+      };
+      const send = batchStream([
+        {
+          callId: 'read',
+          name: 'test_tool',
+          args: { __hookStop: 'halt' },
+          goalContext: permit,
+        },
+      ]);
+      const config = shared(
+        createFakeConfig(send, undefined, undefined, {
+          recordMidTurnUserMessage: vi.fn(),
+          recordToolResult: vi.fn(),
+          flush: vi.fn(async () => {}),
+        }),
+      );
+      Object.assign(config, { getGoalRuntime: () => runtime });
+
+      await drain(livePromptEvents(config, 'start'));
+
+      expect(send).toHaveBeenCalledOnce();
+      expect(finishTurn).toHaveBeenCalledExactlyOnceWith(permit);
+    });
+
     it.each([
       'finish',
       'interrupt',
@@ -5403,63 +5531,51 @@ describe.each([false, true])(
       });
 
     it.each([false, true])(
-      'sends the steering input after the batch as the current path does (retry: %s)',
+      'sends the steering input after the batch (retry: %s)',
       async (retry) => {
-        const runs = [];
-        for (const onShared of [false, true]) {
-          const send = oneToolBatchStream({
-            callId: 't1',
-            name: 'test_tool',
-            args: {},
-          });
-          const recordMidTurnUserMessage = vi.fn();
-          const config = createFakeConfig(send, undefined, undefined, {
-            recordMidTurnUserMessage,
-          });
-          const onAcceptedSteering = vi.fn();
-          const restoreSteering = vi.fn();
-          const events = await drain(
-            livePromptEvents(
-              onShared ? shared(config) : config,
-              'start',
-              undefined,
-              {
-                promptId: 'p1',
-                drainSteering: () => steering('steer me'),
-                restoreSteering,
-                onAcceptedSteering,
-                ...(retry && {
-                  retry: {
-                    content: [{ text: 'start' }],
-                    inlineModelOverride: false,
-                  },
-                }),
+        const send = oneToolBatchStream({
+          callId: 't1',
+          name: 'test_tool',
+          args: {},
+        });
+        const recordMidTurnUserMessage = vi.fn();
+        const config = createFakeConfig(send, undefined, undefined, {
+          recordMidTurnUserMessage,
+        });
+        const onAcceptedSteering = vi.fn();
+        const restoreSteering = vi.fn();
+        const events = await drain(
+          livePromptEvents(shared(config), 'start', undefined, {
+            promptId: 'p1',
+            drainSteering: () => steering('steer me'),
+            restoreSteering,
+            onAcceptedSteering,
+            ...(retry && {
+              retry: {
+                content: [{ text: 'start' }],
+                inlineModelOverride: false,
               },
-            ),
-          );
-          runs.push({
-            events,
-            requests: requestsOf(send),
-            recorded: recordMidTurnUserMessage.mock.calls,
-            accepted: onAcceptedSteering.mock.calls,
-            restored: restoreSteering.mock.calls,
-          });
-        }
-        expect(runs[1]).toEqual(runs[0]);
-        expect(runs[1].requests).toHaveLength(2);
-        expect(runs[1].requests[0].options.type).toBe(
+            }),
+          }),
+        );
+        const requests = requestsOf(send);
+        expect(requests).toHaveLength(2);
+        expect(requests[0].options.type).toBe(
           retry ? SendMessageType.Retry : SendMessageType.UserQuery,
         );
-        expect(runs[1].requests[1]).toMatchObject({
+        expect(requests[1]).toMatchObject({
           parts: [{ functionResponse: { id: 't1' } }, { text: 'steer me' }],
           options: {
             type: SendMessageType.ToolResult,
             steerInput: [{ text: 'steer me' }],
           },
         });
-        expect(runs[1].accepted).toEqual([[['steer me']]]);
-        expect(runs[1].recorded).toHaveLength(1);
-        expect(runs[1].restored).toEqual([]);
+        expect(onAcceptedSteering.mock.calls).toEqual([[['steer me']]]);
+        expect(recordMidTurnUserMessage).toHaveBeenCalledOnce();
+        expect(restoreSteering).not.toHaveBeenCalled();
+        expect(events.filter((event) => event.type === 'user')).toEqual([
+          { type: 'user', text: 'steer me', sentToModel: false },
+        ]);
       },
     );
 

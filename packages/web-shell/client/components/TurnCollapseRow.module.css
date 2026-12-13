@@ -82,7 +82,61 @@
   transform: rotate(-45deg);
 }
 
+:global([dir='rtl']) .chevronRight {
+  transform: rotate(135deg);
+}
+
 .chevronDown {
   transform: rotate(45deg);
   margin-top: -3px;
+}
+
+.backgroundRoundRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.backgroundRoundRow:hover,
+.backgroundRoundRow:focus-visible {
+  background: color-mix(in srgb, var(--muted) 72%, transparent);
+  border-color: var(--border);
+  color: var(--foreground);
+  outline: none;
+}
+
+.backgroundRoundCount {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.backgroundRoundDetail {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backgroundRoundDuration {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }

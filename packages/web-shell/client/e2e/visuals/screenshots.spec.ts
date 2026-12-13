@@ -767,6 +767,42 @@ for (const theme of THEMES) {
       await captureScreenshot(page, `session-overview-details-${theme}`);
     });
 
+    test('sidebar continuation badge', async ({ page }, testInfo) => {
+      const workspaceCwd = '/workspace/continuation-badge';
+      const scenario = createWebShellDaemonScenario({
+        workspaceCwd,
+        sessions: [
+          {
+            sessionId: 'cut-off',
+            displayName: 'Refactor the config loader',
+            needsContinuation: true,
+          },
+          {
+            sessionId: 'running',
+            displayName: 'Run the browser tests',
+            hasActivePrompt: true,
+          },
+          { sessionId: 'clean', displayName: 'Update session documentation' },
+        ].map((session) => ({
+          ...session,
+          workspaceCwd,
+          updatedAt: '2026-07-01T12:00:00.000Z',
+        })),
+      });
+      const daemon = await installScenario(
+        page,
+        scenario,
+        resolveBaseURL(testInfo),
+      );
+      await gotoSession(page, scenario, daemon, theme);
+      const badge = page
+        .locator(`[data-sidebar-workspace="${workspaceCwd}"]`)
+        .locator('[data-web-shell-session-continuation]');
+      await expect(badge).toBeVisible();
+      await expect(badge).toHaveText('Continue');
+      await captureScreenshot(page, `sidebar-continuation-badge-${theme}`);
+    });
+
     test('session overview bulk delete batches at the route limit', async ({
       page,
     }, testInfo) => {
@@ -809,7 +845,10 @@ for (const theme of THEMES) {
       await page.route('**/workspace/models', (route) =>
         route.fulfill({ json: { models: [] } }),
       );
-      await page.route('**/daemon/status?*', (route) =>
+      // Only the full-detail request needs this fixture. A bare `?*` glob also
+      // captures the App-level lightweight `?metrics=0` health poll (Playwright
+      // treats `?` literally) and would answer it without a `runtime` block.
+      await page.route('**/daemon/status?detail=*', (route) =>
         route.fulfill({
           json: {
             v: 1,
@@ -2994,7 +3033,7 @@ for (const theme of THEMES) {
       ).toBeVisible();
       await expect(
         models.getByRole('button', {
-          name: 'Edit context window Managed Test Model',
+          name: 'Provider window limit Managed Test Model',
           exact: true,
         }),
       ).toBeVisible();
