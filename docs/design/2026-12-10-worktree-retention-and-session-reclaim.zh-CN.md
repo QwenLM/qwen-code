@@ -437,6 +437,17 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **真实隔离 `qwen serve` rig：** 四条链全部 exit 0，跑在合并树重建的 `packages/cli/dist/index.js` 上，且 housekeeping 已挂载（默认 profile 不是 `hosted-harness`）（确定化场景集；reregister 场景保持会话 active，见 §5.11）。
 - **生产闭合：** 本 PR 的生产与测试文件在 `86d15fbf654b` 之后未再改动；其后两个提交是双语 §5.11 快照及其标签锚定，本提交是合并加 §5.12。因此 §5.11 的每一行变异与 rig 观测仍描述已交付的生产代码。
 
+### 5.13 R10 — 快路径改为证明 git 的结构规则，而不只是 HEAD（`65bd1d08ac8d` 历史快照）
+
+第 12 轮沙箱验证在 `557e1bc8` 报出一条非阻断 Suggestion，用真实 git 2.39.5 对真实采集入口实测：R9 的守卫 `hasGitHead` 只要求「HEAD 是常规文件」，比 git 的接受规则**更宽**。三个兄弟形状仍被接受并拿到持久 claim——`.git` 文件指向只含常规 `HEAD` 的目录、`.git` 目录被替换成这样的目录、以及指向带 `HEAD` + `objects/` + `refs/` 但 `HEAD` 内容非法的目录。git 对三者均以 128 退出。报告还直接实测了接受边界：只有 HEAD 128、HEAD+objects 128、HEAD+refs 128、HEAD+objects+refs 0、非法 HEAD+objects+refs 128。
+
+- **修法：** `hasGitHead` 换成 `isProvableGitDir`——git 规则的保守子集，绝不超出它：常规文件 `HEAD`（`lstat`）且内容为 `ref: refs/…` 或 40/64 位十六进制对象 id，再加上**公共** gitdir 中的 `objects/` 与 `refs/` 目录（linked worktree 经 `commondir` 解析到达）。凡不能证明的一律落到未改动的 `runGit` 回退，由 git 保持权威——因此误判只多付两次 `rev-parse`，绝不会产生错误接受。真实主仓与 linked worktree 的零 spawn 快路径保留。
+- **三条新永久夹具**钉住报告的形状：`R9-6`（文件臂 → 只有 HEAD 的目录）、`R9-7`（目录臂 → 只有 HEAD 的目录）、`R9-8`（`objects/` 与 `refs/` 齐备但 HEAD 内容非法）。每条都断言真实 git 拒绝、采集拒绝、且不发布任何 claim 目录。
+- **变异见证 — 8 行全部击杀：** 绿基线九例上跑八行，每行字节还原并校验 SHA-256。第一个驱动的 `P1`/`P3` 只替换了结构判定的 `return`，留下其 `lstat(objects/refs)` 抛错进 `catch`——那不是被建模的缺陷，`P3` 因此存活。修正版整块替换结构半部；P1 于是精确打红 R9-6/R9-7/R9-8，P3 精确打红 R9-6/R9-7；P2 隔离子句为内容校验（仅 R9-8）、P4 为 commondir（零 spawn 契约 R7-S5/R9-5）、P5 为 lstat（仅 R9-4）、P7 为文件臂（R9-1/R9-4/R9-6/R9-8）、P8 为目录臂（R9-2/R9-7）。
+- **套件：** claims 30/30、residue 8/8、orphan-cleanup 42 通过 / 1 平台门控跳过——合计 81 通过，良性行为不变。
+- **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **658 通过 / 0 失败 / 0 跳过**（claims 27 → 30）；真实隔离 `qwen serve` rig 在重建 dist 上 **4/4 链 exit 0**，且跑前已确认新谓词存在于产物；棘轮 **4278 生产文件 / 35 pin**；diff-scoped `check-test-file-size` **red = []**；两个改动文件 Prettier 与 ESLint 均净；`hosted-process-ci.test.js` **103/103**。第三次 main 同步（`origin/main` `c25990053efc`，11 提交 / 140 文件）合并干净，委托与 `7339 → 7324` pin 编辑完整、hunk 不相交。**零余量披露**：合并树上 `sessionService.ts` 实测 **7324** 行对 **7324** pin——通过但无余量，因上游自 R9 测量（7323）后又加一行。本 PR 在缩减该文件，不是成因；但合入前上游再加一行会让合并引用棘轮独立于本 PR 转红。
+- **报告未重测的遗留行：** round-12 表把 R5-14 与 R5-15 列为「推断」/「无 pin」，因为该轮是承接；§5.11 记录了取代这些标签的实测（`R9-5` 钉住退役与评估的零 spawn；`N3` 为承重的兄弟纳入打红五条具名用例）。R5-12 的双 SIGTERM 重试仍由真实 `--retry-signal` 链覆盖而非进程内；§5.11 的 `core.worktree` 残余不变——新谓词证明的是仓库结构，不是 git 配置语义。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不
