@@ -97,6 +97,8 @@ async function renderMenu({
     root.render(
       <I18nProvider language="en">
         <SessionSortMenu
+          detailed={false}
+          onDetailedChange={vi.fn()}
           value={value}
           onChange={onChange}
           workspaceValue={workspaceValue}
