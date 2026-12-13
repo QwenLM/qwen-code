@@ -71,6 +71,39 @@ describe('BridgeClient — create-sub-session stack parameters', () => {
     );
   });
 
+  it('forwards a valid baseRef to the launcher', async () => {
+    const create = vi.fn(async () => ({ sessionId: 'sub' }));
+    const client = makeClientWithCreateSubSession(create);
+
+    await client.extMethod(METHOD, {
+      prompt: 'edit',
+      completion: 'sent',
+      callerSessionId: 'parent',
+      isolation: 'worktree',
+      baseRef: 'feat/base',
+    });
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ isolation: 'worktree', baseRef: 'feat/base' }),
+    );
+  });
+
+  it('omits baseRef when the caller names none', async () => {
+    const create = vi.fn(async (_info: { baseRef?: string }) => ({
+      sessionId: 'sub',
+    }));
+    const client = makeClientWithCreateSubSession(create);
+
+    await client.extMethod(METHOD, {
+      prompt: 'edit',
+      completion: 'sent',
+      callerSessionId: 'parent',
+      isolation: 'worktree',
+    });
+
+    expect(create.mock.calls[0]?.[0]).not.toHaveProperty('baseRef');
+  });
+
   it('rejects stack parameters that are not a new local worktree session', async () => {
     const create = vi.fn(async () => ({ sessionId: 'sub' }));
     const client = makeClientWithCreateSubSession(create);

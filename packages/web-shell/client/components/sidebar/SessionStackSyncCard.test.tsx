@@ -24,7 +24,9 @@ const { WebShellPortalRootContext } = await import('../../portalRoot');
 const { WorkspaceRuntimeContext } = await import(
   '../../utils/workspace-context'
 );
-const { SessionStackSyncCard } = await import('./SessionStackSyncCard');
+const { SessionStackSyncCard, useStackSyncFollowUp } = await import(
+  './SessionStackSyncCard'
+);
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -397,5 +399,103 @@ describe('SessionStackSyncCard confirmation gate', () => {
     expect(panel()?.textContent).toContain('Needs approval');
     expect(button('session-stack-sync-confirm')).toBeNull();
     expect(button('session-stack-sync-cancel')?.textContent).toBe('Close');
+  });
+
+  it('carries the downstream count in the accessible name, not only the text', () => {
+    const { upstream, downstream } = makeStack();
+    const second: StackSession = {
+      ...downstream,
+      sessionId: 'downstream-second',
+      displayName: 'Second downstream',
+      worktree: {
+        slug: 'down2',
+        path: '/wt/down2',
+        branch: 'feat/down2',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(13, { headRefName: 'feat/down2', baseRefName: 'feat/up' })],
+    };
+    catalog.sessions = [upstream, downstream, second];
+    const { trigger } = renderCard(upstream);
+
+    expect(trigger()?.textContent).toContain('+1');
+    expect(trigger()?.getAttribute('aria-label')).toContain('+1');
+    expect(trigger()?.getAttribute('title')).toContain('+1');
+    // Outside the ellipsized label, or a narrow header truncates the count first.
+    expect(
+      trigger()?.querySelector('[class*="triggerLabel"]')?.textContent,
+    ).not.toContain('+1');
+    expect(
+      trigger()?.querySelector('[class*="triggerCount"]')?.textContent,
+    ).toBe('+1');
+  });
+
+  it('keeps the count in the accessible name in compact mode, which renders no text', () => {
+    const { upstream, downstream } = makeStack();
+    const second: StackSession = {
+      ...downstream,
+      sessionId: 'downstream-second',
+      worktree: {
+        slug: 'down2',
+        path: '/wt/down2',
+        branch: 'feat/down2',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [pr(13, { headRefName: 'feat/down2', baseRefName: 'feat/up' })],
+    };
+    catalog.sessions = [upstream, downstream, second];
+    const { trigger } = renderCard(upstream, { compact: true });
+
+    expect(trigger()?.textContent).not.toContain('+1');
+    expect(trigger()?.getAttribute('aria-label')).toContain('+1');
+  });
+});
+
+describe('useStackSyncFollowUp', () => {
+  function mountSend(
+    runSendCommand: (command: {
+      ok: true;
+      sessionId: string;
+      message: string;
+    }) => Promise<boolean>,
+  ) {
+    let send:
+      | ((targetSessionId: string, prompt: string) => Promise<void>)
+      | undefined;
+    function Probe() {
+      send = useStackSyncFollowUp(runSendCommand, (key) => `t:${key}`);
+      return null;
+    }
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+    act(() => root.render(<Probe />));
+    return () => send!;
+  }
+
+  it('rejects with the translated refusal when the send does not leave', async () => {
+    const runSendCommand = vi.fn().mockResolvedValue(false);
+    const send = mountSend(runSendCommand);
+
+    await expect(send()('downstream-session', 'rebase please')).rejects.toThrow(
+      't:sidebar.stackSync.refused',
+    );
+    expect(runSendCommand).toHaveBeenCalledWith({
+      ok: true,
+      sessionId: 'downstream-session',
+      message: 'rebase please',
+    });
+  });
+
+  it('resolves when the send leaves', async () => {
+    const runSendCommand = vi.fn().mockResolvedValue(true);
+    const send = mountSend(runSendCommand);
+
+    await expect(
+      send()('downstream-session', 'rebase please'),
+    ).resolves.toBeUndefined();
   });
 });

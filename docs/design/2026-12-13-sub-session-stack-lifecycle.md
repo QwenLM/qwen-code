@@ -69,13 +69,26 @@ An absent field removes one evidence tier. It never produces a warning.
 `resolveStackUpstream(sessions, target)` examines sessions in the same
 workspace, excluding the target itself. It applies three tiers in order:
 
-1. **PR refs.** The target PR `baseRefName` equals a candidate PR
-   `headRefName`, and both PR URLs resolve to the same repository. The
-   repository key is `origin/owner/repo` from a `/pull/<n>` URL. A branch name
-   that exists in two repositories therefore never matches across them.
+1. **PR refs.** The target's base comes from its latest delivered binding that
+   actually publishes a `baseRefName`, regardless of state — an open-first pick
+   can be a newer binding with no base at all. It is matched against every
+   delivered binding of the candidate, not just its open-first pick: a session
+   holding a merged PR on the branch the target builds on plus a newer open PR
+   on another branch still owns that edge, and the lifecycle is decided on the
+   binding that named it. Both PR URLs must resolve to the same repository. The
+   repository key is `origin/owner/repo` from a `/pull/<n>` URL, and a trailing
+   `/files` or `/commits` subpath is accepted. Both selection rules match
+   `session-stack.ts`, so the pill and the sync card agree on whether a stack
+   exists. A branch name that exists in two repositories never matches across
+   them.
 2. **Git base.** `worktree.baseBranch` or `branch.baseBranch` of the target
    equals `worktree.branch` or `branch.name` of the candidate.
 3. **Explicit dependency.** `dependsOnSessionIds` contains the candidate id.
+
+A leading `origin/` is dropped from both sides of a branch comparison, so a
+base recorded from a remote-tracking ref names the same branch as the
+upstream's short head. Only that prefix is dropped: a local branch legitimately
+contains slashes (`feat/lower`).
 
 Ties inside one tier resolve by the lowest session id. The answer does not
 depend on catalog ordering.
@@ -95,21 +108,34 @@ other's upstream and downstream at the same time.
 `deriveStackLifecycle` returns one state. The order below is the precedence
 order.
 
-| State                      | Evidence                                                                                                                                                                                       |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `upstream-merged-retarget` | The upstream PR is `merged`, and the downstream is still in flight: an `open` PR, or no PR but a checkout still on the upstream branch.                                                        |
-| `upstream-updated-stale`   | The upstream PR is `open`, both the upstream `activity.headSha` and the downstream base commit are valid ids, and they differ.                                                                 |
-| `upstream-blocked`         | The upstream reports `checks === 'failing'`, `reviewDecision === 'changes_requested'`, `mergeable === 'conflicting'`, `hasTurnError`, `isWaitingForPermission`, or `isWaitingForUserQuestion`. |
-| `up-to-date`               | The upstream PR is `open`, both ids are valid and equal, and no blocker is present.                                                                                                            |
-| `unknown`                  | Anything else.                                                                                                                                                                                 |
+| State                      | Evidence                                                                                                                                                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `upstream-merged-retarget` | The upstream PR is `merged`, the downstream is still in flight, and its PR still targets the upstream branch (or publishes no base).                                                                                           |
+| `upstream-updated-stale`   | The downstream is in flight, the upstream PR is `open`, both the upstream `activity.headSha` and the downstream base commit are valid ids, and they differ.                                                                    |
+| `upstream-blocked`         | The downstream is in flight and the upstream reports `checks === 'failing'`, `reviewDecision === 'changes_requested'`, `mergeable === 'conflicting'`, `hasTurnError`, `isWaitingForPermission`, or `isWaitingForUserQuestion`. |
+| `up-to-date`               | The upstream PR is `open`, both ids are valid and equal, and no blocker is present.                                                                                                                                            |
+| `unknown`                  | Anything else.                                                                                                                                                                                                                 |
 
-Two rules keep the signal honest:
+Three rules keep the signal honest:
 
 - **No fabricated stale.** A missing or malformed id yields `unknown`. The
   accepted id shape is 7 to 64 lowercase hex characters. A prefix of the other
   id counts as the same commit, because Git accepts abbreviated ids.
 - **Blockers stay visible.** `blockedReasons` is populated in every state. A
   stale verdict therefore still lists the upstream blockers in the panel.
+- **Every actionable state requires work in flight.** "In flight" means an
+  `open` downstream PR, or no PR at all but a checkout still on the upstream
+  branch. A landed or closed downstream is finished, so it never gets a stale
+  warning or another sync offer; it keeps only the non-actionable verdicts
+  (`up-to-date` or `unknown`). A retarget request is likewise satisfied once the
+  downstream PR targets a different base.
+
+The base is the downstream's **creation** commit, which only a worktree
+creation or reset rewrites. A confirmed sync rebases the checkout but does not
+rewrite that sidecar, so `upstream-updated-stale` is creation-base-relative and
+can outlive a successful rebase. Clearing it on send would hide a genuinely
+stale base whenever the agent's rebase failed, so the signal stays until the
+recorded base advances.
 
 ## Sync prompt
 
@@ -211,19 +237,35 @@ Blocker labels reuse existing keys.
 The stub keeps all new copy out of the document bundle: `dist/transcript.js`
 contains none of the new identifiers or strings in any language. The catalogs
 that survive transcript stubbing (en, zh-CN, ar) still carry one empty-object
-spread each. Measured locally on the same tree, the document renderer grows
-from 2,196,516 to 2,196,576 bytes (+60), and CSS is unchanged at 1,950,666.
-Removing the en and zh-CN spreads returns 2,196,548, which confirms the spread
-as the cost. The warning threshold is 2,196,802 and the ceiling 2,197,802, so
-the build passes with 226 bytes of local margin.
+spread each, which is the whole measured cost — structure, not copy.
+
+Measured on the integrated tree this PR ships: the document renderer JS is
+**2,197,862 bytes** against a recorded `MEASURED_DOCUMENT_RUNTIME_BYTES` of
+**2,197,696**, a warning threshold of **2,198,409** and a ceiling of
+**2,199,409**. The build passes 547 bytes below the warning line. Component CSS
+moved to `export-transcript-document.css` measures 1,953,623 bytes.
 
 ## Constraints
 
-- `App.tsx` stays under its 31354-line ratchet ceiling. It measures 31308 lines.
+- `App.tsx` stays under its 31354-line ratchet ceiling. It measures **31351**
+  lines, leaving 3 lines of headroom.
 - The export renderer must stay under its byte ceiling. The measured cost is
-  +60 bytes of catalog structure, not of copy.
-- No file in `packages/core`, `packages/cli`, `packages/acp-bridge`, or
-  `packages/sdk-typescript` changes.
+  catalog structure, not copy.
+- This slice on its own touches no file in `packages/core`, `packages/cli`,
+  `packages/acp-bridge`, or `packages/sdk-typescript`. The integrated PR does
+  change those packages — that is the P0 and P1 slices, described in their own
+  designs.
+
+- **The prompt matches the downstream it addresses.** A PR-less downstream can
+  reach `upstream-merged-retarget` through its Git base, so the retarget clause
+  is emitted only when the downstream actually holds a PR.
+- **Hiding the PR trigger closes its popover.** The trigger unmounts when the
+  sidebar expands; leaving the open state set would re-open the details popover
+  by itself on the next collapse. Focus goes to a still-connected header control.
+- **The `+N` count survives a narrow header.** It lives outside the ellipsized
+  label, never shrinks, and is part of the accessible name and tooltip — which
+  is the only place it can appear in `compact` mode. The count is page-scoped:
+  the daemon clamps `pageSize`, the same bound the session list shows.
 
 ## Risks
 

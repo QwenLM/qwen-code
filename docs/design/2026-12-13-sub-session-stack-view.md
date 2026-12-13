@@ -49,8 +49,10 @@ the branch name.
 - No new scheduler. Execution order stays with the parent session,
   `wait_sub_sessions`, Workflow and Plan.
 - No `dependsOn` parameter on `create_sub_session`, no `baseRef` worktree
-  cutting, and no change to `DaemonSessionSummary`. Those belong to the P1
-  slice; this slice only reads `dependsOnSessionIds` defensively.
+  cutting, and no change to `DaemonSessionSummary` **in this slice**. It only
+  reads `dependsOnSessionIds` defensively. The integrated PR ships all three
+  from the P1 slice, so the field has a real producer and must not be removed
+  as speculative code.
 - No stale/retarget detection, no upstream-sync card, and no follow-up prompt
   sent to a sub-session. Those belong to the P2 slice.
 - No deeper nesting. Child rows stay at depth 1.
@@ -137,10 +139,10 @@ Three kinds of evidence produce an edge, strongest first:
 2. `worktree-branch` — `worktree.baseBranch` or `branch.baseBranch` equals
    another session's `worktree.branch` or `branch.name`, **in the same
    workspace**. One index covers all four pairings.
-3. `explicit` — `dependsOnSessionIds`, read defensively as
-   `(session as { dependsOnSessionIds?: unknown }).dependsOnSessionIds` and
-   accepted only when it is an array of non-empty strings naming sessions on
-   the page.
+3. `explicit` — `dependsOnSessionIds`, now a typed field on
+   `DaemonSessionSummary`, still validated at runtime: accepted only when it is
+   an array of non-empty strings naming sessions on the page **in the same
+   workspace**.
 
 All three are collected, so a session may legitimately build on two others.
 For one pair the strongest evidence labels the edge. The trunk (`main`,
@@ -158,8 +160,8 @@ degrades to a chain instead of hanging.
 Sessions connected by accepted edges form a component. Each component of two or
 more members is ordered bottom → top by Kahn's algorithm, ties broken on the
 page's own order. The result maps session id to `upstreamSessionIds`,
-`downstreamSessionIds`, `stackPosition` (1-based), `stackSize`, `stackChain`
-and `relationSource`. Sessions outside a stack are absent from the map.
+`downstreamSessionIds`, `stackPosition` (1-based), `stackSize` and
+`stackChain`. Sessions outside a stack are absent from the map.
 
 `useSessionTree` derives the map once per session page and passes it to every
 group section, so a chain never breaks because a surface renders a subset.
@@ -232,33 +234,72 @@ measured document-runtime size.
 
 - **Export renderer budget.** The sidebar and header components are not
   reachable from the document entry, but the catalog keys and the catalog
-  store's workspace-page peek are. The change measures +376 injected JS bytes
-  (2,196,516 → 2,196,892 on Node 22.23.3), which crossed the warning threshold.
-  `MEASURED_DOCUMENT_RUNTIME_BYTES` is re-tracked to the merged measurement with
-  the existing 713 / 1,713 byte margins; re-measure in CI before trusting it.
-- **TS file-size ratchet.** `App.tsx` has 63 lines of headroom at the base; the
-  wiring adds 18. `WebShellSidebar.tsx` adds ~50 against 801 of headroom. New
-  logic lives in `session-stack.ts` and `SessionStackHeaderEntry.tsx`.
+  store's workspace-page peek are. On the integrated tree this PR ships, the
+  document renderer JS measures **2,197,862 bytes** against
+  `MEASURED_DOCUMENT_RUNTIME_BYTES` **2,197,696**, warning **2,198,409** and
+  ceiling **2,199,409** — 547 bytes below the warning line, with the existing
+  713 / 1,713 byte margins. Re-measure in CI before trusting it.
+- **TS file-size ratchet.** `App.tsx` measures **31351** lines against its
+  31354-line pin, so only 3 lines of headroom remain on the integrated tree.
+  New logic lives in `session-stack.ts` and `SessionStackHeaderEntry.tsx`
+  rather than in the pinned files.
 - **First sweep after upgrade.** Every bound PR gains refs on the first sweep,
   so `updated` counts one extra rewrite per binding once. Existing tests that
   assert exact counts seed the listed ref to keep measuring their own change.
 - **Trunk exclusion is a heuristic.** A repository whose default branch is
   neither `main` nor `master` can still chain on that name if a session's PR
   head uses it. The alternative — asking the daemon for the default branch —
-  is a new field and a new call, out of scope here.
+  is a new field and a new call, out of scope here. The check runs on the short
+  name, so every remote-qualified trunk spelling (`origin/main`, `origin/HEAD`)
+  is excluded too.
+- **The header reads the page its own session is on.** A cache entry is one
+  query, not one workspace: an archived section, a cursored page and the
+  `pageSize: 1` reuse lookup coexist for the same cwd. The peek requires the
+  page to hold the session and prefers the fullest such page, so an unrelated
+  or partial query cannot make the pill vanish or show a wrong position.
+  Sorting and organization variants stay eligible because they hold the same
+  rows.
+- **A failed jump is reported.** The pill wraps the loader the same way the
+  parent breadcrumb does, so a rejected load surfaces an error instead of
+  doing nothing visible.
+- **The stack marker reserves the hover actions' width.** It sits right before
+  the meta slot, so a stack-only row without a PR badge must reserve too, or
+  hovering slides the marker and the title left.
 - **Cross-workspace stacks are invisible to the header.** The cached page is
   workspace-scoped. Two checkouts of one repository can stack by PR branch, and
   the sidebar derives that within its own page, but the header pill only sees
   its own workspace.
-- **Two bridge-owned declarations still lag (follow-up, out of this slice).**
-  `packages/acp-bridge/src/bridgeTypes.ts`'s `SessionPrInfo` does not name the
-  refs, and `session-control-plane.ts`'s re-bind rebuilds a bound PR from
+- **The ACP re-bind still drops the refs (follow-up, out of this slice).**
+  `packages/acp-bridge/src/bridgeTypes.ts`'s `SessionPrInfo` now names both
+  refs, but `session-control-plane.ts`'s re-bind rebuilds a bound PR from
   explicit fields, preserving only `activity` and `issues` from the known
-  entry. Both files belong to the P1 slice, so this change does not touch them.
-  The user-visible feature is unaffected: the session list reads the sidecar
-  through `mergeSummaryPrs`, which restores the refs on every response. The
-  follow-up is to name the refs in the bridge interface and preserve them on
-  an ACP re-bind, mirroring what `upsertSessionPr` already does in core.
+  entry. The user-visible feature is unaffected: the session list reads the
+  sidecar through `mergeSummaryPrs`, which restores the refs on every response.
+  The follow-up is to preserve them on an ACP re-bind, mirroring what
+  `upsertSessionPr` already does in core.
+- **The phone header trades the session title for an interactive pill.** At
+  `<=640px` the pill and the back-to-parent icon leave no room for a readable
+  title, so `.titleLine` drops `.titleText` when it holds a pill that is
+  actually shown. The read-only pill (`1/N`, or an untrusted upstream) is
+  hidden at that width and must not suppress the title: the rule excludes
+  `.stackEntryReadOnly`, or the bottom of a stack would lose both its pill and
+  its title and render an empty title line.
+- **Explicit dependencies are workspace-scoped.** A declared dependency in
+  another workspace is not a stack edge, matching the lifecycle resolver, so
+  the pill never shows a stack the sync card cannot act on.
+- **Equal-strength edges break ties by session id.** Edge acceptance no longer
+  depends on catalog position, so contradictory evidence (two sessions each
+  declaring the other) resolves to one direction on every page order and a
+  session lists several upstreams in a stable order. The chain's own ordering
+  still uses the page order, as above.
+- **A remote-qualified base names the same branch.** A base recorded from
+  `origin/feat/x` matches an upstream on `feat/x`. Only the `origin/` prefix is
+  dropped: a local branch legitimately contains slashes.
+- **Remote-prefix normalization is a heuristic.** A local branch literally named
+  `origin/feat/x` is indistinguishable from a remote-tracking ref of `feat/x`
+  without asking the daemon for its remote list, so the two collapse to one
+  key. The cost is a mis-attributed stack label, not a wrong jump or a wrong
+  send: navigation still opens a real session and every sync stays confirmed.
 
 ## Validation plan
 

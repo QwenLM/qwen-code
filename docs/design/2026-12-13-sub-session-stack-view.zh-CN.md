@@ -40,9 +40,9 @@ worktree 隔离也有同样的缺口：某个子会话的 worktree 是从兄弟�
 ## 非目标
 
 - 不新增调度器。执行先后仍由父会话、`wait_sub_sessions`、Workflow 与 Plan 承担。
-- 不给 `create_sub_session` 加 `dependsOn` 参数，不做 `baseRef` worktree 切分，
-  不改 `DaemonSessionSummary`。这些属于 P1 档；本档只防御性读取
-  `dependsOnSessionIds`。
+- **本档**不给 `create_sub_session` 加 `dependsOn` 参数，不做 `baseRef` worktree
+  切分，不改 `DaemonSessionSummary`；本档只防御性读取 `dependsOnSessionIds`。
+  集成 PR 由 P1 档交付了这三项，因此该字段有真实生产者，不得当作推测性代码删除。
 - 不做 stale/retarget 检测、不做上游同步卡片、不向子会话发 follow-up 同步指令。
   这些属于 P2 档。
 - 不增加缩进层级。子行严格保持 depth 1。
@@ -118,9 +118,9 @@ ref 参数，客户端无法写入 ref —— 它们与 `issues` 一样只由 da
 2. `worktree-branch` —— `worktree.baseBranch` 或 `branch.baseBranch` 等于另一
    会话的 `worktree.branch` 或 `branch.name`，且**同工作区**。一个索引覆盖全部
    四种配对。
-3. `explicit` —— `dependsOnSessionIds`，以
-   `(session as { dependsOnSessionIds?: unknown }).dependsOnSessionIds`
-   防御性读取，仅当它是非空字符串数组且指向页面上可见的会话时才接受。
+3. `explicit` —— `dependsOnSessionIds` 现已是 `DaemonSessionSummary` 上的
+   带类型字段，但仍在运行时校验：仅当它是非空字符串数组、且指向页面上
+   **同一工作区**内可见的会话时才接受。
 
 三类全部收集，因此一个会话可以合法地依赖两个上游。同一对会话之间用最强的证据
 标注边。主干（`main`、`master`）不构成堆叠：base 指向主干的 PR 被跳过，自身
@@ -133,7 +133,7 @@ ref 参数，客户端无法写入 ref —— 它们与 `issues` 一样只由 da
 被接受的边连通的会话构成一个分量。成员数 ≥ 2 的分量用 Kahn 算法按底 → 顶排序，
 同优先级时按页面自身顺序打破平局。结果把 session id 映射到
 `upstreamSessionIds`、`downstreamSessionIds`、`stackPosition`（1-based）、
-`stackSize`、`stackChain` 与 `relationSource`。不属于任何栈的会话不出现在 map 中。
+`stackSize` 与 `stackChain`。不属于任何栈的会话不出现在 map 中。
 
 `useSessionTree` 每个会话页面只推导一次，并把 map 传给每个分组区块，因此链不会
 因为某个面只渲染子集而断裂。
@@ -193,29 +193,53 @@ document-runtime 体积。
 ## 约束与风险
 
 - **导出渲染器预算。** 侧栏与顶栏组件不在 document 入口的可达图里，但目录文案
-  与目录缓存的工作区页面 peek 在。本改动实测 +376 注入 JS 字节
-  （Node 22.23.3 上 2,196,516 → 2,196,892），越过了警告线。
-  `MEASURED_DOCUMENT_RUNTIME_BYTES` 按合并后实测值重新标定，保留既有的
+  与目录缓存的工作区页面 peek 在。在本 PR 实际交付的集成树上，文档渲染器 JS
+  实测 **2,197,862 字节**，`MEASURED_DOCUMENT_RUNTIME_BYTES` 为 **2,197,696**，
+  告警线 **2,198,409**、上限 **2,199,409**——距告警线 547 字节，保留既有的
   713 / 1,713 字节余量；在 CI 复测前不要采信该数字。
-- **TS 文件体积棘轮。** 基线上 `App.tsx` 只剩 63 行余量，本次接线增加 18 行；
-  `WebShellSidebar.tsx` 增加约 50 行，余量 801 行。新逻辑放在
-  `session-stack.ts` 与 `SessionStackHeaderEntry.tsx`。
+- **TS 文件体积棘轮。** 集成树上 `App.tsx` 实测 **31351** 行，钉值 31354，
+  仅余 3 行。新逻辑放在 `session-stack.ts` 与 `SessionStackHeaderEntry.tsx`，
+  不落在被钉住的文件里。
 - **升级后的首轮 sweep。** 每个已绑定 PR 都会在首轮 sweep 获得 ref，因此
   `updated` 会多计一次重写（每绑定一次）。断言精确计数的既有用例改为预先写入
   列表会报的 ref，以继续度量它们自己的那次变化。
 - **主干排除是启发式。** 默认分支既不是 `main` 也不是 `master` 的仓库，若有
   会话 PR 的头分支正好叫那个名字，仍可能串链。另一种做法是向 daemon 索取默认
-  分支，那是新字段与新调用，不在本档范围。
+  分支，那是新字段与新调用，不在本档范围。该判定按短名进行，因此远端限定的
+  主干拼写（`origin/main`、`origin/HEAD`）也一并排除。
+- **顶栏只读自己会话所在的那一页。** 一个缓存条目对应一次查询而非一个工作区：
+  归档区、带 cursor 的分页、`pageSize: 1` 的复用查询会并存于同一 cwd。peek 要求
+  该页包含当前会话，并优先更完整的页，因此无关或残缺的查询不会让标记消失或显示
+  错误位置。排序与组织视图的变体仍可参与，因为它们承载相同的行。
+- **跳转失败会报错。** 标记用与父级面包屑相同的方式包装加载器，因此加载被拒时
+  会给出错误提示，而不是毫无可见反应。
+- **栈标记预留 hover 操作区宽度。** 它紧邻 meta 槽，因此没有 PR 徽章的纯栈行也
+  必须预留，否则 hover 会把标记与标题向左推移。
 - **跨工作区堆叠对顶栏不可见。** 缓存页面按工作区过滤。同一仓库的两个 checkout
   可以按 PR 分支持续堆叠，侧栏在自己的页面内能推导出来，但顶栏标记只看得到
   自己的工作区。
-- **两处 bridge 拥有的声明仍然滞后（后续工作，不在本档范围）。**
-  `packages/acp-bridge/src/bridgeTypes.ts` 的 `SessionPrInfo` 没有命名这两个
-  ref；`session-control-plane.ts` 的重新绑定按显式字段重建已绑定 PR，只从已知
-  条目保留 `activity` 与 `issues`。这两个文件属于 P1 档，本改动不触碰它们。
-  用户可见的功能不受影响：会话列表经 `mergeSummaryPrs` 读 sidecar，每次响应都
-  会把 ref 补回来。后续工作是在 bridge 接口里命名这两个 ref，并在 ACP 重绑时
-  保留它们，与 core 里 `upsertSessionPr` 已有的做法对齐。
+- **ACP 重绑仍会丢掉这两个 ref（后续工作，不在本档范围）。**
+  `packages/acp-bridge/src/bridgeTypes.ts` 的 `SessionPrInfo` 现在已命名这两个
+  ref，但 `session-control-plane.ts` 的重新绑定按显式字段重建已绑定 PR，只从
+  已知条目保留 `activity` 与 `issues`。用户可见的功能不受影响：会话列表经
+  `mergeSummaryPrs` 读 sidecar，每次响应都会把 ref 补回来。后续工作是在 ACP
+  重绑时保留它们，与 core 里 `upsertSessionPr` 已有的做法对齐。
+- **手机顶栏用会话标题换取可交互标记。** 在 `<=640px` 下，标记与返回父会话图标
+  挤不出可读标题的空间，因此 `.titleLine` 在持有**真正显示**的标记时隐藏
+  `.titleText`。只读标记（`1/N`，或上游工作区未受信）在该宽度下本就隐藏，不能
+  连带隐藏标题：规则排除 `.stackEntryReadOnly`，否则栈底会话会同时失去标记与
+  标题，只剩一行空白。
+- **显式依赖按工作区限定。** 声明在另一个工作区的依赖不构成栈边，与生命周期
+  解析器一致，因此标记不会显示同步卡片无法处理的栈。
+- **同强度边按会话 id 决胜。** 边的取舍不再依赖目录列表位置，因此相互矛盾的
+  证据（两个会话互相声明）在任何分页顺序下都解析为同一方向，且一个会话的多个
+  上游顺序稳定。链自身的排序仍如上所述使用页面顺序。
+- **远端限定的基线命名同一分支。** 从 `origin/feat/x` 记录的基线能匹配工作在
+  `feat/x` 的上游。只去掉 `origin/` 前缀：本地分支名正当地含有斜杠。
+- **远端前缀归一是启发式。** 不向 daemon 索取远端列表，就无法区分「真的叫
+  `origin/feat/x` 的本地分支」与「`feat/x` 的远端跟踪 ref」，两者会归并到同一
+  个键。代价是栈标签归属错误，而不是跳错会话或发错消息：导航仍打开真实会话，
+  每次同步仍需人确认。
 
 ## 验证计划
 

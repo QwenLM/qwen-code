@@ -63,6 +63,12 @@
   text-overflow: ellipsis;
 }
 
+/* The downstream count must survive a narrow header: it is the only signal that
+   more than one session needs the sync, so it never shrinks or ellipsizes. */
+.triggerCount {
+  flex: none;
+}
+
 /* Severity rides on the icon and border, not on the label: an 11px amber or
    red label on a same-hue tint is unreadable on the light theme. */
 .toneWarning {

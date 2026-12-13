@@ -383,13 +383,26 @@ export class SessionCatalogStore {
   }
 
   /**
-   * Reads one workspace's freshest cached page, scheduling nothing. The chat
-   * header derives stacked-sibling relations from it, so it ranks entries the
-   * same way `peekSessionSummary` does and both read the same page.
+   * Reads the cached page the caller's own session is listed on, scheduling
+   * nothing. The chat header derives stacked-sibling relations from it.
+   *
+   * A cache entry is one query, not one workspace: an archived section, a
+   * cursored "load more", a `sourceType`-filtered side-task query and the
+   * `pageSize: 1` reuse lookup all coexist for the same cwd. Ranking by commit
+   * order alone lets any of them drive the derivation. Require the page to hold
+   * `sessionId`, and prefer the fullest such page, so a partial or unrelated
+   * query cannot outvote the listing the session actually belongs to. Sorting
+   * and organization variants of the same listing stay eligible — they hold the
+   * same rows — which a hand-enumerated option filter would wrongly exclude.
    */
-  peekWorkspaceSessions(workspaceCwd: string): readonly DaemonSessionSummary[] {
+  peekWorkspaceSessions(
+    workspaceCwd: string,
+    sessionId?: string,
+  ): readonly DaemonSessionSummary[] {
     interface Ranked {
       sessions: readonly DaemonSessionSummary[];
+      /** A cursored entry is a continuation slice, never the listing head. */
+      head: boolean;
       healthy: boolean;
       commitSeq: number;
       updatedAt: number;
@@ -399,19 +412,38 @@ export class SessionCatalogStore {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
       const page = entry.snapshot.page;
       if (!page) continue;
+      // A page can hold sessions from another workspace (the daemon merges
+      // live runtime state), so keep only this workspace's rows.
+      const sessions = page.sessions.filter(
+        (session) =>
+          !session.workspaceCwd || session.workspaceCwd === workspaceCwd,
+      );
+      if (
+        sessionId !== undefined &&
+        !sessions.some((session) => session.sessionId === sessionId)
+      ) {
+        continue;
+      }
       const candidate: Ranked = {
-        // A page can hold sessions from another workspace (the daemon merges
-        // live runtime state), so keep only this workspace's rows.
-        sessions: page.sessions.filter(
-          (session) =>
-            !session.workspaceCwd || session.workspaceCwd === workspaceCwd,
-        ),
+        sessions,
+        head: !entry.query.options?.cursor,
         healthy: entry.snapshot.error === undefined,
         commitSeq: entry.lastCommittedSeq ?? 0,
         updatedAt: entry.snapshot.updatedAt ?? 0,
       };
+      if (!best) {
+        best = candidate;
+        continue;
+      }
+      if (candidate.head !== best.head) {
+        if (candidate.head) best = candidate;
+        continue;
+      }
+      if (candidate.sessions.length !== best.sessions.length) {
+        if (candidate.sessions.length > best.sessions.length) best = candidate;
+        continue;
+      }
       if (
-        !best ||
         candidate.commitSeq > best.commitSeq ||
         (candidate.commitSeq === best.commitSeq &&
           (candidate.healthy !== best.healthy
@@ -2041,11 +2073,15 @@ export function subscribeSessionCatalogWorkspacePages(
   );
 }
 
-/** Sync read of one workspace's cached page; see `SessionCatalogStore.peekWorkspaceSessions`. */
+/** Sync read of the cached page listing `sessionId`; see `SessionCatalogStore.peekWorkspaceSessions`. */
 export function peekSessionCatalogWorkspaceSessions(
   client: DaemonClient,
   workspaceCwd: string | undefined,
+  sessionId?: string,
 ): readonly DaemonSessionSummary[] {
   if (!workspaceCwd) return [];
-  return getSessionCatalogStore(client).peekWorkspaceSessions(workspaceCwd);
+  return getSessionCatalogStore(client).peekWorkspaceSessions(
+    workspaceCwd,
+    sessionId,
+  );
 }

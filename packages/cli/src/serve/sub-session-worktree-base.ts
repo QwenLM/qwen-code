@@ -25,6 +25,7 @@ import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/wo
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import { isSinglePathSegment } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import { isValidSubSessionBaseRef } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
@@ -69,6 +70,13 @@ export async function resolveSessionWorktreeBase(args: {
   service: SessionService;
   worktreeRoot?: string;
 }): Promise<BranchWorktreeBaseCheckout | null> {
+  // The tool and bridge hops bound this id's length and control characters but
+  // not its shape, and `normalizeSessionIdForLookup` passes non-UUIDs through
+  // unchanged. Require a single path segment so the sidecar path below is
+  // confined to this workspace's chats directory by construction, rather than
+  // relying on the downstream marker-ownership check to contain a
+  // traversal-shaped id. Legacy and Arena-suffixed ids stay accepted.
+  if (!isSinglePathSegment(args.baseSessionId)) return null;
   const sessionId = normalizeSessionIdForLookup(args.baseSessionId);
   const sidecarPath = args.service.getWorktreeSessionPath(sessionId);
   let snapshot: BridgeSessionExecutionSnapshot;

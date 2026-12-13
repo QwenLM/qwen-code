@@ -63,12 +63,21 @@ export interface StackSession extends DaemonSessionSummary {
 `resolveStackUpstream(sessions, target)` 只在同工作区会话中查找，并排除
 target 自身。按顺序应用三档证据：
 
-1. **PR ref。** target PR 的 `baseRefName` 等于候选 PR 的 `headRefName`，
-   且两个 PR URL 解析到同一个仓库。仓库键取自 `/pull/<n>` URL 的
-   `origin/owner/repo`。因此两个仓库里同名的分支绝不会跨仓匹配。
+1. **PR ref。** target 的基线取自它**最新一个真正公布了 `baseRefName` 的交付
+   绑定**（不论状态）——「优先取 open」可能命中一个更新的、根本没有基线的绑定。
+   该基线与候选的**每个**交付绑定比对，而不只是候选「优先取 open」的那一个：
+   若某会话在 target 所基于的分支上有一个已合入 PR，同时在另一分支上有更新的
+   open PR，这条边仍归它所有，且生命周期按真正命名这条边的绑定来判定。
+   两个 PR URL 必须解析到同一个仓库。仓库键取自 `/pull/<n>` URL 的
+   `origin/owner/repo`，并接受尾随的 `/files`、`/commits` 子路径。两条选取规则
+   都与 `session-stack.ts` 一致，因此标记与同步卡片对「是否存在栈」判断相同。
+   两个仓库里同名的分支绝不会跨仓匹配。
 2. **Git 基线。** target 的 `worktree.baseBranch` 或 `branch.baseBranch`
    等于候选的 `worktree.branch` 或 `branch.name`。
 3. **显式依赖。** `dependsOnSessionIds` 包含候选会话 id。
+
+分支比较的两侧都会去掉开头的 `origin/`，因此从远端跟踪 ref 记录的基线与上游的
+短头分支命名同一分支。只去掉该前缀：本地分支名正当地含有斜杠（`feat/lower`）。
 
 同一档内的并列按最小会话 id 决出。结果不依赖目录列表的顺序。
 
@@ -85,21 +94,30 @@ target 自身。按顺序应用三档证据：
 
 `deriveStackLifecycle` 返回一个状态。下表顺序即优先级顺序。
 
-| 状态                       | 证据                                                                                                                                                                               |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `upstream-merged-retarget` | 上游 PR 为 `merged`，且下游仍在途：有 `open` PR，或没有 PR 但检出仍基于上游分支。                                                                                                  |
-| `upstream-updated-stale`   | 上游 PR 为 `open`，上游 `activity.headSha` 与下游基线提交都是合法 id，且两者不相等。                                                                                               |
-| `upstream-blocked`         | 上游报告 `checks === 'failing'`、`reviewDecision === 'changes_requested'`、`mergeable === 'conflicting'`、`hasTurnError`、`isWaitingForPermission` 或 `isWaitingForUserQuestion`。 |
-| `up-to-date`               | 上游 PR 为 `open`，两个 id 合法且相等，且没有阻塞项。                                                                                                                              |
-| `unknown`                  | 其余情况。                                                                                                                                                                         |
+| 状态                       | 证据                                                                                                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `upstream-merged-retarget` | 上游 PR 为 `merged`，下游仍在途，且其 PR 仍以该上游分支为基线（或未公布基线）。                                                                                                                  |
+| `upstream-updated-stale`   | 下游仍在途，上游 PR 为 `open`，上游 `activity.headSha` 与下游基线提交都是合法 id，且两者不相等。                                                                                                 |
+| `upstream-blocked`         | 下游仍在途，且上游报告 `checks === 'failing'`、`reviewDecision === 'changes_requested'`、`mergeable === 'conflicting'`、`hasTurnError`、`isWaitingForPermission` 或 `isWaitingForUserQuestion`。 |
+| `up-to-date`               | 上游 PR 为 `open`，两个 id 合法且相等，且没有阻塞项。                                                                                                                                            |
+| `unknown`                  | 其余情况。                                                                                                                                                                                       |
 
-两条规则保证信号诚实：
+三条规则保证信号诚实：
 
 - **不伪造 stale。** id 缺失或格式非法一律得到 `unknown`。接受的 id 形态是
   7 到 64 位小写十六进制。一个 id 是另一个的前缀即视为同一提交，因为 Git
   接受缩写 id。
 - **阻塞项始终可见。** `blockedReasons` 在任何状态下都会填充。因此 stale
   判定下面板仍会列出上游阻塞项。
+- **每个可执行状态都要求下游在途。** 「在途」指下游有 `open` PR，或没有 PR
+  但检出仍基于上游分支。已合入或已关闭的下游已经结束，因此绝不会得到 stale
+  警告或又一次同步邀约，只保留非动作态判定（`up-to-date` 或 `unknown`）。
+  同理，下游 PR 一旦改以别的分支为基线，换基请求即视为已完成。
+
+基线取下游的**创建**提交，只有工作树创建或 reset 会重写它。确认后的同步会
+rebase 检出，但不重写该 sidecar，因此 `upstream-updated-stale` 是相对创建基线
+的，可能在一次成功 rebase 之后仍然存在。发送即清除会在 agent 的 rebase 失败时
+掩盖真正落后的基线，所以该信号保留到记录的基线前进为止。
 
 ## 同步 Prompt
 
@@ -185,17 +203,28 @@ ru、ar。导出渲染器构建用 transcript stub 替换该模块。阻塞项�
 
 stub 把全部新文案挡在文档 bundle 之外：`dist/transcript.js` 里没有任何语言的
 新标识符或新字符串。但在 transcript 下未被 stub 的目录（en、zh-CN、ar）仍各带
-一个空对象 spread。同一棵树上本机实测，文档渲染器从 2,196,516 字节增到
-2,196,576 字节（+60），CSS 不变，仍为 1,950,666。去掉 en 与 zh-CN 的 spread
-后回到 2,196,548，据此确认成本来自 spread。告警阈值为 2,196,802、上限为
-2,197,802，因此构建通过，本机余量 226 字节。
+一个空对象 spread，这就是全部实测代价——是结构，不是文案。
+
+在本 PR 实际交付的集成树上实测：文档渲染器 JS 为 **2,197,862 字节**，记录的
+`MEASURED_DOCUMENT_RUNTIME_BYTES` 为 **2,197,696**，告警阈值 **2,198,409**、
+上限 **2,199,409**。构建通过，距告警线还有 547 字节。移入
+`export-transcript-document.css` 的组件 CSS 实测 1,953,623 字节。
 
 ## 约束
 
-- `App.tsx` 必须低于 31354 行的棘轮上限，实测 31308 行。
-- 导出渲染器必须低于字节上限。实测代价是 +60 字节的目录结构，不是文案。
-- `packages/core`、`packages/cli`、`packages/acp-bridge`、
-  `packages/sdk-typescript` 中的文件一律不改。
+- `App.tsx` 必须低于 31354 行的棘轮上限，实测 **31351** 行，余量 3 行。
+- 导出渲染器必须低于字节上限。实测代价是目录结构，不是文案。
+- 本档这一档自身不改 `packages/core`、`packages/cli`、`packages/acp-bridge`、
+  `packages/sdk-typescript` 中的文件。集成 PR 确实改了这些包——那是 P0 与 P1
+  两档，各自的设计文档里有说明。
+
+- **提示词与它面向的下游一致。** 没有 PR 的下游也能经 Git 基线进入
+  `upstream-merged-retarget`，因此只有下游确实持有 PR 时才输出换基那一句。
+- **隐藏 PR 触发器会关闭其浮层。** 侧栏展开时触发器卸载；若不复位打开状态，
+  下次折叠会让详情浮层自行重新打开。焦点交还给仍连接的顶栏控件。
+- **`+N` 计数在窄顶栏下仍存在。** 它位于省略号标签之外、绝不收缩，并进入无障碍
+  名与 tooltip——这也是 `compact` 模式下它唯一能出现的位置。计数按页统计：
+  daemon 会夹住 `pageSize`，与会话列表本身的边界一致。
 
 ## 风险
 

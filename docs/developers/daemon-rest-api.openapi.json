@@ -4275,6 +4275,18 @@
             "items": {
               "$ref": "#/components/schemas/SessionIssue"
             }
+          },
+          "headRefName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Head branch snapshotted by the daemon refresh sweep; absent on bindings persisted before branch refs were recorded and on entries the sweep could not list."
+          },
+          "baseRefName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Base branch the PR targets — the upstream a stacked PR builds on. Same absence semantics as headRefName."
           }
         },
         "additionalProperties": false

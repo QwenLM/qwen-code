@@ -28441,6 +28441,7 @@ export function App({
                         connection,
                         ordinaryWorkspaces,
                         loadSidebarSession,
+                        (err) => reportError(err, 'Failed to open session'),
                       )}
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}

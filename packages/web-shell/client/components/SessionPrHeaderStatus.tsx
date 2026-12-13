@@ -122,6 +122,19 @@ export function resolveHeaderPrSession(
 }
 
 /**
+ * Hands focus to a still-connected header control. A presentation destroyed
+ * without an open→false transition runs neither vaul's finishClose nor the
+ * popover's onCloseAutoFocus, and the tooltip's own restore needs a
+ * `[data-web-shell-session-panel]` ancestor the chat header does not have.
+ */
+function focusFirstHeaderControl(): void {
+  document
+    .querySelector('[data-testid="chat-context-header"]')
+    ?.querySelector<HTMLButtonElement>('button:not([disabled])')
+    ?.focus();
+}
+
+/**
  * Resolves the header PR session once per summary change and derives its
  * openable bindings alongside it, so a streaming turn's per-token App renders
  * neither rebuild the session object nor re-filter the binding list.
@@ -228,10 +241,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       // onCloseAutoFocus runs and focus would fall to <body> (the tooltip's own
       // fallback needs a `[data-web-shell-session-panel]` ancestor the chat
       // header does not have); hand it to a still-connected header control.
-      document
-        .querySelector('[data-testid="chat-context-header"]')
-        ?.querySelector<HTMLButtonElement>('button:not([disabled])')
-        ?.focus();
+      focusFirstHeaderControl();
     },
     [],
   );
@@ -271,6 +281,15 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       setOpenForCompact(null);
     }
   }, [compact, openForCompact]);
+  // Hiding the trigger unmounts the presentation without an open→false
+  // transition. Leaving the open state set would re-open the popover by itself
+  // the next time the trigger renders (collapse the sidebar, then expand it).
+  useEffect(() => {
+    if (!hidePrSummary || !presentationOpenRef.current) return;
+    presentationOpenRef.current = false;
+    setOpenForCompact(null);
+    focusFirstHeaderControl();
+  }, [hidePrSummary]);
   if (!primary || !attention || !described) return null;
 
   const detailsOpen = openForCompact === compact;

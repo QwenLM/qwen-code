@@ -56,7 +56,7 @@ sidecar 缺失或非法时，worktree 与依赖字段一起剥离，不留陈旧
 
 ## 设计决策
 
-**为什么用 worktree sidecar，而不是 transcript 元数据。** `parentSessionId` 走 transcript 的 `parent_session` 记录。沿这条路要改 `chatRecordingService.ts`、`sessionService.ts`、`Session.ts` 与 `session-control-plane.ts`。实测这四个文件距 TS 体积棘轮上限分别只剩 1、2、1、9 行，而棘轮上限只许降不许升。新建独立 sidecar 同样要接入归档移动与删除清理，约需 `sessionService.ts` 增加 11 行。worktree sidecar 是唯一零棘轮成本且生命周期完整的载体。
+**为什么用 worktree sidecar，而不是 transcript 元数据。** `parentSessionId` 走 transcript 的 `parent_session` 记录。沿这条路要改 `chatRecordingService.ts`、`sessionService.ts`、`Session.ts` 与 `session-control-plane.ts`。实测这四个文件距 TS 体积棘轮上限分别只剩 1、2、0、26 行，而棘轮上限只许降不许升。新建独立 sidecar 同样要接入归档移动与删除清理，约需 `sessionService.ts` 增加 11 行。worktree sidecar 是唯一零棘轮成本且生命周期完整的载体。
 
 **为什么 `dependsOnSessionIds` 也要求 worktree 隔离。** 依赖列表只在 worktree sidecar 上持久化。接受非 worktree 会话的依赖声明会产生一个重启即丢失的字段。与其静默降级，不如在边界 fail-closed。Stack PR 场景本来就带 worktree。
 

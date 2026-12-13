@@ -721,7 +721,7 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
           baseRef: {
             type: 'string',
             description:
-              'Create the worktree at an existing Git ref in this workspace (branch, tag or commit SHA). Requires isolation: "worktree". Mutually exclusive with baseSessionId. A single ref only — no ranges, reflog selectors or options.',
+              'Create the worktree at an existing Git revision in this workspace (branch, tag, commit SHA, or an ancestor selector such as HEAD~1). Requires isolation: "worktree". Mutually exclusive with baseSessionId. It must resolve to exactly one commit — no ranges, reflog selectors or options.',
           },
           dependsOnSessionIds: {
             type: 'array',

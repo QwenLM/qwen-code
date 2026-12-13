@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { deriveSessionStacks } from './session-stack';
 import {
   buildStackSyncFollowUpPrompt,
   collectStackDownstream,
@@ -671,5 +672,288 @@ describe('buildStackSyncFollowUpPrompt', () => {
     expect(
       deriveStackLifecycle([trunkSession, featureSession], featureSession),
     ).toBeUndefined();
+  });
+});
+
+describe('stack lifecycle convergence', () => {
+  it.each(['merged', 'closed'] as const)(
+    'stops asking a %s downstream to sync a stale base',
+    (state) => {
+      const { upstream, target, sessions } = stack({
+        prs: [
+          pr(12, {
+            headRefName: 'feat/down',
+            baseRefName: 'feat/up',
+            state,
+          }),
+        ],
+      });
+      upstream.prs = [
+        pr(11, {
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+          activity: {
+            observedAt: '2026-12-13T00:00:00Z',
+            headSha: OTHER_SHA,
+          },
+        }),
+      ];
+
+      expect(deriveStackLifecycle(sessions, target)?.state).toBe('unknown');
+      expect(collectStackDownstream(sessions, upstream)).toEqual([]);
+    },
+  );
+
+  it('stops reporting a blocked upstream once the downstream has landed', () => {
+    const { upstream, target, sessions } = stack({
+      prs: [
+        pr(12, {
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          state: 'merged',
+        }),
+      ],
+    });
+    upstream.prs = [
+      pr(11, {
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        activity: {
+          observedAt: '2026-12-13T00:00:00Z',
+          headSha: UPSTREAM_SHA,
+          checks: 'failing',
+        },
+      }),
+    ];
+
+    expect(deriveStackLifecycle(sessions, target)?.state).toBe('unknown');
+    expect(collectStackDownstream(sessions, upstream)).toEqual([]);
+  });
+
+  it('stops asking for a retarget the downstream PR already performed', () => {
+    const { upstream, target, sessions } = stack({
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'main' })],
+    });
+    upstream.prs = [
+      pr(11, {
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        state: 'merged',
+        activity: {
+          observedAt: '2026-12-13T00:00:00Z',
+          headSha: UPSTREAM_SHA,
+        },
+      }),
+    ];
+
+    expect(deriveStackLifecycle(sessions, target)?.state).toBe('unknown');
+    expect(collectStackDownstream(sessions, upstream)).toEqual([]);
+  });
+
+  it('still asks for a retarget while the downstream PR targets the merged branch', () => {
+    const { upstream, target, sessions } = stack();
+    upstream.prs = [
+      pr(11, {
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        state: 'merged',
+        activity: {
+          observedAt: '2026-12-13T00:00:00Z',
+          headSha: UPSTREAM_SHA,
+        },
+      }),
+    ];
+
+    expect(deriveStackLifecycle(sessions, target)?.state).toBe(
+      'upstream-merged-retarget',
+    );
+    expect(collectStackDownstream(sessions, upstream)).toHaveLength(1);
+  });
+
+  it('keeps the non-actionable up-to-date verdict for a landed downstream', () => {
+    const { upstream, target, sessions } = stack({
+      prs: [
+        pr(12, {
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          state: 'merged',
+        }),
+      ],
+    });
+
+    expect(deriveStackLifecycle(sessions, target)?.state).toBe('up-to-date');
+    expect(collectStackDownstream(sessions, upstream)).toEqual([]);
+  });
+
+  it('keeps the stale signal creation-base-relative after a confirmed sync', () => {
+    // A rebase moves the checkout, not the recorded creation base, so the
+    // chip persists by design: clearing it on send would hide a real stale
+    // base whenever the agent's rebase failed.
+    const { upstream, target, sessions } = stack();
+    upstream.prs = [
+      pr(11, {
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        activity: {
+          observedAt: '2026-12-13T00:00:00Z',
+          headSha: OTHER_SHA,
+        },
+      }),
+    ];
+
+    expect(deriveStackLifecycle(sessions, target)?.state).toBe(
+      'upstream-updated-stale',
+    );
+    const advanced = {
+      ...target,
+      worktree: { ...target.worktree!, baseCommit: OTHER_SHA },
+    };
+    expect(deriveStackLifecycle([upstream, advanced], advanced)?.state).toBe(
+      'up-to-date',
+    );
+  });
+});
+
+describe('stack derivations agree on the same binding', () => {
+  /**
+   * Upstream holds a merged PR on the branch the downstream builds on, plus a
+   * newer open PR on another branch. The edge belongs to the merged binding.
+   */
+  function twoBindingStack() {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/u-new' },
+      prs: [
+        pr(11, {
+          headRefName: 'feat/u-old',
+          baseRefName: 'main',
+          state: 'merged',
+          activity: {
+            observedAt: '2026-12-13T00:00:00Z',
+            headSha: UPSTREAM_SHA,
+          },
+        }),
+        pr(13, { headRefName: 'feat/u-new', baseRefName: 'main' }),
+      ],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/u-old',
+        baseCommit: UPSTREAM_SHA,
+      },
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/u-old' })],
+    });
+    return { upstream, target, sessions: [upstream, target] };
+  }
+
+  it('lists the downstream in the sync card when the pill shows a stack', () => {
+    const { upstream, target, sessions } = twoBindingStack();
+
+    expect(deriveSessionStacks(sessions).get('down')?.stackChain).toEqual([
+      'up',
+      'down',
+    ]);
+    const lifecycle = deriveStackLifecycle(sessions, target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    // The decision is made on the binding that named the edge, not on the
+    // newer open PR the upstream also holds.
+    expect(lifecycle?.upstreamPr?.number).toBe(11);
+    expect(lifecycle?.state).toBe('upstream-merged-retarget');
+    expect(collectStackDownstream(sessions, upstream)).toHaveLength(1);
+  });
+
+  it('resolves a remote-qualified PR base to the upstream short head', () => {
+    const { upstream, target, sessions } = twoBindingStack();
+    target.prs = [
+      pr(12, { headRefName: 'feat/down', baseRefName: 'origin/feat/u-old' }),
+    ];
+
+    const lifecycle = deriveStackLifecycle(sessions, target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr?.number).toBe(11);
+    expect(collectStackDownstream(sessions, upstream)).toHaveLength(1);
+  });
+
+  it('resolves a remote-qualified Git base to the upstream branch', () => {
+    const upstream = session('up', {
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'origin/feat/up',
+        baseCommit: UPSTREAM_SHA,
+      },
+    });
+
+    expect(resolveStackUpstream([upstream, target], target)?.sessionId).toBe(
+      'up',
+    );
+  });
+
+  it('accepts a PR URL with a trailing subpath in both derivations', () => {
+    const { upstream, target, sessions } = twoBindingStack();
+    upstream.prs = upstream.prs!.map((entry) => ({
+      ...entry,
+      url: `${entry.url}/files`,
+    }));
+    target.prs = target.prs!.map((entry) => ({
+      ...entry,
+      url: `${entry.url}/files`,
+    }));
+
+    expect(deriveSessionStacks(sessions).get('down')?.stackChain).toEqual([
+      'up',
+      'down',
+    ]);
+    expect(collectStackDownstream(sessions, upstream)).toHaveLength(1);
+  });
+
+  it('derives the edge from the base-naming binding, not the open-first pick', () => {
+    // The newest binding is open but publishes no base; only the older merged
+    // one names the upstream branch. With no Git base to fall back on, an
+    // open-first pick would skip the PR tier and leave the sync card empty
+    // while the pill still shows the stack.
+    const upstream = session('up', {
+      prs: [
+        pr(31, {
+          headRefName: 'feat/u',
+          baseRefName: 'main',
+          activity: {
+            observedAt: '2026-12-13T00:00:00Z',
+            headSha: OTHER_SHA,
+          },
+        }),
+      ],
+    });
+    const target = session('down', {
+      branch: {
+        name: 'feat/down',
+        baseBranch: 'main',
+        baseCommit: UPSTREAM_SHA,
+      },
+      prs: [
+        pr(32, {
+          state: 'merged',
+          headRefName: 'feat/old',
+          baseRefName: 'feat/u',
+        }),
+        pr(33, { headRefName: undefined, baseRefName: undefined }),
+      ],
+    });
+    const page = [upstream, target];
+
+    expect(deriveSessionStacks(page).get('down')?.stackChain).toEqual([
+      'up',
+      'down',
+    ]);
+    const lifecycle = deriveStackLifecycle(page, target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(collectStackDownstream(page, upstream)).toHaveLength(1);
   });
 });

@@ -7038,8 +7038,12 @@ export function WebShellSidebar({
       // The badge is a click target of its own right before the meta slot, so
       // its row keeps the slot at the hover actions' width instead of growing
       // it on hover — growing slid `#N` left and put Pin where it had been.
+      // The stack marker sits in the same position, so it reserves too.
       const reserveActionsWidth =
-        hasPrBadge || hasGoalMarker || Boolean(tree && tree.childCount > 0);
+        hasPrBadge ||
+        hasGoalMarker ||
+        Boolean(stackInfo) ||
+        Boolean(tree && tree.childCount > 0);
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
       const detailsReadOnly =

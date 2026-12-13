@@ -569,4 +569,54 @@ describe('WebShellSidebar stacked sub-sessions', () => {
     expect(childRows().map(rowTitle)).toEqual(['Worktree A', 'Worktree B']);
     expect(childRows().map(rowStack)).toEqual(['1/2', '2/2']);
   });
+
+  it('reserves the actions width for a stack-only row without a PR badge', async () => {
+    active.sessions = [
+      makeSession('parent', { displayName: 'Stack Only Parent' }),
+      makeSession('s-b', {
+        displayName: 'Stack Only B',
+        parentSessionId: 'parent',
+        worktree: {
+          slug: 'sb',
+          path: '/tmp/project/sb',
+          branch: 'feat/sb',
+          baseBranch: 'feat/sa',
+        },
+      }),
+      makeSession('s-a', {
+        displayName: 'Stack Only A',
+        parentSessionId: 'parent',
+        worktree: { slug: 'sa', path: '/tmp/project/sa', branch: 'feat/sa' },
+      }),
+      makeSession('s-plain', {
+        displayName: 'Stack Only Plain',
+        parentSessionId: 'parent',
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Stack Only Parent')!));
+    await flushSidebar();
+
+    const stacked = childRows().find(
+      (row) => rowTitle(row) === 'Stack Only B',
+    )!;
+    // No PR badge here, so the reservation must come from the stack marker
+    // alone; without it the meta slot grows on hover and slides the pill left.
+    expect(stacked.querySelector('[class*="sessionPrBadge"]')).toBeNull();
+    expect(rowStack(stacked)).toBe('2/2');
+    expect(
+      stacked.querySelector('[class*="sessionMetaSlot"]')?.className,
+    ).toMatch(/sessionMetaSlotReserved/);
+
+    const plain = childRows().find(
+      (row) => rowTitle(row) === 'Stack Only Plain',
+    )!;
+    expect(rowStack(plain)).toBeNull();
+    expect(
+      plain.querySelector('[class*="sessionMetaSlot"]')?.className,
+    ).not.toMatch(/sessionMetaSlotReserved/);
+  });
 });

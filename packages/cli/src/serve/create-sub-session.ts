@@ -2040,10 +2040,15 @@ export function createSubSessionLauncher(
           attachWorktree = async (sessionId) => {
             // Resolved here, not at meta construction: the new session's own
             // id is only known after spawn, and a stack must not record a
-            // self-edge.
+            // self-edge. Ids are stored in lookup form because the base was
+            // resolved that way and both stack derivations compare ids
+            // exactly — a raw upper-case UUID would persist an id no session
+            // matches.
             const dependsOnSessionIds = mergeSubSessionDependencies(
-              info.dependsOnSessionIds,
-              info.baseSessionId,
+              info.dependsOnSessionIds?.map(normalizeSessionIdForLookup),
+              info.baseSessionId === undefined
+                ? undefined
+                : normalizeSessionIdForLookup(info.baseSessionId),
               sessionId,
             );
             const owned = dependsOnSessionIds

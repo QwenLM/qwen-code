@@ -411,8 +411,6 @@ export interface BridgeSpawnRequest {
     branch: string;
     baseCommit?: string;
     baseBranch?: string;
-    /** Read-only stack metadata persisted with the worktree binding. */
-    dependsOnSessionIds?: readonly string[];
   };
   /**
    * Optional initial working directory when a fresh session starts directly in
@@ -2489,6 +2487,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
       branch: string;
       baseCommit?: string;
       baseBranch?: string;
+      /**
+       * Read-only stack metadata. Populated here rather than at spawn: the
+       * new session's own id is only known after spawn, and a stack must not
+       * record a self-edge.
+       */
+      dependsOnSessionIds?: readonly string[];
     },
   ): void;
 

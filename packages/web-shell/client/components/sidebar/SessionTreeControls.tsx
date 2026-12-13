@@ -377,14 +377,22 @@ export interface SessionStackDetails {
   entries: readonly SessionStackDetailsEntry[];
 }
 
-/** A stack member's short label: its latest PR number, else its name. */
+/**
+ * A stack member's short label: its latest delivered PR number, else its name.
+ * A `review` binding is a PR the session merely reviewed, so naming it here
+ * would attribute somebody else's PR to this member — the same exclusion both
+ * stack derivations apply.
+ */
 export function sessionStackEntryLabel(
   session: DaemonSessionSummary,
   untitledLabel: string,
 ): string {
   const prs = session.prs;
-  const latest = prs?.[prs.length - 1];
-  if (latest) return `#${latest.number}`;
+  for (let i = (prs?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const pr = prs![i]!;
+    if (pr.source === 'review') continue;
+    return `#${pr.number}`;
+  }
   return (
     session.displayName?.trim() ||
     untitledLabel ||

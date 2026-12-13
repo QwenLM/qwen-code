@@ -47,8 +47,6 @@ export interface SessionStackInfo {
   stackSize: number;
   /** The stack's session ids, bottom → top. */
   stackChain: readonly string[];
-  /** Strongest evidence among the edges touching this session. */
-  relationSource: SessionStackRelationSource;
 }
 
 interface StackEdge {
@@ -75,6 +73,16 @@ function prRepoKey(url: string): string | undefined {
 
 function isBranchName(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+/**
+ * Drop a leading `origin/` so a base recorded from a remote-tracking ref names
+ * the same branch as the upstream's PR head. Only the remote prefix is stripped:
+ * a local branch legitimately contains slashes (`feat/lower`), so cutting at the
+ * first slash would rename it.
+ */
+function shortBranchName(value: string): string {
+  return value.startsWith('origin/') ? value.slice('origin/'.length) : value;
 }
 
 /**
@@ -219,13 +227,19 @@ export function deriveSessionStacks(
   };
   for (const session of sessions) {
     const branch = sessionBranchName(session);
-    if (branch !== undefined && !TRUNK_BRANCH_NAMES.has(branch)) {
+    // Trunk is decided on the short name: `origin/HEAD` and any other
+    // remote-qualified trunk spelling must be excluded too, or every session
+    // cut from the trunk chains into one false stack.
+    if (
+      branch !== undefined &&
+      !TRUNK_BRANCH_NAMES.has(shortBranchName(branch))
+    ) {
       // Branch names are repository-local, and one page can hold rows from
       // several workspaces; the workspace key keeps two checkouts that happen
       // to share a branch name out of each other's stack.
       index(
         branchOwners,
-        `${session.workspaceCwd ?? ''}\u0000${branch}`,
+        `${session.workspaceCwd ?? ''}\u0000${shortBranchName(branch)}`,
         session.sessionId,
       );
     }
@@ -234,7 +248,11 @@ export function deriveSessionStacks(
       if (!isBranchName(pr.headRefName)) continue;
       const repo = prRepoKey(pr.url);
       if (repo === undefined) continue;
-      index(headRefOwners, `${repo}\u0000${pr.headRefName}`, session.sessionId);
+      index(
+        headRefOwners,
+        `${repo}\u0000${shortBranchName(pr.headRefName)}`,
+        session.sessionId,
+      );
     }
   }
 
@@ -253,9 +271,12 @@ export function deriveSessionStacks(
   for (const session of sessions) {
     const downstream = session.sessionId;
     const prBase = latestPrBaseRef(session);
-    if (prBase !== undefined && !TRUNK_BRANCH_NAMES.has(prBase.base)) {
+    if (
+      prBase !== undefined &&
+      !TRUNK_BRANCH_NAMES.has(shortBranchName(prBase.base))
+    ) {
       for (const upstream of headRefOwners.get(
-        `${prBase.repo}\u0000${prBase.base}`,
+        `${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
       ) ?? []) {
         offer({ upstream, downstream, source: 'pr-branch' });
       }
@@ -265,24 +286,36 @@ export function deriveSessionStacks(
     // branch, so a trunk base can never find an upstream.
     if (baseBranch !== undefined) {
       for (const upstream of branchOwners.get(
-        `${session.workspaceCwd ?? ''}\u0000${baseBranch}`,
+        `${session.workspaceCwd ?? ''}\u0000${shortBranchName(baseBranch)}`,
       ) ?? []) {
         offer({ upstream, downstream, source: 'worktree-branch' });
       }
     }
     for (const upstream of explicitUpstreamIds(session)) {
+      // A declared dependency is only a stack edge inside one workspace, the
+      // same scope `resolveStackUpstream` applies. Without this the pill shows
+      // a cross-workspace stack the sync card cannot act on.
+      if (byId.get(upstream)?.workspaceCwd !== session.workspaceCwd) continue;
       offer({ upstream, downstream, source: 'explicit' });
     }
   }
 
   const upstreamOf = new Map<string, string[]>();
   const downstreamOf = new Map<string, string[]>();
-  const sourceOf = new Map<string, SessionStackRelationSource>();
-  const pagePosition = new Map(sessions.map((s, i) => [s.sessionId, i]));
+  // Equal-strength edges break ties by session id, not by catalog position:
+  // contradictory evidence (A and B each declaring the other) must resolve to
+  // the same direction on every page order, and a session with several
+  // upstreams must list them in the same order, or the pill's jump target
+  // changes as pages load.
   const orderedEdges = [...candidates.values()].sort(
     (a, b) =>
       RELATION_PRIORITY[a.source] - RELATION_PRIORITY[b.source] ||
-      pagePosition.get(a.downstream)! - pagePosition.get(b.downstream)!,
+      (a.downstream < b.downstream
+        ? -1
+        : a.downstream > b.downstream
+          ? 1
+          : 0) ||
+      (a.upstream < b.upstream ? -1 : a.upstream > b.upstream ? 1 : 0),
   );
   for (const edge of orderedEdges) {
     // Adding downstream → upstream closes a cycle exactly when the upstream
@@ -296,15 +329,6 @@ export function deriveSessionStacks(
     const downs = downstreamOf.get(edge.upstream) ?? [];
     downs.push(edge.downstream);
     downstreamOf.set(edge.upstream, downs);
-    for (const id of [edge.upstream, edge.downstream]) {
-      const known = sourceOf.get(id);
-      if (
-        known === undefined ||
-        RELATION_PRIORITY[edge.source] < RELATION_PRIORITY[known]
-      ) {
-        sourceOf.set(id, edge.source);
-      }
-    }
   }
 
   const neighbours = new Map<string, string[]>();
@@ -352,9 +376,6 @@ export function deriveSessionStacks(
         stackPosition: position + 1,
         stackSize: chain.length,
         stackChain: chain,
-        // A session only joins a component through an accepted edge, which
-        // stamps both endpoints.
-        relationSource: sourceOf.get(id)!,
       });
     });
   }

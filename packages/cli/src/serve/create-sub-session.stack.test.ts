@@ -189,6 +189,42 @@ it('resolves a reaped upstream session from its durable worktree sidecar', async
   }
 }, 30000);
 
+it('persists the base dependency in lookup form, not the caller spelling', async () => {
+  const h = await makeStackHarness();
+  try {
+    // Only a canonical UUID diverges from its lookup form; the fake's legacy
+    // `sub-N` ids normalize to themselves and cannot expose the defect.
+    const canonical = 'abcdef12-3456-4789-8abc-def012345678';
+    const innerSpawn = h.fake.bridge.spawnOrAttach;
+    let remapped = false;
+    h.fake.bridge.spawnOrAttach = vi.fn(async (req) => {
+      const spawned = await innerSpawn(req);
+      if (remapped) return spawned;
+      remapped = true;
+      h.executions[canonical] = h.executions[spawned.sessionId]!;
+      delete h.executions[spawned.sessionId];
+      return { ...spawned, sessionId: canonical };
+    });
+
+    const upstream = await launch(h);
+    expect(upstream.sessionId).toBe(canonical);
+    const upstreamHead = h.git(upstream.worktreePath!, 'rev-parse', 'HEAD');
+
+    const downstream = await launch(h, {
+      baseSessionId: canonical.toUpperCase(),
+    });
+
+    expect(h.git(downstream.worktreePath!, 'rev-parse', 'HEAD')).toBe(
+      upstreamHead,
+    );
+    expect(await h.sidecar(downstream.sessionId)).toMatchObject({
+      dependsOnSessionIds: [canonical],
+    });
+  } finally {
+    await h.dispose();
+  }
+}, 30000);
+
 it('records no base branch for a detached upstream checkout', async () => {
   const h = await makeStackHarness();
   try {
@@ -301,6 +337,41 @@ it.each([
   },
   30000,
 );
+
+it('peels an annotated tag to its commit for the recorded base', async () => {
+  const h = await makeStackHarness();
+  try {
+    const baseHead = h.git(h.root, 'rev-parse', 'HEAD');
+    h.git(
+      h.root,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.org',
+      '-c',
+      'tag.gpgsign=false',
+      'tag',
+      '-a',
+      'v2',
+      '-m',
+      'annotated release',
+    );
+    // The tag object is a distinct id: without `^{commit}` the sidecar would
+    // record the tag, and the change overview would diff against a non-commit.
+    const tagObject = h.git(h.root, 'rev-parse', 'v2');
+    expect(tagObject).not.toBe(baseHead);
+
+    const result = await launch(h, { baseRef: 'v2' });
+
+    expect(h.git(result.worktreePath!, 'rev-parse', 'HEAD')).toBe(baseHead);
+    expect(await h.sidecar(result.sessionId)).toMatchObject({
+      worktreeBase: baseHead,
+      originalBranch: '',
+    });
+  } finally {
+    await h.dispose();
+  }
+}, 30000);
 
 it('records the remote-qualified short name for a remote tracking ref', async () => {
   const h = await makeStackHarness();

@@ -101,6 +101,10 @@ function StackSyncCard({
   onSendSyncFollowUp,
   client,
 }: SessionStackSyncCardProps & { client: DaemonClient }) {
+  // Same shape the sidebar lists with, so both share one cached page instead of
+  // paying for a second request. The daemon clamps `pageSize` to
+  // `MAX_SESSION_PAGE_SIZE`, so `+N` counts the downstreams on that page — the
+  // same bound the session list itself shows, not a workspace-wide total.
   const query = useMemo<SessionCatalogQuery>(
     () => ({
       routeKind: 'qualified',
@@ -165,7 +169,11 @@ function StackSyncPanel({
   );
   const stateLabel = t(STATE_LABEL_KEY[lifecycle.state]);
   const targetName = target.displayName?.trim() || target.sessionId.slice(0, 8);
-  const triggerLabel = `${t('sidebar.stackSync.action')} · ${stateLabel}`;
+  // The count belongs in the accessible name and the tooltip, not only in the
+  // ellipsized text: a narrow header truncates the visible label first, and
+  // `compact` renders no text at all.
+  const countSuffix = extraCount > 0 ? ` +${extraCount}` : '';
+  const triggerLabel = `${t('sidebar.stackSync.action')} · ${stateLabel}${countSuffix}`;
 
   const confirm = async () => {
     if (sendingRef.current || !prompt || sent) return;
@@ -201,10 +209,12 @@ function StackSyncPanel({
         >
           <GitCompareArrowsIcon aria-hidden="true" />
           {compact ? null : (
-            <span className={styles.triggerLabel}>
-              {stateLabel}
-              {extraCount > 0 ? ` +${extraCount}` : ''}
-            </span>
+            <>
+              <span className={styles.triggerLabel}>{stateLabel}</span>
+              {extraCount > 0 ? (
+                <span className={styles.triggerCount}>+{extraCount}</span>
+              ) : null}
+            </>
           )}
         </button>
       </PopoverTrigger>

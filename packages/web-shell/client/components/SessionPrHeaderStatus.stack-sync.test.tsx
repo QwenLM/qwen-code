@@ -83,34 +83,39 @@ function renderHeader(
   document.body.append(container, portalRoot);
   const root = createRoot(container);
   mountedRoots.push(root);
+  const tree = (hidden: boolean) => (
+    <I18nProvider language="en">
+      <WebShellPortalRootContext.Provider value={portalRoot}>
+        <WorkspaceRuntimeContext.Provider
+          value={
+            {
+              client: {} as never,
+              baseUrl: 'http://127.0.0.1:1',
+              status: 'ready',
+              actions: {} as never,
+            } as never
+          }
+        >
+          <SessionPrHeaderStatus
+            session={session}
+            label="Upstream slice"
+            compact={false}
+            hidePrSummary={hidden}
+            onOpen={vi.fn()}
+            {...(onSendSyncFollowUp ? { onSendSyncFollowUp } : {})}
+          />
+        </WorkspaceRuntimeContext.Provider>
+      </WebShellPortalRootContext.Provider>
+    </I18nProvider>
+  );
   act(() => {
-    root.render(
-      <I18nProvider language="en">
-        <WebShellPortalRootContext.Provider value={portalRoot}>
-          <WorkspaceRuntimeContext.Provider
-            value={
-              {
-                client: {} as never,
-                baseUrl: 'http://127.0.0.1:1',
-                status: 'ready',
-                actions: {} as never,
-              } as never
-            }
-          >
-            <SessionPrHeaderStatus
-              session={session}
-              label="Upstream slice"
-              compact={false}
-              hidePrSummary={hidePrSummary}
-              onOpen={vi.fn()}
-              {...(onSendSyncFollowUp ? { onSendSyncFollowUp } : {})}
-            />
-          </WorkspaceRuntimeContext.Provider>
-        </WebShellPortalRootContext.Provider>
-      </I18nProvider>,
-    );
+    root.render(tree(hidePrSummary));
   });
-  return { container, portalRoot };
+  return {
+    container,
+    portalRoot,
+    setHidden: (hidden: boolean) => act(() => root.render(tree(hidden))),
+  };
 }
 
 afterEach(() => {
@@ -169,5 +174,31 @@ describe('SessionPrHeaderStatus stack sync wiring', () => {
     expect(trigger?.getAttribute('data-stack-state')).toBe(
       'upstream-updated-stale',
     );
+  });
+
+  it('closes the details popover when hiding the trigger, so re-showing it stays closed', () => {
+    const { upstream, downstream } = makeStack();
+    catalog.sessions = [upstream, downstream];
+    const { container, portalRoot, setHidden } = renderHeader(
+      upstream,
+      vi.fn().mockResolvedValue(undefined),
+    );
+    const summary = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-summary]',
+      );
+    act(() => summary()!.click());
+    expect(summary()?.getAttribute('aria-expanded')).toBe('true');
+
+    // Collapse the sidebar: the trigger unmounts while the popover is open.
+    setHidden(true);
+    expect(summary()).toBeNull();
+    // Expand it again — the popover must not re-open by itself.
+    setHidden(false);
+
+    expect(summary()?.getAttribute('aria-expanded')).toBe('false');
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-panel]'),
+    ).toBeNull();
   });
 });

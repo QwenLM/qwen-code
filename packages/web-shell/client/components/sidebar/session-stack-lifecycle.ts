@@ -57,7 +57,10 @@ export interface StackDownstream {
 }
 
 const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
-const PR_PATH_PATTERN = /^\/[^/]+\/[^/]+\/pull\/\d+$/;
+// Prefix match, like `prRepoKey` in session-stack.ts: a binding may carry a
+// `/files` or `/commits` suffix, and both derivations must accept the same URLs
+// or the pill and the sync card disagree about whether a stack exists.
+const PR_PATH_PATTERN = /^\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
 const TRUNK_BRANCH_NAMES = new Set([
   'main',
   'master',
@@ -71,6 +74,15 @@ const MAX_PROMPT_TOKEN = 80;
 
 function isTrunkBranch(value: string | undefined): boolean {
   return value !== undefined && TRUNK_BRANCH_NAMES.has(value);
+}
+
+/**
+ * Drop a leading `origin/` so a base recorded from a remote-tracking ref names
+ * the same branch as the upstream's PR head. Only the remote prefix is stripped:
+ * a local branch legitimately contains slashes (`feat/lower`).
+ */
+function shortBranchName(value: string): string {
+  return value.startsWith('origin/') ? value.slice('origin/'.length) : value;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -105,8 +117,9 @@ function prRepository(url: string): string | undefined {
       return undefined;
     }
     const path = parsed.pathname.replace(/\/+$/, '');
-    if (!PR_PATH_PATTERN.test(path)) return undefined;
-    return `${parsed.origin}${path.slice(0, path.lastIndexOf('/pull/'))}`.toLowerCase();
+    const match = PR_PATH_PATTERN.exec(path);
+    if (!match) return undefined;
+    return `${parsed.origin}${match[0].slice(0, match[0].lastIndexOf('/pull/'))}`.toLowerCase();
   } catch {
     return undefined;
   }
@@ -146,13 +159,63 @@ function branchBaseMatches(
 ): boolean {
   const base = baseBranch(target);
   const head = ownBranch(upstream);
+  if (base === undefined || head === undefined) return false;
+  const shortBase = shortBranchName(base);
+  const shortHead = shortBranchName(head);
   return (
-    base !== undefined &&
-    head !== undefined &&
-    !isTrunkBranch(base) &&
-    !isTrunkBranch(head) &&
-    base === head
+    !isTrunkBranch(shortBase) &&
+    !isTrunkBranch(shortHead) &&
+    shortBase === shortHead
   );
+}
+
+/**
+ * The delivered binding of `candidate` whose head branch is `targetBase`. A
+ * session may hold several delivered PRs — a merged one plus a newer open one —
+ * and the edge belongs to whichever head the base actually names, not to the
+ * open-first pick. `deriveSessionStacks` matches every delivered head the same
+ * way, so the pill and the sync card cannot disagree about a stack existing.
+ */
+function matchingUpstreamPr(
+  candidate: StackSession,
+  targetBase: string,
+  targetRepo: string,
+): StackPrInfo | undefined {
+  const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (pr.source === 'review') continue;
+    const head = pr.headRefName?.trim();
+    if (!head || isTrunkBranch(shortBranchName(head))) continue;
+    if (shortBranchName(head) !== targetBase) continue;
+    if (prRepository(pr.url) !== targetRepo) continue;
+    return pr;
+  }
+  return undefined;
+}
+
+interface UpstreamEdge {
+  upstream: StackSession;
+  /** The binding that named the edge, when the PR tier resolved it. */
+  matchedPr?: StackPrInfo;
+}
+
+/**
+ * The binding that names this session's base for edge resolution: the latest
+ * delivered one that actually publishes a base, regardless of state. The
+ * open-first pick can be a newer binding with no base at all, which would skip
+ * the PR tier while `deriveSessionStacks` still derives the edge from the older
+ * binding — the pill would show a stack the sync card cannot see.
+ */
+function baseNamingPr(session: StackSession): StackPrInfo | undefined {
+  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (pr.source === 'review') continue;
+    if (!pr.baseRefName?.trim()) continue;
+    return pr;
+  }
+  return undefined;
 }
 
 /**
@@ -161,11 +224,11 @@ function branchBaseMatches(
  * an explicit dependency id. Ties inside one tier resolve by session id so the
  * answer does not depend on catalog ordering.
  */
-export function resolveStackUpstream(
+function resolveUpstreamEdge(
   sessions: readonly StackSession[],
   target: StackSession,
-): StackSession | undefined {
-  const targetPr = stackPr(target);
+): UpstreamEdge | undefined {
+  const targetPr = baseNamingPr(target);
   const targetBase = targetPr?.baseRefName?.trim();
   const targetRepo = targetPr ? prRepository(targetPr.url) : undefined;
   const candidates = sessions.filter(
@@ -174,33 +237,41 @@ export function resolveStackUpstream(
       session.workspaceCwd === target.workspaceCwd,
   );
 
-  if (targetBase && !isTrunkBranch(targetBase) && targetRepo) {
-    const byRef = candidates.filter((session) => {
-      const pr = stackPr(session);
-      const head = pr?.headRefName?.trim();
-      return (
-        !!head &&
-        !isTrunkBranch(head) &&
-        head === targetBase &&
-        prRepository(pr!.url) === targetRepo
+  if (targetBase && !isTrunkBranch(shortBranchName(targetBase)) && targetRepo) {
+    const shortBase = shortBranchName(targetBase);
+    const byRef = candidates
+      .map((session) => ({
+        upstream: session,
+        matchedPr: matchingUpstreamPr(session, shortBase, targetRepo),
+      }))
+      .filter((edge) => edge.matchedPr !== undefined);
+    if (byRef.length > 0) {
+      return byRef.reduce((best, edge) =>
+        edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
       );
-    });
-    if (byRef.length > 0) return lowestId(byRef);
+    }
   }
 
   const byBranch = candidates.filter((session) =>
     branchBaseMatches(target, session),
   );
-  if (byBranch.length > 0) return lowestId(byBranch);
+  if (byBranch.length > 0) return { upstream: lowestId(byBranch) };
 
   const dependsOn = target.dependsOnSessionIds;
   if (dependsOn?.length) {
     const byDependency = candidates.filter((session) =>
       dependsOn.includes(session.sessionId),
     );
-    if (byDependency.length > 0) return lowestId(byDependency);
+    if (byDependency.length > 0) return { upstream: lowestId(byDependency) };
   }
   return undefined;
+}
+
+export function resolveStackUpstream(
+  sessions: readonly StackSession[],
+  target: StackSession,
+): StackSession | undefined {
+  return resolveUpstreamEdge(sessions, target)?.upstream;
 }
 
 function lowestId(sessions: readonly StackSession[]): StackSession {
@@ -230,14 +301,23 @@ function blockedReasons(
  * Lifecycle of `target` against its direct upstream. Returns undefined when no
  * upstream exists. Missing SHA/PR evidence yields `unknown`, never a stale
  * warning: a wrong "your base is behind" sends an agent to rebase for nothing.
+ *
+ * The base is the downstream's **creation** commit (`worktree.baseCommit` /
+ * `branch.baseCommit`), which only a worktree creation or reset rewrites. A
+ * confirmed sync rebases the checkout but does not rewrite that sidecar, so
+ * `upstream-updated-stale` is creation-base-relative and can outlive a
+ * successful rebase. Clearing it on send would hide a genuinely stale base
+ * whenever the agent's rebase failed, so the signal stays until the recorded
+ * base advances.
  */
 export function deriveStackLifecycle(
   sessions: readonly StackSession[],
   target: StackSession,
 ): StackLifecycle | undefined {
-  const upstream = resolveStackUpstream(sessions, target);
-  if (!upstream) return undefined;
-  const upstreamPr = stackPr(upstream);
+  const edge = resolveUpstreamEdge(sessions, target);
+  if (!edge) return undefined;
+  const { upstream } = edge;
+  const upstreamPr = edge.matchedPr ?? stackPr(upstream);
   const targetPr = stackPr(target);
   const upstreamHeadSha = normalizeSha(upstreamPr?.activity?.headSha);
   const targetBaseCommit = normalizeSha(baseCommit(target));
@@ -252,16 +332,28 @@ export function deriveStackLifecycle(
     blockedReasons: reasons,
   };
 
-  // A merged upstream only asks for a retarget while the downstream still has
-  // work in flight: an open PR, or no PR at all but a checkout still on the
-  // upstream branch.
+  // Every actionable state asks the downstream to do work, so all of them
+  // require work in flight: an open PR, or no PR at all but a checkout still on
+  // the upstream branch. A landed or closed downstream is finished — telling it
+  // its base is behind, or offering another sync, is a false signal. The
+  // non-actionable `up-to-date` verdict stays reachable either way.
   const downstreamInFlight = targetPr
     ? targetPr.state === 'open'
     : branchBaseMatches(target, upstream);
-  if (upstreamPr?.state === 'merged' && downstreamInFlight) {
+  // A retarget request is satisfied once the downstream PR no longer targets
+  // the upstream branch. Without this the merged prompt keeps asking for a
+  // retarget the operator already performed.
+  const downstreamBase = targetPr?.baseRefName?.trim();
+  const upstreamHead = upstreamPr?.headRefName?.trim();
+  const retargetPending =
+    !downstreamBase ||
+    !upstreamHead ||
+    shortBranchName(downstreamBase) === shortBranchName(upstreamHead);
+  if (upstreamPr?.state === 'merged' && downstreamInFlight && retargetPending) {
     return { ...base, state: 'upstream-merged-retarget' };
   }
   if (
+    downstreamInFlight &&
     upstreamPr?.state === 'open' &&
     upstreamHeadSha &&
     targetBaseCommit &&
@@ -269,8 +361,11 @@ export function deriveStackLifecycle(
   ) {
     return { ...base, state: 'upstream-updated-stale' };
   }
-  if (reasons.length > 0) return { ...base, state: 'upstream-blocked' };
+  if (downstreamInFlight && reasons.length > 0) {
+    return { ...base, state: 'upstream-blocked' };
+  }
   if (
+    reasons.length === 0 &&
     upstreamPr?.state === 'open' &&
     upstreamHeadSha &&
     targetBaseCommit &&
@@ -403,9 +498,15 @@ export function buildStackSyncFollowUpPrompt(
     lines.push(
       `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,
     );
+    // The state also fires for a downstream with no PR at all (its checkout is
+    // still on the upstream branch). Naming a retarget there would instruct an
+    // action on a PR the session never opened.
+    const retarget = lifecycle.targetPr
+      ? `, then retarget this PR's base to ${mergedBase || 'it'}`
+      : '';
     step = mergedBase
-      ? `Rebase this branch onto origin/${mergedBase}, then retarget this PR's base to ${mergedBase}.`
-      : `Read the base branch of upstream ${upstreamPrLabel}, rebase this branch onto it, then retarget this PR's base to it.`;
+      ? `Rebase this branch onto origin/${mergedBase}${retarget}.`
+      : `Read the base branch of upstream ${upstreamPrLabel} and rebase this branch onto it${retarget}.`;
   } else {
     lines.push(`Upstream state: new commits at ${headSha}.`);
     step = upstreamRef

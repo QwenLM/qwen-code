@@ -20,7 +20,8 @@ export interface SessionStackHeaderEntryProps {
     sessionId: string,
     workspaceCwd: string | undefined,
     artifactCount?: number,
-  ) => void;
+  ) => Promise<unknown> | void;
+  onError?: (error: unknown) => void;
 }
 
 /**
@@ -41,24 +42,29 @@ export function SessionStackHeaderEntry({
   workspaceCwd,
   ordinaryWorkspaces,
   onOpen,
+  onError,
 }: SessionStackHeaderEntryProps) {
   const { t } = useI18n();
   const [sessions, setSessions] = useState<readonly DaemonSessionSummary[]>([]);
   useEffect(() => {
-    if (!enabled || !client || !workspaceCwd) {
+    if (!enabled || !client || !workspaceCwd || !sessionId) {
       setSessions([]);
       return;
     }
     const read = (): void => {
-      setSessions(peekSessionCatalogWorkspaceSessions(client, workspaceCwd));
+      setSessions(
+        peekSessionCatalogWorkspaceSessions(client, workspaceCwd, sessionId),
+      );
     };
     read();
     return subscribeSessionCatalogWorkspacePages(client, workspaceCwd, read);
-  }, [client, enabled, workspaceCwd]);
+  }, [client, enabled, sessionId, workspaceCwd]);
   // Callers pass an inline closure; keeping it out of the memo deps avoids
   // re-deriving the workspace's stacks on every app render.
   const onOpenRef = useRef(onOpen);
   onOpenRef.current = onOpen;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
   const entry = useMemo(() => {
     if (!enabled || !sessionId || !workspaceCwd) return undefined;
     const stack = deriveSessionStacks(sessions).get(sessionId);
@@ -84,12 +90,22 @@ export function SessionStackHeaderEntry({
     return {
       short,
       title: `${positionLabel} · ${t('chatHeader.openStackUpstream', { name })}`,
-      onOpen: () =>
-        onOpenRef.current(
-          upstream.sessionId,
-          targetCwd,
-          upstream.artifactCount,
-        ),
+      // The loader restores its own state and rethrows, so an unobserved call
+      // leaves a stale member click with no visible result. Same wrapper the
+      // parent breadcrumb uses.
+      onOpen: () => {
+        void Promise.resolve()
+          .then(() =>
+            onOpenRef.current(
+              upstream.sessionId,
+              targetCwd,
+              upstream.artifactCount,
+            ),
+          )
+          .catch((error: unknown) => {
+            onErrorRef.current?.(error);
+          });
+      },
     };
   }, [enabled, ordinaryWorkspaces, sessionId, sessions, t, workspaceCwd]);
   if (!entry) return null;
@@ -132,7 +148,8 @@ export function renderSessionStackHeaderEntry(
     workspaceCwd: string | undefined,
     sessionContext?: undefined,
     artifactCount?: number,
-  ) => void,
+  ) => Promise<unknown> | void,
+  onError?: (error: unknown) => void,
 ) {
   return (
     <SessionStackHeaderEntry
@@ -142,6 +159,7 @@ export function renderSessionStackHeaderEntry(
       workspaceCwd={connection.workspaceCwd}
       ordinaryWorkspaces={ordinaryWorkspaces}
       onOpen={(id, cwd, n) => loadSession(id, cwd, undefined, n)}
+      onError={onError}
     />
   );
 }

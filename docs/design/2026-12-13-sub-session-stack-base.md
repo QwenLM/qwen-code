@@ -56,7 +56,7 @@ When the sidecar is missing or invalid, the worktree and the dependency field ar
 
 ## Design decisions
 
-**Why the worktree sidecar instead of transcript metadata.** `parentSessionId` travels in the transcript's `parent_session` record. Following that route means changing `chatRecordingService.ts`, `sessionService.ts`, `Session.ts`, and `session-control-plane.ts`. Measured against the TS file-size ratchet, those files have only 1, 2, 1, and 9 lines of headroom left, and ratchet ceilings only ever go down. A new dedicated sidecar also needs archive-move and delete-cleanup wiring, about 11 added lines in `sessionService.ts`. The worktree sidecar is the only vehicle with zero ratchet cost and a complete lifecycle.
+**Why the worktree sidecar instead of transcript metadata.** `parentSessionId` travels in the transcript's `parent_session` record. Following that route means changing `chatRecordingService.ts`, `sessionService.ts`, `Session.ts`, and `session-control-plane.ts`. Measured against the TS file-size ratchet, those files have only 1, 2, 0, and 26 lines of headroom left, and ratchet ceilings only ever go down. A new dedicated sidecar also needs archive-move and delete-cleanup wiring, about 11 added lines in `sessionService.ts`. The worktree sidecar is the only vehicle with zero ratchet cost and a complete lifecycle.
 
 **Why `dependsOnSessionIds` also requires worktree isolation.** The list is durable only on the worktree sidecar. Accepting a dependency declaration from a non-worktree session would create a field that disappears on restart. Fail-closed at the boundary beats a silent degradation. The stacked-PR case already uses a worktree.
 

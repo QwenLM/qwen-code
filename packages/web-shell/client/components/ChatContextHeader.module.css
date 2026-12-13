@@ -204,7 +204,11 @@ button.stackEntry:focus-visible {
     gap: 3px;
   }
 
-  .titleLine:has(.stackEntry) .titleText {
+  /* Only an interactive pill costs horizontal room. The read-only pill below
+     is `display: none`, and `:has()` matches on DOM structure rather than
+     computed display, so matching it here would hide the title while showing
+     no pill at all — an empty title line at the bottom of a stack. */
+  .titleLine:has(.stackEntry:not(.stackEntryReadOnly)) .titleText {
     display: none;
   }
 

@@ -91,6 +91,11 @@ describe('SessionStackHeaderEntry', () => {
       'Stack 2/2 · Open upstream session: #101',
     );
     act(() => pill?.click());
+    // The jump is wrapped so a rejected load reaches onError, which defers the
+    // call to a microtask — the same wrapper the parent breadcrumb uses.
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(onOpen).toHaveBeenCalledWith('a', '/w', undefined);
   });
 
@@ -226,5 +231,40 @@ describe('SessionStackHeaderEntry', () => {
       view.querySelector('[data-testid="chat-header-session-stack"]')
         ?.textContent,
     ).toBe('2/2');
+  });
+
+  it('reports a failed jump instead of dropping the rejection', async () => {
+    const client = stackedClient([
+      makeSession('a', { prs: [pr(101, 'feat/a')] }),
+      makeSession('b', { prs: [pr(102, 'feat/b', 'feat/a')] }),
+    ]);
+    await seedCatalog(client);
+    const failure = new Error('session vanished');
+    const onOpen = vi.fn(async () => {
+      throw failure;
+    });
+    const onError = vi.fn();
+
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="b"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={onOpen}
+        onError={onError}
+      />,
+    );
+    const pill = view.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-header-session-stack"]',
+    );
+    await act(async () => {
+      pill?.click();
+      await Promise.resolve();
+    });
+
+    expect(onOpen).toHaveBeenCalledWith('a', '/w', undefined);
+    expect(onError).toHaveBeenCalledWith(failure);
   });
 });
