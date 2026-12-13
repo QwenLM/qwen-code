@@ -5679,13 +5679,13 @@ export class ChatRecordingService {
       const json = JSON.stringify(snapshot);
       if (json === this.lastAttributionSnapshotJson) return;
       if (this.managedSink) {
-        this.lastAttributionSnapshotJson = json;
         this.appendRecord({
           ...this.createBaseRecord('system'),
           type: 'system',
           subtype: 'attribution_snapshot',
           systemPayload: { snapshot },
         });
+        this.lastAttributionSnapshotJson = json;
         return;
       }
       // Dedup after queueing: a sync setup failure must allow a retry.
