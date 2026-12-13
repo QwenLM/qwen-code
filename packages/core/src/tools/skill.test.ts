@@ -454,13 +454,18 @@ describe('SkillTool', () => {
 
   describe('schema generation', () => {
     const expectStaticSchema = (tool: SkillTool) => {
-      const { properties } = tool.schema.parametersJsonSchema as {
+      const schemaObj = tool.schema.parametersJsonSchema as {
         properties: {
           skill: { type: string; description: string; enum?: string[] };
           args: { type: string; description: string };
           query: { type: string; description: string };
         };
+        required: string[];
+        additionalProperties: boolean;
       };
+      const { properties } = schemaObj;
+      expect(schemaObj.required).toEqual([]);
+      expect(schemaObj.additionalProperties).toBe(false);
       expect(properties.skill.type).toBe('string');
       expect(properties.skill.description).toBe(
         'The skill or command name. E.g., "pdf" or "xlsx". Omit with `query`.',

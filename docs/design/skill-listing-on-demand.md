@@ -15,9 +15,11 @@ messages prefix (`history[0]`) and resident for the whole session.
 The existing budget is ineffective:
 
 - `MAX_SKILL_LISTING_CHARS = 8000` (`environmentContext.ts`) triggers
-  `trimSkillEntriesTowardsBudget`, which only shortens **non-bundled**
-  descriptions to their first line. Nearly all descriptions here are
-  single-line, so the trim is a **no-op**.
+  `trimSkillEntriesTowardsBudget`, which keeps **bundled** entries verbatim and
+  for **non-bundled** entries retains only the first description line and drops
+  `whenToUse`. In this reference session the non-bundled entries already have
+  single-line descriptions and no `whenToUse`, so the trim is effectively a
+  **no-op** here.
 - Bundled entries are exempt from the trim and pinned `≤ 6,800` chars by CI
   (`BUNDLED_LISTING_BUDGET`, `bundled-skills.integration.test.ts`, #12472).
 
@@ -42,7 +44,9 @@ checkouts; all claims below were re-checked on this base):
 - **Dedup is name+level only.** `LlmClient.skillEntryKey` = `skill:<name>` /
   `cmd:<name>`; `seedSkillReminderDedupFromSnapshot` seeds from the snapshot's
   `renderedEntries`; `drainSkillAndCommandReminders` (`core/client.ts`) emits
-  added/removed deltas by key. **No path assumes entries carry descriptions.**
+  added/removed deltas by key. **No dedup path assumes entries carry
+  descriptions** (only the bundled generated-UI projection inspects entry shape;
+  see D3).
 - **`/context` measures rendered bytes.** `contextCommand.ts`
   `SKILL_LISTING_ENTRY = /<skill>\n<name>\n([\s\S]*?)\n<\/name>[\s\S]*?<\/skill>/g`
   and `isSkillListingReminder` (anchored on the opener sentence via
@@ -139,9 +143,14 @@ args}`; `validateToolParams` is **name-membership only** — no review gate.
   listing: active, model-invocable, enabled — disabled/hidden/path-gated skills
   never leak).
 - Result = **full-mode** `renderAvailableSkillsBlock` of the matched entries
-  (escaped, consistent) plus a framing line telling the model to treat it as
-  data. Returned as a tool result (tail) — **cache-neutral**. No execution, no
-  side effects, no `loadedSkills` tracking. Empty match → "No skills matched."
+  (escaped, consistent, capped at `MAX_SKILL_QUERY_CHARS = 20_000` at atomic
+  entry boundaries so multi-KB descriptions cannot bloat tool output) plus a
+  framing line telling the model to treat it as data. Returned as a tool result
+  (tail) — **cache-neutral**. No execution, no side effects, no `loadedSkills`
+  tracking. Empty match → "No skills matched." Explicit `select:` misses
+  matching inactive `paths:`-gated or user-disabled skills emit short existence
+  hints (mirroring `validateToolParams`) without returning descriptions or
+  exposing `disableModelInvocation` entries.
 - `SKILL_TOOL_DESCRIPTION` gains one **static** sentence documenting `query`
   (static across modes for cache stability), e.g.: _"The listing may show names
   only; use `query` (`select:<name>` or keywords) to read descriptions before

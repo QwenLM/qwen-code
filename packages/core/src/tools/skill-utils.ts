@@ -372,7 +372,7 @@ ${escapeXml(entry.description)}
 }
 
 /** Cap on keyword / select-list query results (select:* returns the full set). */
-const MAX_SKILL_QUERY_RESULTS = 20;
+export const MAX_SKILL_QUERY_RESULTS = 20;
 const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 
 /** Result of an on-demand query: matched entries in relevance/request order,
@@ -513,28 +513,27 @@ export function searchSkillEntries(
   const nameHay = (entry: AvailableSkillEntry) => entry.name.toLowerCase();
   const hay = (entry: AvailableSkillEntry) =>
     `${entry.name} ${entry.description} ${entry.whenToUse ?? ''}`.toLowerCase();
-  // Raw contiguous needle first (names ending in '.' still resolve), then
-  // whitespace-tokenized all-tokens match for multi-word / punctuated queries.
-  let ranked = entries
-    .map((entry) => ({
-      entry,
-      rank: hay(entry).includes(raw)
-        ? nameHay(entry).includes(raw)
-          ? 0
-          : 1
-        : -1,
-    }))
-    .filter((r) => r.rank >= 0);
-  if (ranked.length === 0 && tokens.length > 0) {
-    ranked = entries
-      .map((entry) => {
-        const all = (h: string) => tokens.every((token) => h.includes(token));
-        return {
-          entry,
-          rank: all(nameHay(entry)) ? 0 : all(hay(entry)) ? 1 : -1,
-        };
-      })
-      .filter((r) => r.rank >= 0);
+  // Compute raw contiguous and normalized-token matches together so trailing
+  // punctuation that raw-matches another entry's prose (e.g. "review." in
+  // "...Pairs with review.") still surfaces the named skill.
+  const ranked: Array<{ entry: AvailableSkillEntry; rank: number }> = [];
+  for (const entry of entries) {
+    const lowerName = nameHay(entry);
+    const nameRaw = lowerName.includes(raw);
+    const nameTokens =
+      tokens.length > 0 && tokens.every((token) => lowerName.includes(token));
+    let rank: number | null = nameRaw ? 0 : nameTokens ? 1 : null;
+    if (rank === null) {
+      const full = hay(entry);
+      const hayRaw = full.includes(raw);
+      const hayTokens =
+        tokens.length > 0 && tokens.every((token) => full.includes(token));
+      if (hayRaw) rank = 2;
+      else if (hayTokens) rank = 3;
+    }
+    if (rank !== null) {
+      ranked.push({ entry, rank });
+    }
   }
   ranked.sort(
     (a, b) => a.rank - b.rank || a.entry.name.localeCompare(b.entry.name),

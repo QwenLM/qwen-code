@@ -14,8 +14,9 @@ command 以**名字 + 完整 description + location** 渲染出来。在一个�
 现有预算形同虚设：
 
 - `MAX_SKILL_LISTING_CHARS = 8000`（`environmentContext.ts`）触发
-  `trimSkillEntriesTowardsBudget`，后者只把**非 bundled** 条目的 description 截到
-  第一行。这里的 description 几乎全是单行，因此裁剪是**空操作**。
+  `trimSkillEntriesTowardsBudget`，后者保留 **bundled** 条目原样，对**非 bundled**
+  条目只保留第一行 description 并丢弃 `whenToUse`。在本参考会话中非 bundled 条目
+  本来就是单行 description 且无 `whenToUse`，因此裁剪在此几乎是**空操作**。
 - bundled 条目豁免裁剪，并被 CI 钉在 `≤ 6,800` 字符
   （`BUNDLED_LISTING_BUDGET`，`bundled-skills.integration.test.ts`，#12472）。
 
@@ -37,7 +38,8 @@ command 以**名字 + 完整 description + location** 渲染出来。在一个�
 - **去重只用 name+level。** `LlmClient.skillEntryKey` = `skill:<name>` /
   `cmd:<name>`；`seedSkillReminderDedupFromSnapshot` 用快照的 `renderedEntries`
   播种；`drainSkillAndCommandReminders`（`core/client.ts`）按键发 added/removed
-  增量。**没有任何路径假设条目带 description。**
+  增量。**没有任何去重路径假设条目带 description**（仅内置 generated-UI 投影检查
+  条目形状；见 D3）。
 - **`/context` 测量渲染字节。** `contextCommand.ts`
   `SKILL_LISTING_ENTRY = /<skill>\n<name>\n([\s\S]*?)\n<\/name>[\s\S]*?<\/skill>/g`
   与 `isSkillListingReminder`（用 `startsWith` 锚定 opener 句）。带 `<skill><name>`
@@ -126,9 +128,13 @@ args}`；`validateToolParams` **只查名字成员资格**——没有复审闸�
     排前；上限 20。
 - 候选集 = `collectAvailableSkillEntries`（与列表相同的成员资格：active、
   model-invocable、enabled——disabled/hidden/path-gated 的 skill 绝不泄漏）。
-- 结果 = 命中条目的**全量模式** `renderAvailableSkillsBlock`（已转义、一致），外加
-  一句「当作数据」的框定。作为工具结果（尾部）返回——**缓存中性**。不执行、无副
-  作用、不做 `loadedSkills` 跟踪。无命中 → 「No skills matched.」
+- 结果 = 命中条目的**全量模式** `renderAvailableSkillsBlock`（已转义、一致，按完整
+  条目粒度受 `MAX_SKILL_QUERY_CHARS = 20_000` 字符预算封顶以防超大 description
+  膨胀上下文），外加一句「当作数据」的框定。作为工具结果（尾部）返回——**缓存
+  中性**。不执行、无副作用、不做 `loadedSkills` 跟踪。无命中 → 「No skills
+  matched.」显式 `select:` 未命中项若为未激活 `paths:` 门控或用户禁用技能，仅附
+  短存在性提示（对齐 `validateToolParams`），绝不返回 description 或暴露
+  `disableModelInvocation` 隐藏条目。
 - `SKILL_TOOL_DESCRIPTION` 增加一句**静态**说明 `query`（跨模式静态以保缓存稳定），
   例如：_「The listing may show names only; use `query` (`select:<name>` or
   keywords) to read descriptions before choosing.」_

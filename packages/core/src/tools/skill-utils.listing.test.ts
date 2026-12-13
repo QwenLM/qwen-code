@@ -262,6 +262,23 @@ describe('searchSkillEntries', () => {
     expect(punctOnly.matched).toEqual([]);
   });
 
+  it('surfaces a skill named by a query with trailing punctuation even when another entry raw-matches the prose', () => {
+    const catalog: AvailableSkillEntry[] = [
+      {
+        name: 'git-commit',
+        description: 'Commit helper. Pairs with review.',
+        level: 'bundled',
+      },
+      {
+        name: 'review',
+        description: 'Code review for pending changes',
+        level: 'bundled',
+      },
+    ];
+    const res = searchSkillEntries(catalog, 'review.');
+    expect(res.matched.map((e) => e.name)).toEqual(['review', 'git-commit']);
+  });
+
   it('keywords cap at 20 and return empty for no match / empty query', () => {
     const many: AvailableSkillEntry[] = Array.from({ length: 30 }, (_, i) => ({
       name: `skill-${i}`,
