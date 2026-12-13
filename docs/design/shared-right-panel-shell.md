@@ -75,10 +75,10 @@ Inputs (all generic):
 - `menuEntries: (RightPanelMenuItem | RightPanelMenuSeparator)[]` — the add
   menu; rendered only when an active tab exists and entries are non-empty,
   matching the current `showAddMenu` rule.
-- `emptyActions: RightPanelEmptyAction[]` — `{ key, icon?, title, hint?,
-disabled?, busy?, testId?, onSelect?, node? }`; `node` lets a host replace
-  one action with custom markup (the Daemon side-task hover dropdown) while
-  keeping the shared button shape for everything else.
+- `emptyActions: RightPanelEmptyAction[]` — `{ key, icon?, title?, hint?,
+disabled?, busy?, testId?, chevronStrokeWidth?, onSelect?, node? }`; `node`
+  lets a host replace one action with custom markup (the Daemon side-task hover
+  dropdown) while keeping the shared button shape for everything else.
 - `headerLeading?`, `banner?`, `explain?` ReactNode slots for host-specific
   header buttons, the connection banner (rendered only in fullscreen/drawer,
   as today), and the task-explanation block.
@@ -99,8 +99,9 @@ DOM is unchanged.
 
 ### 3. `components/managed/ManagedRightPanel.tsx` (new composition module)
 
-The Managed consumer of the shell. Props: `reader`, `sessionId`, `clientId`,
-`initialItemId?`, `onClose`, `restoreFocus?`.
+The Managed consumer of the shell. Props: `reader`, `provider`,
+`capabilities?`, `running`, `sessionId`, `clientId`, `initialItemId?`,
+`openRequestId?`, `onClose`, `restoreFocus?`, `floating?`.
 
 - Tab state lives in the composition, keyed by the mounted session. S1
   registers exactly one tab contribution: tool results. Opening a specific
@@ -121,10 +122,12 @@ The Managed consumer of the shell. Props: `reader`, `sessionId`, `clientId`,
   page sets it while the wide task panel owns the dock, so the two panels
   never squeeze the chat column (the same choice Daemon makes for split
   view).
-- The initial tab opens on mount and when the requested scope changes, guarded
-  by a ref so a lazy i18n catalog rebuild (which changes `t` and therefore the
-  tab-opening callback) cannot yank the user's active tab back to the initial
-  one.
+- The initial tab opens on mount, when the requested scope changes, or when
+  the host increments `openRequestId` (so re-clicking the same item or Outputs
+  re-focuses or reopens its tab after the user switched tabs or closed it),
+  guarded by a ref on `{ itemId, requestId }` so a lazy i18n catalog rebuild
+  (which changes `t` and therefore the tab-opening callback) cannot yank the
+  user's active tab back.
 
 ### 4. `components/managed/ManagedToolResultsTab.tsx` (new, first consumer)
 
@@ -295,3 +298,27 @@ change):
   Daemon (initiative follow-up, not S1).
 - S6 may retire the dialog once the tab reaches parity; the unused
   `ManagedToolResultPanel` export is left for that slice to decide.
+- Integration follow-up (after S6 lands, per the S1→S6 merge batch order):
+  replace `ManagedToolResultsTab`'s reader orchestration with S6's embeddable
+  `ManagedToolResultContent` (same props, `onClose` omitted so the shell's tab
+  close is the only close affordance), deleting the duplicated
+  list/selection/paging/refresh logic. Until S6 merges, S1 keeps its own tab
+  body so this PR does not depend on an unmerged slice. Verified against S6
+  head `889b096b7f8`: the content component keeps the refresh row, the summary,
+  and the `data-managed-output-bytes` anchor the E2E asserts; S1's existing
+  imports (`ManagedArtifactContent`, `ManagedToolResultSummary`) remain valid
+  there.
+- Container evolution lands through the stacked consumer PRs, not this PR:
+  S4 #20203 (compliant line `276a917d882`, rebased on this head) carries
+  `reader` optional, the registration-time gates for tool-results/usage, the
+  page `rightPanelAvailable` derivation (artifacts/toolResults OR
+  diagnostics with the signals parity), and the `visibleTabs` derivation that
+  retires an open tab when its contribution leaves the list mid-session; S5
+  #20207 then adds only `initialKind`, `compression`, `contextRevision`,
+  `outputTarget.kind`, the context contribution, and the composer
+  context-usage rewiring. Each slice rebases on the previous one so the
+  container delta stays single-sourced; the `available?(host)` predicate was
+  rejected in favour of registration-time conditional spread plus
+  `visibleTabs`. S4's stale PR head `a9b2a342a56` (pre-`capabilities`/`running`
+  base, deleted `running` test props) must be replaced by the compliant line
+  before merge.

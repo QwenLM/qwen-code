@@ -60,9 +60,10 @@ Managed 耦合 Daemon 协议，为统一工程所禁止。
 - `activeTabId`、`onSelectTab`、`onCloseTab`。
 - `menuEntries: (RightPanelMenuItem | RightPanelMenuSeparator)[]` — 添加菜单；
   仅当存在活动标签且条目非空时渲染，与现有 `showAddMenu` 规则一致。
-- `emptyActions: RightPanelEmptyAction[]` — `{ key, icon?, title, hint?,
-disabled?, busy?, testId?, onSelect?, node? }`；`node` 允许宿主用自定义标记
-  替换某一个动作（Daemon 侧任务的悬停下拉），其余动作仍共享统一按钮形态。
+- `emptyActions: RightPanelEmptyAction[]` — `{ key, icon?, title?, hint?,
+disabled?, busy?, testId?, chevronStrokeWidth?, onSelect?, node? }`；`node`
+  允许宿主用自定义标记替换某一个动作（Daemon 侧任务的悬停下拉），其余动作仍共
+  享统一按钮形态。
 - `headerLeading?`、`banner?`、`explain?` 三个 ReactNode 槽，承载宿主特有的
   头部按钮、连接横幅（与现状一致，仅全屏/抽屉时渲染）与任务解释块。
 - `variant`（`docked` | `drawer`）、`fullscreen`、`onToggleFullscreen`、
@@ -79,8 +80,9 @@ aside/头部/标签条/添加菜单/空态的 JSX 替换为 `<RightPanelShell �
 
 ### 3. `components/managed/ManagedRightPanel.tsx`（新组合模块）
 
-shell 的 Managed 消费者。Props：`reader`、`sessionId`、`clientId`、
-`initialItemId?`、`onClose`、`restoreFocus?`。
+shell 的 Managed 消费者。Props：`reader`、`provider`、`capabilities?`、
+`running`、`sessionId`、`clientId`、`initialItemId?`、`openRequestId?`、
+`onClose`、`restoreFocus?`、`floating?`。
 
 - 标签状态在组合模块内，按挂载的会话键控。S1 只注册一个标签贡献：工具结果。
   打开具体条目时打开按该条目作用域的标签；头部入口打开「全部输出」标签。关闭
@@ -95,8 +97,10 @@ shell 的 Managed 消费者。Props：`reader`、`sessionId`、`clientId`、
   shell 已支持，留给后续切片）。`floating` prop 可在大屏强制抽屉；宽任务
   面板占用停靠位时页面会设置它，两个面板不会挤压聊天列（与 Daemon 分屏的
   选择一致）。
-- 初始标签在挂载与请求作用域变化时打开，用 ref 守卫：懒加载 i18n catalog
-  重建（改变 `t` 从而改变开标签回调）不会把用户选中的标签拽回初始标签。
+- 初始标签在挂载、请求作用域变化、或宿主递增 `openRequestId` 时打开（用户
+  切走或关掉标签后再次点击同一条目/Outputs 能重新聚焦或重开），ref 守卫按
+  `{ itemId, requestId }` 键控：懒加载 i18n catalog 重建（改变 `t` 从而改
+  变开标签回调）不会把用户选中的标签拽回。
 
 ### 4. `components/managed/ManagedToolResultsTab.tsx`（新增，首个消费者）
 
@@ -237,3 +241,21 @@ export interface ManagedRightPanelHost {
   S1）。
 - S6 可能在标签达到对等后退役对话框；未再使用的 `ManagedToolResultPanel`
   导出留给该切片决定。
+- 集成期后续项（S6 合入后，按 S1→S6 合入分批顺序）：把
+  `ManagedToolResultsTab` 的 reader 编排替换为 S6 的可内嵌
+  `ManagedToolResultContent`（props 相同，省略 `onClose` 使 shell 的标签关闭
+  成为唯一关闭入口），删除重复的列表/选择/分页/刷新逻辑。S6 合入前 S1 保留
+  自己的标签体，使本 PR 不依赖未合入切片。已对 S6 head `889b096b7f8` 核：
+  内容组件保留刷新行、摘要与 E2E 断言的 `data-managed-output-bytes` 锚点；
+  S1 现有 import（`ManagedArtifactContent`、`ManagedToolResultSummary`）
+  在其上仍成立。
+- 容器演进经堆叠消费者 PR 落地，不在本 PR：S4 #20203（合规线
+  `276a917d882`，已 rebase 到本 head）承载 reader 可选、tool-results/usage
+  注册处门控、页面 rightPanelAvailable 派生（artifacts/toolResults 或
+  diagnostics 含 signals parity）、以及 visibleTabs 派生（贡献中途离列表时
+  收起已开标签）；S5 #20207 随后只加 initialKind、compression、
+  contextRevision、outputTarget.kind、context 贡献与 composer 上下文用量
+  改线。各切片依次 rebase 保证容器 delta 单一来源；available?(host) 谓词
+  被拒绝，改用注册处条件 spread + visibleTabs。S4 过期 PR head
+  `a9b2a342a56`（缺 capabilities/running 基线、删 running 测试 prop）
+  合入前须替换为合规线。

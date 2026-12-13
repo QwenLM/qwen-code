@@ -306,7 +306,7 @@ export function RightPanelShell({
                     type="button"
                     className={styles.emptyAction}
                     disabled={action.disabled}
-                    aria-busy={action.busy || undefined}
+                    aria-busy={action.busy}
                     data-testid={action.testId}
                     onClick={action.onSelect}
                   >

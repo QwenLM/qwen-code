@@ -669,6 +669,7 @@ function ManagedSessionsContent({
   const [raisedError, setRaisedError] = useState<{
     sessionId?: string;
     message: string;
+    submitError?: Error;
     pageLevel?: boolean;
   }>();
   const setError = useCallback(
@@ -676,11 +677,12 @@ function ManagedSessionsContent({
       message?: string,
       pageLevel = false,
       owner: string | undefined = sessionId,
+      submitError?: Error,
     ) =>
       setRaisedError(
         message === undefined
           ? undefined
-          : { sessionId: owner, message, pageLevel },
+          : { sessionId: owner, message, pageLevel, submitError },
       ),
     [sessionId],
   );
@@ -722,9 +724,11 @@ function ManagedSessionsContent({
       summary?.sessionId === sessionId && summary?.capabilities.recap === true,
   });
   const [pendingRestoreFailed, setPendingRestoreFailed] = useState(false);
+  const outputRequestSeq = useRef(0);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
+    requestId: number;
   }>();
   useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
   useEffect(() => {
@@ -755,8 +759,7 @@ function ManagedSessionsContent({
   // The wide task panel owns the dock; the right panel floats over it rather
   // than squeezing the chat column, mirroring the daemon split-view choice.
   const rightPanelFloating = taskPanelOpen && wideTasks;
-  const rightPanelDocked =
-    outputPanelVisible && canDockRightPanel && !rightPanelFloating;
+  const rightPanelDocked = outputPanelVisible && canDockRightPanel;
   // The library belongs to the workspace, not the open session: it survives
   // session selection and clears only when the provider identity changes.
   const [artifactLibraryWorkspace, setArtifactLibraryWorkspace] = useState<{
@@ -783,7 +786,12 @@ function ManagedSessionsContent({
   }, [provider, sessionId, clientId, t]);
   const openResult = useCallback(
     (itemId: string) => {
-      if (sessionId) setOutputTarget({ sessionId, itemId });
+      if (sessionId)
+        setOutputTarget({
+          sessionId,
+          itemId,
+          requestId: ++outputRequestSeq.current,
+        });
     },
     [sessionId],
   );
@@ -1015,6 +1023,23 @@ function ManagedSessionsContent({
       setOptimisticMessage(undefined);
     }
   }, [optimisticMessage, sessionId, detail.events]);
+  const submitError = requestError ? raisedError?.submitError : undefined;
+  const httpError =
+    submitError instanceof JavaManagedAgentHttpError ? submitError : undefined;
+  const submitMessage = submitError
+    ? [
+        t('chat.failedToSend'),
+        httpError ? httpError.serverMessage : submitError.message,
+        httpError &&
+          t('managed.errorDetails', {
+            status: httpError.status,
+            code: httpError.code,
+            requestId: httpError.requestId ?? '',
+          }),
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : undefined;
   const messages = useMemo<Message[]>(() => {
     // Only the unconfirmed request itself can be retried. A transcript read
     // failure or a recovery verdict describes a different condition, and
@@ -1050,14 +1075,21 @@ function ManagedSessionsContent({
     return [
       ...visibleTranscriptMessages,
       ...failures
-        .filter((message) => !existingErrors.has(message))
+        .filter(
+          (message) =>
+            (submitMessage && message === requestFailure) ||
+            !existingErrors.has(message),
+        )
         .map(
           (content): Message => ({
             id: `managed-error:${sessionId ?? 'new'}:${content}`,
             role: 'system',
             variant: 'error',
             retryable: content === requestFailure,
-            content,
+            content:
+              content === requestFailure && submitMessage
+                ? submitMessage
+                : content,
             timestamp: Date.now(),
           }),
         ),
@@ -1069,6 +1101,7 @@ function ManagedSessionsContent({
     detail.stoppedReason,
     detail.error,
     requestError,
+    submitMessage,
     failureMessage,
     recoveryError,
     recoveryNotice,
@@ -1901,12 +1934,11 @@ function ManagedSessionsContent({
         if (selection.current === selectedAtSubmit)
           restoreManagedAttachments(composerRef.current, attempt.input);
       }
-      if (selection.current === selectedAtSubmit)
-        setError(
-          failure instanceof Error ? failure.message : String(failure),
-          false,
-          attempt.sessionId,
-        );
+      if (selection.current === selectedAtSubmit) {
+        const cause =
+          failure instanceof Error ? failure : new Error(String(failure));
+        setError(cause.message, false, attempt.sessionId, cause);
+      }
     } finally {
       if (!abort.signal.aborted) setBusy(false);
     }
@@ -2217,8 +2249,11 @@ function ManagedSessionsContent({
       className={`flex min-h-0 flex-col gap-1 overflow-y-auto ${home ? '' : 'max-h-48 md:max-h-none'}`}
     >
       {!interactive && error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
+        <p
+          role="alert"
+          className="whitespace-pre-line text-sm text-destructive"
+        >
+          {submitMessage ?? error}
         </p>
       )}
       {Object.entries(lifecycle.states).map(([id, state]) => (
@@ -2650,7 +2685,7 @@ function ManagedSessionsContent({
       <div
         className={`grid min-h-0 flex-1 gap-4 ${home ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
-          taskPanelOpen && wideTasks
+          rightPanelFloating
             ? {
                 gridTemplateColumns: home
                   ? 'minmax(0,1fr) 360px'
@@ -2738,7 +2773,12 @@ function ManagedSessionsContent({
                 rightPanelAvailable={rightPanelAvailable}
                 onToggleRightPanel={() =>
                   setOutputTarget(
-                    outputTarget ? undefined : { sessionId: summary.sessionId },
+                    outputTarget
+                      ? undefined
+                      : {
+                          sessionId: summary.sessionId,
+                          requestId: ++outputRequestSeq.current,
+                        },
                   )
                 }
               />
@@ -2808,7 +2848,10 @@ function ManagedSessionsContent({
                   variant="outline"
                   size="sm"
                   onClick={() =>
-                    setOutputTarget({ sessionId: summary.sessionId })
+                    setOutputTarget({
+                      sessionId: summary.sessionId,
+                      requestId: ++outputRequestSeq.current,
+                    })
                   }
                 >
                   {t('managed.result.outputs')}
@@ -3812,6 +3855,7 @@ function ManagedSessionsContent({
               sessionId={sessionId}
               clientId={clientId}
               initialItemId={outputTarget.itemId}
+              openRequestId={outputTarget.requestId}
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
               restoreFocus={() =>

@@ -1366,6 +1366,7 @@ export function ArtifactPanel({
             title: t('trajectory.title'),
             hint: t('trajectory.description'),
             testId: 'right-panel-open-trajectory',
+            chevronStrokeWidth: 2,
             onSelect: () => onOpenTrajectory?.(),
           },
         ]
