@@ -6,7 +6,7 @@ Merged in #20209 on 2026-12-13. Follows #20020.
 
 ### Frame validation after #20209
 
-The scanner checks UTF-8 payload bytes against the heap growth budget before slicing and parsing the JSON once. This bounds admission, not buffering or decoded heap size. An explicit fallback is independent of frame length. User events cannot introduce forks, managed headers or duplicate UUIDs. The stable replay floor is the previous replay length minus the trailing metadata depth: an append may replace that suffix but cannot invalidate an earlier turn. Keep the v1 decoder for rollback while the standalone v1 option is supported.
+On cold construction the scanner checks UTF-8 payload bytes against the heap growth budget before slicing and parsing the JSON once; warm incremental extensions deliberately pass no budget, so admission is unbounded there. The check bounds parse admission, not buffering or decoded heap size. An explicit fallback is independent of frame length. Every event UUID enters the duplicate set, user positions must strictly increase and stay below the frame's base replay length, and record spans must not overlap. The stable replay floor is the previous replay length minus the trailing metadata depth: an append may replace that suffix but cannot invalidate an earlier turn. Keep the v1 decoder for rollback while the standalone v1 option is supported.
 
 ## Problem and scope
 

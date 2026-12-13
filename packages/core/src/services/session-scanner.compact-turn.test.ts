@@ -194,6 +194,58 @@ describe('compact-turn native protocol', () => {
     },
   );
 
+  it.each(['ok', 'fallback', 'unknown'])(
+    'admits only ok/fallback envelopes to the projection callback (%s)',
+    async (status) => {
+      useMockScannerBinary();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      const header = JSON.stringify({
+        version: 1,
+        bytesRead: 10,
+        endsWithNewline: true,
+        projection: 'compact-turn-v2',
+      });
+      const frame = JSON.stringify({ version: 1, status });
+      // A trailing #hash keeps the missing-trailer rule from masking the
+      // envelope verdict, so only the status clause can reject 'unknown'.
+      const hash = JSON.stringify({
+        version: 1,
+        linearOmitted: true,
+        chunkSize: 1048576,
+        deltaFullChunkHashes: '',
+        tailMidstate: '',
+        snapshotStable: true,
+      });
+      setSessionScannerSpawnForTesting(
+        fakeChild(`${header}\n#proj\t${frame}\n#hash\t${hash}\n`),
+      );
+      const seen: string[] = [];
+      const meta = await forEachPrunedTranscriptLine(
+        'session.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 10,
+          maxLineBytes: 1024,
+          compactTurnProjection: true,
+          collapseTurnProjection: true,
+          expectedSessionId: 'sid',
+          emitHash: true,
+          chunkOnly: true,
+          onCollapsedProjection: (f) => {
+            seen.push(String(f['status']));
+          },
+        },
+        () => undefined,
+      );
+      if (status === 'unknown') {
+        expect(seen).toEqual([]);
+        expect(meta).toBeUndefined();
+      } else {
+        expect(seen).toEqual([status]);
+      }
+    },
+  );
+
   // On targets that ship a prebuilt helper a missing binary is a degraded
   // install and must fail loudly; ripgrep-only targets (darwin-x64, win32-x64)
   // skip visibly instead of reporting a vacuous pass.

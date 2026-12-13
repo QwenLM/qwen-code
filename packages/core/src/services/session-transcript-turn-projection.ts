@@ -2132,6 +2132,21 @@ async function tryExtendCompactTurnHookProjection(params: {
             }
           }
 
+          // Every event names a distinct physical record, so spans must not
+          // overlap; a realtime assistant flushed at EOF can carry an earlier
+          // offset, so this is checked by sorted adjacency, not arrival order.
+          const spans: Array<[number, number]> = [];
+          let lastUserPos = replayFloor - 1;
+          const admitUuid = (uuid: string) => {
+            if (
+              acc.deltaSeenUuids.has(uuid) ||
+              (baseBloom && promptUuidBloomMayContain(baseBloom, uuid))
+            ) {
+              throw new Error('duplicate collapsed record uuid');
+            }
+            acc.deltaSeenUuids.add(uuid);
+          };
+
           for (const ev of events) {
             if (!Array.isArray(ev) || ev.length < 2) {
               throw new Error('invalid collapsed event');
@@ -2153,23 +2168,24 @@ async function tryExtendCompactTurnHookProjection(params: {
                 evSeq >= nextPhysicalCount ||
                 !isNonNegativeInt(evPos) ||
                 evPos < replayFloor ||
-                evPos >= nextReplayLength
+                evPos >= nextReplayLength ||
+                evPos >= nextBaseReplayLength ||
+                evPos <= lastUserPos
               ) {
                 throw new Error('invalid collapsed user event bounds');
               }
+              lastUserPos = evPos;
+              spans.push([evOff, evOff + evLen]);
               const validated = validateTranscriptRecord(rawUser).record;
               if (
                 validated?.type !== 'user' ||
                 validated.sessionId !== sessionId ||
                 validated.subtype === MANAGED_SESSION_HEADER_SUBTYPE ||
-                validated['forkedFrom'] !== undefined ||
-                acc.deltaSeenUuids.has(validated.uuid) ||
-                (baseBloom &&
-                  promptUuidBloomMayContain(baseBloom, validated.uuid))
+                validated['forkedFrom'] !== undefined
               ) {
                 throw new Error('invalid collapsed user record');
               }
-              acc.deltaSeenUuids.add(validated.uuid);
+              admitUuid(validated.uuid);
               const record = validated as unknown as ChatRecord;
               const segment: PersistedRecordSegment = {
                 offset: evOff,
@@ -2197,6 +2213,8 @@ async function tryExtendCompactTurnHookProjection(params: {
               ) {
                 throw new Error('invalid collapsed assistant event bounds');
               }
+              admitUuid(asstUuid);
+              spans.push([evOff, evOff + evLen]);
               const targetIdx =
                 isRealtime === 1
                   ? acc.currentRealtimeTurnIndex
@@ -2260,7 +2278,18 @@ async function tryExtendCompactTurnHookProjection(params: {
               acc.clonedHookGroups.add(pid);
             }
             for (const item of decoded) {
+              admitUuid(item.uuid);
+              for (const segment of item.segments) {
+                spans.push([segment.offset, segment.offset + segment.length]);
+              }
               list.push(item);
+            }
+          }
+
+          spans.sort((a, b) => a[0] - b[0]);
+          for (let i = 1; i < spans.length; i += 1) {
+            if (spans[i]![0] < spans[i - 1]![1]) {
+              throw new Error('overlapping collapsed record spans');
             }
           }
 

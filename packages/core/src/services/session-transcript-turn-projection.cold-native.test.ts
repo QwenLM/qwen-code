@@ -519,6 +519,7 @@ describe('session-transcript-turn-projection cold native construction', () => {
       vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
 
       const killSignals: string[] = [];
+      const killBeforeClose: boolean[] = [];
       let spawnCount = 0;
       setSessionScannerSpawnForTesting(((
         _bin: string,
@@ -536,8 +537,13 @@ describe('session-transcript-turn-projection cold native construction', () => {
         child.stdout = new PassThrough();
         child.stderr = new PassThrough();
         child.unref = () => undefined;
+        let closed = false;
+        child.once('close', () => {
+          closed = true;
+        });
         child.kill = (sig = 'SIGTERM') => {
           killSignals.push(sig);
+          if (isCompact) killBeforeClose.push(!closed);
           child.stdout.end();
           child.stderr.end();
           queueMicrotask(() => child.emit('close', null, sig));
@@ -573,6 +579,10 @@ describe('session-transcript-turn-projection cold native construction', () => {
       const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
       expect(spawnCount).toBeGreaterThanOrEqual(1);
       expect(killSignals).toContain('SIGTERM');
+      // The rejected frame must be aborted while stdout is still open; a
+      // drain-to-EOF implementation would only signal after 'close'.
+      expect(killBeforeClose.length).toBeGreaterThan(0);
+      expect(killBeforeClose.every(Boolean)).toBe(true);
       expect(events.map((event) => event.mode)).toEqual(['fallback']);
       await forceDenseOracle();
       expect(page).toEqual(

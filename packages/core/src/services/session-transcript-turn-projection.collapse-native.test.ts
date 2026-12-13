@@ -721,6 +721,12 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
       'hook span',
       'hook min',
       'hook max',
+      'assistant uuid reuse',
+      'hook uuid reuse',
+      'duplicate position',
+      'anchor suffix position',
+      'span reuse',
+      'managed user',
       'forked user',
       'duplicate user',
       'base duplicate',
@@ -779,6 +785,9 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
           type: 'assistant',
           message: { parts: [{ text: 'answer' }] },
         }),
+        // Pass-through tail: occupies a record span no event claims, so forged
+        // events can reuse a free span without tripping the overlap check.
+        makeRecord({ uuid: 'tail', parentUuid: 'reply', type: 'tool_result' }),
         '',
       ].join('\n');
       await fs.appendFile(filePath, delta);
@@ -870,6 +879,40 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
               ]).toString('base64');
               break;
             }
+            case 'assistant uuid reuse':
+              p.events[0][5].uuid = p.events[1][4];
+              break;
+            case 'hook uuid reuse':
+              p.events[0][5].uuid = 'h1';
+              break;
+            case 'duplicate position':
+            case 'span reuse': {
+              const tailLine = makeRecord({
+                uuid: 'tail',
+                parentUuid: 'reply',
+                type: 'tool_result',
+              });
+              const clone = [...p.events[0]];
+              clone[5] = JSON.parse(user('forged', 'reply'));
+              clone[3] = p.physicalRecordCount - 1;
+              if (scenario === 'span reuse') {
+                clone[4] = p.events[0][4] + 1;
+              } else {
+                clone[1] = size - 1 - Buffer.byteLength(tailLine);
+                clone[2] = Buffer.byteLength(tailLine);
+              }
+              p.events.push(clone);
+              break;
+            }
+            case 'anchor suffix position':
+              p.anchorLeaf = 'h2';
+              p.anchorDepth = 1;
+              p.baseReplayLength = p.replayLength - 1;
+              p.events[0][4] = p.baseReplayLength;
+              break;
+            case 'managed user':
+              p.events[0][5].subtype = 'managed_session_header_v1';
+              break;
             case 'forked user':
               p.events[0][5].forkedFrom = null;
               break;
