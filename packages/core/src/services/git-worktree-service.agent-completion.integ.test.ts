@@ -123,6 +123,8 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     ['dist/**/*', 'dist/bundle.js', false],
     ['dist/*.js', 'dist/a.js', false],
     ['dist/*.ts', 'dist/a.d.ts', false],
+    ['dist/*.map', 'dist/app.js.map', false],
+    ['*.map', 'dist/report.map', true],
     ['/coverage/*.json', 'coverage/test.json', false],
     ['coverage/*.csv', 'coverage/report.csv', true],
     ['*.csv', 'dist/report.csv', true],
@@ -149,6 +151,40 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     const entry = rule.endsWith('/') && !rule.includes('\n') ? rule : file;
     expect(status(wt)).toBe(`!! ${entry}\0`);
     await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(keep);
+    await expect(worktreeHasWork(wt)).resolves.toBe(keep);
+  });
+
+  it('waives recursive JS output relative to a package ignore file', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.csv\n');
+    const pkg = path.join(repo, 'packages/a');
+    await fs.mkdir(pkg, { recursive: true });
+    await fs.writeFile(path.join(pkg, '.gitignore'), 'dist/**/*.js\n');
+    git(repo, 'add', '.gitignore', 'packages/a/.gitignore');
+    git(repo, 'commit', '-qm', 'ignore compiled JS in a package');
+    const wt = await createWorktree();
+    await fs.mkdir(path.join(wt, 'packages/a/dist'), { recursive: true });
+    await fs.writeFile(path.join(wt, 'packages/a/dist/app.js'), 'build');
+    expect(status(wt)).toBe('!! packages/a/dist/app.js\0');
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
+    await expect(worktreeHasWork(wt)).resolves.toBe(false);
+  });
+
+  it('waives an untracked provisioned link but keeps a replacement', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), 'node_modules/\n');
+    git(repo, 'commit', '-qam', 'ignore dependency directories');
+    await fs.mkdir(path.join(repo, 'node_modules'));
+    const result = await service.createUserWorktree('completion', 'main', {
+      symlinkDirectories: ['node_modules'],
+    });
+    expect(result.success).toBe(true);
+    const wt = result.worktree!.path;
+    expect(status(wt)).toBe('?? node_modules\0');
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(false);
+    const link = path.join(wt, 'node_modules');
+    await fs.unlink(link);
+    await fs.symlink(path.join(repo, 'src'), link, 'junction');
+    expect(status(wt)).toBe('?? node_modules\0');
+    await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
   });
 
   it('keeps a directory that matches a build file glob', async () => {
@@ -158,6 +194,7 @@ describe('GitWorktreeService.hasAgentWorktreeChanges', () => {
     await fs.mkdir(path.join(wt, 'dist/app.js'), { recursive: true });
     await fs.writeFile(path.join(wt, 'dist/app.js/report.csv'), 'report');
     expect(status(wt)).toBe('!! dist/app.js/\0');
+    await expect(worktreeHasWork(wt)).resolves.toBe(true);
     await expect(service.hasAgentWorktreeChanges(wt)).resolves.toBe(true);
   });
 

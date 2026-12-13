@@ -789,7 +789,11 @@ export async function worktreeHasPopulatedGitlink(
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
-  options?: { worktreeRoot?: string; mode?: 'reaper' | 'agent-completion' },
+  options?: {
+    worktreeRoot?: string;
+    mode?: 'reaper' | 'agent-completion';
+    sourceRepoPath?: string;
+  },
 ): Promise<boolean> {
   const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
@@ -809,7 +813,12 @@ export async function worktreeHasWork(
   if (await worktreeHasPopulatedGitlink(worktreePath)) return true;
   if (options?.mode === 'agent-completion') {
     // The parent's custom root can contain ordinary files in this checkout.
-    return hasWorktreeStatusChanges(worktreePath, options.mode);
+    return hasWorktreeStatusChanges(
+      worktreePath,
+      options.mode,
+      undefined,
+      options.sourceRepoPath,
+    );
   }
   // With a recorded carried overlay, exempt exactly those paths whose
   // current state still matches the carry-time identity, so a checkout
@@ -5879,6 +5888,7 @@ export class GitWorktreeService {
   hasAgentWorktreeChanges(worktreePath: string): Promise<boolean> {
     return worktreeHasWork(worktreePath, undefined, {
       mode: 'agent-completion',
+      sourceRepoPath: this.sourceRepoPath,
     });
   }
 

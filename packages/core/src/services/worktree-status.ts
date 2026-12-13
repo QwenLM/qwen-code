@@ -63,6 +63,7 @@ const disposableDirs = [
 async function matchesBuildIgnoreRules(
   worktreePath: string,
   entries: string[],
+  agentCompletion: boolean,
 ): Promise<boolean> {
   const check = execFileAsync(
     'git',
@@ -76,7 +77,7 @@ async function matchesBuildIgnoreRules(
     ],
     {
       cwd: worktreePath,
-      env: agentWorktreeGitEnv(),
+      env: agentCompletion ? agentWorktreeGitEnv() : gitEnv(),
       timeout: 30_000,
       maxBuffer: 64 * 1024 * 1024,
     },
@@ -92,17 +93,24 @@ async function matchesBuildIgnoreRules(
     const pattern = fields[i * 4 + 2];
     if (fields[i * 4 + 3] !== entry || pattern.startsWith('!')) return false;
     const rule = pattern.startsWith('/') ? pattern : `/${pattern}`;
-    // A package-local .gitignore can have the same pattern, and Git can
-    // collapse a whole directory (dist/app.js/) under a file glob.
-    if (
-      rule === '/dist/*.js' ||
-      rule === '/dist/*.ts' ||
-      rule === '/coverage/*.json'
-    ) {
-      return (
-        !entry.endsWith('/') &&
-        path.posix.dirname(entry) === `.${path.posix.dirname(rule)}`
-      );
+    // Git has already matched the path relative to the rule's source.
+    // Accept build globs at package roots and below **, but never a
+    // directory like dist/app.js/ or a report selected by coverage/*.csv.
+    if (!entry.endsWith('/')) {
+      const dir = path.posix.dirname(rule).replace(/(?:\/\*\*)+$/, '');
+      const glob = path.posix.basename(rule);
+      if (dir.endsWith('/dist') && ['*.js', '*.ts', '*.map'].includes(glob)) {
+        return true;
+      }
+      if (dir.endsWith('/coverage') && glob === '*.json') return true;
+      // Only the stale sweep has a documented exception for dist archives.
+      if (
+        !agentCompletion &&
+        pattern === '*.zip' &&
+        path.posix.dirname(entry) === './dist'
+      ) {
+        return true;
+      }
     }
     // Strip only whole wildcard components. A rule like coverage/*.csv
     // selects reports, even when the directory also holds build output.
@@ -128,6 +136,7 @@ export async function hasWorktreeStatusChanges(
   worktreePath: string,
   mode: 'agent-completion' | 'reaper',
   worktreeRoot?: string,
+  sourceRepoPath?: string,
 ): Promise<boolean> {
   try {
     await fs.access(path.join(worktreePath, '.git'));
@@ -165,15 +174,17 @@ export async function hasWorktreeStatusChanges(
     for (const line of stdout.split(agentCompletion ? '\0' : '\n')) {
       if (line.length === 0) continue;
       const entry = line.slice(3);
+      if (!agentCompletion && entry.startsWith('"')) return true;
       const status = line.slice(0, 2);
       const sessionMarker =
         (status === '!!' || status === '??') &&
         (entry === WORKTREE_SESSION_FILE ||
           WORKTREE_SESSION_TMP_PATTERN.test(entry));
       if (agentCompletion) {
-        // A fresh agent's untracked output can itself be a symlink.
-        if (status !== '!!' && !sessionMarker) return true;
+        if (status === '??' && !sessionMarker && !sourceRepoPath) return true;
         agentWaivers++;
+      }
+      if (status === '!!') {
         // Check contents in bulk, before any per-file filesystem probes.
         const relative = `/${entry.replace(/\/$/, '')}`;
         if (disposableDirs.some((dir) => relative.includes(`${dir}/`))) {
@@ -198,7 +209,12 @@ export async function hasWorktreeStatusChanges(
         waived = 'disposable-output';
       } else if (
         (status === '!!' || status === '??') &&
-        (await isSymlinkEntry(worktreePath, entry, agentCompletion))
+        (await isSymlinkEntry(
+          worktreePath,
+          entry,
+          agentCompletion,
+          status === '??' ? sourceRepoPath : undefined,
+        ))
       ) {
         waived = 'symlink';
       }
@@ -215,9 +231,20 @@ export async function hasWorktreeStatusChanges(
     }
     if (
       buildCandidates.length &&
-      !(await matchesBuildIgnoreRules(worktreePath, buildCandidates))
+      !(await matchesBuildIgnoreRules(
+        worktreePath,
+        buildCandidates,
+        agentCompletion,
+      ))
     ) {
       return true;
+    }
+    if (!agentCompletion) {
+      for (const candidate of buildCandidates) {
+        debugLogger.debug(
+          `worktreeHasWork: waiving !! ${candidate.slice(2)} (disposable-output) at ${worktreePath}`,
+        );
+      }
     }
     if (agentWaivers) {
       debugLogger.debug(
@@ -245,31 +272,44 @@ export async function hasWorktreeStatusChanges(
  * because `git worktree add` does not create it, and nothing writes an
  * exclude rule for linked paths, so git collapses the whole subtree to a
  * single `?? tools/` or `!! tools/` entry that never names the link.
- * For ignored output at agent completion, follow intermediate directories
+ * At agent completion, follow intermediate directories
  * created for deeper links (`vendor/deps/shared`). The reaper checks only
  * immediate children. Empty directories and read errors always count as work.
  *
- * Quoted (special-character) paths are not resolved and count as work.
+ * An untracked link can itself be an agent deliverable. At completion,
+ * require it to point back to the corresponding path in the source repo.
  */
 export async function isSymlinkEntry(
   worktreePath: string,
   entry: string,
   recursive = false,
+  sourceRepoPath?: string,
 ): Promise<boolean> {
   if (entry.startsWith('"')) return false;
   const absolute = path.join(worktreePath, entry.replace(/\/$/, ''));
   try {
     const stats = await fs.lstat(absolute);
-    if (stats.isSymbolicLink()) return true;
+    if (stats.isSymbolicLink()) {
+      if (!sourceRepoPath) return true;
+      return (
+        (await fs.realpath(absolute)) ===
+        (await fs.realpath(path.join(sourceRepoPath, entry)))
+      );
+    }
     if (!stats.isDirectory()) return false;
     const children = await fs.readdir(absolute, { withFileTypes: true });
     for (const child of children) {
       if (child.name.includes('\uFFFD')) return false;
-      if (child.isSymbolicLink()) continue;
+      if (child.isSymbolicLink() && !sourceRepoPath) continue;
       if (
         !recursive ||
-        !child.isDirectory() ||
-        !(await isSymlinkEntry(absolute, child.name, true))
+        (!child.isDirectory() && !child.isSymbolicLink()) ||
+        !(await isSymlinkEntry(
+          absolute,
+          child.name,
+          true,
+          sourceRepoPath && path.join(sourceRepoPath, entry),
+        ))
       ) {
         return false;
       }
