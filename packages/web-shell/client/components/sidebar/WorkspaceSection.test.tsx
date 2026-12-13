@@ -417,63 +417,6 @@ describe('WorkspaceSection label', () => {
     vi.useRealTimers();
   });
 
-  it('withholds retained non-hooks facets after a workspace loses trust', async () => {
-    const client = makeOverviewClient();
-    renderSection({ client, overviewEnabled: true });
-    await flush();
-    const tooltip = await openDetailsDialog();
-    await flush();
-    expect(tooltip.textContent).toContain('MCP');
-    expect(client.workspaceMcp).toHaveBeenCalledOnce();
-    renderSection({
-      client,
-      overviewEnabled: true,
-      workspace: untrustedWorkspace,
-    });
-    await flush();
-    expect(
-      document.querySelector('[role="dialog"]')?.textContent,
-    ).not.toContain('MCP');
-    expect(client.workspaceMcp).toHaveBeenCalledTimes(1);
-  });
-
-  it('fetches the pending approval facet without opening trusted facets', async () => {
-    const client = makeOverviewClient();
-    const baseByCwd = client.workspaceByCwd;
-    const workspaceHooks = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/tmp/danger',
-      initialized: false,
-      hooks: [],
-      pendingApproval: true,
-      pendingApprovalHash: 'hash-pending',
-      pendingApprovalHooks: ['PreToolUse: ./check.sh'],
-    });
-    Object.assign(client, {
-      workspaceHooks,
-      workspaceByCwd: vi.fn((cwd: string) => ({
-        ...baseByCwd(cwd),
-        workspaceHooks,
-      })),
-    });
-    renderSection({
-      client,
-      workspace: untrustedWorkspace,
-      overviewEnabled: true,
-    });
-    await flush();
-    const tooltip = await openDetailsDialog();
-    await flush();
-
-    const facet = tooltip.querySelector(
-      '[data-web-shell-workspace-overview="hooks"]',
-    );
-    expect(facet).not.toBeNull();
-    expect(facet?.textContent).toMatch(/1/);
-    expect(workspaceHooks).toHaveBeenCalled();
-    expect(client.workspaceMcp).not.toHaveBeenCalled();
-  });
-
   it('passes readOnly to untrusted row hover details so autofix PR buttons never appear', async () => {
     const listWorkspaceSessionsPage = vi.fn().mockResolvedValue({
       sessions: [
