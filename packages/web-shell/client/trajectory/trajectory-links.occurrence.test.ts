@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { chatTarget, trajectoryTarget } from './trajectory-links';
 import type { TrajectoryRow } from './types';
 import type { DaemonMessage } from '../adapters/messageTypes';
+import { mergeCompactToolGroups } from '../components/messages/compactToolGroups';
+import { summaryRunId } from '../components/summaryRunId';
 
 const T = 1_000;
 
@@ -43,7 +45,9 @@ function toolMessage(
     id,
     role: 'tool_group',
     sourceRecordIds: records,
-    tools: [{ callId, name: 'read_file', status: 'completed' }],
+    tools: [
+      { callId, name: 'read_file', toolName: 'read_file', status: 'completed' },
+    ],
   } as unknown as DaemonMessage;
 }
 
@@ -86,5 +90,17 @@ describe('repeated call ids across windows', () => {
       toolRow('b', 'call_1', ['rec-b']),
     ];
     expect(trajectoryTarget(rows, { callId: 'call_1' })).toBeUndefined();
+  });
+
+  it('resolves a repeated call id folded into one compact group to that group', () => {
+    const merged = mergeCompactToolGroups(
+      [toolMessage('g-1', 'call_1', ['rec-a']), toolMessage('g-2', 'call_1', ['rec-b'])],
+      null,
+    );
+    expect(merged).toHaveLength(1);
+    expect(chatTarget(merged, toolRow('occ-a', 'call_1', ['rec-a']))).toEqual({
+      id: summaryRunId('g-1'),
+      callId: 'call_1',
+    });
   });
 });

@@ -80,7 +80,13 @@ export function chatTarget(
       )
         message.tools.forEach((tool) => visit(tool, message.id));
     }
-    return matches.length === 1 ? { id: matches[0]!, callId } : undefined;
+    // A folded compact group can carry the same call id twice (a retry or
+    // parallel reuse inside one run); the group is a single scroll
+    // destination, so count distinct messages rather than tool hits.
+    const destinations = [...new Set(matches)];
+    return destinations.length === 1
+      ? { id: destinations[0]!, callId }
+      : undefined;
   }
   if (row.kind !== 'user' && row.kind !== 'message') return;
   const role =
