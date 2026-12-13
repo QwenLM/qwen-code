@@ -13,6 +13,7 @@ import {
   DISABLE_ALL_HOOKS_SETTING,
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
+import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -2833,23 +2834,7 @@ const SETTINGS_SCHEMA = {
       'the model.',
     showInDialog: false,
     properties: {
-      disabledLevels: {
-        type: 'array',
-        label: 'Disabled Skill Levels',
-        category: 'Advanced',
-        requiresRestart: true,
-        default: undefined as string[] | undefined,
-        description:
-          'Skill discovery levels to skip entirely. Supported levels are ' +
-          'project, user, extension, and bundled. UNION-merged across settings ' +
-          'scopes.',
-        showInDialog: false,
-        mergeStrategy: MergeStrategy.UNION,
-        items: {
-          type: 'string',
-          enum: ['project', 'user', 'extension', 'bundled'],
-        },
-      },
+      ...SKILL_SETTINGS_PROPERTIES,
       disabled: {
         type: 'array',
         label: 'Disabled Skills',
@@ -3330,7 +3315,7 @@ const SETTINGS_SCHEMA = {
             requiresRestart: true,
             default: 0,
             description:
-              'Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback; and daemon ACP late registration, which explicitly reveals and pins create_sub_session.',
+              'Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback. Daemon ACP late registration leaves sub-session tools deferred.',
             showInDialog: true,
             // A percentage of the context window: values above 100 would set a
             // budget larger than the window and unconditionally preload every

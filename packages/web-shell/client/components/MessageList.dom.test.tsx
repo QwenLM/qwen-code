@@ -4730,8 +4730,10 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(execution.textContent).toBe('1 file read');
     expect(execution.parentElement!.textContent).not.toContain('1 tool call');
     expect(execution.parentElement!.title).toContain('1 tool call');
-    expect(text).toContain('Processed');
-    expect(text).toContain('13s');
+    expect(execution.parentElement!.title).toContain('13s');
+    expect(toggleRow(c, 'u1').firstElementChild).toBe(queryToggle(c, 'u1'));
+    expect(text).not.toContain('Processed');
+    expect(text).toContain('1 file read · 13s · ↑3.1k');
     expect(text).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
     expect(text).not.toContain('1 tool call');
     expect(text).toContain('1 thought');
