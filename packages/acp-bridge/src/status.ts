@@ -358,6 +358,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
    * `first-turn` mode, which waits for the sub-session's first turn to finish).
    */
   createSubSession: 'qwen/control/create-sub-session',
+  querySubSessions: 'qwen/control/query-sub-sessions',
+  cancelSubSessionQuery: 'qwen/control/cancel-sub-session-query',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',
   liveCaptureScreenContext: 'qwen/control/live/capture-screen-context',
