@@ -2897,7 +2897,7 @@ describe('StandaloneSessionService', () => {
     });
   });
 
-  it('merges persisted PR bindings with live bindings by PR number', async () => {
+  it('keeps a persisted same-number sibling alongside live bindings and single rebinds', async () => {
     const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'standalone-prs-'));
     const sidecar = path.join(temp, `${sessionId}.pr.json`);
     await writeSessionPrs(sidecar, [
@@ -2905,6 +2905,11 @@ describe('StandaloneSessionService', () => {
         number: 7,
         url: 'https://example.com/persisted-only',
         createdAt: '2026-08-24T00:00:00.000Z',
+      },
+      {
+        number: 7,
+        url: 'https://example.com/other-repo',
+        createdAt: '2026-08-24T00:00:30.000Z',
       },
       {
         number: 8,
@@ -2946,6 +2951,7 @@ describe('StandaloneSessionService', () => {
       clientCount: 1,
       hasActivePrompt: false,
       prs: [
+        { number: 7, url: 'https://example.com/other-repo/' },
         { number: 8, url: 'https://example.com/live-current' },
         { number: 9, url: 'https://example.com/live-only' },
       ],
@@ -2955,6 +2961,7 @@ describe('StandaloneSessionService', () => {
       await expect(harness.service.get(sessionId)).resolves.toMatchObject({
         prs: [
           { number: 7, url: 'https://example.com/persisted-only' },
+          { number: 7, url: 'https://example.com/other-repo/' },
           { number: 8, url: 'https://example.com/live-current' },
           { number: 9, url: 'https://example.com/live-only' },
         ],

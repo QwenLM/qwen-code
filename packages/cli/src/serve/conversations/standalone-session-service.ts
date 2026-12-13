@@ -101,6 +101,10 @@ import {
 } from '../server/session-list-etag.js';
 import { runWithConcurrency } from '../concurrency.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
+import {
+  indexSessionPrs,
+  unmatchedSessionPrs,
+} from '../server/session-pr-merge.js';
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import {
   createWorkspaceRuntimeSessionService,
@@ -658,13 +662,10 @@ function mergeLiveStandaloneSummary(
     isArchived: false,
   };
   if (persisted.prs || live.prs) {
-    const livePrs = live.prs ?? [];
+    const livePrs = indexSessionPrs(live.prs);
     merged.prs = [
-      ...(persisted.prs ?? []).filter(
-        (persistedPr) =>
-          !livePrs.some((livePr) => livePr.number === persistedPr.number),
-      ),
-      ...livePrs,
+      ...unmatchedSessionPrs(indexSessionPrs(persisted.prs), livePrs),
+      ...livePrs.byKey.values(),
     ];
   }
   return merged;
