@@ -89,6 +89,7 @@ import {
   MessagesSquareIcon,
   SearchIcon,
   SquarePenIcon,
+  MenuIcon,
 } from 'lucide-react';
 import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
 import { hasActiveDiskAlert, SidebarHealthStrips } from './SidebarHealthStrips';
@@ -213,7 +214,11 @@ import {
 } from '../../sidebar-core/sidebarWidth';
 import { useSidebarResize } from '../../sidebar-core/useSidebarResize';
 import { SidebarShell } from '../../sidebar-core/SidebarShell';
-import { SidebarRail, SidebarPrimaryNav } from '../../sidebar-core/SidebarRail';
+import {
+  SidebarRail,
+  SidebarPrimaryNav,
+  SidebarNavigationSheet,
+} from '../../sidebar-core/SidebarRail';
 import { SidebarFooter } from '../../sidebar-core/SidebarFooter';
 import { SidebarHeader } from '../../sidebar-core/SidebarHeader';
 import { SidebarCollapseButton } from '../../sidebar-core/SidebarCollapseButton';
@@ -1520,16 +1525,6 @@ export function WebShellSidebar({
     containerWidth,
     narrowViewport,
   );
-  const isNarrowSidebar = isNarrowSidebarColumn({
-    containerWidth,
-    viewportWidth,
-    mobileOpen: Boolean(mobileOpen),
-    railLayout,
-    railWidth: SIDEBAR_RAIL_WIDTH,
-    drawerMinWidth: SIDEBAR_MIN_WIDTH + (railLayout ? SIDEBAR_RAIL_WIDTH : 0),
-    drawerMaxWidth: getSidebarMaxWidth(),
-    narrowViewport,
-  });
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
@@ -1614,6 +1609,22 @@ export function WebShellSidebar({
   const liveView =
     liveNavigationEnabled && activePage === 'live' && !homePreviewOpen;
   const sectionView = channelView || liveView;
+  const phoneNav =
+    railLayout &&
+    Boolean(mobileOpen) &&
+    (sectionView || shouldRenderBrand) &&
+    (containerWidth ?? viewportWidth) <= 480;
+  useEffect(() => setMoreOpen(false), [phoneNav]);
+  const isNarrowSidebar = isNarrowSidebarColumn({
+    containerWidth,
+    viewportWidth,
+    mobileOpen: Boolean(mobileOpen),
+    railLayout: railLayout && !phoneNav,
+    railWidth: SIDEBAR_RAIL_WIDTH,
+    drawerMinWidth: SIDEBAR_MIN_WIDTH + (railLayout ? SIDEBAR_RAIL_WIDTH : 0),
+    drawerMaxWidth: getSidebarMaxWidth(),
+    narrowViewport,
+  });
   const homeHidden =
     railLayout &&
     (collapsed || (activePage !== 'home' && !sectionView)) &&
@@ -9279,6 +9290,38 @@ export function WebShellSidebar({
     };
   })();
 
+  const statusBadge = collapsedSessionStatus ? (
+    <span
+      className={cx(
+        styles.collapsedSessionStatusDot,
+        collapsedSessionStatus === 'approval' &&
+          styles.collapsedSessionStatusApproval,
+        collapsedSessionStatus === 'question' &&
+          styles.collapsedSessionStatusQuestion,
+      )}
+      data-web-shell-collapsed-session-status={collapsedSessionStatus}
+    />
+  ) : undefined;
+  const Navigation = phoneNav ? SidebarNavigationSheet : SidebarRail;
+  const navigationTrigger = phoneNav && (
+    <button
+      ref={homeTriggerRef}
+      type="button"
+      className={styles.navigationTrigger}
+      data-web-shell-navigation-trigger
+      aria-label={
+        collapsedSessionStatusLabel
+          ? `${t('sidebar.navigation')}: ${collapsedSessionStatusLabel}`
+          : t('sidebar.navigation')
+      }
+      aria-haspopup="dialog"
+      aria-expanded={moreOpen}
+      onClick={() => setMoreOpen(true)}
+    >
+      <MenuIcon size={20} />
+      {statusBadge}
+    </button>
+  );
   const sidebarTree = (
     <>
       {searchOpen && searchEnabled && (
@@ -9770,7 +9813,7 @@ export function WebShellSidebar({
           </DialogShell>
         )}
         {railLayout && (
-          <SidebarRail
+          <Navigation
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
             settingsActive={activePage === 'settings'}
@@ -9779,20 +9822,7 @@ export function WebShellSidebar({
               active: activePage === 'home',
               expanded: !homeHidden || homePreviewOpen,
               previewAvailable: homePreviewAvailable,
-              badge: collapsedSessionStatus ? (
-                <span
-                  className={cx(
-                    styles.collapsedSessionStatusDot,
-                    collapsedSessionStatus === 'approval' &&
-                      styles.collapsedSessionStatusApproval,
-                    collapsedSessionStatus === 'question' &&
-                      styles.collapsedSessionStatusQuestion,
-                  )}
-                  data-web-shell-collapsed-session-status={
-                    collapsedSessionStatus
-                  }
-                />
-              ) : undefined,
+              badge: statusBadge,
               triggerRef: homeTriggerRef,
               onClick: () => openNavigation(onOpenHome, true),
               onPointerEnter: (event) => {
@@ -9867,6 +9897,7 @@ export function WebShellSidebar({
           {sectionView && (
             <>
               <div className={styles.sectionHeader}>
+                {navigationTrigger}
                 {t(liveView ? 'sidebar.live' : 'sidebar.channels')}
                 {channelView && searchEnabled && shouldRenderBrand && (
                   <div className={styles.topRowActions}>
@@ -9887,6 +9918,7 @@ export function WebShellSidebar({
             )}
           {!sectionView && shouldRenderBrand && (
             <SidebarHeader
+              leading={navigationTrigger}
               brandingRender={branding?.render}
               theme={theme}
               showBrandName={!collapsed || mobileOpen || homePreviewOpen}

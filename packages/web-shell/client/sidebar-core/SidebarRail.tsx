@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type Ref,
 } from 'react';
-import { EllipsisIcon, HouseIcon, SettingsIcon } from 'lucide-react';
+import { EllipsisIcon, HouseIcon, SettingsIcon, XIcon } from 'lucide-react';
 import {
   Popover,
   PopoverAnchor,
@@ -24,6 +24,12 @@ import { shouldShowRailNavigationHint } from '../components/sidebar/mobile-sideb
 import { useI18n } from '../i18n';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
 import type { SidebarNavEntry } from './contract';
+import {
+  Drawer,
+  DrawerContent,
+  DrawerPortal,
+  DrawerTitle,
+} from '../components/ui/drawer';
 
 export interface SidebarPrimaryNavProps {
   entries: readonly SidebarNavEntry[];
@@ -102,6 +108,117 @@ export interface SidebarRailProps {
   /** Host controls rendered inside the More popover (portal sources). */
   moreExtras?: ReactNode;
   collapseControl?: ReactNode;
+}
+
+function keepPanelOpen(event: CustomEvent<{ originalEvent: Event }>) {
+  const target = event.detail.originalEvent.composedPath()[0] ?? event.target;
+  if (
+    target instanceof Element &&
+    target.closest(
+      '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
+    )
+  )
+    event.preventDefault();
+}
+
+function NavigationItems({ entries }: { entries: readonly SidebarNavEntry[] }) {
+  return entries.map((entry) => (
+    <button
+      key={entry.key}
+      className={styles.footerButton}
+      type="button"
+      data-testid={entry.testId}
+      data-web-shell-sidebar-custom-item={entry.customId}
+      aria-label={entry.label}
+      aria-current={entry.active ? 'page' : undefined}
+      disabled={entry.disabled}
+      onClick={entry.onClick}
+    >
+      <span className={styles.navIcon}>{entry.icon}</span>
+      <span className={styles.footerButtonLabel}>{entry.label}</span>
+      {entry.trailingBadge}
+    </button>
+  ));
+}
+
+export function SidebarNavigationSheet({
+  entries,
+  home,
+  settingsActive,
+  settingsVisible,
+  onSettingsClick,
+  moreOpen,
+  onMoreOpenChange,
+  hasBaseMoreContent,
+  moreContent,
+  moreExtras,
+  overloadInRail,
+  diskInRail,
+  healthStrips,
+  collapseControl,
+}: SidebarRailProps) {
+  const { t } = useI18n();
+  const items: SidebarNavEntry[] = [
+    {
+      key: 'home',
+      label: t('sidebar.home'),
+      icon: <HouseIcon size={18} />,
+      active: home.active,
+      onClick: home.onClick,
+    },
+    ...entries,
+  ];
+  if (settingsVisible) {
+    items.push({
+      key: 'settings',
+      label: t('sidebar.settings'),
+      icon: <SettingsIcon size={18} />,
+      active: settingsActive,
+      onClick: onSettingsClick,
+    });
+  }
+  return (
+    <>
+      <Drawer open={moreOpen} onOpenChange={onMoreOpenChange} modal={false}>
+        <DrawerPortal>
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+1)] bg-black/20"
+          />
+        </DrawerPortal>
+        <DrawerContent
+          aria-describedby={undefined}
+          data-web-shell-sidebar-more
+          className="z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] px-3 pb-[max(1rem,env(safe-area-inset-bottom))]"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (typeof home.triggerRef === 'object')
+              home.triggerRef?.current?.focus({ preventScroll: true });
+          }}
+          onInteractOutside={keepPanelOpen}
+        >
+          <div className="flex items-center justify-between ps-2">
+            <DrawerTitle>{t('sidebar.navigation')}</DrawerTitle>
+            <button
+              type="button"
+              className="grid size-11 place-items-center"
+              aria-label={t('common.close')}
+              onClick={() => onMoreOpenChange(false)}
+            >
+              <XIcon size={18} />
+            </button>
+          </div>
+          <nav className={`${styles.moreMenu} ${styles.navigationSheet}`}>
+            {(overloadInRail || diskInRail) && healthStrips}
+            <NavigationItems entries={items} />
+            {hasBaseMoreContent && moreContent}
+            {collapseControl}
+          </nav>
+        </DrawerContent>
+      </Drawer>
+      {moreExtras}
+    </>
+  );
 }
 
 const RAIL_ITEM_HEIGHT = 40;
@@ -373,43 +490,14 @@ export function SidebarRail({
                   className={styles.moreMenu}
                   aria-label={t('sidebar.more')}
                   data-web-shell-sidebar-more
-                  onInteractOutside={(event) => {
-                    const target =
-                      event.detail.originalEvent.composedPath()[0] ??
-                      event.target;
-                    if (
-                      target instanceof Element &&
-                      target.closest(
-                        '[data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual]',
-                      )
-                    )
-                      event.preventDefault();
-                  }}
+                  onInteractOutside={keepPanelOpen}
                 >
                   {overflowRailNavEntries.length > 0 && (
                     <div
                       className={styles.moreOverflowNav}
                       data-web-shell-rail-overflow-nav
                     >
-                      {overflowRailNavEntries.map((entry) => (
-                        <button
-                          key={entry.key}
-                          className={styles.footerButton}
-                          type="button"
-                          data-testid={entry.testId}
-                          data-web-shell-sidebar-custom-item={entry.customId}
-                          aria-label={entry.label}
-                          aria-current={entry.active ? 'page' : undefined}
-                          disabled={entry.disabled}
-                          onClick={entry.onClick}
-                        >
-                          <span className={styles.navIcon}>{entry.icon}</span>
-                          <span className={styles.footerButtonLabel}>
-                            {entry.label}
-                          </span>
-                          {entry.trailingBadge}
-                        </button>
-                      ))}
+                      <NavigationItems entries={overflowRailNavEntries} />
                     </div>
                   )}
                   {overflowRailNavEntries.length > 0 && hasBaseMoreContent && (
