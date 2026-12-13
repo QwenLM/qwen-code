@@ -1219,6 +1219,67 @@ test.describe('enhanced table fullscreen', () => {
     });
   }
 
+  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      markdown:
+        '## Fullscreen table acceptance\n\n| 这是一个用于展示自适应列宽冻结行为的超长中文表头 | 状态 | 编号 |\n| --- | --- | --- |\n| Alpha | Done | 001 |\n| Beta | Pending | 002 |',
+    });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    await page.getByRole('button', { name: 'Table density' }).click();
+    await page.getByRole('menuitemradio', { name: 'Comfortable' }).click();
+    const table = page.getByRole('table');
+    const first = table.locator('thead th').nth(1);
+    await first.click({ button: 'right' });
+    await page
+      .getByRole('menuitem', { name: 'Freeze first column', exact: true })
+      .click();
+    const scroller = table.locator('..');
+    await scroller.evaluate((el) => {
+      el.style.width = '320px';
+      el.scrollLeft = el.scrollWidth;
+    });
+    expect(await scroller.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await expect(first).toHaveCSS('position', 'sticky');
+    const pane = (await scroller.boundingBox())!;
+    expect((await first.boundingBox())!.x - pane.x).toBeCloseTo(40, 0);
+    const last = table.locator('td[data-column-index="2"]').first();
+    const box = (await last.boundingBox())!;
+    await page.mouse.click(pane.x + pane.width - 32, box.y + box.height / 2);
+    await expect(last).toHaveClass(/selectedCell/);
+    await scroller.evaluate((el) => {
+      el.style.width = '800px';
+    });
+    const width = async () => Math.round((await first.boundingBox())!.width);
+    await expect.poll(width).toBeGreaterThan(320);
+    const handle = first.getByRole('separator');
+    const manual = (await width()) - 16;
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(manual);
+    const resize = (px: number) =>
+      scroller.evaluate((el, value) => {
+        el.style.width = `${value}px`;
+      }, px);
+    await resize(320);
+    await expect(handle).toHaveAttribute('aria-valuemax', '200');
+    await handle.press('ArrowRight');
+    await resize(800);
+    await expect.poll(width).toBe(manual);
+    await resize(320);
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(184);
+    const grip = (await handle.boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      grip.x + grip.width / 2 - 24,
+      grip.y + grip.height / 2,
+    );
+    await page.mouse.up();
+    await expect.poll(width).toBe(160);
+  });
+
   for (const freeze of [false, true]) {
     test(`extends selection through the left action gutter while scrolling, frozen=${freeze}`, async ({
       page,

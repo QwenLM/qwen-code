@@ -483,13 +483,21 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     const before = await widths();
     expect(before).toHaveLength(4);
     expect(Math.min(...before)).toBeGreaterThan(0);
+    const token = 'extended'.repeat(60);
     await daemon.sendEvent(
-      assistantTextEvent(
-        `\n| PR 3 | new | branch | ${'extended '.repeat(60)} |`,
-        { id: 3, sessionId: scenario.sessionId },
-      ),
+      assistantTextEvent(`\n| PR 3 | new | branch | ${token} |`, {
+        id: 3,
+        sessionId: scenario.sessionId,
+      }),
     );
     await expect(streamingTable.locator('tbody tr')).toHaveCount(3);
+    const cell = streamingTable.locator('tbody tr:last-child td:last-child');
+    await expect(cell).toHaveText(token);
+    await expect(cell).toHaveCSS('overflow-wrap', 'anywhere');
+    const overflow = await cell.evaluate(
+      (el) => el.scrollWidth - el.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(1);
     expect(await widths()).toEqual(before);
     await daemon.sendEvent(
       turnCompleteEvent('prompt-table-mobile', {

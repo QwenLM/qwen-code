@@ -191,6 +191,7 @@ interface ColumnResizeState {
   columnIndex: number;
   startX: number;
   startWidth: number;
+  maxWidth: number;
 }
 
 interface CellDialogState {
@@ -261,10 +262,16 @@ function autoScrollStep(distanceIntoEdge: number): number {
   );
 }
 
-function clampColumnWidth(start: number, delta: number): number {
+const FROZEN_RESERVED_WIDTH = ACTION_COLUMN_WIDTH + MIN_COLUMN_WIDTH;
+
+function clampColumnWidth(
+  start: number,
+  delta: number,
+  maxWidth: number,
+): number {
   // Flex allocation can exceed the manual limit. Never shrink on a grow input.
   return Math.min(
-    Math.max(MAX_COLUMN_WIDTH, start),
+    Math.max(maxWidth, start),
     Math.max(MIN_COLUMN_WIDTH, start + delta),
   );
 }
@@ -2939,7 +2946,11 @@ export function EnhancedTable({
       // A double-click on the same handle carries a pixel or two of drift;
       // committing it would freeze a flexible column and flip the auto-fit
       // toggle into its reset branch before `dblclick` fires.
-      const nextWidth = clampColumnWidth(resizingColumn.startWidth, deltaX);
+      const nextWidth = clampColumnWidth(
+        resizingColumn.startWidth,
+        deltaX,
+        resizingColumn.maxWidth,
+      );
       if (
         !dragStarted &&
         (Math.abs(deltaX) <= COLUMN_RESIZE_DRAG_SLOP_PX ||
@@ -3256,9 +3267,21 @@ export function EnhancedTable({
   // Called only for orderedVisibleColumnIndexes, which is the same list handed
   // to buildAdaptiveFlexibleWidths: every column is either manually sized or
   // present in the adaptive map, so no third fallback is reachable.
-  const columnGroupStyle = (columnIndex: number): CSSProperties => ({
-    width: columnWidths[columnIndex] ?? adaptiveFlexibleWidths[columnIndex],
-  });
+  const cappedColumn =
+    orderedVisibleColumnIndexes.length > 1 ? frozenColumnIndex : undefined;
+  const columnGroupStyle = (columnIndex: number): CSSProperties => {
+    const width =
+      columnWidths[columnIndex] ?? adaptiveFlexibleWidths[columnIndex];
+    if (columnIndex !== cappedColumn) {
+      return { width };
+    }
+    // Leave room to interact with the scrolling columns without overwriting
+    // the preferred width when the pane shrinks.
+    const preferred = typeof width === 'number' ? `${width}px` : width;
+    return {
+      width: `min(${preferred}, max(${MIN_COLUMN_WIDTH}px, 100cqw - ${FROZEN_RESERVED_WIDTH}px))`,
+    };
+  };
 
   useLayoutEffect(() => {
     if (!freezeFirstColumn || frozenColumnIndex === undefined) {
@@ -3298,6 +3321,12 @@ export function EnhancedTable({
     shell,
   ]);
 
+  const frozenResizeLimit = (pane: number) =>
+    Math.min(
+      MAX_COLUMN_WIDTH,
+      Math.max(MIN_COLUMN_WIDTH, pane - FROZEN_RESERVED_WIDTH),
+    );
+
   useLayoutEffect(() => {
     const scroller = containerRef.current;
     if (!scroller || typeof ResizeObserver === 'undefined') return;
@@ -3305,20 +3334,57 @@ export function EnhancedTable({
     // untransformed border box for assistive technology, not the base estimate.
     const observer = new ResizeObserver((entries) => {
       for (const { target } of entries) {
-        const handle = target.querySelector('[role="separator"]');
-        const width = (target as HTMLTableCellElement).offsetWidth;
+        const header =
+          target === scroller
+            ? frozenHeaderCellRef.current
+            : (target as HTMLTableCellElement);
+        const handle = header?.querySelector('[role="separator"]');
+        const width = header?.offsetWidth;
         if (!handle || !width) continue;
         handle.setAttribute('aria-valuenow', String(width));
         handle.setAttribute(
           'aria-valuemax',
-          String(Math.max(MAX_COLUMN_WIDTH, width)),
+          String(
+            Math.max(
+              cappedColumn !== undefined &&
+                header === frozenHeaderCellRef.current
+                ? frozenResizeLimit(scroller.clientWidth)
+                : MAX_COLUMN_WIDTH,
+              width,
+            ),
+          ),
         );
       }
     });
+    if (cappedColumn !== undefined) observer.observe(scroller);
     for (const th of scroller.querySelectorAll('thead th[aria-sort]'))
       observer.observe(th);
     return () => observer.disconnect();
-  }, [shell, orderedVisibleColumnIndexes, adaptiveColumnMetrics, columnWidths]);
+  }, [
+    shell,
+    orderedVisibleColumnIndexes,
+    adaptiveColumnMetrics,
+    columnWidths,
+    cappedColumn,
+  ]);
+
+  const resizeBounds = (handle: HTMLButtonElement, columnIndex: number) => {
+    const rect = handle.closest('th')?.getBoundingClientRect();
+    const rendered =
+      rect &&
+      Math.round(getLogicalRectInlineSize(rect, isLandscapeRotatedRef.current));
+    const startWidth =
+      rendered ||
+      (columnWidths[columnIndex] ??
+        adaptiveColumnMetrics[columnIndex]?.baseWidth ??
+        DEFAULT_COLUMN_WIDTH);
+    const pane = containerRef.current?.clientWidth;
+    const maxWidth =
+      columnIndex === cappedColumn && pane
+        ? frozenResizeLimit(pane)
+        : MAX_COLUMN_WIDTH;
+    return { startWidth, maxWidth };
+  };
 
   const startColumnResize = (
     event: ReactMouseEvent<HTMLButtonElement>,
@@ -3326,19 +3392,10 @@ export function EnhancedTable({
   ) => {
     event.preventDefault();
     event.stopPropagation();
-    const headerCell = event.currentTarget.closest('th');
-    const headerRect = headerCell?.getBoundingClientRect();
-    const renderedWidth = headerRect
-      ? getLogicalRectInlineSize(headerRect, isLandscapeRotatedRef.current)
-      : undefined;
-    const defaultWidth =
-      adaptiveColumnMetrics[columnIndex]?.baseWidth ?? DEFAULT_COLUMN_WIDTH;
     setResizingColumn({
       columnIndex,
       startX: getLogicalInlinePos(event, isLandscapeRotatedRef.current),
-      startWidth:
-        columnWidths[columnIndex] ??
-        (renderedWidth ? Math.round(renderedWidth) : defaultWidth),
+      ...resizeBounds(event.currentTarget, columnIndex),
     });
   };
 
@@ -3376,19 +3433,13 @@ export function EnhancedTable({
 
     event.preventDefault();
     event.stopPropagation();
-    const headerCell = event.currentTarget.closest('th');
-    const headerRect = headerCell?.getBoundingClientRect();
-    const renderedWidth = headerRect
-      ? getLogicalRectInlineSize(headerRect, isLandscapeRotatedRef.current)
-      : undefined;
-    const defaultWidth =
-      adaptiveColumnMetrics[columnIndex]?.baseWidth ?? DEFAULT_COLUMN_WIDTH;
+    const { startWidth, maxWidth } = resizeBounds(
+      event.currentTarget,
+      columnIndex,
+    );
     setColumnWidths((current) => {
-      const width =
-        current[columnIndex] ??
-        (renderedWidth ? Math.round(renderedWidth) : defaultWidth);
-      const nextWidth = clampColumnWidth(width, delta);
-      return nextWidth === width
+      const nextWidth = clampColumnWidth(startWidth, delta, maxWidth);
+      return nextWidth === startWidth
         ? current
         : applyColumnWidth(current, columnIndex, nextWidth);
     });

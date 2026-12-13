@@ -70,7 +70,10 @@ describe('frozen table shadow direction', () => {
 describe('EnhancedMarkdownTable CSS contracts', () => {
   it('uses a 12px shell radius with matching 11px inner chrome corners and theme variables', () => {
     const shellRules = findRules(css, '.tableShell');
-    const shell = shellRules.find((decls) => decls.has('border-radius'))!;
+    expect(shellRules).toHaveLength(2);
+    const shell = shellRules.find((decls) =>
+      decls.has('--table-row-hover-bg'),
+    )!;
     expect(shell).toBeDefined();
     expect(shell.get('border-radius')).toBe('12px');
     expect(shell.get('--table-row-hover-bg')).toContain('color-mix');

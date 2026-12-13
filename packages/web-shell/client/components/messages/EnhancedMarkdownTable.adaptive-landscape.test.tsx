@@ -857,6 +857,9 @@ describe('mobile portrait fullscreen landscape stage', () => {
     });
     const cols = Array.from(dialog.querySelectorAll('col'));
     expect(cols[1]?.style.width).toBe('170px');
+    vi.mocked(sliceHeader.getBoundingClientRect).mockReturnValue(
+      rect(312, 40, 40, 170),
+    );
     act(() => {
       resizeHandle.dispatchEvent(
         new MouseEvent('mousedown', { bubbles: true, clientY: 210 }),
@@ -1769,7 +1772,12 @@ describe('CSS contracts for streaming table and landscape fullscreen', () => {
       readFileSync(resolve(__dirname, './Markdown.module.css'), 'utf8'),
     );
     let streamingLayout: string | undefined;
+    const wrapping = new Map<string, string>();
     markdownCss.walkRules((rule) => {
+      rule.walkDecls('overflow-wrap', (decl) => {
+        for (const selector of rule.selectors)
+          wrapping.set(selector, decl.value);
+      });
       if (rule.selectors.includes('.tableStreaming')) {
         rule.walkDecls('table-layout', (decl) => {
           streamingLayout = decl.value;
@@ -1777,6 +1785,10 @@ describe('CSS contracts for streaming table and landscape fullscreen', () => {
       }
     });
     expect(streamingLayout).toBe('fixed');
+    for (const tag of ['th', 'td']) {
+      expect(wrapping.get(`.tableStreaming ${tag}`)).toBe('anywhere');
+      expect(wrapping.has(`.table ${tag}`)).toBe(false);
+    }
 
     const enhancedCss = postcss.parse(
       readFileSync(
