@@ -292,12 +292,11 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     expect(reaperCtor.calls).toBe(1);
     expect(reaperCtor.instances).toHaveLength(1);
     expect(idleActiveCount).toBe(0);
-    // Secondary workspaces lazily construct skills/providers status providers:
-    // only primary (and server.ts's shared config status helpers) construct
-    // eagerly. Exact counts, not "< 6": a partial regression that activated 5
-    // of the 6 workspaces eagerly would stay under a length bound.
+    // Upstream now defers every workspace's skills provider until first use.
+    // The independent provider-status construction below keeps this probe
+    // non-vacuous; no eager skills construction is allowed at startup.
     expect(providersFactorySpy.mock.calls.length).toBe(1);
-    expect(skillsFactorySpy.mock.calls.length).toBe(3);
+    expect(skillsFactorySpy.mock.calls.length).toBe(0);
     // Same for the daemon-status provider: the secondary call site wraps the
     // factory in createLazyDaemonStatusProvider, so boot must not construct one
     // per secondary workspace.
@@ -385,6 +384,7 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       expect(closeResolved).toBe(true);
       expect(recoveryFinished).toBe(false);
       expect(() => observedAssertGenerationOpen?.()).toThrow();
+      expect(factory.mock.results[0]!.value.drainAll).toHaveBeenCalledOnce();
     } catch (err) {
       recoveryRelease.resolve();
       await handle.close().catch(() => {});

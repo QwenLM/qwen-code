@@ -1149,6 +1149,41 @@ export function canonicalGhRepoHost(hostToken: string): string {
   return host === 'www.github.com' ? 'github.com' : host;
 }
 
+const GITHUB_RATE_LIMIT_MESSAGE_RE =
+  /api rate limit(?:\s+already)?\s+exceeded|secondary rate limit|\bhttp 429\b|\b429 too many requests\b|abuse detection/i;
+
+/**
+ * Returns true when a GitHub CLI or GraphQL error message indicates a primary
+ * or secondary rate limit. Shared between batched core helpers and the daemon
+ * PR watch circuit breaker so both sides classify the same errors identically.
+ */
+export function isGitHubRateLimitMessage(message: string): boolean {
+  return GITHUB_RATE_LIMIT_MESSAGE_RE.test(message);
+}
+
+/**
+ * Run gh in `cwd` with the wrappers' shared conventions (the resolved binary,
+ * the scrubbed env, the buffer cap) and return the raw tracked outcome without
+ * discarding stdout on non-zero exits (needed for batched `gh api graphql`
+ * partial-error responses, where `gh` exits 1 while still printing JSON data).
+ */
+async function runGhRaw(
+  args: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  timeoutMs = GH_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<TrackedGhExecResult> {
+  const childEnv = ghEnv(env);
+  return execTrackedGhSubprocess(resolveGhBinary(childEnv, cwd), args, {
+    cwd,
+    timeout: timeoutMs,
+    maxBuffer: GH_MAX_BUFFER,
+    env: childEnv,
+    signal,
+  });
+}
+
 /**
  * Run gh in `cwd` with the wrappers' shared conventions (the resolved
  * binary, the scrubbed env, the buffer cap) and resolve its stdout. A
@@ -1164,17 +1199,12 @@ async function runGh(
   timeoutMs = GH_TIMEOUT_MS,
   signal?: AbortSignal,
 ): Promise<string> {
-  const childEnv = ghEnv(env);
-  const { error, stdout, stderr } = await execTrackedGhSubprocess(
-    resolveGhBinary(childEnv, cwd),
+  const { error, stdout, stderr } = await runGhRaw(
     args,
-    {
-      cwd,
-      timeout: timeoutMs,
-      maxBuffer: GH_MAX_BUFFER,
-      env: childEnv,
-      signal,
-    },
+    cwd,
+    env,
+    timeoutMs,
+    signal,
   );
   if (error) throw Object.assign(error, { stderr });
   return stdout;
@@ -1431,13 +1461,7 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string';
 }
 
-/** Exported for tests — the exec wrapper stays thin on purpose. */
-export function parseGhPrView(stdout: string): GitHubPullRequestView {
-  const parsed: unknown = JSON.parse(stdout);
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('unexpected gh output: expected a JSON object');
-  }
-  const entry = parsed as GhPrViewEntry;
+function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   if (typeof entry.url !== 'string' || entry.url === '') {
     throw new Error('unexpected gh output: missing url');
   }
@@ -1537,6 +1561,15 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
   const reviewDecision = mapReviewDecision(entry.reviewDecision);
   if (reviewDecision !== null) view.reviewDecision = reviewDecision;
   return view;
+}
+
+/** Exported for tests — the exec wrapper stays thin on purpose. */
+export function parseGhPrView(stdout: string): GitHubPullRequestView {
+  const parsed: unknown = JSON.parse(stdout);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('unexpected gh output: expected a JSON object');
+  }
+  return parseGhPrViewEntry(parsed as GhPrViewEntry);
 }
 
 /**
@@ -1690,6 +1723,472 @@ export async function fetchGitHubPullRequestView(
       message: ghErrorMessage(error, 'gh pr view'),
     };
   }
+}
+
+// ── Batched GraphQL PR observation ─────────────────────────
+
+/**
+ * Maximum number of PRs combined into one `gh api graphql` view query.
+ * Bounded at 20 (`20 * 100 = 2,000` context nodes << GitHub's 500k node cap)
+ * to prevent 502/504 timeouts on busy repositories.
+ */
+export const GITHUB_PR_VIEW_BATCH_SIZE = 20;
+
+/**
+ * Maximum number of open PRs combined into one `gh api graphql` comment
+ * activity query (`15 * ~441 = ~6,615` nodes << GitHub's 500k node cap).
+ */
+export const GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE = 15;
+
+const GITHUB_PR_VIEW_MAX_CONTEXT_PAGES = 10;
+const GH_BATCH_TIMEOUT_MS = 20_000;
+
+const GH_PR_VIEW_BATCH_ROLLUP_FIELDS = `nodes {
+  __typename
+  ... on StatusContext {
+    context
+    state
+    createdAt
+  }
+  ... on CheckRun {
+    name
+    checkSuite {
+      workflowRun {
+        workflow {
+          name
+        }
+      }
+    }
+    status
+    conclusion
+    startedAt
+    completedAt
+    detailsUrl
+  }
+}
+pageInfo {
+  hasNextPage
+  endCursor
+}`;
+
+const GH_PR_VIEW_BATCH_FRAGMENT = `fragment PrViewFields on PullRequest {
+  url
+  title
+  headRefOid
+  mergeable
+  mergeStateStatus
+  isDraft
+  reviewDecision
+  state
+  commits(last: 1) {
+    nodes {
+      commit {
+        oid
+        statusCheckRollup {
+          contexts(first: 100) {
+            ${GH_PR_VIEW_BATCH_ROLLUP_FIELDS}
+          }
+        }
+      }
+    }
+  }
+}`;
+
+const GH_PR_VIEW_PAGE_FRAGMENT = `fragment PrRollupContextPage on StatusCheckRollupContextConnection {
+  ${GH_PR_VIEW_BATCH_ROLLUP_FIELDS}
+}`;
+
+interface BatchOptions {
+  signal?: AbortSignal;
+  canStart?: () => boolean;
+}
+
+type BatchEnv = Readonly<Record<string, string | undefined>>;
+type ViewResult = FetchGitHubPullRequestViewResult;
+type CommentResult = FetchGitHubPullRequestCommentActivityResult;
+type BatchFailure = Exclude<ViewResult, { kind: 'ok' }>;
+
+interface BatchItem {
+  url: string;
+  urls: string[];
+  number: number;
+  first?: GhPrViewEntry;
+  contexts: unknown[];
+  cursors: Set<string>;
+  cursor?: string;
+}
+
+interface PageNode extends GhPrViewEntry {
+  commits?: {
+    nodes?: Array<{
+      commit?: {
+        oid?: string;
+        statusCheckRollup?: {
+          contexts?: {
+            nodes?: unknown[];
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string };
+          };
+        } | null;
+      };
+    }>;
+  };
+}
+
+function consumeViewPage(
+  item: BatchItem,
+  node: PageNode,
+): ViewResult | undefined {
+  item.first ??= node;
+  const commit = node.commits?.nodes?.[0]?.commit;
+  if (!commit?.oid || commit.oid !== item.first.headRefOid)
+    throw new Error('inconsistent PR head');
+  const rollup = commit.statusCheckRollup;
+  if (rollup !== null || item.cursor) {
+    const contexts = rollup?.contexts;
+    const info = contexts?.pageInfo;
+    if (
+      !Array.isArray(contexts?.nodes) ||
+      typeof info?.hasNextPage !== 'boolean'
+    )
+      throw new Error('incomplete rollup');
+    for (const context of contexts.nodes) {
+      const run = context as {
+        __typename?: string;
+        checkSuite?: { workflowRun?: { workflow?: { name?: string } } };
+      } | null;
+      item.contexts.push(
+        run?.__typename === 'CheckRun'
+          ? {
+              ...run,
+              workflowName: run.checkSuite?.workflowRun?.workflow?.name,
+            }
+          : run,
+      );
+    }
+    if (info.hasNextPage) {
+      const cursor = info.endCursor;
+      if (
+        typeof cursor !== 'string' ||
+        !cursor ||
+        item.cursors.has(cursor) ||
+        item.cursors.size >= GITHUB_PR_VIEW_MAX_CONTEXT_PAGES - 1
+      )
+        throw new Error('invalid or excessive pagination');
+      item.cursors.add(cursor);
+      item.cursor = cursor;
+      return undefined;
+    }
+  }
+  return {
+    kind: 'ok',
+    view: parseGhPrViewEntry({
+      ...item.first,
+      statusCheckRollup: item.contexts,
+    }),
+  };
+}
+
+function batchQuery(items: BatchItem[], comments: boolean) {
+  const variables = ['$owner: String!', '$repo: String!'];
+  const args: string[] = [];
+  const aliases = items.map(({ number, cursor }, i) => {
+    let fields = comments ? '...PrCommentActivityFields' : '...PrViewFields';
+    if (cursor) {
+      variables.push(`$c${i}: String!`);
+      args.push('-f', `c${i}=${cursor}`);
+      fields = `commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $c${i}) { ...PrRollupContextPage } } } } }`;
+    }
+    return `pr${i}: pullRequest(number: ${number}) { ${fields} }`;
+  });
+  const fragment = comments
+    ? GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT
+    : items[0].cursor
+      ? GH_PR_VIEW_PAGE_FRAGMENT
+      : GH_PR_VIEW_BATCH_FRAGMENT;
+  return [
+    '-f',
+    `query=query(${variables.join(', ')}) { repository(owner: $owner, name: $repo) { ${aliases.join('\n')} } }\n${fragment}`,
+    ...args,
+  ];
+}
+
+interface BatchError {
+  type?: string;
+  path?: unknown[];
+  message?: string;
+}
+
+function batchEnvelope(stdout: string) {
+  try {
+    return JSON.parse(stdout) as {
+      data?: { repository?: Record<string, PageNode> };
+      errors?: BatchError[];
+      message?: string;
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function runGroupedBatch<T extends ViewResult | CommentResult>(
+  urls: readonly string[],
+  cwd: string,
+  env: BatchEnv | undefined,
+  options: BatchOptions | undefined,
+  comments: boolean,
+  single: (
+    url: string,
+    cwd: string,
+    env?: BatchEnv,
+    options?: BatchOptions,
+  ) => Promise<T>,
+  consume: (item: BatchItem, node: PageNode) => T | undefined,
+  failure: (error: BatchFailure) => T,
+): Promise<Map<string, T>> {
+  const size = comments
+    ? GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE
+    : GITHUB_PR_VIEW_BATCH_SIZE;
+  const results = new Map<string, T>();
+  const groups = new Map<string, Map<number, BatchItem>>();
+  const problem = viewWorkingDirectoryProblem(cwd);
+  for (const raw of urls) {
+    const url = pullRequestViewUrl(raw);
+    if (!url || problem) {
+      results.set(
+        raw,
+        failure(
+          !url
+            ? {
+                kind: 'failed',
+                reason: 'not_a_pr_url',
+                message: 'not a pull request URL',
+              }
+            : { kind: 'failed', ...problem! },
+        ),
+      );
+      continue;
+    }
+    const parsed = new URL(url);
+    const [, owner, repo, n] = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+    const key =
+      `${parsed.protocol}//${canonicalGhRepoHost(parsed.host)}/${owner}/${repo}`.toLowerCase();
+    let group = groups.get(key);
+    if (!group) {
+      group = new Map();
+      groups.set(key, group);
+    }
+    const number = Number(n);
+    const item: BatchItem = group.get(number) ?? {
+      url,
+      number,
+      urls: [],
+      contexts: [],
+      cursors: new Set(),
+    };
+    item.urls.push(raw);
+    group.set(number, item);
+  }
+  const put = (item: BatchItem, value: T) => {
+    for (const url of item.urls) results.set(url, value);
+  };
+  const limited = new Map<string, T>();
+  let unavailable: T | undefined;
+  const canStart = () =>
+    !options?.signal?.aborted && (options?.canStart?.() ?? true);
+  for (const group of groups.values()) {
+    const items = [...group.values()];
+    const parsed = new URL(items[0].url);
+    const host = canonicalGhRepoHost(parsed.host);
+    const [, owner, repo] = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+    const childEnv = parsed.port
+      ? { ...(env ?? process.env), GH_HOST: host }
+      : env;
+    const hostArgs = parsed.port ? [] : ['--hostname', host];
+    for (let offset = 0; offset < items.length; offset += size) {
+      let pending = items.slice(offset, offset + size);
+      const retry: BatchItem[] = [];
+      let timedOut = false;
+      if (pending.length === 1 || parsed.protocol === 'http:') {
+        retry.push(...pending);
+        pending = [];
+      }
+      while (pending.length && !limited.has(host) && !unavailable) {
+        if (!canStart()) return results;
+        const raw = await runGhRaw(
+          [
+            'api',
+            'graphql',
+            ...hostArgs,
+            '-f',
+            `owner=${owner}`,
+            '-f',
+            `repo=${repo}`,
+            ...batchQuery(pending, comments),
+          ],
+          cwd,
+          childEnv,
+          GH_BATCH_TIMEOUT_MS,
+          options?.signal,
+        );
+        if (raw.aborted || options?.signal?.aborted) return results;
+        if (raw.error?.code === 'ENOENT') {
+          unavailable = failure({
+            kind: 'cli_unavailable',
+            ...fallbackBinaryField(ghEnv(childEnv), cwd),
+          });
+          break;
+        }
+        // gh exits 1 even when stdout contains complete data for sibling aliases.
+        const envelope = batchEnvelope(raw.stdout);
+        const errors = Array.isArray(envelope?.errors)
+          ? envelope.errors.filter((e) => e && typeof e === 'object')
+          : [];
+        const rate = (e: BatchError) =>
+          e.type === 'RATE_LIMITED' ||
+          isGitHubRateLimitMessage(String(e.message ?? ''));
+        const failed = (message: string) =>
+          failure({
+            kind: 'failed',
+            reason: 'gh_failed',
+            message,
+            ...fallbackBinaryField(ghEnv(childEnv), cwd),
+          });
+        const throttled =
+          errors.some(rate) ||
+          isGitHubRateLimitMessage(raw.stderr) ||
+          isGitHubRateLimitMessage(String(envelope?.message ?? ''));
+        if (throttled) limited.set(host, failed('API rate limit exceeded'));
+        const repository = envelope?.data?.repository;
+        const globalError = errors.find(
+          (e) =>
+            e.path?.[0] !== 'repository' ||
+            !pending.some((_, i) => e.path?.[1] === `pr${i}`),
+        );
+        if (
+          !repository ||
+          globalError ||
+          (throttled && !errors.some(rate)) ||
+          (raw.error && !errors.length)
+        ) {
+          if (
+            !throttled &&
+            globalError?.path?.length === 1 &&
+            globalError.path[0] === 'repository' &&
+            ['NOT_FOUND', 'FORBIDDEN'].includes(globalError.type ?? '')
+          ) {
+            const result = failed(
+              globalError.type === 'NOT_FOUND'
+                ? typeof globalError.message === 'string' &&
+                  /could not resolve to a repository\b/i.test(
+                    globalError.message,
+                  )
+                  ? globalError.message.slice(0, GH_ERROR_RAW_MAX)
+                  : 'Could not resolve to a Repository'
+                : 'Repository access forbidden',
+            );
+            for (const item of pending) put(item, result);
+            pending = [];
+          }
+          timedOut = raw.error?.killed === true;
+          break;
+        }
+        const next: BatchItem[] = [];
+        for (const [i, item] of pending.entries()) {
+          const alias = `pr${i}`;
+          const local = errors.filter((e) => e.path?.[1] === alias);
+          const direct = local.find(
+            (e) =>
+              e.path?.length === 2 &&
+              (e.type === 'NOT_FOUND' ||
+                e.type === 'FORBIDDEN' ||
+                /could not resolve to a pullrequest\b/i.test(
+                  String(e.message),
+                )),
+          );
+          const node = repository[alias];
+          if (local.some(rate)) {
+            put(item, limited.get(host)!);
+            continue;
+          }
+          if (direct) {
+            const message =
+              typeof direct.message === 'string'
+                ? direct.message.slice(0, GH_ERROR_RAW_MAX)
+                : '';
+            put(
+              item,
+              failed(
+                direct.type === 'NOT_FOUND' &&
+                  !/could not resolve to a pullrequest\b/i.test(message)
+                  ? 'Could not resolve to a PullRequest'
+                  : message || 'Access forbidden',
+              ),
+            );
+          } else if (
+            local.length ||
+            !node ||
+            typeof node !== 'object' ||
+            Array.isArray(node)
+          ) {
+            retry.push(item);
+          } else {
+            try {
+              const result = consume(item, node);
+              if (result) put(item, result);
+              else next.push(item);
+            } catch {
+              retry.push(item);
+            }
+          }
+        }
+        pending = next;
+      }
+      let timeoutFailure: T | undefined;
+      for (const item of [...retry, ...pending]) {
+        const blocked = unavailable ?? limited.get(host) ?? timeoutFailure;
+        if (blocked) {
+          put(item, blocked);
+          continue;
+        }
+        if (!canStart()) return results;
+        const result = await single(item.url, cwd, env, options);
+        if (options?.signal?.aborted) return results;
+        put(item, result);
+        if (result.kind === 'cli_unavailable') unavailable = result;
+        if (result.kind === 'failed') {
+          if (isGitHubRateLimitMessage(result.message))
+            limited.set(host, result);
+          else if (
+            timedOut &&
+            ('reason' in result
+              ? result.reason === 'timed_out'
+              : /timed out/i.test(result.message))
+          )
+            timeoutFailure = result;
+        }
+      }
+    }
+  }
+  return results;
+}
+
+/** As with single views, callers must allowlist hosts before passing URLs. */
+export function fetchGitHubPullRequestViewsBatch(
+  urls: readonly string[],
+  cwd: string,
+  env?: BatchEnv,
+  options?: BatchOptions,
+) {
+  return runGroupedBatch<ViewResult>(
+    urls,
+    cwd,
+    env,
+    options,
+    false,
+    fetchGitHubPullRequestView,
+    consumeViewPage,
+    (error) => error,
+  );
 }
 
 // ── PR changed files ───────────────────────────────────────
@@ -1878,10 +2377,7 @@ export async function fetchGitHubPullRequestFiles(
 // `latestOpinionatedReviews(last: 20)` reads active approver logins (~441 max
 // GraphQL nodes instead of 10,100). `body` is checked for emptiness in memory
 // only and is never returned or persisted.
-const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) {
-    pullRequest(number: $number) {
-      comments(last: 1) {
+const GH_PR_COMMENT_ACTIVITY_FIELDS = `      comments(last: 1) {
         nodes { id createdAt author { login } }
       }
       reviews(last: 20) {
@@ -1907,9 +2403,18 @@ const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $nu
             nodes { pullRequestReview { state } }
           }
         }
-      }
+      }`;
+
+const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+${GH_PR_COMMENT_ACTIVITY_FIELDS}
     }
   }
+}`;
+
+const GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT = `fragment PrCommentActivityFields on PullRequest {
+${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
 export interface GitHubPullRequestCommentActivity {
@@ -2009,31 +2514,10 @@ function commentNodes(value: unknown): unknown[] {
   return Array.isArray(nodes) ? nodes : [];
 }
 
-/** Parse the bounded GraphQL comment envelope into one latest visible item. */
-export function parseGhPrCommentActivity(
-  raw: string,
+/** Parse one GraphQL pullRequest node into bounded comment/thread/approver metadata. */
+function parseGhPrCommentActivityRecord(
+  record: Record<string, unknown>,
 ): GitHubPullRequestCommentActivity {
-  const parsed = JSON.parse(raw) as unknown;
-  if (parsed === null || typeof parsed !== 'object') {
-    throw new Error('gh api graphql returned no pull request data');
-  }
-  const envelope = parsed as Record<string, unknown>;
-  if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
-    throw new Error('gh api graphql returned errors');
-  }
-  const data = envelope['data'];
-  const repository =
-    data !== null && typeof data === 'object'
-      ? (data as Record<string, unknown>)['repository']
-      : undefined;
-  const pr =
-    repository !== null && typeof repository === 'object'
-      ? (repository as Record<string, unknown>)['pullRequest']
-      : undefined;
-  if (pr === null || typeof pr !== 'object') {
-    throw new Error('gh api graphql returned no pull request data');
-  }
-  const record = pr as Record<string, unknown>;
   const candidates: SessionPrCommentActivity[] = [];
   for (const node of commentNodes(record['comments'])) {
     const candidate = commentCandidate(node);
@@ -2175,6 +2659,33 @@ export function parseGhPrCommentActivity(
   };
 }
 
+/** Parse the bounded GraphQL comment envelope into one latest visible item. */
+export function parseGhPrCommentActivity(
+  raw: string,
+): GitHubPullRequestCommentActivity {
+  const parsed = JSON.parse(raw) as unknown;
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  const envelope = parsed as Record<string, unknown>;
+  if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
+    throw new Error('gh api graphql returned errors');
+  }
+  const data = envelope['data'];
+  const repository =
+    data !== null && typeof data === 'object'
+      ? (data as Record<string, unknown>)['repository']
+      : undefined;
+  const pr =
+    repository !== null && typeof repository === 'object'
+      ? (repository as Record<string, unknown>)['pullRequest']
+      : undefined;
+  if (pr === null || typeof pr !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  return parseGhPrCommentActivityRecord(pr as Record<string, unknown>);
+}
+
 /**
  * Reads the latest visible PR comment metadata (conversation comment, non-empty
  * submitted review, or inline review comment). Review `body` is checked for
@@ -2240,6 +2751,33 @@ export async function fetchGitHubPullRequestCommentActivity(
       ...fallbackBinaryField(ghEnv(childEnv), cwd),
     };
   }
+}
+
+export function fetchGitHubPullRequestCommentActivitiesBatch(
+  urls: readonly string[],
+  cwd: string,
+  env?: BatchEnv,
+  options?: BatchOptions,
+) {
+  return runGroupedBatch<CommentResult>(
+    urls,
+    cwd,
+    env,
+    options,
+    true,
+    fetchGitHubPullRequestCommentActivity,
+    (_item, node) => {
+      const record = node as Record<string, unknown>;
+      if (!record['comments'] || !record['reviews'])
+        throw new Error('incomplete PR activity');
+      return { kind: 'ok', ...parseGhPrCommentActivityRecord(record) };
+    },
+    (error) => {
+      if (error.kind === 'cli_unavailable') return error;
+      const { message, binary } = error;
+      return { kind: 'failed', message, ...(binary ? { binary } : {}) };
+    },
+  );
 }
 
 // ── Create PR ──────────────────────────────────────────────

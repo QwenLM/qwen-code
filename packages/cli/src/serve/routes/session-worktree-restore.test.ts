@@ -431,6 +431,8 @@ describe('POST /session/:id/worktree-restore', () => {
     const fixture = makeFixture();
     const id = randomUUID();
     await fixture.seed(id);
+    await fixture.markOwner(id);
+    expect(existsSync(fixture.worktreeDir)).toBe(true);
     fixture.idleLive();
     const gate = deferred();
     const barrier = vi.fn(() => gate.promise);
@@ -452,7 +454,7 @@ describe('POST /session/:id/worktree-restore', () => {
     expect(response.body.code).toBe('worktree_restore_active');
     expect(restoreMocks.restore).not.toHaveBeenCalled();
     expect(fixture.loadSession).not.toHaveBeenCalled();
-    expect(existsSync(fixture.worktreeDir)).toBe(false);
+    expect(existsSync(fixture.worktreeDir)).toBe(true);
   });
 
   it('maps an unavailable selected snapshot pair to a typed 409', async () => {

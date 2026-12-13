@@ -115,9 +115,10 @@ retention PRs (`#19834` / `#19873`), this change intentionally does **not**:
     `initialTrustCheckSettings`, and global `errors` once.
   - Add optional `globalLayersSnapshot?: GlobalSettingsLayersSnapshot` to
     `LoadSettingsOptions`. When provided (and not in snapshot mode),
-    `readSettingsLayers` clones the pre-resolved global scope objects via
-    `structuredClone` to guarantee full mutation isolation between
-    `LoadedSettings` instances, copies global `errors` so `FatalConfigError`
+    `readSettingsLayers` clones each global scope's `originalSettings` twice per
+    load: once for resolving placeholders against the live home-env fallback,
+    and once to preserve mutation-isolated originals in the returned
+    `LoadedSettings`. It copies the global `errors` array so `FatalConfigError`
     reporting remains identical, and skips re-reading the three global
     settings FILES. It still reads the per-workspace `.qwen/settings.json`
     and re-reads both home `.env` files live on every call, so the saving is
@@ -159,9 +160,11 @@ retention PRs (`#19834` / `#19873`), this change intentionally does **not**:
       `qwen serve: session reaper started` only when transitioning from idle to
       active, and stops the timer automatically once all bridges become idle.
     - When `sharedSessionReaper` is omitted (standalone callers / unit tests),
-      the bridge uses an equivalent on-demand local timer that starts when the
-      first session is added and stops when the last session leaves or on
-      `shutdown()`.
+      the bridge deliberately retains the upstream private reaper, including
+      its eager construction timer and stopped-state behavior. The
+      zero-idle-timer guarantee applies to the daemon's explicitly injected
+      shared path, not to this compatibility fallback. `sessionReaper.start()`
+      remains idempotent for private callers.
 - **Lazy secondary providers & lazy filesystem ignore rules:**
   - Add `packages/cli/src/serve/lazy-workspace-providers.ts` providing lazy
     wrappers for `DaemonStatusProvider`, `WorkspaceProvidersStatusProvider`,
@@ -469,8 +472,10 @@ this fixture, not guaranteed completion times.
 
 **What is NOT O(1).** The home `.env` fallback is re-read live on every reused
 `loadSettings()` load, so its reads still scale: 42 at N=1 versus 176 at N=23
-(base 40 and 260).
-The change removes roughly a third of those reads, not all of them. Freezing
+(base 40 and 260). The percentage describes only that older comparison's N=23
+observation; it is not a guarantee of monotone savings at every input size or
+later baseline. The change removes roughly a third of those reads in that
+comparison, not all of them. Freezing
 the fallback into the snapshot would make it O(1) but is deliberately not
 done — see the reuse-scope note above.
 

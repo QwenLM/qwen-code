@@ -12,6 +12,8 @@ import type {
   BridgeRuntimeStopRequest,
 } from './bridgeTypes.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
+import type { BridgeOptions } from './bridgeOptions.js';
+import { createSharedSessionReaper } from './shared-session-reaper.js';
 
 const bridges: AcpSessionBridge[] = [];
 afterEach(async () => {
@@ -35,6 +37,7 @@ function setup(
   close: (id: string) => Promise<Record<string, unknown>> = async () => ({
     closed: true,
   }),
+  opts: Partial<BridgeOptions> = {},
 ) {
   const channels = Array.from({ length: 2 }, () => {
     const handle = makeChannel({
@@ -51,6 +54,7 @@ function setup(
     .mockResolvedValueOnce(channels[0].channel)
     .mockResolvedValueOnce(channels[1].channel);
   const bridge = makeBridge({
+    ...opts,
     channelFactory: factory,
     channelIdleTimeoutMs: 60_000,
     initializeTimeoutMs: 1000,
@@ -184,6 +188,50 @@ describe('explicit workspace runtime stop', () => {
     });
     expect(channels[0].killed).toBe(false);
     vi.restoreAllMocks();
+  });
+
+  it('resumes shared idle eviction after a runtime stop leaves a session behind', async () => {
+    const sharedSessionReaper = createSharedSessionReaper({
+      writeLine: () => {},
+    });
+    try {
+      const { bridge } = setup(
+        async () => {
+          vi.setSystemTime(Date.now() + 2_000);
+          return { closed: true };
+        },
+        {
+          sharedSessionReaper,
+          sessionReapIntervalMs: 50,
+          sessionIdleTimeoutMs: 100,
+        },
+      );
+      vi.useFakeTimers();
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const second = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      const stopped = await bridge.stopWorkspaceRuntime!(
+        confirmation(bridge),
+        1000,
+      );
+      expect(stopped).toMatchObject({
+        state: 'incomplete',
+        closedSessionIds: [stopped.affectedSessionIds[0]],
+        remainingSessionIds: [second.sessionId],
+      });
+      expect(sharedSessionReaper.activeCount).toBe(1);
+      expect(sharedSessionReaper.timerActive).toBe(true);
+
+      await bridge.detachClient(second.sessionId, second.clientId);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(bridge.sessionCount).toBe(0);
+      expect(sharedSessionReaper.activeCount).toBe(0);
+      expect(sharedSessionReaper.timerActive).toBe(false);
+    } finally {
+      sharedSessionReaper.dispose();
+    }
   });
 
   it('bounds an unknown close outcome while retaining isolation until release', async () => {

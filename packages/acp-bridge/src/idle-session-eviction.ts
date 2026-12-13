@@ -196,7 +196,6 @@ export function createIdleSessionReaper<
       idleTimeoutMs: deps.sessionIdleTimeoutMs,
       sharedReaper: deps.sharedSessionReaper,
       hasSessions: () =>
-        !deps.isStopped() &&
         deps.getEntries()[Symbol.iterator]().next().done === false,
       reap: reapIdleSessions,
     });

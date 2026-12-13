@@ -48,7 +48,7 @@
   - 在 `run-qwen-serve.ts` 中复用开头已读的 `bootOperatorSandboxSettings`，让 primary `bootSettings` 与 `resolveStartupChannelSelection` 的 `N - 1` 个副工作区共享同一份惰性构建的 `ServeFastPathGlobalScopesSnapshot`；启动后动态路径（`startupChannelsForWorkspace`）仍保持实时读盘。
 - **`packages/cli/src/config/settings.ts`：**
   - 导出 `GlobalSettingsLayersSnapshot` 与 `readGlobalSettingsLayersSnapshot()`，一次完成 `operatorSandboxSettings`、`system`、`systemDefaults`、`user`、`qwenHomeRedirectWarning`、`realHomeDir`、`homeEnvFallback`、`initialTrustCheckSettings` 与全局 `errors` 的读取、迁移及环境变量解析。
-  - 在 `LoadSettingsOptions` 中新增可选字段 `globalLayersSnapshot?: GlobalSettingsLayersSnapshot`。传入快照（且非 snapshot 模式）时，`readSettingsLayers` 通过 `structuredClone` 克隆预解析的全局 scope 对象（保证不同 `LoadedSettings` 实例间可变状态完全隔离），复制全局 `errors`（保持 `FatalConfigError` 错误报告一致），跳过三个全局设置**文件**的重读。它仍会读取当前工作区的 `.qwen/settings.json`，并在每次调用时实时重读两个 home `.env`，因此省掉的是设置文件，而不是全部全局输入。
+  - 在 `LoadSettingsOptions` 中新增可选字段 `globalLayersSnapshot?: GlobalSettingsLayersSnapshot`。传入快照（且非 snapshot 模式）时，`readSettingsLayers` 每次加载都分别克隆两次全局 scope 的 `originalSettings`：一次使用实时的 home `.env` fallback 解析占位符，另一次用于保留返回 `LoadedSettings` 中隔离的原始值。它复制全局 `errors` 数组（保持 `FatalConfigError` 错误报告一致），跳过三个全局设置**文件**的重读。它仍会读取当前工作区的 `.qwen/settings.json`，并在每次调用时实时重读两个 home `.env`，因此省掉的是设置文件，而不是全部全局输入。
   - 在以下 4 处多工作区批量加载路径复用 `GlobalSettingsLayersSnapshot`：
     1. `resolveChannelWorkspaceGroupsAtListen()` 覆盖全部 `N` 个非 SSH 工作区（包含任意 `N > 1` 启用 channel 时的监听期无条件调用，以及 `N > 25` 时的预监听容量校验）；
     2. `buildRuntime()` 的 primary 与 `workspaceInputs.slice(1)` 循环（同时复用 `operatorSandboxSettings`，消除 `N - 1` 次 `readOperatorSandboxSettings()` 调用）；
@@ -63,7 +63,7 @@
   - 调整 `session-control-plane.ts`：
     - 构造 `AcpSessionBridge` 时 `byId.size === 0`，**不启动**任何 reaper 定时器，也**不输出** `qwen serve: session reaper started`。
     - 传入 `sharedSessionReaper`（Daemon 生产路径）时，bridge 在 `byId.size` 从 `0` 增至 `> 0` 时调用 `notifyActive`，在 `byId.size` 回到 `0` 或 `shutdown()` 时调用 `notifyIdle`。共享调度器在所有含活跃会话的工作区间最多维护**唯一一个** `.unref()` `setInterval`，记录并隔离单个 bridge 的异常（`qwen serve: session reaper failed: ...`），仅在空闲转活跃时打印一次 `qwen serve: session reaper started`，并在全部 bridge 归零后自动停止定时器。
-    - 未传 `sharedSessionReaper`（独立调用或单测）时，bridge 采用等价的本地按需定时器：首个会话加入时启动，最后一个会话离开或 `shutdown()` 时停止。
+    - 未传 `sharedSessionReaper`（独立调用或单测）时，bridge 刻意保留上游原有的私有 reaper，包括构造时即启动定时器的行为；零空载定时器只适用于 Daemon 显式注入共享 reaper 的路径，不适用于这个兼容回退。私有调用方的 `sessionReaper.start()` 仍保持幂等。
 - **副工作区懒 providers 与懒 filesystem ignore 规则：**
   - 新增 `packages/cli/src/serve/lazy-workspace-providers.ts`，为 `DaemonStatusProvider`、`WorkspaceProvidersStatusProvider` 与 `WorkspaceSkillsStatusProvider` 提供懒初始化包装（未实例化时 `invalidate` 与 `dispose` 均为零开销空操作）。`buildRuntime()` 构造副工作区时使用该包装，使未访问的副工作区不分配 status/skills 管理器映射表与监听器状态。
   - 更新 `packages/cli/src/serve/fs/workspace-file-system.ts`：`createWorkspaceFileSystemFactory` 仍在构造期同步完成 `canonicalizeWorkspaces` 与 `assertNoNestedWorkspaces` 安全校验，但将 `loadIgnoreRules()`（`.gitignore`/`.qwenignore` 读盘与规则编译）推迟到首次 `forRequest()` 调用时执行并冻结缓存。
@@ -198,7 +198,7 @@ serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同�
 
 **口径说明：** 在共享宿主机暖页缓存且本地 JSON 文件较小的条件下，冷启动 Node/V8 的墙钟波动主导耗时行（本轮四个格子的基线 `processToListenMs` 在 383–669 ms 之间，早前各 merge-base 间曾在 362–1429 ms 之间摆动），故耗时行**不作为提速声称**，本分支也不声称启动更快。相邻两个 merge-base 之间耗时中位数的正负号发生翻转，而全部确定性计数逐字节不变——这本身就说明耗时行反映的是宿主机负载而非本改动。承重结论是确定性计数：**三个全局设置文件**的读盘都不再随工作区数增长（各 `257 → 34`，合计 `771 → 102`，且 N=23 的 102 与 N=1 的 99 是同一常量级）、全部设置文件合计 `939 → 200`、空载 session reaper `23 → 0`、首个 FS 请求前 `.gitignore` 读盘 `24 → 0`、**实测 5 秒窗口内** retention 扫描 `1 → 0`、`git` 派生 `24 → 1`。30 秒是配置的退避常量（`DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS`），由下方打包探针单独见证，而非由这两行 5 秒计数见证。从调度器注册日志到首次候选扫描日志，两个启动仓库分别耗时 30.063 秒和 33.169 秒，动态新增仓库为 65 毫秒。这些是本次夹具的观测值，不保证完成时间。
 
-**不是 O(1) 的部分。** home `.env` 兜底在每次复用的 `loadSettings()` 加载时都会实时重读，因此其读盘仍随规模增长：N=1 为 42、N=23 为 176（基线分别为 40 与 260）。本改动去掉的是其中约三分之一，而不是全部。把该兜底冻进快照确实能做到 O(1)，但刻意不这么做——原因见上文「复用到底省掉了什么」。
+**不是 O(1) 的部分。** home `.env` 兜底在每次复用的 `loadSettings()` 加载时都会实时重读，因此其读盘仍随规模增长：N=1 为 42、N=23 为 176（基线分别为 40 与 260）。比例只描述那次旧对照在 N=23 的观测，不承诺每种规模或后续基线都单调下降。该对照减少约三分之一而不是全部。把该兜底冻进快照确实能做到 O(1)，但刻意不这么做——原因见上文「复用到底省掉了什么」。
 
 **撤回的声称。** 本文档早前版本写有启动后 5 秒 CPU 下降 75.0%（`320 ms → 80 ms`）。该数字在上述口径下**未能复现**，现予撤回。改用进程树计数并在就绪后加 3 秒稳定窗口后，本轮 N=1 的就绪后 CPU 低 10 ms（`100 ms → 90 ms`），N=23 持平（`100 ms → 100 ms`）；上一 merge-base 的运行曾显示两种规模均持平，负载更重的一次其中 N=1 更高（`80 ms → 360 ms`）。这些行的正负号已在相邻 merge-base 之间双向翻转过，而全部确定性计数逐项不变。这是设计的预期结果而非需要掩盖的回归：后台 branch-worktree 恢复与懒 provider 激活是把工作挪到就绪**之后**，而不是消除工作，因此就绪后窗口比「同样工作发生在就绪之前」的基线更忙是合理的。
 
