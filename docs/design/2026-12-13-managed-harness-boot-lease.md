@@ -4,6 +4,8 @@
 
 Status: proposed, 2026-12-13. Not implemented. Current-state claims are checked against `main` at `c25990053e`. This is the writer-renewal item of #20215. It amends the liveness rules of [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.md) and keeps the journal fencing of [journal lease recovery](2026-10-18-managed-journal-lease-recovery.md) unchanged.
 
+Amended 2026-12-13 after #20274's review. The first version claimed that the current Store client re-acquires when a boot lapses; it does so only after its own lease has expired by its own clock. A boot lapse now has its own refusal code, on which the client expires its grant and re-acquires, and a Harness renews its held writers at once when its poll reply shows a new boot epoch (§4.5). The client takes its renewal thresholds from the lease it was granted (§4.4). The epoch increment is ordered for MySQL's left-to-right `SET` (§4.2). §1 and §7 list the readers correctly, including the archived Kubernetes module, and §6 costs the boot condition on background scans.
+
 ## 1. Problem and current state
 
 ### Measured cost
@@ -30,7 +32,7 @@ Writer renewal is the only idle cost that grows with resident Sessions. Each Ses
 Leases are short because they are the only signal that a holder is gone:
 
 - Java counts a pull holder as live while its writer lease lasts (`LIVE` in `JdbcHarnessPlacementStore`). Unless the holder released the Session, a successor's claim is admitted only when the writer lease has lapsed and the activation has lapsed or was released or revoked (`findClaimCandidates`, `reserveClaim`).
-- Recovery and lifecycle code reads the same columns. About 25 places in some 15 persistence classes compare `writer_lease_until` with the database clock, in SQL or after reading it, and 7 classes read the activation expiry: wake recovery, Workspace lifecycle and migration, retirement, tool publication, Runtime staging, transport consumers and Turn execution.
+- Recovery and lifecycle code reads the same columns. About 25 places in 16 persistence classes compare `writer_lease_until` with the database clock, in SQL or after reading it, among them wake recovery, Workspace lifecycle and migration, retirement, tool publication, Runtime staging, transport consumers and Turn execution. Seven classes read the activation expiry: the journal rows, writer lifecycle and commit, the Session Store, tool publication and its evidence, and the placement store. The schema projection lists both columns. Two classes of the archived Kubernetes module read them too, but that module is not built or run (see its README), so it is out of scope.
 - A Harness whose work poll fails for 45 s stops renewing the writers of the Sessions it holds (`STALL_MS` in `hosted-harness-work-poll.ts`), so its leases lapse at most one lease later and another Harness can claim those Sessions.
 
 Leases do not protect journal writes. A stale writer's commit is refused by its writer generation and the head revision, and a writer whose lease lapsed during an outage re-acquires and settles its pending append ([journal lease recovery](2026-10-18-managed-journal-lease-recovery.md)). Lease timing decides when a successor may take over and whether Java treats a holder as live. A lapse is also durable: a writer whose lease lapsed must re-acquire before it commits again, and that acquisition is fenced against whatever happened meanwhile.
@@ -46,7 +48,7 @@ The activation's expiry is recorded in the journal. The install record carries `
 - Cut idle writer renewals per resident Session by at least 5× without a contract change, and by about 30× in a second phase.
 - Keep takeover after a Harness crash at today's bound: about 60 s after the holder's last sign of life.
 - Never let a reader treat a live writer as dead, including a reader the change forgets to update.
-- Keep a lapse durable: a writer whose liveness lapsed re-acquires before it commits again, as today.
+- Keep a lapse durable: a writer whose liveness lapsed re-acquires before it commits again, as today, and does so as soon as its boot polls again (§4.5).
 - Leave the journal record format, the activation invariants and journal fencing unchanged.
 
 ### Non-goals
@@ -78,7 +80,7 @@ A new table `ma_harness_boot` holds one row per Harness process: `boot_id` (prim
 
 The work poll is already a per-boot heartbeat: an idle Harness polls at least every 20 s (`MAX_WAIT_MILLIS`), and its retry backoff is capped at 5 s.
 
-- Each authenticated poll from a boot that advertises `boot-lease/1` inserts or extends its row to `NOW + 60 s` (`BOOT_LEASE_MILLIS`), never lowering `lease_until`. When the row had already lapsed, the same statement increments `lease_epoch`.
+- Each authenticated poll from a boot that advertises `boot-lease/1` inserts or extends its row to `NOW + 60 s` (`BOOT_LEASE_MILLIS`), never lowering `lease_until`. When the row had already lapsed, the same statement increments `lease_epoch`. The increment is assigned before `lease_until`: MySQL evaluates `SET` assignments left to right, so an increment placed after it would test the new expiry and never fire, while H2 reads the old values either way. Tests assert it on both engines.
 - A Java instance skips the write when it extended the same boot's row within the last 15 s. Each instance keeps that time in memory, so a busy Harness that polls several times a second still writes at most once per 15 s per instance.
 - 60 s matches today's writer lease, so takeover after a crash keeps today's bound. It covers two missed idle polls plus backoff.
 - The skip cannot hide a lapse: a row lapses only after 60 s without any poll, so no instance wrote it in the last 15 s.
@@ -95,19 +97,21 @@ The boot condition applies only to heads acquired by a boot-bounded writer. Host
 
 The epoch makes a lapse durable. Once a boot's row lapses, every head it acquired stays lapsed even after the boot polls again, because the poll moves the row to a new epoch. Each such writer re-acquires before it commits, exactly as a writer with a lapsed lease does today, and the acquisition records the new epoch. A successor's claim, a recovery action or a lifecycle operation that acted on the lapse therefore cannot be overtaken by a returning boot.
 
-Every read site in §1 moves to the helper. `JournalFencing.requireWriter` uses it for the writer's own commits and renewals, and gets the boot lease through a join in the head read it already makes, so a commit costs no extra statement. A guard test fails when production code compares `writer_lease_until` or `activation_expires_at` with the clock outside the helper.
+Every read site in §1 moves to the helper. `JournalFencing.requireWriter` uses it for the writer's own commits and renewals, and gets the boot lease through a join in the head read it already makes, so a commit costs no extra statement. When a head fails only the boot condition, the refusal carries its own code, 409 `managed_session_writer_boot_lapsed`, instead of `managed_session_writer_conflict`. An acquisition by a boot-bounded writer whose boot row is not live is refused with the same code. A wrong generation, token or writer keeps `managed_session_writer_conflict`. A guard test fails when production code compares `writer_lease_until` or `activation_expires_at` with the clock outside the helper.
 
 ### 4.4 Lease lengths
 
 - **Phase 1.** A Store client whose grant advertises `bootLease` (§4.6) asks for 300 s writer leases from its next renewal onward, the contract maximum. An activation installed after that acquisition uses 300 s too. The activation renewal then runs every 100 s instead of 20 s, and one renewal per Session per 100 s is a 5× cut. No contract bound changes.
 - **Phase 2.** The contract maximum rises to 30 min for writers whose grant advertises it, and renewals run every 10 min, about 30× fewer than today. Phase 2 is decided after phase 1's measurement and the open questions in §9.
+- **Granted, not requested.** The client takes its renewal thresholds from the lease its latest grant carries, not from the length it asked for. A grant without `bootLease`, from an older control plane for example, puts the client back on 60 s leases for its renewal timer, its check before each operation and its activation renewal. Otherwise a client that asked for 300 s but was granted 60 s would renew before every operation, because that check renews once a third of the requested lease remains.
 
 The stored lease still bounds a Session that a live boot loses track of: 300 s in phase 1, 30 min in phase 2, against 60 s today.
 
 ### 4.5 Harness behaviour
 
 - The 45 s stall rule stays. It is shorter than the boot lease, so a Harness that cannot poll stops renewing before Java considers it dead.
-- A renewal or commit refused because the boot lapsed comes back as an expired writer lease. The Store client already treats that as an unsettled append and re-acquires (journal lease recovery). The re-acquisition succeeds once the Harness polls again and no successor has taken the Session. This also covers a control-plane outage longer than the boot lease: every boot lapses, and each writer re-acquires on its next renewal or append after the outage, as today.
+- **A boot lapse makes the client re-acquire.** Today the Store client re-acquires only after its own lease has expired by its own clock. Both of its re-acquisition points and both places that classify a refusal as unsettled test `grant.leaseUntil <= Date.now()`, and any other 409 stops its renewals for good. With a 300 s lease and a 60 s boot lease that test can stay false for up to 240 s after a lapse. So on `managed_session_writer_boot_lapsed` from any call, the client first expires its grant, as if its lease had run out, and then takes the existing path for a lapsed lease ([journal lease recovery](2026-10-18-managed-journal-lease-recovery.md)): the refused append or activation renewal is recorded as unsettled instead of failing, renewals are not stopped for good, and the next renewal or append re-acquires. The re-acquisition is refused with the same code until the Harness polls again, and fails for good where a successor took the Session.
+- **A new boot epoch renews at once.** The poll reply carries the boot's `lease_epoch`. When it differs from the one the Harness saw last, the Harness asks every writer it holds to renew, spread over the next 10 s, which also restarts the renewals the stall rule stopped. Each such writer gets the refusal code and re-acquires. After a control-plane outage each Session is writable again about one poll after Java returns, instead of at its next activation renewal (100 s in phase 1, 10 min in phase 2). A gap measured on the Harness would miss some lapses: Java records a poll when it arrives and may hold it for 20 s, so a boot can lapse while the Harness's last success is under 45 s old.
 - A crashed or partitioned Harness's Sessions lapse 60 s after its last poll that Java saw, whatever their stored leases say. A successor then claims them as today.
 
 ### 4.6 Negotiation and compatibility
@@ -119,17 +123,18 @@ The stored lease still bounds a Session that a live boot loses track of: 300 s i
 
 ## 5. Failure and race semantics
 
-| Case                                    | Behaviour                                                                                                                                                                                               |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Harness crashes                         | Its boot row lapses 60 s after its last poll. Every head it wrote reads as lapsed, its claims become admissible, and recovery proceeds as today.                                                        |
-| Harness polls fail but it keeps running | It stops renewing at 45 s, and Java declares the boot lapsed at 60 s. If a successor claims a Session, the old writer's later commits are refused by generation, as today.                              |
-| Polls resume after the boot lapsed      | The row is extended at a new epoch. Every head the boot acquired stays lapsed until its writer re-acquires through the existing path, which fails where a successor took over.                          |
-| A renewal races the boot's lapse        | The renewal checks the boot under the head lock and is refused once the row has lapsed. A renewal that committed just before the lapse only extended a stored lease, which the lapsed row still bounds. |
-| A control plane outage outlasts 60 s    | Every boot lapses. After the outage each boot polls at a new epoch, and each writer re-acquires on its next renewal or append, as writers with lapsed leases do today.                                  |
-| A live boot loses track of a Session    | Its stored lease bounds the hold: 300 s in phase 1. Requests still route to the holder, which can re-acquire its own live lease.                                                                        |
-| Uncertain suspension teardown           | The reconcile gate is derived from the lease (`suspensionReconcileMs`), so it becomes 340 s for boot-bounded Sessions in phase 1. Phase 2 needs a different rule (§9).                                  |
-| A Java instance does not know the table | Not possible inside one catalog: the schema policy recreates catalogs on baseline changes.                                                                                                              |
-| A reader was not moved to the helper    | It sees only the stored lease. Its recovery is slower, but it never treats a live writer as dead.                                                                                                       |
+| Case                                                   | Behaviour                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Harness crashes                                        | Its boot row lapses 60 s after its last poll. Every head it wrote reads as lapsed, its claims become admissible, and recovery proceeds as today.                                                                                                                           |
+| Harness polls fail but it keeps running                | It stops renewing at 45 s, and Java declares the boot lapsed at 60 s. If a successor claims a Session, the old writer's later commits are refused by generation, as today.                                                                                                 |
+| Polls resume after the boot lapsed                     | The row is extended at a new epoch. The poll loop asks each held writer to renew, the refusal code makes it re-acquire, and every head the boot acquired stays lapsed until then. The re-acquisition fails where a successor took over.                                    |
+| A renewal races the boot's lapse                       | The renewal checks the boot under the head lock and is refused once the row has lapsed. A renewal that committed just before the lapse only extended a stored lease, which the lapsed row still bounds.                                                                    |
+| The boot lapses while the client's lease is still live | The next renewal or commit is refused with `managed_session_writer_boot_lapsed`. The client expires its grant and records the attempt as unsettled, so it re-acquires once the boot polls again, not when its own lease would have run out (up to 240 s later in phase 1). |
+| A control plane outage outlasts 60 s                   | Every boot lapses. After the outage each boot polls at a new epoch and renews its held writers within 10 s, and each re-acquires then.                                                                                                                                     |
+| A live boot loses track of a Session                   | Its stored lease bounds the hold: 300 s in phase 1. Requests still route to the holder, which can re-acquire its own live lease.                                                                                                                                           |
+| Uncertain suspension teardown                          | The reconcile gate is derived from the lease (`suspensionReconcileMs`), so it becomes 340 s for boot-bounded Sessions in phase 1. Phase 2 needs a different rule (§9).                                                                                                     |
+| A Java instance does not know the table                | Not possible inside one catalog: the schema policy recreates catalogs on baseline changes.                                                                                                                                                                                 |
+| A reader was not moved to the helper                   | It sees only the stored lease. Its recovery is slower, but it never treats a live writer as dead.                                                                                                                                                                          |
 
 ## 6. Cost
 
@@ -141,23 +146,27 @@ Estimates for 2,000 resident Sessions on 20 Harness boots, scaled from the 12-13
 | Renewal JDBC calls/s |  ~820 |                    ~165 |                     ~30 |
 | Boot lease writes/s  |     0 | ≤ 1.3 per Java instance | ≤ 1.3 per Java instance |
 
-The JDBC rows scale the measured per-Session cost by the renewal rate. The boot condition adds a primary-key lookup to reader queries that already read the head. Renewals and commits get the boot lease through the head read they already make.
+The JDBC rows scale the measured per-Session cost by the renewal rate. Renewals and commits get the boot lease through the head read they already make.
+
+No index covers `writer_lease_until`, so every lease predicate already filters heads that another index selected. The boot condition adds one primary-key lookup per examined head and no statement. Among the idle background scans only wake recovery (once a second) and the pool's ownership cleanup (every 5 s per held boot) carry a lease predicate. Where the condition sits inside an `OR` in the lapsed form, implementation checks the plan with `EXPLAIN`. After an outage, resumed polls cause one renewal per held Session within 10 s, the acquisitions writers make today at their next renewal.
 
 ## 7. Affected files
 
 - `persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`: the `ma_harness_boot` table and `ma_session_head.writer_boot_epoch`. Also the schema projection (`ManagedSchemaProjection`) and catalog gates that enumerate tables and columns.
 - `persistence/.../JournalFencing.java`, `JournalWriterLifecycle.java`, `JournalStoreRows.java`: the liveness helper, `requireWriter`, the epoch recorded on acquisition, the boot check in renewals, and the grant advertisement.
-- Every read site from §1: `JdbcHarnessPlacementStore`, `JdbcWakeRecoveryStore`, `JdbcWorkspaceLifecycleStore`, `WorkspaceRecoveryStore`, `WorkspaceMigrationStore`, `WorkspaceIdentityReattestationStore`, `ManagedSessionRetirementStore`, `ToolPublicationStore`, `ToolPublicationEvidence`, `ToolPublicationRetentionStore`, `JdbcRuntimeStageStore`, `JdbcTransportConsumerStore`, `AgentTurnExecution` and `AgentLifecycleOperations`.
-- `control-plane/.../HarnessWorkPoll.java`: renews the boot lease on authenticated polls and accepts the optional feature. A store method for the insert-or-extend and the expired-row sweep.
-- `server/.../ManagedSessionStoreController.java` and `ManagedSessionStoreModels`: `bootLease` on `WriterGrant`.
-- `packages/core/src/managed-runtime/http-managed-session-store.ts` and its wire types: adopt the long lease when a grant advertises `bootLease`.
-- `packages/cli/src/serve/hosted-harness-work-poll.ts` and `hosted-harness-session/session-open.ts`: advertise `boot-lease/1`, and use the store's lease for the activation.
+- Every read site from §1: `JournalCommit`, `JdbcManagedSessionStore`, `JdbcHarnessPlacementStore`, `JdbcWakeRecoveryStore`, `JdbcWorkspaceLifecycleStore`, `WorkspaceRecoveryStore`, `WorkspaceMigrationStore`, `WorkspaceIdentityReattestationStore`, `ManagedSessionRetirementStore`, `ToolPublicationStore`, `ToolPublicationEvidence`, `ToolPublicationRetentionStore`, `JdbcRuntimeStageStore`, `JdbcTransportConsumerStore`, `AgentTurnExecution` and `AgentLifecycleOperations`.
+- `control-plane/.../HarnessWorkPoll.java`: renews the boot lease on authenticated polls, replies with the boot's `lease_epoch`, and accepts the optional feature. An instance reads the epoch back when it writes the row; when it skips the write it replies with the epoch it read last, which cannot have changed, because a lapse needs 60 s without any write. A store method for the insert-or-extend and the expired-row sweep.
+- `packages/sdk-java/managed-kubernetes-archive/persistence/...`: `JdbcCsiActivationAdmission` and `ResidentWorkspaceRetirementStore` read both columns, but the module is a cold archive that is not built or run, so they stay as they are.
+- `server/.../ManagedSessionStoreController.java` and `ManagedSessionStoreModels`: `bootLease` on `WriterGrant`, and the `managed_session_writer_boot_lapsed` code.
+- `packages/core/src/managed-runtime/http-managed-session-store.ts` and its wire types: adopt the long lease when a grant advertises `bootLease`, take renewal thresholds from the granted lease, and treat `managed_session_writer_boot_lapsed` as an expired grant in the append path's unsettled classification, in `renewActivation`'s refusal handling and in the writer renewal timer.
+- `packages/cli/src/serve/hosted-harness-work-poll.ts` and `hosted-harness-session/session-open.ts`: advertise `boot-lease/1`, renew held writers when the poll reply's boot epoch changes, and use the store's lease for the activation.
 
 ## 8. Validation plan
 
-- **Unit.** The helper's SQL and Java forms agree on every combination of stored lease, boot row, epoch and clock. The guard test rejects a raw clock comparison. The poll renews at most once per 15 s per boot and instance.
-- **H2 and MySQL ITs.** A lapsed boot makes claim candidates, `reserveClaim` and wake recovery admit its Sessions while their stored leases are still live. A live boot keeps a head live. A renewal under a lapsed boot is refused. After the boot polls again, the head stays lapsed until its writer re-acquires, and the re-acquisition fails when a successor claimed the Session meanwhile. Older-Harness heads keep today's rules.
-- **Hosted real processes.** Kill a Harness with SIGKILL: a second Harness claims its Sessions within about 65 s. Block one Harness's polls: renewals stop at 45 s and takeover follows at about 60 s. Run the mixed-version cases with an older Harness and with an older control plane.
+- **Unit.** The helper's SQL and Java forms agree on every combination of stored lease, boot row, epoch and clock. The guard test rejects a raw clock comparison. The poll renews at most once per 15 s per boot and instance, and a changed epoch in its reply makes the Harness renew each held writer once.
+- **Store client.** With a 300 s grant and a lapsed boot, a renewal and a commit each get `managed_session_writer_boot_lapsed`. The client expires its grant, records the commit as unsettled, re-acquires after the next poll, and does not wait for its own lease. A genuine writer conflict still stops it. A grant without `bootLease` returns it to 60 s thresholds.
+- **H2 and MySQL ITs.** A lapsed boot makes claim candidates, `reserveClaim` and wake recovery admit its Sessions while their stored leases are still live. A live boot keeps a head live. A renewal under a lapsed boot is refused. After the boot polls again, the head stays lapsed until its writer re-acquires, and the re-acquisition fails when a successor claimed the Session meanwhile. Older-Harness heads keep today's rules. The epoch increment fires on both engines, and the lapsed-form queries keep their plans under `EXPLAIN`.
+- **Hosted real processes.** Kill a Harness with SIGKILL: a second Harness claims its Sessions within about 65 s. Block one Harness's polls: renewals stop at 45 s and takeover follows at about 60 s. Block them for 90 s while its Sessions hold 300 s leases and let them resume: each Session accepts a Turn again within one poll plus the 10 s spread. Run the mixed-version cases with an older Harness and with an older control plane.
 - **Probe.** Rerun the 10- and 30-Session idle windows. Per-Session renewal cost should fall from 0.42 to at most 0.1 JDBC calls/s in phase 1.
 
 ## 9. Acceptance criteria and open questions
@@ -166,6 +175,7 @@ The JDBC rows scale the measured per-Session cost by the renewal rate. The boot 
 
 - Phase 1 probe: per-Session idle renewal cost at most 0.1 JDBC calls/s, with no new per-Session cost elsewhere.
 - Takeover after a Harness SIGKILL within 70 s at p95 in the Hosted fault case.
+- After a 90 s poll outage, held Sessions are writable again within 15 s of the first successful poll.
 - No production code compares a lease column with the clock outside the helper.
 - The mixed-version Hosted cases pass, and older Harnesses keep 60 s leases.
 
