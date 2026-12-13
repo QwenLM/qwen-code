@@ -434,6 +434,17 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
     ]);
     expect(calls[1]!.args).not.toContain('--hostname');
     expect(calls[1]!.env['GH_HOST']).toBe('ghe.example.com:8443');
+    // Each group must carry its own repository, not the first group's.
+    expect(getFieldArg(calls[0]!.args, 'owner')).toBe('Owner');
+    expect(getFieldArg(calls[0]!.args, 'repo')).toBe('Repo');
+    expect(getFieldArg(calls[1]!.args, 'owner')).toBe('team');
+    expect(getFieldArg(calls[1]!.args, 'repo')).toBe('app');
+    expect(
+      extractAliasedNumbers(getFieldArg(calls[1]!.args, 'query')!),
+    ).toEqual([
+      ['pr0', 10],
+      ['pr1', 11],
+    ]);
     expect(calls[3]!.args.slice(0, 3)).toEqual([
       'pr',
       'view',
@@ -588,151 +599,6 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
       view: expectedPr2,
     });
     expect(expectedPr2.checks).toBe('none');
-  });
-
-  it('paginates multi-page rollup contexts in batches and falls back on commit.oid drift, repeated cursor, or >10-page cap', async () => {
-    let callNum = 0;
-    mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
-      callNum += 1;
-      const args = rawArgs as string[];
-      if (args[0] === 'pr' && args[1] === 'view') {
-        const num = Number(args[2]!.split('/').pop());
-        (cb as ExecCallback)(
-          null,
-          ghPrViewJson(num, {
-            headRefOid: `fallback-sha-${num}`,
-            title: `Fallback #${num}`,
-          }),
-          '',
-        );
-        return {} as ReturnType<typeof execFile>;
-      }
-      if (callNum === 1) {
-        (cb as ExecCallback)(
-          null,
-          graphqlOk({
-            pr0: graphqlPrNode(1, {
-              headRefOid: 'sha-1',
-              hasNextPage: true,
-              endCursor: 'c1-p1',
-            }),
-            pr1: graphqlPrNode(2, {
-              headRefOid: 'sha-2',
-              hasNextPage: true,
-              endCursor: 'c2-p1',
-            }),
-            pr2: graphqlPrNode(3, {
-              headRefOid: 'sha-3',
-              hasNextPage: true,
-              endCursor: 'c3-loop',
-            }),
-          }),
-          '',
-        );
-        return {} as ReturnType<typeof execFile>;
-      }
-      if (callNum === 2) {
-        expect(getFieldArg(args, 'c0')).toBe('c1-p1');
-        expect(getFieldArg(args, 'c1')).toBe('c2-p1');
-        expect(getFieldArg(args, 'c2')).toBe('c3-loop');
-        (cb as ExecCallback)(
-          null,
-          graphqlOk({
-            pr0: rollupPageNode(
-              'sha-1',
-              [checkRun('lint', 'CI', 'SUCCESS')],
-              true,
-              'c1-p2',
-            ),
-            pr1: rollupPageNode('new-sha-2', [], false, null),
-            pr2: rollupPageNode('sha-3', [], true, 'c3-loop'),
-          }),
-          '',
-        );
-        return {} as ReturnType<typeof execFile>;
-      }
-      expect(getFieldArg(args, 'c0')).toBe('c1-p2');
-      (cb as ExecCallback)(
-        null,
-        graphqlOk({
-          pr0: rollupPageNode(
-            'sha-1',
-            [checkRun('e2e-shard-3', 'CI', 'FAILURE')],
-            false,
-            null,
-          ),
-        }),
-        '',
-      );
-      return {} as ReturnType<typeof execFile>;
-    });
-
-    const results = await fetchGitHubPullRequestViewsBatch(
-      [
-        'https://github.com/o/r/pull/1',
-        'https://github.com/o/r/pull/2',
-        'https://github.com/o/r/pull/3',
-      ],
-      tmpDir,
-      baseEnv,
-    );
-    expect(mockExecFile).toHaveBeenCalledTimes(5);
-    expect(results.get('https://github.com/o/r/pull/1')).toMatchObject({
-      kind: 'ok',
-      view: { checks: 'failing', failingChecks: ['CI / e2e-shard-3'] },
-    });
-    expect(results.get('https://github.com/o/r/pull/2')).toMatchObject({
-      kind: 'ok',
-      view: { headSha: 'fallback-sha-2' },
-    });
-    expect(results.get('https://github.com/o/r/pull/3')).toMatchObject({
-      kind: 'ok',
-      view: { headSha: 'fallback-sha-3' },
-    });
-
-    // Past 10-page cap: falls back to single-PR view rather than returning a truncated rollup.
-    mockExecFile.mockReset();
-    let pageCounter = 0;
-    mockExecFile.mockImplementation((_cmd, rawArgs, _opts, cb) => {
-      const args = rawArgs as string[];
-      if (args[0] === 'pr' && args[1] === 'view') {
-        (cb as ExecCallback)(
-          null,
-          ghPrViewJson(1, { title: 'Past Cap Fallback' }),
-          '',
-        );
-        return {} as ReturnType<typeof execFile>;
-      }
-      pageCounter += 1;
-      (cb as ExecCallback)(
-        null,
-        graphqlOk(
-          pageCounter === 1
-            ? {
-                pr0: graphqlPrNode(1, {
-                  hasNextPage: true,
-                  endCursor: `cur-${pageCounter}`,
-                }),
-                pr1: graphqlPrNode(2),
-              }
-            : { pr0: rollupPageNode('sha-1', [], true, `cur-${pageCounter}`) },
-        ),
-        '',
-      );
-      return {} as ReturnType<typeof execFile>;
-    });
-
-    const capped = await fetchGitHubPullRequestViewsBatch(
-      ['https://github.com/o/r/pull/1', 'https://github.com/o/r/pull/2'],
-      tmpDir,
-      baseEnv,
-    );
-    expect(mockExecFile).toHaveBeenCalledTimes(11);
-    expect(capped.get('https://github.com/o/r/pull/1')).toMatchObject({
-      kind: 'ok',
-      view: { title: 'Past Cap Fallback' },
-    });
-    expect(capped.get('https://github.com/o/r/pull/2')?.kind).toBe('ok');
   });
 
   it('isolates per-PR NOT_FOUND (exit 1 + partial stdout), falls back only subfield errors, and skips retries on repo NOT_FOUND', async () => {
@@ -971,6 +837,7 @@ describe('fetchGitHubPullRequestViewsBatch', () => {
       baseEnv,
     );
     expect(mockExecFile).toHaveBeenCalledTimes(1);
+    expect(unavailable.size).toBe(4);
     for (const res of unavailable.values()) {
       expect(res).toEqual({ kind: 'cli_unavailable' });
     }

@@ -758,4 +758,105 @@ describe('observeWorkspacePrBindings batched GraphQL integration', () => {
     expect(singleRes).toEqual({ consumed: 2, observed: 2, failed: 0 });
     expect(singleView).toHaveBeenCalledTimes(2);
   });
+
+  // POSIX shebang executable stub `gh` relies on Unix exec semantics.
+  it.skipIf(process.platform === 'win32')(
+    'spends five gh launches on 30 open PRs: views 20 + 10 and comments 15 + 5 + 10',
+    async () => {
+      const logFile = path.join(binDir, 'spawns30.jsonl');
+      writeStubGh(binDir, logFile);
+
+      const result = await observeWorkspacePrBindings(
+        Array.from({ length: 30 }, (_, i) => binding(i + 1)),
+        {
+          watchDir: dir,
+          locks,
+          allowedHosts: new Set(['github.com']),
+          env: { PATH: binDir },
+          viewCommentActivity: fetchGitHubPullRequestCommentActivity,
+          now: () => Date.parse(T1),
+        },
+      );
+
+      expect(result).toEqual({ consumed: 30, observed: 30, failed: 0 });
+      const shapes = readFileSync(logFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const query = (JSON.parse(line) as string[]).find((arg) =>
+            arg.startsWith('query='),
+          )!;
+          return {
+            kind: query.includes('reviewThreads') ? 'comments' : 'views',
+            size: [...query.matchAll(/\bpr\d+: pullRequest\(number: \d+\)/g)]
+              .length,
+          };
+        });
+      // The comment leg runs per view chunk, so hoisting it out of the chunk
+      // loop changes this sequence and starves the first chunk's PRs.
+      expect(shapes).toEqual([
+        { kind: 'views', size: 20 },
+        { kind: 'comments', size: 15 },
+        { kind: 'comments', size: 5 },
+        { kind: 'views', size: 10 },
+        { kind: 'comments', size: 10 },
+      ]);
+
+      for (const number of [1, 25]) {
+        const stored = await readPrWatchState(
+          dir,
+          prWatchIdentityFromUrl(prUrl(number))!,
+        );
+        expect(stored.kind).toBe('state');
+        if (stored.kind === 'state') {
+          expect(stored.state.approvedBy).toEqual(['alice']);
+          expect(stored.state.commentsObservedAt).toBe(T1);
+        }
+      }
+    },
+  );
+
+  it('does not book un-attempted siblings when the generation retires mid-batch', async () => {
+    const viewFailures = new Map<string, PrWatchViewFailureStreak>();
+    const log = vi.fn();
+    let guardCalls = 0;
+    const batchView = vi.fn(
+      async (
+        urls: readonly string[],
+        _cwd: string,
+        _env: unknown,
+        options?: { canStart?: () => boolean },
+      ): Promise<Map<string, FetchGitHubPullRequestViewResult>> => {
+        // The production helper re-checks permission before each dispatch;
+        // retirement here leaves the remaining aliases unqueried.
+        options?.canStart?.();
+        return new Map([[urls[0]!, okView(urls[0]!)]]);
+      },
+    );
+
+    const result = await observeWorkspacePrBindings(
+      [binding(1), binding(2), binding(3)],
+      {
+        watchDir: dir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        viewPullRequestsBatch: batchView,
+        viewFailures,
+        log,
+        assertGenerationOpen: () => {
+          guardCalls += 1;
+          if (guardCalls > 1) throw new Error('generation retired');
+        },
+        now: () => Date.parse(T1),
+      },
+    );
+
+    expect(result).toEqual({ consumed: 1, observed: 1, failed: 0 });
+    expect(viewFailures.size).toBe(0);
+    expect(batchView).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining('generation retired'),
+    );
+  });
 });

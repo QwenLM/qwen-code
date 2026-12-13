@@ -2,7 +2,7 @@
 
 [English](pr-watch-batched-graphql.md) | [简体中文](pr-watch-batched-graphql.zh-CN.md)
 
-W3 已实现，关联 #16692。GitHub channel 的 CI 复查和精简列表不在范围内。
+W3 已实现，面向 daemon 的 PR watch。这与 #16692 不是同一表面：后者跟踪 GitHub channel 的 CI 复查腿，并在正文中明确排除 PR state 读取与评论监视——而这两者正是本 PR 批量化的对象。channel 的 CI 腿与精简列表保持不变。
 
 ## 动机
 

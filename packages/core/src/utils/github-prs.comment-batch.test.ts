@@ -185,6 +185,15 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
     );
 
     expect(mockExecFile).toHaveBeenCalledTimes(2);
+    // Pin the request shape: answering every alias regardless of the query
+    // would let a view-fragment regression pass while production falls back
+    // to one call per PR.
+    for (const call of mockExecFile.mock.calls) {
+      const query = getFieldArg(call[1] as string[], 'query')!;
+      expect(query).toContain('PrCommentActivityFields');
+      expect(query).toContain('reviewThreads(last: 100)');
+      expect(query).not.toContain('PrViewFields');
+    }
     const chunkSizes = mockExecFile.mock.calls.map(
       (call) =>
         extractAliasedNumbers(getFieldArg(call[1] as string[], 'query')!)
@@ -367,6 +376,7 @@ describe('fetchGitHubPullRequestCommentActivitiesBatch', () => {
       baseEnv,
     );
     expect(mockExecFile).toHaveBeenCalledTimes(1);
+    expect(unavailable.size).toBe(4);
     for (const res of unavailable.values()) {
       expect(res.kind).toBe('cli_unavailable');
     }

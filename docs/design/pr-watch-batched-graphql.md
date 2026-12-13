@@ -2,7 +2,7 @@
 
 [English](pr-watch-batched-graphql.md) | [简体中文](pr-watch-batched-graphql.zh-CN.md)
 
-Implemented in W3, related to #16692. GitHub channel CI rechecks and slim listings are out of scope.
+Implemented in W3 for the daemon PR watch. This is a different surface from #16692, which tracks the GitHub channel's CI re-check leg and explicitly excludes the PR state read and the comment watch — the two legs batched here. The channel CI leg and slim listings stay untouched.
 
 ## Motivation
 
