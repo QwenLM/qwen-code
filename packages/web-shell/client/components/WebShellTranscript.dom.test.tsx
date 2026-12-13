@@ -93,10 +93,7 @@ describe('WebShellTranscript DOM integration', () => {
     const { container } = render(<WebShellTranscript {...props} />);
 
     expect(container.textContent).toContain('Share report.html');
-    expect(
-      container.querySelector<HTMLButtonElement>('button:disabled')
-        ?.textContent,
-    ).toBe('Preview');
+    expect(container.querySelector('button:disabled')).toBeNull();
     expect(
       container.querySelector('a[href="https://example.com/docs"]')
         ?.textContent,
@@ -110,6 +107,7 @@ describe('WebShellTranscript DOM integration', () => {
         open: undefined,
         openBlockedReason: undefined,
         canDownload: false,
+        defaultOpenAction: null,
       }),
     );
     expect(renderActions).toHaveBeenCalledWith(
