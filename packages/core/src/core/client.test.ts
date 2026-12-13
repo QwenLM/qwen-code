@@ -1366,6 +1366,29 @@ describe('Gemini Client (client.ts)', () => {
       expectToolBoundaryKept(resumedClient, result);
     });
 
+    it('restores commit attribution from resumedSessionData.attributionSnapshot', async () => {
+      const sidecarSnapshot = {
+        type: 'attribution-snapshot' as const,
+        version: 1 as const,
+        surface: 'cli' as const,
+        fileStates: {},
+        promptCount: 42,
+        promptCountAtLastCommit: 10,
+      };
+      // Do not call through: the mock returns one real service shared by the
+      // whole file, and restoring into it would leak promptCount into later
+      // tests. This test pins the wiring, not the service's own restore.
+      const restoreSpy = vi
+        .spyOn(mockConfig.getCommitAttributionService(), 'restoreFromSnapshot')
+        .mockImplementation(() => {});
+      vi.mocked(mockConfig.getResumedSessionData).mockReturnValue({
+        ...resumedSession([])!,
+        attributionSnapshot: sidecarSnapshot,
+      });
+      await initializedClient();
+      expect(restoreSpy).toHaveBeenCalledWith(sidecarSnapshot);
+    });
+
     it('initializes from the selective runtime projection without the full transcript', async () => {
       const skill = stubSkillRestore();
       const seedResumeTokenCountsSpy = spySeedResumeTokenCounts();
