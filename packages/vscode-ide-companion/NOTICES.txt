@@ -16504,6 +16504,12 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEAL
 
 
 ============================================================
+@qwen-code/sdk-protocol@0.1.0
+(https://github.com/QwenLM/qwen-code.git)
+
+License text not found.
+
+============================================================
 @codemirror/autocomplete@6.20.3
 (git+https://code.haverbeke.berlin/codemirror/autocomplete.git)
 

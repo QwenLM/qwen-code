@@ -225,51 +225,7 @@ export interface DaemonUiAssistantDoneEvent extends DaemonUiEventBase {
   reason?: string;
 }
 
-/**
- * Recorded timing for one model request or one tool call, carried on
- * `agent_message_chunk._meta.timing` by paged transcript replay.
- *
- * These frames are emitted at the telemetry record's own position rather than
- * attached to the message they describe, because a transcript page can split
- * the two apart. Readers pair them across their own event window: a request
- * against the next assistant message in scope, a tool against its `callId`.
- *
- * Every field but `kind` and `durationMs` is optional and only ever holds a
- * recorded value — a missing field means the session did not record it.
- */
-export interface DaemonTranscriptTimingMeta {
-  /** One application-observable model invocation, independent of response ID. */
-  executionId?: string;
-  kind: 'request' | 'tool';
-  /**
-   * Epoch ms. A request frame has one whenever its end was recorded: a request
-   * is logged when its own stream ends, so its start follows from its
-   * duration. A tool frame has one only when the session recorded the call's
-   * start — tool calls can be logged after their whole batch settles, so no
-   * start is derived for them, and older sessions carry none.
-   */
-  startedAt?: number;
-  durationMs: number;
-  /** `kind === 'request'`: dispatch to first user-visible content. */
-  ttftMs?: number;
-  /** `kind === 'request'`: request start to first user-visible content. */
-  firstVisibleOffsetMs?: number;
-  /** `kind === 'request'`: 'error' means the request failed. */
-  status?: 'ok' | 'error';
-  responseId?: string;
-  promptId?: string;
-  model?: string;
-  /** `kind === 'tool'`: the id of the `tool_call` this timing belongs to. */
-  callId?: string;
-  toolName?: string;
-  toolStatus?: 'success' | 'error' | 'cancelled';
-  /**
-   * `kind === 'request'` in practice: the tool logger attaches no subagent
-   * identity, so a subagent's tool frame never carries this. Its `promptId`
-   * (`<sessionId>#<agentId>#<round>`) is what marks it as a subagent's.
-   */
-  subagentId?: string;
-}
+export type { DaemonTranscriptTimingMeta } from '@qwen-code/sdk-protocol';
 
 /**
  * Token usage the agent reports for one model round, carried on the daemon's
