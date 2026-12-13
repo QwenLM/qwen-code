@@ -12,6 +12,7 @@
 
 mod artifacts;
 mod catalog;
+mod dir_fingerprint;
 mod export;
 mod json;
 mod ledger;
@@ -22,14 +23,17 @@ mod prune;
 mod search;
 mod search_text;
 mod sha256;
+mod transcript_select;
 mod turn_projection;
 mod usage;
 mod verify_prefix;
+mod worker;
 
 use std::env;
 
 use crate::artifacts::{cmd_scan_artifacts, ArtifactScanError, DEFAULT_MAX_RETAINED_BYTES};
 use crate::catalog::{cmd_scan_catalog, cmd_scan_project_ids, DEFAULT_MAX_FILES};
+use crate::dir_fingerprint::{cmd_dir_fingerprint, DEFAULT_DIR_FINGERPRINT_MAX_FILES};
 use crate::export::{cmd_project_export, ProjectExportOptions, EXPORT_MAX_LINE_BYTES_DEFAULT};
 use crate::ledger::cmd_aggregate_token_ledger;
 use crate::platform::default_threads;
@@ -45,6 +49,7 @@ use crate::sha256::{hex_decode, is_valid_prefix_chunk_size, DEFAULT_PREFIX_CHUNK
 use crate::turn_projection::{cmd_collapse_turn_projection, CollapseTurnProjectionOptions};
 use crate::usage::cmd_summarize_usage;
 use crate::verify_prefix::cmd_verify_prefix;
+use crate::worker::cmd_worker;
 
 const SOURCE_SHA256: &str = match option_env!("QWEN_SESSION_SCAN_SOURCE_SHA256") {
     Some(v) => v,
@@ -62,13 +67,56 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|dir-fingerprint|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|select-restore|select-transcript-page|worker|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
     let subcmd = args[1].as_str();
+    if subcmd == "worker" {
+        let mut explicit_threads: Option<usize> = None;
+        let mut i = 2usize;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--threads" => {
+                    i += 1;
+                    match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                        Some(v) => explicit_threads = Some(v.clamp(1, 32)),
+                        None => {
+                            eprintln!("invalid --threads");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                _ => {
+                    eprintln!("unknown option: {}", args[i]);
+                    std::process::exit(2);
+                }
+            }
+            i += 1;
+        }
+        if let Err(e) = cmd_worker(explicit_threads, SOURCE_SHA256) {
+            eprintln!("qwen-session-scan: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if subcmd == "select-restore" {
+        if let Err((code, msg)) = transcript_select::run_select_restore(&args[2..]) {
+            eprintln!("qwen-session-scan: {}", msg);
+            std::process::exit(code);
+        }
+        return;
+    }
+    if subcmd == "select-transcript-page" {
+        if let Err((code, msg)) = transcript_select::run_select_transcript_page(&args[2..]) {
+            eprintln!("qwen-session-scan: {}", msg);
+            std::process::exit(code);
+        }
+        return;
+    }
     let mut threads = default_threads();
     let mut max_files = DEFAULT_MAX_FILES;
+    let mut has_max_files = false;
     let mut cursor_mtime: Option<f64> = None;
     let mut has_cursor_name = false;
     let mut start_offset: u64 = 0;
@@ -177,7 +225,7 @@ fn main() {
     }
 
     if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|worker|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -195,6 +243,7 @@ fn main() {
                 i += 1;
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                     max_files = v;
+                    has_max_files = true;
                 }
             }
             "--max-raw-files" => {
@@ -685,6 +734,15 @@ fn main() {
             cmd_scan_catalog(target, threads, max_files, cursor_mtime, has_cursor_name)
         }
         "scan-project-ids" => cmd_scan_project_ids(target, threads, max_files),
+        "dir-fingerprint" => cmd_dir_fingerprint(
+            target,
+            threads,
+            if has_max_files {
+                max_files
+            } else {
+                DEFAULT_DIR_FINGERPRINT_MAX_FILES
+            },
+        ),
         "search-sessions" => cmd_search_sessions(target, threads, max_files, query_stdin),
         "aggregate-token-ledger" => cmd_aggregate_token_ledger(target, &since_date, threads),
         "verify-prefix" => {

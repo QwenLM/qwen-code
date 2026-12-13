@@ -182,6 +182,23 @@ class ManagedSideQueryStoreTest {
     }
 
     @Test
+    void expiryReconciliationInterruptsOnlyQueriesPastADeadline() {
+        String late = tx(() -> queries.admit(tenant, actor, session, btw("late", "question"), true)).query().queryId();
+        assertThat(tx(queries::reconcileExpired)).isZero();
+        jdbc.update("UPDATE ma_side_query SET deadline_at = 1 WHERE query_id = ?", late);
+        assertThat(tx(queries::reconcileExpired)).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT state, error_code FROM ma_side_query WHERE query_id = ?", late))
+                .containsEntry("state", "interrupted").containsEntry("error_code", "side_query_expired");
+
+        String unread = tx(() -> queries.admit(tenant, actor, session, btw("unread", "question"), true)).query().queryId();
+        assertThat(tx(queries::reconcileExpired)).isZero();
+        jdbc.update("UPDATE ma_side_query SET read_deadline_at = 1 WHERE query_id = ?", unread);
+        assertThat(tx(queries::reconcileExpired)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_side_query WHERE query_id = ?", String.class, unread))
+                .isEqualTo("interrupted");
+    }
+
+    @Test
     void completeInputHasOneRunningCasAndLateResultsCannotReviveCancellation() {
         String id = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)).query().queryId();
         Claim claim = tx(() -> queries.claim(tenant, session, id, "instance", "boot"));

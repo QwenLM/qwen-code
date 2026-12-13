@@ -302,6 +302,8 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellTerminalTicketRequest")),
                     entry(ApiModels.WebShellTerminalTicket.class,
                             List.of("WebShellTerminalTicket")),
+                    entry(ApiModels.WebShellAcpTicket.class,
+                            List.of("WebShellAcpTicket")),
                     entry(ApiModels.WebShellUserShellRequest.class,
                             List.of("WebShellUserShellRequest")),
                     entry(ApiModels.UserShellCommandResult.class,
@@ -2005,6 +2007,8 @@ class ManagedAgentApiContractTest {
         exchange(drift, "respondWebShellClientFiles", 404,
                 post(WEB_SHELL + "/client-files/responses").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + sideSession + "\",\"generation\":1,\"rpcRequestId\":\"probe\",\"responseJson\":\"{}\"}");
+        exchange(drift, "webShellAcpTicket", 200,
+                post(WEB_SHELL + "/acp/ticket").header(TENANT, tenant).principal(actor(tenant)), null);
         exchange(drift, "postAcpMessage", 200,
                 post("/acp").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"id\":1,\"params\":{\"protocolVersion\":1}}");

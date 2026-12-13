@@ -55,6 +55,7 @@ const containerSandboxExcludes = isContainerSandbox
       '**/cli/qwen-serve-conversations-root.test.ts',
       '**/cli/qwen-serve-feedback.test.ts',
       '**/cli/qwen-serve-restart-recovery.test.ts',
+      '**/cli/qwen-serve-session-scan-worker.test.ts',
       '**/cli/qwen-serve-standalone-concurrency.test.ts',
       '**/cli/qwen-serve-streaming.test.ts',
       '**/cli/qwen-serve-turn-resources.test.ts',
