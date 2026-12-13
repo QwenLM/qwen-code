@@ -998,7 +998,8 @@ public final class ApiModels {
 
     public record ToolResultResponse(JsonNode result, ArtifactAccess access) { }
 
-    public record WebShellToolDetails(JsonNode input, String output, boolean truncated,
+    public record WebShellToolDetails(JsonNode input, String inputStatus, String output, String error,
+            boolean truncated, String resultStatus, boolean mediaOmitted,
             @JsonInclude(JsonInclude.Include.NON_NULL) WebShellShellResult shellResult) { }
 
     public record WebShellShellResult(String type, int version, String text, String output,
