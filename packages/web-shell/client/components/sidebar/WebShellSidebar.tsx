@@ -7575,7 +7575,11 @@ export function WebShellSidebar({
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
-                reserveActionsWidth={reserveActionsWidth}
+                reserveActionsWidth={
+                  details
+                    ? Boolean(tree && tree.childCount > 0)
+                    : reserveActionsWidth
+                }
                 actionsWidthPx={
                   useActionSheet
                     ? Number(touchActionSheetAvailable) *

@@ -397,6 +397,61 @@ describe('WebShellSidebar session grouping', () => {
     expect(localStorage.getItem(key)).toBe('compact');
   });
 
+  it('abbreviates time beside any secondary metadata and stops reserving PR action width in detailed mode', async () => {
+    const key = 'web-shell:session-layout';
+    const updatedAt = new Date(Date.now() - 180_000).toISOString();
+    active.sessions = [
+      activityEntry('pr-row', '/tmp/project', {
+        updatedAt,
+        prs: [
+          {
+            number: 42,
+            state: 'open',
+            url: 'https://github.com/QwenLM/qwen-code/pull/42',
+          },
+        ],
+      }).session,
+      activityEntry('continue-only', '/tmp/project', {
+        updatedAt,
+        needsContinuation: true,
+      }).session,
+    ];
+    active.data = active.sessions;
+    localStorage.setItem(key, 'compact');
+    renderSidebar();
+    await flushSidebar();
+    const reserved = () =>
+      container.querySelectorAll(
+        '[data-sidebar-workspace] [class*="sessionMetaSlotReserved"]',
+      ).length;
+    expect(reserved()).toBe(1);
+
+    await openDisplayMenu();
+    const layout = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.startsWith('Session layout'))!;
+    await act(async () => {
+      layout.focus();
+      layout.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const detailed = document.querySelector<HTMLElement>(
+      '[role="menuitemradio"][data-state="unchecked"]',
+    )!;
+    await act(async () => clickSidebarElement(detailed, true));
+    await flushSidebar();
+
+    expect(reserved()).toBe(0);
+    const continueRow = container
+      .querySelector('[data-web-shell-session-continuation]')
+      ?.closest('[data-web-shell-session-secondary-meta]');
+    const time = continueRow?.querySelector('time');
+    expect(time?.textContent).toBe('3m');
+    expect(time?.title).toBe('3 min ago');
+    expect(time?.getAttribute('aria-label')).toBe('3 min ago');
+  });
+
   it('displays the active sort timestamp in detailed rows instead of hardcoding updatedAt', async () => {
     const now = Date.now();
     const ago = (minutes: number) =>

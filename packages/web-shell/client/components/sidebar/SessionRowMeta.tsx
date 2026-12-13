@@ -159,17 +159,16 @@ export function SessionRowMeta({
   const prefix =
     details && branchLabel?.match(/^[a-zA-Z0-9_-]{1,8}\/(?=.)/)?.[0];
   const activity = details?.activity;
-  const shortTime = hasPrBadge || branchLabel ? activity?.short : undefined;
-  const showSecondary =
-    details ||
-    hasMobileSecondaryMeta({
-      hasPrBadge,
-      goalMarker,
-      scheduledTaskMarker,
-      attention,
-      needsContinuation,
-      worktreeLabel,
-    });
+  const hasSecondaryMeta = hasMobileSecondaryMeta({
+    hasPrBadge,
+    goalMarker,
+    scheduledTaskMarker,
+    attention,
+    needsContinuation,
+    worktreeLabel: branchLabel,
+  });
+  const shortTime = hasSecondaryMeta ? activity?.short : undefined;
+  const showSecondary = Boolean(details) || hasSecondaryMeta;
 
   return (
     <>
