@@ -4520,22 +4520,35 @@ mod tests {
         }
     }
 
-    #[test]
-    #[cfg(unix)]
-    fn partially_refused_partition_pool_requests_sequential_rescan() {
-        use std::time::{Duration, Instant};
+    struct TestUsageFile(PathBuf);
 
+    impl Drop for TestUsageFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    // Writes a session larger than USAGE_SINGLE_FILE_MT_MIN_BYTES so the partition
+    // pool is reachable, and returns a guard that removes it even on a panicking
+    // assertion.
+    fn padded_usage_session(
+        label: &str,
+        session: &str,
+        requests: usize,
+    ) -> (PathBuf, TestUsageFile) {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "qwen-usage-part-refuse-{}.jsonl",
+            "qwen-usage-{label}-{}-{id}.jsonl",
             std::process::id()
         ));
-        let mut text = String::from(
-            "{\"sessionId\":\"s-part\",\"cwd\":\"/p\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}\n",
+        let mut text = format!(
+            "{{\"sessionId\":\"{session}\",\"cwd\":\"/p\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}}\n"
         );
-        for i in 0..40 {
-            let ts = format!("2026-12-01T10:00:{i:02}.000Z");
+        for i in 0..requests {
+            let ts = format!("2026-12-01T10:00:{:02}.000Z", i % 60);
             text.push_str(&format!(
-                "{{\"sessionId\":\"s-part\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"{ts}\",\"model\":\"m-part\",\"duration_ms\":10,\"input_token_count\":10,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":15}}}}}}\n"
+                "{{\"sessionId\":\"{session}\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"{ts}\",\"model\":\"m-{session}\",\"duration_ms\":10,\"input_token_count\":10,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":15}}}}}}\n"
             ));
         }
         let pad = format!(
@@ -4546,14 +4559,16 @@ mod tests {
             text.push_str(&pad);
         }
         fs::write(&path, text).unwrap();
-        // Drop-based cleanup so a panicking assertion does not leave 16 MiB behind.
-        struct TempFixture(std::path::PathBuf);
-        impl Drop for TempFixture {
-            fn drop(&mut self) {
-                let _ = fs::remove_file(&self.0);
-            }
-        }
-        let _fixture = TempFixture(path.clone());
+        let guard = TestUsageFile(path.clone());
+        (path, guard)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn partially_refused_partition_pool_requests_sequential_rescan() {
+        use std::time::{Duration, Instant};
+
+        let (path, _fixture) = padded_usage_session("part-refuse", "s-part", 40);
         let file = File::open(&path).unwrap();
         let len = file.metadata().unwrap().len();
         assert!(len >= USAGE_SINGLE_FILE_MT_MIN_BYTES);
