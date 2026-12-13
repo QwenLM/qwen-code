@@ -82,7 +82,7 @@ export interface GateProbeData {
       isResolved: boolean;
       comments: {
         totalCount?: number;
-        nodes: Array<{ id: string }>;
+        nodes: Array<{ id: string; state?: string }>;
       };
     }>;
   };
@@ -134,7 +134,7 @@ export const GATE_PROBE_QUERY = `query($owner: String!, $name: String!, $number:
           isResolved
           comments(last: 1) {
             totalCount
-            nodes { id }
+            nodes { id state }
           }
         }
       }
@@ -315,14 +315,18 @@ export function buildProbeFingerprint(
     };
   }
 
-  const threads: Array<[string, boolean, number, string | null]> = [];
+  const threads: Array<
+    [string, boolean, number, string | null, string | null]
+  > = [];
   for (const thread of data.reviewThreads.nodes) {
     if (typeof thread.comments.totalCount !== 'number') return undefined;
+    const lastThreadComment = thread.comments.nodes.at(-1);
     threads.push([
       thread.id,
       Boolean(thread.isResolved),
       thread.comments.totalCount,
-      thread.comments.nodes.at(-1)?.id ?? null,
+      lastThreadComment?.id ?? null,
+      lastThreadComment?.state ?? null,
     ]);
   }
   threads.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
@@ -474,15 +478,23 @@ export function computeNextBackoff(args: {
 }
 
 const UNSUPPORTED_FIELD_RE =
-  /Field '(?:checkRunCountsByState|statusContextCountsByState|totalCount|updatedAt|status)' doesn't exist|Unknown field/i;
+  /Field '(?:checkRunCountsByState|statusContextCountsByState|totalCount|updatedAt|status|state)' doesn't exist|Unknown field/i;
 
 export function isUnsupportedProbeFieldError(err: unknown): boolean {
   const stderr =
     typeof (err as { stderr?: unknown } | null)?.stderr === 'string'
       ? (err as { stderr: string }).stderr
       : '';
+  const stdout =
+    typeof (err as { stdout?: unknown } | null)?.stdout === 'string'
+      ? (err as { stdout: string }).stdout
+      : '';
   const msg = err instanceof Error ? err.message : '';
-  return UNSUPPORTED_FIELD_RE.test(stderr) || UNSUPPORTED_FIELD_RE.test(msg);
+  return (
+    UNSUPPORTED_FIELD_RE.test(stderr) ||
+    UNSUPPORTED_FIELD_RE.test(stdout) ||
+    UNSUPPORTED_FIELD_RE.test(msg)
+  );
 }
 
 /**

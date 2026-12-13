@@ -494,5 +494,120 @@ describe.skipIf(process.platform === 'win32')(
         ghCalls().filter((a) => a[0] === 'auth' && a[1] === 'status'),
       ).toEqual([]);
     });
+
+    it('degrades cleanly to legacy GraphQL queries on older GHES instances rejecting probe fields across gate, snapshot, and reply', async () => {
+      updateWorld((w) => {
+        w['unsupportedFields'] = [
+          'checkRunCountsByState',
+          'statusContextCountsByState',
+          'totalCount',
+          'updatedAt',
+        ];
+      });
+      process.env['GH_ENTERPRISE_TOKEN'] = 'tok_test_ghe';
+
+      const [prep] = await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+      );
+      const worktree = prep['worktreePath'] as string;
+      const [sched] = await cli('schedule', '7');
+      const taskId = sched['task'] as string;
+      await cli('sync', '7', '--task', taskId);
+
+      // Round snapshot falls back from PR_QUERY to PR_QUERY_LEGACY and succeeds.
+      const [snap] = await cli('snapshot', '7', '--task', taskId);
+      const roundId = snap['roundId'] as string;
+      expect(roundId).toBeTruthy();
+
+      const gateArgs = [
+        'snapshot',
+        '7',
+        '--gate',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+        '--session',
+        'session-a',
+        '--task',
+        taskId,
+      ];
+
+      // Cold-start gate: PR_QUERY rejected -> PR_QUERY_LEGACY succeeds, reports initial threads, and persists legacySchema: true.
+      expect(await cli(...gateArgs)).toMatchObject([
+        {
+          action: 'fix',
+          events: [
+            { type: 'review_thread', threadId: 'T1' },
+            { type: 'review_thread', threadId: 'T2' },
+            { type: 'review_thread', threadId: 'T3' },
+          ],
+        },
+      ]);
+      const paths = autofixPrPaths(clone, 7);
+      const cursor = readGateCursor(paths.gatePath)!;
+      expect(cursor.legacySchema).toBe(true);
+      expect(cursor.probeFingerprint).toBeUndefined();
+
+      // Tick 2: skips Stage 1 probe AND sends PR_QUERY_LEGACY directly (1 call, 0 rejected calls!).
+      const beforeTick2 = ghCalls().length;
+      expect(await cli(...gateArgs)).toEqual([]);
+      const tick2Calls = ghCalls().slice(beforeTick2);
+      expect(tick2Calls).toHaveLength(1);
+      const tick2Query = tick2Calls[0]!.find((a) => a.startsWith('query='))!;
+      expect(tick2Query).not.toContain('checkRunCountsByState');
+      expect(tick2Query).not.toContain('totalCount');
+
+      // New comment still wakes on legacy schema!
+      updateWorld((w) => {
+        (w['comments'] as unknown[]).push({
+          id: 'IC_LEGACY_WAKE',
+          databaseId: 889,
+          author: 'alice',
+          authorAssociation: 'MEMBER',
+          body: 'Legacy host comment',
+        });
+      });
+      expect(await cli(...gateArgs)).toMatchObject([
+        {
+          action: 'fix',
+          events: [{ type: 'issue_comment', id: 'IC_LEGACY_WAKE' }],
+        },
+      ]);
+
+      // Push + reply (check-free PR_REPLY_QUERY -> PR_REPLY_QUERY_LEGACY) also succeeds!
+      writeFileSync(
+        join(worktree, 'sum.js'),
+        'export const sum = (a, b) => a + b;\n',
+      );
+      run(worktree, 'commit', '-q', '-am', 'Fix on legacy GHES');
+      expect(
+        await cli('push', '7', '--task', taskId, '--snapshot-round', roundId),
+      ).toMatchObject([{ pushed: true }]);
+      const planPath = join(clone, '.qwen', 'tmp', 'autofix-pr-7-legacy.json');
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 501,
+              body: 'Fixed on legacy host.',
+              handled: ['PRRC_501'],
+              resolve: true,
+            },
+          ],
+        }),
+      );
+      const [replyOut] = await cli('reply', '7', planPath, '--task', taskId);
+      expect(replyOut).toMatchObject({
+        resolvedThreads: ['T1'],
+        resolveSkipped: [],
+      });
+    });
   },
 );

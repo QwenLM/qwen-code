@@ -384,8 +384,33 @@ function project(value, fields, path) {
 
 // `-f` sends a string, `-F` a typed value: GitHub refuses a string for an
 // `Int!` variable.
+function findUnsupportedField(tree, forbidden) {
+  for (const field of tree) {
+    if (forbidden.has(field.key)) return field.key;
+    if (field.fields) {
+      const nested = findUnsupportedField(field.fields, forbidden);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
 function graphql(fields, typed) {
   const query = fields.query ?? '';
+  if (
+    Array.isArray(world.unsupportedFields) &&
+    world.unsupportedFields.length > 0
+  ) {
+    const rejected = findUnsupportedField(
+      selection(query),
+      new Set(world.unsupportedFields),
+    );
+    if (rejected) {
+      const msg = `Field '${rejected}' doesn't exist on type 'SimulatedLegacySchema'`;
+      print({ errors: [{ type: 'FIELD_NOT_FOUND', message: msg }] });
+      fail(`gh: ${msg}`);
+    }
+  }
   if (query.includes('PullRequestReviewThread') && Array.isArray(fields.ids)) {
     const tree = selection(query);
     const errors = [];
