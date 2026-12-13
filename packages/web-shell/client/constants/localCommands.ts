@@ -16,6 +16,7 @@ export function getLocalCommands(
     subscriptionAvailable?: boolean;
     /** The daemon accepts `/send` (`session_sub_session_send`). */
     sendAvailable?: boolean;
+    sendDaemonAvailable?: boolean;
   } = {},
 ): CommandInfo[] {
   const commands: CommandInfo[] = [
@@ -110,7 +111,9 @@ export function getLocalCommands(
           {
             name: 'send',
             description: t('local.send'),
-            argumentHint: '[--workspace <name>] [--session-id <id>] <message>',
+            argumentHint: options.sendDaemonAvailable
+              ? '[[--daemon <link>] --workspace <path|id>] [--session-id <id>] <message>'
+              : '[--workspace <name>] [--session-id <id>] <message>',
           },
         ]
       : []),
