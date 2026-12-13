@@ -1299,6 +1299,7 @@ const {
           actions: typeof mockPaneSessionActions,
         ) => void;
         onPendingPanesChange?: (ids: string[]) => void;
+        onSessionCreated?: (sessionId: string) => Promise<void> | void;
         onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
         onOpenGoals?: () => void;
         onOpenSessionInChat?: (

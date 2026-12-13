@@ -749,6 +749,7 @@ import { ManagedMcpManagerPage } from './components/managed/ManagedMcpManagerPag
 import { BtwMessage } from './components/messages/BtwMessage';
 import {
   createAndAttachSessionForPrompt,
+  runSessionCreatedCallback,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
 import {
@@ -13709,6 +13710,11 @@ export function App({
   } | null>(null);
   const onSessionCreatedRef = useRef(onSessionCreated);
   onSessionCreatedRef.current = onSessionCreated;
+  const onSplitSessionCreated = useCallback(
+    (sessionId: string) =>
+      runSessionCreatedCallback(() => onSessionCreatedRef.current?.(sessionId)),
+    [],
+  );
   /**
    * The session a failed Goal creation left behind.
    *
@@ -29636,6 +29642,7 @@ export function App({
                         // callback stable to avoid looping SplitView's reporting
                         // effect.
                         onPanesChange={splitPanesChange}
+                        onSessionCreated={onSplitSessionCreated}
                         onPaneWorkspacesChange={reportSplitPaneWorkspaces}
                         onPendingPanesChange={splitBridge.onPendingPanesChange}
                         includeOtherWorkspaces={!lockedWorkspaceCwd}

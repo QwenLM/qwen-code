@@ -77,14 +77,24 @@ function sanitizeFragment(raw: string, depth: number): string {
   }
   const queryPrefix = raw.startsWith('?') ? '?' : '';
   const params = new URLSearchParams(raw.slice(queryPrefix.length));
-  if (sanitizeParams(params, depth + 1)) {
+  const paramsChanged = sanitizeParams(params, depth + 1);
+  let paramsResult = raw;
+  if (paramsChanged) {
     const rest = params.toString();
-    return rest ? `${queryPrefix}${rest}` : '';
+    paramsResult = rest ? `${queryPrefix}${rest}` : '';
   }
-  if (!raw.startsWith('?') && (URL_SCHEME.test(raw) || /[?#]/.test(raw))) {
-    return sanitizeUrlReference(raw, depth) ?? '';
+  if (raw.startsWith('?') || (!URL_SCHEME.test(raw) && !/[?#]/.test(raw))) {
+    return paramsResult;
   }
-  return raw;
+  const reference = sanitizeUrlReference(raw, depth);
+  if (reference === null) return '';
+  if (!paramsChanged || reference === raw) {
+    return paramsChanged ? paramsResult : reference;
+  }
+  // The grammars disagree: accept the reference result only when a bare-param
+  // pass is also clean. A further change means the interpretation is ambiguous.
+  const referenceParams = new URLSearchParams(reference);
+  return sanitizeParams(referenceParams, depth + 1) ? '' : reference;
 }
 
 function sanitizeUrlReference(value: string, depth: number): string | null {

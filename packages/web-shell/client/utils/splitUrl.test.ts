@@ -477,6 +477,19 @@ describe('fragment credential boundaries', () => {
       '#//daemon.example/callback',
     ],
     ['#/login#token=route-secret', '#/login'],
+    ['#token=secret#https://daemon.example/callback?token=nested-secret', ''],
+    [
+      '#https://daemon.example/callback?token=first-secret&view=grid&token=second-secret',
+      '#https://daemon.example/callback?view=grid',
+    ],
+    [
+      '#session/callback?token=first-secret&view=grid&token=second-secret',
+      '#session/callback?view=grid',
+    ],
+    [
+      '#https://daemon.example/callback?token=query-secret#route?token=hash-secret',
+      '#https://daemon.example/callback#route',
+    ],
   ])('does not forward credentials in %s', (fragment, expectedHash) => {
     const shared = buildShareableSplitUrl(
       ['s1'],
@@ -486,6 +499,13 @@ describe('fragment credential boundaries', () => {
 
     const newTab = buildSplitUrl(['s1'], `https://host/session/s1${fragment}`);
     expect(newTab).toBe(`https://host/?split=s1${expectedHash}`);
+
+    const controlled = buildSplitUrl(
+      ['s1'],
+      `https://host/session/s1${fragment}`,
+      'controlled-token',
+    );
+    expect(controlled).toBe('https://host/?split=s1#token=controlled-token');
   });
 
   it('keeps daemon targets and benign params while removing query and nested fragment tokens', () => {

@@ -238,21 +238,27 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - 只有行解析出的 cwd 与实际窗格 cwd 一致时才提供可聚焦编号；归属未知或不一致时不显示该徽标。归属确实匹配的另一工作区 Recent 行仍可以聚焦。触摸 ActionSheet 的 Focus 回调使用同一凭据。快速添加和普通行点击打开保持原语义。
 - 明确为空的 workspace catalog 不等于缺少 legacy catalog。只有 workspace capability 列表或其 merged 替代值为 undefined 时，`SplitView` 才保留创建回退。空列表中不存在匹配的受信任 cwd 时禁止创建，直接使用组件也不例外；内嵌 sessionAdapter 仍不允许冒充原生 daemon 创建协议。
 
-- 选中的触摸 Focus 在 ActionSheet 延迟关闭之后、实际执行之前，依据点击时行解析出的 cwd，复核最新窗格 ID 成员关系与实际 pane cwd。归属未知或已改变、pane 离开列表、Focus handler 被移除时，取消该动作并沿用正常关闭和触发按钮焦点恢复流程，不应用已经过期的授权。其它 deferred action 维持既有行为。
+- 选中的触摸 Focus 在 ActionSheet 延迟关闭之后、实际执行之前，依据点击时行解析出的 cwd，复核最新窗格 ID 成员关系与实际 pane cwd。归属未知或已改变、pane 离开列表、Focus handler 被移除时，取消该动作并沿用正常关闭和触发按钮焦点恢复流程，不应用已经过期的授权。其它 deferred action 维持既有行为。被替换的新有效 handler 只执行最新一次。
+- sheet 下一次关闭任务尚未执行时立即重开，会先用旧动作自己的焦点锚点恰好完成一次旧动作，再设置新 sheet 的焦点状态，不能把旧动作留到之后无关的关闭中。取消的 Focus 恢复仍连接在文档中的原触发按钮；普通 void 动作仍不强制恢复焦点。
 
 ### 3.24 有界的嵌套 URL 凭据清理
 
 - 分享与新标签页链接在写入窗格 ID 之前共用同一条清理路径：query 不允许携带 token；存在受控 token 时只放在 fragment；未提供受控 token 时清理旧 fragment 中的凭据，而不是直接转发。部署目标、基础路径、分屏 ID 与非敏感路由保持可用。
 - 对可识别的绝对、相对、协议相对及 slash-routed URL/query 做有限递归处理，覆盖额外 percent-encoding、大小写与编码后的 token key。非敏感部分不会为了规范化而重新序列化，非敏感 anchor 保持原样。凭据按 key 识别，不按 token 子串删除普通值或合法 session ID。参数名的额外编码层也只在相同深度预算内解码；无法确定或超出支持的编码按不安全参数拒绝，而不是未检查就输出。
-- 协议相对 URI 与包含内嵌 fragment 的相对 URI 先按 URI reference 处理，不直接落到 slash-router 快捷分支；裸 fragment 先做参数清理，再做通用 URL 解释。即使 token 值中含 `?` 或 `#`，也不会被误判成路径内容而原样保留。安全的 slash-router 前缀及其他非敏感值保持原样。
+- 协议相对 URI 与包含内嵌 fragment 的相对 URI 先按 URI reference 处理，不直接落到 slash-router 快捷分支；裸 fragment 先做参数清理，再做通用 URL 解释。即使 token 值中含 `?` 或 `#`，也不会被误判成路径内容而原样保留。两种语法解释都使 fragment 发生变化时，通用 URI 的结果也必须通过一次裸参数检查，否则拒绝整个 fragment。清掉后续 token 不能再触发早退而保留嵌套 URI 中的第一个 token。安全的 slash-router 前缀及其他非敏感值保持原样。
 
 - 嵌套解析有明确上限。超出深度、编码畸形或无法确定的结构化值，删除所在的不安全参数，而不是原样输出。这里的 fail-closed 处理适用于可识别的 URI/query 嵌套，不声称能够绝对判定任意不透明字符串或所有自定义编码。
 
 ### 3.25 创建之前的即时意图 Admission
 
 - bridge 现在内部提供同一个即时意图列表 `pendingIntentIdsRef`。Admission 读取当前意图快照，而不是等待父级应用宿主回调；选择第六个待处理 pane 后，即使 props 仍显示五格，也会同步禁止继续创建，不允许在这个窗口里产出第七个 daemon attachment。
-- 创建结果返回时，先从其他 pending 的计数中排除本次创建 ID，再判断是否超限。合法的第六个创建仍可正常接纳；另一个 picker intent 与新建 daemon ID 不能合计成七个投影 pane。没有共享 ref 的直接组件调用仍回退到 `pendingPaneCount`。
+- 新返回的 attachment 此时尚未发布自己的 intent。如果它的 ID 已在 pending 集合中，该 ID 属于更早的提案。只立即释放这次返回的重复 attachment，不能撤销旧 intent、替换它的 clientId 或转移其归属。在这道碰撞检查后，再按其他 pending 计数判断是否超限，所以新的合法第六个创建仍可正常接纳。没有共享 ref 的直接组件调用仍回退到 `pendingPaneCount`。
 - 放弃、回滚、分类剔除与 tombstone 收敛的删除依旧更新同一个 intent，不引入第二份可能漂移的计数。writer handler 撤销仍是独立的只读禁止条件。发生溢出时不能通过丢弃重排或无关 pending pane 名额外放行，必须由本次创建或待接纳值承担拒绝与清理。
+
+### 3.26 共享宿主创建生命周期
+
+- 原生窗格创建接收 App 现有的公开 `onSessionCreated` 回调，与首条 prompt 创建路径使用同一个 30 秒封装。回调成功之前不能通过 `onPanesChange` 提议新 ID，也不能挂载 provider、接受 prompt。不新增宿主协议或独立的超时设置。
+- 回调拒绝或超时时通过既有本地化错误通路报错并只释放这次返回的 attachment，不发布 pane 提案。异步回调前后都重新校验准入，所以宿主准备过程中发生卸载、只读切换、容量变化或 ID 碰撞，也不会把 attachment 泄漏到后续接纳。不支持的自定义 sessionAdapter 仍禁止原生 daemon 创建。
 
 ## 4. 无障碍、i18n 与 CSS 规范
 
@@ -265,7 +271,7 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 1. Columns / Grid 切换可将 3–4 窗格排为 2×2、5–6 窗格排为 3×2，各窗格转录区独立滚动且不挤压输入框，布局偏好按标签页写入 `sessionStorage`，单窗格最大化仍占满视口。
 2. 垂直分割线支持 `pointerId` 隔离拖拽与键盘微调（`ArrowLeft`/`ArrowRight`、`Home`/`End` 跳至该对最窄/最宽），遵守最小宽度下限无 NaN 或极窄视口比例塌缩，增删窗格时平滑归一化权重，双击或按 `Enter` 恢复均分。
 3. 拖拽标题栏抓手或点击前移/后移按钮可在受控与非受控模式下重排窗格、同步 `onPanesChange` 与 `sessionStorage`，且不重新挂载 `DaemonSessionProvider`（保留实时流与输入草稿）。
-4. 分屏内「新建会话」在单/多受信任工作区下正确创建并追加窗格，不泄漏 `clientId` 附着引用，失败时弹出 toast 不破坏现有窗格。
+4. 分屏内「新建会话」在单/多受信任工作区下正确创建，等待宿主 `onSessionCreated` 生命周期成功后才暴露窗格，随后追加时不重挂已有窗格、不泄漏 `clientId` 附着引用，失败时弹出 toast 不破坏现有窗格。回调失败或超时只释放新 attachment，不发布 pane 提案。
 5. 分屏打开时侧栏行显示 `1..6` 窗格角标（点击聚焦对应窗格）与一键加入分屏按钮，不破坏普通点击进入单聊语义及既有侧栏测试。
 6. 复制分屏链接绝不包含 bearer token；新标签页打开使用 `noopener,noreferrer` 并与 `SessionOverviewPanel` 保持一致。
 7. `npm run build`、`npm run typecheck`、`npm run lint`、`npm run format`、`scripts/tests/ts-file-size-ratchet.test.js` 及相关 `packages/web-shell` 单元测试全部通过。

@@ -87,6 +87,8 @@ export function SidebarActionSheet({
 
   useEffect(() => {
     if (open) {
+      // Finish the previous close before replacing its action's focus anchor.
+      if (pendingCloseActionRef.current) finishClose();
       returnFocusOnCloseRef.current = true;
       lastReturnFocusElRef.current = returnFocusEl ?? null;
       return undefined;
@@ -96,7 +98,7 @@ export function SidebarActionSheet({
       return () => window.clearTimeout(timer);
     }
     return undefined;
-  }, [finishClose, open, returnFocusEl]);
+  }, [finishClose, open, returnFocusEl, targetId]);
 
   useEffect(() => {
     loadRequestRef.current += 1;

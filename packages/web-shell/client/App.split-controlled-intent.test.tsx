@@ -121,6 +121,40 @@ describe('externally controlled split intent', () => {
     ).toBe('session-1,s-created-1');
   });
 
+  it('uses the existing host lifecycle for sessions created inside the split', async () => {
+    const onSessionCreated = vi.fn();
+    renderApp({
+      sidebar: false,
+      onSessionCreated,
+      splitSessionIds: ['session-1', 's1'],
+    });
+    await flush();
+    const createForPane = testState.latestSplitViewProps?.onSessionCreated;
+    expect(createForPane).toBeTypeOf('function');
+    if (!createForPane) throw new Error('split lifecycle is not wired');
+
+    let ready!: () => void;
+    onSessionCreated.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        ready = resolve;
+      }),
+    );
+    let settled = false;
+    const waiting = createForPane('split-created').then(() => {
+      settled = true;
+    });
+    await flush();
+    expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith('split-created');
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      ready();
+      await waiting;
+    });
+    expect(settled).toBe(true);
+    expect(onSessionCreated).toHaveBeenCalledOnce();
+  });
+
   it('keeps the mounted split while an empty classification result has newer pane intent', async () => {
     const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
     const classification = deferred<never>();

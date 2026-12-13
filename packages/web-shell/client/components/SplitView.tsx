@@ -60,6 +60,7 @@ import {
 } from '../hooks/useSplitLayout';
 import { useSuspendDaemonSessionEventStream } from '../daemon/session/session-event-stream.js';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
+import { runSessionCreatedCallback } from '../utils/sessionPreparation';
 import type {
   TurnOutputKind,
   TurnOutputOpenRequest,
@@ -186,6 +187,8 @@ export interface SplitViewProps {
   canAcceptNewPanes?: boolean;
   /** Revoke one created pane's intent without discarding other pending ids. */
   onPaneCreationAbandoned?: (sessionId: string) => void;
+  /** Complete the host lifecycle before admitting a newly created pane. */
+  onSessionCreated?: (sessionId: string) => Promise<void> | void;
   /** Count requested panes, including external ids awaiting classification. */
   pendingPaneCount?: number;
   /** Current intent even when the host has not applied or acknowledged it yet. */
@@ -273,6 +276,7 @@ export function SplitView({
   onPanesChange,
   canAcceptNewPanes = true,
   onPaneCreationAbandoned,
+  onSessionCreated,
   pendingPaneCount,
   pendingIntentIdsRef,
   externallyAcceptedPaneIds,
@@ -1072,19 +1076,43 @@ export function SplitView({
               pendingCreatedPaneIdsRef.current.delete(created.sessionId);
               pendingPaneFocusEpochsRef.current.delete(created.sessionId);
             };
-            const currentPaneIds = paneIdsRef.current;
-            const otherPendingCount = (
-              pendingIntentIdsRef?.current ?? currentPaneIds
-            ).filter((id) => id !== created.sessionId).length;
-            if (
-              !mountedRef.current ||
-              readOnlyPaneListRef.current ||
-              otherPendingCount >= MAX_PANES ||
-              currentPaneIds.includes(created.sessionId)
-            ) {
+            const newPaneIsStillAdmissible = () => {
+              const currentPaneIds = paneIdsRef.current;
+              const otherPendingCount = (
+                pendingIntentIdsRef?.current ?? currentPaneIds
+              ).filter((id) => id !== created.sessionId).length;
+              return (
+                mountedRef.current &&
+                !readOnlyPaneListRef.current &&
+                otherPendingCount < MAX_PANES &&
+                !currentPaneIds.includes(created.sessionId) &&
+                // No own intent has been published yet: a same id here is an
+                // earlier proposal whose ownership must remain independent.
+                !pendingIntentIdsRef?.current?.includes(created.sessionId)
+              );
+            };
+            if (!newPaneIsStillAdmissible()) {
               detachCreated();
               return false;
             }
+            try {
+              await runSessionCreatedCallback(() =>
+                onSessionCreated?.(created.sessionId),
+              );
+            } catch (error) {
+              detachCreated();
+              if (mountedRef.current) {
+                onError?.(error, t('splitView.newSessionFailed'));
+              }
+              return false;
+            }
+            // The host callback is asynchronous and must not strand a pane if
+            // it removed this action or another proposal used the capacity.
+            if (!newPaneIsStillAdmissible()) {
+              detachCreated();
+              return false;
+            }
+            const currentPaneIds = paneIdsRef.current;
             const resolvedCwd = created.workspaceCwd ?? targetCwd;
             createdPaneClientIdsRef.current.set(
               created.sessionId,
@@ -1178,6 +1206,7 @@ export function SplitView({
       onError,
       onPanesChange,
       onPaneCreationAbandoned,
+      onSessionCreated,
       overloadPaused,
       pendingIntentIdsRef,
       reload,

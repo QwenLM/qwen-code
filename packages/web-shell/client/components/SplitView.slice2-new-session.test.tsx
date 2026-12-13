@@ -355,6 +355,101 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(onPanesChange).toHaveBeenCalledOnce();
   });
 
+  it('waits for the host session-created lifecycle before admitting the pane', async () => {
+    let ready!: () => void;
+    const hostReady = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const onSessionCreated = vi.fn(() => hostReady);
+    const onPanesChange = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValue({
+      sessionId: 's-prepared',
+      clientId: 'prepared-client',
+      workspaceCwd: '/repo/primary',
+    });
+    function HostAcceptedHarness() {
+      const [ids, setIds] = React.useState(['s1', 's2']);
+      return (
+        <I18nProvider language="en">
+          <SplitView
+            sessionIds={ids}
+            onPanesChange={(next) => {
+              onPanesChange(next);
+              setIds(next);
+            }}
+            onSessionCreated={onSessionCreated}
+            onExit={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    }
+    act(() => root.render(<HostAcceptedHarness />));
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith('s-prepared');
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
+    expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+
+    await act(async () => {
+      ready();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onPanesChange).toHaveBeenCalledExactlyOnceWith([
+      's1',
+      's2',
+      's-prepared',
+    ]);
+    expect(
+      container
+        .querySelector('[data-provider-session="s-prepared"]')
+        ?.getAttribute('data-clientid'),
+    ).toBe('prepared-client');
+    expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+  });
+
+  it('detaches a new pane attachment when the host session-created lifecycle fails', async () => {
+    const failure = new Error('host registration failed');
+    const onSessionCreated = vi.fn(() => Promise.reject(failure));
+    const onPanesChange = vi.fn();
+    const onError = vi.fn();
+    workspaceClient.createOrAttachSession.mockResolvedValue({
+      sessionId: 's-rejected',
+      clientId: 'rejected-client',
+      workspaceCwd: '/repo/primary',
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      onSessionCreated,
+      onError,
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith('s-rejected');
+    expect(onPanesChange).not.toHaveBeenCalled();
+    expect(paneOrder()).toEqual(['s1', 's2']);
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's-rejected',
+      'rejected-client',
+    );
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      failure,
+      'Failed to create session',
+    );
+  });
+
   it('fails closed for an embedded session adapter without issuing raw daemon creates', async () => {
     const adapter = {
       supportsWorkspace: true,
@@ -1028,6 +1123,85 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     });
     expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
     expect(paneOrder()).toEqual(paneIds);
+  });
+
+  it('does not abandon an older picker intent when native creation returns the same id', async () => {
+    vi.useFakeTimers();
+    const paneIds = ['s1', 's2', 's3', 's4', 's5'];
+    const onSplitSessionIdsChange = vi.fn();
+    const onError = vi.fn();
+    let resolveCreate!: (created: {
+      sessionId: string;
+      clientId: string;
+      workspaceCwd: string;
+    }) => void;
+    workspaceClient.createOrAttachSession.mockReturnValue(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+    act(() =>
+      root.render(
+        <ControlledSplitHarness
+          requestedPaneIds={paneIds}
+          onSplitSessionIdsChange={onSplitSessionIdsChange}
+          onError={onError}
+        />,
+      ),
+    );
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!
+        .click();
+    });
+    act(() =>
+      container
+        .querySelector<HTMLElement>('[role="option"][aria-label="Six"]')!
+        .click(),
+    );
+    expect(onSplitSessionIdsChange).toHaveBeenLastCalledWith([
+      ...paneIds,
+      's6',
+    ]);
+
+    await act(async () => {
+      resolveCreate({
+        sessionId: 's6',
+        clientId: 'duplicate-native-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's6',
+      'duplicate-native-client',
+    );
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="split-new-session"]',
+      )?.disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(30_001);
+      await Promise.resolve();
+    });
+    expect(onSplitSessionIdsChange).toHaveBeenCalledExactlyOnceWith([
+      ...paneIds,
+      's6',
+    ]);
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      's6',
+      'duplicate-native-client',
+    );
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('keeps a sixth in-flight creation writable through parent capacity renders', async () => {
