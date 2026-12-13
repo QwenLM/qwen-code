@@ -129,7 +129,7 @@ describe('HooksListStep', () => {
     expect(output).toContain('1 hook configured');
   });
 
-  it('should show read-only message', () => {
+  it('should point at settings.json for adding or modifying hooks', () => {
     const hooks: HookEventDisplayInfo[] = [
       createMockHookInfo(HookEventName.PreToolUse),
     ];
@@ -139,7 +139,7 @@ describe('HooksListStep', () => {
     );
 
     const output = lastFrame();
-    expect(output).toContain('read-only');
+    expect(output).toContain('To add or modify hooks');
     expect(output).toContain('settings.json');
   });
 
@@ -165,7 +165,7 @@ describe('HooksListStep', () => {
       <HooksListStep hooks={hooks} selectedIndex={0} hooksReloadable={false} />,
     );
 
-    expect(lastFrame()).toContain('read-only');
+    expect(lastFrame()).toContain('To add or modify hooks');
     expect(lastFrame()).not.toContain('Reopen this menu');
   });
 

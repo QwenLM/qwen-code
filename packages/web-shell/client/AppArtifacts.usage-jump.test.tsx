@@ -138,6 +138,17 @@ describe('UsageHistory fullscreen turn jump', () => {
       const contextShell = container.querySelector('[class*="contextShell"]');
       expect(contextShell?.className).toContain('chatViewHidden');
 
+      const historyDetails = document.querySelector<HTMLDetailsElement>(
+        '[data-testid="token-usage-history"]',
+      );
+      expect(historyDetails).not.toBeNull();
+      await act(async () => {
+        historyDetails!.open = true;
+        historyDetails!.dispatchEvent(new Event('toggle'));
+        await Promise.resolve();
+      });
+      await flush();
+
       const jumpButton = document.querySelector<HTMLButtonElement>(
         'button[title="Go to turn"]',
       );

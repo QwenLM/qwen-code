@@ -45,6 +45,57 @@ export function findLiveJournalRepairTarget(
   };
 }
 
+export function findLiveJournalCheckpointIndex(
+  sourceEvents: readonly DaemonEvent[],
+  liveJournal: readonly DaemonEvent[],
+  target: LiveJournalRepairTarget | undefined,
+): number {
+  if (!target) return -1;
+  const markerIndex = sourceEvents.indexOf(target.marker);
+  if (markerIndex < 0) return -1;
+  const liveJournalStart = Math.max(
+    0,
+    sourceEvents.length - liveJournal.length,
+  );
+  for (let index = liveJournalStart; index < markerIndex; index += 1) {
+    const event = sourceEvents[index];
+    if (!event || !isUserMessageChunk(event)) continue;
+    const eventId = eventPromptId(event);
+    if (eventId === undefined || eventId === target.promptId) {
+      return index;
+    }
+  }
+  return markerIndex;
+}
+
+export interface LiveJournalRepairPlan {
+  target: LiveJournalRepairTarget | undefined;
+  checkpointIndex: number;
+}
+
+export function findLiveJournalRepairPlan(
+  sessionId: string,
+  sourceEvents: readonly DaemonEvent[],
+  liveJournal: readonly DaemonEvent[],
+  lastEventId: number | undefined,
+  replayDegraded: boolean,
+): LiveJournalRepairPlan {
+  const target = findLiveJournalRepairTarget(
+    sessionId,
+    liveJournal,
+    lastEventId,
+    replayDegraded,
+  );
+  return {
+    target,
+    checkpointIndex: findLiveJournalCheckpointIndex(
+      sourceEvents,
+      liveJournal,
+      target,
+    ),
+  };
+}
+
 export function findLiveJournalRepairSuffix(
   replayEvents: readonly DaemonEvent[],
   promptId: string,
