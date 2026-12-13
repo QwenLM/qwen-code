@@ -17,6 +17,8 @@ describe('root directory permissions', () => {
   it.each([
     ['read_file', '/notes.txt'],
     ['list_directory', '/'],
+    ['read_file', '/a/../notes.txt'],
+    ['list_directory', '/./'],
     ['read_file', 'D:\\notes.txt'],
     ['read_file', 'D:/notes.txt'],
     ['glob', 'D:\\'],

@@ -125,10 +125,7 @@ describe('persistPermissionOutcome', () => {
       toolName: 'read_file',
       filePath: '/notes.txt',
     });
-    expect(details).toMatchObject({
-      permissionRules: [],
-      hideAlwaysAllow: true,
-    });
+    expect(details).toMatchObject({ permissionRules: [] });
     const persist = vi.fn();
     const addPersistentRule = vi.fn();
     await persistPermissionOutcome(
