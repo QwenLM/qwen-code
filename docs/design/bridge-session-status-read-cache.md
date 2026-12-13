@@ -37,3 +37,4 @@ Timeout fallback does not shorten the deadline. Out-of-band changes without noti
 - Concurrent reads issue one RPC per kind; repeats inside TTL issue none. Mutating one result leaves the next intact.
 - Freeze time across writes and notifications. Check the new value immediately, including when an older RPC completes late.
 - Compare 20 requests per kind in bursts and serially. Warm during a prompt, expire all TTLs, then block the child for 11 s with a 10 s deadline. Count HTTP failures and RPCs. Check separately that invalidation, idle timeouts, quarantine, trust refusal and teardown prevent stale reads.
+- Arm the fallback with side work that owns no prompt flag: hold a mod-row request open, expire the snapshot, stop the child answering, and poll over real HTTP. Repeat with no side work in flight and require every poll to fail closed on both the old and the new build.
