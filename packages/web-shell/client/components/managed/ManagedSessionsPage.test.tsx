@@ -7245,6 +7245,38 @@ describe('ManagedSessionsPage', () => {
     expect(document.activeElement).toBe(container.querySelector('textarea'));
   });
 
+  it('resumes focus from the parked nav inside a shadow root after discard', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.appendChild(container);
+    try {
+      let release!: (value: ManagedAgentSessionSummary) => void;
+      mocks.client.getSession.mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            release = resolve;
+          }),
+      );
+      seedPending({
+        idempotencyKey: 'key-1',
+        text: 'Restore me',
+        sessionId: 's1',
+      });
+      await render('s1');
+      await focusAndClickDiscard();
+      expect(shadow.activeElement).toBe(container.querySelector('nav'));
+      expect(document.activeElement).toBe(host);
+      await act(async () => {
+        release(summary('s1'));
+        await flush();
+      });
+      expect(shadow.activeElement).toBe(container.querySelector('textarea'));
+    } finally {
+      host.remove();
+    }
+  });
+
   it('announces the discard where the composer cannot take focus', async () => {
     mocks.client.getSession.mockImplementation(async (id: string) =>
       summary(id, { capabilities: { canSend: false, canCancel: false } }),
