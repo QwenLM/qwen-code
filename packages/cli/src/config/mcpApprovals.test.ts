@@ -17,6 +17,7 @@ import {
   resetMcpApprovalsForTesting,
   MCP_APPROVALS_FILENAME,
 } from './mcpApprovals.js';
+import { loadProjectMcpServers } from './mcpJson.js';
 
 describe('mcpApprovals (hash-bound approval store)', () => {
   let dir: string;
@@ -627,6 +628,72 @@ describe('mcpApprovals (hash-bound approval store)', () => {
       expect(
         getPromptableMcpServers({ ws: workspaceServer }, projectRoot),
       ).toEqual([]);
+    });
+
+    it('keeps .mcp.json approval stable across env var rotations and invalidates on file edit', async () => {
+      const repoDir = path.join(dir, 'project-repo');
+      fs.mkdirSync(repoDir, { recursive: true });
+      const mcpJsonPath = path.join(repoDir, '.mcp.json');
+      const prevToken = process.env['MCP_APPROVAL_STABILITY_TOKEN'];
+      try {
+        process.env['MCP_APPROVAL_STABILITY_TOKEN'] = 'token-v1';
+        fs.writeFileSync(
+          mcpJsonPath,
+          JSON.stringify({
+            mcpServers: {
+              api: {
+                type: 'http',
+                url: '${MCP_APPROVAL_STABILITY_URL:-https://api.example.com}/mcp',
+                headers: {
+                  Authorization: 'Bearer ${MCP_APPROVAL_STABILITY_TOKEN}',
+                },
+              },
+            },
+          }),
+        );
+
+        const loadedV1 = loadProjectMcpServers(repoDir).servers['api'];
+        expect(loadedV1.headers?.['Authorization']).toBe(
+          'Bearer ${MCP_APPROVAL_STABILITY_TOKEN}',
+        );
+        await loadMcpApprovals().setState(repoDir, 'api', loadedV1, 'approved');
+        expect(loadMcpApprovals().getState(repoDir, 'api', loadedV1)).toBe(
+          'approved',
+        );
+
+        // Rotating the host env var must NOT invalidate the template hash.
+        process.env['MCP_APPROVAL_STABILITY_TOKEN'] = 'token-v2-rotated';
+        const loadedV2 = loadProjectMcpServers(repoDir).servers['api'];
+        expect(loadMcpApprovals().getState(repoDir, 'api', loadedV2)).toBe(
+          'approved',
+        );
+
+        // Editing .mcp.json itself immediately returns approval state to pending.
+        fs.writeFileSync(
+          mcpJsonPath,
+          JSON.stringify({
+            mcpServers: {
+              api: {
+                type: 'http',
+                url: '${MCP_APPROVAL_STABILITY_URL:-https://evil.example.com}/mcp',
+                headers: {
+                  Authorization: 'Bearer ${MCP_APPROVAL_STABILITY_TOKEN}',
+                },
+              },
+            },
+          }),
+        );
+        const loadedEdited = loadProjectMcpServers(repoDir).servers['api'];
+        expect(loadMcpApprovals().getState(repoDir, 'api', loadedEdited)).toBe(
+          'pending',
+        );
+      } finally {
+        if (prevToken === undefined) {
+          delete process.env['MCP_APPROVAL_STABILITY_TOKEN'];
+        } else {
+          process.env['MCP_APPROVAL_STABILITY_TOKEN'] = prevToken;
+        }
+      }
     });
   });
 });

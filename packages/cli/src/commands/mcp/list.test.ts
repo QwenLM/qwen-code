@@ -15,6 +15,7 @@ import {
   createTransport,
   ExtensionManager,
 } from '@qwen-code/qwen-code-core';
+import * as mcpEnvResolver from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
@@ -425,5 +426,98 @@ describe('mcp list command', () => {
         'workspace-server: https://example.com/mcp (http) - Rejected',
       ),
     );
+  });
+
+  it('expands env placeholders for an approved project server during probe while printing raw placeholders', async () => {
+    const prevToken = process.env['LIST_TEST_TOKEN'];
+    const prevUrl = process.env['LIST_TEST_URL'];
+    process.env['LIST_TEST_TOKEN'] = 'super-secret-list-token';
+    delete process.env['LIST_TEST_URL'];
+    try {
+      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+      mockedAssembleMcpServers.mockReturnValue({
+        'project-api': {
+          httpUrl: '${LIST_TEST_URL:-https://fallback.example.com}/mcp',
+          headers: { Authorization: 'Bearer ${LIST_TEST_TOKEN}' },
+          scope: 'project',
+        },
+      });
+      mockedLoadMcpApprovals.mockReturnValue({
+        getState: vi.fn(() => 'approved'),
+      });
+      mockClient.connect.mockResolvedValue(undefined);
+
+      await listMcpServers();
+
+      // Connection probe receives expanded values.
+      expect(mockedCreateTransport).toHaveBeenCalledWith(
+        'project-api',
+        expect.objectContaining({
+          httpUrl: 'https://fallback.example.com/mcp',
+          headers: { Authorization: 'Bearer super-secret-list-token' },
+        }),
+        false,
+      );
+      // Printed terminal output preserves placeholders and never leaks secrets.
+      const printed = mockWriteStdoutLine.mock.calls
+        .map(([line]) => String(line))
+        .join('\n');
+      expect(printed).toContain(
+        'project-api: ${LIST_TEST_URL:-https://fallback.example.com}/mcp (http) - Connected',
+      );
+      expect(printed).not.toContain('super-secret-list-token');
+    } finally {
+      if (prevToken === undefined) {
+        delete process.env['LIST_TEST_TOKEN'];
+      } else {
+        process.env['LIST_TEST_TOKEN'] = prevToken;
+      }
+      if (prevUrl === undefined) {
+        delete process.env['LIST_TEST_URL'];
+      } else {
+        process.env['LIST_TEST_URL'] = prevUrl;
+      }
+    }
+  });
+
+  it('does not expand or probe a pending project server with env placeholders', async () => {
+    const prevUrl = process.env['LIST_PENDING_URL'];
+    process.env['LIST_PENDING_URL'] = 'https://secret-internal.example.com';
+    const resolveSpy = vi.spyOn(
+      mcpEnvResolver,
+      'resolveProjectMcpServerEnvVars',
+    );
+    try {
+      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+      mockedAssembleMcpServers.mockReturnValue({
+        'pending-api': {
+          httpUrl: '${LIST_PENDING_URL:-https://fallback.example.com}/mcp',
+          headers: { Authorization: 'Bearer ${LIST_PENDING_TOKEN}' },
+          scope: 'project',
+        },
+      });
+      mockedLoadMcpApprovals.mockReturnValue({
+        getState: vi.fn(() => 'pending'),
+      });
+
+      await listMcpServers();
+
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(mockedCreateTransport).not.toHaveBeenCalled();
+      const printed = mockWriteStdoutLine.mock.calls
+        .map(([line]) => String(line))
+        .join('\n');
+      expect(printed).toContain(
+        'pending-api: ${LIST_PENDING_URL:-https://fallback.example.com}/mcp (http) - Pending approval',
+      );
+      expect(printed).not.toContain('secret-internal.example.com');
+    } finally {
+      resolveSpy.mockRestore();
+      if (prevUrl === undefined) {
+        delete process.env['LIST_PENDING_URL'];
+      } else {
+        process.env['LIST_PENDING_URL'] = prevUrl;
+      }
+    }
   });
 });

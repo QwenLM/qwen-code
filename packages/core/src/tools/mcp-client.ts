@@ -34,6 +34,7 @@ import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
+import { resolveProjectMcpServerEnvVars } from './mcp-env-resolver.js';
 import {
   MCPServerStatus,
   recordMCPServerLastError,
@@ -1542,13 +1543,24 @@ export async function connectAndDiscover(
   cliConfig: Config,
   sendSdkMcpMessage?: SendSdkMcpMessage,
 ): Promise<void> {
+  if (cliConfig.isMcpServerPendingApproval?.(mcpServerName)) {
+    debugLogger.debug(`Skipping MCP server pending approval: ${mcpServerName}`);
+    return;
+  }
+
+  const effectiveServerConfig =
+    mcpServerConfig.scope === 'project' &&
+    cliConfig.isTrustedFolder?.() !== false
+      ? resolveProjectMcpServerEnvVars(mcpServerConfig)
+      : mcpServerConfig;
+
   updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTING);
 
   let mcpClient: Client | undefined;
   try {
     mcpClient = await connectToMcpServer(
       mcpServerName,
-      mcpServerConfig,
+      effectiveServerConfig,
       debugMode,
       workspaceContext,
       sendSdkMcpMessage,
@@ -1578,7 +1590,7 @@ export async function connectAndDiscover(
     );
     const toolDiscovery = await discoverToolsWithMetadata(
       mcpServerName,
-      mcpServerConfig,
+      effectiveServerConfig,
       mcpClient,
       cliConfig,
     );
@@ -1598,7 +1610,7 @@ export async function connectAndDiscover(
     updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTED);
     // A successful connect proves authentication works now — clear the sticky
     // 401 marker so later unrelated outages aren't mislabeled as auth failures.
-    clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
+    clearMcpOAuthRequirement(mcpServerName, effectiveServerConfig);
 
     // Register any discovered tools
     for (const tool of tools) {

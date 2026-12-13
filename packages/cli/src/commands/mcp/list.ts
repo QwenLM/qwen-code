@@ -17,6 +17,7 @@ import {
   isGatedMcpScope,
   runWithTimeout,
 } from '@qwen-code/qwen-code-core';
+import { resolveProjectMcpServerEnvVars } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
@@ -192,7 +193,14 @@ export async function listMcpServers(): Promise<void> {
       continue;
     }
 
-    const { status, timedOut } = await getServerStatus(serverName, server);
+    const connectConfig =
+      server.scope === 'project'
+        ? resolveProjectMcpServerEnvVars(server)
+        : server;
+    const { status, timedOut } = await getServerStatus(
+      serverName,
+      connectConfig,
+    );
 
     let statusIndicator = '';
     let statusText = '';

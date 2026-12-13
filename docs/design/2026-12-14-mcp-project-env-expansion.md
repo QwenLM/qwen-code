@@ -1,0 +1,52 @@
+# Controlled Post-Approval Environment Variable Expansion for Project `.mcp.json`
+
+[English](2026-12-14-mcp-project-env-expansion.md) | [简体中文](2026-12-14-mcp-project-env-expansion.zh-CN.md)
+
+Status: implemented (MCP P0-4 stability fix PR 3).
+
+## Problem and baseline behavior
+
+Project-level `.mcp.json` files (following the Claude Code `.mcp.json` format) routinely reference host environment variables such as `"Authorization": "Bearer ${GITHUB_TOKEN}"` or `"url": "${API_URL:-http://localhost:8080}/mcp"`. Previously:
+
+1. `loadProjectMcpServers()` (`packages/cli/src/config/mcpJson.ts`) parsed and normalized `.mcp.json` via `normalizeClaudeMcpServer()` without expanding environment variables, and no downstream connection path expanded them either. Literal `${VAR}` and `${VAR:-default}` strings were sent verbatim as headers, URLs, commands, arguments, working directories, or subprocess env values.
+2. `packages/core/src/utils/envVarResolver.ts` only supports `$VAR` and `${VAR}` and is used at settings load time across all `settings.json` sections (including hooks). Naively expanding `.mcp.json` at load time would break the #4615 approval trust boundary.
+
+## Security boundary (#4615)
+
+`loadProjectMcpServers()` and `Config.getMcpServers()` MUST continue to hold the **unexpanded raw template** from `.mcp.json`:
+
+1. **Approval stability**: `hashMcpServerConfig()` hashes the raw template so rotating a token in `process.env` does not invalidate user approvals, whereas editing `.mcp.json` itself immediately invalidates the hash and returns the server to `pending`.
+2. **No secret leakage to read-only UI surfaces**: Approval prompts (`useMcpApproval`), management dialogs (`MCPManagementDialog`, `McpServerActionsView`, `dialog-data`), ACP/Web Shell inspection (`getDisplayMcpServerConfig`), and `qwen mcp list` output all render the raw `${VAR}` template instead of resolved secrets.
+3. **Zero host env access before approval**: Unapproved (`pending` / `rejected`), disabled, or untrusted-folder `.mcp.json` entries never invoke env expansion and never read `process.env`.
+
+## Design and scope boundaries
+
+### In scope
+
+1. **Dedicated resolver module** (`packages/core/src/tools/mcp-env-resolver.ts`):
+   - `expandMcpEnvString(value, env?)`:
+     - Recognizes only `${VAR}` and `${VAR:-default}` in a single non-recursive pass; bare `$VAR` and `%VAR%` stay literal.
+     - Variable names must match `/^[A-Za-z_][A-Za-z0-9_]*$/`; malformed placeholders (such as `${:-default}` or `${a + b}`) stay literal.
+     - **POSIX `:-` semantics**: `${VAR:-default}` substitutes `default` when `VAR` is unset (`undefined`) OR empty (`""`), and uses `env[VAR]` when it is a non-empty string. `${VAR}` substitutes `env[VAR]` whenever defined (including `""`) and stays literal when unset. (Unlike `packages/harness/core/src/mcp/mcpEnvExpansion.ts`, which only falls back on `undefined`, POSIX `:-` prevents empty exported env vars like `API_URL=""` from breaking URLs/headers.)
+     - **Strict internal-secret blocklist** (checked before reading `env` or applying `:-default`): variables matching `isInternalSecretEnvVar(varName)` or `SESSION_ID` / `QWEN_CODE_SESSION_ID` (case-insensitive) are preserved verbatim as literal placeholders, even when `:-default` is supplied.
+     - Only own string properties of `env` are read (`Object.prototype.hasOwnProperty.call`), preventing prototype property leakage (`${toString}`, `${constructor}`).
+   - `resolveProjectMcpServerEnvVars(config, env?)`:
+     - Returns non-`project` configs unchanged (`settings.json` scopes are already expanded at load time, preventing double expansion).
+     - Expands **allowlisted execution/connection fields only**: `command`, `args`, `env` (values only; keys untouched), `cwd`, `url`, `httpUrl`, and `headers` (values only; keys untouched).
+     - Never expands display/metadata/policy fields (`description`, `extensionName`, `scope`, `includeTools`, `excludeTools`, `oauth`, `trust`, etc.) and never mutates the input config object or its nested arrays/records.
+2. **Post-approval expansion hook points (before pooling fingerprint and transport creation)**:
+   - `McpClientManager.getEffectiveMcpServers()` (`packages/core/src/tools/mcp-client-manager.ts`): expands approved, enabled `scope === 'project'` configs (when the folder is not untrusted) before `populateMcpServerCommand()`, `connectionIdOf()` / `fingerprint()`, and `createTransport()`. Distinct env values (e.g., `MY_TOKEN=a` vs `MY_TOKEN=b`) therefore produce distinct pool keys and never share pooled connections. Running expansion before `populateMcpServerCommand()` also avoids accidentally expanding literal `${...}` sequences inside a workspace `targetDir` path stamped as default `cwd`.
+   - `connectAndDiscover()` (`packages/core/src/tools/mcp-client.ts`): enforces `cliConfig.isMcpServerPendingApproval?.(mcpServerName)` before returning early, then expands `scope === 'project'` configs (when folder is not untrusted) prior to `connectToMcpServer()`.
+   - `qwen mcp list` (`packages/cli/src/commands/mcp/list.ts`): computes display strings and approval checks from the raw template, then expands `scope === 'project'` only after `state === 'approved'` for the live probe.
+
+### Out of scope
+
+- Changing `packages/core/src/utils/envVarResolver.ts` (which expands all `settings.json` sections including hooks at load time; changing its syntax globally could alter shell hook commands containing `${VAR:-default}`).
+- Transport `stderr`, `roots`, `getServerInstructions()`, and `oauth-*` flows (owned by separate PRs).
+
+## Verification and acceptance criteria
+
+1. Unit tests pin `${VAR}` and `${VAR:-default}` (set, empty, unset, defaults containing `:` / `:-` / empty, replacement-metacharacter values like `$&`/`$$`, single-pass non-recursion, bare `$VAR`/`%VAR%`, invalid names, prototype keys), internal-secret/session-ID blocking (including with `:-default`), field allowlisting (`description` untouched), non-mutation, and non-`project` passthrough.
+2. Real local HTTP and stdio MCP transport tests verify expanded `headers`, `httpUrl`/`url`, `command`, `args`, `cwd`, and `env` actually reach the server process/endpoint.
+3. Approval stability tests verify `getMcpApprovalState()` remains `'approved'` across env var value changes and flips back to `'pending'` when `.mcp.json` changes.
+4. Security negative tests verify unapproved `.mcp.json` entries never read `process.env`, `qwen mcp list` prints placeholders rather than resolved secrets, and `connectionIdOf()` diverges when an expanded env var changes.

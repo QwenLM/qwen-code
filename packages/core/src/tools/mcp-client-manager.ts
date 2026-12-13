@@ -35,6 +35,7 @@ import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
 // runtime side effects, so a static value import is fine.
 import { connectionIdOf } from './mcp-pool-key.js';
 import type { ConnectionId } from './mcp-pool-events.js';
+import { resolveProjectMcpServerEnvVars } from './mcp-env-resolver.js';
 import {
   McpBudgetWouldExceedError,
   McpServerSpawnFailedError,
@@ -1049,9 +1050,40 @@ export class McpClientManager {
    * Every discovery entry point resolves servers through here so the recipe
    * cannot diverge.
    */
-  private getEffectiveMcpServers(): Record<string, MCPServerConfig> {
+  private getEffectiveMcpServers(
+    cliConfig: Config = this.cliConfig,
+  ): Record<string, MCPServerConfig> {
+    const configured = this.cliConfig.getMcpServers() || {};
+    const isUntrusted =
+      cliConfig.isTrustedFolder?.() === false ||
+      this.cliConfig.isTrustedFolder?.() === false;
+    let resolvedServers = configured;
+    if (!isUntrusted) {
+      let changed = false;
+      const entries: Array<[string, MCPServerConfig]> = [];
+      for (const [name, config] of Object.entries(configured)) {
+        if (
+          config.scope === 'project' &&
+          !cliConfig.isMcpServerPendingApproval?.(name) &&
+          !this.cliConfig.isMcpServerPendingApproval?.(name) &&
+          !cliConfig.isMcpServerDisabled?.(name) &&
+          !this.cliConfig.isMcpServerDisabled?.(name)
+        ) {
+          const expanded = resolveProjectMcpServerEnvVars(config);
+          if (expanded !== config) {
+            changed = true;
+          }
+          entries.push([name, expanded]);
+        } else {
+          entries.push([name, config]);
+        }
+      }
+      if (changed) {
+        resolvedServers = Object.fromEntries(entries);
+      }
+    }
     return populateMcpServerCommand(
-      this.cliConfig.getMcpServers() || {},
+      resolvedServers,
       this.cliConfig.getMcpServerCommand(),
       this.cliConfig.getTargetDir(),
     );
@@ -1079,7 +1111,7 @@ export class McpClientManager {
     }
     await this.stop();
 
-    const servers = this.getEffectiveMcpServers();
+    const servers = this.getEffectiveMcpServers(cliConfig);
 
     // mark the bulk pass active
     // so per-server `emitRefusedBatchIfAny` calls (which the inner
@@ -1250,7 +1282,7 @@ export class McpClientManager {
     cliConfig: Config,
     reconnect = false,
   ): Promise<void> {
-    const servers = this.getEffectiveMcpServers();
+    const servers = this.getEffectiveMcpServers(cliConfig);
     const serverConfig = servers[serverName];
     if (!serverConfig) {
       return;
@@ -1298,7 +1330,7 @@ export class McpClientManager {
     serverName: string,
     cliConfig: Config,
   ): Promise<void> {
-    const servers = this.getEffectiveMcpServers();
+    const servers = this.getEffectiveMcpServers(cliConfig);
     const serverConfig = servers[serverName];
     if (!serverConfig) {
       return;
@@ -1596,7 +1628,7 @@ export class McpClientManager {
       const sessionId = this.cliConfig.getSessionId();
       const promptRegistry = this.cliConfig.getPromptRegistry();
       const resourceRegistry = this.cliConfig.getResourceRegistry();
-      const servers = this.getEffectiveMcpServers();
+      const servers = this.getEffectiveMcpServers(cliConfig);
       // diff against the
       // current `pooledConnections` instead of releasing all then
       // re-acquiring everything. Pre-fix every incremental discovery
@@ -2177,7 +2209,7 @@ export class McpClientManager {
       return this.discoverAllMcpToolsViaPool(cliConfig);
     }
 
-    const servers = this.getEffectiveMcpServers();
+    const servers = this.getEffectiveMcpServers(cliConfig);
 
     // suppress per-server
     // length-1 batches inside this incremental pass — the
