@@ -47,6 +47,7 @@ import { MAX_SUBAGENT_DEPTH_LIMIT } from '../config/config.js';
 import type { Config, SandboxConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';
+import { sanitizeFilenameComponent } from '../utils/paths.js';
 import { getCachedGitBranch } from '../utils/gitUtils.js';
 import { _recoverObjectsFromLine } from '../utils/jsonl-utils.js';
 import {
@@ -68,9 +69,7 @@ const MAX_PENDING_STREAM_BYTES = 64 * 1024;
 // back would turn a type-only edge into a runtime import cycle.
 const MAX_PERSISTED_RECENT_ACTIVITIES = 10;
 
-export function sanitizeFilenameComponent(value: string): string {
-  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
-}
+export { sanitizeFilenameComponent } from '../utils/paths.js';
 
 /** Root dir holding every session's subagent transcripts: `<projectDir>/subagents/`. */
 export function getSubagentsRootDir(projectDir: string): string {

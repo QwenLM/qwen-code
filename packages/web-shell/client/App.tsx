@@ -198,6 +198,7 @@ import {
   type TranscriptViewportProps,
 } from './components/TranscriptViewport';
 import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
+import { TurnOutlineSlot } from './components/TurnOutline';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { TurnCallsProvider } from './turnCallsContext';
@@ -248,6 +249,7 @@ import {
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
+import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
@@ -638,7 +640,10 @@ import {
   resolveSendWorkspace,
   type SendCommand,
 } from './utils/sendCommand';
-import { createSendArgumentCompleter } from './completions/sendCompletion';
+import {
+  createSendArgumentCompleter,
+  sendWorkspaceChoices,
+} from './completions/sendCompletion';
 import {
   getSubagentDetailsUnavailableReason,
   toolContainsCallId,
@@ -9837,6 +9842,7 @@ export function App({
   const footerRef = useRef<HTMLDivElement>(null);
   const appRootRef = useRef<HTMLDivElement>(null);
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
+  const [outlineSlot, setOutlineSlot] = useState<HTMLDivElement | null>(null);
   const portalRootVariableNamesRef = useRef<Set<string>>(new Set());
   const bottomPanelsRef = useRef<HTMLDivElement>(null);
   const taskActivityKey = useMemo(
@@ -12905,32 +12911,10 @@ export function App({
   const sendArgumentCompleter = useMemo(() => {
     const callerCwd = connection.workspaceCwd;
     if (!sendCommandAvailable || !callerCwd) return undefined;
-    const visible = lockedWorkspaceCwd
-      ? sendWorkspaces.filter((entry) => entry.cwd === lockedWorkspaceCwd)
-      : sendWorkspaces;
-    const workspaces = disambiguateWorkspaceLabels(
-      visible.map((entry) => ({
-        cwd: entry.cwd,
-        label: workspaceLabel(entry),
-      })),
-    ).map((entry, index) => {
-      const workspace = visible[index]!;
-      const name = workspaceLabel(workspace);
-      return {
-        cwd: entry.cwd,
-        label: entry.label,
-        detail: entry.cwd,
-        value:
-          !/["']/.test(name) &&
-          resolveSendWorkspace(sendWorkspaces, name) === entry.cwd
-            ? name
-            : workspace.id,
-      };
-    });
     const callerSessionId = connection.sessionId;
     return createSendArgumentCompleter({
       allowDaemon: sendDaemonAvailable,
-      workspaces,
+      workspaces: sendWorkspaceChoices(sendWorkspaces, lockedWorkspaceCwd),
       currentWorkspaceCwd: callerCwd,
       resolveWorkspace: (value) => resolveSendWorkspace(sendWorkspaces, value),
       sessionsFor: (cwd) =>
@@ -13870,11 +13854,16 @@ export function App({
       workspacesRef.current.find((entry) => entry.primary)?.cwd
     );
   }, []);
+  type PreparationOwner = {
+    retainOnNavigation: boolean;
+    retainAttachedSession: boolean;
+    showInSidebar?: (title?: string) => void;
+  };
   const sessionPreparationOwnersRef = useRef(
-    new WeakMap<
-      object,
-      { retainOnNavigation: boolean; retainAttachedSession: boolean }
-    >(),
+    new WeakMap<object, PreparationOwner>(),
+  );
+  const { begin: beginSidebarCreation, creations } = useSidebarCreations(
+    workspace.client,
   );
   const ensureSessionForPrompt = useCallback(
     (
@@ -13900,6 +13889,7 @@ export function App({
           if (owner && retainOnNavigation) owner.retainOnNavigation = true;
           if (owner && options?.retainAttachedSession) {
             owner.retainAttachedSession = true;
+            owner.showInSidebar?.(initialTitle);
           }
           return createSessionPromiseRef.current;
         }
@@ -13921,7 +13911,7 @@ export function App({
         return Promise.resolve(undefined);
       }
       const pendingManualTitle = pendingManualTitleRef.current;
-      const preparationOwner = {
+      const preparationOwner: PreparationOwner = {
         retainOnNavigation,
         retainAttachedSession: options?.retainAttachedSession ?? false,
       };
@@ -14004,6 +13994,28 @@ export function App({
           creationSessionContext?.kind === 'workspace'
             ? creationSessionContext.cwd
             : undefined;
+        let sidebarCreation:
+          | ReturnType<typeof beginSidebarCreation>
+          | undefined;
+        if (catalogWorkspaceCwd && !managedModeRef.current) {
+          const source = sessionSourceTypeRef.current;
+          preparationOwner.showInSidebar = (title) => {
+            if (sidebarCreation) return;
+            sidebarCreation = beginSidebarCreation(
+              catalogWorkspaceCwd,
+              source,
+              pendingManualTitle?.displayName ||
+                title ||
+                t('sidebar.untitledSession'),
+            );
+            if (allocatedSessionId) {
+              sidebarCreation.allocated(allocatedSessionId);
+            }
+          };
+          if (options?.retainAttachedSession) {
+            preparationOwner.showInSidebar(initialTitle);
+          }
+        }
         const draftProviders = connectionRef.current.providers;
         // Reapplying the effective workspace default would save it again,
         // potentially overwriting a different default in user settings.
@@ -14117,6 +14129,7 @@ export function App({
                   );
                 }
               }
+              sidebarCreation?.allocated(sessionId);
               notify?.(sessionId);
               preparingSessionIdRef.current = sessionId;
               allocatedSessionId = sessionId;
@@ -14157,6 +14170,7 @@ export function App({
             return result;
           });
         } catch (error) {
+          sidebarCreation?.cancel();
           finishPreparation();
           if (allocatedSessionId && catalogWorkspaceCwd) {
             sessionCatalogController.invalidateWorkspace(catalogWorkspaceCwd);
@@ -14206,6 +14220,7 @@ export function App({
       return promise;
     },
     [
+      beginSidebarCreation,
       getComposerWorkspaceCwd,
       lockedWorkspaceCwd,
       pushToast,
@@ -27835,6 +27850,7 @@ export function App({
                   aria-hidden="true"
                 />
                 <WebShellSidebar
+                  creations={creations}
                   sessionHeader={
                     <RestartRecoveryPanel
                       client={workspace.client}
@@ -28533,6 +28549,9 @@ export function App({
                           : undefined
                       }
                     />
+                  )}
+                  {chatActive && !showMissingSessionState && !renderChatHeader && (
+                    <div className="flex shrink-0 empty:hidden" ref={setOutlineSlot} />
                   )}
                   {sessionWorkflowEnabled &&
                     (sessionWorkflowTodos.length > 0 ||
@@ -29947,6 +29966,7 @@ export function App({
                               .join(' ');
 
                             const messageListContent = (
+                              <TurnOutlineSlot.Provider value={outlineSlot}>
                               <ConversationSearch
                                 key={`${connection.workspaceCwd ?? connection.sessionContext?.kind}:${connection.sessionId}`}
                                 threshold={conversationSearchThreshold}
@@ -30101,6 +30121,7 @@ export function App({
                               />
                                 )}
                               </ConversationSearch>
+                              </TurnOutlineSlot.Provider>
                             );
                             const messageListWithTurnCalls = (
                               <TurnCallsProvider

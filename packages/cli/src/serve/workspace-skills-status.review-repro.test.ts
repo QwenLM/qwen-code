@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SkillManager } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
+import { WORKSPACE_SKILLS_REVALIDATE_TIMEOUT_MS } from './workspace-skills-refresh-policy.js';
 import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 
 const { watch, routeDeps } = vi.hoisted(() => ({
@@ -141,18 +142,31 @@ describe('PR 16262 Critical reproduction', () => {
         return result;
       },
     );
+    // The gate keeps the real scans in flight while only the scheduling
+    // deadline advances. Date.now is already controlled by the fixture.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       for (let window = 0; window < 4; window++) {
         now += 6000;
         await provider(workspace);
-        await new Promise((resolve) => setTimeout(resolve, 5100));
+        if (window < 2) {
+          await vi.waitFor(() => expect(scans).toBe(window + 1), {
+            timeout: 5000,
+          });
+        } else {
+          expect(vi.getTimerCount()).toBe(0);
+        }
+        await vi.advanceTimersByTimeAsync(
+          WORKSPACE_SKILLS_REVALIDATE_TIMEOUT_MS,
+        );
       }
       expect(scans).toBe(2);
     } finally {
+      vi.useRealTimers();
       release();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
-  }, 30000);
+  });
 
   it.each(['untrusted-read', 'trust-drain'] as const)(
     'R1-3 releases trusted subscriptions on %s while preserving shared watchers',

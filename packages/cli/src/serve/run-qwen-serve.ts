@@ -171,11 +171,8 @@ import {
   PermissionAuditRing,
 } from './permission-audit.js';
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
-import {
-  initDaemonLogger,
-  resolveDaemonLogBaseDir,
-  type DaemonLogger,
-} from './daemon-logger.js';
+import { initDaemonLogger, type DaemonLogger } from './daemon-logger.js';
+import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
 import {
   createDeferredChannelWebhookAuth,
   isChannelWebhookRequest,
@@ -642,6 +639,15 @@ function isNonNegativeIntegerOrInfinity(value: number): boolean {
     value === Number.POSITIVE_INFINITY ||
     (Number.isFinite(value) && Number.isInteger(value) && value >= 0)
   );
+}
+
+function assertSessionCap(name: string, value: number | undefined): void {
+  if (value !== undefined && !isNonNegativeIntegerOrInfinity(value)) {
+    throw new TypeError(
+      `Invalid ${name}: ${value}. Must be a non-negative integer ` +
+        `(0 / Infinity = unlimited).`,
+    );
+  }
 }
 
 function deriveDefaultMaxTotalSessions(
@@ -1949,33 +1955,6 @@ function loadLiveDiscoveryRuntime(): Promise<LiveDiscoveryRuntime> {
   return liveDiscoveryRuntimePromise;
 }
 
-async function resolveDaemonLogBaseDirForRun(input: {
-  deps: RunQwenServeDeps;
-  bootSettings: ServeFastPathSettings | undefined;
-  boundWorkspace: string;
-}): Promise<string> {
-  if (input.deps.daemonLogBaseDir) {
-    return input.deps.daemonLogBaseDir;
-  }
-  if (input.deps.bootSettings === undefined) {
-    const core = await loadCoreRuntime();
-    if (core.Storage.getRuntimeBaseDir() !== core.Storage.getGlobalQwenDir()) {
-      return core.Storage.getGlobalDebugDir();
-    }
-  }
-  if (input.bootSettings?.advanced?.runtimeOutputDir !== undefined) {
-    return resolveDaemonLogBaseDir(
-      input.bootSettings.advanced.runtimeOutputDir,
-      input.boundWorkspace,
-    );
-  }
-  if (input.deps.bootSettings !== undefined) {
-    return resolveDaemonLogBaseDir(undefined, input.boundWorkspace);
-  }
-  const core = await loadCoreRuntime();
-  return core.Storage.getGlobalDebugDir();
-}
-
 let settingsRuntimePromise:
   | Promise<{
       settings: SettingsRuntime;
@@ -2022,6 +2001,7 @@ async function loadServeRuntimeModules() {
     promptLedgerModule,
     sessionExecutionEngineSelectorModule,
     managedExecutionEngineModule,
+    daemonHousekeepingModule,
   ] = await Promise.all([
     import('./server.js'),
     import('@qwen-code/acp-bridge/bridge'),
@@ -2039,6 +2019,7 @@ async function loadServeRuntimeModules() {
     import('./prompt-terminal-ledger.js'),
     import('./session-execution-engine-selector.js'),
     import('./managed-execution-engine.js'),
+    import('./daemon-housekeeping.js'),
   ]);
   return {
     createServeApp: serverModule.createServeApp,
@@ -2077,6 +2058,7 @@ async function loadServeRuntimeModules() {
       sessionExecutionEngineSelectorModule.createPairedExecutionEngines,
     createManagedExecutionEngine:
       managedExecutionEngineModule.createManagedExecutionEngine,
+    attachHousekeeping: daemonHousekeepingModule.attachServeDaemonHousekeeping,
   };
 }
 
@@ -3956,11 +3938,10 @@ async function runQwenServeImpl(
   );
   // Init daemon logger early so all subsequent lifecycle events
   // (bridge spawn diagnostics, shutdown errors) are captured to file.
-  const daemonLogBaseDir = await resolveDaemonLogBaseDirForRun({
-    deps,
-    bootSettings,
-    boundWorkspace,
-  });
+  const daemonLogBaseDir = await resolveDaemonLogBaseDirForRun(
+    { deps, bootSettings, boundWorkspace },
+    loadCoreRuntime,
+  );
   const daemonLog: DaemonLogger = await initDaemonLogger({
     boundWorkspace,
     baseDir: daemonLogBaseDir,
@@ -4252,22 +4233,8 @@ async function runQwenServeImpl(
     }
     assertTimerDelayInRange('promptDeadlineMs', opts.promptDeadlineMs);
   }
-  if (opts.maxSessions !== undefined) {
-    if (Number.isNaN(opts.maxSessions) || opts.maxSessions < 0) {
-      throw new TypeError(
-        `Invalid maxSessions: ${opts.maxSessions}. Must be a number >= 0 ` +
-          `(0 / Infinity = unlimited).`,
-      );
-    }
-  }
-  if (opts.maxTotalSessions !== undefined) {
-    if (!isNonNegativeIntegerOrInfinity(opts.maxTotalSessions)) {
-      throw new TypeError(
-        `Invalid maxTotalSessions: ${opts.maxTotalSessions}. Must be a non-negative integer ` +
-          `(0 / Infinity = unlimited).`,
-      );
-    }
-  }
+  assertSessionCap('maxSessions', opts.maxSessions);
+  assertSessionCap('maxTotalSessions', opts.maxTotalSessions);
   if (opts.maxPendingPromptsPerSession !== undefined) {
     if (!isNonNegativeIntegerOrInfinity(opts.maxPendingPromptsPerSession)) {
       throw new TypeError(
@@ -4957,6 +4924,7 @@ async function runQwenServeImpl(
       stopHostedWorkPoll?: () => void;
       stopSubscriptionAuth?: () => void;
       stopWeixinAuth?: () => void;
+      stopDaemonHousekeeping?: () => void;
       subSessionStoppers?: Array<() => void>;
     };
     const stopSafely = (name: string, stop: (() => void) | undefined) => {
@@ -4980,6 +4948,7 @@ async function runQwenServeImpl(
     stopSafely('Hosted work poll', locals.stopHostedWorkPoll);
     stopSafely('Subscription authorization', locals.stopSubscriptionAuth);
     stopSafely('WeChat authorization', locals.stopWeixinAuth);
+    stopSafely('daemon housekeeping', locals.stopDaemonHousekeeping);
     stopTrustPolicyMonitor(app);
     for (const stop of locals.subSessionStoppers ?? []) {
       stopSafely('sub-session launcher', stop);
@@ -6442,6 +6411,7 @@ async function runQwenServeImpl(
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
           isWorkspaceTrusted: () => trustedWorkspace,
           sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
+          daemonLog,
         }),
         persistApprovalMode: createPersistApprovalMode(
           primaryGenerationGuard,
@@ -7099,6 +7069,7 @@ async function runQwenServeImpl(
           fsFactory: secondaryBridgeFsFactory,
           isWorkspaceTrusted: () => secondaryTrusted,
           sessionRuntimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
+          daemonLog,
         }),
         persistApprovalMode: createPersistApprovalMode(
           secondaryGenerationGuard,
@@ -8178,6 +8149,7 @@ async function runQwenServeImpl(
             fsFactory: wsFsFactory,
             isWorkspaceTrusted: () => trusted,
             sessionRuntimeBaseDir: wsEnv.sessionRuntimeBaseDir,
+            daemonLog,
           }),
           persistApprovalMode: createPersistApprovalMode(
             generationGuard,
@@ -9177,6 +9149,15 @@ async function runQwenServeImpl(
       | IdleAcpReclaimer
       | undefined;
     serveAppForRuntimeLifecycle.current = app;
+    if (opts.profile !== 'hosted-harness') {
+      runtime.attachHousekeeping(
+        app,
+        serveAppLifecycle,
+        workspaceRegistry,
+        settingsRuntime.settings.loadSettings,
+        opts.openaiLoggingDir,
+      );
+    }
     if (prRefreshBoot) app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
     invalidatePrimaryServeFeaturesCache =
       (

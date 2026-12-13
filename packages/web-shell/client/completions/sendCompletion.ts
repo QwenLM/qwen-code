@@ -1,8 +1,16 @@
+import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import type {
   SlashArgumentCompleter,
   SlashCommandCompletionResult,
 } from './slashCompletion';
-import { SEND_COMMAND_OPTIONS } from '../utils/sendCommand';
+import {
+  resolveSendWorkspace,
+  SEND_COMMAND_OPTIONS,
+} from '../utils/sendCommand';
+import {
+  disambiguateWorkspaceLabels,
+  workspaceLabel,
+} from '../utils/workspace';
 
 type SendOption = (typeof SEND_COMMAND_OPTIONS)[number];
 
@@ -25,6 +33,30 @@ export interface SendCompletionSources {
     workspaceCwd: string,
   ): readonly SendCompletionChoice[] | undefined;
   optionDetail(option: SendOption): string;
+}
+
+export function sendWorkspaceChoices(
+  workspaces: readonly DaemonWorkspaceCapability[],
+  lockedWorkspaceCwd?: string,
+): SendCompletionSources['workspaces'] {
+  const visible = lockedWorkspaceCwd
+    ? workspaces.filter((entry) => entry.cwd === lockedWorkspaceCwd)
+    : workspaces;
+  return disambiguateWorkspaceLabels(
+    visible.map((workspace) => {
+      const label = workspaceLabel(workspace);
+      return {
+        cwd: workspace.cwd,
+        label,
+        detail: workspace.cwd,
+        value:
+          !/["']/.test(label) &&
+          resolveSendWorkspace(workspaces, label) === workspace.cwd
+            ? label
+            : workspace.id,
+      };
+    }),
+  );
 }
 
 const TOKEN = /"[^"]*"?|'[^']*'?|\S+/g;

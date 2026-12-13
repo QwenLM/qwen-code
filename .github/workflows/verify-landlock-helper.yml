@@ -15,6 +15,7 @@ on:
       - 'packages/cli/src/config/**'
       - 'packages/settings/src/config/**'
       - 'packages/cli/src/utils/write-with-backup*'
+      - 'packages/settings/src/utils/write-with-backup*'
       - 'packages/cli/src/utils/flush-output*'
       - 'integration-tests/fake-openai-server.ts'
       - 'packages/core/src/services/shellExecutionService.ts'
@@ -46,6 +47,7 @@ on:
       - 'packages/cli/src/config/**'
       - 'packages/settings/src/config/**'
       - 'packages/cli/src/utils/write-with-backup*'
+      - 'packages/settings/src/utils/write-with-backup*'
       - 'packages/cli/src/utils/flush-output*'
       - 'integration-tests/fake-openai-server.ts'
       - 'packages/core/src/services/shellExecutionService.ts'
@@ -116,9 +118,12 @@ jobs:
           package-manager-cache: false
       - name: 'Build workspace prerequisites'
         run: 'corepack pnpm install --frozen-lockfile'
-      - name: 'Verify native settings publication and real output pipes'
+      - name: 'Verify native settings publication'
+        working-directory: 'packages/settings'
+        run: 'npx vitest run src/utils/write-with-backup.windows.test.ts'
+      - name: 'Verify real output pipes'
         working-directory: 'packages/cli'
-        run: 'npx vitest run src/utils/write-with-backup.windows.test.ts src/utils/flush-output.test.ts'
+        run: 'npx vitest run src/utils/flush-output.test.ts'
 
   verify:
     name: '${{ matrix.arch }}'

@@ -2800,6 +2800,8 @@ export default {
     'تعذر التحقق من التحديثات: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'تم التحديث بنجاح! سيُستخدم الإصدار الجديد في التشغيل التالي.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'هناك تحديث قيد التنفيذ بالفعل. أعد تشغيل Qwen Code عند اكتماله.',
   'Update downloaded. It will be applied after you exit this session.':
     'تم تنزيل التحديث. سيتم تطبيقه بعد الخروج من هذه الجلسة.',
   'Update failed: {{error}}': 'فشل التحديث: {{error}}',

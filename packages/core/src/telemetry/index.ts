@@ -17,7 +17,15 @@ export {
   DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
   SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
   isValidSensitiveSpanAttributeMaxLength,
+  MODEL_FAILURE_REASON_ATTRIBUTE,
+  MODEL_FAILURE_REASONS,
+  isModelFailureReason,
+  sanitizeModelFailureReason,
 } from './constants.js';
+export {
+  classifyModelFailureReason,
+  type ModelFailureReasonContext,
+} from './model-failure-reason.js';
 export {
   initializeTelemetry,
   shutdownTelemetry,
@@ -207,6 +215,7 @@ export type {
   EndInteractionOptions,
   InteractionSpanResultStatus,
   LLMRequestMetadata,
+  ModelFailureReason,
   ToolSpanMetadata,
   ToolFailureKind,
   ToolApprovalOutcome,
