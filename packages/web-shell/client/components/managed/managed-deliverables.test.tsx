@@ -193,7 +193,7 @@ describe('Managed Agent deliverables adapter & event projection', () => {
 });
 
 describe('ManagedDeliverablePanel', () => {
-  it('renders managed non-byte and oversized notices without download buttons', () => {
+  it('renders the managed metadata-only notice without a download button', () => {
     const managedArtifact = toWebShellDeliverableArtifact(
       makeRawDeliverable({
         id: 'deliv-managed',
@@ -223,6 +223,46 @@ describe('ManagedDeliverablePanel', () => {
     ).toContain('metadata only');
     expect(screen.queryByRole('button', { name: /download/i })).toBeNull();
   });
+
+  it.each([
+    [
+      'oversized',
+      'File content exceeds inline download size limit; metadata only.',
+    ],
+    [
+      'unavailable',
+      'Artifact content is currently unavailable; metadata only.',
+    ],
+  ] as const)(
+    'renders the %s notice instead of a download button when content is blocked',
+    (contentStatus, expected) => {
+      // `isArtifactContentReadBlocked` blocks both statuses even though the
+      // fixture still advertises `can_read_content`, so the notice must win.
+      const blocked = toWebShellDeliverableArtifact(
+        makeRawDeliverable({
+          id: `deliv-${contentStatus}`,
+          content_status: contentStatus,
+        }),
+      );
+
+      render(
+        <I18nProvider language="en">
+          <ManagedDeliverablePanel
+            artifacts={[blocked]}
+            selectedArtifactId={`deliv-${contentStatus}`}
+            onSelectArtifact={vi.fn()}
+            onDownload={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+
+      expect(
+        screen.getByTestId('managed-deliverable-content-notice').textContent,
+      ).toBe(expected);
+      expect(screen.queryByRole('button', { name: /download/i })).toBeNull();
+    },
+  );
 
   it('triggers download when canReadContent is true', async () => {
     const downloadable = toWebShellDeliverableArtifact(makeRawDeliverable());
