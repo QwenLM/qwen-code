@@ -19,6 +19,7 @@ import {
   removeDaemonToken,
   removeStaleDaemonTokens,
   resolveDaemonDiscoveryDir,
+  updateDaemonDiscoveryWorkspaces,
   writeDaemonDiscovery,
   writeDaemonToken,
   type DaemonDiscoveryRecord,
@@ -172,6 +173,42 @@ describe('daemon discovery records', () => {
     expect(resolveDaemonDiscoveryDir({ QWEN_RUNTIME_DIR: dir })).toBe(
       path.join(dir, 'daemon'),
     );
+  });
+
+  it('updates workspaces on addition without pinning dynamic paths into startupWorkspaces, and drops removed startup paths from both', () => {
+    const initial = record({
+      workspaces: ['/tmp/primary', '/tmp/startup-b'],
+      startupWorkspaces: ['/tmp/primary', '/tmp/startup-b'],
+      primaryWorkspace: '/tmp/primary',
+    });
+    writeDaemonDiscovery(initial, dir);
+
+    const afterAdd = updateDaemonDiscoveryWorkspaces(
+      initial,
+      ['/tmp/primary', '/tmp/startup-b', '/tmp/dynamic-c'],
+      { dir },
+    );
+    expect(afterAdd.workspaces).toEqual([
+      '/tmp/primary',
+      '/tmp/startup-b',
+      '/tmp/dynamic-c',
+    ]);
+    expect(afterAdd.startupWorkspaces).toEqual([
+      '/tmp/primary',
+      '/tmp/startup-b',
+    ]);
+
+    const afterRemove = updateDaemonDiscoveryWorkspaces(
+      afterAdd,
+      ['/tmp/primary', '/tmp/dynamic-c'],
+      { removedWorkspace: '/tmp/startup-b', dir },
+    );
+    expect(afterRemove.workspaces).toEqual(['/tmp/primary', '/tmp/dynamic-c']);
+    expect(afterRemove.startupWorkspaces).toEqual(['/tmp/primary']);
+    expect(readDaemonDiscoveries(dir).entries[0]?.record).toMatchObject({
+      workspaces: ['/tmp/primary', '/tmp/dynamic-c'],
+      startupWorkspaces: ['/tmp/primary'],
+    });
   });
 
   it('rewrites wildcard binds to loopback for probing', () => {

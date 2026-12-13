@@ -11,6 +11,48 @@ import type {
   DaemonWorkspaceRemovalActivity,
 } from '@qwen-code/sdk/daemon';
 
+export interface WorkspaceRemovalDisabledLabels {
+  primary: string;
+  static: string;
+}
+
+export type WorkspaceRemovalReasonTranslator = (
+  key:
+    | 'sidebar.removeWorkspacePrimaryDisabled'
+    | 'sidebar.removeWorkspaceStaticDisabled',
+) => string;
+
+export function resolveWorkspaceRemovalDisabledReason(
+  workspace: DaemonWorkspaceCapability,
+  removalEnabled: boolean,
+  labels: WorkspaceRemovalDisabledLabels,
+): string | undefined {
+  if (!removalEnabled) return undefined;
+  if (workspace.primary) return labels.primary;
+  if (workspace.removable !== true) return labels.static;
+  return undefined;
+}
+
+export function resolveWorkspaceRemovalMenuAction(
+  workspace: DaemonWorkspaceCapability,
+  removalEnabled: boolean,
+  onRemove: () => void,
+  t: WorkspaceRemovalReasonTranslator,
+): { remove?: () => void; removeDisabledReason?: string } {
+  if (!removalEnabled) return {};
+  const disabledReason = resolveWorkspaceRemovalDisabledReason(
+    workspace,
+    removalEnabled,
+    {
+      primary: t('sidebar.removeWorkspacePrimaryDisabled'),
+      static: t('sidebar.removeWorkspaceStaticDisabled'),
+    },
+  );
+  return disabledReason
+    ? { removeDisabledReason: disabledReason }
+    : { remove: onRemove };
+}
+
 export interface UseWorkspaceRemovalOptions {
   /** The daemon mutation; the sidebar and the Workspaces panel share it. */
   removeWorkspace: (

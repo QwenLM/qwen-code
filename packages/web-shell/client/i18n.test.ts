@@ -32,6 +32,8 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-
 import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
 import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
+import * as workspaceRemovalStub from './components/workspaces/workspace-removal-messages.transcript-stub';
+import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages';
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
 import { RU_PART3 } from './i18n-ru-part3';
@@ -1614,6 +1616,23 @@ describe('archived conversations catalog parity', () => {
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_EN).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_ZH).toEqual({});
+    expect(workspaceRemovalStub.WORKSPACE_REMOVAL_MESSAGES_RU).toEqual({});
+    for (const key of Object.keys(WORKSPACE_REMOVAL_MESSAGES_EN) as Array<
+      keyof typeof WORKSPACE_REMOVAL_MESSAGES_EN
+    >) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
     for (const key of ARCHIVED_PANEL_KEYS) {
       const en = getTranslator('en')(key, { count: 2 });
       expect(en).not.toBe(key);

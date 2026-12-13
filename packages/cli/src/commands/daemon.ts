@@ -7,6 +7,7 @@
 import type { DaemonStatusResponse } from '../serve/daemon-status.js';
 import { commandMetadata } from './command-metadata.js';
 import { daemonLinkCommand } from './daemon-link.js';
+import { daemonWorkspaceCommand } from './daemon-workspace.js';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -2057,6 +2058,7 @@ export const daemonCommand: CommandModule = {
       .command(restartCommand)
       .command(tokenCommand)
       .command(daemonLinkCommand)
+      .command(daemonWorkspaceCommand)
       .demandCommand(1, 'You need at least one command before continuing.')
       .version(false),
   handler: () => {},

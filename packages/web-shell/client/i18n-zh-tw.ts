@@ -2737,6 +2737,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     '請先切換到其他工作區或關閉當前會話，再執行強制移除。',
   'sidebar.removeWorkspaceInProgress':
     '另一個客戶端正在移除此工作區，請在操作完成後重新整理。',
+  'sidebar.removeWorkspacePrimaryDisabled': '主工作區無法移除',
+  'sidebar.removeWorkspaceStaticDisabled': '此工作區無法在執行時移除',
+  'sidebar.removeWorkspaceStartupNotice':
+    '此工作區透過啟動參數 --workspace 傳入。移除後會立即卸載且不再由 qwen daemon restart 恢復；若外部指令碼或服務固定傳入了 --workspace，重啟前請同步更新。',
   'sidebar.removeWorkspaceError': '移除工作區失敗',
   'sidebar.removeWorkspaceSessions': (v) => `會話：${v?.count ?? 0}`,
   'sidebar.removeWorkspacePrompts': (v) => `活動提示：${v?.count ?? 0}`,

@@ -3144,7 +3144,7 @@ describe('persistent workspace registrations', () => {
     expect(active.registrationIds).toEqual([]);
   });
 
-  it('does not require restart when forgetting an alias of a static runtime', async () => {
+  it('does not require restart when forgetting an alias of a static or startup runtime', async () => {
     const aliasId = workspaceRegistrationId('/raw/static-alias');
     const active = makeRuntime(REAL_DIR, {
       removable: false,
@@ -3167,6 +3167,27 @@ describe('persistent workspace registrations', () => {
       restartRequired: false,
     });
     expect(active.registrationIds).toEqual([]);
+
+    const startupAliasId = workspaceRegistrationId('/raw/startup-alias');
+    const startupActive = makeRuntime(REAL_DIR, {
+      removable: true,
+      startup: true,
+      registrationIds: [startupAliasId],
+    });
+    const { app: startupApp } = createApp({
+      workspaceRegistry: createMockRegistry([startupActive]),
+      workspaceRegistrationStore: {
+        removeById: vi.fn().mockResolvedValue(true),
+      } as unknown as WorkspaceRegistrationStore,
+    });
+    const startupRes = await request(startupApp).delete(
+      `/workspace-registrations/${startupAliasId}`,
+    );
+    expect(startupRes.status).toBe(200);
+    expect(startupRes.body).toMatchObject({
+      active: true,
+      restartRequired: false,
+    });
   });
 
   it('treats a draining runtime registration as active', async () => {

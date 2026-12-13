@@ -23,6 +23,8 @@ export interface DaemonWorkspaceCapability {
   workflowsEnabled?: boolean;
   /** Whether this runtime can be removed without restarting the daemon. */
   removable?: boolean;
+  /** Whether this workspace was passed via `--workspace` at daemon startup. */
+  startup?: boolean;
   /** Daemon-owned Live conversation runtime. */
   kind?: 'live';
 }

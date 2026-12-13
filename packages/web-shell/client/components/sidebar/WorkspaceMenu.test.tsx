@@ -408,4 +408,30 @@ describe('WorkspaceMenu', () => {
       true,
     );
   });
+
+  it('renders a disabled Remove workspace item with reason when removeDisabledReason is provided', async () => {
+    const primaryWs: DaemonWorkspaceCapability = {
+      ...workspace,
+      primary: true,
+      removable: false,
+    };
+    const actions: WorkspaceMenuActions = {
+      copyPath: vi.fn(),
+      removeDisabledReason: 'Primary workspace cannot be removed',
+    };
+    expect(hasWorkspaceMenuActions(actions)).toBe(true);
+    await render(<WorkspaceMenu workspace={primaryWs} actions={actions} />);
+    const items = await open();
+    const removeItem = items.find((item) =>
+      item.textContent?.includes('Remove workspace'),
+    );
+    expect(removeItem).toBeDefined();
+    expect(removeItem?.getAttribute('aria-disabled')).toBe('true');
+    expect(removeItem?.getAttribute('title')).toBe(
+      'Primary workspace cannot be removed',
+    );
+    expect(removeItem?.textContent).toContain(
+      'Primary workspace cannot be removed',
+    );
+  });
 });

@@ -2179,6 +2179,7 @@ export function registerWorkspaceManagementRoutes(
           removed: true,
           workspaceId: runtime.workspaceId,
           workspaceCwd: runtime.workspaceCwd,
+          ...(runtime.startup ? { startup: true } : {}),
           ...removal,
         });
       };
@@ -2558,7 +2559,8 @@ export function registerWorkspaceManagementRoutes(
         res.json({
           removed: true,
           active,
-          restartRequired: active && runtime?.removable === true,
+          restartRequired:
+            active && runtime?.removable === true && runtime.startup !== true,
         });
       } catch (err) {
         writeStderrLine(

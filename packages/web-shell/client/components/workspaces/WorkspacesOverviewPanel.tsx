@@ -46,7 +46,10 @@ import {
 } from '../../session-catalog/session-catalog-hooks';
 import { useWorkspaceOverview } from '../sidebar/useWorkspaceOverview';
 import { summarizeSessions } from '../sidebar/workspaceOverviewModel';
-import { useWorkspaceRemoval } from './useWorkspaceRemoval';
+import {
+  resolveWorkspaceRemovalDisabledReason,
+  useWorkspaceRemoval,
+} from './useWorkspaceRemoval';
 import { useWorkspaceTrustGrant } from './use-workspace-trust-grant';
 import { WorkspaceRemovalDialog } from './WorkspaceRemovalDialog';
 import { Badge } from '../ui/badge';
@@ -438,8 +441,15 @@ export function WorkspacesOverviewPanel({
         header: t('workspacesOverview.column.actions'),
         cell: ({ row }) => {
           const ws = row.original;
-          const canRemove =
-            removalEnabled && !ws.primary && ws.removable === true;
+          const removeDisabledReason = resolveWorkspaceRemovalDisabledReason(
+            ws,
+            removalEnabled,
+            {
+              primary: t('sidebar.removeWorkspacePrimaryDisabled'),
+              static: t('sidebar.removeWorkspaceStaticDisabled'),
+            },
+          );
+          const canRemove = removalEnabled && !removeDisabledReason;
           return (
             <span className={styles.actionsCell}>
               {!ws.trusted && trustGrantEnabled ? (
@@ -463,7 +473,7 @@ export function WorkspacesOverviewPanel({
                   {t('workspacesOverview.newTask')}
                 </Button>
               )}
-              {canRemove && (
+              {canRemove ? (
                 <Button
                   size="icon"
                   variant="ghost"
@@ -474,7 +484,19 @@ export function WorkspacesOverviewPanel({
                 >
                   <Trash2Icon />
                 </Button>
-              )}
+              ) : removeDisabledReason ? (
+                <span className="inline-flex" title={removeDisabledReason}>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={`${t('workspacesOverview.remove')}: ${removeDisabledReason}`}
+                    title={removeDisabledReason}
+                    disabled
+                  >
+                    <Trash2Icon />
+                  </Button>
+                </span>
+              ) : null}
             </span>
           );
         },

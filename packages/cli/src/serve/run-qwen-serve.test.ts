@@ -6017,11 +6017,13 @@ describe('runQwenServe telemetry validation', () => {
           cwd: canonicalizeWorkspace(primary),
           primary: true,
           removable: false,
+          startup: true,
         }),
         expect.objectContaining({
           cwd: canonicalizeWorkspace(secondary),
           primary: false,
-          removable: false,
+          removable: true,
+          startup: true,
         }),
       ]);
 
@@ -12271,7 +12273,7 @@ describe('runQwenServe runtime startup failures', () => {
         'Explicit workspace',
         'Restored workspace',
       ]);
-      expect(restoredRemovable).toEqual([false, false, true]);
+      expect(restoredRemovable).toEqual([false, true, true]);
       // `qwen daemon restart` replays only the explicit startup workspaces;
       // the restored registration stays a removable registration.
       expect(

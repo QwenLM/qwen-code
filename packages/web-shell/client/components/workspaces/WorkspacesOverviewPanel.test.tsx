@@ -437,16 +437,32 @@ describe('WorkspacesOverviewPanel', () => {
     expect(onNewSession).toHaveBeenCalledWith('/other');
   });
 
-  it('offers Remove only where the sidebar row would, and runs the shared flow', async () => {
+  it('offers active Remove on removable rows, shows disabled Remove with reason on primary/pinned rows, and runs the shared flow', async () => {
     await render();
     const removeIn = (row: HTMLTableRowElement) =>
-      Array.from(row.querySelectorAll('button')).find(
-        (button) => button.getAttribute('aria-label') === 'Remove workspace',
+      Array.from(row.querySelectorAll('button')).find((button) =>
+        button.getAttribute('aria-label')?.startsWith('Remove workspace'),
       );
-    expect(removeIn(rowByLabel('/w'))).toBeUndefined();
-    expect(removeIn(rowByLabel('/locked'))).toBeUndefined();
+    const primaryRemove = removeIn(rowByLabel('/w'));
+    expect(primaryRemove).toBeDefined();
+    expect(primaryRemove?.disabled).toBe(true);
+    expect(primaryRemove?.getAttribute('aria-label')).toContain(
+      'Primary workspace cannot be removed',
+    );
+    expect(primaryRemove?.getAttribute('title')).toBe(
+      'Primary workspace cannot be removed',
+    );
+
+    const lockedRemove = removeIn(rowByLabel('/locked'));
+    expect(lockedRemove).toBeDefined();
+    expect(lockedRemove?.disabled).toBe(true);
+    expect(lockedRemove?.getAttribute('aria-label')).toContain(
+      'This workspace cannot be removed at runtime',
+    );
+
     const removeButton = removeIn(rowByLabel('API'));
     expect(removeButton).toBeDefined();
+    expect(removeButton?.disabled).toBe(false);
     await act(async () => {
       removeButton!.click();
     });
@@ -498,8 +514,8 @@ describe('WorkspacesOverviewPanel', () => {
     } as DaemonCapabilities;
     await render();
     expect(
-      Array.from(container.querySelectorAll('button')).filter(
-        (button) => button.getAttribute('aria-label') === 'Remove workspace',
+      Array.from(container.querySelectorAll('button')).filter((button) =>
+        button.getAttribute('aria-label')?.startsWith('Remove workspace'),
       ),
     ).toHaveLength(0);
   });

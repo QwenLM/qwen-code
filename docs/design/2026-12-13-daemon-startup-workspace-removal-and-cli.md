@@ -1,0 +1,92 @@
+# Daemon Startup Workspace Runtime Removal, Disabled UI Reasons, and CLI Management
+
+[English](2026-12-13-daemon-startup-workspace-removal-and-cli.md) | [简体中文](2026-12-13-daemon-startup-workspace-removal-and-cli.zh-CN.md)
+
+- **Date:** 2026-12-13
+- **Status:** Implemented
+
+## Problem Statement
+
+Although `qwen serve` already implements runtime workspace removal (`DELETE /workspaces/:workspace`, `workspace_runtime_removal`), three user-facing gaps make workspace management feel asymmetric ("can add, cannot remove"):
+
+1. **Secondary `--workspace` startup flags are pinned as non-removable (`removable: false`).** When a daemon is launched with multiple `--workspace` arguments — even if the same directories are also stored in the persistent workspace registration file — every secondary workspace reports `removable: false` and `DELETE /workspaces/:workspace` rejects it with `409 static_workspace_removal_forbidden`. Once `maxRegisteredWorkspaces` is filled by startup flags, operators cannot free a slot without restarting the daemon and interrupting active sessions.
+2. **Non-removable rows silently hide the removal control in Web Shell.** Both the sidebar workspace menu (`WorkspaceMenu`) and the Workspaces overview table (`WorkspacesOverviewPanel`) omit the remove button whenever `!ws.primary && ws.removable === true` is false, leaving users without any indication of why a workspace cannot be removed.
+3. **No `qwen daemon workspace` CLI subcommand.** Operators can start, stop, restart, and link daemons from the CLI, but cannot list, add, or remove workspaces on a running daemon without crafting raw HTTP requests.
+
+## Goals
+
+- Allow runtime removal of all non-primary `--workspace` startup workspaces via `DELETE /workspaces/:workspace`, preserving existing drain, busy-check, force, and persistence-cleanup guarantees.
+- Keep `daemon-<port>.json` synchronized on runtime workspace addition and removal so `qwen daemon restart` does not resurrect a removed startup workspace (and does not pin dynamically added workspaces as startup flags).
+- Surface additive `startup?: boolean` metadata on `/capabilities` workspaces and `DELETE /workspaces/:workspace` responses so Web Shell and CLI can warn operators whose external launch scripts hardcode `--workspace`.
+- Show a disabled removal action with an explicit reason for non-removable workspaces (such as `primary`) in Web Shell's sidebar menu and Workspaces overview table instead of silently hiding it.
+- Provide `qwen daemon workspace list`, `qwen daemon workspace add <path>`, and `qwen daemon workspace remove <workspace>` CLI commands.
+
+## Non-Goals / Scope Boundaries
+
+- Removing the `primary` workspace at runtime or introducing a workspace-less daemon remains out of scope. `WorkspaceRegistry`, persistence scoping (`~/.qwen/daemon/workspaces/<primary-sha256>.json`), and legacy unqualified routes still anchor on a single `primary` runtime.
+- Modifying external launch scripts, systemd units, or launchd plists automatically is out of scope; the daemon informs the user when a removed workspace originated from `--workspace`.
+- Explicitly non-removable internal runtimes (`live-conversation`) and embedded runtimes constructed with `removable: false` continue to reject runtime removal with `409 static_workspace_removal_forbidden`.
+
+## Proposed Solution
+
+### 1. Backend & Discovery Synchronization
+
+- **Separate `startup` provenance from `removable` policy:**
+  - Add `readonly startup?: boolean` to `WorkspaceRuntime` and `readonly startup: boolean` to `WorkspaceEntry` (`packages/cli/src/serve/workspace-registry.ts`), preserved across trust hot-reload (`replaceRuntime`).
+  - In `packages/cli/src/serve/run-qwen-serve.ts`, initialize explicit `--workspace` entries with `startup: true` and `removable: index > 0` (primary remains `removable: false`; secondary startup workspaces become `removable: true`). Persisted-only secondary workspaces remain `startup: false, removable: true`. Internal `live-conversation` remains `startup: false, removable: false`.
+  - Compute initial `startupWorkspaces` in the daemon discovery record from `workspace.startup` rather than `!workspace.removable`.
+- **Keep discovery record synchronized at runtime:**
+  - Add `updateDaemonDiscoveryWorkspaces` in `packages/cli/src/serve/daemon-discovery.ts` to atomically rewrite `daemon-<port>.json` with updated `workspaces` and `startupWorkspaces` while preserving all other fields.
+  - On `runtimeAdded` (non-internal runtime), refresh `workspaces` in the discovery record without adding dynamic workspaces to `startupWorkspaces`.
+  - On `completeDrain` (committed runtime removal), remove the workspace from both `workspaces` and `startupWorkspaces` in the discovery record so `qwen daemon restart` never replays a removed startup workspace.
+  - Never rewrite the discovery file once shutdown has cleared `discoveryRecordPath` (or in `hosted-harness` mode where no discovery file is written).
+- **Additive wire metadata:**
+  - Expose `startup?: boolean` (present only when `true`) on `CapabilitiesEnvelope.workspaces[]` (`packages/cli/src/serve/routes/capabilities.ts`, `packages/cli/src/serve/types.ts`) and `DaemonWorkspaceCapability` (`packages/sdk-typescript/src/daemon/workspace-capability.ts`), included in the `/capabilities` ETag cache key.
+  - Include `startup?: boolean` (present only when `true`) in the `200` response body of `DELETE /workspaces/:workspace` (`packages/cli/src/serve/routes/workspace-management.ts`) and `DaemonRemoveWorkspaceResult` (`packages/sdk-typescript/src/daemon/types.ts`).
+  - Keep `DELETE /workspace-registrations/:id` returning `restartRequired: active && runtime?.removable === true && !runtime?.startup`, because forgetting only the persisted record does not remove an explicit `--workspace` launch flag.
+
+### 2. Web Shell UI
+
+- **Explicit disabled state instead of silent hiding:**
+  - Extend `WorkspaceMenuActions` (`packages/web-shell/client/components/sidebar/WorkspaceMenu.tsx`) with `removeDisabledReason?: string`. When `actions.remove` is absent but `actions.removeDisabledReason` is set, render a disabled `Remove workspace` menu item showing the reason inline (visible on touch/mobile without hover) and on `title`.
+  - Use a shared helper in `packages/web-shell/client/components/workspaces/useWorkspaceRemoval.ts` so `WebShellSidebar.tsx` stays within its TS file-size ratchet ceiling while passing `removeDisabledReason` for `primary` and non-removable rows when `workspace_runtime_removal` is advertised.
+  - In `packages/web-shell/client/components/workspaces/WorkspacesOverviewPanel.tsx`, when `workspace_runtime_removal` is advertised, render a disabled remove button with tooltip and `aria-label` explaining why a non-removable row cannot be removed.
+- **Startup workspace notice in confirmation dialog:**
+  - In `packages/web-shell/client/components/workspaces/WorkspaceRemovalDialog.tsx`, when `candidate.startup === true`, display a concise notice explaining that the workspace will unload immediately and be omitted from `qwen daemon restart`, and reminding users with external `--workspace` scripts to update them before restarting.
+- **Localization:** Add matching keys across all supported Web Shell locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`).
+
+### 3. CLI `qwen daemon workspace`
+
+- Add `packages/cli/src/commands/daemon-workspace.ts` and register it on `daemonCommand` in `packages/cli/src/commands/daemon.ts`:
+  - `qwen daemon workspace list [--port <port>] [--token <token>] [--json]`
+  - `qwen daemon workspace add <path> [--port <port>] [--token <token>] [--name <displayName>] [--no-persist] [--json]`
+  - `qwen daemon workspace remove <workspace> [--port <port>] [--token <token>] [--force] [--json]`
+- Daemon selection reads `resolveDaemonDiscoveryDir()`, prefers live same-namespace discovery records when `--port` is omitted (so stale discovery files do not block auto-selection), and resolves bearer tokens via `--token` > `QWEN_SERVER_TOKEN` > `readDaemonToken`.
+- `remove` accepts either a workspace ID or a local path (resolving relative/symlinked local paths cleanly), surfaces `409 workspace_busy` counts with a `--force` hint, and prints a startup-script note to stderr when the removed workspace had `startup: true`.
+
+## Design Decisions & Rationale
+
+- **Keep `if (runtime.removable !== true)` in `DELETE /workspaces/:workspace`:** Rather than deleting the guard in the route, flip `removable: index > 0` in `run-qwen-serve.ts` while retaining the guard for internal `live-conversation` and explicitly pinned non-removable runtimes. This preserves defensive invariants and embedder control.
+- **Sync `daemon-<port>.json` instead of adding a tombstone file:** Updating `startupWorkspaces` directly in the live discovery record makes `qwen daemon restart` immediately consistent with zero new persistence schemas, while external launch scripts are handled honestly via user-facing notice rather than silently fighting the operator's CLI flags.
+- **Inline muted reason in disabled menu items:** Mobile/touch Web Shell users cannot trigger desktop `:hover` tooltips, so rendering the disabled reason directly inside the disabled dropdown item ensures legibility on both desktop and mobile.
+
+## Constraints & Risks
+
+- **File-size ratchets:** `WebShellSidebar.tsx` is at its exact line ceiling (`12124`) and `run-qwen-serve.ts` has tight headroom (`44` lines). New logic is placed in `daemon-discovery.ts`, `useWorkspaceRemoval.ts`, `WorkspaceMenu.tsx`, and `daemon-workspace.ts`.
+- **External supervisor restart:** If an operator runs `qwen serve` under systemd or a wrapper script that still passes `--workspace <removed>`, restarting via that supervisor will re-register the workspace. Both the Web Shell confirmation dialog and CLI stderr output explicitly call this out.
+
+## Validation Plan & Acceptance Criteria
+
+- **Backend unit & integration tests:**
+  - Secondary `--workspace` startup workspace reports `removable: true, startup: true` in `/capabilities` and `startupWorkspaces` in `daemon-<port>.json`.
+  - `DELETE /workspaces/:workspace` removes a secondary startup workspace (returns `200` with `startup: true`), deletes any shadowed persisted registration, and updates `daemon-<port>.json` to drop it from both `workspaces` and `startupWorkspaces`.
+  - `primary` continues to report `removable: false, startup: true` and returns `409 primary_workspace_removal_forbidden`.
+  - Dynamic workspace addition updates `workspaces` in `daemon-<port>.json` without adding to `startupWorkspaces`.
+  - Trust hot-reload preserves `startup: true`.
+- **Web Shell unit tests:**
+  - Sidebar `WorkspaceMenu` renders a disabled Remove item with reason for `primary` (and non-removable) workspaces when `workspace_runtime_removal` is enabled, and hides it when the feature is absent.
+  - `WorkspacesOverviewPanel` renders a disabled remove button with accessible reason for `primary` and non-removable rows when `workspace_runtime_removal` is enabled.
+  - `WorkspaceRemovalDialog` shows the startup `--workspace` notice when `candidate.startup === true` and omits it otherwise.
+- **CLI unit tests:**
+  - `qwen daemon workspace list / add / remove` (including `--json`, `--force`, `--no-persist`, `--name`, busy-409 hint, startup notice, stale discovery filtering, and token precedence).
+- **Repo gates:** `npm run build`, `npm run typecheck`, `ts-file-size-ratchet`, `check-test-file-size`, targeted Vitest suites, ESLint, and Prettier all pass.

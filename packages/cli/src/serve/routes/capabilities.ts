@@ -159,6 +159,7 @@ export function registerCapabilitiesRoutes(
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
         runtimeRemoval ? snapshot.entry.removable : null,
+        snapshot.entry.startup === true,
         snapshot.kind ?? null,
       ]),
     ]);
@@ -237,6 +238,7 @@ export function registerCapabilitiesRoutes(
             : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
           ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
+          ...(snapshot.entry.startup ? { startup: true } : {}),
           ...(snapshot.kind ? { kind: snapshot.kind } : {}),
         })),
         supportedLanguages: deps.languageCodes,

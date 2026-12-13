@@ -392,4 +392,58 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(flakyReader(ws)).toBe(false);
     expect(flakyLoader).toHaveBeenCalledTimes(2);
   });
+
+  it('advertises startup: true only for workspaces flagged as startup', async () => {
+    const runtimes = [
+      makeRuntime('ws-primary', '/tmp/cap-primary', true, {
+        removable: false,
+        startup: true,
+      }),
+      makeRuntime('ws-startup', '/tmp/cap-startup', false, {
+        removable: true,
+        startup: true,
+      }),
+      makeRuntime('ws-dynamic', '/tmp/cap-dynamic', false, {
+        removable: true,
+      }),
+    ];
+    const app = express();
+    registerCapabilitiesRoutes(app, {
+      mode: 'http-bridge',
+      currentServeFeatures: () => ['workspace_runtime_removal'],
+      boundWorkspace: '/tmp/cap-primary',
+      workspaceRegistry: createWorkspaceRegistry(runtimes),
+      permissionPolicy: 'first-responder',
+      maxSessionsPerWorkspace: 4,
+      maxRegisteredWorkspaces: 24,
+      maxTotalSessions: 32,
+      maxPendingPromptsPerSession: 4,
+      sessionRestoreTimeoutMs: 60_000,
+      languageCodes: ['en'],
+      daemonEnv: {},
+    });
+
+    const res = await request(app).get('/capabilities');
+    expect(res.status).toBe(200);
+    expect(res.body.workspaces).toEqual([
+      expect.objectContaining({
+        id: 'ws-primary',
+        primary: true,
+        removable: false,
+        startup: true,
+      }),
+      expect.objectContaining({
+        id: 'ws-startup',
+        primary: false,
+        removable: true,
+        startup: true,
+      }),
+      expect.objectContaining({
+        id: 'ws-dynamic',
+        primary: false,
+        removable: true,
+      }),
+    ]);
+    expect(res.body.workspaces[2]).not.toHaveProperty('startup');
+  });
 });

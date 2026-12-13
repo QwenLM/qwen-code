@@ -299,6 +299,101 @@ export function writeDaemonDiscovery(
   return target;
 }
 
+/**
+ * Atomically refresh the workspace lists in a live discovery record after a
+ * runtime addition or removal. Removing a startup workspace also drops it from
+ * `startupWorkspaces` so `qwen daemon restart` does not resurrect it; adding a
+ * dynamic workspace updates only `workspaces`.
+ */
+export function updateDaemonDiscoveryWorkspaces(
+  record: DaemonDiscoveryRecord,
+  workspaces: readonly string[],
+  options: {
+    removedWorkspace?: string;
+    dir?: string;
+    onError?: (error: unknown) => void;
+  } = {},
+): DaemonDiscoveryRecord {
+  const nextWorkspaces =
+    workspaces.length > 0 ? [...workspaces] : [record.primaryWorkspace];
+  const nextStartupWorkspaces =
+    options.removedWorkspace !== undefined && record.startupWorkspaces
+      ? record.startupWorkspaces.filter(
+          (cwd) => cwd !== options.removedWorkspace,
+        )
+      : record.startupWorkspaces;
+  const nextRecord: DaemonDiscoveryRecord = {
+    ...record,
+    workspaces: nextWorkspaces,
+    ...(nextStartupWorkspaces !== undefined
+      ? {
+          startupWorkspaces:
+            nextStartupWorkspaces.length > 0
+              ? nextStartupWorkspaces
+              : [record.primaryWorkspace],
+        }
+      : {}),
+  };
+  try {
+    writeDaemonDiscovery(nextRecord, options.dir);
+    return nextRecord;
+  } catch (error) {
+    if (options.onError) {
+      options.onError(error);
+      return record;
+    }
+    throw error;
+  }
+}
+
+export interface DaemonDiscoveryTracker {
+  publish(record: DaemonDiscoveryRecord): string;
+  syncWorkspaces(
+    workspaces: readonly string[],
+    removedWorkspace?: string,
+  ): void;
+  remove(): void;
+}
+
+export function createDaemonDiscoveryTracker(options: {
+  getPort: () => number;
+  onSyncError?: (error: unknown) => void;
+  dir?: string;
+}): DaemonDiscoveryTracker {
+  let recordPath: string | undefined;
+  let published: DaemonDiscoveryRecord | undefined;
+  return {
+    publish(record) {
+      recordPath = writeDaemonDiscovery(record, options.dir);
+      published = record;
+      return recordPath;
+    },
+    syncWorkspaces(workspaces, removedWorkspace) {
+      if (!recordPath || !published) return;
+      published = updateDaemonDiscoveryWorkspaces(published, workspaces, {
+        removedWorkspace,
+        dir: options.dir,
+        onError: options.onSyncError,
+      });
+    },
+    remove() {
+      if (!recordPath) return;
+      recordPath = undefined;
+      published = undefined;
+      try {
+        const port = options.getPort();
+        removeDaemonDiscovery(port, {
+          dir: options.dir,
+          expectedPid: process.pid,
+        });
+        removeDaemonToken(port, process.pid, options.dir);
+      } catch {
+        // Best-effort: a stale record is pruned by `qwen daemon status`.
+      }
+    },
+  };
+}
+
 export function readDaemonDiscoveries(
   dir: string = resolveDaemonDiscoveryDir(),
 ): DaemonDiscoveryReadResult {

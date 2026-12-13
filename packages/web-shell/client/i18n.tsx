@@ -23,6 +23,7 @@ import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-ses
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -5781,6 +5782,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...PR_ATTENTION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
 
 /**

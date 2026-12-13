@@ -342,6 +342,8 @@ export interface DaemonWorkspaceRemovalResult {
   removed: true;
   workspaceId: string;
   workspaceCwd: string;
+  /** Present when the removed workspace was passed via `--workspace` at startup. */
+  startup?: boolean;
   forced: boolean;
   persistedRegistrationRemoved: boolean;
   activity: DaemonWorkspaceRemovalActivity;

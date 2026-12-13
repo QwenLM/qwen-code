@@ -1,0 +1,421 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { Argv } from 'yargs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  writeDaemonDiscovery,
+  type DaemonDiscoveryEntry,
+  type DaemonDiscoveryRecord,
+} from '../serve/daemon-discovery.js';
+import {
+  DaemonWorkspaceCommandError,
+  daemonWorkspaceCommand,
+  formatWorkspaceListLines,
+  handleDaemonWorkspaceAdd,
+  handleDaemonWorkspaceList,
+  handleDaemonWorkspaceRemove,
+  resolveDaemonWorkspaceToken,
+  resolveWorkspacePathInput,
+  resolveWorkspaceRemoveSelector,
+  selectWorkspaceDaemon,
+} from './daemon-workspace.js';
+
+function makeRecord(
+  overrides: Partial<DaemonDiscoveryRecord> = {},
+): DaemonDiscoveryRecord {
+  return {
+    v: 1,
+    pid: process.pid,
+    port: 4170,
+    hostname: '127.0.0.1',
+    url: 'http://127.0.0.1:4170',
+    workspaces: ['/tmp/primary'],
+    startupWorkspaces: ['/tmp/primary'],
+    primaryWorkspace: '/tmp/primary',
+    startedAt: '2026-12-13T00:00:00.000Z',
+    auth: 'none',
+    ...overrides,
+  };
+}
+
+function makeEntry(
+  overrides: Partial<DaemonDiscoveryRecord> = {},
+): DaemonDiscoveryEntry {
+  const record = makeRecord(overrides);
+  return { record, path: `/tmp/daemon-${record.port}.json` };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('qwen daemon workspace command', () => {
+  let tmpDir: string;
+  let stdoutLines: string[];
+  let stderrLines: string[];
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-daemon-ws-cmd-'));
+    stdoutLines = [];
+    stderrLines = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      stdoutLines.push(String(chunk));
+      return true;
+    });
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrLines.push(String(chunk));
+      return true;
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('registers list, add, and remove subcommands', () => {
+    const mockYargs = {
+      option: vi.fn().mockReturnThis(),
+      command: vi.fn().mockReturnThis(),
+      demandCommand: vi.fn().mockReturnThis(),
+      version: vi.fn().mockReturnThis(),
+    };
+    const builder = daemonWorkspaceCommand.builder;
+    if (typeof builder !== 'function') {
+      throw new Error('daemon workspace builder must be a function');
+    }
+    builder(mockYargs as unknown as Argv);
+
+    expect(mockYargs.command.mock.calls.map((call) => call[0].command)).toEqual(
+      ['list', 'add <path>', 'remove <workspace>'],
+    );
+  });
+
+  describe('selectWorkspaceDaemon', () => {
+    it('filters stale same-namespace records when --port is omitted', () => {
+      const stale = makeEntry({
+        port: 4170,
+        pid: 999999,
+        pidNamespace: 'pid:[1]',
+      });
+      const live = makeEntry({
+        port: 4171,
+        pid: 12345,
+        pidNamespace: 'pid:[1]',
+      });
+
+      const selected = selectWorkspaceDaemon([stale, live], {
+        isAlive: (pid) => pid === 12345,
+        pidNamespace: 'pid:[1]',
+      });
+      expect(selected.record.port).toBe(4171);
+    });
+
+    it('requires --port when multiple running daemons are registered', () => {
+      const first = makeEntry({ port: 4170, pid: 100 });
+      const second = makeEntry({ port: 4171, pid: 101 });
+
+      expect(() =>
+        selectWorkspaceDaemon([first, second], { isAlive: () => true }),
+      ).toThrow(/More than one running daemon.*4170, 4171/);
+    });
+
+    it('rejects out-of-range --port values', () => {
+      expect(() =>
+        selectWorkspaceDaemon([makeEntry()], { port: 70_000 }),
+      ).toThrow(/--port must be an integer/);
+    });
+  });
+
+  describe('resolveDaemonWorkspaceToken', () => {
+    it('prefers explicit --token over QWEN_SERVER_TOKEN and persisted token', () => {
+      const bearer = makeRecord({ auth: 'bearer' });
+      const readToken = vi.fn(() => 'stored-token');
+      expect(
+        resolveDaemonWorkspaceToken(bearer, {
+          token: 'cli-token',
+          env: { QWEN_SERVER_TOKEN: 'env-token' },
+          readToken,
+        }),
+      ).toBe('cli-token');
+      expect(
+        resolveDaemonWorkspaceToken(bearer, {
+          env: { QWEN_SERVER_TOKEN: 'env-token' },
+          readToken,
+        }),
+      ).toBe('env-token');
+      expect(
+        resolveDaemonWorkspaceToken(bearer, {
+          env: {},
+          readToken,
+        }),
+      ).toBe('stored-token');
+      expect(readToken).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips persisted token lookup for auth=none records', () => {
+      const readToken = vi.fn(() => 'stored-token');
+      expect(
+        resolveDaemonWorkspaceToken(makeRecord({ auth: 'none' }), {
+          env: {},
+          readToken,
+        }),
+      ).toBeUndefined();
+      expect(readToken).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('path and selector resolution', () => {
+    it('resolves relative paths and passes ssh:// targets verbatim', () => {
+      expect(resolveWorkspacePathInput('./sub', '/base/root')).toBe(
+        path.resolve('/base/root', 'sub'),
+      );
+      expect(resolveWorkspacePathInput('ssh://host/srv/repo', '/base')).toBe(
+        'ssh://host/srv/repo',
+      );
+    });
+
+    it('preserves bare workspace IDs and canonicalizes existing symlinked paths for remove', () => {
+      expect(resolveWorkspaceRemoveSelector('a1b2c3d4e5f60718', tmpDir)).toBe(
+        'a1b2c3d4e5f60718',
+      );
+      const realDir = path.join(tmpDir, 'real-repo');
+      const linkDir = path.join(tmpDir, 'link-repo');
+      fs.mkdirSync(realDir);
+      fs.symlinkSync(realDir, linkDir);
+
+      expect(resolveWorkspaceRemoveSelector('./link-repo', tmpDir)).toBe(
+        fs.realpathSync.native(realDir),
+      );
+    });
+  });
+
+  describe('list / add / remove handlers', () => {
+    it('lists user workspaces, omitting internal live-conversation runtimes', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({
+          workspaces: [
+            {
+              id: 'primary-id',
+              cwd: '/tmp/primary',
+              primary: true,
+              trusted: true,
+              removable: false,
+              startup: true,
+            },
+            {
+              id: 'startup-id',
+              cwd: '/tmp/startup-sec',
+              displayName: 'API',
+              primary: false,
+              trusted: true,
+              removable: true,
+              startup: true,
+            },
+            {
+              id: 'live-id',
+              cwd: '/tmp/conversations',
+              primary: false,
+              trusted: true,
+              removable: false,
+              kind: 'live',
+            },
+          ],
+        }),
+      );
+
+      await handleDaemonWorkspaceList(
+        { port: 4170 },
+        { discoveryDir: tmpDir, fetchImpl, env: {} },
+      );
+
+      const output = stdoutLines.join('');
+      expect(output).toContain('primary-id  /tmp/primary [primary, startup]');
+      expect(output).toContain(
+        'startup-id  /tmp/startup-sec "API" [startup, removable]',
+      );
+      expect(output).not.toContain('live-id');
+    });
+
+    it('emits JSON for list when --json is set', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({
+          workspaces: [
+            {
+              id: 'primary-id',
+              cwd: '/tmp/primary',
+              primary: true,
+              trusted: true,
+              removable: false,
+              startup: true,
+            },
+          ],
+        }),
+      );
+
+      await handleDaemonWorkspaceList(
+        { port: 4170, json: true },
+        { discoveryDir: tmpDir, fetchImpl, env: {} },
+      );
+
+      const parsed = JSON.parse(stdoutLines.join('')) as {
+        port: number;
+        workspaces: Array<{ id: string }>;
+      };
+      expect(parsed.port).toBe(4170);
+      expect(parsed.workspaces).toHaveLength(1);
+      expect(parsed.workspaces[0]?.id).toBe('primary-id');
+    });
+
+    it('adds a workspace with persist, displayName, and bearer auth', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170, auth: 'bearer' }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse(
+          {
+            id: 'ws-new',
+            cwd: path.resolve(tmpDir, 'repo'),
+            displayName: 'New Repo',
+            primary: false,
+            trusted: false,
+            removable: true,
+            persisted: false,
+          },
+          201,
+        ),
+      );
+
+      await handleDaemonWorkspaceAdd(
+        {
+          port: 4170,
+          path: './repo',
+          name: 'New Repo',
+          persist: false,
+          token: 'secret-tok',
+        },
+        { discoveryDir: tmpDir, cwd: tmpDir, fetchImpl, env: {} },
+      );
+
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchImpl.mock.calls[0]!;
+      expect(String(url)).toBe('http://127.0.0.1:4170/workspaces');
+      expect(init?.method).toBe('POST');
+      expect((init?.headers as Record<string, string>)['Authorization']).toBe(
+        'Bearer secret-tok',
+      );
+      expect(JSON.parse(String(init?.body))).toEqual({
+        cwd: path.resolve(tmpDir, 'repo'),
+        persist: false,
+        displayName: 'New Repo',
+      });
+      expect(stdoutLines.join('')).toContain(
+        `Added workspace ws-new (${path.resolve(tmpDir, 'repo')}) (untrusted, ephemeral) on port 4170.`,
+      );
+    });
+
+    it('removes a startup workspace and prints a launch-script note to stderr', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({
+          removed: true,
+          workspaceId: 'ws-startup',
+          workspaceCwd: '/tmp/startup-sec',
+          startup: true,
+          forced: false,
+          persistedRegistrationRemoved: true,
+        }),
+      );
+
+      await handleDaemonWorkspaceRemove(
+        { port: 4170, workspace: 'ws-startup', force: false },
+        { discoveryDir: tmpDir, fetchImpl, env: {} },
+      );
+
+      const [url, init] = fetchImpl.mock.calls[0]!;
+      expect(String(url)).toBe('http://127.0.0.1:4170/workspaces/ws-startup');
+      expect(init?.method).toBe('DELETE');
+      expect(JSON.parse(String(init?.body))).toEqual({ force: false });
+      expect(stdoutLines.join('')).toContain(
+        'Removed workspace ws-startup (/tmp/startup-sec) from port 4170.',
+      );
+      expect(stderrLines.join('')).toContain('--workspace');
+      expect(stderrLines.join('')).toContain('qwen daemon restart');
+    });
+
+    it('surfaces busy counts and a --force hint on 409 workspace_busy', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: 'Workspace has active runtime resources',
+            code: 'workspace_busy',
+            activity: {
+              sessions: 2,
+              activePrompts: 1,
+              channelWorkers: 1,
+            },
+          },
+          409,
+        ),
+      );
+
+      await expect(
+        handleDaemonWorkspaceRemove(
+          { port: 4170, workspace: 'ws-busy' },
+          { discoveryDir: tmpDir, fetchImpl, env: {} },
+        ),
+      ).rejects.toMatchObject({
+        name: DaemonWorkspaceCommandError.name,
+        code: 'workspace_busy',
+        message: expect.stringMatching(
+          /sessions=2, activePrompts=1, channelWorkers=1.*--force/,
+        ),
+      });
+    });
+
+    it('reports authentication guidance on HTTP 401', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170, auth: 'bearer' }), tmpDir);
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse({ error: 'Unauthorized' }, 401));
+
+      await expect(
+        handleDaemonWorkspaceList(
+          { port: 4170 },
+          {
+            discoveryDir: tmpDir,
+            fetchImpl,
+            env: {},
+            readToken: () => undefined,
+          },
+        ),
+      ).rejects.toThrow(/QWEN_SERVER_TOKEN/);
+    });
+  });
+
+  it('formats empty and non-removable list lines cleanly', () => {
+    expect(formatWorkspaceListLines([])).toEqual(['No workspaces registered.']);
+    expect(
+      formatWorkspaceListLines([
+        {
+          id: 'ws-pinned',
+          cwd: '/tmp/pinned',
+          primary: false,
+          trusted: false,
+          removable: false,
+        },
+      ]),
+    ).toEqual(['ws-pinned  /tmp/pinned [untrusted, pinned]']);
+  });
+});
