@@ -8,22 +8,26 @@ import fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
-  buildWorktreeSnapshotMeta,
-  captureWorktreeSnapshot,
   carriedOverlayStillHeldBySource,
   computeCarriedIdentities,
   GitWorktreeService,
-  isDisposableIgnoredEntry,
   readWorktreeSessionMarkerStrict,
-  readWorktreeSessionStrict,
   WORKTREE_SESSION_FILE,
   worktreeBranchForSlug,
   hasHiddenIndexBit,
   worktreeHasPendingGitOperation,
   worktreeHasPopulatedGitlink,
   worktreeHasWork,
-  type SessionService,
-  type WorktreeSession,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { isDisposableIgnoredEntry } from '@qwen-code/qwen-code-core/services/worktree-disposable-paths.js';
+import {
+  buildWorktreeSnapshotMeta,
+  captureWorktreeSnapshot,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import type {
+  SessionService,
+  WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import {
   WorktreeSnapshotBoundExceededError,
