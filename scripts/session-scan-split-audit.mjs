@@ -90,6 +90,10 @@ function readSourceFiles(dir, hint = '') {
       .readdirSync(d, { withFileTypes: true })
       .sort((a, b) => a.name.localeCompare(b.name))) {
       const p = path.join(d, e.name);
+      if (e.isSymbolicLink())
+        throw new Error(`symbolic link in source tree is unsupported: ${p}`);
+      if (e.name.endsWith('.rs') && !e.isFile() && !e.isDirectory())
+        throw new Error(`non-regular source entry is unsupported: ${p}`);
       if (e.isDirectory()) walk(p);
       else if (e.isFile() && e.name.endsWith('.rs'))
         files.push(path.relative(dir, p));
@@ -112,6 +116,14 @@ const FN_RE = new RegExp(
 );
 const FN_HEAD_RE = new RegExp(
   `^(\\s*)${VIS_RE}${MOD_RE}fn\\s+((?:r#)?[A-Za-z0-9_]+)`,
+);
+const FN_PREFIX_RE = new RegExp(`^\\s*${VIS_RE}${MOD_RE}fn\\b`);
+const FN_ALONE_RE = new RegExp(`^\\s*${VIS_RE}${MOD_RE}fn\\s*$`);
+const USE_RE = new RegExp(`^\\s*${VIS_RE}use\\s+([^;]+)`);
+const MACRO_CALL_RE =
+  /^\s*((?:r#)?[A-Za-z0-9_]+(?:::(?:r#)?[A-Za-z0-9_]+)*)\s*!\s*[[({]/;
+const STD_IMPORT_RE = new RegExp(
+  `^\\s*${VIS_RE}use\\s+(?:\\{|(?:::)?(?:std|core)::)`,
 );
 const FIELD_RE = new RegExp(`^\\s*${VIS_RE}((?:r#)?[A-Za-z0-9_]+)\\s*:(?!:)`);
 const VARIANT_RE = /^\s*((?:r#)?[A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
@@ -138,7 +150,7 @@ function maskComments(lines) {
       line.trimStart().startsWith('///')
     )
       return line;
-    const out = [...line];
+    const out = line.split('');
     for (let i = 0; i < line.length; i++) {
       const ch = line[i];
       if (depth > 0) {
@@ -217,7 +229,7 @@ function maskComments(lines) {
 // Blank a balanced generic group so `impl<T: AsRef<[u8]>> Foo for T` reaches
 // its name; a non-nesting `<[^>]*>` stops at the inner `>` and loses the item.
 function maskGenerics(line) {
-  const out = [...line];
+  const out = line.split('');
   for (let i = 0; i < line.length; i++) {
     if (line[i] !== '<' || !/[A-Za-z0-9_]/.test(line[i - 1] ?? '')) continue;
     let depth = 0;
@@ -239,11 +251,23 @@ function maskGenerics(line) {
   return out.join('');
 }
 
+const lexicalMaskCache = new WeakMap();
+
+function lexicalMasks(lines) {
+  let cached = lexicalMaskCache.get(lines);
+  if (!cached) {
+    const code = maskComments(lines);
+    cached = { code, decl: code.map(maskGenerics) };
+    lexicalMaskCache.set(lines, cached);
+  }
+  return cached;
+}
+
 // `base` is the depth already accumulated by a declaration header on earlier
 // lines. `top` reports the first delimiter that sits at the header's own top
 // level, which is what separates a body opener from a brace/paren group that
 // merely appears inside the header (`Assert<{ 4 > 0 }>: True`, `T: Fn(u32)`).
-function scanCodeLine(line, base) {
+function scanCodeLine(line, base, trackAngles = true) {
   let braces = 0;
   let parens = 0;
   let angleBrackets = 0;
@@ -254,6 +278,8 @@ function scanCodeLine(line, base) {
     semi: null,
     comma: null,
     where: null,
+    arrow: null,
+    groupClose: null,
   };
   const b0 = base?.braces ?? 0;
   const p0 = base?.parens ?? 0;
@@ -280,6 +306,13 @@ function scanCodeLine(line, base) {
       else if (line[i + 2] === "'") i += 2;
     } else if (ch === '/' && line[i + 1] === '/') {
       break;
+    } else if (
+      ch === '=' &&
+      line[i + 1] === '>' &&
+      (atTop || top.groupClose !== null)
+    ) {
+      if (top.arrow === null) top.arrow = i;
+      i++;
     } else if (ch === '{') {
       if (atTop && top.brace === null) top.brace = i;
       braces++;
@@ -294,18 +327,18 @@ function scanCodeLine(line, base) {
       // Inside a const-generic block `<` and `>` are comparison operators, not
       // generic delimiters; counting them would leave the header's angle depth
       // negative and hide the real body opener on a later line.
-      if (b0 + braces === 0) angleBrackets++;
-    } else if (ch === '>' && line[i - 1] !== '-') {
-      // The `>` of `->` closes nothing: counting it nets a wrapped
+      if (trackAngles && b0 + braces === 0) angleBrackets++;
+    } else if (ch === '>' && !['-', '='].includes(line[i - 1])) {
+      // Neither arrow's `>` closes a generic group: counting it nets a wrapped
       // `fn() -> HashMap<` tuple field to depth 0, so its continuation lines
       // would be recorded as positional fields.
-      if (b0 + braces === 0) angleBrackets--;
+      if (trackAngles && b0 + braces === 0) angleBrackets--;
     } else if (ch === '[') {
       squareBrackets++;
     } else if (ch === ']') {
       squareBrackets--;
     } else if (ch === ';') {
-      if (atTop && top.semi === null) top.semi = i;
+      if ((atTop || top.groupClose !== null) && top.semi === null) top.semi = i;
     } else if (ch === ',') {
       if (atTop && top.comma === null) top.comma = i;
     } else if (
@@ -321,24 +354,92 @@ function scanCodeLine(line, base) {
       top.where = i;
       i += 4;
     }
+    // A matcher opened earlier can close here, leaving one locally unmatched
+    // delimiter. Its following `=>` belongs to the macro, not to an `fn` token.
+    if (
+      [')', ']', '}'].includes(ch) &&
+      b0 + braces + (ch === '}' ? 1 : 0) === 0 &&
+      p0 + parens + (ch === ')' ? 1 : 0) === 0 &&
+      a0 + angleBrackets === 0 &&
+      s0 + squareBrackets + (ch === ']' ? 1 : 0) === 0
+    ) {
+      if (top.groupClose === null) top.groupClose = i;
+    }
   }
   return { braces, parens, angleBrackets, squareBrackets, top };
+}
+
+function declarationSpan(lines, code, start, firstCode, firstRaw, mode) {
+  const braced = mode !== 'scalar';
+  const raw = [];
+  let base;
+  let open = false;
+  let scope;
+  for (let i = start; i < lines.length; i++) {
+    const line = i === start ? firstCode : code[i];
+    const source = i === start ? firstRaw : lines[i];
+    const s = scanCodeLine(line, base, mode === 'impl');
+    if (s.top.brace !== null) {
+      if (!open)
+        scope = [...raw, source.slice(0, s.top.brace).trim()].join('\n');
+      open = true;
+    }
+    const endAt = braced && open ? null : s.top.semi;
+    raw.push((endAt === null ? source : source.slice(0, endAt + 1)).trim());
+    const braces = (base?.braces ?? 0) + s.braces;
+    if (braced && open && braces <= 0)
+      return { text: raw.join('\n'), end: i, scope };
+    if (endAt !== null) return { text: raw.join('\n'), end: i };
+    base = {
+      braces,
+      parens: (base?.parens ?? 0) + s.parens,
+      angleBrackets: (base?.angleBrackets ?? 0) + s.angleBrackets,
+      squareBrackets: (base?.squareBrackets ?? 0) + s.squareBrackets,
+    };
+  }
+  throw new Error(`declaration at line ${start + 1} has no terminator`);
+}
+
+function tupleFieldText(lines, code, start, firstCode, firstRaw) {
+  const raw = [];
+  let base;
+  for (let i = start; i < lines.length; i++) {
+    const source = i === start ? firstRaw : lines[i];
+    const s = scanCodeLine(i === start ? firstCode : code[i], base);
+    if (s.top.comma !== null) {
+      raw.push(source.slice(0, s.top.comma).trim());
+      return raw.join(' ');
+    }
+    const parens = (base?.parens ?? 0) + s.parens;
+    if (parens < 0) {
+      raw.push(source.slice(0, source.lastIndexOf(')')).trim());
+      return raw.join(' ');
+    }
+    raw.push(source.trim());
+    base = {
+      braces: (base?.braces ?? 0) + s.braces,
+      parens,
+      angleBrackets: (base?.angleBrackets ?? 0) + s.angleBrackets,
+      squareBrackets: (base?.squareBrackets ?? 0) + s.squareBrackets,
+    };
+  }
+  return raw.join(' ');
 }
 
 // Declarations (top-level, nested, struct/union fields, enum variants) with
 // their attached attribute AND doc-comment stack. Dropping or swapping a `///`
 // contract comment is as much a port slip as dropping a `#[cfg]` gate.
 function items(lines) {
-  const code = maskComments(lines);
-  const decl = code.map(maskGenerics);
+  const { code, decl } = lexicalMasks(lines);
   const out = new Map();
   let stack = [];
   let pending = null;
   const containers = [];
   let tupleIdx = 0;
-  const record = (key, line, indent) => {
+  let pendingFnAttributes = null;
+  const record = (key, line, indent, extra = {}) => {
     const arr = out.get(key) ?? [];
-    arr.push({ attrs: stack.slice(), line, indent });
+    arr.push({ attrs: stack.slice(), line, indent, ...extra });
     out.set(key, arr);
     stack = [];
   };
@@ -354,7 +455,16 @@ function items(lines) {
       throw new Error(
         `declaration ${kind} ${name} opens its body on a line that nests further content`,
       );
-    containers.push({ kind, name, braces, parens, delim, payloadDepth: 0 });
+    containers.push({
+      kind,
+      name,
+      braces,
+      parens,
+      delim,
+      payloadDepth: 0,
+      variantOrdinal: 0,
+      fieldOrdinal: 0,
+    });
     tupleIdx = 0;
   };
   // Open a body at `idx` inside `text` and account for the rest of that line, so
@@ -378,20 +488,6 @@ function items(lines) {
     angleBrackets: s.angleBrackets,
     squareBrackets: s.squareBrackets,
   });
-  // Balance the attribute's own brackets rather than looking for a trailing
-  // `]`: `#[cfg(unix)] // guard` and `#[cfg(test)] mod tests {` both carry code
-  // after the close, and swallowing it would unindex everything that follows.
-  const attrClose = (text, start) => {
-    let bal = start;
-    for (let k = 0; k < text.length; k++) {
-      if (text[k] === '[') bal++;
-      else if (text[k] === ']') {
-        bal--;
-        if (bal === 0) return { bal, close: k };
-      }
-    }
-    return { bal, close: -1 };
-  };
   for (let i = 0; i < lines.length; i++) {
     let cur = lines[i];
     let curCode = code[i];
@@ -403,7 +499,7 @@ function items(lines) {
     // may share one line — replaying ` #[allow(dead_code)]` as if it were a
     // declaration discarded the stack it had just recorded.
     while (curCode.trim().startsWith('#[')) {
-      let text = l;
+      const attributeParts = [cur];
       let j = i;
       let bal = 0;
       let close = -1;
@@ -417,9 +513,18 @@ function items(lines) {
         if (close !== -1 || j + 1 >= lines.length) break;
         j++;
         curCode = code[j];
-        text += ' ' + lines[j].trim();
+        attributeParts.push(lines[j]);
       }
-      stack.push(text.replace(/\s+/g, ' '));
+      const text = attributeParts
+        .map((part, index) =>
+          index === attributeParts.length - 1 && close !== -1
+            ? part.slice(0, close + 1)
+            : part,
+        )
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      stack.push(text);
       i = j;
       if (close === -1)
         throw new Error(
@@ -443,6 +548,68 @@ function items(lines) {
     // Plain `//` section/boilerplate comments differ legitimately between a
     // monolith and a module; their presence is covered by the line multiset.
     if (l.startsWith('//')) continue;
+
+    if (pendingFnAttributes) {
+      if (scanCodeLine(curCode).top.arrow !== null) {
+        pendingFnAttributes = null;
+        stack = [];
+        continue;
+      }
+      pendingFnAttributes.header += ' ' + curCode;
+      const open = scanCodeLine(pendingFnAttributes.header).top.paren;
+      if (open !== null) {
+        const name = pendingFnAttributes.header.match(
+          /^\s*((?:r#)?[A-Za-z0-9_]+)/,
+        )?.[1];
+        if (!name)
+          throw new Error(
+            `function header at line ${pendingFnAttributes.line} has no name`,
+          );
+        const arr = out.get(`fn ${name}`) ?? [];
+        arr.push({ ...pendingFnAttributes, indent: '', ordinal: undefined });
+        out.set(`fn ${name}`, arr);
+        pendingFnAttributes = null;
+        stack = [];
+        continue;
+      }
+      continue;
+    }
+    if (stack.length > 0 && FN_ALONE_RE.test(curDecl)) {
+      pendingFnAttributes = {
+        attrs: stack.slice(),
+        line: i + 1,
+        header: '',
+      };
+      stack = [];
+      continue;
+    }
+
+    const macroCall = curDecl.match(MACRO_CALL_RE);
+    if (macroCall && stack.length > 0) {
+      record(`call ${macroCall[1]}`, i + 1, '', {
+        value: declarationSpan(lines, code, i, curCode, cur, 'macro').text,
+      });
+      continue;
+    }
+
+    const useMatch = curDecl.match(USE_RE);
+    if (useMatch) {
+      const attrs = stack.slice();
+      let statement = curCode;
+      while (scanCodeLine(statement).top.semi === null && i + 1 < lines.length)
+        statement += ' ' + code[++i];
+      if (scanCodeLine(statement).top.semi === null)
+        throw new Error(`use statement at line ${i + 1} has no terminator`);
+      const visibility = curDecl.match(/^\s*(pub(?:\([^)]*\))?)\s+use\b/)?.[1];
+      for (const name of useNames(statement.split('\n'))) {
+        const key = `use ${visibility ? `${visibility} ` : ''}${name}`;
+        const arr = out.get(key) ?? [];
+        arr.push({ attrs, line: i + 1, indent: '', ordinal: undefined });
+        out.set(key, arr);
+      }
+      stack = [];
+      continue;
+    }
 
     // A declaration whose body opener has not appeared yet is resolved before
     // the enclosing container is examined: an enum variant's `{` or `(` may sit
@@ -505,7 +672,9 @@ function items(lines) {
           const vm = curDecl.match(VARIANT_RE);
           if (vm) {
             const name = `${container.name}::${vm[1]}`;
-            record(`variant ${name}`, i + 1, '');
+            record(`variant ${name}`, i + 1, '', {
+              ordinal: container.variantOrdinal++,
+            });
             const s = scanCodeLine(curCode);
             const pIdx = parenOpener(s.top, false);
             if (s.top.brace !== null) {
@@ -532,7 +701,9 @@ function items(lines) {
         } else {
           const fm = curDecl.match(FIELD_RE);
           if (fm) {
-            record(`field ${container.name}::${fm[1]}`, i + 1, '');
+            record(`field ${container.name}::${fm[1]}`, i + 1, '', {
+              ordinal: container.fieldOrdinal++,
+            });
           } else if (
             container.delim === 'paren' &&
             container.payloadDepth === 0 &&
@@ -543,7 +714,10 @@ function items(lines) {
                 curCode.trim().endsWith(';'))) &&
             TUPLE_FIELD_RE.test(curCode)
           ) {
-            record(`field ${container.name}::${tupleIdx++}`, i + 1, '');
+            record(`field ${container.name}::${tupleIdx}`, i + 1, '', {
+              ordinal: tupleIdx++,
+              content: norm(tupleFieldText(lines, code, i, curCode, cur)),
+            });
           } else if (l !== '') {
             stack = [];
           }
@@ -567,7 +741,27 @@ function items(lines) {
 
     const m = curDecl.match(ITEM_RE);
     if (m) {
-      record(`${m[2]} ${m[3]}`, i + 1, m[1]);
+      const name =
+        m[2] === 'static' && m[3] === 'mut'
+          ? curDecl.match(/\bstatic\s+mut\s+((?:r#)?[A-Za-z0-9_]+)/)[1]
+          : m[3];
+      const scalar = ['const', 'static', 'type'].includes(m[2]);
+      const span =
+        scalar || m[2] === 'impl'
+          ? declarationSpan(
+              lines,
+              code,
+              i,
+              curCode,
+              cur,
+              scalar ? 'scalar' : 'impl',
+            )
+          : null;
+      record(`${m[2]} ${name}`, i + 1, m[1], {
+        value: scalar ? span.text : undefined,
+        end: m[2] === 'impl' ? span.end : undefined,
+        scope: m[2] === 'impl' ? span.scope : undefined,
+      });
       if (m[2] === 'struct' || m[2] === 'enum' || m[2] === 'union') {
         // Scan only what follows the item name: parentheses in a `pub(...)`
         // visibility group are not the tuple-struct body.
@@ -592,6 +786,10 @@ function items(lines) {
       stack = [];
     }
   }
+  if (pendingFnAttributes)
+    throw new Error(
+      `function header at line ${pendingFnAttributes.line} has no parameter list`,
+    );
   // Fail closed: a header that never reached a classifiable body opener must
   // not be reported as a clean comparison of fields it never indexed.
   if (pending)
@@ -605,16 +803,93 @@ function items(lines) {
   return out;
 }
 
+// Balance the attribute's own brackets rather than looking for a trailing
+// `]`: `#[cfg(unix)] // guard` and `#[cfg(test)] mod tests {` both carry code
+// after the close, and swallowing it would unindex everything that follows.
+function attrClose(text, start) {
+  let bal = start;
+  for (let k = 0; k < text.length; k++) {
+    if (text[k] === '[') bal++;
+    else if (text[k] === ']') {
+      bal--;
+      if (bal === 0) return { bal, close: k };
+    }
+  }
+  return { bal, close: -1 };
+}
+
+function stripLeadingAttributes(text) {
+  const chars = text.split('');
+  let offset = 0;
+  while (true) {
+    const prefix = text.slice(offset).match(/^\s*#\[/);
+    if (!prefix) return chars.join('');
+    const { close } = attrClose(text.slice(offset), 0);
+    if (close === -1) return chars.join('');
+    for (let i = offset + prefix[0].length - 2; i <= offset + close; i++) {
+      if (chars[i] !== '\n') chars[i] = ' ';
+    }
+    offset += close + 1;
+  }
+}
+
 // Ordered function bodies, bounded by brace depth in masked code, so comments,
 // incidental indentation and nested blocks cannot move the boundary.
-function fnBodies(lines) {
-  const code = maskComments(lines);
-  const decl = code.map(maskGenerics);
+function fnBodies(lines, itemIndex = items(lines)) {
+  const { code, decl } = lexicalMasks(lines);
   const out = new Map();
   for (let i = 0; i < lines.length; i++) {
     let m = decl[i].match(FN_RE);
-    if (!m && code[i].trim()) m = code.slice(i).join(' ').match(FN_HEAD_RE);
-    if (!m) continue;
+    if (
+      !m &&
+      code[i].trim() &&
+      !(FN_PREFIX_RE.test(decl[i]) || code[i].trimStart().startsWith('#['))
+    )
+      continue;
+    const sig = scanCodeLine(code[i]);
+    let bodyStart = i;
+    let macroArrow = sig.top.arrow !== null;
+    if (
+      !m &&
+      code[i].trim() &&
+      (FN_PREFIX_RE.test(decl[i]) || code[i].trimStart().startsWith('#['))
+    ) {
+      const header = [code[i]];
+      let base;
+      for (let k = i; !m && k < lines.length; k++) {
+        const s = k === i ? sig : scanCodeLine(code[k], base);
+        const depth = {
+          braces: (base?.braces ?? 0) + s.braces,
+          parens: (base?.parens ?? 0) + s.parens,
+          angleBrackets: (base?.angleBrackets ?? 0) + s.angleBrackets,
+          squareBrackets: (base?.squareBrackets ?? 0) + s.squareBrackets,
+        };
+        if (s.top.arrow !== null) {
+          macroArrow = true;
+          break;
+        }
+        if (s.top.paren !== null) {
+          const declaration = stripLeadingAttributes(header.join(' '));
+          m = declaration.match(FN_HEAD_RE);
+          if (m) {
+            let offset = m.index + m[0].search(/\bfn\b/);
+            while (
+              bodyStart < lines.length &&
+              offset > code[bodyStart].length
+            ) {
+              offset -= code[bodyStart].length + 1;
+              bodyStart++;
+            }
+          }
+          break;
+        }
+        if (depth.parens < 0 || s.top.brace !== null) break;
+        if (s.top.semi !== null) break;
+        base = depth;
+        if (k + 1 < lines.length) header.push(code[k + 1]);
+      }
+    }
+    if (!m || macroArrow) continue;
     // Body-vs-declaration is a lexical property, not a textual one: a trailing
     // comment must not turn a one-liner into a multi-line body, and a wrapped
     // bodyless signature must not swallow the next function.
@@ -622,7 +897,6 @@ function fnBodies(lines) {
     // Only a top-level `{` opens the body. `fn f() -> [u8; { N }]` carries a
     // balanced const-generic group on the signature line, and counting it left
     // the real body unindexed for every comparator.
-    const sig = scanCodeLine(code[i]);
     let open = sig.top.brace;
     const opensHere = open !== null;
     if (!opensHere) {
@@ -633,6 +907,10 @@ function fnBodies(lines) {
         k++;
         if (k >= lines.length) break;
         const s = scanCodeLine(code[k], base);
+        if (s.top.arrow !== null) {
+          macroArrow = true;
+          break;
+        }
         if (s.top.brace !== null) {
           open = s.top.brace;
           break;
@@ -645,7 +923,10 @@ function fnBodies(lines) {
           squareBrackets: base.squareBrackets + s.squareBrackets,
         };
       }
-      if (sawSemi && (k === i || scanCodeLine(code[k]).braces <= 0)) {
+      if (
+        macroArrow ||
+        (sawSemi && (k === i || scanCodeLine(code[k]).braces <= 0))
+      ) {
         i = k;
         continue;
       }
@@ -662,9 +943,31 @@ function fnBodies(lines) {
       }
       if (depth > 0)
         throw new Error(`function ${m[2]} is still open at end of file`);
-      const body = lines.slice(i, j).map(norm);
+      const body = lines.slice(bodyStart, j).map(norm);
+      const item = (itemIndex.get(`fn ${m[2]}`) ?? [])
+        .filter((entry) => entry.line <= bodyStart + 1)
+        .at(-1);
+      const attrs = item?.attrs ?? [];
+      const scope =
+        [...itemIndex.values()]
+          .flat()
+          .filter(
+            (entry) =>
+              typeof entry.scope === 'string' &&
+              entry.line <= bodyStart + 1 &&
+              entry.end >= j - 1,
+          )
+          .sort((a, b) => a.line - b.line)
+          .at(-1)?.scope ?? '';
       const arr = out.get(m[2]) ?? [];
-      arr.push({ body, line: i + 1 });
+      arr.push({
+        body,
+        attrs,
+        line: bodyStart + 1,
+        scope,
+        start: i,
+        end: j - 1,
+      });
       out.set(m[2], arr);
       i = j - 1;
     }
@@ -672,51 +975,146 @@ function fnBodies(lines) {
   return out;
 }
 
-function stdNames(lines) {
-  const names = new Set();
-  const re = /^use (std|core)::([^;]+);/gm;
-  let m;
-  const text = lines.join('\n');
-  while ((m = re.exec(text))) {
-    const spec = m[2];
-    const brace = spec.match(/\{([^}]*)\}/);
-    if (brace) {
-      const prefix = spec.slice(0, spec.indexOf('{'));
-      for (const part of brace[1].split(',')) {
-        const p = part.trim();
-        if (p) names.add(`${m[1]}::${prefix}${p}`);
-      }
-    } else names.add(`${m[1]}::${spec.trim()}`);
+function sequenceEntries(lines, itemIndex = items(lines)) {
+  const entries = [];
+  for (const [name, items] of itemIndex)
+    for (const item of items)
+      if (typeof item.ordinal === 'number')
+        entries.push(
+          `${name} ordinal ${item.ordinal}` +
+            (item.content === undefined
+              ? ''
+              : ` content ${sha256Hex(item.content)}`),
+        );
+  const { code, decl } = lexicalMasks(lines);
+  for (let i = 0; i < lines.length; i++) {
+    if (!decl[i].includes('macro_rules!')) continue;
+    const m = stripLeadingAttributes(decl[i]).match(
+      /^\s*macro_rules!\s+((?:r#)?[A-Za-z0-9_]+)/,
+    );
+    if (!m) continue;
+    let j = i;
+    let open = scanCodeLine(code[j]).top.brace;
+    while (open === null && ++j < lines.length)
+      open = scanCodeLine(code[j]).top.brace;
+    if (open === null)
+      throw new Error(`macro ${m[1]} ends without a body opener`);
+    let depth = 1 + scanCodeLine(code[j].slice(open + 1)).braces;
+    j++;
+    while (j < lines.length && depth > 0) {
+      depth += scanCodeLine(code[j]).braces;
+      j++;
+    }
+    if (depth > 0)
+      throw new Error(`macro ${m[1]} is still open at end of file`);
+    entries.push(
+      `macro ${m[1]} body ${sha256Hex(lines.slice(i, j).map(norm).join('\n'))}`,
+    );
   }
+  return entries;
+}
+
+function useNames(lines) {
+  const names = new Set();
+  const append = (text, prefix) => {
+    const open = text.indexOf('{');
+    if (open === -1) {
+      const target = text
+        .replace(/\s+as\s+(?:(?:r#)?[A-Za-z0-9_]+|_)\s*$/, '')
+        .replace(/\s+/g, '');
+      if (target)
+        names.add(target === 'self' ? prefix.slice(0, -2) : prefix + target);
+      return;
+    }
+    const nextPrefix = text.slice(0, open).replace(/\s+/g, '');
+    let depth = 1;
+    let part = '';
+    for (let i = open + 1; i < text.length; i++) {
+      if (text[i] === '{') depth++;
+      else if (text[i] === '}') depth--;
+      if (depth === 0) {
+        append(part, prefix + nextPrefix);
+        return;
+      }
+      if (text[i] === ',' && depth === 1) {
+        append(part, prefix + nextPrefix);
+        part = '';
+      } else part += text[i];
+    }
+  };
+  const text = lexicalMasks(lines).code.join('\n');
+  const re = new RegExp(
+    `(?:^|\\n)\\s*${VIS_RE}use\\s+((?:(?:::)?(?:r#)?[A-Za-z0-9_]+::)?[\\s\\S]*?);`,
+    'g',
+  );
+  let m;
+  while ((m = re.exec(text))) append(m[1], '');
   return names;
+}
+
+function stdNames(lines) {
+  return new Set(
+    [...useNames(lines)].filter((name) => /^(?:std|core)::/.test(name)),
+  );
+}
+
+// Import blocks are covered by import-name and use-tree declarations; their
+// wrapping (including a nested `};`) must not constrain redistribution.
+function withoutStdImports(lines) {
+  const { code } = lexicalMasks(lines);
+  const out = [];
+  let inImport = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (inImport) {
+      if (scanCodeLine(code[i]).top.semi !== null) inImport = false;
+      continue;
+    }
+    if (STD_IMPORT_RE.test(stripLeadingAttributes(code[i]))) {
+      if (scanCodeLine(code[i]).top.semi === null) inImport = true;
+      continue;
+    }
+    out.push(lines[i]);
+  }
+  return out;
 }
 
 // Drop import blocks and attribute lines: both are covered by other checks, and
 // highly repeated `#[cfg(unix)]` lines would otherwise match greedily far ahead.
 function orderBearing(lines) {
   const out = [];
+  const { code } = lexicalMasks(lines);
   let inImport = false;
   let inAttr = false;
-  for (const raw of lines) {
-    const l = norm(raw);
+  for (const line of code) {
+    let l = norm(line);
     if (inAttr) {
-      if (l.endsWith(']')) inAttr = false;
-      continue;
+      const { close } = attrClose(line, 1);
+      if (close === -1) continue;
+      inAttr = false;
+      l = norm(line.slice(close + 1));
     }
-    if (l.startsWith('#[')) {
-      if (!l.endsWith(']')) inAttr = true;
-      continue;
+    let remainder = line;
+    while (/^\s*#\[/.test(remainder)) {
+      const { close } = attrClose(remainder, 0);
+      if (close === -1) {
+        inAttr = true;
+        break;
+      }
+      remainder = remainder.slice(close + 1);
     }
-    if (inImport) {
-      if (l.endsWith(';')) inImport = false;
-      continue;
+    l = norm(remainder);
+    if (!inAttr) {
+      if (inImport) {
+        if (scanCodeLine(line).top.semi !== null) inImport = false;
+        continue;
+      }
+      if (/^use\b/.test(l)) {
+        if (scanCodeLine(line).top.semi === null) inImport = true;
+        continue;
+      }
+      if (l === '' || l.startsWith('//') || l === '}') continue;
+      out.push(l);
     }
-    if (/^use /.test(l)) {
-      if (!l.endsWith(';')) inImport = true;
-      continue;
-    }
-    if (l === '' || l.startsWith('//') || l === '}') continue;
-    out.push(l);
   }
   return out;
 }
@@ -829,13 +1227,13 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
     findings.push(msg);
     records.push({ kind, key, file: file ?? null, ...extra });
   };
-  const up = tally(monolithLines);
+  const up = tally(withoutStdImports(monolithLines));
   const ourLines = [...moduleMap.values()].flat();
-  const our = tally(ourLines);
+  const our = tally(withoutStdImports(ourLines));
   for (const [k, n] of up) {
     const have = our.get(k) ?? 0;
     // Import statements are redistributed across modules by design.
-    if (have < n && !/^use (std|core)::/.test(k) && !allowed('line', k))
+    if (have < n && !allowed('line', k))
       add(
         'line-multiset',
         k,
@@ -846,9 +1244,12 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
   }
 
   const upItems = items(monolithLines);
+  const ourItemIndexes = new Map();
   const ourItems = new Map();
   for (const [file, lines] of moduleMap) {
-    for (const [k, v] of items(lines)) {
+    const index = items(lines);
+    ourItemIndexes.set(file, index);
+    for (const [k, v] of index) {
       const arr = ourItems.get(k) ?? [];
       for (const e of v) arr.push({ ...e, file });
       ourItems.set(k, arr);
@@ -933,10 +1334,13 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
     }
   }
 
-  const upFns = fnBodies(monolithLines);
+  const upFns = fnBodies(monolithLines, upItems);
   const ourFns = new Map();
+  const ourFnIndexes = new Map();
   for (const [file, lines] of moduleMap) {
-    for (const [k, v] of fnBodies(lines)) {
+    const index = fnBodies(lines, ourItemIndexes.get(file));
+    ourFnIndexes.set(file, index);
+    for (const [k, v] of index) {
       const arr = ourFns.get(k) ?? [];
       for (const e of v) arr.push({ ...e, file });
       ourFns.set(k, arr);
@@ -990,6 +1394,99 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
         );
       }
     }
+    // Compare attribute/body bindings only while the per-item attribute
+    // multisets are unchanged. A dropped attribute is already an exact
+    // attribute-stack difference; counting it again as a new body would
+    // incorrectly turn that property into a physical part of the body.
+    if (entries.length > 1 && mine.length > 1) {
+      const bindings = (list) =>
+        list
+          .map(
+            (e) =>
+              `${e.body.join('\n')}\0${e.attrs.slice().sort().join('|')}\0${e.scope ?? ''}`,
+          )
+          .sort();
+      if (
+        mine.some((e) => e.attrs.length > 0) &&
+        entries
+          .map((e) => e.attrs.slice().sort().join('|'))
+          .sort()
+          .join('\n') ===
+          mine
+            .map((e) => e.attrs.slice().sort().join('|'))
+            .sort()
+            .join('\n')
+      ) {
+        const expected = new Set(bindings(entries));
+        for (const e of mine) {
+          const binding = bindings([e])[0];
+          if (!expected.has(binding))
+            add(
+              'fn-body',
+              name,
+              e.file,
+              `fn-body: ${name} @ ${e.file}:${e.line} binds the body to a different attribute stack`,
+              { body: sha256Hex(binding) },
+            );
+        }
+      }
+    }
+  }
+
+  const withImplValues = (indexed, functionsFor) =>
+    new Map(
+      [...indexed].map(([key, rows]) => [
+        key,
+        rows.map((row) => {
+          if (row.end === undefined) return row;
+          const members = [...functionsFor(row.file)]
+            .flatMap(([name, bodies]) =>
+              bodies
+                .filter(
+                  (body) => body.start >= row.line - 1 && body.end <= row.end,
+                )
+                .map(
+                  (body) =>
+                    `${name}\0${body.attrs.slice().sort().join('|')}\0${body.body.join('\n')}`,
+                ),
+            )
+            .sort();
+          return { ...row, value: JSON.stringify(members) };
+        }),
+      ]),
+    );
+  const upBoundValues = withImplValues(upItems, () => upFns);
+  const ourBoundValues = withImplValues(ourItems, (file) =>
+    ourFnIndexes.get(file),
+  );
+  const attrSignature = (rows) =>
+    rows
+      .map((row) => row.attrs.slice().sort().join('|'))
+      .sort()
+      .join('\n');
+  for (const [key, rows] of upBoundValues) {
+    const mine = ourBoundValues.get(key);
+    if (
+      !mine ||
+      rows.length < 2 ||
+      mine.length < 2 ||
+      !mine.some((row) => row.attrs.length > 0) ||
+      attrSignature(rows) !== attrSignature(mine)
+    )
+      continue;
+    const expected = new Set(
+      rows.map((row) => JSON.stringify([row.attrs.slice().sort(), row.value])),
+    );
+    for (const row of mine) {
+      const binding = JSON.stringify([row.attrs.slice().sort(), row.value]);
+      if (!expected.has(binding))
+        add(
+          'order',
+          key,
+          row.file,
+          `order: ${key} @ ${row.file}:${row.line} binds declaration content to a different attribute stack`,
+        );
+    }
   }
 
   const upNames = stdNames(monolithLines);
@@ -1000,6 +1497,25 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
     if (!ourNames.has(n))
       add('import-name', n, null, `import-name: ${n} not imported`);
 
+  const upSequence = new Map(tally(sequenceEntries(monolithLines, upItems)));
+  for (const [file, lines] of moduleMap) {
+    const sequence = new Map(
+      tally(sequenceEntries(lines, ourItemIndexes.get(file))),
+    );
+    for (const [entry, have] of sequence) {
+      const expected = upSequence.get(entry) ?? 0;
+      if (have <= expected) {
+        if (have === expected) upSequence.delete(entry);
+        else upSequence.set(entry, expected - have);
+      } else {
+        add('order', entry, file, `order: ${entry} differs in ${file}`);
+      }
+    }
+  }
+  for (const [entry, missing] of upSequence)
+    add('order', entry, null, `order: ${entry} missing ${missing}x`);
+
+  const monolithOrder = orderBearing(monolithLines);
   for (const [file, lines] of moduleMap) {
     const mod = path.basename(file, '.rs');
     if (mod === 'main' || FOUNDATION.has(mod)) continue;
@@ -1007,8 +1523,8 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
     let cursor = 0;
     for (const l of seq) {
       let found = -1;
-      for (let j = cursor; j < monolithLines.length; j++) {
-        if (norm(monolithLines[j]) === l) {
+      for (let j = cursor; j < monolithOrder.length; j++) {
+        if (monolithOrder[j] === l) {
           found = j;
           break;
         }

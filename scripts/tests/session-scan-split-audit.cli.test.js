@@ -695,4 +695,56 @@ describe('session-scan split audit CLI', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('fails closed rather than omitting a linked or non-regular Rust source', () => {
+    const crate = cliCrate(['const X: usize = 1;']);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-link-'));
+    const external = path.join(root, 'external.rs');
+    fs.writeFileSync(external, 'const X: usize = 1;\n');
+    fs.symlinkSync(external, path.join(crate, 'src', 'linked.rs'), 'file');
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [
+          path.join(repoRoot, 'scripts/session-scan-split-audit.mjs'),
+          '--monolith-dir',
+          path.join(crate, 'src'),
+          '--crate-dir',
+          path.join(root, 'candidate'),
+          '--json',
+        ],
+        { cwd: repoRoot, encoding: 'utf8' },
+      );
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        'symbolic link in source tree is unsupported',
+      );
+      if (process.platform !== 'win32') {
+        fs.rmSync(path.join(crate, 'src', 'linked.rs'));
+        const fifo = spawnSync('mkfifo', [
+          path.join(crate, 'src', 'special.rs'),
+        ]);
+        expect(fifo.status).toBe(0);
+        const nonRegular = spawnSync(
+          process.execPath,
+          [
+            path.join(repoRoot, 'scripts/session-scan-split-audit.mjs'),
+            '--monolith-dir',
+            path.join(crate, 'src'),
+            '--crate-dir',
+            path.join(root, 'candidate'),
+            '--json',
+          ],
+          { cwd: repoRoot, encoding: 'utf8' },
+        );
+        expect(nonRegular.status).not.toBe(0);
+        expect(nonRegular.stderr).toContain(
+          'non-regular source entry is unsupported',
+        );
+      }
+    } finally {
+      fs.rmSync(crate, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

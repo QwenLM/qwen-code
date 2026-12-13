@@ -510,27 +510,31 @@ describe('session-scan split audit lexing', () => {
   });
 
   it('keeps balanced signature blocks nested across signature lines', () => {
-    const baseline = [
-      'fn f() -> [u8;',
-      '    { 1 }',
-      '] {',
-      '    #[cfg(unix)]',
-      '    let v = [1];',
-      '    #[cfg(windows)]',
-      '    let v = [2];',
-      '    v',
-      '}',
-    ];
-    const swapped = baseline
-      .join('\n')
-      .replace('#[cfg(unix)]', '#[cfg(__T__)]')
-      .replace('#[cfg(windows)]', '#[cfg(unix)]')
-      .replace('#[cfg(__T__)]', '#[cfg(windows)]')
-      .split('\n');
-    expect(findings(baseline, baseline)).toEqual([]);
-    expect(findings(baseline, swapped)).toEqual([
-      'fn-body: f @ s.rs:1 differs',
-    ]);
+    for (const header of [
+      ['fn f() -> [u8;', '    { 1 }', '] {'],
+      ['fn f(', '    value: (u8, u8),', ') -> usize {'],
+      ['fn f', '<', '    T,', '>(value: (T, T)) -> usize where T: Copy {'],
+    ]) {
+      const baseline = [
+        ...header,
+        '    #[cfg(unix)]',
+        '    let v = [1];',
+        '    #[cfg(windows)]',
+        '    let v = [2];',
+        '    v',
+        '}',
+      ];
+      const swapped = baseline
+        .join('\n')
+        .replace('#[cfg(unix)]', '#[cfg(__T__)]')
+        .replace('#[cfg(windows)]', '#[cfg(unix)]')
+        .replace('#[cfg(__T__)]', '#[cfg(windows)]')
+        .split('\n');
+      expect(findings(baseline, baseline)).toEqual([]);
+      expect(findings(baseline, swapped)).toEqual([
+        'fn-body: f @ s.rs:1 differs',
+      ]);
+    }
   });
 
   it('fails closed on an unterminated function signature or body', () => {
@@ -675,6 +679,95 @@ describe('session-scan split audit lexing', () => {
         ]);
       }
     }
+  });
+
+  it('does not confuse a macro keyword token with a function', () => {
+    const lines = [
+      'macro_rules! m {',
+      '    (',
+      '        fn hidden',
+      '    ) => {',
+      '        1',
+      '    };',
+      '}',
+      'const X: usize = m!(fn hidden);',
+    ];
+    expect(findings(lines, lines)).toEqual([]);
+    const parenthesized = lines.map((line) =>
+      line.replaceAll('fn hidden', 'fn hidden()'),
+    );
+    expect(findings(parenthesized, parenthesized)).toEqual([]);
+  });
+
+  it('does not treat fn-like macro tokens as functions', () => {
+    const baseline = [
+      'macro_rules! m {',
+      '    (fn hidden() => {1}) => {1};',
+      '}',
+      'const X: usize = m!(',
+      '    fn hidden() => {1}',
+      ');',
+    ];
+    const changed = baseline.map((line) => line.replaceAll('=> {1}', '=> {2}'));
+    const actual = findings(baseline, changed);
+    expect(actual).toEqual(
+      expect.arrayContaining([
+        'line-multiset: missing 1x "(fn hidden() => {1}) => {1};"',
+        'line-multiset: missing 1x "fn hidden() => {1}"',
+        'order: s.rs line "(fn hidden() => {2}) => {2};" out of sequence',
+      ]),
+    );
+    expect(
+      actual.filter((finding) => finding.startsWith('order: macro m body ')),
+    ).toHaveLength(2);
+    expect(actual).toHaveLength(5);
+    expect(actual.some((finding) => finding.startsWith('fn-body:'))).toBe(
+      false,
+    );
+  });
+
+  it('recognises a function declared after an outer attribute', () => {
+    for (const header of [
+      '#[allow(dead_code)] fn f() -> usize {',
+      '#[allow(dead_code)\n] fn f() -> usize {',
+    ]) {
+      const baseline = [
+        ...header.split('\n'),
+        '    #[cfg(unix)]',
+        '    let v = 1;',
+        '    #[cfg(windows)]',
+        '    let v = 2;',
+        '    v',
+        '}',
+      ];
+      const swapped = baseline
+        .join('\n')
+        .replace('#[cfg(unix)]', '#[cfg(__T__)]')
+        .replace('#[cfg(windows)]', '#[cfg(unix)]')
+        .replace('#[cfg(__T__)]', '#[cfg(windows)]')
+        .split('\n');
+      expect(findings(baseline, baseline)).toEqual([]);
+      const fnLine = header.split('\n').length;
+      expect(findings(baseline, swapped)).toEqual([
+        `fn-body: f @ s.rs:${fnLine} differs`,
+      ]);
+    }
+  });
+
+  it('does not include standalone outer attributes in function bodies', () => {
+    const baseline = [
+      'struct S;',
+      'impl S {',
+      '    #[inline(always)]',
+      '    pub(crate) fn skip_ws(&mut self) {',
+      '    }',
+      '}',
+    ];
+    const dropped = baseline.filter((line) => line !== '    #[inline(always)]');
+    expect(findings(baseline, dropped)).toEqual([
+      'line-multiset: missing 1x "#[inline(always)]"',
+      'attribute-stack: fn skip_ws @ s.rs:3 differs',
+    ]);
   });
 
   it('fails closed on a container left open at end of file', () => {

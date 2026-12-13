@@ -1,0 +1,226 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Code
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import { audit } from '../session-scan-split-audit.mjs';
+
+const findings = (baseline, changed, filename = 's.rs') =>
+  audit({
+    monolithLines: baseline.split('\n'),
+    moduleMap: new Map([[filename, changed.split('\n')]]),
+    stats: {},
+  });
+const swapCfg = (text) =>
+  text
+    .replaceAll('#[cfg(unix)]', '#[cfg(TEMP)]')
+    .replaceAll('#[cfg(not(unix))]', '#[cfg(unix)]')
+    .replaceAll('#[cfg(TEMP)]', '#[cfg(not(unix))]');
+
+describe('session-scan split audit semantic ownership', () => {
+  it('preserves cfg/body bindings of same-named sibling functions', () => {
+    const baseline = [
+      '#[cfg(unix)]',
+      'fn file_stamp() -> u32 { 1 }',
+      '#[cfg(not(unix))]',
+      'fn',
+      'file_stamp() -> u32 { 2 }',
+    ].join('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    const changed = findings(baseline, swapCfg(baseline));
+    expect(changed).toHaveLength(2);
+    for (const finding of changed) {
+      expect(finding).toContain('fn-body: file_stamp');
+      expect(finding).toContain(
+        'binds the body to a different attribute stack',
+      );
+    }
+  });
+
+  it('retains attribute bindings for scalar items, macro invocations and impls', () => {
+    for (const [first, second] of [
+      ['const FLAG: i32 = 1;', 'const FLAG: i32 = 2;'],
+      ['static FLAG: i32 = 1;', 'static FLAG: i32 = 2;'],
+      ['type Flag = u8;', 'type Flag = u16;'],
+      ['const FLAG: i32 = 1 << 16;', 'const FLAG: i32 = 1 << 15;'],
+    ]) {
+      const baseline = `#[cfg(unix)]\n${first}\n#[cfg(not(unix))]\n${second}`;
+      expect(findings(baseline, baseline)).toEqual([]);
+      const actual = findings(baseline, swapCfg(baseline));
+      expect(actual).toHaveLength(2);
+      for (const finding of actual)
+        expect(finding).toContain('different attribute stack');
+    }
+
+    const baseline = [
+      'macro_rules! a { () => { const X: u8 = 1; }; }',
+      'macro_rules! b { () => { const X: u8 = 2; }; }',
+      '#[cfg(unix)]',
+      'a!();',
+      '#[cfg(not(unix))]',
+      'b!();',
+      'struct Core;',
+      '#[cfg(unix)]',
+      'impl Core {',
+      '    fn current(&self) -> u8 { 1 }',
+      '}',
+      '#[cfg(not(unix))]',
+      'impl Core {',
+      '    fn current(&self) -> u8 { 2 }',
+      '}',
+    ].join('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    const actual = findings(baseline, swapCfg(baseline));
+    for (const [kind, key] of [
+      ['attribute-stack', 'call a'],
+      ['attribute-stack', 'call b'],
+      ['order', 'impl Core'],
+    ])
+      expect(
+        actual.some((finding) => finding.startsWith(`${kind}: ${key} @`)),
+      ).toBe(true);
+  });
+
+  it('keeps same-named function documentation with its own implementation', () => {
+    const baseline = [
+      'struct A;',
+      'struct B;',
+      'impl A {',
+      '    /// A contract.',
+      '    fn new() -> Self { Self }',
+      '}',
+      'impl B {',
+      '    /// B contract.',
+      '    fn new() -> Self { Self }',
+      '}',
+    ].join('\n');
+    const changed = baseline
+      .replace('/// A contract.', '/// TEMP contract.')
+      .replace('/// B contract.', '/// A contract.')
+      .replace('/// TEMP contract.', '/// B contract.');
+    expect(findings(baseline, baseline)).toEqual([]);
+    const actual = findings(baseline, changed);
+    expect(actual).toHaveLength(2);
+    for (const finding of actual) {
+      expect(finding).toContain('fn-body: new');
+      expect(finding).toContain('different attribute stack');
+    }
+  });
+
+  it('attributes imported symbols to their cfg gate', () => {
+    const baseline = [
+      'mod a { pub const X: u8 = 1; }',
+      'mod b { pub const X: u8 = 2; }',
+      '#[cfg(unix)]',
+      'use a::X;',
+      '#[cfg(not(unix))]',
+      'use b::X;',
+      'fn current() -> u8 { X }',
+    ].join('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    expect(findings(baseline, swapCfg(baseline))).toEqual([
+      'attribute-stack: use a::X @ s.rs:4 differs',
+      'attribute-stack: use b::X @ s.rs:6 differs',
+    ]);
+    for (const visibility of ['pub', 'pub(crate)']) {
+      const present = `${visibility} use std::fs;\nconst X: usize = 1;`;
+      const actual = findings(present, 'const X: usize = 1;');
+      expect(actual).toEqual([
+        `attribute-stack: item use ${visibility} std::fs absent`,
+        'import-name: std::fs not imported',
+      ]);
+    }
+    const rootless = baseline
+      .replace('use a::X;', 'use {a::X};')
+      .replace('use b::X;', 'use {b::X};');
+    expect(findings(rootless, rootless)).toEqual([]);
+    expect(findings(rootless, swapCfg(rootless))).toEqual([
+      'attribute-stack: use a::X @ s.rs:4 differs',
+      'attribute-stack: use b::X @ s.rs:6 differs',
+    ]);
+    const inline =
+      '#[cfg(unix)] use std::fs;\nfn f() { let _ = &fs::metadata; }';
+    const folded =
+      '#[cfg(unix)]\nuse std::fs;\nfn f() { let _ = &fs::metadata; }';
+    expect(findings(inline, folded)).toEqual([]);
+  });
+
+  it('retains field, enum-variant and macro-arm order in foundation modules', () => {
+    const cases = [
+      ['enum E {\n    A,\n    B,\n}', 'enum E {\n    B,\n    A,\n}'],
+      ['struct P(\n    u8,\n    u16,\n);', 'struct P(\n    u16,\n    u8,\n);'],
+      [
+        'macro_rules! m {\n    (a) => { 1 };\n    (b) => { 2 };\n}',
+        'macro_rules! m {\n    (b) => { 2 };\n    (a) => { 1 };\n}',
+      ],
+    ];
+    for (const [baseline, changed] of cases) {
+      expect(findings(baseline, baseline, 'platform.rs')).toEqual([]);
+      const actual = findings(baseline, changed, 'platform.rs');
+      expect(actual.some((finding) => finding.startsWith('order:'))).toBe(true);
+    }
+    const attributedBareMacro = [
+      'macro_rules! m {',
+      '    (',
+      '        #[cfg(unix)]',
+      '        fn',
+      '    ) => { 1 };',
+      '}',
+      'const X: usize = m!(1);',
+    ].join('\n');
+    expect(
+      findings(attributedBareMacro, attributedBareMacro, 'platform.rs'),
+    ).toEqual([]);
+    expect(() => findings('#[cfg(unix)]\nfn', '#[cfg(unix)]\nfn')).toThrow(
+      /function header at line 2 has no parameter list/,
+    );
+  });
+
+  it('does not swallow order after attributes or commented imports', () => {
+    const functions = [
+      '#[cfg(unix)] fn a() { 1 }',
+      '#[cfg(unix)] fn b() { 2 }',
+    ];
+    for (const [baseline, changed] of [
+      [functions.join('\n'), functions.slice().reverse().join('\n')],
+      [
+        '#[cfg(unix)] // guard\nfn a() { 1 }\n#[cfg(unix)] // other\nfn b() { 2 }',
+        '#[cfg(unix)] // other\nfn b() { 2 }\n#[cfg(unix)] // guard\nfn a() { 1 }',
+      ],
+      [
+        'use std::{io, fmt}; // imports\nfn a() { 1 }\nfn b() { 2 }',
+        'use std::{io, fmt}; // imports\nfn b() { 2 }\nfn a() { 1 }',
+      ],
+    ]) {
+      expect(findings(baseline, baseline)).toEqual([]);
+      expect(
+        findings(baseline, changed).some((finding) =>
+          finding.startsWith('order:'),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('accepts non-BMP Unicode in a balanced attribute', () => {
+    const baseline = '#[doc = "😀"]\nfn f() {}';
+    expect(findings(baseline, baseline)).toEqual([]);
+  });
+
+  it('accepts equivalent recursive use-tree grouping', () => {
+    const baseline = [
+      'use std::{',
+      '    fmt,',
+      '    io::{self, Read},',
+      '};',
+    ].join('\n');
+    const changed = [
+      'use std::fmt;',
+      'use std::io;',
+      'use std::io::Read;',
+    ].join('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    expect(findings(baseline, changed)).toEqual([]);
+  });
+});
