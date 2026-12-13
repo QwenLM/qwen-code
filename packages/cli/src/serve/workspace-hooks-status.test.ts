@@ -638,6 +638,8 @@ describe('enrichWorkspaceHooksStatus', () => {
           entry.config = { type: 'command', command: secret };
         }
       }
+      // Match the typed API at its boundary while deliberately carrying
+      // malformed cells that a legacy child can send at runtime.
       const childStatus = {
         ...status,
         errors: [
@@ -657,7 +659,7 @@ describe('enrichWorkspaceHooksStatus', () => {
           { kind: 'other', status: 'error', error: secret },
           null,
           secret,
-        ],
+        ] as unknown as ServeWorkspaceHooksStatus['errors'],
       };
       const sanitized = sanitizeChildHooksStatus(childStatus);
       const enriched = enrichWorkspaceHooksStatus(sanitized, load());
@@ -677,7 +679,7 @@ describe('enrichWorkspaceHooksStatus', () => {
           },
         ]);
       }
-      expect(childStatus.errors[0].error).toContain(secret);
+      expect(childStatus.errors?.[0]?.error).toContain(secret);
     }
   });
 });
