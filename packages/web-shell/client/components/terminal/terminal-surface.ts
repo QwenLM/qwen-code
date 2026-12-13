@@ -69,8 +69,7 @@ export class TerminalSurface {
   private snapshot: { replay: boolean; handlesPrimaryDa: boolean } | undefined;
   private restoring: TerminalHost | undefined;
   private disposed = false;
-  /** Set by exit/mismatch frames here, and by backend terminal conditions. */
-  ended = false;
+  private endedFlag = false;
 
   constructor(opts: TerminalSurfaceOptions) {
     this.opts = opts;
@@ -98,6 +97,15 @@ export class TerminalSurface {
 
   get terminal(): Terminal | null {
     return this.term;
+  }
+
+  /** True once the PTY exited or the protocol mismatched; panels also mark it. */
+  get ended(): boolean {
+    return this.endedFlag;
+  }
+
+  markEnded(): void {
+    this.endedFlag = true;
   }
 
   private createTerminal(handlesPrimaryDa = false): TerminalHost {
@@ -204,7 +212,7 @@ export class TerminalSurface {
     if (this.snapshot) {
       this.restoreSnapshot(text, ws);
     } else if (this.awaitingSnapshot) {
-      this.ended = true;
+      this.markEnded();
       this.opts.onProtocolMismatch?.();
       ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
       this.term?.writeln(
@@ -246,7 +254,7 @@ export class TerminalSurface {
         this.opts.onSnapshot?.();
         return true;
       } else if (ctrl.type === 'exit') {
-        this.ended = true;
+        this.markEnded();
         const exitCode =
           typeof ctrl.exitCode === 'number' ? String(ctrl.exitCode) : '?';
         (this.restoring?.term ?? this.term)?.writeln(

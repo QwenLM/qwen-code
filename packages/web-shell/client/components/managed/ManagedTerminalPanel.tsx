@@ -184,7 +184,7 @@ function ManagedTerminalSurface({
         if (disposed || ticketRequestController.signal.aborted) return;
         ticketRequest = undefined;
         if (admissionRefused(error)) {
-          surface.ended = true;
+          surface.markEnded();
           surface.writeLostNotice();
           return;
         }
@@ -246,7 +246,7 @@ function ManagedTerminalSurface({
         if (surface.ended) return;
         surface.abortRestore();
         if (event.code === 4002) {
-          surface.ended = true;
+          surface.markEnded();
           surface.writeNotice(
             tRef.current('terminal.notice.protocolMismatch'),
             '31',
@@ -254,7 +254,7 @@ function ManagedTerminalSurface({
           return;
         }
         if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
-          surface.ended = true;
+          surface.markEnded();
           surface.writeLostNotice();
           return;
         }

@@ -95,7 +95,7 @@ failed-to-load states. It receives a narrow options object:
 | `runtime`                | lazily loaded xterm constructors | loaded runtime         | loaded runtime        |
 | `container`              | mount target                     | pane div               | dialog surface div    |
 | `theme`                  | initial xterm theme              | current theme          | current theme         |
-| `translate()`            | live `t` accessor                | effect-closure `t`     | `tRef.current`        |
+| `translate()`            | live `t` accessor                | `tRef.current`         | `tRef.current`        |
 | `getSocket()`            | current live socket              | `wsRef.current`        | `wsRef.current`       |
 | `sendInput(data)`        | transport input send             | ws binary send         | ws binary send        |
 | `isActive()`             | input/focus gate                 | `activeRef.current`    | omitted (always true) |
@@ -152,10 +152,22 @@ and uses `WS_AUTH_SUBPROTOCOL` / `WS_BEARER_SUBPROTOCOL_PREFIX` from
   two backends genuinely differ and where the existing tests pin behavior;
   moving it into the shared layer would force a merge of deliberately different
   semantics and change the Daemon experience.
-- **No new surface unit suite.** The two existing panel suites exercise every
-  surface path with different option combinations (strict vs null-tolerant
-  guard, gated vs always-active input, both notice sets). They are the
-  regression net; a synthetic third suite would duplicate them.
+- **No synthetic third surface suite; targeted pins instead.** The two panel
+  suites exercise the moved mechanics with different option combinations
+  (strict vs null-tolerant guard, gated vs always-active input, both notice
+  sets), but mutation probing showed they did not reach every moved line
+  (theme switch, locale liveness, snapshot backoff reset, release count/order).
+  Rather than duplicate the panels in a synthetic suite, those gaps are closed
+  by focused pins inside the existing suites plus a small URL-builder unit
+  test; the harness reproduces the production mount for visual evidence.
+- **Live translator on both panels (R1-1).** The shared `translate` contract
+  promises liveness; the base Daemon panel froze notices in the mount-time
+  locale because its effect does not re-run on a language switch. Both panels
+  now pass `tRef.current`, so the contract holds and notices follow the UI
+  locale. This is the one deliberate behavior delta versus the base (a locale
+  fix, not a terminal-mechanics change); terminal mechanics parity is unchanged.
+- **`ended` is read-only outside the surface.** Panels mark terminal conditions
+  through `markEnded()`; the surface sets it on exit/mismatch frames.
 
 ## Risks
 
@@ -174,8 +186,12 @@ and uses `WS_AUTH_SUBPROTOCOL` / `WS_BEARER_SUBPROTOCOL_PREFIX` from
    `ManagedSessionsPage.test.tsx` (regression only; file not edited) — all
    green before and after.
 2. New pins: Daemon tab deactivation must not release or close the PTY;
-   Managed session/terminal id change must release the previous PTY and mint a
-   fresh ticket.
+   Daemon reconnect notice follows a mid-connection language switch; Daemon
+   theme switch reaches the live terminal without a remount; Managed session /
+   terminal id change releases the previous PTY exactly once and before the
+   close, then mints a fresh ticket; Managed backoff returns to the floor once
+   a snapshot is delivered; the harness URL builder resolves bare and
+   trailing-slash origins identically.
 3. `npm run build`, `npm run typecheck`, `npm run bundle` from the repository
    root; focused lint/format on changed files.
 4. Real browser (Chromium, desktop and mobile viewports) against a real daemon
@@ -186,13 +202,17 @@ and uses `WS_AUTH_SUBPROTOCOL` / `WS_BEARER_SUBPROTOCOL_PREFIX` from
    points at the same real daemon terminal endpoint (the Managed relay is not
    available on this machine); Escape/backdrop must not dismiss, the close
    control must release, and a session switch must release the old PTY. The
-   harness boundary is disclosed in the E2E report.
+   harness reproduces the production mount (scoped Web Shell root, portal-root
+   provider, theme classes, global stylesheet, viewport meta) and its controls
+   stay clickable while the modal dialog is open; the daemon must be launched
+   with `--allow-origin <page origin>` and the harness URL must carry `cwd`.
+   The harness boundary is disclosed in the E2E report.
 
 ## Acceptance criteria
 
 - Both panels render through `TerminalSurface`; no duplicated surface mechanics
   remain in the panel files.
-- All existing terminal tests pass unchanged; the two new pins pass.
+- All existing terminal tests pass unchanged; the added pins pass.
 - Build, typecheck, bundle green.
 - Real-browser evidence: tab switch preserves the live PTY on both sides;
   focus loss (Escape/backdrop/inactive tab) never releases; genuine close and

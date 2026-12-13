@@ -83,7 +83,7 @@ socket 打开时重置退避、替换要求同一条活 socket）。
 | `runtime`                | 懒加载的 xterm 构造器 | 已加载 runtime        | 已加载 runtime  |
 | `container`              | 挂载目标              | 标签页 div            | 对话框表面 div  |
 | `theme`                  | 初始 xterm 主题       | 当前主题              | 当前主题        |
-| `translate()`            | 实时 `t` 访问器       | effect 闭包 `t`       | `tRef.current`  |
+| `translate()`            | 实时 `t` 访问器       | `tRef.current`        | `tRef.current`  |
 | `getSocket()`            | 当前活 socket         | `wsRef.current`       | `wsRef.current` |
 | `sendInput(data)`        | 传输层输入发送        | ws 二进制发送         | ws 二进制发送   |
 | `isActive()`             | 输入/焦点门控         | `activeRef.current`   | 省略（恒 true） |
@@ -134,9 +134,17 @@ socket 打开时重置退避、替换要求同一条活 socket）。
   表面层重新拆成两半。
 - **生命周期留在面板。** 重连与释放策略正是两个后端真正不同、且现有测试钉住
   行为的地方；把它们搬进共享层会迫使刻意不同的语义合并，改变 Daemon 体验。
-- **不新增表面层单测套件。** 两个现有面板套件以不同选项组合（严格 vs 容忍空
-  socket 的守卫、门控 vs 恒开的输入、两套提示）执行表面层的每条路径。它们就是
-  回归网；合成第三套套件只会重复。
+- **不新增合成表面层套件，改用定向钉住。** 两个面板套件以不同选项组合（严格 vs
+  容忍空 socket 的守卫、门控 vs 恒开的输入、两套提示）执行被搬移的机制，但变异
+  探针表明它们并未触达每条被搬移的行（主题切换、语言活性、snapshot 退避重置、
+  release 次数/次序）。这些缺口用既有套件内的定向用例加一个 URL 构造器小单测
+  补齐，而不是用合成套件重复面板；视觉证据由复现生产挂载的夹具提供。
+- **两侧都用活性翻译（R1-1）。** 共享 `translate` 契约承诺活性；基线 Daemon
+  面板因 effect 不随语言切换重跑而把提示冻结在挂载时语言。现两侧都传
+  `tRef.current`，契约成立、提示跟随界面语言。这是相对基线唯一刻意的行为差异
+  （属语言修复，非终端机制变化）；终端机制平价不变。
+- **`ended` 在表面层之外只读。** 面板经 `markEnded()` 标记终端态；表面层在
+  exit/mismatch 帧时自行置位。
 
 ## 风险
 
@@ -151,21 +159,26 @@ socket 打开时重置退避、替换要求同一条活 socket）。
 1. 单测：`TerminalPanel.test.tsx`、`ManagedTerminalPanel.test.tsx`、
    `managed-terminal-protocol.test.ts`，以及 `ManagedSessionsPage.test.tsx` 内
    的终端用例（仅回归，不改该文件）——改前改后全绿。
-2. 新钉住用例：Daemon 标签页失活不得释放或关闭 PTY；Managed 会话/终端 id 变化
-   必须释放旧 PTY 并签发新 ticket。
+2. 新钉住用例：Daemon 标签页失活不得释放或关闭 PTY；Daemon 重连提示跟随连接中
+   的语言切换；Daemon 主题切换不重挂载即落到活终端；Managed 会话/终端 id 变化
+   恰好一次、且在 close 之前释放旧 PTY 并签发新 ticket；Managed 收到 snapshot
+   后退避回到下限；夹具 URL 构造器对裸 origin 与尾斜杠 origin 解析一致。
 3. 仓库根 `npm run build`、`npm run typecheck`、`npm run bundle`；改动文件定向
    lint/format。
 4. 真实浏览器（Chromium，桌面与移动视口）对接由本分支 bundle 启动的真实
    daemon：打开终端、执行命令、切走标签页再切回（内容保留、无释放）、关闭标签
    页（观察到释放）。Managed 面板以生产组件挂载，provider 的 ticket 端点是本地
    桩、WebSocket URL 指向同一个真实 daemon 终端端点（本机没有 Managed relay）；
-   Escape/背景点击不得关闭、关闭控件必须释放、换会话必须释放旧 PTY。夹具边界
-   在 E2E 报告中如实披露。
+   Escape/背景点击不得关闭、关闭控件必须释放、换会话必须释放旧 PTY。夹具复现
+   生产挂载（作用域 Web Shell 根、portal-root provider、主题类、全局样式表、
+   viewport meta），控件在模态对话框打开时仍可点击；daemon 须以
+   `--allow-origin <页面 origin>` 启动、夹具 URL 须带 `cwd`。夹具边界在 E2E
+   报告中如实披露。
 
 ## 验收标准
 
 - 两个面板都经由 `TerminalSurface` 渲染；面板文件里不再残留重复的表面机制。
-- 全部现有终端用例原样通过；两条新钉住用例通过。
+- 全部现有终端用例原样通过；新增钉住用例通过。
 - build、typecheck、bundle 全绿。
 - 真实浏览器证据：两侧切换标签页都保留活 PTY；失焦（Escape/背景/非活动标签
   页）从不释放；真正关闭与换会话恰好释放一次。

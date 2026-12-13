@@ -140,6 +140,10 @@ export function TerminalPanel({
   const wsRef = useRef<WebSocket | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
+  // The mount effect does not re-run on a language switch, so hand the surface
+  // a live translator rather than the effect-captured one (R1-1).
+  const tRef = useRef(t);
+  tRef.current = t;
 
   // Follow web-shell theme switches without rebuilding the terminal or
   // dropping the WebSocket connection.
@@ -171,7 +175,7 @@ export function TerminalPanel({
       runtime,
       container,
       theme,
-      translate: () => t,
+      translate: () => tRef.current,
       getSocket: () => wsRef.current,
       sendInput: (data) => {
         const ws = wsRef.current;
