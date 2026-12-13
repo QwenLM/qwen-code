@@ -1471,6 +1471,39 @@ export interface SessionPrCommentActivityInfo {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export type SessionPrVerificationStatusInfo =
+  | 'running'
+  | 'passed'
+  | 'passed_with_findings'
+  | 'failed'
+  | 'inconclusive'
+  | 'incomplete';
+
+export type SessionPrVerificationReasonInfo =
+  | 'merge_ready'
+  | 'findings'
+  | 'blocked'
+  | 'flaky'
+  | 'build_failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'infra_error'
+  | 'skipped'
+  | 'unavailable'
+  | 'inconclusive';
+
+export interface SessionPrVerificationInfo {
+  status: SessionPrVerificationStatusInfo;
+  reason?: SessionPrVerificationReasonInfo;
+  headSha?: string;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
+  assertionsTotal?: number;
+  updatedAt: string;
+  commentId?: string;
 }
 
 export type SessionPrReviewDecisionInfo =
@@ -1504,6 +1537,7 @@ export interface SessionPrActivityInfo {
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
+  verification?: SessionPrVerificationInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
 }

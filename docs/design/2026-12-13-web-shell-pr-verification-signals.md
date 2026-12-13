@@ -1,0 +1,129 @@
+# Web Shell PR Comment Excerpts and Head-Aligned Sandboxed Verification Signals
+
+[English](2026-12-13-web-shell-pr-verification-signals.md) | [简体中文](2026-12-13-web-shell-pr-verification-signals.zh-CN.md)
+
+**Status:** Implemented  
+**Date:** 2026-12-13
+
+## Problem Statement
+
+Today, the daemon PR activity snapshot (`SessionPrActivity`) records only `{ id, createdAt, author? }` for `latestComment`. It drops the comment body and does not extract structured verdicts from `qwen-triage:verify` comments (`Sandboxed verification: ...`). This creates two practical gaps when triaging PRs from the Web Shell (especially on mobile):
+
+1. **No comment preview, and read comments disappear completely**: Once a PR comment is baselined on first sight or acknowledged by clicking the badge, `hasNewComment` becomes `false` and the comment row vanishes from both the desktop tooltip and the mobile ActionSheet. Users cannot see what the latest comment actually said without opening GitHub.
+2. **Failed sandboxed verification is invisible in PR attention signals**: Both `Qwen Triage / verify` and `publish-verify` GitHub CheckRuns finish with `SUCCESS` even when the published bot comment reports `Sandboxed verification: ❌ not passed — ...` (flaky tests, findings, blocked, or build failure). As a result, a PR with a failing verification verdict still looks green or gets obscured behind lower-priority states such as `Checks pending` or `Review required`.
+
+## Goals
+
+- **Zero additional GitHub API calls**: Piggyback on the existing `GH_PR_COMMENT_ACTIVITY_FIELDS` GraphQL query.
+- **Layer 1 (Latest comment excerpt)**: Extract a sanitized, single-line plain-text excerpt (`latestComment.excerpt`, max 160 UTF-16 units) for the selected latest visible comment. Keep the latest comment row and excerpt visible in muted styling in details popovers and mobile ActionSheets even after unread acknowledgement/baselining (clearing only the unread indicator).
+- **Layer 2 (Head-aligned sandboxed verification signal)**: Expand `comments(last: 1)` to `comments(last: 15)` in the same GraphQL query, parse the newest `<!-- qwen-triage:verify -->` comment into a strictly typed closed-enum `activity.verification` object, and surface it in the Web Shell aligned to `activity.headSha`:
+  - Show a dedicated compact danger badge icon (`data-pr-signal="verification_failed"`) in `SessionPrBadge` **only** when `verification` matches the current `headSha` and `status === 'failed'`.
+  - Promote current-head `verification_failed` in `PRIMARY_ATTENTION_PRIORITY` immediately after `changes_requested` and ahead of `unresolved_threads`, `behind`, `merge_blocked`, `ci_pending`, and `review_required`.
+  - Demote stale-head verification verdicts (`verification.headSha !== activity.headSha`) to muted detail rows annotated with the previous commit's short SHA, with no compact badge or primary-slot alert.
+  - Keep `verification` advisory: do **not** fold it into `checks` and do **not** alter `isMergeReady`.
+
+## Scope Boundaries
+
+- **No workflow edits in this PR**: Machine verdict markers (`<!-- qwen-triage:verify-verdict=<status>:<reason> -->`) in `.github/workflows/qwen-triage.yml` are delivered by a parallel workflow PR. This PR parses both the forward-compatible `verify-verdict` marker and the existing fixed English headlines (`**Sandboxed verification: ...**`) as a fallback.
+- **No full discussion endpoint or sheet in this PR**: Fetching full PR comment timelines (`GET /workspaces/:workspace/github/prs/:number/discussion`, `PrDiscussionSheet`) is owned by a separate parallel PR. This PR does not modify `workspace-github-prs.ts` or `DaemonClient.ts`.
+
+## Proposed Solution
+
+### 1. Shared Closed-Enum Contract
+
+All layers (Core, CLI watch store/refresh, ACP Bridge, TypeScript SDK, OpenAPI, and Web Shell) share the same closed-enum types:
+
+```ts
+export type SessionPrVerificationStatus =
+  | 'running'
+  | 'passed'
+  | 'passed_with_findings'
+  | 'failed'
+  | 'inconclusive'
+  | 'incomplete';
+
+export type SessionPrVerificationReason =
+  | 'merge_ready'
+  | 'findings'
+  | 'blocked'
+  | 'flaky'
+  | 'build_failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'infra_error'
+  | 'skipped'
+  | 'unavailable'
+  | 'inconclusive';
+
+export interface SessionPrVerification {
+  status: SessionPrVerificationStatus;
+  reason?: SessionPrVerificationReason;
+  headSha?: string;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
+  assertionsTotal?: number;
+  updatedAt: string;
+  commentId?: string;
+}
+```
+
+`SessionPrCommentActivity` adds an optional `excerpt?: string` (1..160 UTF-16 units, trimmed, free of C0/C1 control characters, bidi overrides/isolates, zero-width marks, and lone surrogates). `SessionPrActivity` adds `verification?: SessionPrVerification`.
+
+### 2. Core Extraction and Parsing (`packages/core/src/utils/pr-comment-insights.ts`)
+
+- **`extractCommentExcerpt(rawBody)`**:
+  - Strips HTML comment blocks (`<!-- ... -->`) linearly without backtracking regexes.
+  - Strips collapsed `<details>...</details>` blocks when meaningful text exists outside them, falling back to stripping `<details>`/`<summary>` tags so summary-only comments still yield an excerpt.
+  - Unwraps Markdown links (`[label](url)` -> `label`), images, headings, list/blockquote prefixes, inline code, and emphasis noise while preserving underscores inside identifiers (for example `merge_ready`).
+  - Selects the first meaningful line and applies `sanitizeBoundedText(line, 160)` (code-point safe truncation with control/bidi/zero-width stripping).
+- **`parseSandboxedVerificationFromComments(comments)`**:
+  - Scans the issue-comment window (`comments(last: 15)`) in reverse chronological order (newest first).
+  - Reads **only** the contiguous `<!-- ... -->` marker block starting at line 0 and stopping at the first non-comment line, preventing forgery from quoted text, code blocks, or unfolded verification reports.
+  - Requires `<!-- qwen-triage:verify -->` in that header.
+  - Precedence:
+    1. `<!-- qwen-triage:verify-state=running -->` -> `status: 'running'`.
+    2. `<!-- qwen-triage:verify-verdict=<status>:<reason> -->` (validated against the 5 non-running statuses and 11 reasons), with `<!-- qwen-triage:verify-flaky -->` retaining one-way demotion to `failed:flaky`.
+    3. Standalone `<!-- qwen-triage:verify-flaky -->` -> `failed:flaky`.
+    4. Fallback to the fixed English top-level headline (`**Sandboxed verification: ...**`) immediately following the header block.
+  - Reads `<!-- qwen-triage:verify-head=<40hex> -->` (lowercased) and `Scripted assertions: X passed · Y failed · Z total` only from the trusted CI header region before `<details>`, `---`, or code fences. Assertion counts are accepted only when all three are non-negative integers within bounds (`<= 100_000`) and `passed + failed === total`.
+  - Uses comment `updatedAt` (falling back to `createdAt`) so in-place edits by `publish-verify` advance `updatedAt`.
+
+### 3. GraphQL Query, Persistence, and Refresh Projection
+
+- **`packages/core/src/utils/github-prs.ts`**: Expands `GH_PR_COMMENT_ACTIVITY_FIELDS` to `comments(last: 15) { nodes { id createdAt updatedAt body author { login } } }` and adds `body` to `reviews.comments(last: 10)`. Raw bodies stay in memory only; `extractCommentExcerpt` runs only on the selected `latestComment`.
+- **`packages/core/src/services/session-pr-service.ts`**: Validates `excerpt` (length `1..160`, non-blank, no control/bidi/zero-width/lone-surrogate characters) and `verification` (closed enums, hex `headSha`, all-or-none consistent assertion integers, valid `updatedAt`, safe `commentId`). Updates `sameSessionPrActivity` so edits that change only `latestComment.excerpt` or `verification` write through and invalidate the session catalog.
+- **`packages/cli/src/serve/server/pr-watch-store.ts`**, **`pr-watch-observation.ts`**, and **`session-pr-refresh.ts`**:
+  - Persist and validate `verification` and `latestComment.excerpt` using the core validators.
+  - Distinguish authoritative empty observation (`verification: null`, which clears stale persisted `verification`) from a failed or skipped comment read (`verification: undefined`, which preserves the last snapshot across both watch-file updates and fresh-directory refresh projections).
+- **Bridge, SDK, and OpenAPI**: Mirror the fields in `packages/acp-bridge/src/bridgeTypes.ts`, `packages/sdk-typescript/src/daemon/session-pr-types.ts`, `packages/sdk-typescript/src/daemon/session-pr.ts` (strict runtime guards), `docs/developers/daemon-rest-api.openapi.json`, and `packages/cli/src/serve/rest-integration-docs-contract.catalog.test.ts`.
+
+### 4. Web Shell State Merging and Presentation
+
+- **`use-session-pr-header-sync.ts`**: When `other.commentsObservedAt` is newer than `base.commentsObservedAt`, `mergePrActivity` carries or clears `verification` alongside `latestComment` and `unresolvedReviewThreads`.
+- **`prAttention.ts`**: Derives `verification`, `verificationMatchesHead` (case-insensitive `headSha` match when both are present), and `hasFailingVerification` (`verificationMatchesHead && verification.status === 'failed'`). Leaves `hasNewComment` acknowledgement and `isMergeReady` untouched.
+- **`SessionPrBadge.tsx` & `SessionPrBadge.module.css`**:
+  - Adds compact icon `data-pr-signal="verification_failed"` (`FlaskConicalOffIcon`, danger tone) only when `hasFailingVerification` is `true`.
+  - Places `verification_failed` in `PRIMARY_ATTENTION_PRIORITY` after `changes_requested` and before `unresolved_threads`, `behind`, `merge_blocked`, `ci_pending`, and `review_required`.
+  - Renders sandboxed verification in `PrAttentionDetailList` with status-matched tone (`danger` / `warning` / `success` / `info` / `muted`), reason, and assertion counts when head matches; demotes mismatched heads to `muted` with the previous commit's short SHA; treats unattributed `running` comments as `info` without fabricating a stale SHA.
+  - Keeps unread comments (`comment`, `info` tone) and read/baselined latest comments (`latest_comment`, `muted` tone, not in `PRIMARY_ATTENTION_PRIORITY` or compact signals) both displaying `latestComment.excerpt` as a subline.
+- **i18n**: Places all new copy in `pr-attention-messages.ts` (EN/ZH-CN/RU), `i18n-zh-tw.ts`, and `i18n/ar-interactive.ts` so `pr-attention-messages.transcript-stub.ts` and the `web-templates` document export bundle size remain unaffected.
+
+## Design Decisions and Rationale
+
+- **Header-only marker parsing**: `publish-verify` can embed unfolded agent reports that quote bot markers verbatim. Restricting marker detection to contiguous line-0 HTML comments eliminates body/code-block spoofing.
+- **Closed enums only in `verification`**: No free-form bot prose enters `SessionPrVerification`, preventing untrusted strings from bypassing localization or layout bounds while keeping `latestComment.excerpt` independently sanitized.
+- **Separate `latest_comment` kind for read comments**: Keeping `latest_comment` out of `PRIMARY_ATTENTION_PRIORITY`, `ariaLabels`, and `PrAttentionSignals` ensures clicking a PR badge still clears the unread dot/alert while preserving the readable context inside the tooltip and mobile ActionSheet.
+- **Advisory verification**: Failing sandboxed verification raises visibility in the badge and primary attention slot without falsely claiming GitHub checks failed or blocking `isMergeReady`.
+
+## Constraints and Risks
+
+- **15-comment window**: If more than 15 top-level issue comments are posted after the latest `qwen-triage:verify` comment, the verification comment scrolls out of `comments(last: 15)` and `verification` clears on the next authoritative comment observation. This keeps GraphQL cost bounded at zero extra requests.
+- **Unattributed head**: A `running` or failed verification comment without `verify-head` never triggers `hasFailingVerification`, preventing false alarms after a new push.
+- **Bundle & ratchet budgets**: New i18n keys stay in interactive-only catalogs to preserve the `web-templates` document export budget; new test suites use dedicated topic `*.verification.test.ts(x)` files to respect the diff-scoped test file size gate.
+
+## Validation Plan and Acceptance Criteria
+
+- Unit tests covering `extractCommentExcerpt`, `parseSandboxedVerificationFromComments` (all markers, fallback headlines, assertion math validation, code-block/body spoofing immunity), GraphQL parsing, sidecar validation and equality, watch-store/observation/refresh preservation vs. clearing, SDK runtime guards, OpenAPI catalog contract, `mergePrActivity`, `derivePrAttention`, `SessionPrBadge` / `SessionPrHeaderStatus` rendering, multi-locale i18n parity, and `chat-core` boundary checks.
+- Mutation checks against core parser, refresh preservation, and head-matching/priority branches confirming tests fail when guards are removed.
+- Real Chromium visual verification on desktop (`1280x800`) and mobile (`390x844`) comparing before/after states.
+- Full `npm run build`, `npm run typecheck`, ESLint/oxlint/Prettier, TS file-size ratchet, and diff-scoped test file size checks pass cleanly.

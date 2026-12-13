@@ -10,6 +10,7 @@ import type {
   DaemonSessionPrActivity,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrVerification,
   SessionMetadataResult,
 } from './types.js';
 
@@ -24,6 +25,35 @@ export const MAX_SESSION_PR_FAILING_CHECKS = 5;
 
 /** Approving reviewer logins kept per PR activity snapshot. */
 export const MAX_SESSION_PR_APPROVED_BY = 5;
+
+/** Bounded length for a sanitized single-line comment excerpt. */
+export const MAX_SESSION_PR_COMMENT_EXCERPT_LENGTH = 160;
+
+/** Upper bound for sandboxed verification assertion counts. */
+export const MAX_SESSION_PR_VERIFICATION_ASSERTIONS = 100_000;
+
+const VERIFICATION_STATUSES: ReadonlySet<string> = new Set([
+  'running',
+  'passed',
+  'passed_with_findings',
+  'failed',
+  'inconclusive',
+  'incomplete',
+]);
+
+const VERIFICATION_REASONS: ReadonlySet<string> = new Set([
+  'merge_ready',
+  'findings',
+  'blocked',
+  'flaky',
+  'build_failed',
+  'cancelled',
+  'timeout',
+  'infra_error',
+  'skipped',
+  'unavailable',
+  'inconclusive',
+]);
 
 export interface SessionMetadataInput {
   displayName?: string;
@@ -119,10 +149,25 @@ function isTimestamp(value: unknown): value is string {
   );
 }
 
+function hasControlOrBidiCharacter(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 31 || (code >= 127 && code <= 159)) return true;
+    if (code >= 0x200b && code <= 0x200f) return true;
+    if (code >= 0x202a && code <= 0x202e) return true;
+    if (code >= 0x2066 && code <= 0x2069) return true;
+    if (code === 0xfeff) return true;
+    if (code >= 0xd800 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
 function isDaemonSessionPrCommentActivity(
   value: unknown,
 ): value is DaemonSessionPrCommentActivity {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
   const v = value as Record<string, unknown>;
   return (
     typeof v['id'] === 'string' &&
@@ -134,8 +179,75 @@ function isDaemonSessionPrCommentActivity(
       (typeof v['author'] === 'string' &&
         v['author'].length > 0 &&
         v['author'].length <= 100 &&
-        !hasControlCharacter(v['author'])))
+        !hasControlCharacter(v['author']))) &&
+    (v['excerpt'] === undefined ||
+      (typeof v['excerpt'] === 'string' &&
+        v['excerpt'].length > 0 &&
+        v['excerpt'].length <= MAX_SESSION_PR_COMMENT_EXCERPT_LENGTH &&
+        v['excerpt'].trim().length > 0 &&
+        !hasControlOrBidiCharacter(v['excerpt'])))
   );
+}
+
+function isValidVerificationAssertionCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_SESSION_PR_VERIFICATION_ASSERTIONS
+  );
+}
+
+function isDaemonSessionPrVerification(
+  value: unknown,
+): value is DaemonSessionPrVerification {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v['status'] !== 'string' ||
+    !VERIFICATION_STATUSES.has(v['status'])
+  ) {
+    return false;
+  }
+  if (
+    v['reason'] !== undefined &&
+    (typeof v['reason'] !== 'string' || !VERIFICATION_REASONS.has(v['reason']))
+  ) {
+    return false;
+  }
+  if (
+    v['headSha'] !== undefined &&
+    (typeof v['headSha'] !== 'string' ||
+      !/^[0-9a-f]{7,64}$/i.test(v['headSha']))
+  ) {
+    return false;
+  }
+  const passed = v['assertionsPassed'];
+  const failed = v['assertionsFailed'];
+  const total = v['assertionsTotal'];
+  if (passed !== undefined || failed !== undefined || total !== undefined) {
+    if (
+      !isValidVerificationAssertionCount(passed) ||
+      !isValidVerificationAssertionCount(failed) ||
+      !isValidVerificationAssertionCount(total) ||
+      passed + failed !== total
+    ) {
+      return false;
+    }
+  }
+  if (!isTimestamp(v['updatedAt'])) return false;
+  if (
+    v['commentId'] !== undefined &&
+    (typeof v['commentId'] !== 'string' ||
+      v['commentId'].length === 0 ||
+      v['commentId'].length > 256 ||
+      hasControlCharacter(v['commentId']))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function isDaemonSessionPrMergeStateStatus(value: unknown): boolean {
@@ -226,6 +338,8 @@ function isDaemonSessionPrActivity(
         v['pendingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
       isDaemonSessionPrCommentActivity(v['latestComment'])) &&
+    (v['verification'] === undefined ||
+      isDaemonSessionPrVerification(v['verification'])) &&
     (v['unresolvedReviewThreads'] === undefined ||
       (typeof v['unresolvedReviewThreads'] === 'number' &&
         Number.isInteger(v['unresolvedReviewThreads']) &&

@@ -4122,6 +4122,73 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
+          },
+          "excerpt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrVerification": {
+        "type": "object",
+        "required": ["status", "updatedAt"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "passed_with_findings",
+              "failed",
+              "inconclusive",
+              "incomplete"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "merge_ready",
+              "findings",
+              "blocked",
+              "flaky",
+              "build_failed",
+              "cancelled",
+              "timeout",
+              "infra_error",
+              "skipped",
+              "unavailable",
+              "inconclusive"
+            ]
+          },
+          "headSha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "assertionsPassed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsFailed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "commentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "additionalProperties": false
@@ -4214,6 +4281,9 @@
           },
           "latestComment": {
             "$ref": "#/components/schemas/SessionPrCommentActivity"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/SessionPrVerification"
           },
           "unresolvedReviewThreads": {
             "type": "integer",

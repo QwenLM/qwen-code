@@ -3193,6 +3193,7 @@ describe('GitHub PR comment activity', () => {
       id: 'review-body-latest',
       createdAt: '2026-12-01T11:00:00Z',
       author: 'lead',
+      excerpt: 'Needs another pass',
     });
 
     const emptyReviewWithInline = parseGhPrCommentActivity(
@@ -3352,7 +3353,7 @@ describe('GitHub PR comment activity', () => {
     // Pin bounded GraphQL page sizes so reviews/comments cannot regress to 100x100
     // while reviewThreads stays bounded at last: 100 with first: 1 review-state probe.
     const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
-    expect(queryArg).toContain('comments(last: 1)');
+    expect(queryArg).toContain('comments(last: 15)');
     expect(queryArg).toContain('reviews(last: 20)');
     expect(queryArg).toContain('comments(last: 10)');
     expect(queryArg).toContain('reviewThreads(last: 100)');

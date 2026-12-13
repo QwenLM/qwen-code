@@ -1645,6 +1645,9 @@ describe('PR attention catalog parity', () => {
       author: 'octocat',
       sha: 'abc1234',
       time: '5m ago',
+      passed: 12,
+      failed: 1,
+      total: 13,
     };
     const varsB = {
       count: 99,
@@ -1652,8 +1655,20 @@ describe('PR attention catalog parity', () => {
       author: 'hubot',
       sha: 'def5678',
       time: '9m ago',
+      passed: 7,
+      failed: 2,
+      total: 9,
     };
-    const paramNames = ['count', 'number', 'author', 'sha', 'time'] as const;
+    const paramNames = [
+      'count',
+      'number',
+      'author',
+      'sha',
+      'time',
+      'passed',
+      'failed',
+      'total',
+    ] as const;
     let interpolatedKeyCount = 0;
 
     for (const key of PR_ATTENTION_KEYS) {
@@ -1681,14 +1696,16 @@ describe('PR attention catalog parity', () => {
           expect(translatedB).toContain(String(varsB[param]));
           expect(translatedA).not.toBe(translatedB);
         }
-        expect(translatedA).not.toMatch(/\{(count|author|sha|time)\}/);
+        expect(translatedA).not.toMatch(
+          /\{(count|author|sha|time|passed|failed|total)\}/,
+        );
         if (language === 'zh-TW') {
           expect(`${key}: ${translatedA}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
     }
-    // Non-vacuity floor: all 20 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(20);
+    // Non-vacuity floor: all 25 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(25);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );

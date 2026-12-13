@@ -29,6 +29,7 @@ import {
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
+  type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
@@ -75,6 +76,8 @@ export interface PrWatchObservation {
   approvedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
+  /** Undefined means the comment query did not run or failed; null means none. */
+  verification?: SessionPrVerification | null;
   /** Undefined means the thread query did not run or failed; 0 clears the count. */
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
@@ -594,6 +597,13 @@ export function detectPrTransitions(
         : previous?.latestComment !== undefined
           ? { latestComment: { ...previous.latestComment } }
           : {}),
+    ...(observation.verification === null
+      ? {}
+      : observation.verification !== undefined
+        ? { verification: { ...observation.verification } }
+        : previous?.verification !== undefined
+          ? { verification: { ...previous.verification } }
+          : {}),
     ...(persistedUnresolvedThreads !== undefined
       ? { unresolvedReviewThreads: persistedUnresolvedThreads }
       : {}),
@@ -733,6 +743,7 @@ interface ViewTarget {
 
 interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
+  verification: SessionPrVerification | null;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: boolean;
   approvedBy?: string[];
@@ -755,6 +766,7 @@ function observationFromView(
     ...(commentActivity !== undefined
       ? {
           latestComment: commentActivity.latestComment,
+          verification: commentActivity.verification,
           ...(commentActivity.unresolvedReviewThreads !== undefined
             ? {
                 unresolvedReviewThreads:
@@ -958,6 +970,7 @@ export async function observeWorkspacePrBindings(
       }
       return {
         latestComment: commentResult.latestComment ?? null,
+        verification: commentResult.verification ?? null,
         ...(commentResult.unresolvedReviewThreads !== undefined
           ? {
               unresolvedReviewThreads: commentResult.unresolvedReviewThreads,

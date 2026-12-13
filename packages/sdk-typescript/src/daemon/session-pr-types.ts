@@ -8,6 +8,39 @@ export interface DaemonSessionPrCommentActivity {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export type DaemonSessionPrVerificationStatus =
+  | 'running'
+  | 'passed'
+  | 'passed_with_findings'
+  | 'failed'
+  | 'inconclusive'
+  | 'incomplete';
+
+export type DaemonSessionPrVerificationReason =
+  | 'merge_ready'
+  | 'findings'
+  | 'blocked'
+  | 'flaky'
+  | 'build_failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'infra_error'
+  | 'skipped'
+  | 'unavailable'
+  | 'inconclusive';
+
+export interface DaemonSessionPrVerification {
+  status: DaemonSessionPrVerificationStatus;
+  reason?: DaemonSessionPrVerificationReason;
+  headSha?: string;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
+  assertionsTotal?: number;
+  updatedAt: string;
+  commentId?: string;
 }
 
 export type DaemonSessionPrReviewDecision =
@@ -41,6 +74,7 @@ export interface DaemonSessionPrActivity {
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: DaemonSessionPrCommentActivity;
+  verification?: DaemonSessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
 }

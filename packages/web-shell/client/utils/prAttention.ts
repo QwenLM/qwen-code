@@ -9,6 +9,7 @@ import type {
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrVerification,
 } from '@qwen-code/sdk/daemon';
 
 const STORAGE_KEY = 'qwen.webShell.prAttentionAck.v1';
@@ -50,6 +51,11 @@ export interface PrAttentionState {
   approvedBy: string[];
   hasNewComment: boolean;
   latestComment?: DaemonSessionPrCommentActivity;
+  verification?: DaemonSessionPrVerification;
+  /** True when `verification.headSha` matches the PR's current `headSha` (case-insensitive). */
+  verificationMatchesHead: boolean;
+  /** True when `verification` matches the current `headSha` and `status === 'failed'`. */
+  hasFailingVerification: boolean;
   hasRemoteUpdate: boolean;
   headSha?: string;
   observedAt?: string;
@@ -554,6 +560,8 @@ export function derivePrAttention(
       approvedByCount: 0,
       approvedBy: [],
       hasNewComment: false,
+      verificationMatchesHead: false,
+      hasFailingVerification: false,
       hasRemoteUpdate: false,
       commentsStale: false,
     };
@@ -665,6 +673,15 @@ export function derivePrAttention(
   const isMergeBlocked = Boolean(
     noOtherMergeBlocker && activity.mergeStateStatus === 'blocked',
   );
+  const verification = activity.verification;
+  const verificationMatchesHead = Boolean(
+    verification?.headSha &&
+      activity.headSha &&
+      verification.headSha.toLowerCase() === activity.headSha.toLowerCase(),
+  );
+  const hasFailingVerification = Boolean(
+    verificationMatchesHead && verification?.status === 'failed',
+  );
   return {
     isDraft,
     hasConflict,
@@ -686,6 +703,9 @@ export function derivePrAttention(
     approvedBy,
     hasNewComment: commentIsNew,
     ...(latestComment ? { latestComment } : {}),
+    ...(verification ? { verification } : {}),
+    verificationMatchesHead,
+    hasFailingVerification,
     hasRemoteUpdate,
     ...(activity.headSha ? { headSha: activity.headSha } : {}),
     observedAt: activity.observedAt,

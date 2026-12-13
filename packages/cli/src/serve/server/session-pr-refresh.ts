@@ -495,6 +495,9 @@ function activityFromWatchState(
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
       : {}),
+    ...(state.verification !== undefined
+      ? { verification: { ...state.verification } }
+      : {}),
     ...(state.unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads: state.unresolvedReviewThreads }
       : {}),
@@ -560,6 +563,26 @@ async function watchProjectionForBinding(
           ) {
             activity.approvedByTotal = previousActivity.approvedByTotal;
           }
+        }
+        // Verification rides the comment query: only a watch snapshot whose
+        // comment observation is at least as fresh as the sidecar's may clear
+        // a previously persisted verification.
+        const sidecarCommentsAt = previousActivity.commentsObservedAt
+          ? Date.parse(previousActivity.commentsObservedAt)
+          : NaN;
+        const watchCommentsAt = activity.commentsObservedAt
+          ? Date.parse(activity.commentsObservedAt)
+          : NaN;
+        const watchHasCurrentComments =
+          Number.isFinite(watchCommentsAt) &&
+          (!Number.isFinite(sidecarCommentsAt) ||
+            watchCommentsAt >= sidecarCommentsAt);
+        if (
+          !watchHasCurrentComments &&
+          activity.verification === undefined &&
+          previousActivity.verification !== undefined
+        ) {
+          activity.verification = { ...previousActivity.verification };
         }
       }
       if (activity && previousActivity && preserveUnobservedComments) {

@@ -12,6 +12,26 @@ import { isNodeError } from '../utils/errors.js';
 import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { SESSION_PR_ISSUE_LIST_LIMIT } from '../utils/github-pr-issues.js';
+import {
+  hasControlOrBidiCharacter,
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
+  type SessionPrVerification,
+  type SessionPrVerificationReason,
+  type SessionPrVerificationStatus,
+} from '../utils/pr-comment-insights.js';
+
+export {
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
+  type SessionPrVerification,
+  type SessionPrVerificationReason,
+  type SessionPrVerificationStatus,
+};
 
 const debugLogger = createDebugLogger('SESSION_PR');
 
@@ -29,6 +49,25 @@ export interface SessionPrCommentActivity {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export function isSessionPrVerificationStatus(
+  value: unknown,
+): value is SessionPrVerificationStatus {
+  return (
+    typeof value === 'string' &&
+    (SESSION_PR_VERIFICATION_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+export function isSessionPrVerificationReason(
+  value: unknown,
+): value is SessionPrVerificationReason {
+  return (
+    typeof value === 'string' &&
+    (SESSION_PR_VERIFICATION_REASONS as readonly string[]).includes(value)
+  );
 }
 
 export type SessionPrReviewDecision =
@@ -78,6 +117,7 @@ export interface SessionPrActivity {
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: SessionPrCommentActivity;
+  verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
 }
@@ -224,10 +264,12 @@ function isValidTimestamp(value: unknown): value is string {
   );
 }
 
-function isValidCommentActivity(
+export function isValidSessionPrCommentActivity(
   value: unknown,
 ): value is SessionPrCommentActivity {
-  if (value === null || typeof value !== 'object') return false;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
   const v = value as Record<string, unknown>;
   return (
     typeof v['id'] === 'string' &&
@@ -239,8 +281,78 @@ function isValidCommentActivity(
       (typeof v['author'] === 'string' &&
         v['author'].length > 0 &&
         v['author'].length <= 100 &&
-        !hasControlCharacter(v['author'])))
+        !hasControlCharacter(v['author']))) &&
+    (v['excerpt'] === undefined ||
+      (typeof v['excerpt'] === 'string' &&
+        v['excerpt'].length > 0 &&
+        v['excerpt'].length <= SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH &&
+        v['excerpt'].trim().length > 0 &&
+        !hasControlOrBidiCharacter(v['excerpt'])))
   );
+}
+
+function isValidAssertionCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= SESSION_PR_VERIFICATION_ASSERTION_MAX
+  );
+}
+
+export function isValidSessionPrVerification(
+  value: unknown,
+): value is SessionPrVerification {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  if (!isSessionPrVerificationStatus(v['status'])) return false;
+  if (
+    v['reason'] !== undefined &&
+    !isSessionPrVerificationReason(v['reason'])
+  ) {
+    return false;
+  }
+  if (
+    v['headSha'] !== undefined &&
+    (typeof v['headSha'] !== 'string' ||
+      !/^[0-9a-f]{7,64}$/i.test(v['headSha']))
+  ) {
+    return false;
+  }
+  const passed = v['assertionsPassed'];
+  const failed = v['assertionsFailed'];
+  const total = v['assertionsTotal'];
+  const anyAssertion =
+    passed !== undefined || failed !== undefined || total !== undefined;
+  if (anyAssertion) {
+    if (
+      !isValidAssertionCount(passed) ||
+      !isValidAssertionCount(failed) ||
+      !isValidAssertionCount(total) ||
+      passed + failed !== total
+    ) {
+      return false;
+    }
+  }
+  if (!isValidTimestamp(v['updatedAt'])) return false;
+  if (
+    v['commentId'] !== undefined &&
+    (typeof v['commentId'] !== 'string' ||
+      v['commentId'].length === 0 ||
+      v['commentId'].length > 256 ||
+      hasControlCharacter(v['commentId']))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isValidCommentActivity(
+  value: unknown,
+): value is SessionPrCommentActivity {
+  return isValidSessionPrCommentActivity(value);
 }
 
 function isValidActivity(value: unknown): value is SessionPrActivity {
@@ -316,6 +428,8 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
         v['pendingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
       isValidCommentActivity(v['latestComment'])) &&
+    (v['verification'] === undefined ||
+      isValidSessionPrVerification(v['verification'])) &&
     (v['unresolvedReviewThreads'] === undefined ||
       (typeof v['unresolvedReviewThreads'] === 'number' &&
         Number.isInteger(v['unresolvedReviewThreads']) &&
@@ -1202,6 +1316,24 @@ function sameIssues(
   );
 }
 
+function sameSessionPrVerification(
+  left: SessionPrVerification | undefined,
+  right: SessionPrVerification | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  return (
+    left.status === right.status &&
+    left.reason === right.reason &&
+    left.headSha === right.headSha &&
+    left.assertionsPassed === right.assertionsPassed &&
+    left.assertionsFailed === right.assertionsFailed &&
+    left.assertionsTotal === right.assertionsTotal &&
+    left.updatedAt === right.updatedAt &&
+    left.commentId === right.commentId
+  );
+}
+
 export function sameSessionPrActivity(
   left: SessionPrActivity | undefined,
   right: SessionPrActivity | undefined,
@@ -1210,7 +1342,8 @@ export function sameSessionPrActivity(
   const sameComment =
     left.latestComment?.id === right.latestComment?.id &&
     left.latestComment?.createdAt === right.latestComment?.createdAt &&
-    left.latestComment?.author === right.latestComment?.author;
+    left.latestComment?.author === right.latestComment?.author &&
+    left.latestComment?.excerpt === right.latestComment?.excerpt;
   return (
     left.observedAt === right.observedAt &&
     left.commentsObservedAt === right.commentsObservedAt &&
@@ -1227,6 +1360,7 @@ export function sameSessionPrActivity(
     left.unresolvedReviewThreadsTruncated ===
       right.unresolvedReviewThreadsTruncated &&
     sameComment &&
+    sameSessionPrVerification(left.verification, right.verification) &&
     (left.failingChecks ?? []).length === (right.failingChecks ?? []).length &&
     (left.failingChecks ?? []).every(
       (name, index) => name === right.failingChecks?.[index],

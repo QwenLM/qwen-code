@@ -10,7 +10,9 @@ import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  isValidSessionPrCommentActivity,
   isValidSessionPrMergeStateStatus,
+  isValidSessionPrVerification,
   SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
   SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
@@ -18,6 +20,7 @@ import {
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
+  type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
@@ -88,6 +91,7 @@ export interface PrWatchState {
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: SessionPrMergeStateStatus;
   latestComment?: SessionPrCommentActivity;
+  verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
   ciFired?: string[];
@@ -209,15 +213,7 @@ function isSafeText(value: unknown, maxLength: number): value is string {
 }
 
 function isCommentActivity(value: unknown): value is SessionPrCommentActivity {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const comment = value as Partial<SessionPrCommentActivity>;
-  return (
-    isSafeText(comment.id, 256) &&
-    isTimestamp(comment.createdAt) &&
-    (comment.author === undefined || isSafeText(comment.author, 100))
-  );
+  return isValidSessionPrCommentActivity(value);
 }
 
 function isIdentity(value: unknown): value is PrWatchIdentity {
@@ -424,6 +420,12 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.verification !== undefined &&
+    !isValidSessionPrVerification(state.verification)
+  ) {
+    return null;
+  }
+  if (
     state.unresolvedReviewThreads !== undefined &&
     (typeof state.unresolvedReviewThreads !== 'number' ||
       !Number.isInteger(state.unresolvedReviewThreads) ||
@@ -516,7 +518,44 @@ export function parsePrWatchState(
       ? { mergeStateStatus: state.mergeStateStatus }
       : {}),
     ...(state.latestComment !== undefined
-      ? { latestComment: { ...state.latestComment } }
+      ? {
+          latestComment: {
+            id: state.latestComment.id,
+            createdAt: state.latestComment.createdAt,
+            ...(state.latestComment.author !== undefined
+              ? { author: state.latestComment.author }
+              : {}),
+            ...(state.latestComment.excerpt !== undefined
+              ? { excerpt: state.latestComment.excerpt }
+              : {}),
+          },
+        }
+      : {}),
+    ...(state.verification !== undefined
+      ? {
+          verification: {
+            status: state.verification.status,
+            ...(state.verification.reason !== undefined
+              ? { reason: state.verification.reason }
+              : {}),
+            ...(state.verification.headSha !== undefined
+              ? { headSha: state.verification.headSha }
+              : {}),
+            ...(state.verification.assertionsPassed !== undefined
+              ? { assertionsPassed: state.verification.assertionsPassed }
+              : {}),
+            ...(state.verification.assertionsFailed !== undefined
+              ? { assertionsFailed: state.verification.assertionsFailed }
+              : {}),
+            ...(state.verification.assertionsTotal !== undefined
+              ? { assertionsTotal: state.verification.assertionsTotal }
+              : {}),
+            updatedAt: state.verification.updatedAt,
+            ...(state.verification.commentId !== undefined
+              ? { commentId: state.verification.commentId }
+              : {}),
+          },
+        }
       : {}),
     ...(state.unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads: state.unresolvedReviewThreads }

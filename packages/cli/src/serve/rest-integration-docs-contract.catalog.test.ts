@@ -13,6 +13,7 @@ import {
   type SessionPr,
   type SessionPrActivity,
   type SessionPrCommentActivity,
+  type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { BridgeSessionSummary } from './acp-session-bridge.js';
 import { SESSION_CATALOG_SORT_KEYS } from './routes/session-catalog.js';
@@ -145,6 +146,17 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       id: true,
       createdAt: true,
       author: true,
+      excerpt: true,
+    };
+    const verificationFields: Record<keyof SessionPrVerification, true> = {
+      status: true,
+      reason: true,
+      headSha: true,
+      assertionsPassed: true,
+      assertionsFailed: true,
+      assertionsTotal: true,
+      updatedAt: true,
+      commentId: true,
     };
     const activityFields: Record<keyof SessionPrActivity, true> = {
       observedAt: true,
@@ -162,6 +174,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       approvedBy: true,
       approvedByTotal: true,
       latestComment: true,
+      verification: true,
       unresolvedReviewThreads: true,
       unresolvedReviewThreadsTruncated: true,
     };
@@ -169,6 +182,17 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       id: 'IC_1',
       createdAt: '2026-12-12T00:00:00Z',
       author: 'reviewer',
+      excerpt: 'Looks good once the verification assertion passes.',
+    };
+    const fullVerification: SessionPrVerification = {
+      status: 'failed',
+      reason: 'flaky',
+      headSha: 'a'.repeat(40),
+      assertionsPassed: 4,
+      assertionsFailed: 1,
+      assertionsTotal: 5,
+      updatedAt: '2026-12-12T00:00:00Z',
+      commentId: 'IC_verify_1',
     };
     const fullActivity: SessionPrActivity = {
       observedAt: '2026-12-12T00:00:00Z',
@@ -186,6 +210,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       approvedBy: ['reviewer'],
       approvedByTotal: 1,
       latestComment: fullComment,
+      verification: fullVerification,
       unresolvedReviewThreads: 1,
       unresolvedReviewThreadsTruncated: true,
     };
@@ -239,5 +264,16 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       Object.keys(commentFields).sort(),
     );
     expect(commentSchema.additionalProperties).toBe(false);
+
+    const verificationRef = (
+      activitySchema.properties!['verification'] as { $ref: string }
+    ).$ref
+      .split('/')
+      .pop()!;
+    const verificationSchema = doc.components.schemas[verificationRef]!;
+    expect(Object.keys(verificationSchema.properties!).sort()).toEqual(
+      Object.keys(verificationFields).sort(),
+    );
+    expect(verificationSchema.additionalProperties).toBe(false);
   });
 });

@@ -211,6 +211,14 @@
   color: var(--popover-foreground);
 }
 
+.attentionDetailRowMuted {
+  color: var(--muted-foreground);
+}
+
+.attentionDetailRowMuted .attentionDetailLabel {
+  font-weight: 400;
+}
+
 .attentionDetailIcon {
   width: 13px;
   height: 13px;
