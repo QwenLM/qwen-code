@@ -121,8 +121,8 @@
 `window.showDirectoryPicker` 仅在 `[SecureContext]` 下暴露：在二维码配对所用的
 明文 HTTP 局域网来源上，选择器缺失的原因是部署而非浏览器，
 `detectLocalFilesCapability()` 也正是为此刻意「先诊断来源，再诊断浏览器」。
-在那里隐藏入口会把面板可办的 HTTPS 恢复指引（§4.5）一并藏掉，属于对基线本来
-渲染的恢复路径的回归。用 `=== false` 而非 `!window.isSecureContext`，可让从未
+在那里隐藏入口会把面板的 HTTPS 恢复指引（§4.5——移动端仅展示指引文字，不渲染 SSH
+复制按钮）一并藏掉，属于对基线本来渲染的恢复路径的回归。用 `=== false` 而非 `!window.isSecureContext`，可让从未
 设置该标志的调用方（jsdom、SSR）保持安全来源下的既有行为。两个例外都完全不改变
 非 Chromium 桌面浏览器的既有行为。
 
@@ -161,10 +161,11 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
   「当前环境不可用」。
 - `insecure-context`：渲染 `localFiles.blocker.mobileInsecureContext`（「当前页面
   不是安全上下文，浏览器不会授予本地文件访问权。请在 Android 上使用 Chrome 132+
-  通过 https 打开 Web Shell，或在桌面电脑上使用 Chrome 或 Edge。」），保持
-  「当前环境不可用」状态与 tooltip，并隐藏 SSH 隧道复制按钮（手机上不可办）。直接点名
-  Android 上的 Chrome 132+ 避免引导 iOS 或低版本 Android 用户走无效的 HTTPS 重试，
-  同时为 Android Chrome 132+ 指明有效恢复路径，且不提及已隐藏的 SSH 按钮。
+  通过 https 打开 Web Shell，或在桌面电脑上使用 Chrome 或 Edge（iOS 浏览器不支持目录
+  访问）。」），保持「当前环境不可用」状态与 tooltip，并隐藏 SSH 隧道复制按钮（手机上
+  不可办）。直接点名 Android 上的 Chrome 132+ 并明确说明 iOS 浏览器不支持目录访问，
+  避免引导 iOS 或低版本 Android 用户走无效的 HTTPS 重试，同时为 Android Chrome 132+
+  指明有效恢复路径，且不提及已隐藏的 SSH 按钮。
 
 其他阻断（`unsupported-daemon`、`workspace-ineligible`、`workspace-resolving` 与
 `cross-origin-frame`）保持既有文案与恢复动作——`cross-origin-frame` 只在安全上下文且
@@ -187,17 +188,21 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
 - `packages/web-shell/client/components/LocalFilesPanel.tsx`
 - `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、
   `i18n-ru-part3.ts`、`i18n/ar-interactive.ts`
-- 测试：`App.custom-sidebar.test.tsx`、`main.test.tsx` 与
-  `scripts/ts-file-size-ratchet.json`（向下收紧的实测行数上限）
-- `WebShellSidebar.local-files-footer.test.tsx`、
+- 测试：`App.custom-sidebar.test.tsx`、`main.test.tsx`、
+  `build-artifact.test.ts`（§17 新增，为 transcript 产物裁剪加门）、
+  `WebShellSidebar.local-files-footer.test.tsx`、
   `DesktopRelayPanel.test.tsx`、`LocalFilesControl.test.tsx`、
   `LocalFilesPanel.test.tsx`、`ManagedLocalFilesControl.test.tsx`
+  （早期轮次曾下调 `scripts/ts-file-size-ratchet.json` 中 `WebShellSidebar.tsx`
+  的实测上限；main 合入 `#20227` 将该文件缩至 11,305 行后，§18 已将该文件恢复为
+  main 版本，本 PR 不再触碰全局共享棘轮文件）
 
-另有两套未改动但受影响的套件计入 §11/§12/§14/§15：`i18n.test.ts` 语言平价套件
+另有两套未改动但受影响的套件计入 §11/§12/§14–§18：`i18n.test.ts` 语言平价套件
 （新增的 `localFiles.blocker.mobileUnsupported` 与
 `localFiles.blocker.mobileInsecureContext` 键必须在全部五种已发布语言中存在）与
 独立的 `local-files/capabilities.test.ts` 目录选择器能力套件。它们与上面列出的
-八个改动测试文件共同构成十个受影响套件。
+九个改动测试文件共同构成十一个受影响套件（§17 新增 `build-artifact.test.ts` 前为
+十个）。
 
 ## 6. 验证
 
@@ -539,3 +544,81 @@ SSH 按钮数 0、tooltip `Local files — Unavailable here`。另有一条同�
 核验保持手工。R1-1 / R6-1
 已披露的匿名 ARM 保守边界保持不变。评审 bot 依据设计 §10 的披露边界把这两条线程判为
 fixed；那是 bot 的裁定，不是维护者批准，人工 approval gate 仍未通过。
+
+## 18. 跟进：与 `#20227` sidebar-core 调和、补齐 iOS 说明（verify Finding 2）与评审延后覆盖缺口
+
+分支通过干净快进合并（`b6b3f034b4e8` 与 `50145d8f4662`，`--remerge-diff` 均为空）
+更新至 `origin/main` `99c39a4a6d0d`，带入 `#20227`（`sidebar-core` 侧边栏组件共享）
+以及 `#20196` / `#19943`。
+
+- **恢复全局棘轮文件**：`#20227` 将 `WebShellSidebar.tsx` 缩至 11,305 行（低于 main
+  上限 12,124 达 819 行），本 PR 对该文件净减 18 行（`+9 / -27`）。因此将
+  `scripts/ts-file-size-ratchet.json` 恢复为 `99c39a4a6d0d` 版本，不再触碰全局共享
+  棘轮文件；`node scripts/ts-file-size-ratchet.mjs` 通过。
+- **`#20227` 底栏与双端一致性核查**：`ManagedStandaloneSidebar.tsx` 不渲染
+  `localFiles` 或 `desktopRelay`，`WebShellSidebar.tsx` 保持
+  `resolveDefaultFooterItems` 接线不变，`#20227` 新增的三个侧栏底栏/parity 套件
+  （`SidebarFooter.test.tsx`、`parity.test.tsx`、`ManagedStandaloneSidebar.test.tsx`）
+  **28/28** 通过。
+- **verify 第 16 轮 Finding 2（Suggestion）— 移动端 `insecure-context` 补充 iOS
+  说明**：五种已发布语言（`i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、
+  `i18n-ru-part3.ts`、`i18n/ar-interactive.ts`）现均在 Android Chrome 132+ 与桌面
+  Chrome/Edge 指引旁明确注明 iOS 浏览器不支持目录访问。`LocalFilesPanel.test.tsx`
+  红先验证 7/7 失败 → 77/77 全绿。由于 EN 与 zh-CN 仍在 `import.meta.env.MODE ===
+'transcript'` 裁剪块内，对导出文档渲染器体积增量为 **0 字节**（修改前后均实测
+  **2,197,132 字节**，低于 2,197,802 硬上限 670 字节，构建退出 0 带 >2,196,802 告警）。
+- **第 9 轮评审延后项同 PR 闭环**：
+  - `platform.test.ts` 新增三条独立决定性夹具（`UA-only iPhone with blank
+platform → true`、`UA-only Android with blank platform → true`、
+    `Non-Macintosh UA with blank platform and multi-touch → false`），闭合此前未
+    被单独钉住的两处移动分类子句。
+  - `DesktopRelayPanel.test.tsx` 新增五语言 `it.each(WEB_SHELL_LANGUAGES)` 用例，
+    钉住 `desktopRelay.blocker.unsupportedPlatform` 的多语言渲染（断言非 EN 语言不
+    会回退为英文阻断句）。
+  - `LocalFilesControl.test.tsx` 与 `ManagedLocalFilesControl.test.tsx` 在挂载后、
+    打开弹层前把 `navigator` 切为桌面 Linux，证明两个容器确实将各自 memo 化的
+    `mobile={mobile}` 快照转发给延迟挂载的 `LocalFilesPanel`。
+  - §4.2 明确指出移动端 `insecure-context` 面板渲染的是纯指引文案（无 SSH 按钮）；
+    §5 补全全部 11 个受影响套件（含 `build-artifact.test.ts`）并说明已恢复棘轮文件；
+    PR 正文 Risk 段移除过期的 `12105` 上限描述（verify 第 16 轮 Corrections）。
+
+本轮新增变异见证：**10/10 全杀，0 存活**——此前评审延后清单指向的 5 项变异（`D1` 删
+iOS UA 正则、`D2` 删 Android UA 正则、`D3` 删 Mac UA 合取、`D4` 删
+`LocalFilesControl` 的 `mobile={mobile}`、`D5` 删 `ManagedLocalFilesControl` 的
+`mobile={mobile}`）在补测试前实测 **5/5 SURVIVED**，补测试后 **5/5 KILLED**；EN/zh-CN
+iOS 文案回退（`D6`/`D7`）与 `DesktopRelayControl` zh-CN 回退英文（`D8`，经收紧断言
+从整块面板不等改为不含英文阻断句后击杀）**3/3 KILLED**；EN 与 zh-CN 构建级
+transcript 裁剪撤除变异（`M13`/`M14`）**2/2 KILLED**（先证明到达 `dist/` 且命中
+`distHits=2`，还原重建后归零）。
+
+本 head 验证结果：全部 **11 个受影响套件 497/497 通过**（platform 55、i18n 137、
+main 31、App.custom-sidebar 18、DesktopRelayPanel 32、LocalFilesControl 61、
+LocalFilesPanel 77、ManagedLocalFilesControl 9、WebShellSidebar.local-files-footer
+20、local-files capabilities 6、build-artifact 51），在 `packages/web-shell` 下可重跑：
+
+```bash
+npx vitest run client/utils/platform.test.ts client/i18n.test.ts \
+  client/main.test.tsx client/App.custom-sidebar.test.tsx \
+  client/components/DesktopRelayPanel.test.tsx \
+  client/components/LocalFilesControl.test.tsx \
+  client/components/LocalFilesPanel.test.tsx \
+  client/components/ManagedLocalFilesControl.test.tsx \
+  client/components/sidebar/WebShellSidebar.local-files-footer.test.tsx \
+  client/local-files/capabilities.test.ts client/build-artifact.test.ts
+```
+
+全仓 `npm run build`（`0`）与 `npm run typecheck`（`0`）；ESLint / Oxlint（23 文件
+0/0）；Prettier 净；`ts-file-size-ratchet` 通过；`check-test-file-size` **0 RED**
+（保持 `App.custom-sidebar.test.tsx` 1 条非阻断 advisory）。
+
+基于新 merge-base `99c39a4a6d0d`（含 `#20227`）的真实浏览器 A/B 双引擎零失败通过：
+真实 Chromium **46 observations / 406 checks**、容器 `hooks19964-wk:r6` 真实
+Playwright WebKit **32 observations / 294 checks**，两者运行的 `packages/web-shell`
+代码 diff sha256 同为
+`348bfae25f1b2bebda623971934f98c7d9b9f205c42643e18872080263bf6762`，与本提交携带的代码
+diff 一致（浏览器跑完后仅追加了本设计记录）。两引擎均在独立壳默认底栏明文 HTTP
+移动端格实证渲染出包含 `Chrome 132+ on Android` 与 `iOS browsers do not support
+directory access` 的文案、0 个 SSH 按钮以及 tooltip `Local files — Unavailable
+here`。真机 iOS/iPadOS/macOS/Windows/Android 核验保持手工，Linux Playwright WebKit
+不等于 iOS Safari。R1-1 / R6-1 已披露的匿名 ARM 保守边界（§10）保持不变，继续开放待
+人工维护者签字。

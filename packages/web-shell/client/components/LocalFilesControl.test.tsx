@@ -770,7 +770,7 @@ describe('LocalFilesControl trigger and notices', () => {
     return trigger;
   }
 
-  it('renders the not-connected tooltip for an unsupported phone', async () => {
+  it('renders the not-connected tooltip and forwards mobile to the panel on a phone', async () => {
     vi.stubGlobal('navigator', {
       userAgent:
         'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
@@ -785,6 +785,19 @@ describe('LocalFilesControl trigger and notices', () => {
     expect(triggerOf(container).getAttribute('title')).toBe(
       'Local files — Not connected',
     );
+    // Flip navigator before opening the popover so the late-mounted panel only
+    // sees mobile=true if the container actually forwarded its memoized value.
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130',
+      platform: 'Linux x86_64',
+      maxTouchPoints: 0,
+    });
+    openPopover(container);
+    expect(document.body.textContent).toContain(
+      'This mobile browser cannot mount',
+    );
+    expect(document.body.textContent).not.toContain('File System Access API');
   });
 
   it('renders a red dot and a state tooltip for a failed bridge', async () => {

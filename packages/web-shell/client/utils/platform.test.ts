@@ -223,6 +223,33 @@ describe('isMobilePlatform', () => {
     { name: 'Windows touch laptop', nav: WINDOWS_TOUCH, expected: false },
     { name: 'Linux', nav: LINUX, expected: false },
     {
+      name: 'UA-only iPhone with blank platform',
+      nav: {
+        userAgent: IPHONE.userAgent,
+        platform: '',
+        maxTouchPoints: 0,
+      },
+      expected: true,
+    },
+    {
+      name: 'UA-only Android with blank platform',
+      nav: {
+        userAgent: ANDROID_CHROME.userAgent,
+        platform: '',
+        maxTouchPoints: 0,
+      },
+      expected: true,
+    },
+    {
+      name: 'Non-Macintosh UA with blank platform and multi-touch',
+      nav: {
+        userAgent: LINUX.userAgent,
+        platform: '',
+        maxTouchPoints: 5,
+      },
+      expected: false,
+    },
+    {
       name: 'Macintosh UA with an explicit Linux platform',
       nav: LINUX_WITH_MAC_UA,
       expected: false,

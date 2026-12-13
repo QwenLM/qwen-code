@@ -2550,7 +2550,7 @@ export const ZH: Messages = {
         'localFiles.blocker.mobileUnsupported':
           '当前移动浏览器无法挂载本地目录。请在桌面电脑上使用 Chrome 或 Edge 打开 Web Shell。',
         'localFiles.blocker.mobileInsecureContext':
-          '当前页面不是安全上下文，浏览器不会授予本地文件访问权。请在 Android 上使用 Chrome 132+ 通过 https 打开 Web Shell，或在桌面电脑上使用 Chrome 或 Edge。',
+          '当前页面不是安全上下文，浏览器不会授予本地文件访问权。请在 Android 上使用 Chrome 132+ 通过 https 打开 Web Shell，或在桌面电脑上使用 Chrome 或 Edge（iOS 浏览器不支持目录访问）。',
       } satisfies Messages)),
   'localFiles.blocker.workspaceIneligible':
     '该会话的工作区不能托管本地目录（不受信任或 live 工作区）。请改用受信任的普通工作区中的会话。',

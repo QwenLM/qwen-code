@@ -10,7 +10,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as relayClient from '../desktop-relay/desktop-relay-client';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, WEB_SHELL_LANGUAGES } from '../i18n';
 import type { WebShellLanguage } from '../i18n';
 import {
   DesktopRelayControl,
@@ -581,3 +581,22 @@ it('keeps insecure-context guidance actionable on a mac without probing on non-m
     }
   }
 });
+
+it.each(WEB_SHELL_LANGUAGES)(
+  'renders localized unsupported-platform copy without install steps in %s',
+  (language) => {
+    const enBlocker =
+      'The desktop relay only runs on a macOS desktop. Use a Mac to connect this computer.';
+    mount({ phase: 'unavailable', blocker: 'unsupported-platform' }, language);
+    const rendered = text();
+    expect(rendered).toContain('macOS');
+    expect(rendered).toContain('Mac');
+    expect(rendered).not.toContain('npx');
+    expect(rendered).not.toContain('SSH');
+    if (language === 'en') {
+      expect(rendered).toContain(enBlocker);
+    } else {
+      expect(rendered).not.toContain(enBlocker);
+    }
+  },
+);

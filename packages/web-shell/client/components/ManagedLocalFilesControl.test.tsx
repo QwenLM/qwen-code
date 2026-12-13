@@ -101,6 +101,14 @@ describe('ManagedLocalFilesControl', () => {
     expect(trigger.getAttribute('title')).toBe(
       'localFiles.trigger — localFiles.status.idle',
     );
+    // Flip navigator before opening the popover so the late-mounted panel only
+    // sees mobile=true if ManagedLocalFilesControl forwarded its snapshot.
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130',
+      platform: 'Linux x86_64',
+      maxTouchPoints: 0,
+    });
     fireEvent.click(trigger);
     expect(
       screen.getByText('localFiles.blocker.mobileUnsupported'),

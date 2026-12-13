@@ -716,6 +716,7 @@ describe('LocalFilesPanel mobile platform copy', () => {
       expect(text()).toContain('not a secure context');
       expect(text()).toContain('https');
       expect(text()).toContain('Chrome 132+ on Android');
+      expect(text()).toContain('iOS');
       expect(text()).toContain('Unavailable here');
       expect(text()).not.toContain('in a supported browser');
       expect(text()).not.toContain('SSH');
@@ -746,6 +747,7 @@ describe('LocalFilesPanel mobile platform copy', () => {
       }
       expect(guidance).toContain('Chrome 132+');
       expect(guidance).toContain('Android');
+      expect(guidance).toContain('iOS');
       mountWith(
         status,
         {

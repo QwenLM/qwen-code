@@ -141,8 +141,8 @@ secure origin. The insecure-origin exception exists because
 `window.showDirectoryPicker` is `[SecureContext]`-only: on the plain-http LAN
 origin the QR pairing flow uses, the picker is absent because of the deployment
 rather than the browser, and `detectLocalFilesCapability()` deliberately
-diagnoses the origin before the browser for that reason. Withholding the entry
-there would hide the panel's actionable HTTPS remedy (§4.5) and regress a
+diagnoses the origin before the browser for that reason. Withholding the entry there would hide the panel's HTTPS recovery guidance
+(§4.5 — text-only guidance with no SSH copy button on mobile) and regress a
 recovery path the base rendered. `=== false` rather than `!window.isSecureContext`
 keeps callers that never set the flag (jsdom, SSR) on the secure-origin
 behaviour. Non-Chromium desktop browsers are untouched by either exception.
@@ -190,11 +190,13 @@ tailored copy rather than unactionable desktop advice:
 - `insecure-context`: render `localFiles.blocker.mobileInsecureContext` ("This
   page is not a secure context, so the browser will not grant local file access.
   Open Web Shell over https in Chrome 132+ on Android, or use Chrome or Edge on
-  desktop."), keep the **Unavailable here** status/tooltip, and suppress the
-  SSH-tunnel copy button (not actionable on a phone). Naming Chrome 132+ on
-  Android explicitly avoids sending iOS or pre-132 Android users to a dead-end
-  HTTPS retry, while preserving the working HTTPS path for Android Chrome 132+
-  and never referencing a hidden SSH button.
+  desktop (iOS browsers do not support directory access)."), keep the
+  **Unavailable here** status/tooltip, and suppress the SSH-tunnel copy button
+  (not actionable on a phone). Naming Chrome 132+ on Android and stating
+  explicitly that iOS browsers do not support directory access avoids sending
+  iOS or pre-132 Android users to a dead-end HTTPS retry, while preserving the
+  working HTTPS path for Android Chrome 132+ and never referencing a hidden SSH
+  button.
 
 Other blockers (`unsupported-daemon`, `workspace-ineligible`,
 `workspace-resolving`, and `cross-origin-frame`) keep their existing copy and
@@ -221,18 +223,23 @@ render-time reads.
 - `packages/web-shell/client/components/LocalFilesPanel.tsx`
 - `packages/web-shell/client/i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`,
   `i18n-ru-part3.ts`, `i18n/ar-interactive.ts`
-- Tests: `App.custom-sidebar.test.tsx`, `main.test.tsx`, and
-  `scripts/ts-file-size-ratchet.json` (lowered measured ceiling),
+- Tests: `App.custom-sidebar.test.tsx`, `main.test.tsx`,
+  `build-artifact.test.ts` (added in §17 to gate the transcript-bundle prune),
   `WebShellSidebar.local-files-footer.test.tsx`,
   `DesktopRelayPanel.test.tsx`, `LocalFilesControl.test.tsx`,
-  `LocalFilesPanel.test.tsx`, `ManagedLocalFilesControl.test.tsx`
+  `LocalFilesPanel.test.tsx`, `ManagedLocalFilesControl.test.tsx` (earlier
+  rounds also lowered `scripts/ts-file-size-ratchet.json` for
+  `WebShellSidebar.tsx`; after main's `#20227` shrank the file to 11,305 lines,
+  §18 restored `scripts/ts-file-size-ratchet.json` to main so this PR no longer
+  touches the shared ratchet file)
 
-Two unchanged suites are also affected and are counted in §11/§12/§14/§15: the
+Two unchanged suites are also affected and are counted in §11/§12/§14–§18: the
 `i18n.test.ts` locale-parity suite (the new `localFiles.blocker.mobileUnsupported`
 and `localFiles.blocker.mobileInsecureContext` keys must exist in all five
 shipped languages) and the independent `local-files/capabilities.test.ts`
-picker-capability suite. Together with the eight changed test files listed above
-they form the ten affected suites.
+picker-capability suite. Together with the nine changed test files listed above
+they form the eleven affected suites (ten before §17 added
+`build-artifact.test.ts`).
 
 ## 6. Verification
 
@@ -678,3 +685,95 @@ R1-1 / R6-1's disclosed anonymous-ARM conservative boundary is unchanged. The
 review bot ruled those two threads fixed on the documented §10 boundary; that is
 the bot's ruling, not a maintainer approval, and the human approval gate is
 still outstanding.
+
+## 18. Follow-up: reconcile with `#20227` sidebar-core, close iOS copy wording (verify Finding 2) and review-deferred coverage gaps
+
+The PR branch was updated to `origin/main` `99c39a4a6d0d` via clean fast-forward
+merges (`b6b3f034b4e8` and `50145d8f4662`, both empty `--remerge-diff`),
+bringing in `#20227` (`sidebar-core` shared sidebar components) and `#20196` /
+`#19943`.
+
+- **Sidebar ratchet restoration**: `#20227` shrank `WebShellSidebar.tsx` to
+  11,305 lines (819 below main's 12,124 ceiling), and this PR is net -18 lines
+  on that file (`+9 / -27`). `scripts/ts-file-size-ratchet.json` was therefore
+  restored to match `99c39a4a6d0d` so this PR no longer touches the shared
+  ratchet file; `node scripts/ts-file-size-ratchet.mjs` passes.
+- **`#20227` footer/parity check**: `ManagedStandaloneSidebar.tsx` does not
+  render `localFiles` or `desktopRelay`, `WebShellSidebar.tsx` retains the
+  `resolveDefaultFooterItems` wiring unchanged, and the three new sidebar-core
+  footer/parity suites (`SidebarFooter.test.tsx`, `parity.test.tsx`,
+  `ManagedStandaloneSidebar.test.tsx`) pass **28/28**.
+- **Verify round 16 Finding 2 (Suggestion) — iOS wording on mobile
+  `insecure-context`**: all five shipped locales (`i18n.tsx`, `i18n-zh-cn.ts`,
+  `i18n-zh-tw.ts`, `i18n-ru-part3.ts`, `i18n/ar-interactive.ts`) now state
+  explicitly that iOS browsers do not support directory access alongside the
+  Chrome 132+ on Android and desktop Chrome/Edge guidance. Red-first in
+  `LocalFilesPanel.test.tsx` (7/7 targeted failures → 77/77 green). Because EN
+  and zh-CN remain wrapped in `import.meta.env.MODE === 'transcript'`, this adds
+  **0 bytes** to the exported document renderer (measured **2,197,132 bytes**
+  both before and after the wording change, 670 below the 2,197,802 ceiling;
+  build exits 0 with the >2,196,802 warning).
+- **Review round 9 deferred items closed in this PR**:
+  - `platform.test.ts` adds three isolated decisive fixtures (`UA-only iPhone
+with blank platform → true`, `UA-only Android with blank platform → true`,
+    `Non-Macintosh UA with blank platform and multi-touch → false`), closing the
+    two previously untested mobile-classifier conjuncts.
+  - `DesktopRelayPanel.test.tsx` adds a five-locale `it.each(WEB_SHELL_LANGUAGES)`
+    test pinning localized `desktopRelay.blocker.unsupportedPlatform` rendering
+    (confirming non-EN locales never fall back to the English blocker sentence).
+  - `LocalFilesControl.test.tsx` and `ManagedLocalFilesControl.test.tsx` now
+    flip `navigator` to desktop Linux after mount and before opening the popover,
+    proving both containers forward their memoized `mobile={mobile}` snapshot to
+    the late-mounted `LocalFilesPanel`.
+  - §4.2 clarifies that the mobile `insecure-context` panel renders text-only
+    HTTPS recovery guidance (no SSH button), §5 lists all eleven affected suites
+    including `build-artifact.test.ts` and notes the restored ratchet file, and
+    the PR description Risk section removes the stale `12105` pin claim (verify
+    round 16 Corrections).
+
+Mutation verification for this round's additions: **10/10 killed, 0 survived** —
+the five previously surviving review-deferred mutants (`D1` drop iOS UA regex,
+`D2` drop Android UA regex, `D3` drop Mac UA conjunct, `D4` drop
+`LocalFilesControl` `mobile={mobile}`, `D5` drop `ManagedLocalFilesControl`
+`mobile={mobile}`) were measured **5/5 SURVIVED** before the new tests and **5/5
+KILLED** after; EN/zh-CN iOS copy reverts (`D6`/`D7`) and `DesktopRelayControl`
+zh-CN fallback to EN (`D8`, after tightening the assertion from whole-panel
+inequality to blocker-sentence absence) were **3/3 KILLED**; EN and zh-CN
+build-level transcript-prune removals (`M13`/`M14`) were **2/2 KILLED** (with
+`distHits=2` before failing, and 0 hits after restoring and rebuilding).
+
+Verification at this head: all **11 affected suites pass 497/497** (platform 55,
+i18n 137, main 31, App.custom-sidebar 18, DesktopRelayPanel 32,
+LocalFilesControl 61, LocalFilesPanel 77, ManagedLocalFilesControl 9,
+WebShellSidebar.local-files-footer 20, local-files capabilities 6,
+build-artifact 51), reproducible from `packages/web-shell` via:
+
+```bash
+npx vitest run client/utils/platform.test.ts client/i18n.test.ts \
+  client/main.test.tsx client/App.custom-sidebar.test.tsx \
+  client/components/DesktopRelayPanel.test.tsx \
+  client/components/LocalFilesControl.test.tsx \
+  client/components/LocalFilesPanel.test.tsx \
+  client/components/ManagedLocalFilesControl.test.tsx \
+  client/components/sidebar/WebShellSidebar.local-files-footer.test.tsx \
+  client/local-files/capabilities.test.ts client/build-artifact.test.ts
+```
+
+Full workspace `npm run build` (`0`) and `npm run typecheck` (`0`); ESLint /
+Oxlint (23 files, 0/0); Prettier clean; `ts-file-size-ratchet` passes;
+`check-test-file-size` **0 RED** (same single non-blocking advisory on
+`App.custom-sidebar.test.tsx`).
+
+Real-browser A/B against the new merge-base `99c39a4a6d0d` (which includes
+`#20227`) passes zero failures on both engines: real Chromium **46 observations
+/ 406 checks** and container `hooks19964-wk:r6` real Playwright WebKit **32
+observations / 294 checks**, both on the exact `packages/web-shell` code diff
+sha256 `348bfae25f1b2bebda623971934f98c7d9b9f205c42643e18872080263bf6762` carried
+by the commit (only this design record was appended after the browser runs). Both
+engines verify the standalone default-footer plain-HTTP mobile cells render
+"…Open Web Shell over https in Chrome 132+ on Android, or use Chrome or Edge on
+desktop (iOS browsers do not support directory access)." with 0 SSH buttons and
+tooltip `Local files — Unavailable here`. Physical iOS/iPadOS/macOS/Windows/Android
+checks remain manual, and Linux Playwright WebKit is not iOS Safari. R1-1 / R6-1's
+disclosed anonymous-ARM conservative boundary (§10) remains unchanged and open
+for human maintainer sign-off.
