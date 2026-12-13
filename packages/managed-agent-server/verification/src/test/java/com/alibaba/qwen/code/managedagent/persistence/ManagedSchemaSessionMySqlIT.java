@@ -9,12 +9,17 @@ import org.junit.jupiter.api.Test;
 import javax.sql.DataSource;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class ManagedSchemaSessionMySqlIT extends ManagedSchemaSessionStoreTest {
     private IsolatedManagedSchemaMySqlTestDatabase database;
@@ -73,6 +78,50 @@ public class ManagedSchemaSessionMySqlIT extends ManagedSchemaSessionStoreTest {
         assertThat(recent.items().getFirst().itemId()).isEqualTo("item");
         assertThat(recent.hasMore()).isFalse();
         assertThat(recent.nextCursor()).isNull();
+    }
+
+    @Test
+    void retirementDeletionWaitsForEventStreamLockAndRetiredMaterializationSkips() throws Exception {
+        var session =
+                jdbc.queryForMap(
+                        "SELECT tenant_id, session_id FROM ma_session WHERE session_kind = 'PUBLIC'");
+        String tenant = (String) session.get("tenant_id");
+        String id = (String) session.get("session_id");
+        tx.executeWithoutResult(status -> {
+            store.appendPublicEventIfAbsent(tenant, id, "turn", "item.output_text.delta",
+                    Map.of("itemId", "item-retire", "text", "before-retire"), false,
+                    UUID.randomUUID().toString());
+            store.materializeNextBatch(tenant, id, 100);
+            store.appendPublicEventIfAbsent(tenant, id, "turn", "item.output_text.delta",
+                    Map.of("itemId", "item-late", "text", "after-retire"), false,
+                    UUID.randomUUID().toString());
+            jdbc.update("UPDATE ma_session SET status = 'DELETED', retired_at = " + ManagedSchemaTime.SQL_NOW
+                    + " WHERE tenant_id = ? AND session_id = ?", tenant, id);
+        });
+        try (Connection blocker = database.source().getConnection();
+                var executor = Executors.newSingleThreadExecutor()) {
+            blocker.setAutoCommit(false);
+            try (var lockStream = blocker.prepareStatement(
+                    "SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                            + " AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE")) {
+                lockStream.setString(1, tenant);
+                lockStream.setString(2, id);
+                lockStream.executeQuery();
+            }
+            var deletion = executor.submit(() -> tx.execute(
+                    status -> ManagedSessionRetirementStore.deleteOwnerBatch(jdbc, tenant, id, 16)));
+            assertThatThrownBy(() -> deletion.get(500, TimeUnit.MILLISECONDS))
+                    .as("deleteOwnerBatch waits for an in-flight materialization holding ma_event_stream")
+                    .isInstanceOf(TimeoutException.class);
+            blocker.rollback();
+            assertThat(deletion.get(10, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_message WHERE tenant_id = ? AND session_id = ?",
+                Integer.class, tenant, id)).isZero();
+        var late = tx.execute(status -> store.materializeNextBatch(tenant, id, 100));
+        assertThat(late.advanced()).isFalse();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_message WHERE tenant_id = ? AND session_id = ?",
+                Integer.class, tenant, id)).isZero();
     }
 
     private static String bodyResourceId(String resourceRef) {

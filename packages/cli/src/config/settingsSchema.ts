@@ -8,6 +8,11 @@ import {
   DEFAULT_WORKTREE_ROOT,
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import { AGENT_LOOP_EXPERIMENTAL_SETTINGS } from './settings-schema-agent-loop.js';
+import {
+  DISABLE_ALL_HOOKS_SETTING,
+  DISABLED_HOOKS_SETTING,
+} from './hook-settings.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -18,35 +23,33 @@ import type {
   ModelProvidersConfig,
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from '@qwen-code/qwen-code-core/config/clearContextDefaults.js';
 import {
-  ApprovalMode,
-  DEFAULT_MAX_SUBAGENT_DEPTH,
-  GOAL_MAX_ACTIVE_MINUTES_CAP,
-  GOAL_MAX_TURNS_CAP,
-  DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
-  DEFAULT_WEB_SEARCH_TIMEOUT_MS,
-  MAX_WEB_SEARCH_MAX_PER_SESSION,
-  MAX_WEB_SEARCH_TIMEOUT_MS,
-  DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
-  DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES,
-  DEFAULT_STOP_HOOK_BLOCK_CAP,
   DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
-  DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
-  OutputFormat,
-  REASONING_EFFORT_TIERS,
-  SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
-} from '@qwen-code/qwen-code-core';
-import type { CustomTheme } from '../ui/themes/theme.js';
+} from '@qwen-code/qwen-code-core/config/config-constants.js';
+import {
+  GOAL_MAX_ACTIVE_MINUTES_CAP,
+  GOAL_MAX_TURNS_CAP,
+} from '@qwen-code/qwen-code-core/config/goal-limits.js';
+import { DEFAULT_MAX_SUBAGENT_DEPTH } from '@qwen-code/qwen-code-core/config/subagent-limits.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { DEFAULT_STOP_HOOK_BLOCK_CAP } from '@qwen-code/qwen-code-core/hooks/stopHookCap.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import * as telemetryLimits from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import * as webSearchLimits from '@qwen-code/qwen-code-core/tools/web-search-constants.js';
+import { DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES } from '@qwen-code/qwen-code-core/utils/qwenIgnoreParser.js';
+import type { CustomTheme } from './custom-theme.js';
 import type { ModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { getLanguageSettingsOptions } from '../i18n/languages.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
-
-export const DEFAULT_OPENAI_LOG_RETENTION_DAYS = 7;
+import { DEFAULT_OPENAI_LOG_RETENTION_DAYS } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
+export { DEFAULT_OPENAI_LOG_RETENTION_DAYS };
 
 export type SettingsType =
   | 'boolean'
@@ -194,6 +197,10 @@ export type CustomAsciiArtSetting =
   | AsciiArtSource
   | { small?: AsciiArtSource; large?: AsciiArtSource };
 
+function hookStringProperty(description: string) {
+  return { type: 'string', description } satisfies SettingItemDefinition;
+}
+
 /**
  * Common items schema for hook definitions.
  * Used by all hook event types in the hooks configuration.
@@ -229,11 +236,9 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             enum: ['command', 'http', 'prompt'],
             required: true,
           },
-          command: {
-            type: 'string',
-            description:
-              'The command to execute when the hook is triggered. Required for "command" type. With "args", the executable to run.',
-          },
+          command: hookStringProperty(
+            'The command to execute when the hook is triggered. Required for "command" type. With "args", the executable to run.',
+          ),
           args: {
             type: 'array',
             description:
@@ -245,11 +250,9 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             description:
               'The URL to send the POST request to. Required for "http" type.',
           },
-          prompt: {
-            type: 'string',
-            description:
-              'The prompt to send to the model. Required for "prompt" type.',
-          },
+          prompt: hookStringProperty(
+            'The prompt to send to the model. Required for "prompt" type.',
+          ),
           model: {
             type: 'string',
             description: 'The optional model to use for a "prompt" hook.',
@@ -266,14 +269,12 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
               'List of environment variables allowed for interpolation in headers and URL.',
             items: { type: 'string' },
           },
-          name: {
-            type: 'string',
-            description: 'An optional name for the hook.',
-          },
+          name: hookStringProperty('An optional name for the hook.'),
           description: {
             type: 'string',
             description: 'An optional description of what the hook does.',
           },
+          enabled: { type: 'boolean' },
           timeout: {
             type: 'number',
             description:
@@ -310,6 +311,9 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
               'For synchronous command and HTTP hooks, "block" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default "continue" behavior.',
             enum: ['continue', 'block'],
           },
+          if: hookStringProperty(
+            'A permission rule such as "Bash(git *)" or "Edit(src/**)", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with "if" never runs.',
+          ),
         },
       },
     },
@@ -389,7 +393,7 @@ const SETTINGS_SCHEMA = {
         label: 'Max Sessions',
         category: 'Advanced',
         requiresRestart: true,
-        default: 32,
+        default: 128,
         minimum: 0,
         description:
           'Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.',
@@ -1647,7 +1651,8 @@ const SETTINGS_SCHEMA = {
         category: 'IDE',
         requiresRestart: true,
         default: false,
-        description: 'Enable IDE integration mode',
+        description:
+          'Enable IDE integration mode. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored with a warning.',
         showInDialog: true,
       },
       hasSeenNudge: {
@@ -1661,7 +1666,6 @@ const SETTINGS_SCHEMA = {
       },
     },
   },
-
   privacy: {
     type: 'object',
     label: 'Privacy',
@@ -1711,8 +1715,8 @@ const SETTINGS_SCHEMA = {
             'Maximum JavaScript string length for each sensitive native OTel span attribute content payload. Default: 1048576 (1 MiB). Maximum: 104857600 (100 MiB). Set lower if your collector or backend rejects large span attributes.',
           type: 'integer',
           minimum: 1,
-          maximum: SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
-          default: DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
+          maximum: telemetryLimits.SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
+          default: telemetryLimits.DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
         },
         resourceAttributes: {
           description:
@@ -3272,8 +3276,8 @@ const SETTINGS_SCHEMA = {
             requiresRestart: true,
             default: undefined as number | undefined,
             minimum: 1,
-            maximum: MAX_WEB_SEARCH_TIMEOUT_MS,
-            description: `Total time budget for one web_search call, in milliseconds (default ${DEFAULT_WEB_SEARCH_TIMEOUT_MS}, max ${MAX_WEB_SEARCH_TIMEOUT_MS}; other values fall back to the default). The search agent runs several queries and may open result pages; a search that exceeds the budget returns whatever arrived as a partial result once at least one search call has completed — if the budget expires before the first search call finishes, the tool reports a timeout error instead, because narration with no executed search is not auditable evidence. A per-tool execution cap (QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS) below this budget fires first and discards the partial result; keep it above timeoutMs. Env override: WEB_SEARCH_TIMEOUT_MS.`,
+            maximum: webSearchLimits.MAX_WEB_SEARCH_TIMEOUT_MS,
+            description: `Total time budget for one web_search call, in milliseconds (default ${webSearchLimits.DEFAULT_WEB_SEARCH_TIMEOUT_MS}, max ${webSearchLimits.MAX_WEB_SEARCH_TIMEOUT_MS}; other values fall back to the default). The search agent runs several queries and may open result pages; a search that exceeds the budget returns whatever arrived as a partial result once at least one search call has completed — if the budget expires before the first search call finishes, the tool reports a timeout error instead, because narration with no executed search is not auditable evidence. A per-tool execution cap (QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS) below this budget fires first and discards the partial result; keep it above timeoutMs. Env override: WEB_SEARCH_TIMEOUT_MS.`,
             showInDialog: true,
           },
           maxPerSession: {
@@ -3283,8 +3287,8 @@ const SETTINGS_SCHEMA = {
             requiresRestart: true,
             default: undefined as number | undefined,
             minimum: 1,
-            maximum: MAX_WEB_SEARCH_MAX_PER_SESSION,
-            description: `Maximum web_search calls in one session (default ${DEFAULT_WEB_SEARCH_MAX_PER_SESSION}, max ${MAX_WEB_SEARCH_MAX_PER_SESSION}; other values fall back to the default). The count is shared with subagents and resets when the session changes (/clear, /resume, branching). Once it is reached, further searches are skipped and the model is told to continue with what it has gathered. Env override: WEB_SEARCH_MAX_PER_SESSION.`,
+            maximum: webSearchLimits.MAX_WEB_SEARCH_MAX_PER_SESSION,
+            description: `Maximum web_search calls in one session (default ${webSearchLimits.DEFAULT_WEB_SEARCH_MAX_PER_SESSION}, max ${webSearchLimits.MAX_WEB_SEARCH_MAX_PER_SESSION}; other values fall back to the default). The count is shared with subagents and resets when the session changes (/clear, /resume, branching). Once it is reached, further searches are skipped and the model is told to continue with what it has gathered. Env override: WEB_SEARCH_MAX_PER_SESSION.`,
             showInDialog: true,
           },
           allowedHosts: {
@@ -4250,16 +4254,7 @@ const SETTINGS_SCHEMA = {
     },
   },
 
-  disableAllHooks: {
-    type: 'boolean',
-    label: 'Disable All Hooks',
-    category: 'Advanced',
-    requiresRestart: true, // Future enhancement: consider supporting mid-session toggle for better UX
-    default: false,
-    description:
-      'Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled).',
-    showInDialog: false,
-  },
+  disableAllHooks: DISABLE_ALL_HOOKS_SETTING,
 
   enableDelegatedPromptHooks: {
     type: 'boolean',
@@ -4300,6 +4295,7 @@ const SETTINGS_SCHEMA = {
       'Hook event configurations for extending CLI behavior at various lifecycle points.',
     showInDialog: false,
     properties: {
+      disabled: DISABLED_HOOKS_SETTING,
       UserPromptSubmit: {
         type: 'array',
         label: 'Before Agent Hooks',
@@ -4740,28 +4736,7 @@ const SETTINGS_SCHEMA = {
           'Enable agent team collaboration tools (experimental). When enabled, the model can create agent teams and coordinate work using team_create, team_delete, send_message, task_create, task_update, and task_list tools. Can also be enabled via QWEN_CODE_ENABLE_AGENT_TEAM=1 environment variable.',
         showInDialog: true,
       },
-      unifiedAgentLoop: {
-        type: 'boolean',
-        label: 'Unified Agent Loop',
-        category: 'Experimental',
-        requiresRestart: true,
-        default: undefined as boolean | undefined,
-        unsetToggleValue: true,
-        description:
-          'Run sessions on the shared agent loop. When unset, each surface uses its own default: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents run on the shared loop, while the Hosted Harness keeps its own loop (experimental there). `true` runs all of them on the shared loop (the Hosted Harness runs its model rounds on it while keeping its journaled tool dispatch), and `false` keeps all of them, headless, ACP sessions, both TUIs and subagents included, on their own loop. The QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP environment variable overrides this setting per surface: `1` enables every surface, `0` disables every surface, and a comma-separated list such as `headless,acp=0` forces individual surfaces (headless, acp, ink, opentui, agent-core, speculation, hosted). A bare `1`/`0` is only recognized as the whole value, not inside a list; surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.',
-        showInDialog: true,
-      },
-      eventBusAgentLoop: {
-        type: 'boolean',
-        label: 'Event-Bus Agent Loop',
-        category: 'Experimental',
-        requiresRestart: true,
-        default: undefined as boolean | undefined,
-        unsetToggleValue: true,
-        description:
-          'Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless and ACP sessions, the Ink TUI and subagents run on the kernel, and the other surfaces on the shared loop use its procedural path. `true` selects the kernel, and `false` selects the procedural path, including for those four. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.',
-        showInDialog: true,
-      },
+      ...AGENT_LOOP_EXPERIMENTAL_SETTINGS,
       modelAvailabilityTracking: {
         type: 'boolean',
         label: 'Model Availability Tracking',

@@ -100,6 +100,12 @@ export class HostedHarnessInstance {
     next();
   };
 
+  // The health reporter reads this after every poll; the counters scan every
+  // resident Session's events, and they decide nothing while accepting.
+  state(): 'ACCEPTING' | 'QUIESCING' | 'DRAINED' {
+    return this.accepting ? 'ACCEPTING' : this.snapshot().state;
+  }
+
   snapshot() {
     const counters = { ...this.counters(), inFlightMutations: this.operations };
     const state: 'ACCEPTING' | 'QUIESCING' | 'DRAINED' = this.accepting

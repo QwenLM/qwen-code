@@ -49,11 +49,11 @@ final class AgentSessionPolicies {
 
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
-    private final AgentStoreRows storeRows;
-    private final WorktreeFiles worktreeFiles;
+    final AgentStoreRows storeRows;
+    final WorktreeFiles worktreeFiles;
     private final HarnessRules harnessRules;
     private final JdbcManagedExtensionRecordStore configRecords;
-    private final JdbcTemplate jdbc;
+    final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final String approvalMode;
@@ -460,7 +460,8 @@ final class AgentSessionPolicies {
     // matching the recovery scan's own population.
     boolean hasOpenExecutionOperation(String tenantId,
             String sessionId) {
-        if (ManagedConfigStore.blocked(jdbc, tenantId, sessionId)) {
+        if (ManagedConfigStore.blocked(jdbc, tenantId, sessionId)
+                || UserShellAdmission.hasUserShellHold(jdbc, tenantId, sessionId, "")) {
             return true;
         }
         Integer operations = jdbc.queryForObject("SELECT COUNT(*) FROM"
@@ -674,7 +675,7 @@ final class AgentSessionPolicies {
         if (changed != 1) {
             throw new ManagedAgentException(409, "approval_selection_conflict", "The approval revision changed");
         }
-        AgentActionParking.unparkForApprovalChange(jdbc, tenantId, sessionId, now);
+        AgentActionParking.unparkForApprovalChange(jdbc, tenantId, sessionId, now, storeRows.actionParkingMetrics());
         ManagedModelDiagnosticProjection.invalidateModelContext(jdbc, tenantId, sessionId);
         Map<String, Object> result = new LinkedHashMap<>(Map.of("mode", mode, "revision", revision, "planMode", planMode));
         if (rules != null) {

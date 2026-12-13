@@ -16,7 +16,12 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -48,7 +53,7 @@ class HarnessCoordinatorEventIngestTest {
     @Test
     void handsAFreshSubmissionToTheHarnessWithoutOpeningAStream() {
         when(harness.supportsEventIngest()).thenReturn(true);
-        when(harness.submit("tenant", "session", "prompt", INPUT, DIGEST, "turn")).thenReturn(new Admission(4, "epoch-1"));
+        when(ingestSubmit()).thenReturn(new Admission(4, "epoch-1"));
         when(store.recordAdmissionHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq(4L), eq("harness:boot-1"), any(Duration.class))).thenReturn(true);
 
@@ -66,7 +71,7 @@ class HarnessCoordinatorEventIngestTest {
     void cancelsAndHandsOffATurnCancelledBeforeAdmissionThroughThePullHolder() {
         when(harness.supportsEventIngest()).thenReturn(true);
         when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot-1");
-        when(harness.submit("tenant", "session", "prompt", INPUT, DIGEST, "turn")).thenReturn(new Admission(4, "epoch-1"));
+        when(ingestSubmit()).thenReturn(new Admission(4, "epoch-1"));
         when(store.findTurn("tenant", "session", "turn"))
                 .thenReturn(Optional.of(claimed), Optional.of(turn("CANCELLING", "epoch-1", 4L)));
         when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
@@ -79,7 +84,8 @@ class HarnessCoordinatorEventIngestTest {
         verify(harness).cancel("tenant", "session");
         verify(store).recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq("harness:boot-1"), eq(Duration.ofSeconds(60)));
-        verify(harness).pushEvents("tenant", "session", "turn", "prompt", "epoch-1", 4);
+        verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"), eq("epoch-1"),
+                eq(4L), anyLong());
         verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
 
@@ -87,7 +93,7 @@ class HarnessCoordinatorEventIngestTest {
     void neverFallsBackToStreamWhenIngestIsSupportedWithoutAPullHolder() {
         when(harness.supportsEventIngest()).thenReturn(true);
         when(harness.pullHolderBoot("tenant", "session")).thenReturn(null);
-        when(harness.submit("tenant", "session", "prompt", INPUT, DIGEST, "turn")).thenReturn(new Admission(4, "epoch-1"));
+        when(ingestSubmit()).thenReturn(new Admission(4, "epoch-1"));
         when(store.findTurn("tenant", "session", "turn"))
                 .thenReturn(Optional.of(claimed), Optional.of(turn("CANCELLING", "epoch-1", 4L)));
 
@@ -110,14 +116,52 @@ class HarnessCoordinatorEventIngestTest {
         verify(store).recordAdmission(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"), eq(4L));
         verify(store, never()).recordAdmissionHandOff(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyString(), any(Duration.class));
-        verify(harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString());
+        verify(harness, never()).submit(anyString(), anyString(), anyString(), any(), anyString(), anyString(),
+                any(BooleanSupplier.class));
         verify(harness).stream("tenant", "session", 4, "epoch-1");
     }
 
+    @Test
+    void keepsTheSubmissionLeasedOnlyWhileTheTurnLeaseHolds() {
+        var properties = new ManagedAgentProperties();
+        properties.getDispatch().setLeaseRenewInterval(Duration.ofMillis(10));
+        AtomicBoolean renews = new AtomicBoolean(true);
+        when(store.renewTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
+                .thenAnswer(invocation -> renews.get());
+        when(harness.supportsEventIngest()).thenReturn(true);
+        List<Boolean> leased = new CopyOnWriteArrayList<>();
+        when(ingestSubmit()).thenAnswer(invocation -> {
+            BooleanSupplier lease = invocation.getArgument(6);
+            leased.add(lease.getAsBoolean());
+            renews.set(false);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (lease.getAsBoolean() && System.nanoTime() < until) {
+                Thread.sleep(5);
+            }
+            leased.add(lease.getAsBoolean());
+            return new Admission(4, "epoch-1");
+        });
+
+        dispatch(properties);
+
+        assertThat(leased).containsExactly(true, false);
+        verify(store, never()).recordAdmissionHandOff(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyString(), any(Duration.class));
+    }
+
+    private Admission ingestSubmit() {
+        return harness.submit(eq("tenant"), eq("session"), eq("prompt"), eq(INPUT), eq(DIGEST), eq("turn"),
+                any(BooleanSupplier.class));
+    }
+
     private void dispatch() {
+        dispatch(new ManagedAgentProperties());
+    }
+
+    private void dispatch(ManagedAgentProperties properties) {
         HarnessCoordinator coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
                 mock(RuntimeWarmer.class), CoordinatorTestSupport.directExecutor(), Clock.systemUTC(),
-                new ManagedAgentProperties());
+                properties);
         try {
             coordinator.dispatch("tenant", "session", "turn");
         } finally {

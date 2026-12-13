@@ -73,6 +73,7 @@ import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.camel;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -780,10 +781,21 @@ class HostedSessionRelayFaultGatesIT {
         long mark = harnessLogMark();
         refuse(name, "INSERT", "NEW.session_id = '" + alice
                 + "' AND NEW.domain = 'session_command'");
+        // The Harness can report its local block before SIGKILL. Once Java
+        // accepts that marker, its read-only park intentionally skips takeover.
+        // Hold the marker at the wire so this case cuts before that acknowledgement.
+        String park = "outbound-recovery-block";
+        storeProxy.arm(HostedSessionRelayForwardingProxy.Rule.swallow(
+                (method, path, body) -> "POST".equals(method)
+                        && path.endsWith("/sessions/" + alice + "/events:ingest")
+                        && body.contains("\"end\":\"recovery_blocked\""), park));
         openSend();
         awaitRefusals(name);
         awaitHarnessLog(mark, "is recovery blocked: "
                 + "ManagedSessionAppendUnsettledError");
+        waiting().atMost(Duration.ofSeconds(30))
+                .pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
+                        assertThat(countOps(storeProxy, "swallowing " + park)).isEqualTo(1));
         String turn = onlyTurn(alice);
         // Unsettled, not answered: no entry, no ledger row, no answer, and
         // the Turn stays open rather than settling over its call.
@@ -791,8 +803,10 @@ class HostedSessionRelayFaultGatesIT {
         assertThat(deliveryRows()).isZero();
         assertThat(sendAnswers(alice)).isEmpty();
         assertThat(turnStatus(alice, turn)).isEqualTo("RUNNING");
-        dropRefusals();
-        restartHarness(alice);
+        restartHarness(alice, () -> {
+            dropRefusals();
+            storeProxy.release(park);
+        });
         awaitTurnStatus(alice, turn, "COMPLETED");
         assertThat(sendAnswers(alice)).containsExactly(
                 "The leader did not take the command before the wait ended;"
@@ -978,6 +992,7 @@ class HostedSessionRelayFaultGatesIT {
         } finally {
             relay.countDown();
         }
+        awaitMsgcMinted(lead, 1);
         releases.get("bob").countDown();
         awaitCommandConsumed(lead, "alice");
         assertSingleCommandChain(lead, "alice");
@@ -1416,12 +1431,34 @@ class HostedSessionRelayFaultGatesIT {
     private long cancelRouteMillis(String session) throws IOException {
         Matcher route = Pattern.compile("route=POST /session/"
                 + Pattern.quote(session) + "/cancel .*durationMs=(\\d+)")
-                .matcher(Files.readString(harnessLog));
+                .matcher("");
         long longest = -1;
-        while (route.find()) {
-            longest = Math.max(longest, Long.parseLong(route.group(1)));
+        for (Path log : harnessRequestLogs()) {
+            route.reset(Files.readString(log));
+            while (route.find()) {
+                longest = Math.max(longest, Long.parseLong(route.group(1)));
+            }
         }
         return longest;
+    }
+
+    /** A routine access log record stays in the daemon log file while that
+     * sink is healthy, and a second daemon instance falls back to a
+     * per-run log, so the record can be in either place — or on stderr. */
+    private List<Path> harnessRequestLogs() throws IOException {
+        List<Path> logs = new ArrayList<>();
+        Path daemon = temporary.resolve("runtime").resolve("debug")
+                .resolve("daemon");
+        if (Files.isDirectory(daemon)) {
+            try (Stream<Path> files = Files.walk(daemon)) {
+                files.filter(Files::isRegularFile)
+                        .filter(path -> path.getFileName().toString()
+                                .equals("daemon.log"))
+                        .forEach(logs::add);
+            }
+        }
+        logs.add(harnessLog);
+        return logs;
     }
 
     private static String eventsPath(String session) {

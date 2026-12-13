@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   activityNeedsAttention,
+  activityRecency,
   activityState,
   clearReadActivitySnapshot,
   DEFAULT_ACTIVITY_PREFERENCES as defaults,
@@ -197,6 +198,58 @@ describe('activity model', () => {
     ).toBe(false);
   });
 
+  it('surfaces unpinned child sessions blocked on approval, input, or turn error while keeping routine children filtered', () => {
+    for (const patch of [
+      { parentSessionId: 'parent', isWaitingForPermission: true },
+      { parentSessionId: 'parent', isWaitingForUserQuestion: true },
+      { parentSessionId: 'parent', hasTurnError: true },
+    ]) {
+      expect(isActivityEligible(entry('blocked-child', patch), defaults)).toBe(
+        true,
+      );
+    }
+
+    // Routine active or unread child sessions still stay out of Activity.
+    expect(
+      isActivityEligible(
+        entry('running-child', {
+          parentSessionId: 'parent',
+          hasActivePrompt: true,
+        }),
+        defaults,
+      ),
+    ).toBe(false);
+    expect(
+      isActivityEligible(
+        entry('unread-child', { parentSessionId: 'parent' }, true),
+        defaults,
+      ),
+    ).toBe(false);
+
+    // Intervention override still respects archive, voice, and scheduled gates.
+    for (const patch of [
+      {
+        parentSessionId: 'parent',
+        isWaitingForPermission: true,
+        isArchived: true,
+      },
+      {
+        parentSessionId: 'parent',
+        isWaitingForUserQuestion: true,
+        sourceType: 'qwen-live',
+      },
+      {
+        parentSessionId: 'parent',
+        hasTurnError: true,
+        sourceType: 'scheduled_task',
+      },
+    ]) {
+      expect(isActivityEligible(entry('gated-child', patch), defaults)).toBe(
+        false,
+      );
+    }
+  });
+
   it('uses seven calendar days only for recent and deduplicates sections', () => {
     const cutoff = new Date(2026, 9, 25).getTime();
     const entries = [
@@ -248,4 +301,21 @@ describe('activity model', () => {
       }).recent.flatMap((group) => group.entries.map((item) => item.key)),
     ).toEqual(['newer', 'older', 'old-unread']);
   });
+});
+
+it('groups a restored session by its turn date rather than maintenance writes', () => {
+  const yesterday = now - 86400000;
+  const restored = entry('restored', {
+    recencyAt: new Date(yesterday).toISOString(),
+    updatedAt: stamp,
+  });
+  expect(activityRecency(restored)).toBe(yesterday);
+  const sections = selectActivitySections(
+    openActivitySnapshot([restored], defaults, now),
+    [restored],
+    defaults,
+  );
+  const expected = new Date(yesterday);
+  expected.setHours(0, 0, 0, 0);
+  expect(sections.recent[0].dayStart).toBe(expected.getTime());
 });

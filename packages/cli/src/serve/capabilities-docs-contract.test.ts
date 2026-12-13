@@ -96,6 +96,10 @@ it('advertises batched workspace live-state snapshots', () => {
   );
 });
 
+it('advertises batched autofix-pr watch listings', () => {
+  expect(getAdvertisedServeFeatures()).toContain('autofix_pr_watches_batch');
+});
+
 it('derives the hosted persona tags from the registry, never a hand list', () => {
   // The Java client hard-refuses a Harness omitting
   // managed_session_journal_delta_v1, so the persona's wire list is

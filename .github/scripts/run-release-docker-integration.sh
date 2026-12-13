@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RELEASE_CONTAINER_OWNER/RUNNER_ENVIRONMENT are injected by the invoking steps' env blocks in release.yml.
 set -euo pipefail
 
 # shellcheck source=.github/scripts/apt-mirror-probe.sh
@@ -162,9 +163,20 @@ if [ "$image_inspect_status" -ne 0 ]; then
   # endpoint; the always-cold builder cache is unchanged here (#16271).
   apply_apt_mirror
   apply_docker_build_network
+  # Reuse the host Linux build + bundle when the checked-out release ref
+  # supports --prebuilt, avoiding a redundant full monorepo install/build
+  # inside Dockerfile's builder stage (~11 minutes on shared ECS hosts).
+  # Older release refs without --prebuilt fall back to the full Docker build.
+  prebuilt_args=()
+  if [ "$(uname -s)" = 'Linux' ] && [ -f scripts/build_sandbox.js ] && grep -q -- "'prebuilt'" scripts/build_sandbox.js; then
+    prebuilt_args=(--prebuilt)
+    echo "sandbox image build: reusing host dist via --prebuilt"
+  else
+    echo "::notice::sandbox image build: --prebuilt unavailable on this ref/host; using the full in-Docker build"
+  fi
   # See e2e.yml: closing the lock descriptors in the child keeps a descendant
   # that outlives this job from holding the lock.
-  if ! npm run build:sandbox -- -s --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-; then
+  if ! npm run build:sandbox -- -s ${prebuilt_args[@]+"${prebuilt_args[@]}"} --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-; then
     echo "::error::sandbox image build failed for ${sandbox_image}; the Docker integration tests did not run"
     exit 1
   fi

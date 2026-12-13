@@ -1,11 +1,22 @@
 .tableShell {
   position: relative;
   --toolbar-height: 38px;
+  --table-row-hover-bg: color-mix(
+    in srgb,
+    var(--agent-blue-400, var(--agent-blue-500)) 8%,
+    var(--card)
+  );
+  --table-selected-border: var(--agent-blue-400, var(--agent-blue-500));
+  --table-detail-bg: color-mix(
+    in srgb,
+    var(--table-section-bg, var(--subtle-bg)) 55%,
+    var(--card)
+  );
   max-width: 100%;
-  margin: 8px 0;
+  margin: 16px 0;
   overflow: visible;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--card);
 }
 
@@ -15,7 +26,7 @@
 }
 
 .fullscreenPlaceholder {
-  margin: 8px 0;
+  margin: 16px 0;
 }
 
 .tableShell.fullscreenTable {
@@ -42,34 +53,34 @@
 
 .densityCompact {
   --table-row-height: 40px;
-  --table-cell-padding: 7px 10px;
+  --table-cell-padding: 6px 10px;
   --table-cell-padding-inline: 10px;
   --table-header-padding: 6px 10px;
-  --table-detail-padding: 4px 8px;
-  --table-detail-gap: 2px;
-  --table-line-height: 1.35;
+  --table-detail-padding: 8px 12px;
+  --table-detail-gap: 4px;
+  --table-line-height: 1.4;
   --table-column-min-width: 72px;
   --table-column-max-width: 240px;
 }
 
 .densityStandard {
   --table-row-height: 48px;
-  --table-cell-padding: 11px 14px;
-  --table-cell-padding-inline: 14px;
-  --table-header-padding: 8px 14px;
-  --table-detail-padding: 6px 10px;
-  --table-detail-gap: 3px;
-  --table-line-height: 1.45;
+  --table-cell-padding: 8px 12px;
+  --table-cell-padding-inline: 12px;
+  --table-header-padding: 8px 12px;
+  --table-detail-padding: 12px 16px;
+  --table-detail-gap: 8px;
+  --table-line-height: 1.57;
 }
 
 .densityComfortable {
   --table-row-height: 56px;
-  --table-cell-padding: 15px 18px;
-  --table-cell-padding-inline: 18px;
-  --table-header-padding: 11px 18px;
-  --table-detail-padding: 8px 12px;
-  --table-detail-gap: 4px;
-  --table-line-height: 1.55;
+  --table-cell-padding: 12px 16px;
+  --table-cell-padding-inline: 16px;
+  --table-header-padding: 10px 16px;
+  --table-detail-padding: 16px 20px;
+  --table-detail-gap: 10px;
+  --table-line-height: 1.6;
 }
 
 .toolbar {
@@ -80,11 +91,11 @@
   align-items: center;
   box-sizing: border-box;
   height: var(--toolbar-height);
-  padding: 4px 10px;
+  padding: 4px 12px;
   border-bottom: 1px solid var(--border);
-  border-radius: 14px 14px 0 0;
+  border-radius: 11px 11px 0 0;
   background: var(--table-section-bg, var(--subtle-bg));
-  font-size: 12px;
+  font-size: 13px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -103,8 +114,12 @@
 }
 
 .summary {
-  color: var(--foreground);
-  font-weight: 600;
+  color: color-mix(
+    in srgb,
+    var(--secondary-foreground, var(--foreground)) 90%,
+    var(--foreground)
+  );
+  font-weight: 400;
 }
 
 .toolbarSpacer {
@@ -112,20 +127,20 @@
 }
 
 .selection {
-  color: var(--agent-blue-500);
-  font-weight: 600;
+  color: var(--agent-blue-400, var(--agent-blue-500));
+  font-weight: 500;
 }
 
 .selectionStats {
   display: contents;
-  color: var(--muted-foreground);
+  color: var(--secondary-foreground, var(--muted-foreground));
 }
 
 .selectionStatsSecondary {
   display: flex;
   gap: 4px 10px;
   align-items: center;
-  color: var(--muted-foreground);
+  color: var(--secondary-foreground, var(--muted-foreground));
   min-width: 0;
   align-self: stretch;
   overflow: auto hidden;
@@ -152,12 +167,14 @@
 .selectionMetricValue {
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .selectionCopyButton {
   height: 24px;
   padding-inline: 8px;
+  background: var(--card);
+  color: var(--secondary-foreground, var(--muted-foreground));
   font-size: 12px;
   white-space: nowrap;
 }
@@ -165,8 +182,8 @@
 .toolbarControl {
   height: 28px;
   padding-inline: 8px;
-  color: var(--muted-foreground);
-  font-size: 12px;
+  color: var(--secondary-foreground, var(--muted-foreground));
+  font-size: 13px;
 }
 
 .toolbarMenuTrigger {
@@ -195,7 +212,7 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--muted-foreground);
+  color: var(--secondary-foreground, var(--muted-foreground));
   cursor: pointer;
 }
 
@@ -215,7 +232,7 @@
   max-width: 100%;
   max-height: min(75vh, 720px);
   overflow: auto;
-  border-radius: 0 0 13px 13px;
+  border-radius: 0 0 11px 11px;
   outline: none;
 }
 
@@ -252,7 +269,7 @@
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: 14px;
   table-layout: fixed;
 }
 
@@ -270,6 +287,7 @@
 .cell {
   box-sizing: border-box;
   border-bottom: 1px solid var(--border);
+  border-inline-end: 1px solid var(--border);
 }
 
 .fillerHeaderCell,
@@ -277,6 +295,11 @@
   padding: 0;
   border-bottom: 1px solid var(--border);
   background: var(--card);
+}
+
+.table thead > tr > :last-child,
+.table tbody > tr > :last-child {
+  border-inline-end: 0;
 }
 
 .fillerHeaderCell {
@@ -297,7 +320,8 @@
   overflow: visible;
   background: var(--card);
   color: var(--foreground);
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 1.57;
   text-align: start;
 }
 
@@ -311,8 +335,8 @@
   height: 100%;
   align-items: center;
   min-width: 0;
-  padding: var(--table-header-padding, 11px 14px);
-  gap: 2px;
+  padding: var(--table-header-padding, 8px 12px);
+  gap: 4px;
 }
 
 .cell {
@@ -428,10 +452,10 @@
 .cell {
   min-width: var(--table-column-min-width, 120px);
   max-width: var(--table-column-max-width, 360px);
-  padding: var(--table-cell-padding, 6px 8px);
+  padding: var(--table-cell-padding, 8px 12px);
   background: var(--card);
   color: var(--foreground);
-  line-height: var(--table-line-height, 1.45);
+  line-height: var(--table-line-height, 1.57);
   text-align: start;
   vertical-align: middle;
   white-space: pre-wrap;
@@ -465,18 +489,15 @@
   user-select: none;
 }
 
-tr:hover .cell {
-  background: var(--subtle-bg-strong);
-}
-
+tr:hover .cell,
 tr:hover .fillerCell {
-  background: var(--subtle-bg-strong);
+  background: var(--table-row-hover-bg);
 }
 
 .selectedCell,
 tr:hover .selectedCell {
-  background: color-mix(in srgb, var(--agent-blue-500) 20%, transparent);
-  box-shadow: inset 0 0 0 1px var(--agent-blue-500);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--table-selected-border);
 }
 
 .actionHeaderCell,
@@ -513,16 +534,6 @@ tr:hover .selectedCell {
   z-index: 4;
 }
 
-.hasFrozenColumn .frozenHeaderCell,
-.hasFrozenColumn .frozenCell {
-  box-shadow: inset -1px 0 0 var(--border, rgb(255 255 255 / 18%));
-}
-
-:global([dir='rtl']) .hasFrozenColumn .frozenHeaderCell,
-:global([dir='rtl']) .hasFrozenColumn .frozenCell {
-  box-shadow: inset 1px 0 0 var(--border, rgb(255 255 255 / 18%));
-}
-
 .stickyActionHeaderCell,
 .frozenHeaderCell,
 .stickyActionCell,
@@ -536,24 +547,17 @@ tr:hover .selectedCell {
 
 tr:hover .stickyActionCell,
 tr:hover .frozenCell {
-  background:
-    linear-gradient(var(--subtle-bg-strong), var(--subtle-bg-strong)),
-    var(--card);
+  background: var(--table-row-hover-bg);
 }
 
 .stickyActionCell.selectedCell,
 .frozenCell.selectedCell,
 tr:hover .stickyActionCell.selectedCell,
 tr:hover .frozenCell.selectedCell {
-  background:
-    linear-gradient(
-      color-mix(in srgb, var(--agent-blue-500) 20%, transparent),
-      color-mix(in srgb, var(--agent-blue-500) 20%, transparent)
-    ),
-    var(--card);
+  background: var(--card);
   box-shadow:
     8px 0 14px -12px rgb(0 0 0 / 55%),
-    inset 0 0 0 1px var(--agent-blue-500);
+    inset 0 0 0 1px var(--table-selected-border);
 }
 
 :global([dir='rtl']) .stickyActionCell.selectedCell,
@@ -562,7 +566,7 @@ tr:hover .frozenCell.selectedCell {
 :global([dir='rtl']) tr:hover .frozenCell.selectedCell {
   box-shadow:
     -8px 0 14px -12px rgb(0 0 0 / 55%),
-    inset 0 0 0 1px var(--agent-blue-500);
+    inset 0 0 0 1px var(--table-selected-border);
 }
 
 .rowDetailButton {
@@ -581,28 +585,32 @@ tr:hover .frozenCell.selectedCell {
 }
 
 .rowDetailButton svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
-.rowDetailButton:hover,
-.rowDetailButton[aria-expanded='true'] {
+.rowDetailButton:hover {
   background: var(--subtle-bg-strong);
   color: var(--foreground);
 }
 
+.rowDetailButton[aria-expanded='true'] {
+  color: var(--secondary-foreground, var(--foreground));
+}
+
 .detailRow {
-  background: var(--table-section-bg, var(--subtle-bg));
+  background: var(--table-detail-bg);
 }
 
 .detailCell {
   padding: 0;
   border-bottom: 1px solid var(--border);
-  background: var(--table-section-bg, var(--subtle-bg));
+  background: var(--table-detail-bg);
   color: var(--foreground);
 }
 
 .table tbody > tr:last-child > .cell,
+.table tbody > tr:last-child > .fillerCell,
 .table tbody > tr:last-child > .detailCell {
   border-bottom: 0;
 }
@@ -612,25 +620,25 @@ tr:hover .frozenCell.selectedCell {
   inset-inline-start: 0;
   display: grid;
   box-sizing: border-box;
-  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 300px));
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 320px));
   justify-content: start;
-  column-gap: 24px;
-  row-gap: var(--table-detail-gap, 3px);
+  column-gap: 32px;
+  row-gap: var(--table-detail-gap, 8px);
   width: 100cqw;
-  padding: var(--table-detail-padding, 9px 11px);
+  padding: var(--table-detail-padding, 12px 16px);
   padding-inline-start: calc(
-    var(--action-column-width) + var(--table-cell-padding-inline, 14px)
+    var(--action-column-width) + var(--table-cell-padding-inline, 12px)
   );
 }
 
 .detailItem {
   display: grid;
-  grid-template-columns: 72px 220px;
-  gap: 8px;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 12px;
   align-items: start;
   min-width: 0;
-  padding-top: 4px;
-  line-height: 1.3;
+  padding-top: 0;
+  line-height: 1.57;
 }
 
 .detailLabel {
@@ -729,7 +737,7 @@ tr:hover .frozenCell.selectedCell {
     }
 
     .detailItem {
-      grid-template-columns: 72px minmax(0, 1fr);
+      grid-template-columns: 84px minmax(0, 1fr);
     }
   }
 }

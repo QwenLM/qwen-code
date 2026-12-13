@@ -939,6 +939,7 @@ export interface NormalizeDaemonEventOptions {
 export interface DaemonTranscriptQuestionOption {
   label: string;
   description?: string;
+  recommended?: boolean;
   raw: unknown;
 }
 
@@ -1480,6 +1481,18 @@ export interface DaemonTranscriptStore {
       text?: string;
       attachmentId?: string;
     }>,
+  ): void;
+  updateLocalUserMessage?(
+    blockId: string,
+    patch: {
+      files?: Array<{
+        name: string;
+        mimeType: string;
+        data?: Blob;
+        text?: string;
+        attachmentId?: string;
+      }>;
+    },
   ): void;
   reset(seed?: Partial<DaemonTranscriptState>): void;
   /**

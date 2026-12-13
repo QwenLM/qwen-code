@@ -1160,6 +1160,7 @@ class LspToolInvocation extends BaseToolInvocation<LspToolParams, ToolResult> {
  * - codeActions: Get available code actions (quick fixes, refactorings) at a location
  */
 export class LspTool extends BaseDeclarativeTool<LspToolParams, ToolResult> {
+  override readonly alwaysListsWhenToUse = true;
   override readonly codeModeResultSignature =
     'locations?: Array<{filePath: string; line: number; character: number; serverName?: string}>; symbols?: Array<{name: string; kind?: string; containerName?: string; filePath: string; line: number; character: number; serverName?: string}>; hover?: string; diagnostics?: Array<{filePath: string; line: number; character: number; message: string; severity?: string; code?: number | string; source?: string; serverName?: string}>; callHierarchyItems?: Array<{name: string; uri: string; [key: string]: unknown}>; incomingCalls?: Array<{from: {name: string; uri: string; [key: string]: unknown}; fromRanges: unknown[]}>; outgoingCalls?: Array<{to: {name: string; uri: string; [key: string]: unknown}; fromRanges: unknown[]}>; codeActions?: Array<{title: string; kind?: string; [key: string]: unknown}>; truncated?: boolean';
 

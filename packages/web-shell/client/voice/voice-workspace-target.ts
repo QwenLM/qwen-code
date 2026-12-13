@@ -263,3 +263,72 @@ export async function setVoiceModelSetting(
   }
   return await client.setWorkspaceSetting(scope, 'voiceModel', value);
 }
+
+export async function unsetVoiceModelSetting(
+  client: DaemonClient,
+  target: VoiceWorkspaceTarget,
+  scope: 'workspace' | 'user',
+): Promise<DaemonSettingUpdateResult> {
+  if (target.route === 'workspace-qualified' && scope === 'workspace') {
+    return await qualifiedWorkspaceClient(
+      client,
+      target,
+    )!.unsetWorkspaceSetting('workspace', 'voiceModel');
+  }
+  return await client.unsetWorkspaceSetting(scope, 'voiceModel');
+}
+
+export async function unsetTargetedModelSetting(params: {
+  client: DaemonClient;
+  target: VoiceWorkspaceTarget | null | undefined;
+  features: readonly string[];
+  sessionIsStandalone: boolean;
+  scope: 'workspace' | 'user';
+  key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel' | 'voiceModel';
+  unsetWorkspaceSetting: (
+    scope: 'workspace' | 'user',
+    key: string,
+  ) => Promise<DaemonSettingUpdateResult>;
+  bumpVoiceRevision: (
+    target: VoiceWorkspaceTarget,
+    scope: 'workspace' | 'user',
+  ) => void;
+  unavailableMessage: string;
+}): Promise<DaemonSettingUpdateResult> {
+  const {
+    client,
+    target,
+    features,
+    sessionIsStandalone,
+    scope,
+    key,
+    unsetWorkspaceSetting,
+    bumpVoiceRevision,
+    unavailableMessage,
+  } = params;
+  if (key === 'voiceModel') {
+    if (!target || !supportsVoiceModelSettings(target, features)) {
+      throw new Error(
+        'Voice model settings are unavailable for this workspace.',
+      );
+    }
+    try {
+      if (target.route === 'legacy-primary' || scope === 'user') {
+        return await unsetWorkspaceSetting(scope, 'voiceModel');
+      }
+      return await unsetVoiceModelSetting(client, target, scope);
+    } finally {
+      bumpVoiceRevision(target, scope);
+    }
+  }
+  if (
+    scope === 'user' ||
+    target?.route === 'legacy-primary' ||
+    (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
+  ) {
+    return await unsetWorkspaceSetting(scope, key);
+  }
+  const scopedClient = target && qualifiedWorkspaceClient(client, target);
+  if (!scopedClient) throw new Error(unavailableMessage);
+  return await scopedClient.unsetWorkspaceSetting('workspace', key);
+}

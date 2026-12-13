@@ -774,7 +774,7 @@ export function ScheduledTasksDialog({
   const sharedWatchesReload = sharedAutofixPrWatches?.reload;
   useEffect(() => {
     if (sharedWatchesReload && hasWatchTask) {
-      void sharedWatchesReload();
+      void sharedWatchesReload({ skipIfHidden: true });
     }
   }, [hasWatchTask, sharedWatchesReload]);
   const autofixPrWatches = sharedAutofixPrWatches ?? localAutofixPrWatches;

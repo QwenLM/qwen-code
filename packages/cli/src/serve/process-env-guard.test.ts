@@ -73,10 +73,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/hosted-harness-profile.ts',
     {
       reason:
-        'The Hosted work-poll startup and drain checks read the process-scoped work URL, pool instance identity, resident Session limit, and drain timeout; pull-mode and drain helpers default their env argument to process.env.',
+        'The Hosted work-poll startup and drain checks read the process-scoped work URL, pool instance identity, resident Session and Turn limits, and drain timeout; pull-mode and drain helpers default their env argument to process.env.',
       accesses: {
         'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
-        'computed:HOSTED_HARNESS_MAX_SESSIONS_ENV': 1,
+        'computed:name': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
         whole: 2,
       },

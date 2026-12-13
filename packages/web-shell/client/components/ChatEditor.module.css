@@ -453,6 +453,31 @@
   -webkit-line-clamp: 2;
 }
 
+/* The compact popover is capped at 360px, so model IDs that share a long
+   prefix (dated snapshots of one family) all ellipsize to the same visible
+   text. Wrap the label instead so the distinguishing suffix stays readable;
+   the full name remains in the row tooltip and the picker's search text.
+   The reasoning submenu renders those rows in its own portaled popover, which
+   carries `data-web-shell-model-submenu` instead of the compact flag. */
+:global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay])
+  .dropdownItem[data-model-id]
+  .dropdownItemLabel,
+:global([data-web-shell-toolbar-popover][data-web-shell-model-submenu])
+  .dropdownItem[data-model-id]
+  .dropdownItemLabel {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* The submenu's Model trigger shows the current model name in one ellipsized
+   line; wrap it so the suffix stays readable too. */
+:global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay])
+  .dropdownSubmenuTrigger
+  span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 :global(
   [data-web-shell-toolbar-popover][data-web-shell-mode-popover]:not(
       [data-web-shell-compact-overlay]
@@ -518,7 +543,10 @@
   .dropdownItemLabel,
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemDanger
-  .dropdownItemDesc {
+  .dropdownItemDesc,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemIcon,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemLabel,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemDesc {
   color: var(--destructive);
 }
 
@@ -556,6 +584,20 @@
   :global([data-web-shell-model-sheet])
     [data-web-shell-thinking-toggle]::after {
     inset-block: -13px;
+  }
+}
+
+:global([data-web-shell-mode-sheet]) .dropdownItemLabel,
+:global([data-web-shell-mode-sheet]) .dropdownItemDesc {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  :global([data-web-shell-mode-sheet]) .dropdownItem,
+  :global([data-web-shell-mode-sheet]) [data-web-shell-mode-sheet-done] {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 
@@ -1042,6 +1084,10 @@
   line-height: 18px;
 }
 
+.atPanel[data-web-shell-mobile-at-mention-panel] .atSearchInput {
+  font-size: 16px;
+}
+
 .atSearchInput::placeholder {
   color: var(--muted-foreground);
 }
@@ -1440,69 +1486,6 @@
   align-items: center;
   gap: 4px;
   min-height: 44px;
-}
-
-.followupChips {
-  flex-shrink: 0;
-  padding: 8px 0 2px;
-}
-
-.editorShell[data-web-shell-composer-variant='simple'] .followupChips {
-  padding: 4px 6px 6px;
-}
-
-.followupChipList {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.followupChip {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  padding: 4px 12px;
-  border: 1px solid var(--chat-editor-border-color);
-  border-radius: 999px;
-  background: var(--chat-editor-bg-tertiary);
-  color: var(--chat-editor-text-primary);
-  font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 13px;
-  line-height: 1.4;
-  text-align: start;
-  cursor: pointer;
-  transition:
-    background 0.12s ease,
-    border-color 0.12s ease;
-}
-
-.followupChip:not(:disabled):hover {
-  background: var(--chat-editor-bg-primary);
-  border-color: var(--chat-editor-text-dimmed, #666);
-}
-
-.followupChip:focus-visible {
-  outline: 2px solid var(--chat-editor-accent-color, #4a9eff);
-  outline-offset: 2px;
-}
-
-.followupChip:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-@media (pointer: coarse) {
-  .followupChip {
-    min-height: 44px;
-    padding: 8px 14px;
-  }
-}
-
-.followupChipText {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 /* Chip styling so the bar reads as a tappable button on touch (no hover to
@@ -2983,6 +2966,25 @@
   object-fit: cover;
 }
 
+.imageUploadStatus {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  justify-items: center;
+  padding: 2px;
+  background: var(--chat-editor-bg-primary);
+  color: var(--chat-editor-text-primary);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.imageUploadStatus progress {
+  width: 100%;
+  height: 4px;
+}
+
 .imageRemove,
 .fileChipRemove {
   width: 16px;
@@ -3199,106 +3201,6 @@
   pointer-events: auto;
 }
 
-.searchPanel {
-  display: flex;
-  flex-direction: column;
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px - var(--chat-editor-search-shift, 0px));
-  left: 0;
-  z-index: 20;
-  max-height: min(320px, 50vh, var(--chat-editor-search-room, 320px));
-  padding: 8px;
-  border: 1px solid var(--chat-editor-border-color);
-  border-radius: 12px;
-  background: var(--background);
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 12%, transparent);
-  cursor: default;
-}
-
-.searchBar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 2px 6px;
-  font-size: 12px;
-}
-
-.searchLabel {
-  color: var(--chat-editor-text-dimmed);
-  flex-shrink: 0;
-}
-
-.searchInput {
-  flex: 1;
-  background: transparent;
-  border: none;
-  outline: none;
-  color: var(--chat-editor-text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
-.searchInput::placeholder {
-  color: var(--chat-editor-text-dimmed);
-}
-
-.searchResults {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 0;
-  padding: 2px 0 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.searchResult {
-  display: grid;
-  grid-template-columns: 12px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  flex: none;
-  height: 30px;
-  padding: 5px 8px;
-  overflow: hidden;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--chat-editor-text-secondary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.4;
-  text-align: start;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.searchResult:hover,
-.searchResultActive {
-  background: var(--chat-editor-bg-tertiary);
-  color: var(--chat-editor-accent-color);
-}
-
-.searchResultMarker {
-  color: var(--chat-editor-accent-color);
-  line-height: 1.45;
-}
-
-.searchResultText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.searchEmpty {
-  padding: 4px 2px 0;
-  color: var(--chat-editor-text-dimmed);
-  font-size: 12px;
-}
-
 /* File upload ----------------------------------------------------------- */
 
 .hiddenUploadInput {
@@ -3490,6 +3392,20 @@
   );
 }
 
+/* Keep the capped attachments strip + controls row within the same vertical
+   budget above an iOS software keyboard as the single-row toolbar. */
+.editorShell[data-web-shell-mobile-composer]
+  .container:has(.mobileControlsRow) {
+  --chat-editor-attachments-max-height: 96px;
+}
+
+/* The pinned controls row must not squeeze the strip below one readable card. */
+.editorShell[data-web-shell-mobile-composer]
+  .container:has(.mobileControlsRow)
+  .attachments {
+  min-height: 56px;
+}
+
 .editorShell[data-web-shell-mobile-composer] .uploadRowAction,
 .editorShell[data-web-shell-mobile-composer] .toolBtn,
 .editorShell[data-web-shell-mobile-composer] .sendBtn,
@@ -3519,6 +3435,83 @@
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
+}
+
+.mobileControlsRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: nowrap;
+  /* The composer height cap must never squeeze this row: overflow-x:auto also
+     makes overflow-y auto, which zeroes its automatic minimum block size. */
+  flex: 0 0 auto;
+  min-height: 44px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mobileControlsRow::-webkit-scrollbar {
+  display: none;
+}
+
+.mobileControlsRow + .toolbar {
+  padding-top: 0;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  .dropdownWrapper {
+  flex: 0 1 auto;
+  min-width: 44px;
+  max-width: 100%;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  .dropdownWrapper:has(.modeToolBtn):not(:last-child) {
+  flex-shrink: 0;
+  max-width: 48%;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.modeToolBtn, .modelToolBtn):not(.toolBtnCompact) {
+  width: auto;
+  min-width: 44px;
+  max-width: 100%;
+  padding: 0 6px;
+  justify-content: flex-start;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.toolBtnModeIcon, .toolBtnModelIcon, .toolBtnArrow) {
+  flex-shrink: 0;
+}
+
+.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText {
+  display: block;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.planChip, .planControl) {
+  flex: 0 1 auto;
+  min-width: 44px;
+  padding: 0 6px;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.planChip, .planControl):not(:only-child) {
+  max-width: 34%;
 }
 
 .editorShell[data-web-shell-mobile-composer] .toolbarRight {
@@ -3628,7 +3621,7 @@
   display: block;
 }
 
-/* Keep the 7 editing keys strictly on one row alongside any inline context. */
+/* Keep the editing keys on one row alongside any inline context. */
 .mobileEditingKeys {
   display: flex;
   align-items: center;
@@ -3679,9 +3672,8 @@
 .editorShell[data-web-shell-mobile-composer]
   .mobileEditingActions[data-mobile-layout='medium']
   .mobileEditingActionBtn {
-  width: 36px;
-  min-width: 34px;
-  flex: 0 1 36px;
+  width: 34px;
+  flex-basis: 34px;
 }
 
 .mobileEditingActions > button > svg,
@@ -3749,19 +3741,14 @@
     }
   }
 
-  /* The compact tier has to cover every width where seven 34px keys plus
-     their 2px gaps would not fit the row: that runs up to a 280px container
-     (a 320px phone), not just the 260px the six-key row needed.
-
-     Gaps go to zero here so seven 24px keys leave slack instead of filling
-     the row to the last pixel: at 240px the six 1px gaps plus the tail margin
-     put the content 1px over the row, which Chromium rounded away and WebKit
-     turned into a 1.66px spill past the composer box. */
-  @container (max-width: 280px) {
+  /* Eight 34px keys and their gaps need 286px before composer padding.
+     Use some of the padding and remove the gaps on the narrowest rows. */
+  @container (max-width: 313px) {
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActions {
       gap: 0;
       padding-block: 4px;
       margin-block: -4px;
+      margin-inline: -10px;
     }
 
     .editorShell[data-web-shell-mobile-composer]
@@ -3836,14 +3823,5 @@
 }
 
 .editorShell[data-web-shell-mobile-composer] .uploadRowPreview {
-  min-height: 44px;
-}
-
-.editorShell[data-web-shell-mobile-composer] .searchInput {
-  min-height: 44px;
-  font-size: 16px;
-}
-
-.editorShell[data-web-shell-mobile-composer] .searchResult {
   min-height: 44px;
 }

@@ -1974,6 +1974,10 @@ class ManagedAgentServerIntegrationTest {
         store.recordRecoveryAdmission(tenant, sessionId, turnId, successor,
                 "epoch-former", "epoch-former", "epoch-successor", 1);
 
+        var beforeRetry = store.findTurn(tenant, sessionId, turnId);
+        store.scheduleTurnRetry(tenant, sessionId, turnId, former, 0, false);
+        assertThat(store.findTurn(tenant, sessionId, turnId)).isEqualTo(beforeRetry);
+
         assertThat(store.renewTurn(tenant, sessionId, turnId, former,
                 Duration.ofMinutes(1))).isFalse();
         assertThat(store.bindHarness(tenant, sessionId, turnId, former,
@@ -2014,6 +2018,9 @@ class ManagedAgentServerIntegrationTest {
                 + " error_code = ? AND dispatch_owner IS NULL", successor,
                 System.currentTimeMillis() + 60_000, settledCode))
                 .isEqualTo(1);
+        var terminal = store.findTurn(tenant, sessionId, turnId);
+        store.scheduleTurnRetry(tenant, sessionId, turnId, successor, 0, false);
+        assertThat(store.findTurn(tenant, sessionId, turnId)).isEqualTo(terminal);
         // The current boot too: binding to it is otherwise an early yes.
         assertThat(store.bindHarness(tenant, sessionId, turnId, successor,
                 "boot-successor")).isFalse();

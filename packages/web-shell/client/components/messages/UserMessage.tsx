@@ -85,6 +85,7 @@ interface UserMessageProps {
   files?: UserMessageFile[];
   inputAnnotations?: readonly DaemonInputAnnotation[];
   isLocateFlashing?: boolean;
+  expandOnSearch?: boolean;
   sendFailed?: boolean;
   sendFailedStatus?: 'failed' | 'uncertain';
   onRetrySend?: () => void;
@@ -115,7 +116,7 @@ interface ScheduledTaskRunContent {
   prompt: string;
 }
 
-// Mirrors `SCHEDULED_TASK_RUN_INSTRUCTION` in cli/src/runtime/scheduled-task-run.ts
+// Mirrors `SCHEDULED_TASK_RUN_INSTRUCTION` in serve/src/support/runtime/scheduled-task-run.ts
 // (the client cannot import that package): the header `buildScheduledTaskRunPrompt`
 // puts ahead of the task's own instructions. Change both together.
 const SCHEDULED_TASK_RUN_INSTRUCTION =
@@ -346,6 +347,7 @@ export const UserMessage = memo(function UserMessage({
   files,
   inputAnnotations,
   isLocateFlashing = false,
+  expandOnSearch = false,
   sendFailed = false,
   sendFailedStatus = 'failed',
   onRetrySend,
@@ -588,6 +590,10 @@ export const UserMessage = memo(function UserMessage({
     automaticTriggerSource,
     measureOverflow,
   ]);
+
+  useLayoutEffect(() => {
+    if (expandOnSearch && !automaticTriggerSource) setExpanded(true);
+  }, [expandOnSearch, automaticTriggerSource]);
 
   useEffect(() => {
     const el = contentRef.current;

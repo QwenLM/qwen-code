@@ -135,7 +135,7 @@ class HostedHookFaultGatesIT {
         HarnessConnector connector = spring.getBean(HarnessConnector.class);
         long[] attachedAt = {0};
         waitFor(() -> {
-            HarnessSessionRef attach = attachment(connector, session);
+            HarnessSessionRef attach = attachment(connector, session, harnessBootId);
             if (attach != null) {
                 var status = hookStatus(session, executionId, attach);
                 if (status != null) {

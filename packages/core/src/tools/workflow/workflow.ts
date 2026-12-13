@@ -1839,6 +1839,7 @@ export class WorkflowTool extends BaseDeclarativeTool<
   WorkflowParams,
   WorkflowToolResult
 > {
+  override readonly alwaysListsWhenToUse = true;
   override readonly codeModeResultSignature =
     'run_id?: string; run_status?: string; script_path?: string; journal_path?: string; result?: unknown; truncated?: boolean';
   /**

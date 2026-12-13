@@ -27,13 +27,13 @@ import {
 import { ManagedMcpRecipeError } from '@qwen-code/qwen-code-core/extension/managed-mcp-recipe.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
+  HOSTED_PACKAGE_PREPARATION_PREFIX,
   hostedHarnessContractMiddleware,
   type HostedHarnessContract,
 } from './hosted-harness-contract.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
-export const HOSTED_PACKAGE_PREPARATION_PREFIX =
-  '/internal/hosted-harness/v1/managed-packages';
+export { HOSTED_PACKAGE_PREPARATION_PREFIX };
 const debugLogger = createDebugLogger('HOSTED_PACKAGE_PREPARATION');
 const TTL_MS = 15 * 60_000;
 const DEADLINE_MS = 10 * 60_000;
@@ -434,6 +434,9 @@ export function registerHostedPackagePreparation(
               manifest: prepared.manifest,
               inspection: prepared.inspection,
               standaloneSkill: prepared.standaloneSkill,
+              ...(prepared.subagentApprovalModes
+                ? { subagentApprovalModes: prepared.subagentApprovalModes }
+                : {}),
               byteLength: prepared.byteLength,
             });
             return;
@@ -461,6 +464,9 @@ export function registerHostedPackagePreparation(
             manifest: prepared.manifest,
             inspection: prepared.inspection,
             standaloneSkill: prepared.standaloneSkill,
+            ...(prepared.subagentApprovalModes
+              ? { subagentApprovalModes: prepared.subagentApprovalModes }
+              : {}),
             byteLength: prepared.byteLength,
           });
         }

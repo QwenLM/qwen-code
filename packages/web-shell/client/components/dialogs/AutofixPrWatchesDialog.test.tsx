@@ -25,6 +25,7 @@ const { actions, workspaceClient } = vi.hoisted(() => {
   return {
     actions: {
       listAutofixPrWatches: vi.fn(),
+      listAutofixPrWatchesBatch: vi.fn(),
       listScheduledTasks: vi.fn(),
     },
     workspaceClient: {
@@ -42,6 +43,7 @@ import type { AutofixPrContextValue } from '../autofixPr/AutofixPrContext';
 
 const { AutofixPrWatchesDialog } = await import('./AutofixPrWatchesDialog');
 const { I18nProvider } = await import('../../i18n');
+const { useAutofixPrWatches } = await import('../../hooks/useAutofixPrWatches');
 const { indexAutofixPrWatches } = await import('../../utils/autofixPrWatches');
 const { AutofixPrContext } = await import('../autofixPr/AutofixPrContext');
 
@@ -403,6 +405,49 @@ describe('AutofixPrWatchesDialog', () => {
     );
   });
 
+  it('does not borrow a matching task and session ID from another clone', async () => {
+    actions.listAutofixPrWatches.mockImplementation(async (id?: string) => ({
+      available: true,
+      root: id ? '/other' : '/repo',
+      watches: [watch()],
+    }));
+    actions.listScheduledTasks.mockImplementation(async (id?: string) =>
+      id ? [task()] : [],
+    );
+    const onRunPrompt = vi.fn();
+    await mount({
+      onRunPrompt,
+      workspaces: [
+        {
+          id: 'main',
+          cwd: '/repo',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+        {
+          id: 'other',
+          cwd: '/other',
+          primary: false,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    });
+    const cards = container!.querySelectorAll(
+      '[data-testid="autofix-pr-watch"]',
+    );
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.textContent).not.toContain('Stop watch');
+    await act(async () => button('Stop watch')!.click());
+    expect(onRunPrompt).toHaveBeenCalledWith(
+      '/autofix-pr stop 12',
+      SESSION,
+      '/other',
+    );
+    expect(actions.listScheduledTasks).toHaveBeenCalledTimes(4);
+  });
+
   it('sends a watch no gate checks to a session here, not to a terminal', async () => {
     actions.listAutofixPrWatches.mockResolvedValue({
       available: true,
@@ -437,6 +482,39 @@ describe('AutofixPrWatchesDialog', () => {
     expect(text).toContain(
       'Could not read the watch of PR #9: state.json: bad',
     );
+  });
+
+  it('deduplicates unreadable state-file notices across workspaces sharing a clone', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      root: '/w/main',
+      watches: [],
+      unreadable: [{ pr: 9, error: '<worktree>: bad state' }],
+    });
+    actions.listScheduledTasks.mockResolvedValue([]);
+    await mount({
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/w/main',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+        {
+          id: 'linked',
+          cwd: '/w/linked',
+          primary: false,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    });
+    const text = container!.textContent ?? '';
+    const occurrences =
+      text.split('Could not read the watch of PR #9: <worktree>: bad state')
+        .length - 1;
+    expect(occurrences).toBe(1);
   });
 
   it('offers Watch a PR and one-click resume, restart, and cleanup actions when onStartWatch is wired', async () => {
@@ -650,6 +728,7 @@ describe('AutofixPrWatchesDialog', () => {
     await flush();
 
     expect(reload).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledWith({ skipIfHidden: true });
     expect(actions.listAutofixPrWatches).not.toHaveBeenCalled();
     expect(container.textContent).toContain('o/r#12');
   });
@@ -750,7 +829,19 @@ describe('AutofixPrWatchesDialog', () => {
     const cards = Array.from(
       container!.querySelectorAll('[data-testid="autofix-pr-watch"]'),
     );
-    expect(cards).toHaveLength(5);
+    expect(cards.map((card) => card.querySelector('a')?.textContent)).toEqual([
+      'o/r#23',
+      'o/r#24',
+      'o/r#25',
+      'o/r#21',
+      'o/r#22',
+    ]);
+    expect(cards[3]!.closest('details')?.open).toBe(false);
+    cards.sort((a, b) =>
+      a
+        .querySelector('a')!
+        .textContent!.localeCompare(b.querySelector('a')!.textContent!),
+    );
     const cardButtons = (idx: number) =>
       Array.from(cards[idx]!.querySelectorAll<HTMLButtonElement>('button'));
 
@@ -799,5 +890,78 @@ describe('AutofixPrWatchesDialog', () => {
       workspaceCwd: '/w/main',
       sessionTitle: 'Autofix PR #25',
     });
+  });
+
+  it('does not fire a shared batch reload when mounted while document.hidden is true, and catches up on visibility resume', async () => {
+    actions.listAutofixPrWatchesBatch.mockReset().mockResolvedValue(
+      new Map([
+        ['ws-primary', { ok: true, list: { available: true, watches: [] } }],
+        ['ws-linked', { ok: true, list: { available: true, watches: [] } }],
+      ]),
+    );
+    actions.listScheduledTasks.mockResolvedValue([]);
+
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: true,
+    });
+
+    function WrappedDialog() {
+      const watches = useAutofixPrWatches(true, [undefined, 'ws-linked'], {
+        activeView: true,
+        batchAvailable: true,
+        primaryWorkspaceId: 'ws-primary',
+      });
+      const ctx: AutofixPrContextValue = {
+        watchIndex: indexAutofixPrWatches(watches.lists, new Map()),
+        lists: watches.lists,
+        error: watches.error,
+        loaded: watches.loaded,
+        reload: watches.reload,
+        canStartInWorkspace: () => true,
+        startInNewSession: vi.fn().mockResolvedValue(undefined),
+        startInSession: vi.fn().mockResolvedValue(undefined),
+        openWatch: vi.fn().mockResolvedValue(undefined),
+      };
+      return (
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={ctx}>
+            <AutofixPrWatchesDialog
+              onRunPrompt={vi.fn()}
+              onOpenSession={vi.fn()}
+              onStartWatch={vi.fn()}
+              defaultWorkspaceCwd="/w/main"
+              onError={vi.fn()}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>
+      );
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    try {
+      await act(async () => {
+        root!.render(<WrappedDialog />);
+      });
+      await flush();
+      expect(actions.listAutofixPrWatchesBatch).not.toHaveBeenCalled();
+
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        value: false,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await flush();
+      expect(actions.listAutofixPrWatchesBatch).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        value: false,
+      });
+    }
   });
 });

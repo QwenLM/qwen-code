@@ -1,0 +1,168 @@
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionFile;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions.Pinned;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import javax.sql.DataSource;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class JdbcManagedSessionInstructionsTest {
+    private ManagedSchemaJdbcTemplate jdbc;
+    private ManagedInstructionStore store;
+    private WorkspaceFileStore files;
+    private JdbcManagedSessionInstructions sessions;
+
+    protected DataSource dataSource() {
+        return new DriverManagerDataSource("jdbc:h2:mem:session-instructions-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+    }
+
+    @BeforeEach
+    void setUp() {
+        var source = dataSource();
+        ManagedSchema.initialize(source);
+        jdbc = new ManagedSchemaJdbcTemplate(source);
+        files = mock(WorkspaceFileStore.class);
+        store = new ManagedInstructionStore(jdbc, new JdbcManagedWorkspaceRegistry(jdbc), files);
+        ManagedSessionStore resources = mock(ManagedSessionStore.class);
+        when(resources.publishSessionInstructions(anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenAnswer(call -> publish(call.getArgument(0), call.getArgument(1), call.getArgument(2),
+                        call.getArgument(3), call.getArgument(4)));
+        sessions = new JdbcManagedSessionInstructions(jdbc, new DataSourceTransactionManager(source), store, resources);
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id, display_name,"
+                + " config_ref, policy_ref, state) VALUES ('tenant', 'ws', 1, 'storage', 'ws', 'config', 'policy', 'ACTIVE')");
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES ('tenant', 'ws', 'alice', 'OPERATOR')");
+    }
+
+    @Test
+    void pinsTheOwnersLayersOnceAndChildrenInheritThem() {
+        store.setWorkspace("tenant", "alice", "ws", null, "rules");
+        store.setUser("tenant", "alice", null, "brief");
+        store.setDefaultUser("tenant", null, "house");
+        session("root", "ws", "alice", null);
+        session("child", "ws", "alice", "root");
+
+        var pinned = sessions.pin("tenant", "root", "ws");
+        assertThat(text("root", pinned.workspace())).isEqualTo("rules");
+        assertThat(text("root", pinned.user())).isEqualTo("brief");
+        store.setUser("tenant", "alice", 1L, "changed");
+        assertThat(sessions.pin("tenant", "root", "ws")).isEqualTo(pinned);
+
+        var child = sessions.pin("tenant", "child", "ws");
+        assertThat(text("child", child.workspace())).isEqualTo("rules");
+        assertThat(text("child", child.user())).isEqualTo("brief");
+
+        // A parent that never pinned is only read: the child publishes its own.
+        session("unpinned", "ws", "alice", null);
+        session("early-child", "ws", "alice", "unpinned");
+        var early = sessions.pin("tenant", "early-child", "ws");
+        assertThat(text("early-child", early.user())).isEqualTo("changed");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = 'unpinned'", Integer.class))
+                .isZero();
+        verifyNoInteractions(files);
+    }
+
+    @Test
+    void sessionsWithoutOwnTextGetTheDefaultAndEmptyLayersPublishNothing() {
+        store.setDefaultUser("tenant", null, "house");
+        store.setUser("tenant", "bob", null, "");
+        session("carol-session", "ws", "carol", null);
+        session("bob-session", null, "bob", null);
+        when(files.instructionFiles("tenant", "ws")).thenReturn(null);
+
+        var carol = sessions.pin("tenant", "carol-session", "ws");
+        assertThat(carol.workspace()).isNull();
+        assertThat(text("carol-session", carol.user())).isEqualTo("house");
+        assertThat(store.workspace("tenant", "alice", "ws").revision()).isEqualTo(1L);
+
+        var bob = sessions.pin("tenant", "bob-session", "ws");
+        assertThat(bob.workspace()).isNull();
+        assertThat(bob.user()).isNull();
+    }
+
+    @Test
+    void concurrentPinsOfOneSessionPublishEachLayerOnce() throws Exception {
+        store.setUser("tenant", "alice", null, "brief");
+        session("root", "ws", "alice", null);
+        int pins = 3;
+        var resolving = new CountDownLatch(pins);
+        when(files.instructionFiles("tenant", "ws")).thenAnswer(call -> {
+            resolving.countDown();
+            assertThat(resolving.await(10, TimeUnit.SECONDS)).isTrue();
+            return List.of(new InstructionFile("QWEN.md", "q"));
+        });
+        List<Callable<Pinned>> pin = Collections.nCopies(pins, () -> sessions.pin("tenant", "root", "ws"));
+        var pool = Executors.newFixedThreadPool(pins);
+        Set<Pinned> answers = new HashSet<>();
+        try {
+            for (var answer : pool.invokeAll(pin)) {
+                answers.add(answer.get());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(answers).hasSize(1);
+        var pinned = answers.iterator().next();
+        assertThat(text("root", pinned.workspace())).contains("q");
+        assertThat(text("root", pinned.user())).isEqualTo("brief");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = 'root'", Integer.class))
+                .isEqualTo(2);
+    }
+
+    private void session(String id, String workspace, String owner, String parent) {
+        if (workspace == null) {
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified,"
+                    + " creator_actor_key, owner_actor_key, parent_session_id) VALUES ('tenant', ?, 'agent', 0, 0, ?, ?, ?)",
+                    id, owner, owner, parent);
+            return;
+        }
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
+                + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
+                + " workspace_config_ref, workspace_policy_ref, creator_actor_key, owner_actor_key, parent_session_id)"
+                + " VALUES ('tenant', ?, 'agent', 0, 0, ?, 1, 'storage', '.', 'context', 1, 'config', 'policy', ?, ?, ?)",
+                id, workspace, owner, owner, parent);
+    }
+
+    private ToolResultResourceRef publish(String tenant, String workspace, String session, String kind, String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        String digest = DigestUtils.sha256Hex(bytes);
+        String id = (InstructionTexts.WORKSPACE_KIND.equals(kind) ? "workspace-instructions-" : "user-instructions-")
+                + digest;
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version,"
+                + " byte_length, sha256, storage_kind, inline_bytes, publish_command_id, state, gmt_create, last_verified_at)"
+                + " VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'PUBLISHED', 1, 1)",
+                tenant, workspace, session, id, kind, bytes.length, digest, bytes, id);
+        return new ToolResultResourceRef(id, kind, 1, bytes.length, digest);
+    }
+
+    private String text(String session, ToolResultResourceRef ref) {
+        return new String(jdbc.queryForObject("SELECT inline_bytes FROM ma_resource WHERE session_id = ? AND resource_id = ?",
+                byte[].class, session, ref.resourceId()), StandardCharsets.UTF_8);
+    }
+}

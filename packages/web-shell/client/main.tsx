@@ -3,6 +3,10 @@ import './styles/globals.css';
 import React from 'react';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
 import { StandaloneContext } from './config/standalone';
+import {
+  ALL_CHAT_HEADER_ITEMS,
+  type WebShellChatHeaderItem,
+} from './customization';
 import { WorkspaceHostsEnabled } from './config/workspace-hosts';
 import { isKnownDaemonTarget } from './config/daemon';
 import { isRemoteConnectionKnown } from './config/remote-connections';
@@ -443,15 +447,11 @@ export function StandaloneApp({
                       : undefined,
                     header: {
                       showMobileAccess: true,
-                      items: [
-                        'title',
-                        'environment',
-                        'rightPanel',
-                        'scheduledTasks',
-                        'artifacts',
-                        'tokenUsage',
-                        'contextUsage',
-                      ],
+                      // Built from the tsc-checked exhaustive record so a new
+                      // union member cannot be silently unreachable here.
+                      items: Object.keys(
+                        ALL_CHAT_HEADER_ITEMS,
+                      ) as WebShellChatHeaderItem[],
                     },
                     rightPanel: {
                       // Every WebShellRightPanelItem, so a newly added entry

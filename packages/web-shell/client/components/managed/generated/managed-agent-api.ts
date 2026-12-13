@@ -33,6 +33,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/sessions/shell": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Run one foreground command from the WebShell composer on an eligible idle Session. Uses the same deployment opt-in, Workspace role and bound Runtime eligibility as the user terminal. Does not start a model Turn. Persists a bounded output preview in the WebShell transcript. Do not automatically retry a timed-out or ambiguous request. */
+        post: operations["webShellExecute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/acp/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Mint a short-lived, single-use ticket that a browser offers on the GET /acp WebSocket upgrade via Sec-WebSocket-Protocol (qwen-ws, qwen-bearer.<ticket>). The request travels the normal authenticated WebShell surface and binds the ticket to the authenticated tenant and actor; the upgrade itself consumes the ticket once and never echoes the bearer subprotocol. */
+        post: operations["webShellAcpTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/terminal-ticket": {
         parameters: {
             query?: never;
@@ -1625,6 +1659,8 @@ export interface components {
             server_revision: number;
             /** @description The pinned catalog revision; null while no catalog has been published. */
             catalog_revision: number | null;
+            /** @description Optional explanatory metadata declared for this MCP server. */
+            description?: string;
             tools: components["schemas"]["PublicMcpTool"][];
             resources: components["schemas"]["PublicMcpResource"][];
             prompts: components["schemas"]["PublicMcpPrompt"][];
@@ -1718,11 +1754,31 @@ export interface components {
             /** Format: uuid */
             sessionId: string;
         };
+        WebShellUserShellRequest: {
+            sessionId: string;
+            command: string;
+        };
+        UserShellCommandResult: {
+            sessionId: string;
+            executionId: string;
+            command: string;
+            output: string;
+            /** Format: int32 */
+            exitCode: number;
+            truncated: boolean;
+            timedOut: boolean;
+            aborted: boolean;
+        };
         WebShellTerminalTicketRequest: {
             sessionId: string;
             terminalId: string;
         };
         WebShellTerminalTicket: {
+            ticket: string;
+            /** Format: int64 */
+            expiresInSeconds: number;
+        };
+        WebShellAcpTicket: {
             ticket: string;
             /** Format: int64 */
             expiresInSeconds: number;
@@ -1953,6 +2009,8 @@ export interface components {
             recap?: boolean;
             /** @description UI hint that this Session may open a Managed Web Terminal: the terminal deployment opt-in is enabled, the caller may submit (OPERATOR on the bound Workspace), and the Session is a Shell Session. The relay re-runs the full admission on the WebSocket attach; this field does not gate it. */
             terminal?: boolean | null;
+            /** @description This Session supports the one-shot WebShell composer command. The server separately checks binding readiness and idle admission on every request. */
+            userShell?: boolean | null;
             /**
              * @description Browser local-files registration is available for this Session: the Session is bound to a Workspace, the caller holds current execution authority, the deployment enables the client-files relay and the Harness supports it. A Workspace-less Session never advertises this capability. Registration admission still checks the actor grant and idle state separately.
              * @default false
@@ -2263,6 +2321,7 @@ export interface components {
             id: string;
             label: string;
             description?: string;
+            recommended?: boolean;
         };
         WebShellQuestionResponse: {
             /** @constant */
@@ -2765,13 +2824,28 @@ export interface components {
             sha256: string;
         };
         WebShellToolDetails: {
-            /** @description Allowlisted display arguments, or null when unavailable or larger than 4 KiB. */
+            /** @description Recorded arguments: allowlisted display fields for ReadFile and Shell, the recorded argument object for other tools. Null when unavailable or larger than 4 KiB; inputStatus says which. */
             input: {
                 [key: string]: unknown;
             } | null;
-            /** @description Recorded text or error, bounded to 8 KiB and 200 lines; null means unavailable, an empty string means recorded empty output. */
+            /**
+             * @description available: input holds the recorded arguments. too_large: the call was found but its display arguments exceed 4 KiB. unavailable: no matching call with object arguments in the bounded history.
+             * @enum {string}
+             */
+            inputStatus: "available" | "too_large" | "unavailable";
+            /** @description Recorded text or error, bounded to 8 KiB and 200 lines; null means no text was recorded, an empty string means recorded empty output. */
             output: string | null;
+            /** @description Recorded error text alone, bounded to 8 KiB and 200 lines; null when the result recorded no error text. Older clients read the same text in output. */
+            error: string | null;
+            /** @description output or error was shortened here, or the recorded result reports upstream shortening. */
             truncated: boolean;
+            /**
+             * @description available: a matching result was recorded. omitted: the result was recorded with its output omitted for size; output and error hold only what was recorded, such as the omission notice. unavailable: no matching result in the bounded history.
+             * @enum {string}
+             */
+            resultStatus: "available" | "omitted" | "unavailable";
+            /** @description The recorded result carried media or file parts, which this route never returns. */
+            mediaOmitted: boolean;
             /** @description Validated saved Shell display, when available. Text fields share an 8 KiB/200-line budget; directory and output-file paths share an 8 KiB UTF-8 budget. Legacy text remains in output. */
             shellResult?: components["schemas"]["WebShellShellResult"];
         };
@@ -3379,6 +3453,13 @@ export interface components {
             extensionId: string | null;
             modelInvocable: boolean;
             userInvocable: boolean;
+            allowedTools?: string[];
+            activeGrants?: string[];
+            refusedGrants?: {
+                rule: string;
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+            }[];
         };
         ManagedDiagnosticMcpServer: {
             serverId: string;
@@ -3386,6 +3467,7 @@ export interface components {
             /** @enum {string} */
             origin: "base" | "extension" | "independent";
             extensionId: string | null;
+            description?: string;
             /** @enum {string} */
             selectionState: "enabled" | "disabled" | "removed" | "unknown";
             /** @constant */
@@ -3424,6 +3506,14 @@ export interface components {
                 description?: string;
                 uri?: string;
                 mimeType?: string;
+            }[];
+            trustDeclared?: boolean;
+            trustGranted?: boolean;
+            refusedOptions?: {
+                /** @enum {string} */
+                option: "trust";
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
             }[];
         };
         ManagedDiagnosticResources: {
@@ -3743,6 +3833,12 @@ export interface components {
             skills: {
                 name: string;
                 description: string;
+                allowedTools?: string[];
+                refusedGrants?: {
+                    rule: string;
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+                }[];
             }[];
             mcpServers: {
                 name: string;
@@ -3750,6 +3846,13 @@ export interface components {
                     [key: string]: unknown;
                 };
                 redacted: boolean;
+                trustGranted?: boolean;
+                refusedOptions?: {
+                    /** @enum {string} */
+                    option: "trust";
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
+                }[];
             }[];
             settings: {
                 name: string;
@@ -4189,6 +4292,61 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellExecute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellUserShellRequest"];
+            };
+        };
+        responses: {
+            /** @description The recorded result, including nonzero exit and command timeout. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserShellCommandResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellAcpTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Single-use ACP WebSocket upgrade ticket and its lifetime in seconds. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellAcpTicket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
         };
     };
     webShellTerminalTicket: {
@@ -5555,7 +5713,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Bounded saved ReadFile/Shell input and text output, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch. */
+            /** @description Bounded saved input, output and error text of any recorded tool call, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch. */
             200: {
                 headers: {
                     "Cache-Control"?: "private, no-store";

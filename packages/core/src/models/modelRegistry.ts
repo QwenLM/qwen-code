@@ -186,7 +186,7 @@ export function resolveModelSelectionAuthType(
 }
 
 function shouldUseCanonicalModalities(modelId: string): boolean {
-  return /^minimax-m3/i.test(modelId.trim().toLowerCase());
+  return /^minimax-m[34]/i.test(modelId.trim().toLowerCase());
 }
 
 /**

@@ -44,14 +44,19 @@ execSync('tsc --build tsconfig.reference.json', {
   cwd: rootDir,
 });
 
+// The CI test tree can use tsc's index.d.ts and its relative imports. The
+// transcript declaration still needs bundling for the dependency check below.
+const bundleRootTypes = process.env['QWEN_CI_TEST_TREE'] !== '1';
 try {
-  execSync(
-    'npx dts-bundle-generator --project tsconfig.build.json -o dist/index.d.ts src/index.ts',
-    {
-      stdio: 'inherit',
-      cwd: rootDir,
-    },
-  );
+  if (bundleRootTypes) {
+    execSync(
+      'npx dts-bundle-generator --project tsconfig.build.json -o dist/index.d.ts src/index.ts',
+      {
+        stdio: 'inherit',
+        cwd: rootDir,
+      },
+    );
+  }
   execSync(
     'npx dts-bundle-generator --project tsconfig.build.json -o dist/daemon/transcript.d.ts src/daemon/transcript.ts',
     {
@@ -60,11 +65,13 @@ try {
     },
   );
 
-  const dirsToRemove = ['mcp', 'query', 'transport', 'types', 'utils'];
-  for (const dir of dirsToRemove) {
-    const dirPath = join(rootDir, 'dist', dir);
-    if (existsSync(dirPath)) {
-      rmSync(dirPath, { recursive: true, force: true });
+  if (bundleRootTypes) {
+    const dirsToRemove = ['mcp', 'query', 'transport', 'types', 'utils'];
+    for (const dir of dirsToRemove) {
+      const dirPath = join(rootDir, 'dist', dir);
+      if (existsSync(dirPath)) {
+        rmSync(dirPath, { recursive: true, force: true });
+      }
     }
   }
 } catch (error) {
@@ -147,6 +154,42 @@ await esbuild.build({
   keepNames: false,
   treeShaking: true,
 });
+
+// Lightweight browser-safe subpaths for daemon capability registry and PWA
+// asset constants so server-side consumers can read them without pulling in
+// DaemonClient or the UI normalizer.
+for (const entry of ['capabilities', 'pwa-assets']) {
+  for (const [format, platform, target, outfile] of [
+    [
+      'esm',
+      'browser',
+      'es2022',
+      join(rootDir, 'dist', 'daemon', `${entry}.js`),
+    ],
+    ['cjs', 'node', 'node22', join(rootDir, 'dist', 'daemon', `${entry}.cjs`)],
+  ]) {
+    await esbuild.build({
+      entryPoints: [join(rootDir, 'src', 'daemon', `${entry}.ts`)],
+      bundle: true,
+      format,
+      platform,
+      target,
+      outfile,
+      sourcemap: false,
+      minify: true,
+      minifyWhitespace: true,
+      minifyIdentifiers: true,
+      minifySyntax: true,
+      legalComments: 'none',
+      keepNames: false,
+      treeShaking: true,
+    });
+  }
+  assertNoNodeBuiltins(
+    join(rootDir, 'dist', 'daemon', `${entry}.js`),
+    `Browser daemon ${entry} bundle`,
+  );
+}
 
 // UI event normalizer subpath (`@qwen-code/sdk/daemon/ui`). Kept out of the
 // default daemon barrel so browser consumers that never render normalized UI

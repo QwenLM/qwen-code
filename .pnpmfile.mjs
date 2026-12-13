@@ -45,6 +45,8 @@ export const workspacePackageNames = new Set([
   '@qwen-code/qwen-code-next',
   '@qwen-code/qwen-live',
   '@qwen-code/sdk',
+  '@qwen-code/serve',
+  '@qwen-code/settings',
   '@qwen-code/web-shell',
   '@qwen-code/web-templates',
   'qwen-code-vscode-ide-companion',

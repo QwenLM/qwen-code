@@ -12,6 +12,8 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 public interface HarnessConnector extends AutoCloseable {
     public boolean isAvailable();
@@ -112,8 +114,19 @@ public interface HarnessConnector extends AutoCloseable {
     public default void onClaimDemand(Runnable listener) {
     }
 
+    /** Runs after this Java instance queues a holder request for the Harness with this boot. */
+    public default void onRequestQueued(Consumer<String> listener) {
+    }
+
     /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
     public default void requestAnswered(String tenantId, String requestId) {
+    }
+
+    /**
+     * Runs after this Java instance records the terminal event that the Harness with this boot pushed for the
+     * prompt, so this instance's client for that boot no longer treats the prompt as running.
+     */
+    public default void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
     }
 
     /**
@@ -125,9 +138,9 @@ public interface HarnessConnector extends AutoCloseable {
         return null;
     }
 
-    /** Asks the Session's Harness to push a Turn whose dispatch lease it already holds, from the given cursor. */
-    public default void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
+    /** Asks the lease's Harness to push events before the local monotonic deadline. */
+    public default void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
         throw new UnsupportedOperationException("Hosted event push is unavailable");
     }
 
@@ -208,6 +221,12 @@ public interface HarnessConnector extends AutoCloseable {
     }
 
     public default boolean supportsSessionExtensions() { return false; }
+
+    public default boolean supportsSkillAllowedTools() { return false; }
+
+    public default boolean supportsMcpTrust() { return false; }
+
+    public default boolean supportsSubagentApprovalMode() { return false; }
 
     public default boolean supportsPackagePreparation() { return false; }
 
@@ -375,9 +394,14 @@ public interface HarnessConnector extends AutoCloseable {
     public Admission submit(String tenantId, String sessionId, String promptId,
             List<Map<String, Object>> input, String payloadDigest);
 
-    /** Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. */
+    /**
+     * Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. A prompt queued
+     * for the Harness's poll keeps waiting there for as long as {@code dispatchLeased} reports the Turn's dispatch
+     * lease held.
+     */
     public default Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
         throw new UnsupportedOperationException("Hosted event ingest is unavailable");
     }
 
@@ -547,8 +571,17 @@ public interface HarnessConnector extends AutoCloseable {
     public record Admission(long lastEventId, String eventEpoch) {
     }
 
-    public record SourceEvent(Long id, String type, Object data, String promptId,
+    public record SourceEvent(Long id, long deltaSeq, String messageId,
+            String type, Object data, String promptId,
             Map<String, Object> metadata) {
+        public SourceEvent(Long id, String type, Object data, String promptId,
+                Map<String, Object> metadata) {
+            this(id, 0L, null, type, data, promptId, metadata);
+        }
+
+        public boolean ephemeralDelta() {
+            return deltaSeq > 0;
+        }
     }
 
     public interface SourceStream extends AutoCloseable {

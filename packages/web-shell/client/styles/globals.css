@@ -188,3 +188,21 @@
     }
   }
 }
+
+/*
+ * vaul injects unlayered 500ms slide/fade animations on [data-vaul-drawer] and
+ * [data-vaul-overlay] without a prefers-reduced-motion media query. Honor
+ * reduced motion inside the Web Shell root and portal root so drawers snap
+ * open/closed and Radix Presence unmounts immediately instead of suspending on
+ * animationend.
+ */
+@media (prefers-reduced-motion: reduce) {
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    :is([data-vaul-drawer], [data-vaul-overlay]) {
+    animation: none !important;
+    transition: none !important;
+  }
+}

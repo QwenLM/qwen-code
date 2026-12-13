@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.BlockRecoveryRequest;
@@ -17,7 +19,10 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.TransactionPage;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.extensions.ManagedSkillGrantAuthorizer;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
@@ -56,6 +61,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -77,10 +83,22 @@ public class ManagedSessionStoreController {
     private ManagedSessionModelConfigs modelConfigs;
     @Autowired
     private HarnessEventIngest eventIngest;
+    @Autowired(required = false)
+    private ManagedSkillGrantAuthorizer skillGrantAuthorizer;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
     @Value("${qwen.managed-agent.wake-dispatch.enabled:false}")
     private boolean wakeDispatch;
-    @Value("${qwen.managed-agent.action-parking.enabled:false}")
-    private boolean actionParking;
+    private volatile ManagedAgentProperties properties = new ManagedAgentProperties();
+
+    @Autowired(required = false)
+    public void configureProperties(ManagedAgentProperties value) {
+        this.properties = value == null ? new ManagedAgentProperties() : value;
+    }
 
     @Value(
             "${qwen.managed-agent.runtime-observation.enabled:false}")
@@ -97,6 +115,22 @@ public class ManagedSessionStoreController {
 
     public record QueueClaim(String workspaceId, String writerId, long writerGeneration, String promptId, boolean initialOnly) { }
 
+    public record SkillGrantsQuery(
+            @NotBlank @Size(max = 512) String workspaceId,
+            @NotBlank @Size(max = 512) String writerId,
+            @Min(1) @Max(ManagedSessionStoreModels.MAX_SAFE_COUNTER) long writerGeneration,
+            List<ManagedExtensionPackages.Pin> pins,
+            Boolean includeMcpTrust,
+            Boolean includeSubagents) {
+        public SkillGrantsQuery(
+                String workspaceId,
+                String writerId,
+                long writerGeneration,
+                List<ManagedExtensionPackages.Pin> pins) {
+            this(workspaceId, writerId, writerGeneration, pins, null, null);
+        }
+    }
+
     public record ModelConfigQuery(
             @NotBlank @Size(max = 512) String workspaceId,
             @NotBlank @Size(max = 512) String writerId,
@@ -104,7 +138,6 @@ public class ManagedSessionStoreController {
             String expectedDigest, String kind) { }
 
     @PostMapping("/model-config:query")
-    @Transactional
     public ResponseEntity<Object> modelConfig(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @Valid @RequestBody ModelConfigQuery request, @RequestHeader HttpHeaders headers,
@@ -115,10 +148,12 @@ public class ManagedSessionStoreController {
         }
         var owner = new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
                 request.workspaceId(), request.writerId(), request.writerGeneration(), authority == null ? request.kind() : null);
-        if (authority == null) {
+        if (authority != null) {
+            store.authorizeLifecycle(tenant.tenantId(), sessionId, writerToken, owner, authority);
+        } else if (request.kind() != null) {
             store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken, owner);
         } else {
-            store.authorizeLifecycle(tenant.tenantId(), sessionId, writerToken, owner, authority);
+            store.authorizeOrdinaryReadOnly(tenant.tenantId(), sessionId, writerToken, owner);
         }
         var config = modelConfigs.read(tenant.tenantId(), sessionId, request.expectedDigest());
         // TenantContextFilter pre-sets no-store on /internal/managed-session-store/v1/ paths;
@@ -128,14 +163,18 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/user-messages:claim")
-    // The claim joins this transaction, so it sets the queue's isolation level.
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Object claimUserMessages(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestBody QueueClaim request) {
-        store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
-                new ManagedSessionStoreModels.AuthorizeLifecycleRequest(request.workspaceId(), request.writerId(), request.writerGeneration(), null));
-        return userMessages.claim(tenant.tenantId(), sessionId, request.promptId(), request.initialOnly());
+        var owner = new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                request.workspaceId(), request.writerId(), request.writerGeneration(), null);
+        // Most claims find nothing; one lock-free read answers them without a transaction.
+        if (store.ordinaryClaimFindsNothing(tenant.tenantId(), sessionId, writerToken, owner)) {
+            return List.of();
+        }
+        return userMessages.claimAuthorized(tenant.tenantId(), sessionId,
+                () -> store.authorizeOrdinaryStatus(tenant.tenantId(), sessionId, writerToken, owner),
+                request.promptId(), request.initialOnly());
     }
 
     @PostMapping("/approval:query")
@@ -144,6 +183,22 @@ public class ManagedSessionStoreController {
             @Valid @RequestBody ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         var selected = store.approvalSelection(tenant.tenantId(), sessionId, writerToken, request);
         return selected == null ? NullNode.getInstance() : selected;
+    }
+
+    @PostMapping("/skill-grants:query")
+    public Object skillGrants(TenantContext tenant, @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @Valid @RequestBody SkillGrantsQuery request) {
+        store.authorizeOrdinaryReadOnly(tenant.tenantId(), sessionId, writerToken,
+                new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                        request.workspaceId(), request.writerId(), request.writerGeneration(), null));
+        if (skillGrantAuthorizer == null) {
+            return NullNode.getInstance();
+        }
+        return skillGrantAuthorizer.authorizeSession(
+                tenant.tenantId(), request.workspaceId(), sessionId, request.pins(),
+                Boolean.TRUE.equals(request.includeMcpTrust()),
+                Boolean.TRUE.equals(request.includeSubagents()));
     }
 
     static RuntimeLifecycleAuthority lifecycleAuthority(HttpHeaders headers) {
@@ -163,7 +218,11 @@ public class ManagedSessionStoreController {
     public Map<String, Object> authorizeOrdinary(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @Valid @RequestBody ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
-        store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken, request);
+        if (request.kind() == null) {
+            store.authorizeOrdinaryReadOnly(tenant.tenantId(), sessionId, writerToken, request);
+        } else {
+            store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken, request);
+        }
         return Map.of("authorized", true);
     }
 
@@ -202,11 +261,17 @@ public class ManagedSessionStoreController {
         if (grant == null) {
             return null;
         }
-        WriterGrant advertised = wakeDispatch
-                ? grant.withWakeDispatch().withSuspensionPlacementRelease()
-                : grant;
+        WriterGrant advertised = grant.withEphemeralTextDeltas();
+        advertised = wakeDispatch
+                ? advertised.withWakeDispatch().withSuspensionPlacementRelease()
+                : advertised;
         advertised = runtimeObservation ? advertised.withRuntimeObservation() : advertised;
-        return actionParking ? advertised.withActionParking() : advertised;
+        ManagedAgentProperties.ActionParking parking = properties.getActionParking();
+        Duration idleDelay = parking.getIdleDelay();
+        return parking.isEnabled()
+                ? advertised.withActionParking(
+                        idleDelay != null && idleDelay.toMillis() > 0 ? idleDelay.toMillis() : null)
+                : advertised;
     }
 
     @PostMapping("/writers:seal")
@@ -267,8 +332,23 @@ public class ManagedSessionStoreController {
             @Valid @RequestBody CommitTransactionRequest request,
             @RequestHeader HttpHeaders headers) {
         RuntimeLifecycleAuthority authority = lifecycleAuthority(headers);
-        return retryDeadlock(() -> store.commit(tenant.tenantId(), sessionId,
-                writerToken, request, authority));
+        TraceContext inboundParent = tracer.currentContext().isEmpty()
+                ? tracer.extract(headers::getFirst) : null;
+        try (var span = tracer.spanBuilder("managed_agent.session_store.commit")
+                .parent(inboundParent)
+                .attribute("managed_agent.tenant_id", tenant.tenantId())
+                .attribute("session.id", sessionId)
+                .start()) {
+            try {
+                CommitReceipt receipt = retryDeadlock(() -> store.commit(tenant.tenantId(), sessionId,
+                        writerToken, request, authority));
+                span.setAttribute("managed_agent.journal_revision", receipt.journalRevision());
+                return receipt;
+            } catch (RuntimeException error) {
+                span.recordError(error);
+                throw error;
+            }
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
