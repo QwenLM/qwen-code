@@ -24,12 +24,16 @@ describe('session stack sync catalog parity', () => {
       number: 42,
       sha: 'abc1234',
       error: 'boom',
+      position: 28,
+      count: 95,
     };
     const varsB = {
       name: 'Other slice',
       number: 43,
       sha: 'def5678',
       error: 'locked',
+      position: 39,
+      count: 86,
     };
     for (const key of keys) {
       const enA = getTranslator('en')(key, varsA);
@@ -39,7 +43,14 @@ describe('session stack sync catalog parity', () => {
         const b = getTranslator(language)(key, varsB);
         expect(a).not.toBe(key);
         expect(a).not.toBe(enA);
-        for (const param of ['name', 'number', 'sha', 'error'] as const) {
+        for (const param of [
+          'name',
+          'number',
+          'sha',
+          'error',
+          'position',
+          'count',
+        ] as const) {
           if (!enA.includes(String(varsA[param]))) continue;
           expect(a).toContain(String(varsA[param]));
           expect(b).toContain(String(varsB[param]));

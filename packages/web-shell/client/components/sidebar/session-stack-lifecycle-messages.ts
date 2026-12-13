@@ -9,6 +9,11 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
+  'sidebar.sessionStackPosition': (v) =>
+    `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.sessionStackCurrent': 'current',
+  'chatHeader.openStackUpstream': (v) =>
+    `Open upstream session: ${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': 'Upstream merged',
   'sidebar.stackSync.stale': 'Base behind',
   'sidebar.stackSync.blocked': 'Upstream blocked',
@@ -30,6 +35,10 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'sidebar.sessionStackPosition': (v) =>
+    `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.sessionStackCurrent': '当前',
+  'chatHeader.openStackUpstream': (v) => `打开上游会话：${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': '上游已合入',
   'sidebar.stackSync.stale': '基线落后',
   'sidebar.stackSync.blocked': '上游阻塞',
@@ -51,6 +60,10 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'sidebar.sessionStackPosition': (v) =>
+    `堆疊 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.sessionStackCurrent': '目前',
+  'chatHeader.openStackUpstream': (v) => `開啟上游會話：${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': '上游已合併',
   'sidebar.stackSync.stale': '基線落後',
   'sidebar.stackSync.blocked': '上游阻塞',
@@ -72,6 +85,11 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
+  'sidebar.sessionStackPosition': (v) =>
+    `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.sessionStackCurrent': 'текущая',
+  'chatHeader.openStackUpstream': (v) =>
+    `Открыть вышестоящую сессию: ${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': 'Верхний PR слит',
   'sidebar.stackSync.stale': 'База отстаёт',
   'sidebar.stackSync.blocked': 'Верхний заблокирован',
@@ -93,6 +111,11 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
+  'sidebar.sessionStackPosition': (v) =>
+    `المكدس ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.sessionStackCurrent': 'الحالية',
+  'chatHeader.openStackUpstream': (v) =>
+    `فتح جلسة الأساس: ${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': 'تم دمج المنبع',
   'sidebar.stackSync.stale': 'القاعدة متأخرة',
   'sidebar.stackSync.blocked': 'المنبع محظور',

@@ -250,7 +250,8 @@ import {
 } from './session-catalog/session-catalog-store';
 import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
-import { SessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
+import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
+import { useStackSyncFollowUp } from './components/sidebar/SessionStackSyncCard';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -13081,19 +13082,7 @@ export function App({
       workspace.client,
     ],
   );
-  // runSendCommand reports refusals as toasts, so the stack card needs the
-  // boolean to avoid claiming "sent" for a send that never left.
-  const sendStackSyncFollowUp = useCallback(
-    async (targetSessionId: string, prompt: string) => {
-      const sent = await runSendCommand({
-        ok: true,
-        sessionId: targetSessionId,
-        message: prompt,
-      });
-      if (!sent) throw new Error(t('sidebar.stackSync.refused'));
-    },
-    [runSendCommand, t],
-  );
+  const sendStackSyncFollowUp = useStackSyncFollowUp(runSendCommand, t);
   const notifyControlledSplitClose = useCallback(() => {
     if (externalSplitControlled) {
       onSplitSessionIdsChangeRef.current?.([]);
@@ -28441,22 +28430,13 @@ export function App({
                         ) : undefined
                       }
                       parentSession={headerParentSession}
-                      stackEntry={
-                        <SessionStackHeaderEntry
-                          enabled={
-                            mainView === 'chat' &&
-                            !isChatEmptyState &&
-                            titleHeaderItemVisible
-                          }
-                          client={workspace.client}
-                          sessionId={connection.sessionId}
-                          workspaceCwd={connection.workspaceCwd}
-                          ordinaryWorkspaces={ordinaryWorkspaces}
-                          onOpen={(id, cwd, n) =>
-                            loadSidebarSession(id, cwd, undefined, n)
-                          }
-                        />
-                      }
+                      stackEntry={renderSessionStackHeaderEntry(
+                        mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
+                        workspace.client,
+                        connection,
+                        ordinaryWorkspaces,
+                        loadSidebarSession,
+                      )}
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}
                       hideWorkspaceIcon={

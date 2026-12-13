@@ -120,3 +120,28 @@ export function SessionStackHeaderEntry({
     </span>
   );
 }
+
+/** Keeps the chat header call site concise inside App.tsx. */
+export function renderSessionStackHeaderEntry(
+  enabled: boolean,
+  client: DaemonClient | undefined,
+  connection: { sessionId?: string; workspaceCwd?: string },
+  ordinaryWorkspaces: ReadonlyArray<{ cwd: string; trusted: boolean }>,
+  loadSession: (
+    sessionId: string,
+    workspaceCwd: string | undefined,
+    sessionContext?: undefined,
+    artifactCount?: number,
+  ) => void,
+) {
+  return (
+    <SessionStackHeaderEntry
+      enabled={enabled}
+      client={client}
+      sessionId={connection.sessionId}
+      workspaceCwd={connection.workspaceCwd}
+      ordinaryWorkspaces={ordinaryWorkspaces}
+      onOpen={(id, cwd, n) => loadSession(id, cwd, undefined, n)}
+    />
+  );
+}

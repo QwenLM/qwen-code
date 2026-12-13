@@ -791,8 +791,6 @@ export const RU_PART5: Record<
   'chatHeader.toggleEnvironment': 'Переключить сведения об окружении',
   'chatHeader.backToParentSession': (v) =>
     `Вернуться к родительской сессии: ${v?.['name'] ?? ''}`,
-  'chatHeader.openStackUpstream': (v) =>
-    `Открыть вышестоящую сессию: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'Переключить правую панель',
   'chatHeader.openScheduledTasks': (v) =>
     `${ruPlural(v?.count, 'Задача', 'Задачи', 'Задач')} по расписанию (${v?.count ?? 0})`,

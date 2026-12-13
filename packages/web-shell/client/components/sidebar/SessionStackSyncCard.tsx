@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { GitCompareArrowsIcon } from 'lucide-react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
@@ -68,6 +68,32 @@ export const SessionStackSyncCard = memo(function SessionStackSyncCard(
   if (!workspace) return null;
   return <StackSyncCard {...props} client={workspace.client} />;
 });
+
+/**
+ * Wraps the app's `/send` command runner into a rejecting promise when the
+ * send is refused (toast-only in `runSendCommand`), so the card never claims
+ * success for a follow-up that did not leave.
+ */
+export function useStackSyncFollowUp(
+  runSendCommand: (command: {
+    ok: true;
+    sessionId: string;
+    message: string;
+  }) => Promise<boolean>,
+  t: (key: string) => string,
+): (targetSessionId: string, prompt: string) => Promise<void> {
+  return useCallback(
+    async (targetSessionId: string, prompt: string) => {
+      const sent = await runSendCommand({
+        ok: true,
+        sessionId: targetSessionId,
+        message: prompt,
+      });
+      if (!sent) throw new Error(t('sidebar.stackSync.refused'));
+    },
+    [runSendCommand, t],
+  );
+}
 
 function StackSyncCard({
   session,
