@@ -717,6 +717,33 @@ fi`,
         expect(
           badCalls.some((c) => c.startsWith('xcrun notarytool log sub-123')),
         ).toBe(true);
+
+        // `In Progress` is a documented status, and it contains a space: the
+        // submission id must survive it or the fetched log names nothing.
+        writeFileSync(logFile, '');
+        const pending = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'In Progress' },
+        });
+        expect(pending.status).not.toBe(0);
+        expect(pending.stderr).toContain('status=In Progress, id=sub-123');
+        const pendingCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(
+          pendingCalls.some((c) =>
+            c.startsWith('xcrun notarytool log sub-123'),
+          ),
+        ).toBe(true);
+
+        writeFileSync(logFile, '');
+        const submitFailed = spawnSync('bash', [script, dmgDir], {
+          encoding: 'utf8',
+          env: { ...baseEnv, STUB_STATUS: 'Accepted', STUB_SUBMIT_EXIT: '1' },
+        });
+        expect(submitFailed.status).not.toBe(0);
+        const submitCalls = readFileSync(logFile, 'utf8').trim().split('\n');
+        expect(
+          submitCalls.some((c) => c.startsWith('xcrun stapler staple')),
+        ).toBe(false);
       } finally {
         rmSync(work, { recursive: true, force: true });
       }

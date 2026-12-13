@@ -55,14 +55,15 @@ xcrun notarytool submit "$dmg" \
 
 notary_status=""
 submission_id=""
-read -r notary_status submission_id < <(
+# One field per line: notary statuses may contain spaces ("In Progress").
+{ read -r notary_status; read -r submission_id; } < <(
   node -e '
     const fs = require("node:fs");
     try {
       const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-      process.stdout.write((data.status ?? "") + " " + (data.id ?? "") + "\n");
+      process.stdout.write((data.status ?? "") + "\n" + (data.id ?? "") + "\n");
     } catch {
-      process.stdout.write("\n");
+      process.stdout.write("\n\n");
     }
   ' "$notary_json"
 ) || true
