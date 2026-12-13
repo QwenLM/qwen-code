@@ -59,7 +59,7 @@
 
 依赖方向严格分层且无环：
 
-- `main.rs` -> 各子命令模块（`catalog`、`dir_fingerprint`、`prune`、`verify_prefix`、`search`、`search_text`、`turn_projection`、`usage`、`ledger`、`artifacts`、`export`、`pr_commands`、`prompt_time`）及共享辅助（`platform::default_threads`、`sha256::*`）。
+- `main.rs` -> 各子命令模块（`catalog`、`dir_fingerprint`、`prune`、`verify_prefix`、`search`、`search_text`、`turn_projection`、`transcript_select`、`usage`、`ledger`、`artifacts`、`export`、`pr_commands`、`prompt_time`）及共享辅助（`platform::default_threads`、`sha256::*`）。
 - 原始各子命令模块仅依赖共享底座（`platform`、`json`、`sha256`）；这些原始子命令模块的生产代码互不引用。其底座之外的跨模块引用只出现在测试中：`crate::test_support::RecordingWriter`（`main.rs` 内的 `#[cfg(test)]` 模块），以及 prompt-time 测试对 `prune::DEFAULT_MAX_LINE_BYTES` 的 `#[cfg(test)]` 引用。上游 #19908 另有一个有意例外：`search_text.rs` 复用 `search.rs` 的搜索辅助函数；这是上游明确引入的模块图，并非本拆分跟进 PR 新增的依赖。被第二个子命令需要的辅助函数按原文下沉到共享底座，而非跨子命令互相引用：`p_emit_kv`、`parse_strict_iso8601_ms` 及其数字/日历辅助、`BorrowedOrOwnedStr`、`a_*` JSON 字符串解码器、`SearchTextValue` 与 `find_json_string_special` 下沉到 `json.rs`（解析器自身返回前者并调用后者）；`BatchMemoryBudget`、`BatchWorkerGuard`（含其 `Drop` impl，使预算释放契约整体与结构体同处一地）与 SWAR 换行查找器下沉到 `platform.rs`；用量回放与月度账本扫描共用的唯一 `USAGE_READ_BUF_SIZE` 亦下沉至此。
 - `json` 与 `sha256` 不依赖 `platform` 或任何子命令模块。
 
