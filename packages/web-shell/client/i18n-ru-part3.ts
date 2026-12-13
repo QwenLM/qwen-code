@@ -489,11 +489,6 @@ export const RU_PART3: Record<
     `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
   'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
   'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
-  'autofixPr.action.start': 'Автоисправление',
-  'autofixPr.action.startHint': (v) =>
-    `Запустить /autofix-pr для PR #${v?.number ?? ''} в новой сессии`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `Запустить /autofix-pr для PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.action.resume': 'Возобновить',
   'autofixPr.action.resumeHint': (v) =>
     `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
@@ -530,8 +525,6 @@ export const RU_PART3: Record<
     'Для этого пулл-реквеста уже идёт активное наблюдение.',
   'autofixPr.error.workspaceUnavailable':
     'Выбранная рабочая область недоступна или не является доверенной.',
-  'autofixPr.menu.start': (v) =>
-    `Автоисправить PR #${v?.number ?? ''} в этой сессии`,
   'autofixPr.menu.resume': (v) =>
     `Возобновить наблюдение PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
@@ -752,6 +745,9 @@ export const RU_PART3: Record<
   'sidebar.pinnedSessions': 'Закреплённые',
   'sidebar.sessionSort': 'Сортировка сессий',
   'sidebar.sessionDisplay': 'Параметры отображения',
+  'sidebar.rowLayout': 'Вид сессий',
+  'sidebar.compactRows': 'Компактный',
+  'sidebar.detailedRows': 'Подробный',
   'sidebar.groupBy': 'Группировать по',
   'sidebar.groupWorkspace': 'Рабочая область',
   'sidebar.groupActivityDate': 'Дата активности',
@@ -775,6 +771,10 @@ export const RU_PART3: Record<
   'sidebar.copySessionId': 'Копировать ID сессии',
   'sidebar.copySessionIdFailed': 'Не удалось скопировать ID сессии',
   'sidebar.sessionIdCopied': 'ID сессии скопирован',
+  'sidebar.copySessionLink': 'Копировать ссылку на сессию',
+  'sidebar.sessionLinkCopied': 'Ссылка на сессию скопирована',
+  'sidebar.sessionLinkCopyFailed': 'Не удалось скопировать ссылку на сессию',
+  'sidebar.actionBusy': 'Операция выполняется',
   'sidebar.workspaceUntrusted': 'нет доверия',
   'sidebar.manageWorkspaces': 'Управление рабочими областями…',
   'sidebar.collapseAllWorkspaces': 'Свернуть все рабочие области',
