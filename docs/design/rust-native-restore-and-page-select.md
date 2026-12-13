@@ -2,7 +2,7 @@
 
 [English](rust-native-restore-and-page-select.md) | [简体中文](rust-native-restore-and-page-select.zh-CN.md)
 
-Status: merged in #20210 (2026-12-13). Attribution-sidecar precedence, helper segment bounds and the remaining review items are carried by #20287; native Windows/macOS execution is still CI-only.
+Status: merged in #20210 (2026-12-13). Attribution-sidecar precedence, helper segment bounds and the remaining review items are carried by #20287; native Windows execution is uncovered, and macOS runs natively only on the CI arm64-darwin runner.
 
 ## Problem and scope
 

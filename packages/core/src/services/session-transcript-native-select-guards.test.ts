@@ -35,6 +35,25 @@ import { persistedTranscriptIndexCachePath } from './session-transcript-index-ca
 // that decide whether the helper runs at all, so a one-sided edit to a gate
 // cannot pass unnoticed.
 
+const warnCalls = vi.hoisted(() => [] as string[]);
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      return {
+        ...logger,
+        warn: (...args: unknown[]) => {
+          warnCalls.push(args.map(String).join(' '));
+          logger.warn(...args);
+        },
+      };
+    },
+  };
+});
+
 type FakeChild = EventEmitter & {
   stdout: EventEmitter;
   stderr: EventEmitter;
@@ -68,6 +87,7 @@ describeGuards('session-transcript-native-select admission and guards', () => {
 
   beforeEach(async () => {
     resetSessionTranscriptIndexCacheForTest();
+    warnCalls.length = 0;
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'w9-guards-'));
     workspaceDir = path.join(tmpRoot, 'ws');
     runtimeDir = path.join(tmpRoot, 'rt');
@@ -134,6 +154,93 @@ describeGuards('session-transcript-native-select admission and guards', () => {
     } finally {
       setNativeTranscriptSelectModeHookForTest(undefined);
     }
+  }
+
+  function spawnPayload(payload: string): void {
+    setNativeTranscriptSelectSpawnForTest(
+      asSpawn(() => {
+        const child = fakeChild();
+        queueMicrotask(() => {
+          child.stdout.emit('data', Buffer.from(payload));
+          child.emit('close', 0);
+        });
+        return child;
+      }),
+    );
+  }
+
+  function pageOkPayload(overrides: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      version: 1,
+      status: 'ok',
+      leafUuid: 'r3',
+      startTime: null,
+      gaps: [],
+      replayCount: 0,
+      pageStartPosition: 0,
+      nextPosition: 0,
+      hasMore: false,
+      pageUuids: ['r3'],
+      goalStateBeforeUuid: null,
+      branchPoints: [],
+      segments: [['r3', [[0, 16]]]],
+      ...overrides,
+    });
+  }
+
+  function restoreOkPayload(overrides: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      version: 1,
+      status: 'ok',
+      firstRecordUuid: 'r0',
+      leafUuid: 'r3',
+      startTime: null,
+      firstRecordTimestamp: null,
+      gaps: [],
+      compressionSelected: false,
+      executionEngine: {
+        status: 'verified',
+        engine: 'legacy',
+        recorded: false,
+      },
+      deletedTelemetry: {},
+      turnState: {
+        initialTurn: 0,
+        turnParentUuids: [],
+        turnPromptIds: [],
+        turnDaemonPromptIds: [],
+        backgroundNotificationTaskIds: [],
+      },
+      roles: {
+        tokenUuid: null,
+        attributionUuid: null,
+        parentSessionUuid: null,
+        sessionSourceUuid: null,
+        lastAssistantUuid: null,
+        sourcesUuid: null,
+        goalUuids: [],
+        replayGoalUuids: [],
+        artifactUuids: [],
+      },
+      runtimeSelected: [['r0', 1, [[0, 16]]]],
+      extraSegments: [],
+      stats: { recordCount: 4, runtimeCount: 1, replayCount: 0 },
+      ...overrides,
+    });
+  }
+
+  async function smallFixture(sessionId: string): Promise<{
+    size: number;
+    firstRecordSegment: [number, number];
+  }> {
+    const records = chain(sessionId, 4, 1024);
+    const filePath = await writeRecords(sessionId, records);
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    setSessionTranscriptMaxLineBytesForTest(4096);
+    return {
+      size: (await fs.stat(filePath)).size,
+      firstRecordSegment: [0, Buffer.byteLength(JSON.stringify(records[0]))],
+    };
   }
 
   it('admits the helper at the default 2 MiB threshold and not below it', async () => {
@@ -542,6 +649,7 @@ describeGuards('session-transcript-native-select admission and guards', () => {
     ['offset-past-snapshot', [['r3', [[10_000_000, 16]]]]],
     ['length-over-max-line', [['r3', [[0, 8192]]]]],
     ['empty-segment-list', [['r3', []]]],
+    ['zero-length', [['r3', [[0, 0]]]]],
   ];
   for (const [name, segments] of boundsCells) {
     it(`falls back when helper segments are ${name}`, async () => {
@@ -632,9 +740,9 @@ describeGuards('session-transcript-native-select admission and guards', () => {
                     replayGoalUuids: [],
                     artifactUuids: [],
                   },
-                  runtimeSelected: [],
+                  runtimeSelected: [['r0', 1, [[0, 16]]]],
                   extraSegments: segments,
-                  stats: { recordCount: 4, runtimeCount: 0, replayCount: 0 },
+                  stats: { recordCount: 4, runtimeCount: 1, replayCount: 0 },
                 }),
               ),
             );
@@ -653,4 +761,107 @@ describeGuards('session-transcript-native-select admission and guards', () => {
       expect(value?.runtime).toBeDefined();
     });
   }
+
+  it('falls back when pageUuids have no segment entries', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000012';
+    await smallFixture(sessionId);
+    spawnPayload(
+      pageOkPayload({
+        pageUuids: ['r3', 'r4'],
+        segments: [],
+        hasMore: true,
+        nextPosition: 6,
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('falls back when goalStateBeforeUuid has no segment entry', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000013';
+    await smallFixture(sessionId);
+    spawnPayload(pageOkPayload({ goalStateBeforeUuid: 'r2' }));
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('falls back when offset plus length overruns the snapshot', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000014';
+    const { size } = await smallFixture(sessionId);
+    spawnPayload(pageOkPayload({ segments: [['r3', [[size - 8, 16]]]] }));
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_page_payload');
+    expect(value.records.length).toBeGreaterThan(0);
+  });
+
+  it('falls back when a referenced restore UUID has no segment entry', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000015';
+    await smallFixture(sessionId);
+    spawnPayload(restoreOkPayload({ runtimeSelected: [], extraSegments: [] }));
+    const { events, value } = await observe(() =>
+      reader.readRestoreProjection(sessionId, {
+        replay: { kind: 'recent', limit: 5, hideInheritedHistory: false },
+      }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_restore_payload');
+    expect(value?.runtime).toBeDefined();
+  });
+
+  it('falls back when a runtimeSelected segment is out of bounds', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000016';
+    const { firstRecordSegment } = await smallFixture(sessionId);
+    spawnPayload(
+      restoreOkPayload({
+        runtimeSelected: [['r3', 1, [[10_000_000, 16]]]],
+        extraSegments: [['r0', [firstRecordSegment]]],
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readRestoreProjection(sessionId, {
+        replay: { kind: 'recent', limit: 5, hideInheritedHistory: false },
+      }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_restore_payload');
+    expect(value?.runtime).toBeDefined();
+  });
+
+  it('logs the fallback reason when the helper exits non-zero', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000017';
+    await smallFixture(sessionId);
+    setNativeTranscriptSelectSpawnForTest(
+      asSpawn(() => {
+        const child = fakeChild();
+        queueMicrotask(() => {
+          child.emit('close', 1);
+        });
+        return child;
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('exit_1');
+    expect(value.records.length).toBeGreaterThan(0);
+    expect(
+      warnCalls.some(
+        (message) =>
+          message.includes('select-transcript-page') &&
+          message.includes('exit_1'),
+      ),
+    ).toBe(true);
+  });
 });

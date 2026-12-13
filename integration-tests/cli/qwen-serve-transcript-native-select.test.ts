@@ -10,6 +10,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sessionScannerPath } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 
 // Real-daemon coverage for the native transcript page selector. Unit tests
 // drive SessionTranscriptReader directly; only a live `qwen serve` proves the
@@ -18,29 +19,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const CLI_ENTRY = path.join(REPO_ROOT, 'packages/cli/dist/index.js');
-// Resolve the helper for the host instead of pinning one target, so the
-// committed arm64-linux and arm64-darwin helpers get the same live coverage.
-const SCANNER_TARGET =
-  process.platform === 'linux' && process.arch === 'x64'
-    ? 'x64-linux'
-    : process.platform === 'linux' && process.arch === 'arm64'
-      ? 'arm64-linux'
-      : process.platform === 'linux' && process.arch === 'riscv64'
-        ? 'riscv64-linux'
-        : process.platform === 'darwin' && process.arch === 'arm64'
-          ? 'arm64-darwin'
-          : undefined;
-const SCANNER = path.join(
-  REPO_ROOT,
-  'packages/core/vendor/session-scan',
-  SCANNER_TARGET ?? 'unsupported-host',
-  'qwen-session-scan',
-);
+// Resolve the helper through the production host→target table so a newly
+// shipped target gets live coverage instead of a silent skip.
+const SCANNER = sessionScannerPath();
 const SESSION_ID = '44444444-4444-4444-8444-000000000001';
 const SKIP =
-  SCANNER_TARGET === undefined ||
-  !existsSync(CLI_ENTRY) ||
-  !existsSync(SCANNER);
+  SCANNER === undefined || !existsSync(CLI_ENTRY) || !existsSync(SCANNER);
 
 interface Arm {
   readonly child: ChildProcess;

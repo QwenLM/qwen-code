@@ -478,28 +478,65 @@ function isValidSegmentEntryTuple(value: unknown): value is SegmentEntryTuple {
 
 // The helper's stdout is a trust boundary: bounds are checked here, before any
 // Buffer.allocUnsafe, and an empty segment list is rejected rather than letting
-// a selected UUID silently vanish from the projection.
+// a selected UUID silently vanish from the projection. Every UUID the builders
+// dereference must also have an entry: a missing one would silently drop records
+// (page) or throw SnapshotUnavailable where the legacy reader would serve it.
 function segmentsWithinBounds(
   raw: object,
   snapshotSize: number,
   maxLineBytes: number,
 ): boolean {
   const fields = raw as Record<string, unknown>;
+  const entryUuids = new Set<string>();
   for (const key of ['runtimeSelected', 'extraSegments', 'segments']) {
     const list = fields[key];
     if (!Array.isArray(list)) continue;
     for (const entry of list) {
       if (!Array.isArray(entry) || entry.length < 2) return false;
+      if (typeof entry[0] === 'string') entryUuids.add(entry[0]);
       const segments = entry[entry.length - 1];
       if (!Array.isArray(segments) || segments.length === 0) return false;
       for (const segment of segments) {
         if (!isValidSegmentTuple(segment)) return false;
         const [offset, length] = segment;
+        if (length === 0) return false;
         if (length > maxLineBytes) return false;
         if (offset > snapshotSize || length > snapshotSize - offset) {
           return false;
         }
       }
+    }
+  }
+  const hasEntry = (uuid: unknown): boolean =>
+    uuid === null || (typeof uuid === 'string' && entryUuids.has(uuid));
+  const listHasEntries = (list: unknown): boolean =>
+    Array.isArray(list) && list.every(hasEntry);
+  if (Array.isArray(fields['pageUuids'])) {
+    if (!listHasEntries(fields['pageUuids'])) return false;
+    if (!hasEntry(fields['goalStateBeforeUuid'])) return false;
+  }
+  if (Array.isArray(fields['runtimeSelected'])) {
+    const roles = isObjectRecord(fields['roles']) ? fields['roles'] : {};
+    if (
+      ![
+        fields['firstRecordUuid'],
+        roles['tokenUuid'],
+        roles['attributionUuid'],
+        roles['parentSessionUuid'],
+        roles['sessionSourceUuid'],
+        roles['lastAssistantUuid'],
+        roles['sourcesUuid'],
+      ].every(hasEntry)
+    ) {
+      return false;
+    }
+    for (const key of ['goalUuids', 'replayGoalUuids', 'artifactUuids']) {
+      if (!listHasEntries(roles[key])) return false;
+    }
+    const replay = roles['replay'];
+    if (isObjectRecord(replay)) {
+      if (!listHasEntries(replay['uuids'])) return false;
+      if (!hasEntry(replay['goalStateBeforeUuid'])) return false;
     }
   }
   return true;
@@ -686,6 +723,11 @@ async function runNativeSelectCommand<TOk extends { status: 'ok' }>(
   try {
     const response = await spawnSelector<TOk>(args, signal);
     signal?.throwIfAborted();
+    if (response.kind === 'fallback') {
+      debugLogger.warn(
+        `native transcript select fell back to the legacy reader (${args[0]}): ${response.reason}`,
+      );
+    }
     return response;
   } catch (error) {
     signal?.throwIfAborted();
