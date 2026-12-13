@@ -87,12 +87,17 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
       expect(expected.length).toBeGreaterThan(0);
 
       vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
+      // Without this the matrix compares the JS predicate to itself whenever
+      // the helper falls back — a stale vendored binary on this architecture
+      // would silently turn the case into a JS-vs-JS tautology.
+      const lstatSpy = vi.spyOn(fsPromises, 'lstat');
       const state = await captureCatalogDirStateAsync(
         dir,
         isSessionCatalogRelevantFilename,
         50,
       );
       expect(state.kind).toBe('fingerprinted');
+      expect(lstatSpy).not.toHaveBeenCalled();
       if (state.kind !== 'fingerprinted') return;
       expect([...state.fingerprint.relevantFiles.keys()].sort()).toEqual(
         expected,
