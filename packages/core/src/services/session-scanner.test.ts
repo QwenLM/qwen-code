@@ -245,8 +245,9 @@ describe('session-scanner helper resolution', () => {
     const source = fs.readFileSync(rsPath, 'utf8');
     // Behavioural tests cannot separate the two forms while the window equals
     // the cap, so pin the declaration shape: a numeric initializer only.
+    // Trailing same-line text is allowed so an inline rationale stays green.
     expect(source).toMatch(
-      /^const MAX_ANNOTATED_PROMPT_BYTES: usize = [0-9][0-9_ *]*;$/m,
+      /^const MAX_ANNOTATED_PROMPT_BYTES: usize = [0-9][0-9_ *]*;[^\n]*$/m,
     );
   });
 

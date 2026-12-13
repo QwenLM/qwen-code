@@ -471,14 +471,20 @@ describe.skipIf(!hasLocalScanner)(
       const capBytes = 64 * 1024;
       // 256 heads at the per-entry cap spend the whole 16 MiB directory budget.
       const fillerCount = (16 * 1024 * 1024) / capBytes;
-      const write = (sessionId: string, payload: Record<string, unknown>) => {
+      const baseMtime = Date.now() - 600_000;
+      const write = (
+        sessionId: string,
+        payload: Record<string, unknown>,
+        mtimeMs: number,
+      ) => {
         const metadata = {
           cwd: root,
           sessionId,
           timestamp: '2026-12-03T00:00:00.000Z',
         };
+        const file = path.join(chatsDir, `${sessionId}.jsonl`);
         fs.writeFileSync(
-          path.join(chatsDir, `${sessionId}.jsonl`),
+          file,
           [
             {
               type: 'assistant',
@@ -498,41 +504,48 @@ describe.skipIf(!hasLocalScanner)(
             .map((record) => JSON.stringify(record))
             .join('\n') + '\n',
         );
+        const mtime = new Date(mtimeMs);
+        fs.utimesSync(file, mtime, mtime);
       };
+      const absentId = 'aaaaaaaa-9999-4999-8999-999999999999';
+      const emptyId = 'bbbbbbbb-9999-4999-8999-999999999999';
+      const overId = 'cccccccc-9999-4999-8999-999999999999';
+      // Candidates are ordered by descending mtime, so the plain prompts must be
+      // the oldest entries: only then are they examined after the at-cap heads
+      // have spent the whole directory budget, which is this case's premise.
+      write(absentId, { displayText: 'PLAIN_ABSENT_KEY' }, baseMtime);
+      write(
+        emptyId,
+        { displayText: 'PLAIN_EMPTY_ARRAY', inputAnnotations: [] },
+        baseMtime + 1,
+      );
       const fillerIds: string[] = [];
       for (let i = 0; i < fillerCount; i += 1) {
         const sessionId = `${String(i).padStart(8, '0')}-9999-4999-8999-999999999999`;
         fillerIds.push(sessionId);
-        write(sessionId, {
-          displayText: 'x'.repeat(capBytes - annotationBytes),
-          inputAnnotations: annotations,
-        });
+        write(
+          sessionId,
+          {
+            displayText: 'x'.repeat(capBytes - annotationBytes),
+            inputAnnotations: annotations,
+          },
+          baseMtime + 10 + i,
+        );
       }
-      const absentId = 'aaaaaaaa-9999-4999-8999-999999999999';
-      const emptyId = 'bbbbbbbb-9999-4999-8999-999999999999';
-      const overId = 'cccccccc-9999-4999-8999-999999999999';
-      write(absentId, { displayText: 'PLAIN_ABSENT_KEY' });
-      write(emptyId, {
-        displayText: 'PLAIN_EMPTY_ARRAY',
-        inputAnnotations: [],
-      });
-      write(overId, {
-        displayText: 'y'.repeat(capBytes - annotationBytes + 1),
-        inputAnnotations: annotations,
-      });
+      write(
+        overId,
+        {
+          displayText: 'y'.repeat(capBytes - annotationBytes + 1),
+          inputAnnotations: annotations,
+        },
+        baseMtime + 10 + fillerCount,
+      );
 
       const native = await scanCatalogWithRust(chatsDir, { maxFiles: 1000 });
       const byName = new Map(
         native?.entries.map((entry) => [entry.name, entry]),
       );
       expect(native?.entries).toHaveLength(fillerCount + 3);
-      expect(
-        native?.entries.filter((entry) => entry.status === 'ok'),
-      ).toHaveLength(fillerCount + 2);
-      for (const sessionId of fillerIds) {
-        expect(byName.get(`${sessionId}.jsonl`)?.status).toBe('ok');
-      }
-      expect(byName.get(`${overId}.jsonl`)?.status).toBe('fallback');
       for (const [sessionId, text] of [
         [absentId, 'PLAIN_ABSENT_KEY'],
         [emptyId, 'PLAIN_EMPTY_ARRAY'],
@@ -542,6 +555,13 @@ describe.skipIf(!hasLocalScanner)(
         if (entry?.status !== 'ok') throw new Error(`${sessionId} fell back`);
         expect(entry.promptInputAnnotations).toBeUndefined();
       }
+      expect(byName.get(`${overId}.jsonl`)?.status).toBe('fallback');
+      for (const sessionId of fillerIds) {
+        expect(byName.get(`${sessionId}.jsonl`)?.status).toBe('ok');
+      }
+      expect(
+        native?.entries.filter((entry) => entry.status === 'ok'),
+      ).toHaveLength(fillerCount + 2);
     });
 
     it.each([
