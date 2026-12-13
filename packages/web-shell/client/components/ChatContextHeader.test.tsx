@@ -198,6 +198,42 @@ describe('ChatContextHeader', () => {
     ).toBeNull();
   });
 
+  it('keeps a lone panel action inline on phones', () => {
+    const view = mount({ compactActions: true, onOpenContextUsage: vi.fn() });
+    expect(view.querySelector('[aria-label="More actions"]')).toBeNull();
+    expect(view.querySelector('[aria-label="Context Usage"]')).not.toBeNull();
+  });
+
+  it('groups only available panels and keeps activity visible on phones', async () => {
+    const onToggleRightPanel = vi.fn();
+    const view = mount({
+      compactActions: true,
+      environmentRunning: true,
+      onOpenContextUsage: vi.fn(),
+      rightPanelAvailable: true,
+      onToggleRightPanel,
+    });
+    expect(
+      view.querySelector('[data-testid="chat-header-environment-activity"]'),
+    ).not.toBeNull();
+    const trigger = view.querySelector<HTMLButtonElement>(
+      '[aria-label="More actions"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]');
+    expect(Array.from(items, (item) => item.textContent)).toEqual([
+      'Context Usage',
+      'Toggle right panel',
+    ]);
+    await act(async () => items[1]!.click());
+    expect(onToggleRightPanel).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
   it('opens context usage independently of token usage', () => {
     const onOpenContextUsage = vi.fn();
     const onOpenTokenUsage = vi.fn();
