@@ -8,8 +8,10 @@ Status: implemented. Date: 2026-12-12.
 
 Every session advertises the bundled `autofix-pr` skill in the startup
 `<available_skills>` listing, whether or not the user ever watches a pull
-request. Its rendered entry is 540 characters (a 437-character `description`
-plus the `<skill>` wrapper) — 144 tokens as `/context detail` measures it —
+request. Its rendered entry was 540 characters (a 437-character `description`
+plus the `<skill>` wrapper) — 144 tokens as `/context detail` measured it. The
+names-only startup tier (#20187) has since landed and cut that row to its name
+alone, 11 tokens; this gate removes the entry outright, so the row goes to 0 —
 carried in the cached prompt prefix of every request of every session.
 
 The `autofix_pr` **tool** is already on-demand: it is registered only when the
@@ -338,8 +340,10 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
 - TUI evidence, both arms from the same head, the same scratch project, the
   same 110-column terminal and the same theme, driven through
   `integration-tests/terminal-capture`: `/context detail` reports `Skills`
-  2.0k tokens with an `autofix-pr` row of 144 tokens with the gate removed from
-  `isSkillActive`, and 1.9k tokens with that row at 0 with it in place.
+  797 tokens with an `autofix-pr` row of 11 tokens with the gate removed from
+  `isSkillActive`, and 786 tokens with that row at 0 with it in place. Both
+  arms are on a base that already carries the names-only tier (#20187), which
+  is why the row is 11 rather than the 144 measured before it landed.
 - Real-environment verification with no mocks: a real `Config`, the real
   `cron_create` tool, the real `runSchedule` producer writing its own state
   file, and real durable hydration in scratch git repositories cover a
