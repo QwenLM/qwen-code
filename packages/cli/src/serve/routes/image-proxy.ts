@@ -7,6 +7,7 @@
 import { lookup } from 'node:dns/promises';
 import type { Application, Request, Response } from 'express';
 import { isIP } from 'node:net';
+import { extractMappedIPv4 } from '@qwen-code/qwen-code-core/hooks/ssrfGuard.js';
 
 const ALLOWED_IMAGE_TYPES = new Set([
   'image/png',
@@ -41,8 +42,8 @@ function isPrivateAddress(address: string): boolean {
   if (kind === 6) {
     const lower = address.toLowerCase();
     if (lower === '::' || lower === '::1') return true;
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
-    if (mapped) return isPrivateAddress(mapped[1]);
+    const mappedV4 = extractMappedIPv4(lower);
+    if (mappedV4 !== null) return isPrivateAddress(mappedV4);
     return (
       lower.startsWith('fc') ||
       lower.startsWith('fd') ||

@@ -210,7 +210,7 @@ function expandIPv6Groups(addr: string): number[] | null {
  * Extract the embedded IPv4 address from an IPv4-mapped IPv6 address
  * (0:0:0:0:0:ffff:X:Y) in any valid representation.
  */
-function extractMappedIPv4(addr: string): string | null {
+export function extractMappedIPv4(addr: string): string | null {
   const g = expandIPv6Groups(addr);
   if (!g) return null;
   // IPv4-mapped: first 80 bits zero, next 16 bits ffff, last 32 bits = IPv4

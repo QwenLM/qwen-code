@@ -67,6 +67,11 @@ describe('GET /image-proxy', () => {
       'http://192.168.1.1/x.png',
       'http://169.254.169.254/latest/meta-data',
       'http://[::1]/x.png',
+      // new URL() canonicalizes mapped literals to hex, so the guard must
+      // expand them rather than match a dotted-decimal spelling.
+      'http://[::ffff:7f00:1]/x.png',
+      'http://[::ffff:a9fe:a9fe]/latest/meta-data',
+      'http://[::ffff:127.0.0.1]/x.png',
     ]) {
       const res = await get(url);
       expect(res.status).toBe(400);
@@ -120,5 +125,27 @@ describe('GET /image-proxy', () => {
       }),
     );
     expect((await get('https://example.com/redir.png')).status).toBe(400);
+  });
+
+  it('refuses a redirect hop to a mapped loopback literal', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'http://[::ffff:7f00:1]/internal.png' },
+      }),
+    );
+    expect((await get('https://example.com/redir.png')).status).toBe(400);
+  });
+
+  it('relays a public IPv4-mapped IPv6 target', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(PNG, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+    const res = await get('https://[::ffff:808:808]/a.png');
+    expect(res.status).toBe(200);
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(PNG);
   });
 });
