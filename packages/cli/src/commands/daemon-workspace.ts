@@ -423,14 +423,48 @@ function resolveTarget(
     isAlive: deps.isAlive,
     pidNamespace: (deps.pidNamespace ?? currentPidNamespace)(),
   });
-  const token = resolveDaemonWorkspaceToken(entry.record, {
+  const tokenOptions = {
     token: args.token,
     env: deps.env,
     discoveryDir,
     readToken: deps.readToken,
     identityVerified: deps.identityVerified,
-  });
+  };
+  const token = resolveDaemonWorkspaceToken(entry.record, tokenOptions);
+  if (!token && entry.record.auth === 'bearer') {
+    // The gate above deliberately withholds an ambient credential it cannot
+    // safely send. Without this, the daemon's 401 blames configuration the
+    // operator already supplied (`QWEN_SERVER_TOKEN`), hiding the real cause.
+    const verified = deps.identityVerified ?? listenerIdentityVerified;
+    if (
+      !verified(entry.record) &&
+      hasAmbientToken(entry.record, tokenOptions)
+    ) {
+      throw new DaemonWorkspaceCommandError(
+        'listener identity unverified; not sending an ambient bearer token. Pass --token to use an explicit token.',
+      );
+    }
+  }
   return { record: entry.record, token };
+}
+
+function hasAmbientToken(
+  record: DaemonDiscoveryRecord,
+  options: {
+    env?: Readonly<NodeJS.ProcessEnv>;
+    discoveryDir?: string;
+    readToken?: (port: number, pid: number, dir?: string) => string | undefined;
+  },
+): boolean {
+  if ((options.env ?? process.env)['QWEN_SERVER_TOKEN']?.trim()) return true;
+  try {
+    const reader = options.readToken ?? readDaemonToken;
+    return Boolean(
+      reader(record.port, record.pid, options.discoveryDir)?.trim(),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export async function handleDaemonWorkspaceList(

@@ -541,6 +541,52 @@ describe('qwen daemon workspace command', () => {
       );
     });
 
+    it('names the unverified listener identity instead of blaming an env token the operator already set', async () => {
+      writeDaemonDiscovery(
+        makeRecord({ port: 4170, auth: 'bearer', pid: 999999 }),
+        tmpDir,
+      );
+      const fetchImpl = vi.fn<typeof fetch>();
+
+      await expect(
+        handleDaemonWorkspaceList(
+          { port: 4170 },
+          {
+            discoveryDir: tmpDir,
+            fetchImpl,
+            env: { QWEN_SERVER_TOKEN: 'env-secret' },
+            identityVerified: () => false,
+          },
+        ),
+      ).rejects.toThrow(/listener identity unverified.*Pass --token/s);
+      // The request is never made, so no credential can reach the listener.
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('keeps the generic 401 guidance when no ambient token exists to withhold', async () => {
+      writeDaemonDiscovery(
+        makeRecord({ port: 4170, auth: 'bearer', pid: 999999 }),
+        tmpDir,
+      );
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse({ error: 'Unauthorized' }, 401));
+
+      await expect(
+        handleDaemonWorkspaceList(
+          { port: 4170 },
+          {
+            discoveryDir: tmpDir,
+            fetchImpl,
+            env: {},
+            readToken: () => undefined,
+            identityVerified: () => false,
+          },
+        ),
+      ).rejects.toThrow(/Authentication required/);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+
     it('reports authentication guidance on HTTP 401', async () => {
       writeDaemonDiscovery(makeRecord({ port: 4170, auth: 'bearer' }), tmpDir);
       const fetchImpl = vi
