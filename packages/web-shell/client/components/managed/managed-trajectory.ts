@@ -448,9 +448,11 @@ async function readManagedTrajectoryPage(
 }
 
 /**
- * Rethrow read failures with the codes the trajectory window hook already
- * understands: an expired cursor returns the reader to latest, a pending
- * projection is a retryable unreadable. Other errors propagate unchanged.
+ * Rethrow read failures for the trajectory window hook: an expired cursor
+ * returns the reader to latest. A pending projection lands in the hook's
+ * generic retryable-unreadable arm — the distinct
+ * `transcript_projection_pending` code is carried for consumers that key on
+ * it, not parsed by the hook today. Other errors propagate unchanged.
  */
 function transcriptReadError(error: unknown): unknown {
   const code = isRecord(error) ? error['code'] : undefined;

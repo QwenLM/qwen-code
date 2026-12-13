@@ -2,7 +2,7 @@
 
 [English](rust-catalog-sidecar-mask-and-dir-fp.md) | [简体中文](rust-catalog-sidecar-mask-and-dir-fp.zh-CN.md)
 
-2026-12-13 · 已随 #20214 合入（`39b45a303806`）。下方「合入后跟进」一节进行中。
+2026-12-13 · 已随 #20214 合入（`39b45a303806`）。下方「合入后跟进」一节由 #20294 交付。
 
 ## 问题与范围
 

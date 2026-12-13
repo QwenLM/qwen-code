@@ -524,18 +524,20 @@ describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () =
 
   it('stays on JS track below threshold and for custom filename predicates', async () => {
     const dir = makeTempDir('qwen-dirfp-gate-');
-    // 20 sessions -> 68 entries but only 27 relevant: total clears the default
-    // 64 threshold while the relevant count stays below it, so a gate keyed on
-    // all directory entries instead of relevant names goes red here.
+    // 20 sessions -> 68 entries but only 27 relevant. The threshold is pinned
+    // between the two counts: the 2048 default sits above both, so leaving it
+    // in place would let a gate keyed on all directory entries instead of
+    // relevant names pass here too.
     populateCatalogDir(dir, 20);
     fs.writeFileSync(path.join(dir, 'custom.keep'), 'hello');
+    vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '32');
 
     const execSpy = vi.fn();
     setSessionScannerExecFileForTesting(
       execSpy as unknown as SessionScannerExecFile,
     );
 
-    // Below threshold (default 64): must not invoke Rust helper.
+    // Below threshold (32 relevant-name gate): must not invoke Rust helper.
     const small = await captureCatalogDirStateAsync(
       dir,
       isSessionCatalogRelevantFilename,

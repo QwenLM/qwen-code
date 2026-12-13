@@ -146,7 +146,18 @@ describe('dir-fingerprint NDJSON streaming and unsupported negative cache', () =
     expect(stub.calls()).toBe(1);
 
     // A create changes the directory clocks, so the next call must retry.
-    fs.writeFileSync(path.join(dir, 'new.jsonl'), '{}\n');
+    // Those clocks are coarse (~1ms on this kernel) and only advance when the
+    // directory is modified, so a create in the same tick as the cached stat
+    // leaves the stamp unchanged forever. Create until the stamp moves.
+    const mtimeBefore = fs.statSync(dir).mtimeMs;
+    const deadline = Date.now() + 2000;
+    let attempt = 0;
+    while (fs.statSync(dir).mtimeMs === mtimeBefore && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      fs.writeFileSync(path.join(dir, `new-${attempt}.jsonl`), '{}\n');
+      attempt += 1;
+    }
+    expect(fs.statSync(dir).mtimeMs).not.toBe(mtimeBefore);
     expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
     expect(stub.calls()).toBe(2);
   });

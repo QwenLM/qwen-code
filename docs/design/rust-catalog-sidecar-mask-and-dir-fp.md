@@ -2,7 +2,7 @@
 
 [English](rust-catalog-sidecar-mask-and-dir-fp.md) | [简体中文](rust-catalog-sidecar-mask-and-dir-fp.zh-CN.md)
 
-2026-12-13 · Merged in #20214 (`39b45a303806`). The follow-up section below is in progress.
+2026-12-13 · Merged in #20214 (`39b45a303806`). The follow-up section below is delivered by #20294.
 
 ## Problem and scope
 
