@@ -160,10 +160,11 @@ test('diagnostics-only sessions get the context tab without tool results @smoke'
   await expect(aside).not.toContainText('Outputs');
   await page.locator('button[aria-label="Add panel"]').click();
   const items = page.locator('[role="menuitem"]');
-  // diagnostics-only: S4 usage + S5 context register; Outputs stays absent.
-  await expect(items).toHaveCount(2);
+  // diagnostics-only: S4 usage + S5 context + S3 trajectory register; Outputs stays absent.
+  await expect(items).toHaveCount(3);
   await expect(items.nth(0)).toContainText('Usage & Time');
   await expect(items.nth(1)).toContainText('Context Usage');
+  await expect(items.nth(2)).toContainText('Trajectory');
   await expect(items.filter({ hasText: 'Outputs' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.screenshot({
