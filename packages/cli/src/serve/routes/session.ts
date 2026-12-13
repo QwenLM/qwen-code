@@ -287,6 +287,7 @@ import {
   restoreSessionCore,
   type WorktreeRestoreHandoff,
 } from '../server/session-restore.js';
+import { hydrateSessionDisplayName } from '../server/session-display-name.js';
 import {
   assertNotRetirementFenced,
   restoreWorktreeFromSessionSnapshot,
@@ -7713,6 +7714,15 @@ export function registerSessionRoutes(
           daemonLog,
         );
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
+        if (!summary.displayName?.trim()) {
+          const persistedDisplayName = await hydrateSessionDisplayName({
+            storageSessionId: sessionId,
+            sessionService: service,
+          });
+          if (persistedDisplayName) {
+            summary.displayName = persistedDisplayName;
+          }
+        }
         try {
           summary.lastUserPromptAt =
             runtime.trusted === false

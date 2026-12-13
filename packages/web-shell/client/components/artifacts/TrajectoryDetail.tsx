@@ -434,13 +434,26 @@ function rowContent(
   }
 }
 
-function turnFacts(turn: TrajectoryTurn, t: Translate): Fact[] {
+function turnFacts(
+  turn: TrajectoryTurn,
+  t: Translate,
+  requestRecordsAvailable?: boolean,
+): Fact[] {
   return [
-    { label: t('trajectory.detail.steps'), value: String(turn.requestCount) },
+    {
+      label: t('trajectory.detail.steps'),
+      value:
+        requestRecordsAvailable === false ? '—' : String(turn.requestCount),
+    },
     { label: t('trajectory.detail.tools'), value: String(turn.toolCount) },
     {
       label: t('trajectory.detail.modelTime'),
-      value: turn.requestMs > 0 ? formatDuration(turn.requestMs) : undefined,
+      value:
+        requestRecordsAvailable === false
+          ? undefined
+          : turn.requestMs > 0
+            ? formatDuration(turn.requestMs)
+            : undefined,
     },
   ];
 }
@@ -546,6 +559,7 @@ export function TrajectoryDetail({
   hiddenByRange = false,
   hiddenByCollapse = false,
   hiddenByFilter = false,
+  requestRecordsAvailable,
   onClearFilter,
   onReveal,
   onClearRange,
@@ -569,6 +583,8 @@ export function TrajectoryDetail({
   onReveal?: () => void;
   onClearRange?: () => void;
   onClose: () => void;
+  /** False when the backend never records per-request rows (Managed). */
+  requestRecordsAvailable?: boolean;
   /** Steps to the previous or next record in the list; absent for executions. */
   onStep?: (direction: 1 | -1) => void;
   onFocusedUnmount?: () => void;
@@ -619,10 +635,13 @@ export function TrajectoryDetail({
     const recorded = row ? rowContent(row, lifecycle, t, language) : undefined;
     if (!turn) return recorded;
     return {
-      facts: [...turnFacts(turn, t), ...(recorded?.facts ?? [])],
+      facts: [
+        ...turnFacts(turn, t, requestRecordsAvailable),
+        ...(recorded?.facts ?? []),
+      ],
       sections: recorded?.sections ?? [],
     };
-  }, [execution, row, turn, lifecycle, t, language]);
+  }, [execution, row, turn, lifecycle, t, language, requestRecordsAvailable]);
   const limit = expanded ? EXPANDED_LENGTH : MAX_DETAIL_LENGTH;
   const canExpand = !!content?.sections.some(
     (section) =>

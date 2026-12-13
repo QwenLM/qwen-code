@@ -229,6 +229,7 @@ function makeFakeEnv() {
       sessionData = data;
       return currentSessionId;
     },
+    dropSessionWatchTasks: vi.fn(),
     getChatRecordingService: () => ({
       finalize: vi.fn(),
       flush: vi.fn().mockResolvedValue(undefined),
