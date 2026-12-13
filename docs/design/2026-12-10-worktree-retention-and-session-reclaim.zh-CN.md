@@ -498,6 +498,16 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
 - **第五次 main 同步 — 退役重复抽取。** 上游把同一组 media-block 抽到 `routes/session-media-blocks.ts` 并新增 `MEDIA_CONTENT_MAX_BLOCKS`。归一化比对表明两次抽取完全相同，故本分支采用上游模块、删除自己的 `session-media-block.ts`，并保留新的块数上限。棘轮通过，**4329** 个生产文件 / **35** 个 pin。
 - **门禁与 rig：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **668 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig **4/4 链 exit 0**；棘轮 **4329 生产文件 / 35 pin**；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；四个改动生产/测试文件 ESLint 0 error / 0 warning；Prettier 净。本树变异见证：`H1` 仅打红 R13-1；`I1`/`I2` 打红 R13-2；`I3` 打红 flush-isolation 的合成断言。升级夹具采用延迟运行时，以在并行矩阵负载下保持确定性——早先急切启动版本单独跑绿但在完整矩阵中走了优雅路径，该脆性如实记录而非掩盖。
 
+### 5.19 R14 — 升级判定递归穿透错误包装（`1137b37924dd` 历史快照）
+
+第 17 轮验证返回 **✅ merge-ready、无新发现**（11/11 脚本断言、544 定向门禁例），确认第 6 轮两条 Critical 均已修复且见证被变异杀死，并判第五次同步的合并解法保真。它记录了一条**推断残余、非当前 head 的缺陷**：升级判定用裸 `instanceof WorktreeRetentionUncertainTeardownError`，不像 `isWorktreeRetentionFlushError` 那样递归穿透 `AggregateError` 包装。当前唯一生产者直接抛出该子类，故真实路径上标志会置位——但未来若加包装会静默失效。
+
+- **加固：** `isWorktreeRetentionUncertainTeardownError` 镜像 flush 谓词的递归，信号路径改用它。此为纯增量：未删任何守卫，真实 flush 的重试不变。
+- **夹具：** `R13-4` 抛出被 `AggregateError` 包装的子类，断言下次信号仍强制退出。retention-close 套件 **4/4**。
+- **变异：** `J2` 仅去掉谓词中的递归子句，**仅**打红 R13-4。早先的 `J1` 把调用点换成裸 `instanceof`，导致类未导入而运行时报错——属不忠实变异，已丢弃并记录而非声称。
+- **门禁：** 全仓 build 与 typecheck exit 0；精确 26 文件矩阵 **669 通过 / 0 失败 / 0 跳过**；真实隔离 `qwen serve` rig 确定化集 **4/4 链 exit 0**；棘轮 **4329 生产文件 / 35 pin**；`check:serve-boundary` **PASS**；diff-scoped `check-test-file-size` **red = []**；三个改动文件 ESLint 0 error / 0 warning；Prettier 净。
+- **同类第二处 rig 竞态，公开并消除。** 默认链的 post-forget 会话被归档，使其在 shutdown flush 写入 claim 之前的窗口内可被淘汰；该窗口内的一次 sweep tick 合法删除了 checkout（`retention candidates … count=1` → `worktree cleanup snapshotted checkout action=delete`），rig 下一次 `git -C <cwd>` 以 `spawnSync git ENOENT` 失败。与 §5.11 的 reregister 竞态同根因：`selectWorktreeEvictionOrder` 对 archived 候选一律淘汰、与 `maxRetained` 无关。该场景现保持会话 active（发 prompt、不归档）；确定化后重跑 **4/4 exit 0**。未因此改动产品代码——淘汰策略文件本轮未被触及。
+
 ## 6. 合入后的回归加固
 
 已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不

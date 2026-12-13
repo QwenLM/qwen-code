@@ -228,8 +228,8 @@ describe('runQwenServe retention close wiring', () => {
         runtimeStartupTimeoutMs: 0,
       },
     );
-    await expect(handle.close()).rejects.toBeInstanceOf(
-      WorktreeRetentionFlushError,
+    await expect(handle.close()).rejects.toSatisfy(
+      workspaceShutdown.isWorktreeRetentionFlushError,
     );
     expect(drainRuns).toBe(1);
     expect(sigterm).toBeDefined();
@@ -269,6 +269,23 @@ describe('runQwenServe retention close wiring', () => {
     );
     await sigterm('SIGTERM');
     expect(forcedExitLogged()).toBe(false);
+    handle = undefined;
+  }, 60_000);
+
+  it('escalates when the teardown error arrives wrapped (R13-4)', async () => {
+    // The escalation must recurse through an AggregateError wrapper the way
+    // isWorktreeRetentionFlushError does, so a later wrapping change cannot
+    // silently disable it.
+    const { exitSpy, sigterm, forcedExitLogged } = await startWithDrainError(
+      new AggregateError([
+        new workspaceShutdown.WorktreeRetentionUncertainTeardownError([
+          new Error('child refuses to exit'),
+        ]),
+      ]),
+    );
+    await sigterm('SIGTERM');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(forcedExitLogged()).toBe(true);
     handle = undefined;
   }, 60_000);
 });

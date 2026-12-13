@@ -35,6 +35,21 @@ export function isWorktreeRetentionFlushError(error: unknown): boolean {
  */
 export class WorktreeRetentionUncertainTeardownError extends WorktreeRetentionFlushError {}
 
+/**
+ * Mirrors `isWorktreeRetentionFlushError`'s recursion: the escalation must keep
+ * firing if a later change wraps the error in an AggregateError, otherwise a
+ * wrapping change would silently disable it.
+ */
+export function isWorktreeRetentionUncertainTeardownError(
+  error: unknown,
+): boolean {
+  return (
+    error instanceof WorktreeRetentionUncertainTeardownError ||
+    (error instanceof AggregateError &&
+      error.errors.some(isWorktreeRetentionUncertainTeardownError))
+  );
+}
+
 interface WorkspaceShutdownManagementHandle {
   hasPendingForgetClaims?(): boolean;
   finishDrain?(options?: {

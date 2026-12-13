@@ -264,8 +264,8 @@ import type { ChannelManagementService } from './channel-management-service.js';
 import {
   hasPendingForgetClaimsForApp,
   isWorktreeRetentionFlushError,
+  isWorktreeRetentionUncertainTeardownError,
   shutdownWorkspaceBridgesAndDrainRetention,
-  WorktreeRetentionUncertainTeardownError,
 } from './server/workspace-shutdown.js';
 import {
   allowOriginMode,
@@ -11031,9 +11031,7 @@ async function runQwenServeImpl(
                   const err =
                     error instanceof Error ? error : new Error(String(error));
                   if (!isWorktreeRetentionFlushError(error)) return finish(err);
-                  if (
-                    error instanceof WorktreeRetentionUncertainTeardownError
-                  ) {
+                  if (isWorktreeRetentionUncertainTeardownError(error)) {
                     retentionTeardownAborted = true;
                   }
                   closePromise = undefined;
