@@ -159,15 +159,6 @@ function readRegularFileUtf8(
   }
 }
 
-function isRegularFileNoFollow(filePath: string): boolean {
-  try {
-    const st = lstatSync(filePath);
-    return !st.isSymbolicLink() && st.isFile();
-  } catch {
-    return false;
-  }
-}
-
 function isWithinOrEqual(candidate: string, root: string): boolean {
   const rel = path.relative(root, candidate);
   return (
@@ -722,30 +713,31 @@ function readFreshFixMarker(
   return { attempt: v['attempt'], startedAt: v['startedAt'], fresh: true };
 }
 
-/**
- * In-process read-only preflight for `round-begin`: short-circuits stale,
- * ended, superseded-task, or fix-in-flight rounds without spawning a CLI
- * subprocess or prompting the user. Returns `null` when the watch is active
- * for this session (or on any ambiguity/error) so `stillPrepared()` runs its
- * full fail-closed trust checks.
- */
-export async function probeRoundBeginSkip(
-  config: Config,
-  pr: number,
-  task: string | undefined,
-  signal: AbortSignal,
-): Promise<Record<string, unknown> | null> {
-  if (signal.aborted) return null;
-  const roots = await listCloneWorktreeRoots(config.getTargetDir(), signal);
-  if (!roots || roots.length === 0) return null;
-  const scanRoots = vouchedScanRoots(roots);
+/** A watch-state file one of the clone's roots holds for the PR. */
+interface WatchStateCandidate {
+  root: string;
+  state: ParsedWatchState;
+  worktreeExists: boolean;
+}
 
-  let selected: {
-    root: string;
-    state: ParsedWatchState;
-    worktreeExists: boolean;
-  } | null = null;
+/**
+ * The clone's watch-state files for `pr`, classified once for both readers of
+ * them. `sawUnusablePath` is a path that is there but is no plain file, or
+ * reaches it through a redirected ancestor — not absence, so the preflight
+ * must not read it as "no watch"; `sawInvalidState` is a file that could not
+ * be read or parsed, or belongs to another PR.
+ */
+function scanWatchStates(
+  scanRoots: readonly string[],
+  pr: number,
+): {
+  selected: WatchStateCandidate | null;
+  sawInvalidState: boolean;
+  sawUnusablePath: boolean;
+} {
+  let selected: WatchStateCandidate | null = null;
   let sawInvalidState = false;
+  let sawUnusablePath = false;
   for (const root of scanRoots) {
     const statePath = path.join(
       root,
@@ -753,16 +745,13 @@ export async function probeRoundBeginSkip(
       'tmp',
       `autofix-pr-${pr}-state.json`,
     );
-    // Absent in this root is normal: a watch lives in one clone only, and a
-    // cleaned-up watch leaves nothing behind. Present but not a plain file
-    // is not absence — it must fall through to the full fail-closed check,
-    // never read as "no watch", which would have the task deleted.
     let st;
     try {
       st = lstatSync(statePath);
     } catch (err) {
-      if ((err as { code?: unknown }).code === 'ENOENT') continue;
-      sawInvalidState = true;
+      // Absent in this root is normal: a watch lives in one clone only, and
+      // a cleaned-up watch leaves nothing behind.
+      if ((err as { code?: unknown }).code !== 'ENOENT') sawUnusablePath = true;
       continue;
     }
     if (
@@ -770,7 +759,7 @@ export async function probeRoundBeginSkip(
       st.isSymbolicLink() ||
       redirectedAncestor(statePath, root) !== null
     ) {
-      sawInvalidState = true;
+      sawUnusablePath = true;
       continue;
     }
     const read = readRegularFileUtf8(statePath, MAX_STATE_BYTES);
@@ -791,7 +780,32 @@ export async function probeRoundBeginSkip(
       selected = { root, state: parsed, worktreeExists: wtExists };
     }
   }
-  if (sawInvalidState) return null;
+  return { selected, sawInvalidState, sawUnusablePath };
+}
+
+/**
+ * In-process read-only preflight for `round-begin`: short-circuits stale,
+ * ended, superseded-task, or fix-in-flight rounds without spawning a CLI
+ * subprocess or prompting the user. Returns `null` when the watch is active
+ * for this session (or on any ambiguity/error) so `stillPrepared()` runs its
+ * full fail-closed trust checks.
+ */
+export async function probeRoundBeginSkip(
+  config: Config,
+  pr: number,
+  task: string | undefined,
+  signal: AbortSignal,
+): Promise<Record<string, unknown> | null> {
+  if (signal.aborted) return null;
+  const roots = await listCloneWorktreeRoots(config.getTargetDir(), signal);
+  if (!roots || roots.length === 0) return null;
+  const scanRoots = vouchedScanRoots(roots);
+
+  const scan = scanWatchStates(scanRoots, pr);
+  // A path it could not read is not "no watch": that would have the task
+  // deleted. Fall through to the full fail-closed check instead.
+  if (scan.sawInvalidState || scan.sawUnusablePath) return null;
+  const selected = scan.selected;
   if (selected === null) {
     return { action: 'skip', reason: 'not_prepared', pr };
   }
@@ -852,39 +866,9 @@ export async function inspectConfirmedWatch(
   const cloneRoot = roots[0]!;
   const scanRoots = vouchedScanRoots(roots);
 
-  let selected: {
-    root: string;
-    state: ParsedWatchState;
-    worktreeExists: boolean;
-  } | null = null;
-  let sawInvalidState = false;
-  for (const root of scanRoots) {
-    const statePath = path.join(
-      root,
-      '.qwen',
-      'tmp',
-      `autofix-pr-${pr}-state.json`,
-    );
-    if (redirectedAncestor(statePath, root) !== null) continue;
-    if (!isRegularFileNoFollow(statePath)) continue;
-    const read = readRegularFileUtf8(statePath, MAX_STATE_BYTES);
-    if (read.kind !== 'ok') {
-      sawInvalidState = true;
-      continue;
-    }
-    const parsed = parseWatchState(read.content);
-    if (!parsed || parsed.prNumber !== pr) {
-      sawInvalidState = true;
-      continue;
-    }
-    const candidateWt = parsed.inPlace
-      ? parsed.worktreePath
-      : path.join(root, '.qwen', 'tmp', `autofix-pr-${pr}`);
-    const wtExists = existsSync(candidateWt);
-    if (selected === null || (!selected.worktreeExists && wtExists)) {
-      selected = { root, state: parsed, worktreeExists: wtExists };
-    }
-  }
+  // A path that is there but is no plain file is not a watch this can
+  // confirm; the checks below still decide on whichever state was selected.
+  const { selected, sawInvalidState } = scanWatchStates(scanRoots, pr);
   if (selected === null) {
     return {
       ok: false,

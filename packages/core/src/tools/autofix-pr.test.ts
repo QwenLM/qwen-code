@@ -117,6 +117,26 @@ function makeConfig(overrides: Partial<Record<string, unknown>> = {}): Config {
   );
 }
 
+function status(watch: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    now: new Date().toISOString(),
+    watches: [
+      {
+        pr: 12,
+        repo: 'o/r',
+        host: 'github.com',
+        preparedAt: PREPARED_AT,
+        thisSession: true,
+        ended: null,
+        worktreePath: worktree,
+        worktreeExists: true,
+        gitTrusted: true,
+        ...watch,
+      },
+    ],
+  });
+}
+
 function invocation(params: AutofixPrParams, config = makeConfig()) {
   return new AutofixPrTool(config).build(params);
 }

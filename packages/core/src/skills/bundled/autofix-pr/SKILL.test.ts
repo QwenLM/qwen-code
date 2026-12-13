@@ -758,6 +758,35 @@ describe('bundled autofix-pr skill', () => {
     // A done answer that could not resolve its threads is not a resolved round.
     expect(roundSection).toContain('`resolveRetryError`');
     expect(roundSection).toContain('were **not** resolved');
+    // The retry's second pass meets threads the first pass already resolved.
+    expect(roundSection).toContain(
+      'whose reason is not `already_resolved` still left after the retry',
+    );
+    // A history rewrite is `sync`'s `dropped`, not push's `resync`: routing it
+    // into push would answer items fixed for commits that were reset away.
+    expect(roundSection).toContain(
+      "Its `action` is `sync`'s own `merge`, `resync` when `sync.dropped` is set, or `sync_blocked`",
+    );
+    expect(roundSection).toContain('`sync.dropped` set (the `resync` case)');
+    expect(roundSection).toContain(
+      'never run `push` for it: its "nothing to push" would read as already-pushed',
+    );
+  });
+
+  it('says where the skip preflight runs, and keeps a busy scheduled round quiet in either shape', () => {
+    const { body } = loadSkill();
+    expect(body).toContain('runs in every approval mode except YOLO and plan');
+    expect(body).toContain(
+      'in those two, and when a shell rule asks for this command, the helper runs instead',
+    );
+    expect(body).toContain('or refuses with `fix_in_flight` (`next: report`)');
+    expect(body).toContain(
+      'a refusal is that same quiet condition, not something to report on every tick',
+    );
+    // The Refusals table must not contradict the Round section.
+    expect(body).toContain(
+      'in a scheduled round that one ends the turn with no message at all, as Round says',
+    );
   });
 
   it('reports a skip by its reason through end_task, and reports an auto-discarded worktree', () => {
@@ -786,5 +815,10 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain('the snapshot and its events still stand');
     // Only a `request_failed` judged transient is retried.
     expect(body).toContain('`request_failed` marked `transient`');
+    // Both entry points share the direct-fetch cap and its listing fallback.
+    expect(body).toContain('the run has at most 100 distinct such ids');
+    expect(body).toContain(
+      'at most 100 distinct ids: with more, omit `--job-ids` and let the listing read the run',
+    );
   });
 });

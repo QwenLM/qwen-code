@@ -2013,6 +2013,91 @@ describe.skipIf(process.platform === 'win32')(
       expectPushes([[head, fixedSha]]);
     });
 
+    it('posts but leaves the thread open for --no-resolve alone on round-finish', async () => {
+      const [prep] = await cli(
+        'prepare',
+        '7',
+        '--repo',
+        'o/r',
+        '--host',
+        'ghe.example.com',
+      );
+      const wt = prep['worktreePath'] as string;
+      const head = prep['headSha'] as string;
+
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_961',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_961',
+              databaseId: 961,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Remove the + 1 off-by-one bug.',
+            },
+          ],
+        });
+      });
+      const [began] = await cli('round-begin', '7');
+      const fixedSha = agentCommits(
+        wt,
+        'export const sum = (a, b) => a + b;\n',
+        'fix off-by-one',
+      );
+      const planPath = join(clone, '.qwen', 'tmp', 'autofix-pr-7-plan.json');
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 961,
+              body: `Fixed in ${fixedSha.slice(0, 7)}.`,
+              handled: ['PRRC_961'],
+              resolve: true,
+            },
+          ],
+          summary: { body: 'handled', handled: [] },
+        }),
+      );
+
+      // Without `--no-post`, `reply` reaches its resolve phase, so this is the
+      // arm that pins `resolve: false` on its own.
+      const [finished] = await cli(
+        'round-finish',
+        '7',
+        planPath,
+        '--snapshot-round',
+        String(began['roundId']),
+        '--no-resolve',
+      );
+      expect(finished).toMatchObject({
+        phase: 'done',
+        pushed: true,
+        sha: fixedSha,
+        replied: true,
+        reply: {
+          resolvedThreads: [],
+          resolveSkipped: [{ replyTo: 961, reason: 'disabled' }],
+        },
+      });
+      const worldAfter = JSON.parse(readFileSync(worldPath, 'utf8')) as {
+        threads: Array<{
+          id: string;
+          isResolved?: boolean;
+          comments: unknown[];
+        }>;
+      };
+      const thread = worldAfter.threads.find((t) => t.id === 'PRRT_961')!;
+      expect(thread.comments).toHaveLength(2);
+      expect(thread.isResolved ?? false).toBe(false);
+
+      expect(await cli('cleanup', '7')).toMatchObject({ 0: { removed: true } });
+      expectPushes([[head, fixedSha]]);
+    });
+
     it('preserves user commits and never discards in --in-place mode with round-begin + round-finish', async () => {
       // Switch the user's checkout onto a clean copy of the PR branch.
       const userClone = join(dir, 'user-in-place');

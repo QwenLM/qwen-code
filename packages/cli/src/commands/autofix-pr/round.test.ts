@@ -42,9 +42,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./sync.js', () => ({ runSync: mocks.runSync }));
 vi.mock('./snapshot.js', () => ({ takeSnapshot: mocks.takeSnapshot }));
-vi.mock('./ci-log.js', () => ({
-  CI_LOG_BUDGET_MS: 8 * 60_000,
-  DEFAULT_CI_LOG_LINES: 200,
+vi.mock('./ci-log.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./ci-log.js')>()),
   fetchCiLog: mocks.fetchCiLog,
 }));
 vi.mock('./push.js', () => ({ runPush: mocks.runPush }));
@@ -423,6 +422,68 @@ describe('autofix-pr round helpers', () => {
           },
           '502': { status: 'ok', jobs: ['e2e'] },
         },
+      });
+    });
+
+    it('forwards direct job ids at the cap and falls back to the listing past it', async () => {
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        moved: false,
+        headSha: HEAD,
+      });
+      const failingJob = (runId: number, jobId: number, name: string) => ({
+        type: 'ci_failed' as const,
+        check: name,
+        key: `${name}@${HEAD}`,
+        runId,
+        jobId,
+        url: `https://github.com/o/r/actions/runs/${runId}`,
+      });
+      mocks.takeSnapshot.mockReturnValue(
+        makeTakeResult(root, {
+          action: 'fix',
+          events: [
+            ...Array.from({ length: 100 }, (_, i) =>
+              failingJob(601, 7000 + i, `at-cap-${i}`),
+            ),
+            ...Array.from({ length: 101 }, (_, i) =>
+              failingJob(602, 8000 + i, `over-cap-${i}`),
+            ),
+          ],
+        }),
+      );
+      mocks.fetchCiLog.mockImplementation(async (_pr, runId) => ({
+        path: join(root, '.qwen', 'tmp', `autofix-pr-12-ci-${runId}.log`),
+        jobs: [],
+        unavailableJobs: [],
+      }));
+
+      const outcome = await runRoundBegin({ pr: 12 });
+
+      expect(mocks.fetchCiLog).toHaveBeenCalledTimes(2);
+      expect(mocks.fetchCiLog).toHaveBeenNthCalledWith(
+        1,
+        12,
+        601,
+        expect.any(Number),
+        undefined,
+        Array.from({ length: 100 }, (_, i) => 7000 + i),
+        expect.any(Number),
+      );
+      // Past the cap the listing reads the run: it has no such cap, and a
+      // refusal here would cost the round every log of a wide matrix.
+      expect(mocks.fetchCiLog).toHaveBeenNthCalledWith(
+        2,
+        12,
+        602,
+        expect.any(Number),
+        undefined,
+        undefined,
+        expect.any(Number),
+      );
+      expect(outcome.ciLogs).toMatchObject({
+        '601': { status: 'ok' },
+        '602': { status: 'ok' },
       });
     });
 

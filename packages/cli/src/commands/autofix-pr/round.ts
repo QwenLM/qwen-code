@@ -17,6 +17,7 @@ import {
   CI_LOG_BUDGET_MS,
   DEFAULT_CI_LOG_LINES,
   fetchCiLog,
+  MAX_DIRECT_JOB_IDS,
 } from './ci-log.js';
 import { assertNoFixInFlight } from './fix.js';
 import { runPush, type PushOutcome } from './push.js';
@@ -458,8 +459,15 @@ export async function runRoundBegin(
     }
     const deadlineMs = Date.now() + CI_LOG_BUDGET_MS;
     for (const [runId, entry] of runJobs) {
+      // Past the direct-fetch cap the listing reads the run instead: it has
+      // no such cap, and refusing here would cost the round every log of a
+      // wide matrix.
       const directJobIds =
-        entry.complete && entry.ids.length > 0 ? entry.ids : undefined;
+        entry.complete &&
+        entry.ids.length > 0 &&
+        entry.ids.length <= MAX_DIRECT_JOB_IDS
+          ? entry.ids
+          : undefined;
       try {
         const log = await fetchCiLog(
           args.pr,

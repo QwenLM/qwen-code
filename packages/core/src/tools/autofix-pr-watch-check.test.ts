@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   hooksMayRunPrCode,
   inspectConfirmedWatch,
+  probeRoundBeginSkip,
   resetHooksConfigCacheForTests,
 } from './autofix-pr-watch-check.js';
 import {
@@ -404,6 +405,62 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
       });
     },
   );
+});
+
+describe('the watch-state scan both readers share', () => {
+  it('keeps each reader its own policy on a state path that is no plain file', async () => {
+    const statePath = path.join(
+      fx.dir,
+      '.qwen',
+      'tmp',
+      'autofix-pr-12-state.json',
+    );
+    const probe = () =>
+      probeRoundBeginSkip(makeConfig(), 12, undefined, signal());
+    const inspect = () =>
+      inspectConfirmedWatch(makeConfig(), preparedBase(), signal());
+
+    // Control: a live watch leaves the preflight out of the way and passes
+    // the inspection, so each answer below is the planted shape's doing.
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toEqual({ ok: true });
+
+    for (const shape of ['directory', 'symlink'] as const) {
+      fs.rmSync(statePath, { force: true });
+      if (shape === 'directory') {
+        fs.mkdirSync(statePath);
+      } else {
+        const target = path.join(fx.tmpRoot, 'forged-state.json');
+        fs.writeFileSync(target, '{}');
+        fs.symlinkSync(target, statePath);
+      }
+      // The preflight must not read this as "no watch" (that deletes a live
+      // watch's task); the inspection reads it as no watch it can confirm.
+      expect(`${shape}: ${await probe()}`).toBe(`${shape}: null`);
+      expect(await inspect()).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/has no watch in this clone/),
+      });
+      fs.rmSync(statePath, { recursive: true, force: true });
+    }
+
+    // Content it could read but not parse is the other class: the inspection
+    // names it invalid, so the two classifications stay distinguishable.
+    fs.writeFileSync(statePath, '{"version":1,"prNum');
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/state file is invalid/),
+    });
+    fs.rmSync(statePath, { force: true });
+
+    // Absence is normal, and both readers treat it as absence.
+    expect(await probe()).toMatchObject({
+      action: 'skip',
+      reason: 'not_prepared',
+    });
+    expect((await inspect()).ok).toBe(false);
+  });
 });
 
 describe('hooksMayRunPrCode cache and fail-closed invalidation', () => {
