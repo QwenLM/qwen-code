@@ -2,12 +2,19 @@
   --usage-secondary: color-mix(in srgb, var(--foreground) 70%, var(--card));
   --usage-line: color-mix(in srgb, var(--border) 55%, transparent);
   --usage-track: color-mix(in srgb, var(--foreground) 8%, var(--card));
-  --usage-cached: color-mix(in srgb, #1686ef 35%, var(--card));
-  --usage-uncached: #1686ef;
-  --usage-output: #00a8e8;
+  --usage-cached: color-mix(in srgb, #2563eb 34%, var(--card));
+  --usage-uncached: #2563eb;
+  --usage-output: #7c3aed;
   --usage-api: color-mix(in srgb, var(--foreground) 62%, var(--card));
   --usage-tool: color-mix(in srgb, var(--foreground) 28%, var(--card));
+  container-type: inline-size;
   padding: 4px 2px;
+}
+
+:global(.dark) .panel {
+  --usage-cached: color-mix(in srgb, #3b82f6 38%, var(--card));
+  --usage-uncached: #3b82f6;
+  --usage-output: #a78bfa;
 }
 
 .heroMeta {
@@ -15,6 +22,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+  margin-bottom: -4px;
 }
 
 .updatedAt {
@@ -56,7 +64,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  margin: 4px 0 0;
+  margin: 0;
 }
 
 .hero > div {
@@ -96,11 +104,36 @@
   letter-spacing: -0.02em;
 }
 
-.boards {
+.boards,
+.boardsSingle {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-top: 12px;
+}
+
+.primaryColumn,
+.secondaryColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+@container (min-width: 900px) {
+  .boards {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 16px;
+    max-width: 1280px;
+    margin-inline: auto;
+    padding-inline: 8px;
+  }
+  .boardsSingle {
+    max-width: 720px;
+    margin-inline: auto;
+    padding-inline: 8px;
+  }
 }
 
 .section {
@@ -585,10 +618,15 @@ details[open] > .sectionHeader > .collapseIcon {
 
 .modelStats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin: 8px 0 0 16px;
   font-variant-numeric: tabular-nums;
+}
+@container (min-width: 520px) {
+  .modelStats {
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  }
 }
 .modelStats > div {
   min-width: 0;
