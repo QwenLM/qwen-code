@@ -72,15 +72,20 @@ Managed 适配器。S4 负责 token 用量面板；公共诊断弹窗保持不�
 
 - 不改 `ManagedDiagnosticsPanel`（公共诊断弹窗）、
   `TokenUsagePanel`/`ComposerUsageStats`（S4）、`App.tsx`、
-  `ArtifactPanel.tsx`、`ManagedSessionsPage.tsx`（S1）。
+  `ArtifactPanel.tsx`。`ManagedSessionsPage.tsx` 仅为本切片入口接线而改
+  （open-request 身份、环路由、焦点恢复、透传容器 props）；共享容器的
+  reader/门控/`rightPanelAvailable`/`visibleTabs` 演进归 S1/S4，不在本切片
+  重做。
 - 不改 Managed HTTP/SSE 路由、OpenAPI schema、存储键或 Java。
 - Managed 不提供 memory 文件打开：明细行不带 `absolutePath`，容器不传
   `onOpenMemoryFile`，Managed 租户不可触达任何本地文件读取或 daemon 工作区
   解析。
-- 不轮询上下文读数（与 daemon 面板及诊断弹窗 context 标签一致：手动刷新并在
-  可见性变化时刷新）。
-- 不在客户端从 `thresholds` 推导 `freeSpace`/`autocompactBuffer`；诊断契约不
-  携带它们，因此隐藏对应行与用量条的缓冲段。
+- 不轮询上下文读数（与 daemon 面板一致：手动刷新与压缩结果触发重读；两个
+  面板都不在可见性变化时轮询）。
+- 不在客户端从 `thresholds` 推导 `freeSpace`/`autocompactBuffer`。快照携带
+  `thresholds.auto` 但不携带 daemon 的 `freeSpace`/`autocompactBuffer` 字段；
+  客户端推导会凭空造出后端未报告的预留量，因此隐藏对应行、用量条缓冲段渲染
+  为 0%。
 
 ## 范围
 
@@ -111,7 +116,8 @@ Managed 适配器。S4 负责 token 用量面板；公共诊断弹窗保持不�
   新、压缩门控、压缩后重读、memory 行不可打开）、面板 source 路径新用例、
   message 未知窗口/缺省分类新用例；现有 `ContextUsagePanel.test.tsx`、
   `ContextUsageMessage.test.tsx` 与 managed-host 边界守卫不改仍绿。
-- **入口接线：** S1 组合模块中的一条组合项（阻塞，见开放问题）。
+- **入口接线：** S1 组合模块中的一条组合项，加页面侧 open-request 身份、环
+  路由与焦点恢复（已实现，见入口接线节）。
 
 ## 关键设计决策
 
@@ -123,13 +129,14 @@ Managed 适配器。S4 负责 token 用量面板；公共诊断弹窗保持不�
    `totalTokens: 0`，复用既有估算/不可用分支；`contextWindowSize: null` 映射
    为 `0` 加 `contextWindowKnown: false`，抑制百分比、用量条、剩余数字与窗口
    分母/行，而不是打印 `0.0%`；缺省 `freeSpace`/`autocompactBuffer` 隐藏对应
-   行；`availability` 非 `available`/`partial`、`context` 为 null、schema/身份
-   不匹配都产出空读数。明细行绝不添加后端未报告的 `absolutePath`、`loaded`、
-   `bodyTokens`。
-3. **快照存在即 `isEstimated: true`、`showDetails: true`。** 与后端自身的 ACP
-   投影一致（`estimated` 恒为 `true`；快照总是携带 `details` 数组）。容器的
-   `estimated` 注记陈述 Managed 的精确语义：分类为本地估算，缓存 token 已包含
-   在输入总量中。
+   行；`availability` 非 `available`/`partial`、`context` 为 null 产出空读数；
+   schema/身份不匹配在容器抛错，面板渲染硬加载错误与 Retry。明细行绝不添加
+   后端未报告的 `absolutePath`、`loaded`、`bodyTokens`。
+3. **快照存在即 `isEstimated: false`、`showDetails: true`。** Managed 总量是
+   最近一次已提交请求观测到的 `inputTokens`，即已收到的 provider 用量，故
+   daemon 的「估算直至收到 provider 用量」提示会承诺一个永不到来的状态；
+   容器 `estimated` 注记改述 Managed 精确语义（分类为本地估算、缓存 token
+   已包含在输入总量中）。`showDetails: true` 因快照总是携带 `details` 数组。
 4. **诚实性注记留在 Managed 容器。** 共享面板只认识 `notices?: ReactNode`；
    stale/estimated/observedAt/availability/归因/截断文案来自
    `useManagedDiagnosticsText`，Managed 概念不渗入中立 UI，诊断弹窗保留完整
@@ -154,8 +161,9 @@ Managed 适配器。S4 负责 token 用量面板；公共诊断弹窗保持不�
 - 不新增 i18n 键：容器复用 `managed-diagnostics-messages` 键；中立面板复用
   `contextUsage.*` 键。
 - 能力门控沿用调用方现有 `diagnosticsAvailable` 谓词
-  （`capabilities.diagnostics && provider.diagnostics`）；ACP 试点
-  （`ManagedAcpConversation`，`diagnostics: false`）被其天然排除。
+  （`capabilities.diagnostics && !detail.signals?.session &&
+provider.diagnostics`）；ACP 试点（`ManagedAcpConversation`，
+  `diagnostics: false`）被其天然排除。
 
 ## 入口接线（S1/S4 集成，2026-12-13）
 

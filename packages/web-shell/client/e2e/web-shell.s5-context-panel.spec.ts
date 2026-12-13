@@ -98,7 +98,7 @@ async function openContextPanel(page: import('@playwright/test').Page) {
   await page.locator('[data-web-shell-context-usage]').click();
 }
 
-test('composer context ring opens the shared right panel context tab', async ({
+test('composer context ring opens the shared right panel context tab @smoke', async ({
   page,
 }, testInfo) => {
   await mockContextRoutes(page);
@@ -147,7 +147,7 @@ test('composer context ring opens the shared right panel context tab', async ({
   expect(errors).toEqual([]);
 });
 
-test('diagnostics-only sessions get the context tab without tool results', async ({
+test('diagnostics-only sessions get the context tab without tool results @smoke', async ({
   page,
 }, testInfo) => {
   await mockContextRoutes(page);
@@ -158,11 +158,6 @@ test('diagnostics-only sessions get the context tab without tool results', async
   await expect(page.getByRole('tab', { name: 'Context Usage' })).toBeVisible();
   await expect(aside).toContainText('30.0%');
   await expect(aside).not.toContainText('Outputs');
-  // S1 ruling: header toggle stays visible on diagnostics-only sessions
-  // (rightPanelAvailable uses the S4 derivation), while Outputs stays absent.
-  await expect(
-    page.locator('button[aria-label="Toggle right panel"]'),
-  ).toBeVisible();
   await page.locator('button[aria-label="Add panel"]').click();
   const items = page.locator('[role="menuitem"]');
   // diagnostics-only: S4 usage + S5 context register; Outputs stays absent.
@@ -177,7 +172,7 @@ test('diagnostics-only sessions get the context tab without tool results', async
   expect(errors).toEqual([]);
 });
 
-test('without the diagnostics capability the context contribution stays hidden', async ({
+test('without the diagnostics capability the context contribution stays hidden @smoke', async ({
   page,
 }) => {
   await mockManagedRightPanelRoutes(page);
@@ -199,5 +194,69 @@ test('without the diagnostics capability the context contribution stays hidden',
   await expect(
     page.getByRole('menuitem', { name: 'Context Usage' }),
   ).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('header right-panel toggle stays available on diagnostics-only home views @smoke', async ({
+  page,
+}) => {
+  await mockContextRoutes(page);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(
+    `/e2e/fixtures/managed-usability.html?session=${RP_SESSION_2}&home=1`,
+  );
+  await page
+    .locator('[data-web-shell-composer-editor]')
+    .first()
+    .waitFor({ state: 'visible' });
+  // Before the panel opens, the only toggle is the header one (not the
+  // panel's own close button), so this pins rightPanelAvailable's diagnostics
+  // branch rather than matching the panel close control.
+  const toggle = page.locator('button[aria-label="Toggle right panel"]');
+  await expect(toggle).toHaveCount(1);
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+  const aside = page.locator('aside[aria-label="Right panel"]');
+  await expect(aside).toBeVisible();
+  // Toggle carries no kind: the initial-kind fallback opens the first
+  // registered contribution (usage on a diagnostics-only session).
+  await expect(page.getByRole('tab', { name: 'Usage & Time' })).toBeVisible();
+  await expect(aside).not.toContainText('Outputs');
+  expect(errors).toEqual([]);
+});
+
+test('re-clicking the context ring re-opens a closed context tab @smoke', async ({
+  page,
+}) => {
+  await mockContextRoutes(page);
+  const errors = await openManagedSession(page, RP_SESSION_1);
+  await openContextPanel(page);
+  const aside = page.locator('aside[aria-label="Right panel"]');
+  await expect(page.getByRole('tab', { name: 'Context Usage' })).toBeVisible();
+  // Close the context tab, leaving the panel mounted with an empty tab strip.
+  await aside.locator('button[aria-label="Close Context Usage"]').click();
+  await expect(page.getByRole('tab', { name: 'Context Usage' })).toHaveCount(0);
+  // A second identical open request must re-create the tab.
+  await openContextPanel(page);
+  await expect(page.getByRole('tab', { name: 'Context Usage' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('closing the ring-opened panel restores focus to the ring @smoke', async ({
+  page,
+}) => {
+  await mockContextRoutes(page);
+  const errors = await openManagedSession(page, RP_SESSION_1);
+  const ring = page.locator('[data-web-shell-context-usage]');
+  await ring.focus();
+  await page.keyboard.press('Enter');
+  const aside = page.locator('aside[aria-label="Right panel"]');
+  await expect(aside).toBeVisible();
+  // The docked panel closes via its own toggle/close control (Escape is the
+  // drawer path); focus must return to the ring that opened it.
+  await aside.locator('button[aria-label="Toggle right panel"]').click();
+  await expect(aside).toHaveCount(0);
+  await expect(ring).toBeFocused();
   expect(errors).toEqual([]);
 });

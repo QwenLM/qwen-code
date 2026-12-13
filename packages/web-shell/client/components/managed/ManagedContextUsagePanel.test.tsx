@@ -76,8 +76,10 @@ function renderPanel(
   ) => {
     act(() => {
       root.render(
-        <I18nProvider language="en">
-          <StrictMode>
+        // StrictMode above the provider, matching the app shell, so the
+        // mount replay actually exercises the in-flight dedupe.
+        <StrictMode>
+          <I18nProvider language="en">
             <ManagedContextUsagePanel
               provider={provider}
               sessionId="s1"
@@ -85,8 +87,8 @@ function renderPanel(
               {...props}
               {...next}
             />
-          </StrictMode>
-        </I18nProvider>,
+          </I18nProvider>
+        </StrictMode>,
       );
     });
   };
@@ -116,6 +118,9 @@ describe('ManagedContextUsagePanel', () => {
     );
     const { container } = renderPanel(provider);
     await flush();
+    // StrictMode replays the mount; the in-flight dedupe must keep it to one
+    // tenant-scoped read.
+    expect(getContextUsage).toHaveBeenCalledTimes(1);
     expect(getContextUsage).toHaveBeenCalledWith('s1', {
       clientId: 'client-1',
       signal: expect.any(AbortSignal),
@@ -171,6 +176,26 @@ describe('ManagedContextUsagePanel', () => {
     expect(container.textContent).toContain('30.0%');
   });
 
+  it('hides stale honesty notices after a hard read failure', async () => {
+    let fail = false;
+    const { provider } = stubProvider(async () => {
+      if (fail) throw new Error('503');
+      return richSnapshot();
+    });
+    const { container, rerender } = renderPanel(provider);
+    await flush();
+    expect(container.textContent).toContain('Categories are local estimates');
+    expect(container.textContent).toContain('Observed');
+    fail = true;
+    rerender({ revision: 'r2' });
+    await flush();
+    expect(container.textContent).toContain('Failed to load context usage');
+    expect(container.textContent).not.toContain(
+      'Categories are local estimates',
+    );
+    expect(container.textContent).not.toContain('Observed');
+  });
+
   it('fails closed on a foreign session identity', async () => {
     const { provider } = stubProvider(async () =>
       snapshot({ sessionId: 'other' }),
@@ -181,28 +206,46 @@ describe('ManagedContextUsagePanel', () => {
     expect(container.textContent).not.toContain('model-a');
   });
 
-  it('discards a stale read after a session switch and aborts the old signal', async () => {
+  it('discards a loaded reading on session switch and drops late stale reads', async () => {
     const signals: Array<AbortSignal | undefined> = [];
-    let resolveOld!: (value: ManagedDiagnosticContextUsage) => void;
-    const old = new Promise<ManagedDiagnosticContextUsage>((resolve) => {
-      resolveOld = resolve;
-    });
+    const resolvers: Array<(value: ManagedDiagnosticContextUsage) => void> = [];
     const { provider, getContextUsage } = stubProvider((sessionId, options) => {
       signals.push(options.signal);
-      if (sessionId === 's1') return old;
-      return Promise.resolve(snapshot({ sessionId: 's2' }));
+      return new Promise<ManagedDiagnosticContextUsage>((resolve) => {
+        resolvers.push(resolve);
+      });
     });
     const { container, rerender } = renderPanel(provider);
     await flush();
+    // Load a real s1 reading first, so the switch guards are exercised.
+    resolvers[0]!(
+      snapshot(
+        { sessionId: 's1' },
+        { inputTokens: 60_000, contextWindowSize: 200_000 },
+      ),
+    );
+    await flush();
+    expect(container.textContent).toContain('30.0%');
+    // Start a second s1 read, then switch while it is still in flight.
+    rerender({ revision: 'r2' });
+    await flush();
     rerender({ sessionId: 's2' });
     await flush();
-    expect(signals[0]?.aborted).toBe(true);
-    expect(container.textContent).toContain('model-a');
-    await act(async () => {
-      resolveOld(snapshot({ sessionId: 's1' }, { inputTokens: 999_999 }));
-    });
+    expect(signals[1]?.aborted).toBe(true);
+    expect(container.textContent).not.toContain('30.0%');
+    // The late s1 read must not surface under s2.
+    resolvers[1]!(snapshot({ sessionId: 's1' }, { inputTokens: 999_999 }));
     await flush();
     expect(container.textContent).not.toContain('exceeds limit');
+    resolvers[2]!(
+      snapshot(
+        { sessionId: 's2' },
+        { inputTokens: 10_000, contextWindowSize: 200_000, model: 'model-two' },
+      ),
+    );
+    await flush();
+    expect(container.textContent).toContain('model-two');
+    expect(container.textContent).toContain('5.0%');
     expect(getContextUsage).toHaveBeenLastCalledWith('s2', {
       clientId: 'client-1',
       signal: expect.any(AbortSignal),

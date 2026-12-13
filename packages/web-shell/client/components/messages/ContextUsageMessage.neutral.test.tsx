@@ -96,6 +96,12 @@ describe('ContextUsageMessage neutral reading', () => {
       container.querySelector('[data-web-shell-context-meter]'),
     ).not.toBeNull();
     expect(container.textContent).toContain('60.0%');
+    // The optional autocompactBuffer must degrade to a 0% buffer segment, not
+    // NaN widths that collapse the free/buffer segments (Managed shape).
+    const widths = [
+      ...container.querySelector('[data-web-shell-context-meter]')!.children,
+    ].map((node) => (node as HTMLElement).style.width);
+    expect(widths).toEqual(['60%', '40%', '0%']);
   });
 
   it('suppresses percentage, meter, remaining, and ratios for an unknown window', () => {

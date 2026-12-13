@@ -99,6 +99,7 @@ describe('ManagedRightPanel context contribution (S5)', () => {
       compressing: boolean;
       compress: () => Promise<void>;
     };
+    openRequestId?: number;
   }) {
     await act(async () => {
       root.render(
@@ -120,6 +121,7 @@ describe('ManagedRightPanel context contribution (S5)', () => {
             sessionId="session-1"
             clientId="client"
             initialKind={props.initialKind}
+            openRequestId={props.openRequestId}
             onClose={onClose}
           />
         </I18nProvider>,
@@ -195,6 +197,20 @@ describe('ManagedRightPanel context contribution (S5)', () => {
     expect(button.disabled).toBe(false);
     await act(async () => button.click());
     expect(compress).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-opens a closed context tab on a repeated identical open request', async () => {
+    await render({ diagnostics, initialKind: 'context', openRequestId: 1 });
+    expect(tabTitles()).toEqual(['Context Usage']);
+    // Close the tab, leaving the panel mounted with an empty tab strip.
+    const close = [...document.body.querySelectorAll('button')].find((node) =>
+      node.getAttribute('aria-label')?.startsWith('Close Context Usage'),
+    ) as HTMLButtonElement;
+    await act(async () => close.click());
+    expect(tabTitles()).toEqual([]);
+    // A second identical request (new identity) must re-create the tab.
+    await render({ diagnostics, initialKind: 'context', openRequestId: 2 });
+    expect(tabTitles()).toEqual(['Context Usage']);
   });
 
   it('renders no tabs or actions without any capability', async () => {

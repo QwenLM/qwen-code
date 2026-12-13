@@ -201,7 +201,7 @@ export function ManagedRightPanel({
             {
               kind: 'context',
               title: t('contextUsage.title'),
-              hint: diagnosticsText('description'),
+              hint: diagnosticsText('contextTabHint'),
               icon: (
                 <LayersIcon
                   className={shellStyles.tabIconSvg}
@@ -333,7 +333,10 @@ export function ManagedRightPanel({
       onToggleFullscreen={
         canDock ? undefined : () => setFullscreen((value) => !value)
       }
-      onClose={onClose}
+      onClose={() => {
+        restoreFocus?.();
+        onClose();
+      }}
     >
       {activeTab && activeContribution
         ? activeContribution.render(activeTab, host)

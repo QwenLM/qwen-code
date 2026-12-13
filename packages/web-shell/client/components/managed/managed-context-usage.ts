@@ -80,7 +80,7 @@ export function managedDiagnosticContextToUsageView(
     instructionFiles,
     memoryFiles,
     skills,
-    isEstimated: true,
+    isEstimated: false,
     showDetails: true,
   };
   return { sessionId: value.sessionId, usage };

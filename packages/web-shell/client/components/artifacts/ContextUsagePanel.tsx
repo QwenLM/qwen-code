@@ -26,6 +26,13 @@ interface InFlightRead {
   promise: Promise<DaemonSessionContextUsageStatus>;
 }
 
+interface InFlightSourceRead {
+  source: ContextUsageSource;
+  sessionId: string;
+  abort: AbortController;
+  promise: Promise<ContextUsageReading | null>;
+}
+
 export function ContextUsagePanel({
   sessionActions,
   sessionId,
@@ -52,10 +59,11 @@ export function ContextUsagePanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<false | 'transient' | 'hard'>(false);
   const compressionRevision = useRef(0);
-  const refreshRef = useRef<() => void>(() => {});
+  const refreshRef = useRef<(queue?: boolean) => void>(() => {});
   // Outlives the effect closure so a StrictMode-replayed mount reuses the
   // in-flight request instead of issuing a second identical collection.
   const inFlightRef = useRef<InFlightRead | null>(null);
+  const inFlightSourceRef = useRef<InFlightSourceRead | null>(null);
   const liveControls = controls?.sessionId === sessionId ? controls : undefined;
   const getContextUsage =
     liveControls?.getContextUsage ?? sessionActions?.getContextUsage;
@@ -83,14 +91,14 @@ export function ContextUsagePanel({
         compressionResult?.kind === 'noop')
     ) {
       // Managed compression results carry no usage payload; re-read instead.
-      refreshRef.current();
+      refreshRef.current(true);
     }
   }, [compressionResult]);
 
   useEffect(() => {
     let active = true;
     let pending = false;
-    const abort = new AbortController();
+    let queued = false;
     const previousResult = controlsRef.current?.result;
     setStatus((current) =>
       current?.sessionId === sessionId
@@ -102,17 +110,43 @@ export function ContextUsagePanel({
     setError(false);
     setLoading(hasReader);
 
-    const refresh = async () => {
-      if (!active || pending || !hasReader) return;
+    const refresh = async (queueWhenPending = false) => {
+      if (!active || !hasReader) return;
+      if (pending) {
+        // A compression result arrived mid-read: re-run once it settles so its
+        // figures are not stale. Manual refresh clicks are not queued.
+        if (queueWhenPending) queued = true;
+        return;
+      }
       pending = true;
       setLoading(true);
       setError(false);
       const revision = compressionRevision.current;
       let entry: InFlightRead | null = null;
+      let sourceEntry: InFlightSourceRead | null = null;
       try {
         let snapshot: ContextUsageReading | null;
         if (source) {
-          snapshot = await source.read({ signal: abort.signal });
+          const existing = inFlightSourceRef.current;
+          sourceEntry =
+            existing &&
+            existing.source === source &&
+            existing.sessionId === sessionId
+              ? existing
+              : (() => {
+                  const controller = new AbortController();
+                  const created: InFlightSourceRead = {
+                    source,
+                    sessionId,
+                    abort: controller,
+                    promise: source.read({ signal: controller.signal }),
+                  };
+                  // Superseding a stale session/source cancels its tenant read.
+                  existing?.abort.abort();
+                  inFlightSourceRef.current = created;
+                  return created;
+                })();
+          snapshot = await sourceEntry.promise;
         } else {
           const inFlight = inFlightRef.current;
           entry =
@@ -146,14 +180,21 @@ export function ContextUsagePanel({
       } finally {
         pending = false;
         if (entry && inFlightRef.current === entry) inFlightRef.current = null;
+        // Drop the settled source entry so a later manual refresh / compression
+        // re-read issues a fresh read; only in-flight reads are deduped.
+        if (sourceEntry && inFlightSourceRef.current === sourceEntry)
+          inFlightSourceRef.current = null;
         if (active) setLoading(false);
+        if (queued) {
+          queued = false;
+          void refresh();
+        }
       }
     };
-    refreshRef.current = () => void refresh();
+    refreshRef.current = (queue?: boolean) => void refresh(queue);
     void refresh();
     return () => {
       active = false;
-      abort.abort();
     };
   }, [getContextUsage, source, sessionId, hasReader]);
 
@@ -212,7 +253,7 @@ export function ContextUsagePanel({
           className={styles.feedback}
         />
       )}
-      {notices}
+      {error !== 'hard' && notices}
       {error === 'transient' && status && (
         <div className={styles.feedback} role="status">
           {t('contextUsage.previousReading')}

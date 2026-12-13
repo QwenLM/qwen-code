@@ -102,8 +102,11 @@ describe('ContextUsagePanel neutral source', () => {
 
   it('re-reads after a managed compressed result without a usage payload', async () => {
     const read = vi.fn(async () => reading());
+    // Stable source identity: only the compression branch may trigger the
+    // extra read, so deleting that branch fails this test.
+    const source: ContextUsageSource = { read };
     const compress = vi.fn(async () => {});
-    const controls = (result?: { kind: 'compressed' }) => ({
+    const controls = (result?: { kind: 'compressed' | 'noop' }) => ({
       sessionId: 's-1',
       canCompress: true,
       compressing: false,
@@ -112,19 +115,80 @@ describe('ContextUsagePanel neutral source', () => {
     });
     const { container, rerender } = renderPanel({
       sessionId: 's-1',
-      source: { read },
+      source,
       controls: controls(),
     });
     await flush();
     const before = read.mock.calls.length;
     rerender({
       sessionId: 's-1',
-      source: { read },
+      source,
       controls: controls({ kind: 'compressed' }),
     });
     await flush();
     expect(read.mock.calls.length).toBeGreaterThan(before);
     expect(container.textContent).toContain('Compression completed');
+  });
+
+  it('re-reads after a managed noop result (no revision bump)', async () => {
+    const read = vi.fn(async () => reading());
+    const source: ContextUsageSource = { read };
+    const controls = (result?: { kind: 'noop' }) => ({
+      sessionId: 's-1',
+      canCompress: true,
+      compressing: false,
+      result,
+      compress: vi.fn(async () => {}),
+    });
+    const { rerender } = renderPanel({
+      sessionId: 's-1',
+      source,
+      controls: controls(),
+    });
+    await flush();
+    const before = read.mock.calls.length;
+    rerender({
+      sessionId: 's-1',
+      source,
+      controls: controls({ kind: 'noop' }),
+    });
+    await flush();
+    expect(read.mock.calls.length).toBeGreaterThan(before);
+  });
+
+  it('queues a compression re-read that lands while a read is in flight', async () => {
+    let resolveRead!: (value: ContextUsageReading) => void;
+    const deferred = new Promise<ContextUsageReading>((resolve) => {
+      resolveRead = resolve;
+    });
+    const read = vi.fn(() => deferred);
+    const source: ContextUsageSource = { read };
+    const controls = (result?: { kind: 'compressed' }) => ({
+      sessionId: 's-1',
+      canCompress: true,
+      compressing: false,
+      result,
+      compress: vi.fn(async () => {}),
+    });
+    const { rerender } = renderPanel({
+      sessionId: 's-1',
+      source,
+      controls: controls(),
+    });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+    // Compression settles while the first read is still pending.
+    rerender({
+      sessionId: 's-1',
+      source,
+      controls: controls({ kind: 'compressed' }),
+    });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+    resolveRead(reading());
+    await flush();
+    // The queued refresh runs once the in-flight read settles.
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('surfaces a source failure as a retryable hard error', async () => {

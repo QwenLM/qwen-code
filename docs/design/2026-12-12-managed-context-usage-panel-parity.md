@@ -84,18 +84,24 @@ panel; the shared diagnostics dialog stays unchanged.
 ## Non-goals
 
 - No changes to `ManagedDiagnosticsPanel` (the shared diagnostics dialog),
-  `TokenUsagePanel`/`ComposerUsageStats` (S4), `App.tsx`, `ArtifactPanel.tsx`,
-  or `ManagedSessionsPage.tsx` (S1).
+  `TokenUsagePanel`/`ComposerUsageStats` (S4), `App.tsx`, or
+  `ArtifactPanel.tsx`. `ManagedSessionsPage.tsx` is touched only for this
+  slice's entry wiring (open-request identity, ring routing, focus restore,
+  and passing the container props); the shared container's reader/gating/
+  `rightPanelAvailable`/`visibleTabs` evolution belongs to S1/S4 and is not
+  re-implemented here.
 - No Managed HTTP/SSE route, OpenAPI schema, storage key, or Java changes.
 - No memory-file opening on Managed: detail rows carry no `absolutePath`, and
   the container passes no `onOpenMemoryFile`, so no local file read or daemon
   workspace resolution is reachable from a Managed tenant.
-- No polling of the context reading (parity with the daemon panel and the
-  diagnostics dialog's context tab, which refresh manually and on visibility
-  change).
+- No polling of the context reading (parity with the daemon panel, which
+  refreshes manually and on compression results; neither panel polls on
+  visibility change).
 - No derivation of `freeSpace`/`autocompactBuffer` from `thresholds` on the
-  client; the diagnostics contract does not carry them, so the rows and the
-  meter's buffer segment are omitted instead.
+  client. The snapshot carries `thresholds.auto` but not the daemon's
+  `freeSpace`/`autocompactBuffer` fields; deriving them client-side would
+  invent a reserve the backend never reported, so the rows are omitted and
+  the meter's buffer segment renders 0%.
 
 ## Scope
 
@@ -133,8 +139,9 @@ panel; the shared diagnostics dialog stays unchanged.
   message unknown-window/omitted-category tests; existing
   `ContextUsagePanel.test.tsx`, `ContextUsageMessage.test.tsx`, and the
   managed-host boundary guard pass unmodified.
-- **Entry wiring:** one entry in S1's composition module (blocked; see Open
-  Questions).
+- **Entry wiring:** one entry in S1's composition module plus the page-side
+  open-request identity, ring routing, and focus restore (implemented; see
+  Entry wiring).
 
 ## Key Design Decisions
 
@@ -150,14 +157,18 @@ panel; the shared diagnostics dialog stays unchanged.
    which suppresses percentages, the meter, the remaining figure, and the
    window denominator/row instead of printing `0.0%`; absent
    `freeSpace`/`autocompactBuffer` hide their rows; `availability` other than
-   `available`/`partial`, a null `context`, or a schema/identity mismatch
-   yield no reading. Detail rows never gain `absolutePath`, `loaded`, or
+   `available`/`partial`, or a null `context` yield no reading; a schema or
+   identity mismatch throws in the container and the panel renders its hard
+   load error with Retry. Detail rows never gain `absolutePath`, `loaded`, or
    `bodyTokens` the backend did not report.
-3. **`isEstimated: true` and `showDetails: true` whenever a snapshot exists.**
-   This mirrors the backend's own ACP projection (`estimated` is a constant
-   `true`; the snapshot always carries its `details` array). The container's
-   `estimated` notice states the precise Managed semantics: categories are
-   local estimates and cached tokens overlap the input total.
+3. **`isEstimated: false` and `showDetails: true` whenever a snapshot exists.**
+   The Managed total is the observed `inputTokens` of the last committed
+   request, i.e. provider usage already received, so the daemon's
+   "estimated until provider usage is received" hint would promise a state
+   that never arrives; the container's `estimated` notice instead states the
+   precise Managed semantics (categories are local estimates, cached tokens
+   overlap the input total). `showDetails: true` because the snapshot always
+   carries its `details` array.
 4. **Honesty annotations stay in the Managed container.** The shared panel
    only knows `notices?: ReactNode`; stale/estimated/observedAt/availability/
    attribution/truncation texts come from `useManagedDiagnosticsText`, so no
@@ -186,8 +197,9 @@ panel; the shared diagnostics dialog stays unchanged.
 - No new i18n keys: the container reuses `managed-diagnostics-messages` keys;
   the neutral panel reuses `contextUsage.*` keys.
 - Capability gating stays with the caller's existing `diagnosticsAvailable`
-  predicate (`capabilities.diagnostics && provider.diagnostics`); the ACP
-  pilot (`ManagedAcpConversation`, `diagnostics: false`) is excluded by it.
+  predicate (`capabilities.diagnostics && !detail.signals?.session &&
+provider.diagnostics`); the ACP pilot (`ManagedAcpConversation`,
+  `diagnostics: false`) is excluded by it.
 
 ## Entry wiring (S1/S4 integration, 2026-12-13)
 

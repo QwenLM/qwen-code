@@ -42,7 +42,7 @@ describe('managedDiagnosticContextToUsageView', () => {
     expect(usage.totalTokens).toBe(60_000);
     expect(usage.contextWindowSize).toBe(200_000);
     expect(usage.contextWindowKnown).toBe(true);
-    expect(usage.isEstimated).toBe(true);
+    expect(usage.isEstimated).toBe(false);
     expect(usage.showDetails).toBe(true);
     expect(usage.breakdown).toEqual({
       systemPrompt: 100,

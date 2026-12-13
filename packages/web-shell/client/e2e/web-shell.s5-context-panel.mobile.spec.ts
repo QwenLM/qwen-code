@@ -6,7 +6,7 @@ import {
 } from './utils/managedRightPanel';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 
-test('managed context usage opens in the shared drawer on mobile', async ({
+test('managed context usage opens in the shared drawer on mobile @smoke', async ({
   page,
 }, testInfo) => {
   await mockManagedRightPanelRoutes(page);

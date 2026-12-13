@@ -208,6 +208,8 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     expect(
       document.body.querySelector('[data-testid="token-usage-hero"]'),
     ).toBeTruthy();
+    // With a tab open the empty-action list must NOT render beside it.
+    expect(emptyActions()).toBeNull();
   });
 
   it('keeps the usage tab mounted through a failed summary read', async () => {
