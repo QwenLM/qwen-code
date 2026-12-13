@@ -4105,7 +4105,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.compress': '手動壓縮',
   'contextUsage.compressing': '正在壓縮…',
   'contextUsage.compressed': '壓縮完成，已重新整理上下文用量。',
-  'contextUsage.compressedUnknown': '壓縮完成，下一輪會重新觀測上下文用量。',
+  'contextUsage.compressedUnknown': '壓縮完成，已重新整理上下文用量。',
   'managed.compression.unconfirmed':
     '尚未確認壓縮結果，請先查詢狀態再繼續操作。',
   'managed.compression.recoveryBlocked': '壓縮正在等待恢復。',

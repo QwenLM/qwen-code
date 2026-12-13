@@ -654,7 +654,7 @@ describe('ContextUsagePopover', () => {
     await act(async () => h.trigger.focus());
     await h.update({ result: { kind: 'compressed' } });
     expect(h.card!.querySelector('[role="status"]')?.textContent).toBe(
-      'Compression completed. Context usage will be observed on the next turn.',
+      'Compression completed. Context usage refreshed.',
     );
     expect(h.card!.textContent).toContain(
       'Context usage has not been observed',

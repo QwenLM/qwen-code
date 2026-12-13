@@ -459,7 +459,7 @@ export const RU_PART5: Record<
   'contextUsage.compressing': 'Сжатие…',
   'contextUsage.compressed': 'Сжатие завершено. Расход контекста обновлён.',
   'contextUsage.compressedUnknown':
-    'Сжатие завершено. Расход контекста будет измерен на следующем ходе.',
+    'Сжатие завершено. Расход контекста обновлён.',
   'managed.compression.unconfirmed':
     'Сжатие не подтверждено. Проверьте его статус, прежде чем продолжать.',
   'managed.compression.recoveryBlocked': 'Сжатие ожидает восстановления.',

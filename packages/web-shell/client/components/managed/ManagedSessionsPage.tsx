@@ -728,8 +728,19 @@ function ManagedSessionsContent({
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
+    kind?: string;
     requestId: number;
   }>();
+  const rightPanelTriggerRef = useRef<HTMLElement | null>(null);
+  const openRightPanel = (target: {
+    sessionId: string;
+    itemId?: string;
+    kind?: string;
+  }) => {
+    rightPanelTriggerRef.current =
+      (document.activeElement as HTMLElement | null) ?? null;
+    setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
+  };
   useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
   useEffect(() => {
     if (
@@ -2026,6 +2037,9 @@ function ManagedSessionsContent({
       !detail.signals?.session &&
       provider.diagnostics,
   );
+  const contextUsageRevision = currentSummary
+    ? `${currentSummary.compactionRevision}:${currentSummary.modelSelection?.revision}:${currentSummary.workspace?.contextRevision}:${currentSummary.phase}:${currentSummary.activeTurnId}`
+    : undefined;
   const openDiagnostics = useCallback(
     (initialTab: ManagedDiagnosticsTab, trigger?: HTMLElement | null) => {
       if (!currentSummary || !diagnosticsAvailable) return;
@@ -2799,14 +2813,9 @@ function ManagedSessionsContent({
                 rightPanelOpen={Boolean(outputTarget)}
                 rightPanelAvailable={rightPanelAvailable}
                 onToggleRightPanel={() =>
-                  setOutputTarget(
-                    outputTarget
-                      ? undefined
-                      : {
-                          sessionId: summary.sessionId,
-                          requestId: ++outputRequestSeq.current,
-                        },
-                  )
+                  outputTarget
+                    ? setOutputTarget(undefined)
+                    : openRightPanel({ sessionId: summary.sessionId })
                 }
               />
             </div>
@@ -3449,7 +3458,10 @@ function ManagedSessionsContent({
                     ? compression.controls
                     : undefined,
                   onOpenContextUsage: diagnosticsAvailable
-                    ? () => openDiagnostics('context')
+                    ? () => {
+                        if (sessionId)
+                          openRightPanel({ sessionId, kind: 'context' });
+                      }
                     : undefined,
                   currentMode: summary?.approvalMode ?? '',
                   planMode: summary?.planMode === true,
@@ -3883,13 +3895,18 @@ function ManagedSessionsContent({
               running={Boolean(active)}
               sessionId={sessionId}
               clientId={clientId}
+              compression={compression.controls}
+              contextRevision={contextUsageRevision}
               initialItemId={outputTarget.itemId}
               openRequestId={outputTarget.requestId}
+              initialKind={outputTarget.kind}
               onClose={() => setOutputTarget(undefined)}
               floating={rightPanelFloating}
-              restoreFocus={() =>
-                (sessionsNavRef.current ?? pageRef.current)?.focus()
-              }
+              restoreFocus={() => {
+                if (rightPanelTriggerRef.current?.isConnected)
+                  rightPanelTriggerRef.current.focus();
+                else (sessionsNavRef.current ?? pageRef.current)?.focus();
+              }}
             />
           )}
         {/* Keep the panel mounted while the user has it open, independent of

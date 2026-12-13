@@ -191,7 +191,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     });
   }
 
-  it('offers only usage in the right panel for diagnostics-only sessions even when the provider has toolResults', async () => {
+  it('offers usage and context without Outputs for diagnostics-only sessions even when the provider has toolResults', async () => {
     const provider = makeProvider(
       vi.fn().mockResolvedValue(makeSummary('s0', DIAGNOSTICS_ONLY)),
     );
@@ -208,6 +208,10 @@ describe('ManagedSessionsPage usage & time wiring', () => {
     expect(
       document.body.querySelector('[data-testid="token-usage-hero"]'),
     ).toBeTruthy();
+    // With a tab open the empty-action list must NOT render beside it.
+    expect(
+      document.body.querySelector('[data-testid="right-panel-empty-actions"]'),
+    ).toBeNull();
   });
 
   it('keeps the usage tab mounted through a failed summary read', async () => {
