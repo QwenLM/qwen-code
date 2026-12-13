@@ -296,6 +296,7 @@ interface ServeArgs {
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
+  'openai-logging-dir'?: string | string[];
   'max-sessions'?: number;
   'max-total-sessions'?: number;
   'load-admission': boolean;
@@ -422,6 +423,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         description:
           'Bearer token required on every request. Falls back to the QWEN_SERVER_TOKEN env var; a non-loopback bind with neither generates an ephemeral token at startup, while loopback keeps the trusted tokenless mode unless --require-auth is set.',
+      })
+      .option('openai-logging-dir', {
+        type: 'string',
+        description:
+          'Directory of OpenAI API logs managed by daemon background housekeeping. Defaults to model.openAILoggingDir or <workspace>/logs/openai.',
       })
       .option('max-sessions', {
         type: 'number',
@@ -1284,6 +1290,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     const openWithAuth = argv['open-with-auth'];
     const open = argv.open || openWithAuth;
 
+    const rawOpenAILoggingDir = argv['openai-logging-dir'];
+    const lastOpenAILoggingDir = Array.isArray(rawOpenAILoggingDir)
+      ? rawOpenAILoggingDir.at(-1)
+      : rawOpenAILoggingDir;
+
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
     const { runQwenServe } = await import('../serve/run-qwen-serve.js');
@@ -1293,6 +1304,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         hostname: argv.hostname,
         profile: argv.profile,
         token: argv.token,
+        openaiLoggingDir:
+          typeof lastOpenAILoggingDir === 'string' &&
+          lastOpenAILoggingDir.length > 0
+            ? lastOpenAILoggingDir
+            : undefined,
         mode: 'http-bridge',
         maxSessions: argv['max-sessions'],
         ...(argv['max-total-sessions'] !== undefined

@@ -2480,6 +2480,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPr': (v) => `طلب السحب #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `طلب السحب #${v?.['number'] ?? ''} (${v?.['count'] ?? 0} إجمالًا)`,
+  'autofixPr.action.start': 'مراقبة وإصلاح',
+  'autofixPr.action.startHint': (v) =>
+    `راقب طلب السحب #${v?.['number'] ?? ''} في جلسة جديدة لإصلاح إخفاقات CI ومعالجة ملاحظات المراجعة وحل تعارضات الدمج تلقائيًا`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `راقب طلب السحب #${v?.['number'] ?? ''} في هذه الجلسة لإصلاح إخفاقات CI ومعالجة ملاحظات المراجعة وحل تعارضات الدمج تلقائيًا`,
+  'autofixPr.menu.start': (v) =>
+    `راقب طلب السحب #${v?.['number'] ?? ''} وأصلحه في هذه الجلسة`,
   'sessionWatch.short.watching': 'رصد',
   'sessionWatch.short.fixing': 'إصلاح',
   'sessionWatch.short.retrying': 'إعادة',

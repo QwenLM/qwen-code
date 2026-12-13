@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.141.0",
+    "version": "1.142.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -5012,7 +5012,7 @@
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
-            "description": "Bounded saved ReadFile/Shell input and text output, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch.",
+            "description": "Bounded saved input, output and error text of any recorded tool call, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18631,19 +18631,46 @@
       "WebShellToolDetails": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["input", "output", "truncated"],
+        "required": [
+          "input",
+          "inputStatus",
+          "output",
+          "error",
+          "truncated",
+          "resultStatus",
+          "mediaOmitted"
+        ],
         "properties": {
           "input": {
             "type": ["object", "null"],
             "additionalProperties": true,
-            "description": "Allowlisted display arguments, or null when unavailable or larger than 4 KiB."
+            "description": "Recorded arguments: allowlisted display fields for ReadFile and Shell, the recorded argument object for other tools. Null when unavailable or larger than 4 KiB; inputStatus says which."
+          },
+          "inputStatus": {
+            "type": "string",
+            "enum": ["available", "too_large", "unavailable"],
+            "description": "available: input holds the recorded arguments. too_large: the call was found but its display arguments exceed 4 KiB. unavailable: no matching call with object arguments in the bounded history."
           },
           "output": {
             "type": ["string", "null"],
-            "description": "Recorded text or error, bounded to 8 KiB and 200 lines; null means unavailable, an empty string means recorded empty output."
+            "description": "Recorded text or error, bounded to 8 KiB and 200 lines; null means no text was recorded, an empty string means recorded empty output."
+          },
+          "error": {
+            "type": ["string", "null"],
+            "description": "Recorded error text alone, bounded to 8 KiB and 200 lines; null when the result recorded no error text. Older clients read the same text in output."
           },
           "truncated": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "output or error was shortened here, or the recorded result reports upstream shortening."
+          },
+          "resultStatus": {
+            "type": "string",
+            "enum": ["available", "omitted", "unavailable"],
+            "description": "available: a matching result was recorded. omitted: the result was recorded with its output omitted for size; output and error hold only what was recorded, such as the omission notice. unavailable: no matching result in the bounded history."
+          },
+          "mediaOmitted": {
+            "type": "boolean",
+            "description": "The recorded result carried media or file parts, which this route never returns."
           },
           "shellResult": {
             "$ref": "#/components/schemas/WebShellShellResult",
