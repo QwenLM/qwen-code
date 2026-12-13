@@ -3208,7 +3208,16 @@ fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
                 manifest.cached_fingerprints.insert(
                     p.to_string(),
                     CachedFingerprint {
-                        ctime_ns: parts.next().map(|ns| ns.parse().unwrap_or(i128::MIN)),
+                        ctime_ns: match parts.next() {
+                            None | Some("") => None,
+                            Some(ns) => match ns.parse::<i128>() {
+                                Ok(v) => Some(v),
+                                Err(_) => {
+                                    eprintln!("invalid ctimeNs in C manifest row: {}", ns);
+                                    std::process::exit(2);
+                                }
+                            },
+                        },
                         size,
                         mtime,
                         dev,
@@ -5446,35 +5455,37 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         let file_path = dir.join("sample.jsonl");
-        // > 3 * 4096 bytes so head, middle, and tail windows are all distinct.
-        let mut content = vec![b'a'; 20_000];
-        content[19_999] = b'\n';
+        // Larger than USAGE_READ_BUF_SIZE and position-varying, so a hash that
+        // re-reads a fixed offset instead of advancing cannot reproduce it.
+        const LEN: usize = 300_000;
+        let mut content: Vec<u8> = (0..LEN).map(|i| b'a' + (i % 26) as u8).collect();
+        content[LEN - 1] = b'\n';
         fs::write(&file_path, &content).unwrap();
         let f = File::open(&file_path).unwrap();
-        let base_fp = usage_prefix_fingerprint_unix(&f, 20_000).expect("clean newline prefix");
+        let base_fp = usage_prefix_fingerprint_unix(&f, LEN as u64).expect("clean newline prefix");
         assert_eq!(base_fp.len(), 64);
 
         // Non-newline ending returns None.
         let no_nl_path = dir.join("no-nl.jsonl");
         let mut no_nl = content.clone();
-        no_nl[19_999] = b'}';
+        no_nl[LEN - 1] = b'}';
         fs::write(&no_nl_path, &no_nl).unwrap();
         let f_no_nl = File::open(&no_nl_path).unwrap();
-        assert!(usage_prefix_fingerprint_unix(&f_no_nl, 20_000).is_none());
+        assert!(usage_prefix_fingerprint_unix(&f_no_nl, LEN as u64).is_none());
 
         // Single-byte mutation in head, middle, or tail changes the digest.
         for (label, pos) in [
             ("head", 10usize),
-            ("gap", 6000usize),
-            ("middle", 10_000usize),
-            ("tail", 19_990usize),
+            ("first-chunk-end", 262_130usize),
+            ("second-chunk", 270_000usize),
+            ("tail", LEN - 10),
         ] {
             let p = dir.join(format!("mut-{label}.jsonl"));
             let mut mutated = content.clone();
             mutated[pos] = b'z';
             fs::write(&p, &mut mutated).unwrap();
             let fm = File::open(&p).unwrap();
-            let fp = usage_prefix_fingerprint_unix(&fm, 20_000).unwrap();
+            let fp = usage_prefix_fingerprint_unix(&fm, LEN as u64).unwrap();
             assert_ne!(
                 fp, base_fp,
                 "{label} mutation must change prefix fingerprint"
@@ -5798,15 +5809,79 @@ mod tests {
         );
         assert_eq!(usage_result_bytes(&rw_res), usage_result_bytes(&full_rw));
 
+        // 5. Fail-closed on wrong inode, truncation, after_ms, mode mismatch,
+        // seen_exec overflow. These run against a clean copy: the file used above
+        // now carries a forkedFrom row, which alone forces a fallback and would
+        // make every guard assertion here unfalsifiable.
+        let clean_path = dir.join("sess-clean.jsonl");
+        fs::write(&clean_path, format!("{prefix}{tail}")).unwrap();
+        let clean_path_str = clean_path.to_str().unwrap();
+        let UsageFileResult::Ok {
+            resume_meta: Some(clean_resume),
+            accum: clean_accum,
+            ..
+        } = scan_one_usage_file(
+            0,
+            clean_path_str,
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut scratch,
+            false,
+            &slots,
+        )
+        else {
+            panic!("expected Ok for the clean copy");
+        };
+        let clean_base = IncrementalUsageBase {
+            cached_size: clean_resume.scanned_size,
+            dev: clean_resume.dev,
+            ino: clean_resume.ino,
+            prefix_fingerprint: clean_resume.prefix_fingerprint.clone().unwrap(),
+            omit_exec_ids: false,
+            float_input_abs: clean_resume.float_input_abs as f64,
+            seen_exec_id_events: clean_accum.seen_exec_id_events,
+        };
+        // Positive control: an untouched clean append must still produce a Delta,
+        // so the Ok assertions below are attributable to the mutated guard.
+        {
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&clean_path)
+                .unwrap();
+            f.write_all(b"{\"sessionId\":\"sess-inc\",\"cwd\":\"/proj\",\"timestamp\":\"2026-12-01T10:05:00.000Z\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{\"uiEvent\":{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"2026-12-01T10:05:00.000Z\",\"execution_id\":\"req-clean\",\"model\":\"qwen-a\",\"duration_ms\":10,\"input_token_count\":5,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":10}}}\n").unwrap();
+        }
+        assert!(matches!(
+            scan_one_usage_file_with_base(
+                0,
+                clean_path_str,
+                &UsageScanRequest {
+                    after_ms: None,
+                    omit_exec_ids_default: false,
+                    force_keep_exec_ids: false,
+                    keep_exec_id_sessions: None,
+                    expected_meta: None,
+                    incremental_base: Some(&clean_base),
+                    readline_unicode_separators: false,
+                },
+                &stop,
+                &mut scratch,
+                &slots,
+            ),
+            UsageFileResult::Delta { .. }
+        ));
+
         // 5. Fail-closed on wrong inode, truncation, after_ms, mode mismatch, seen_exec overflow.
         let wrong_ino = IncrementalUsageBase {
-            ino: inc_base.ino.wrapping_add(1),
-            ..inc_base.clone()
+            ino: clean_base.ino.wrapping_add(1),
+            ..clean_base.clone()
         };
         assert!(matches!(
             scan_one_usage_file_with_base(
                 0,
-                path_str,
+                clean_path_str,
                 &UsageScanRequest {
                     after_ms: None,
                     omit_exec_ids_default: false,
@@ -5824,12 +5899,12 @@ mod tests {
         ));
         let shrunk_base = IncrementalUsageBase {
             cached_size: fs::metadata(&file_path).unwrap().len() + 10,
-            ..inc_base.clone()
+            ..clean_base.clone()
         };
         assert!(matches!(
             scan_one_usage_file_with_base(
                 0,
-                path_str,
+                clean_path_str,
                 &UsageScanRequest {
                     after_ms: None,
                     omit_exec_ids_default: false,
@@ -5848,14 +5923,14 @@ mod tests {
         assert!(matches!(
             scan_one_usage_file_with_base(
                 0,
-                path_str,
+                clean_path_str,
                 &UsageScanRequest {
                     after_ms: Some(0),
                     omit_exec_ids_default: false,
                     force_keep_exec_ids: false,
                     keep_exec_id_sessions: None,
                     expected_meta: None,
-                    incremental_base: Some(&inc_base),
+                    incremental_base: Some(&clean_base),
                     readline_unicode_separators: false,
                 },
                 &stop,
@@ -5866,12 +5941,12 @@ mod tests {
         ));
         let mode_mismatch = IncrementalUsageBase {
             omit_exec_ids: true,
-            ..inc_base.clone()
+            ..clean_base.clone()
         };
         assert!(matches!(
             scan_one_usage_file_with_base(
                 0,
-                path_str,
+                clean_path_str,
                 &UsageScanRequest {
                     after_ms: None,
                     omit_exec_ids_default: false,
@@ -5947,12 +6022,12 @@ mod tests {
         // 6. Fail-closed on combined float_input_abs >= 2^53.
         let huge_float_base = IncrementalUsageBase {
             float_input_abs: 9_007_199_254_740_991.0,
-            ..inc_base
+            ..clean_base
         };
         assert!(matches!(
             scan_one_usage_file_with_base(
                 0,
-                path_str,
+                clean_path_str,
                 &UsageScanRequest {
                     after_ms: None,
                     omit_exec_ids_default: false,

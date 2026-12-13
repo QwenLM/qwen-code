@@ -9,13 +9,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { z } from 'zod';
-import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
-import { openNoFollow, openNoFollowWrite } from '../utils/no-follow-open.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
+import {
+  parseLineTolerantWithIntegrity,
+  read as readJsonl,
+} from '../utils/jsonl-utils.js';
+import {
+  isUnverifiableIdentityError,
+  openNoFollow,
+  openNoFollowWrite,
+} from '../utils/no-follow-open.js';
 import {
   buildTranscriptSummaryFromRustData,
   usesReadlineUnicodeSeparators,
 } from './usage-scanner.js';
 import type { UsageSummaryRecord } from './usageHistoryService.js';
+
+const debugLogger = createDebugLogger('USAGE_HISTORY');
 
 const version = 2;
 const filename = `usage-summary.v${version}.json`;
@@ -132,6 +142,25 @@ const raw = z.strictObject({
   ...execution,
   seenExecIdEvents: z.int().min(0).max(10000).optional(),
   execIdsOverflowed: z.boolean().optional(),
+  // The writer serializes rawRustData verbatim and the reader rebuilds
+  // supplements from these events, so omitting the key would silently drop
+  // every compact checkpoint that carries post-run usage.
+  postRunApiEvents: z
+    .array(
+      z.strictObject({
+        isError: z.boolean(),
+        executionId: z.string(),
+        effectiveTime: number,
+        model: name,
+        durationMs: number,
+        inputTokens: number,
+        outputTokens: number,
+        cachedTokens: number,
+        thoughtsTokens: number,
+        totalTokens: number,
+      }),
+    )
+    .optional(),
   prefixFingerprint: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
@@ -644,6 +673,7 @@ export async function loadPersistedUsageHistoryCached(
     if (cached && cached.stamp === signature) return cached.records;
     history.delete(key);
     const records: UsageSummaryRecord[] = [];
+    let parsedBytes = 0;
     const stream = handle.createReadStream({ autoClose: false });
     const reader = readline.createInterface({
       input: stream,
@@ -652,6 +682,7 @@ export async function loadPersistedUsageHistoryCached(
     for await (const line of reader) {
       const trimmed = line.trim();
       if (!trimmed) continue;
+      parsedBytes += Buffer.byteLength(trimmed);
       for (const row of parseLineTolerantWithIntegrity<UsageSummaryRecord>(
         trimmed,
         key,
@@ -659,16 +690,46 @@ export async function loadPersistedUsageHistoryCached(
         if (filter(row)) records.push(row);
       }
     }
+    // The ledger is append-only and never compacted, so bound what stays
+    // resident; an oversized ledger keeps the read-and-release behaviour.
     if (
       before.ino !== 0n &&
+      records.length <= limits.maxEntries &&
+      parsedBytes <= maxBytes &&
       signature === stamp(await handle.stat({ bigint: true }))
     ) {
       if (history.size >= 16) history.delete(history.keys().next().value!);
       history.set(key, { stamp: signature, records: deepFreeze(records) });
     }
     return records;
-  } catch {
+  } catch (error) {
     history.delete(key);
+    // The authoritative ledger's writer follows symlinks on purpose, so a
+    // stricter read policy would leave it write-only: every load would see an
+    // empty history and re-append rebuilt records to a file it cannot read.
+    if (
+      (error as NodeJS.ErrnoException)?.code === 'ELOOP' ||
+      isUnverifiableIdentityError(error)
+    ) {
+      debugLogger.debug(
+        `loadPersistedUsageHistoryCached: '${key}' refused a no-follow open (${error}); reading it the way the writer opens it`,
+      );
+      try {
+        return (await readJsonl<UsageSummaryRecord>(key)).filter(filter);
+      } catch (fallbackError) {
+        debugLogger.debug(
+          `loadPersistedUsageHistoryCached: failed to read usage file '${key}' (${
+            (fallbackError as NodeJS.ErrnoException)?.code ?? 'unknown'
+          }): ${fallbackError}`,
+        );
+        return [];
+      }
+    }
+    debugLogger.debug(
+      `loadPersistedUsageHistoryCached: failed to read usage file '${key}' (${
+        (error as NodeJS.ErrnoException)?.code ?? 'unknown'
+      }): ${error}`,
+    );
     return [];
   } finally {
     await handle?.close().catch(() => {});

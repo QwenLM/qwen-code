@@ -11,6 +11,27 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveSessionScanner } from './session-scanner.js';
+
+const usageDebugLines = vi.hoisted(() => [] as string[]);
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...original,
+    createDebugLogger: (tag?: string) => {
+      const logger = original.createDebugLogger(tag);
+      return {
+        ...logger,
+        debug: (...args: unknown[]) => {
+          if (tag === 'USAGE_HISTORY') {
+            usageDebugLines.push(args.map(String).join(' '));
+          }
+          logger.debug(...args);
+        },
+      };
+    },
+  };
+});
 import {
   resetUsageScannerForTesting,
   setUsageScannerSpawnForTesting,
@@ -34,6 +55,7 @@ import {
   _resetReplayCacheForTest,
   loadUsageHistoryWithLive,
   loadPersistedUsageHistory,
+  loadUsageHistory,
 } from './usageHistoryService.js';
 
 let root: string;
@@ -51,6 +73,7 @@ beforeEach(() => {
   vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '0');
 });
 afterEach(() => {
+  usageDebugLines.length = 0;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   resetUsageScannerForTesting();
@@ -170,10 +193,17 @@ describe.skipIf(!native)('native usage checkpoints', () => {
       _resetReplayCacheForTest();
       vi.stubEnv('QWEN_DISABLE_USAGE_SUMMARY_CACHE', '1');
       expect(await load(omit)).toEqual(incremental);
-      if (!omit) {
-        _resetReplayCacheForTest();
-        vi.stubEnv('QWEN_DISABLE_RUST_USAGE_SCAN', '1');
-        expect(await load()).toEqual(incremental);
+      _resetReplayCacheForTest();
+      vi.stubEnv('QWEN_DISABLE_RUST_USAGE_SCAN', '1');
+      const js = await load(omit);
+      if (omit) {
+        // The JS fallback does not implement execution-ID omission, so compare
+        // the counters the dashboard renders rather than the ID arrays.
+        expect(js[0]?.models).toEqual(incremental[0]?.models);
+        expect(js[0]?.tools).toEqual(incremental[0]?.tools);
+        expect(js[0]?.files).toEqual(incremental[0]?.files);
+      } else {
+        expect(js).toEqual(incremental);
       }
     },
   );
@@ -244,8 +274,12 @@ describe.skipIf(!native)('native usage checkpoints', () => {
   it('keeps a files-stdin checkpoint usable after switching to native discovery', async () => {
     vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '9999');
     fs.writeFileSync(file, header + row('a', 10));
+    const firstWire = trace();
     const first = await load(true);
     expect(first[0]?.requestExecutionIds).toBeUndefined();
+    // Both modes emit "type":"file"; only native discovery adds "discovered".
+    expect(firstWire()).not.toContain('"discovered"');
+    resetUsageScannerForTesting();
     _resetReplayCacheForTest();
     vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '0');
     const wire = trace();
@@ -309,10 +343,16 @@ describe.skipIf(!native)('native usage checkpoints', () => {
     );
     expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
     expect(fs.existsSync(cache)).toBe(false);
+    // Rebuild a valid checkpoint, then opt out: the reader must refuse it
+    // while leaving the file in place, not merely observe an absent file.
+    _resetReplayCacheForTest();
+    await load();
+    expect(fs.existsSync(cache)).toBe(true);
     vi.stubEnv('QWEN_DISABLE_USAGE_SUMMARY_CACHE', '1');
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(0);
+    expect(fs.existsSync(cache)).toBe(true);
     _resetReplayCacheForTest();
     expect((await load())[0]?.models['m']?.inputTokens).toBe(10);
-    expect(fs.existsSync(cache)).toBe(false);
   });
 });
 it('keeps blank timestamps and drops IDs only above 10,000 distinct IDs', () => {
@@ -386,7 +426,7 @@ it.skipIf(process.platform === 'win32')(
     expect(fs.existsSync(path.join(root, path.basename(cache)))).toBe(false);
   },
 );
-it.skipIf(process.platform === 'win32')(
+it.skipIf(!native || process.platform === 'win32')(
   'refuses a checkpoint another link or a wider mode could rewrite',
   async () => {
     fs.writeFileSync(file, header + row('a', 10));
@@ -410,46 +450,60 @@ it.skipIf(process.platform === 'win32')(
     expect((await readPersistedUsageSummaryCache(root)).size).toBe(1);
   },
 );
-it('ignores checkpoint keys outside this runtime root', async () => {
-  fs.writeFileSync(file, header + row('a', 10));
-  await load();
-  const lines = fs.readFileSync(cache, 'utf8').slice(65).split('\n');
-  const [goodKey, entry] = JSON.parse(lines[1]!);
-  const foreign = JSON.stringify(['/etc/passwd', entry]);
-  const traversal = JSON.stringify([
-    path.join(root, 'projects', '..', '..', 'evil.jsonl'),
-    entry,
-  ]);
-  const payload = [lines[0], foreign, traversal, lines[1]].join('\n');
-  fs.writeFileSync(
-    cache,
-    `${createHash('sha256').update(payload).digest('hex')}\n${payload}`,
-    { mode: 0o600 },
-  );
-  const loaded = await readPersistedUsageSummaryCache(root);
-  expect([...loaded.keys()]).toEqual([goodKey]);
-});
-it('keeps wide-window checkpoints when a narrower window is queried', async () => {
-  const other = path.join(root, 'projects', 'p', 'chats', 'aged.jsonl');
-  fs.writeFileSync(file, header + row('a', 10));
-  fs.writeFileSync(
-    other,
-    header.replaceAll('"s"', '"aged"') +
-      row('b', 20).replaceAll('"s"', '"aged"'),
-  );
-  const past = new Date(Date.now() - 40 * 86_400_000);
-  fs.utimesSync(other, past, past);
-  const wide = await load();
-  expect((await readPersistedUsageSummaryCache(root)).size).toBe(2);
-  _resetReplayCacheForTest();
-  await loadUsageHistoryWithLive({
-    qwenHomeDir: root,
-    sinceMs: Date.now() - 86_400_000,
-  });
-  expect((await readPersistedUsageSummaryCache(root)).size).toBe(2);
-  _resetReplayCacheForTest();
-  expect(await load()).toEqual(wide);
-});
+it.skipIf(!native)(
+  'ignores checkpoint keys outside this runtime root',
+  async () => {
+    fs.writeFileSync(file, header + row('a', 10));
+    await load();
+    const lines = fs.readFileSync(cache, 'utf8').slice(65).split('\n');
+    const [goodKey, entry] = JSON.parse(lines[1]!);
+    const foreign = JSON.stringify(['/etc/passwd', entry]);
+    // Built by concatenation so path.resolve(key) !== key is actually reached;
+    // path.join would normalise the traversal away before the reader sees it.
+    const traversal = JSON.stringify([
+      root + '/projects/p/chats/../../evil.jsonl',
+      entry,
+    ]);
+    const mismatched = JSON.stringify([
+      goodKey + '.mismatch',
+      { ...entry, projectKey: 'someone-else\u0000/other' },
+    ]);
+    const payload = [lines[0], foreign, traversal, mismatched, lines[1]].join(
+      '\n',
+    );
+    fs.writeFileSync(
+      cache,
+      `${createHash('sha256').update(payload).digest('hex')}\n${payload}`,
+      { mode: 0o600 },
+    );
+    const loaded = await readPersistedUsageSummaryCache(root);
+    expect([...loaded.keys()]).toEqual([goodKey]);
+  },
+);
+it.skipIf(!native)(
+  'keeps wide-window checkpoints when a narrower window is queried',
+  async () => {
+    const other = path.join(root, 'projects', 'p', 'chats', 'aged.jsonl');
+    fs.writeFileSync(file, header + row('a', 10));
+    fs.writeFileSync(
+      other,
+      header.replaceAll('"s"', '"aged"') +
+        row('b', 20).replaceAll('"s"', '"aged"'),
+    );
+    const past = new Date(Date.now() - 40 * 86_400_000);
+    fs.utimesSync(other, past, past);
+    const wide = await load();
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(2);
+    _resetReplayCacheForTest();
+    await loadUsageHistoryWithLive({
+      qwenHomeDir: root,
+      sinceMs: Date.now() - 86_400_000,
+    });
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(2);
+    _resetReplayCacheForTest();
+    expect(await load()).toEqual(wide);
+  },
+);
 it('bounds the serialized cache and rejects unsafe siblings', async () => {
   setUsageSummaryCacheLimitsForTest({ maxEntries: 3, maxEntryBytes: 1024 });
   const entries = new Map<string, PersistedUsageSummaryCacheEntry>();
@@ -478,6 +532,28 @@ it('bounds the serialized cache and rejects unsafe siblings', async () => {
     file + '3',
     file + '2',
   ]);
+  const dir = getUsageSummaryCacheDir(root);
+  const obsolete = path.join(dir, 'usage-summary.v1.json');
+  const freshTmp = path.join(
+    dir,
+    'usage-summary.v2.tmp.11111111-1111-4111-8111-111111111111',
+  );
+  const agedTmp = path.join(
+    dir,
+    'usage-summary.v2.tmp.22222222-2222-4222-8222-222222222222',
+  );
+  const unrelated = path.join(dir, 'unrelated.txt');
+  for (const f of [obsolete, freshTmp, agedTmp, unrelated])
+    fs.writeFileSync(f, 'x');
+  const aged = new Date(Date.now() - 600_000);
+  fs.utimesSync(agedTmp, aged, aged);
+  expect(
+    await writePersistedUsageSummaryCache(root, entries, { force: true }),
+  ).toBe(true);
+  expect(fs.existsSync(obsolete)).toBe(false);
+  expect(fs.existsSync(agedTmp)).toBe(false);
+  expect(fs.existsSync(freshTmp)).toBe(true);
+  expect(fs.existsSync(unrelated)).toBe(true);
 });
 it('reuses parsed history until mutation, recovers glued lines and retries open failures', async () => {
   const history = path.join(root, 'usage_record.jsonl');
@@ -848,3 +924,273 @@ it('completes a snapshot whose handle writes are short', async () => {
   expect([...loaded.keys()]).toEqual([file]);
   expect(loaded.get(file)?.projectKey).toBe('日'.repeat(360_000));
 });
+
+it('accumulates appended tool, model and file-line statistics into the prefix', () => {
+  const model = (
+    name: string,
+    requests: number,
+    input: number,
+    output: number,
+    latency: number,
+  ) => ({
+    name,
+    requests,
+    errors: 0,
+    inputTokens: input,
+    outputTokens: output,
+    cachedTokens: 0,
+    thoughtsTokens: 0,
+    totalTokens: input + output,
+    totalLatencyMs: latency,
+    errorLatencyMs: 0,
+  });
+  const tool = (
+    name: string,
+    count: number,
+    success: number,
+    fail: number,
+    duration: number,
+  ) => ({ name, count, success, fail, totalDurationMs: duration });
+  const base = {
+    ...session,
+    headerTimestamp: session.timestamp,
+    endTimestamp: session.timestamp,
+    lastTsFallback: null,
+    hasEvents: true,
+    hasUnreadableTime: false,
+    maxObservedTime: 10,
+    firstEventTime: 5,
+    latestEventTime: 10,
+    floatInputAbs: 120,
+  };
+  const prefix: RustUsageTranscriptData = {
+    ...base,
+    models: [model('m-a', 2, 100, 20, 40)],
+    toolTotalCalls: 3,
+    toolTotalSuccess: 2,
+    toolTotalFail: 1,
+    toolsByName: [tool('read_file', 2, 2, 0, 10), tool('edit', 1, 0, 1, 5)],
+    linesAdded: 7,
+    linesRemoved: 2,
+  };
+  const merged = mergeRustUsageDelta(prefix, {
+    ...base,
+    hasRows: true,
+    endTimestamp: '2026-01-01T00:01:00.000Z',
+    maxObservedTime: 20,
+    firstEventTime: 15,
+    latestEventTime: 20,
+    models: [model('m-a', 1, 50, 5, 20), model('m-b', 1, 30, 3, 10)],
+    toolTotalCalls: 2,
+    toolTotalSuccess: 1,
+    toolTotalFail: 1,
+    toolsByName: [tool('edit', 1, 1, 0, 7), tool('write_file', 1, 0, 1, 3)],
+    linesAdded: 4,
+    linesRemoved: 1,
+    deltaFloatInputAbs: 88,
+  });
+  expect(merged).not.toBeNull();
+  // An existing tool accumulates, a new tool appears, an untouched one survives.
+  expect(merged!.toolsByName).toEqual([
+    tool('read_file', 2, 2, 0, 10),
+    tool('edit', 2, 1, 1, 12),
+    tool('write_file', 1, 0, 1, 3),
+  ]);
+  expect(merged!.toolTotalCalls).toBe(5);
+  expect(merged!.toolTotalSuccess).toBe(3);
+  expect(merged!.toolTotalFail).toBe(2);
+  expect(merged!.linesAdded).toBe(11);
+  expect(merged!.linesRemoved).toBe(3);
+  expect(merged!.models.map((m) => m.name)).toEqual(['m-a', 'm-b']);
+  expect(merged!.models[0]!.requests).toBe(3);
+  expect(merged!.models[0]!.totalTokens).toBe(175);
+  expect(merged!.models[1]!.totalTokens).toBe(33);
+  expect(merged!.floatInputAbs).toBe(208);
+  expect(merged!.endTimestamp).toBe('2026-01-01T00:01:00.000Z');
+});
+it('reads a symlinked authoritative ledger the way its writer opens it', async () => {
+  const target = path.join(root, 'real-usage_record.jsonl');
+  const record = (id: string) =>
+    JSON.stringify({
+      version: 1,
+      sessionId: id,
+      project: '/p',
+      timestamp: 1,
+      startTime: 1,
+    }) + '\n';
+  fs.writeFileSync(target, record('old-sess'));
+  const ledger = path.join(root, 'usage_record.jsonl');
+  fs.symlinkSync(target, ledger);
+  const before = fs.statSync(target).size;
+  const first = await loadUsageHistory();
+  expect(first.map((r) => r.sessionId)).toContain('old-sess');
+  await loadUsageHistory();
+  // A read policy stricter than the writer's would report zero history and
+  // append a rebuilt duplicate on every load.
+  expect(fs.statSync(target).size).toBe(before);
+  expect(fs.readFileSync(target, 'utf8').trim().split('\n')).toHaveLength(1);
+});
+
+it('logs the path when the authoritative ledger cannot be opened', async () => {
+  const ledger = path.join(root, 'usage_record.jsonl');
+  fs.writeFileSync(
+    ledger,
+    JSON.stringify({
+      version: 1,
+      sessionId: 'x',
+      project: '/p',
+      timestamp: 1,
+      startTime: 1,
+    }) + '\n',
+  );
+  const open = fs.promises.open;
+  let refused = true;
+  vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+    if (refused && String(args[0]) === ledger) {
+      refused = false;
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    return open(...args);
+  });
+  expect(await loadPersistedUsageHistory(root)).toEqual([]);
+  expect(
+    usageDebugLines.some(
+      (line) =>
+        line.includes('loadPersistedUsageHistoryCached') &&
+        line.includes(ledger) &&
+        line.includes('EACCES'),
+    ),
+  ).toBe(true);
+  expect((await loadPersistedUsageHistory(root)).length).toBe(1);
+});
+
+it('does not retain an oversized parsed ledger', async () => {
+  const ledger = path.join(root, 'usage_record.jsonl');
+  const ledgerRow = (i: number) =>
+    JSON.stringify({
+      version: 1,
+      sessionId: 's' + i,
+      project: '/p',
+      timestamp: 1,
+      startTime: 1,
+    }) + '\n';
+  fs.writeFileSync(ledger, ledgerRow(0) + ledgerRow(1) + ledgerRow(2));
+  setUsageSummaryCacheLimitsForTest({ maxEntries: 2 });
+  const first = await loadPersistedUsageHistory(root);
+  expect(first).toHaveLength(3);
+  const second = await loadPersistedUsageHistory(root);
+  expect(second).toHaveLength(3);
+  // Above the cap the loader keeps read-and-release instead of pinning the
+  // whole append-only ledger for the process lifetime.
+  expect(second).not.toBe(first);
+});
+
+it.skipIf(!native)(
+  'keeps a compact checkpoint that carries post-run API events',
+  async () => {
+    fs.writeFileSync(file, header + row('a', 10));
+    expect((await load()).length).toBe(1);
+    const written = await readPersistedUsageSummaryCache(root);
+    const entry = written.get(file);
+    // Only a compact entry persists rawRustData, so the fixture must start
+    // from one rather than from a summarized-only stub.
+    expect(entry?.rawRustData).toBeDefined();
+    const withPostRun: PersistedUsageSummaryCacheEntry = {
+      ...entry!,
+      rawRustData: {
+        ...entry!.rawRustData!,
+        postRunApiEvents: [
+          {
+            isError: false,
+            executionId: 'post-1',
+            effectiveTime: 2,
+            model: 'm',
+            durationMs: 5,
+            inputTokens: 7,
+            outputTokens: 3,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 10,
+          },
+        ],
+      },
+    };
+    expect(
+      await writePersistedUsageSummaryCache(
+        root,
+        new Map([[file, withPostRun]]),
+        { force: true },
+      ),
+    ).toBe(true);
+    const loaded = await readPersistedUsageSummaryCache(root);
+    expect(loaded.size).toBe(1);
+    expect(loaded.get(file)?.rawRustData?.postRunApiEvents).toHaveLength(1);
+  },
+);
+it.skipIf(!native)(
+  'keeps the persisted entry of a transcript whose stat failed',
+  async () => {
+    // Force JS discovery: the native helper stats inside Rust, so only this
+    // path's failure branch is reachable from a stat mock.
+    vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '999');
+    fs.writeFileSync(file, header + row('a', 10));
+    expect((await load()).length).toBe(1);
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(1);
+    _resetReplayCacheForTest();
+    const stat = fs.promises.stat;
+    vi.spyOn(fs.promises, 'stat').mockImplementation(((
+      p: fs.PathLike,
+      options?: fs.StatOptions,
+    ) => {
+      if (String(p) === file) {
+        return Promise.reject(
+          Object.assign(new Error('denied'), { code: 'EACCES' }),
+        );
+      }
+      return stat(p, options as never);
+    }) as typeof fs.promises.stat);
+    await load();
+    // A transient stat failure is not a deletion; the resume state must survive.
+    expect((await readPersistedUsageSummaryCache(root)).size).toBe(1);
+  },
+);
+it.skipIf(!native)(
+  'keeps the resume fingerprint when a transcript grows after the discovery stat',
+  async () => {
+    vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', '999');
+    fs.writeFileSync(file, header + row('a', 10));
+    expect((await load()).length).toBe(1);
+    // Discovery observes an intermediate size: newer than the checkpoint, so
+    // it is not a hit, but older than the EOF Rust will actually read.
+    fs.appendFileSync(file, row('b', 20));
+    const stale = await fs.promises.stat(file, { bigint: true });
+    fs.appendFileSync(file, row('c', 30));
+    const stat = fs.promises.stat;
+    let servedStale = false;
+    vi.spyOn(fs.promises, 'stat').mockImplementation(((
+      p: fs.PathLike,
+      options?: fs.StatOptions,
+    ) => {
+      if (String(p) === file && !servedStale) {
+        servedStale = true;
+        return Promise.resolve(stale);
+      }
+      return stat(p, options as never);
+    }) as typeof fs.promises.stat);
+    _resetReplayCacheForTest();
+    await load();
+    vi.restoreAllMocks();
+
+    const entry = (await readPersistedUsageSummaryCache(root)).get(file);
+    expect(entry?.size).toBe(fs.statSync(file).size);
+    expect(entry?.rawRustData?.prefixFingerprint).toBeDefined();
+
+    // Identity and fingerprint came from one observation, so the next append
+    // resumes instead of re-reading the whole transcript.
+    _resetReplayCacheForTest();
+    fs.appendFileSync(file, row('d', 40));
+    const wire = trace();
+    await load();
+    expect(wire()).toMatch(/"deltaFloatAbs"/);
+  },
+);

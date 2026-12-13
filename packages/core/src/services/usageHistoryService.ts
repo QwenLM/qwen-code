@@ -1287,6 +1287,21 @@ function statsDevIno(stats: CandidateFileStats): {
   return { dev: stats.nativeDev, ino: stats.nativeIno };
 }
 
+function candidateStatsFromBigInt(st: fs.BigIntStats): CandidateFileStats {
+  const seconds = st.mtimeNs / 1_000_000_000n;
+  const nanos = st.mtimeNs % 1_000_000_000n;
+  return {
+    isFile: () => st.isFile(),
+    size: Number(st.size),
+    mtimeMs: Number(seconds) * 1000 + Number(nanos) / 1_000_000,
+    nativeMtimeSecs: Number(seconds),
+    nativeMtimeNanos: Number(nanos),
+    nativeDev: String(st.dev),
+    nativeIno: String(st.ino),
+    nativeCtimeNs: String(st.ctimeNs),
+  };
+}
+
 function candidateFileStamp(stats: CandidateFileStats): UsageFileStamp {
   return {
     size: stats.size,
@@ -2054,6 +2069,9 @@ async function rebuildFromSessionJsonl(
             paths.add(entry.path);
             pathsBySessionId.set(fileSessionId, paths);
           }
+          // The path was enumerated, so a transient stat failure must not look
+          // like a deletion to the prune below and evict its resume state.
+          discoveredExistingPaths.add(entry.path);
           debugLogger.debug(
             `rebuildFromSessionJsonl: cannot stat ${entry.path}: ${entry.error}`,
           );
@@ -2191,18 +2209,7 @@ async function rebuildFromSessionJsonl(
           const st = await withDiscoverySlot(() =>
             fs.promises.stat(file.filePath, { bigint: true }),
           );
-          const seconds = st.mtimeNs / 1_000_000_000n;
-          const nanos = st.mtimeNs % 1_000_000_000n;
-          file.stats = {
-            isFile: () => st.isFile(),
-            size: Number(st.size),
-            mtimeMs: Number(seconds) * 1000 + Number(nanos) / 1_000_000,
-            nativeMtimeSecs: Number(seconds),
-            nativeMtimeNanos: Number(nanos),
-            nativeDev: String(st.dev),
-            nativeIno: String(st.ino),
-            nativeCtimeNs: String(st.ctimeNs),
-          };
+          file.stats = candidateStatsFromBigInt(st);
         } catch (e) {
           file.statError = e;
         }
@@ -2240,6 +2247,7 @@ async function rebuildFromSessionJsonl(
         // the two can never drift apart. It stays below the `isRegularEntry`
         // registration above: a failed stat still registers the discovered path.
         if (!stats) {
+          discoveredExistingPaths.add(filePath);
           debugLogger.debug(
             `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
           );
@@ -2541,6 +2549,7 @@ async function rebuildFromSessionJsonl(
       const { filePath, stats, usedSupplementalExemption } =
         replayCandidates[cursor++]!;
       try {
+        let entryStats = stats;
         let summarized: TranscriptSummary = null;
         let rejectedSupplemental = false;
         let entryOmittedExecutionIds = false;
@@ -2691,7 +2700,23 @@ async function rebuildFromSessionJsonl(
                 entryOmittedExecutionIds = data.executionIdsOmitted === true;
                 entryHasRequestExecutionIds =
                   data.hasRequestExecutionIds === true;
-                const sanitized = sanitizeRawRustDataForStats(data, stats);
+                // Discovery stat-ed before the batch ran, so an append in that
+                // gap makes Rust's fingerprint describe a newer EOF. Re-stat
+                // only those racing files so the stored identity and the
+                // fingerprint come from one observation.
+                if (
+                  data.fpSize !== undefined &&
+                  data.fpSize !== entryStats.size
+                ) {
+                  try {
+                    entryStats = candidateStatsFromBigInt(
+                      await fs.promises.stat(filePath, { bigint: true }),
+                    );
+                  } catch {
+                    // Keep the discovery observation; the fingerprint is stripped.
+                  }
+                }
+                const sanitized = sanitizeRawRustDataForStats(data, entryStats);
                 entryRawRustData = sanitized.rawRustData;
                 entryDev = sanitized.dev ?? entryDev;
                 entryIno = sanitized.ino ?? entryIno;
@@ -2730,9 +2755,9 @@ async function rebuildFromSessionJsonl(
         }
         if (nextCache && !rejectedSupplemental) {
           nextCache.set(filePath, {
-            mtimeMs: stats.mtimeMs,
-            ctime: stats.nativeCtimeNs,
-            size: stats.size,
+            mtimeMs: entryStats.mtimeMs,
+            ctime: entryStats.nativeCtimeNs,
+            size: entryStats.size,
             ...(entryNativeMtimeSecs !== undefined &&
             entryNativeMtimeNanos !== undefined
               ? {

@@ -2,7 +2,8 @@
 
 [English](2026-11-14-usage-dashboard-replay-cache.md) | [简体中文](2026-11-14-usage-dashboard-replay-cache.zh-CN.md)
 
-Status: implemented (PR #17239).
+Status: implemented (PR #17239); the "never writes `~/.qwen`" decision below is
+superseded by [persistent usage replay](rust-usage-persisted-incremental-cache.md).
 
 ## Problem
 
@@ -59,9 +60,12 @@ and the cost was paid again on every refresh once the route's 60 s cache expired
 
 ## Design decisions and rationale
 
-- **In-process cache, not on disk.** Keeps the "opening the dashboard never writes
-  `~/.qwen`" invariant. The daemon is long-lived, so the cache is warm for the
-  process lifetime; it is cold only after a restart.
+- **In-process cache, not on disk.** Superseded by
+  [persistent usage replay](rust-usage-persisted-incremental-cache.md): the
+  dashboard still never appends to `usage_record.jsonl`, but it may now write
+  disposable per-transcript summaries under `<runtime>/cache/usage-summary/`.
+  The daemon is long-lived, so the cache is warm for the process lifetime; it is
+  cold only after a restart.
 - **Cache only the read-only live merge.** `useCache = !persist`; the one-time
   persisting migration and the pre-deletion salvage always rebuild from disk.
 - **Rethrow read errors.** A failed scan (EMFILE/EACCES/EIO/EBUSY) is rethrown, not
