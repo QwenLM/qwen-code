@@ -464,6 +464,16 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       workspaceCatalogAdvertised: true,
       primaryWorkspaceCwd: '/conn-raw',
     });
+    expect(
+      resolveParentNavigationWorkspaceFacts({
+        workspaces: [],
+        workspace: { workspaceCwd: '/child-only' },
+        connection: {},
+      }),
+    ).toEqual({
+      workspaceCatalogAdvertised: false,
+      primaryWorkspaceCwd: undefined,
+    });
   });
 
   it('keeps the resolved parent label on both surfaces when navigation is refused', () => {
