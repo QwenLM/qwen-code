@@ -272,9 +272,9 @@ liveOnly = true)` here handles both transitions without needing a
   - pinned-turn snapshot → refused with no watch and accepted with a watch;
   - stale cached listing predating a watch → accepted;
   - `/clear` → `dropSessionWatchTasks` plus the rotation leave the departing
-    session's session-only watch task out of `list()` while an unrelated job
-    and a durable watch of that same session stay, and the successor is
-    refused;
+    session's session-only watch task out of `list()` while an unrelated job,
+    a durable watch of that same session and a session-only probe naming a
+    different session all stay, and the successor is refused;
   - a core rotation and its rollback → the watch task stays armed through
     both legs, and the returned session is offered the skill again through
     its state file;
@@ -327,7 +327,8 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   `knownSkills` shadow spread, reading the state file through a plain blocking
   `openSync`, opening it non-blocking but without `O_NOFOLLOW`, dropping the
   regular-file and size guard, putting the sweep back on every rotation,
-  removing the `/clear` call, removing the drop at the resume commit point,
+  removing the `/clear` call, widening its filter from the named session to
+  any watch probe, removing the drop at the resume commit point,
   and letting the live gate answer a disabled skill — each reddens its own
   named test. A rotation that deletes durable
   watch tasks reddens the `/clear` case; removing the loop's `durable` skip

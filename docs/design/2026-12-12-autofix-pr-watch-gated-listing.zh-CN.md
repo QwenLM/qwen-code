@@ -95,7 +95,7 @@ if (isBundledAutofixPr(skill)) {
   - 禁用 cron（`QWEN_CODE_DISABLE_CRON=1`）→ 不在列表中，且实时路径与 pinned-turn 路径均返回 cron 禁用提示；
   - pinned-turn 快照 → 无 watch 时拒绝、有 watch 时放行；
   - 缓存列表早于 watch → 被接受；
-  - `/clear` → `dropSessionWatchTasks` 加轮换之后，离开会话的 session-only watch 任务从 `list()` 消失，无关任务与该会话的 durable watch 都保留，后继会话的列表与校验都拒绝它；
+  - `/clear` → `dropSessionWatchTasks` 加轮换之后，离开会话的 session-only watch 任务从 `list()` 消失，无关任务、该会话的 durable watch、以及点名另一个会话的 session-only 探测都保留，后继会话的列表与校验都拒绝它；
   - 核心轮换及其回滚 → watch 任务两段都保持武装，回到的会话通过其状态文件重新拿到技能；
   - 状态路径不是普通文件（仅 POSIX）→ FIFO、指向别处文件的软链、以及被填充到超过读取上限的普通文件，各自在不阻塞的前提下被拒绝；去掉守卫时 FIFO 那一臂是超时而非断言失败；
   - 用户禁用了该技能 → 实时路径给出「已禁用」消息，有无 confirmed watch 都一样，绝不给 watch 提示；
@@ -107,7 +107,7 @@ if (isBundledAutofixPr(skill)) {
 - `packages/cli/src/ui/commands/clearCommand.test.ts`：`/clear` 以离开会话的 id 调用 `dropSessionWatchTasks`，恰好一次，且早于 `startNewSession`——这条接线把删除动作挡在轮换路径之外。
 - `packages/cli/src/ui/opentui/session-switch.test.ts`：提交成功的 resume 删除离开会话的 watch 任务；客户端初始化失败而回滚的 resume 一个都不删。
 - `packages/cli/src/commands/autofix-pr/schedule.test.ts` 另以真实 `scheduledTask` 输出建表，覆盖生产端会打印的各形态（默认、带端口主机、无任务 id 的 watch），逐一喂给 core 匹配器；每种形态还写出生产端留下的状态文件并喂给 `watchStateConfirmsTask`：会话与任务 id 都对上才确认，换任务 id 或换会话都不确认。
-- 变异见证，每臂都对着它要保护的那条用例运行并还原：去掉 gate-session 归属、去掉 helper provenance 校验、去掉 `/clear` 任务清扫、去掉 `targetDir` 限定、去掉沙箱分支、去掉裸 `status` 清扫分支、去掉 `ended` 子句、缩小失去所有权拒绝码集合、把 `task_replaced` 加进该集合、收紧锚定正则的主机段或任务段、把实时闸门改为按层级而非按名字解析、删除 `hasAutofixPrWatch()` 的 cron 分支、去掉状态文件那条臂的会话相等判断、去掉任一条臂的任务 id 相等判断、去掉任一条臂的「无任务 id」放宽、去掉 `status` 清扫的 `pr` 过滤、把 `targetDir` 限定照搬到记录任务那条臂上、删除 `knownSkills` 遮蔽展开、把状态文件读取换成普通阻塞 `openSync`、改为非阻塞但不带 `O_NOFOLLOW`、去掉普通文件与体积守卫、把清扫放回每次轮换、去掉 `/clear` 的调用、去掉 resume 提交点上的删除、让实时闸门接管已禁用技能——每一臂都让各自点名的用例转红。让轮换连 durable watch 任务一起删除，会让 `/clear` 用例转红；只删掉循环里的 `durable` 跳过则不会，因为 `cancelSessionCron` 本身就拒绝 durable 任务，故该跳过不再作为独立守卫保留。同理，实时闸门里单独查 `skills.disabled` 的那一行与 `isSkillEnabled` 重复（后者按两种拼写读取），故只保留后者。
+- 变异见证，每臂都对着它要保护的那条用例运行并还原：去掉 gate-session 归属、去掉 helper provenance 校验、去掉 `/clear` 任务清扫、去掉 `targetDir` 限定、去掉沙箱分支、去掉裸 `status` 清扫分支、去掉 `ended` 子句、缩小失去所有权拒绝码集合、把 `task_replaced` 加进该集合、收紧锚定正则的主机段或任务段、把实时闸门改为按层级而非按名字解析、删除 `hasAutofixPrWatch()` 的 cron 分支、去掉状态文件那条臂的会话相等判断、去掉任一条臂的任务 id 相等判断、去掉任一条臂的「无任务 id」放宽、去掉 `status` 清扫的 `pr` 过滤、把 `targetDir` 限定照搬到记录任务那条臂上、删除 `knownSkills` 遮蔽展开、把状态文件读取换成普通阻塞 `openSync`、改为非阻塞但不带 `O_NOFOLLOW`、去掉普通文件与体积守卫、把清扫放回每次轮换、去掉 `/clear` 的调用、把它的过滤从「点名的会话」放宽为「任意 watch 探测」、去掉 resume 提交点上的删除、让实时闸门接管已禁用技能——每一臂都让各自点名的用例转红。让轮换连 durable watch 任务一起删除，会让 `/clear` 用例转红；只删掉循环里的 `durable` 跳过则不会，因为 `cancelSessionCron` 本身就拒绝 durable 任务，故该跳过不再作为独立守卫保留。同理，实时闸门里单独查 `skills.disabled` 的那一行与 `isSkillEnabled` 重复（后者按两种拼写读取），故只保留后者。
 - 相关套件全绿：13 个 core 测试文件（651 条）与 3 个 CLI 测试文件（63 条）；core 与 CLI 全量 `typecheck` 通过。
 - TUI 证据：两臂取自同一个 head、同一个临时项目、同一 110 列终端与同一主题，经 `integration-tests/terminal-capture` 驱动。把 `isSkillActive` 里的闸门摘掉时，`/context detail` 报告 `Skills` 为 797 tokens、`autofix-pr` 行为 11 tokens；闸门在位时为 786 tokens、该行 0。两臂都跑在已带 names-only 档（#20187）的基点上，因此该行是 11 而不是它落地前实测的 144。
 - 零 mock 的真实环境验证：真实 `Config`、真实 `cron_create` 工具、真实 `runSchedule` 生产端写出它自己的状态文件，以及临时 git 仓库中的真实持久化水合，覆盖「模型手写的探测命令装上了任务但仍被拒绝」「`/clear` 删掉 session-only watch 任务而 durable 任务保留」「生产端写出的文件只让其归属会话拿到技能」「`/cd` 后定时 watch 仍触达而已确认的 watch 停止提供」「会话切换及其回滚保住 watch 任务」，以及在状态路径上放真实 `mkfifo`／软链／超限文件时约 1 毫秒内被拒绝而不是阻塞。

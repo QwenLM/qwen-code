@@ -547,6 +547,17 @@ describe('bundled autofix-pr skill listing gate', () => {
     config
       .getCronScheduler()
       .create('*/5 * * * *', 'unrelated reminder', true, 'npm run build');
+    // A watch probe naming another session: a `/resume` away from that
+    // session left its task in this same scheduler, and this clear must not
+    // reach it — the filter is by the session the gate names, not by shape.
+    config
+      .getCronScheduler()
+      .create(
+        '*/4 * * * *',
+        'Run /autofix-pr tick o/r#9',
+        true,
+        gateFor('sess-other-owner'),
+      );
     // A serve-mode watch is durable and project-level: a restart or another
     // session may still own it, so the rotation must leave it armed.
     await addCronTask(directory, {
@@ -571,9 +582,16 @@ describe('bundled autofix-pr skill listing gate', () => {
     const jobs = config.getCronScheduler().list();
     expect(
       jobs.some(
-        (job) => autofixPrWatchGate(job.gate) !== undefined && !job.durable,
+        (job) =>
+          !job.durable &&
+          autofixPrWatchGateSession(job.gate) === 'sess-before-clear',
       ),
     ).toBe(false);
+    expect(
+      jobs.some(
+        (job) => autofixPrWatchGateSession(job.gate) === 'sess-other-owner',
+      ),
+    ).toBe(true);
     expect(jobs.some((job) => job.id === 'durablewatch' && job.durable)).toBe(
       true,
     );
