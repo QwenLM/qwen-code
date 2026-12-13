@@ -180,10 +180,14 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
   `disabledLevels` 定义（新增）。
 - `packages/cli/src/config/config.ts` —— `loadCliConfig` 映射。
 - `packages/core/src/config/config.ts` —— `ConfigParameters` + `getSkillListingMode`。
+- `packages/core/src/tools/select-query.ts` —— 共享的 `stripMatchingQuotes` 与
+  `extractSelectBody` 工具函数（新增，与 `tool-search.ts` 共用）。
+- `packages/core/src/tools/tool-search.ts` —— 改用 `select-query.ts`，不再保留
+  `stripMatchingQuotes` 私有副本。
 - `packages/core/src/tools/skill-utils.ts` —— 渲染器 `namesOnly` + `preserveOrder`
   模式；`searchSkillEntries` 返回 `{matched, dropped, notFound}`（exact-spelling
-  优先、整串含逗号名、无歧义大小写回退、去引号、分词/规范化关键词、超上限与未找到
-  分列上报）。
+  优先、整串含逗号名、无歧义大小写回退、去引号、线性扫描分词/规范化关键词、超上限
+  与未找到分列上报）。
 - `packages/core/src/core/environmentContext.ts` —— `buildAvailableSkillsReminder`
   模式 + 指引；bundled generated-UI 两个按形状区分的 entry 正则（full / names）加
   惰性提升的运行时成员资格 shadow 消歧。
@@ -192,9 +196,9 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
 - `packages/vscode-ide-companion/schemas/settings.schema.json` —— 重新生成
   （提取前后逐字节一致）。
 - `scripts/ts-file-size-ratchet.json` —— `settingsSchema.ts` 棘轮上限下调至 5802。
-- 测试：`skill-utils.listing.test.ts`（新增）、`skill.test.ts`、
-  `environmentContext.test.ts`、core `config.test.ts`、cli `config.test.ts`、
-  `settingsSchema.test.ts`、`contextCommand.test.ts`。
+- 测试：`skill-utils.listing.test.ts`（新增）、`skill.query.test.ts`（新增）、
+  `skill.test.ts`、`environmentContext.test.ts`、core `config.test.ts`、cli
+  `config.test.ts`、`settingsSchema.test.ts`、`contextCommand.test.ts`。
 - 文档：`docs/users/configuration/settings.md`、`docs/users/features/skills.md`
   及本设计文档（中英）。
 

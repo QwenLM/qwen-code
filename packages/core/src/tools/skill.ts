@@ -79,7 +79,7 @@ How to invoke:
 
 Important:
 - Available skills are listed in <system-reminder> messages in the conversation; only use skills listed there.
-- The listing may show names only; use \`query\` (\`select:<name>\` or keywords) to read a skill's description before choosing. When a name clearly matches the task, invoke it directly.
+- Names-only listing: use \`query\` (\`select:<name>\` or keywords) to read a description; otherwise invoke by name.
 - A skill provided by an extension is registered as \`<extensionName>:<skillName>\` (e.g. \`ms-office-suite:pdf\`), so two extensions offering the same authored name are two different skills. Personal, project, and bundled skills keep the single name their author wrote and are never prefixed.
 - When a listed skill is relevant, invoke it as your first action, before replying.
 - Do not invoke a skill that is already running
@@ -157,7 +157,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         skill: {
           type: 'string',
           description:
-            'The skill or command name to invoke. E.g., "pdf" or "xlsx". Omit when using `query`.',
+            'The skill or command name. E.g., "pdf" or "xlsx". Omit with `query`.',
         },
         args: {
           type: 'string',
@@ -166,7 +166,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         query: {
           type: 'string',
           description:
-            'Read skill descriptions without invoking. `select:<name1,name2>` for exact skills, `select:*` for all, or keywords to search. Use when the listing shows names only. Mutually exclusive with `skill`.',
+            'Read skill descriptions without invoking: `select:<name1,name2>`, `select:*`, or keywords. Mutually exclusive with `skill`.',
         },
       },
       required: [],
@@ -561,6 +561,9 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
   }
 
   override toAutoClassifierInput(params: SkillParams): Record<string, unknown> {
+    if (params.query !== undefined) {
+      return { query: params.query };
+    }
     return params.args === undefined
       ? { skill: params.skill }
       : { skill: params.skill, args: params.args };

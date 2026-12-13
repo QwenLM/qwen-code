@@ -116,6 +116,12 @@ describe('searchSkillEntries', () => {
       description: 'd',
       level: 'project' as const,
     }));
+    // select:* is exempt from the 20-entry cap and returns the full catalog.
+    const allMany = searchSkillEntries(many, 'select:*');
+    expect(allMany.matched).toHaveLength(30);
+    expect(allMany.dropped).toEqual([]);
+    expect(allMany.notFound).toEqual([]);
+
     const query = `select:${many.map((e) => e.name).join(',')}`;
     const r = searchSkillEntries(many, query);
     expect(r.matched).toHaveLength(20);
@@ -237,6 +243,23 @@ describe('searchSkillEntries', () => {
     ).toEqual(['pr-review']);
     expect(searchSkillEntries(fixture, "'pdf'").matched).toEqual([entries[2]]);
     expect(searchSkillEntries(fixture, 'pdf.').matched).toEqual([entries[2]]);
+    // Astral Unicode letter (surrogate pair) survives edge trimming & case folding cleanly.
+    const astral: AvailableSkillEntry = {
+      name: 'deseret',
+      description: 'Symbol 𐐨 marker',
+      level: 'project',
+    };
+    expect(searchSkillEntries([astral], '«𐐀»').matched).toEqual([astral]);
+  });
+
+  it('handles long punctuation runs in linear time without regex backtracking', () => {
+    const start = performance.now();
+    const res = searchSkillEntries(entries, `a${'!'.repeat(50_000)}b`);
+    const elapsedMs = performance.now() - start;
+    expect(res.matched).toEqual([]);
+    expect(elapsedMs).toBeLessThan(200);
+    const punctOnly = searchSkillEntries(entries, '!'.repeat(50_000));
+    expect(punctOnly.matched).toEqual([]);
   });
 
   it('keywords cap at 20 and return empty for no match / empty query', () => {

@@ -18,6 +18,7 @@ import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { ToolNames } from './tool-names.js';
 import { escapeXml } from '../utils/xml.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { extractSelectBody, stripMatchingQuotes } from './select-query.js';
 
 const debugLogger = createDebugLogger('SKILL');
 
@@ -372,18 +373,7 @@ ${escapeXml(entry.description)}
 
 /** Cap on keyword / select-list query results (select:* returns the full set). */
 const MAX_SKILL_QUERY_RESULTS = 20;
-
-// Mirrors tool-search's stripMatchingQuotes: models paste names back as JSON
-// string literals, so strip one layer of matching quotes before lookup.
-function stripMatchingQuotes(s: string): string {
-  if (s.length < 2) return s;
-  const first = s[0];
-  const last = s[s.length - 1];
-  if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-    return s.slice(1, -1);
-  }
-  return s;
-}
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 
 /** Result of an on-demand query: matched entries in relevance/request order,
  * valid matches omitted by the 20-result cap (`dropped`, which a follow-up
@@ -396,12 +386,35 @@ export interface SkillQueryResult {
   notFound: string[];
 }
 
-// Strip matching quotes and edge punctuation so "'pdf'" / "pdf." normalize to
-// "pdf"; the raw needle is still tried first so names ending in '.' resolve.
+// Strip matching quotes and edge non-word characters via a linear first/last
+// scan (avoiding anchored regex alternations that backtrack quadratically on
+// long punctuation runs). The raw needle is still tried first so names ending
+// in '.' resolve.
 function normalizeNeedle(s: string): string {
-  return stripMatchingQuotes(s)
-    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
-    .toLowerCase();
+  const unquoted = stripMatchingQuotes(s);
+  let start = 0;
+  while (start < unquoted.length) {
+    const cp = unquoted.codePointAt(start)!;
+    const ch = String.fromCodePoint(cp);
+    if (WORD_CHAR_RE.test(ch)) break;
+    start += ch.length;
+  }
+  let end = unquoted.length;
+  while (end > start) {
+    const prev = unquoted.charCodeAt(end - 1);
+    const step =
+      end - 2 >= start &&
+      prev >= 0xdc00 &&
+      prev <= 0xdfff &&
+      unquoted.charCodeAt(end - 2) >= 0xd800 &&
+      unquoted.charCodeAt(end - 2) <= 0xdbff
+        ? 2
+        : 1;
+    const ch = unquoted.slice(end - step, end);
+    if (WORD_CHAR_RE.test(ch)) break;
+    end -= step;
+  }
+  return unquoted.slice(start, end).toLowerCase();
 }
 
 /**
@@ -419,8 +432,8 @@ export function searchSkillEntries(
   query: string,
 ): SkillQueryResult {
   const trimmed = query.trim();
-  if (trimmed.toLowerCase().startsWith('select:')) {
-    const selector = trimmed.slice('select:'.length).trim();
+  const selector = extractSelectBody(trimmed);
+  if (selector !== null) {
     if (selector === '*') {
       return {
         matched: [...entries].sort(compareSkillEntries),
@@ -489,10 +502,14 @@ export function searchSkillEntries(
   }
   if (trimmed.length === 0) return { matched: [], dropped: [], notFound: [] };
   const raw = trimmed.toLowerCase();
-  const tokens = stripMatchingQuotes(trimmed)
-    .split(/\s+/)
-    .map(normalizeNeedle)
-    .filter(Boolean);
+  const tokens = [
+    ...new Set(
+      stripMatchingQuotes(trimmed)
+        .split(/\s+/)
+        .map(normalizeNeedle)
+        .filter(Boolean),
+    ),
+  ];
   const nameHay = (entry: AvailableSkillEntry) => entry.name.toLowerCase();
   const hay = (entry: AvailableSkillEntry) =>
     `${entry.name} ${entry.description} ${entry.whenToUse ?? ''}`.toLowerCase();

@@ -204,11 +204,15 @@ a new CI size pin.
   `disabledLevels` definitions (new).
 - `packages/cli/src/config/config.ts` — `loadCliConfig` mapping.
 - `packages/core/src/config/config.ts` — `ConfigParameters` + `getSkillListingMode`.
+- `packages/core/src/tools/select-query.ts` — shared `stripMatchingQuotes` and
+  `extractSelectBody` helpers (new, shared with `tool-search.ts`).
+- `packages/core/src/tools/tool-search.ts` — consumes `select-query.ts` instead
+  of keeping a private copy of `stripMatchingQuotes`.
 - `packages/core/src/tools/skill-utils.ts` — renderer `namesOnly` +
   `preserveOrder` modes; `searchSkillEntries` returning
   `{matched, dropped, notFound}` (exact-spelling-first `select:`, whole
   comma-bearing names, unambiguous case-insensitive fallback, quote-stripping,
-  tokenized/normalized keywords, over-cap vs not-found reporting).
+  linear-scan tokenized/normalized keywords, over-cap vs not-found reporting).
 - `packages/core/src/core/environmentContext.ts` — `buildAvailableSkillsReminder`
   mode + guidance; two shape-specific bundled generated-UI entry patterns
   (full / names) with lazily hoisted live-membership shadow disambiguation.
@@ -218,9 +222,9 @@ a new CI size pin.
 - `packages/vscode-ide-companion/schemas/settings.schema.json` — regenerated
   (byte-identical across the extraction).
 - `scripts/ts-file-size-ratchet.json` — lowered `settingsSchema.ts` pin to 5802.
-- Tests: `skill-utils.listing.test.ts` (new), `skill.test.ts`,
-  `environmentContext.test.ts`, core `config.test.ts`, cli `config.test.ts`,
-  `settingsSchema.test.ts`, `contextCommand.test.ts`.
+- Tests: `skill-utils.listing.test.ts` (new), `skill.query.test.ts` (new),
+  `skill.test.ts`, `environmentContext.test.ts`, core `config.test.ts`,
+  cli `config.test.ts`, `settingsSchema.test.ts`, `contextCommand.test.ts`.
 - Docs: `docs/users/configuration/settings.md`, `docs/users/features/skills.md`,
   and this design doc (EN + ZH).
 
