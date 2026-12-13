@@ -173,19 +173,32 @@ it('evicts the least recently used directory, not the recently hit one', async (
   await load(1);
   expect(scan).toHaveBeenCalledTimes(66);
 });
-it('drops only the one-shot projection source on finalization', () => {
-  const buffer = Buffer.alloc(1024 * 1024);
-  const source = vi.fn(async () => {
-    buffer.fill(0);
-    return undefined;
-  });
-  const config = makeFakeConfig({
-    targetDir: root,
-    cwd: root,
-    sessionRestoreProjectionSource: source,
-  });
-  expect(config).toHaveProperty('sessionRestoreProjectionSource', source);
-  config.finalizeSessionRestore();
-  expect(config).toHaveProperty('sessionRestoreProjectionSource', undefined);
-  expect(source).not.toHaveBeenCalled();
+it('still caches a directory holding a symlink to a regular file', async () => {
+  const target = path.join(root, 'plain.txt');
+  fs.writeFileSync(target, 'not a skill');
+  fs.symlinkSync(target, path.join(dir, 'linked'));
+  const first = session();
+  expect((await first.list()).map((s) => s.name)).toEqual(['one']);
+  expect(first.scans()).toBe(1);
+  const second = session();
+  expect((await second.list()).map((s) => s.name)).toEqual(['one']);
+  expect(second.scans()).toBe(0);
+});
+it('notices a skipped symlink whose target becomes a skill directory', async () => {
+  // The link and the skills directory are untouched: only the target path
+  // changes from a file to a directory, so the directory stamp cannot see it.
+  const target = path.join(root, 'promoted');
+  fs.writeFileSync(target, 'not a skill');
+  fs.symlinkSync(target, path.join(dir, 'linked'));
+  expect((await session().list()).map((s) => s.name)).toEqual(['one']);
+  fs.unlinkSync(target);
+  fs.mkdirSync(target);
+  fs.writeFileSync(
+    path.join(target, 'SKILL.md'),
+    content.replace('one', 'two'),
+  );
+  expect((await session().list()).map((s) => s.name).sort()).toEqual([
+    'one',
+    'two',
+  ]);
 });

@@ -13221,6 +13221,7 @@ export class Config {
 
   private clearSessionRestoreProjection(): void {
     this.pendingSessionRestoreProjection = undefined;
+    this.sessionRestoreProjectionSource = undefined;
     this.sessionRestoreRuntime = undefined;
     this.restoredFileHistory = false;
     this.rejectGoalRestoreActivation?.(

@@ -5,7 +5,10 @@
  */
 
 import * as fs from 'node:fs/promises';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import type { SkillConfig } from './types.js';
+
+const debugLogger = createDebugLogger('SKILL_DISCOVERY_CACHE');
 
 interface Snapshot {
   stamps: Map<string, string>;
@@ -60,6 +63,7 @@ export async function discoverWorkspaceSkills(
   ) {
     snapshots.delete(key);
     snapshots.set(key, previous);
+    debugLogger.debug(`Reusing ${previous.skills.length} skills from ${dir}`);
     return copySkills(previous.skills);
   }
   snapshots.delete(key);
@@ -79,7 +83,13 @@ export async function discoverWorkspaceSkills(
   // absent manifests inside already existing skill directories.
   if (!failed && (await unchanged(stamps))) {
     snapshots.set(key, { stamps, skills: copySkills(skills) });
-    if (snapshots.size > 64) snapshots.delete(snapshots.keys().next().value!);
+    if (snapshots.size > 64) {
+      const evicted = snapshots.keys().next().value!;
+      snapshots.delete(evicted);
+      debugLogger.debug(`Evicted skill snapshot ${evicted}`);
+    }
+  } else {
+    debugLogger.debug(`Not caching ${dir}: scan failed=${failed}`);
   }
   return skills;
 }

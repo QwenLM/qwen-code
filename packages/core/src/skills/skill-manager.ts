@@ -1269,10 +1269,6 @@ export class SkillManager {
 
           const skillDir = path.join(baseDir, entry.name);
 
-          if (observe) {
-            await observe(path.join(skillDir, SKILL_MANIFEST_FILE));
-          }
-
           // For symlinks, verify the target (a) resolves and (b) is a
           // directory. Shared with `skill-load.ts` so the two parsers
           // stay in sync. Targets pointing outside `baseDir` are
@@ -1295,11 +1291,17 @@ export class SkillManager {
                   `Skipping invalid symlink ${entry.name}: ${check.error instanceof Error ? check.error.message : 'Unknown error'}`,
                 );
               }
+              // Fingerprint the link, not `<link>/SKILL.md`: the latter is
+              // ENOTDIR for a link to a file, which would suppress publication
+              // for the whole directory forever. The link's own stamp still
+              // moves when it is retargeted at a real skill directory.
+              await observe?.(skillDir);
               return null;
             }
           }
 
           const skillManifest = path.join(skillDir, SKILL_MANIFEST_FILE);
+          await observe?.(skillManifest);
 
           try {
             await fs.access(skillManifest);
