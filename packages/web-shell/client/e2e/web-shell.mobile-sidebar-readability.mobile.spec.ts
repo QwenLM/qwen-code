@@ -198,6 +198,19 @@ async function verifyViewportReadability(
     const menu = page.locator('[data-web-shell-sidebar-more]');
     const homeButton = menu.getByRole('button', { name: /^Home(?::|$)/ });
     await expect(homeButton).toBeVisible();
+    const layout = await homeButton.evaluate((button) => {
+      const first = button.getBoundingClientRect();
+      const next = button.nextElementSibling!.getBoundingClientRect();
+      const nav = button.closest('nav')!;
+      return {
+        paired: first.top === next.top && first.right <= next.left,
+        height: first.height,
+        overflow: nav.scrollWidth - nav.clientWidth,
+      };
+    });
+    expect(layout.paired).toBe(viewport.width === 390);
+    expect(layout.height).toBeGreaterThanOrEqual(44);
+    expect(layout.overflow).toBeLessThanOrEqual(1);
     await homeButton.focus();
     await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
     await page.keyboard.press('Escape');
