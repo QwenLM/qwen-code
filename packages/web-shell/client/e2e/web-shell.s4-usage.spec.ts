@@ -88,8 +88,15 @@ test('Managed usage tab reuses the daemon panel with real per-model data @smoke'
   // Five timed main-source samples are plotted; the summary reports that count
   // instead of the wider 8-request TTFT total.
   await expect(speed.locator('summary')).toContainText('5 timed requests');
-  // The recent-window failure projects into the trend's failure strip.
-  await expect(speed).toContainText('Failed');
+  // The recent-window 429 failure projects into the trend's failure strip and
+  // surfaces in the scrubber tooltip for the latest bin.
+  await expect(
+    speed.locator('svg[aria-label*="TTFT"][height="88"] path[d*="74l7,7"]'),
+  ).toHaveCount(1);
+  const scrubber = speed.getByRole('slider');
+  await scrubber.focus();
+  await scrubber.press('End');
+  await expect(speed.getByRole('tooltip')).toContainText('Failed · 429');
 });
 
 test('aggregate fallback and unknown cache render unavailable, never zero @smoke', async ({
