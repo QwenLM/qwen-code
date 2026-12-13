@@ -193,4 +193,51 @@ describe('dir-fingerprint NDJSON streaming and unsupported negative cache', () =
     }
     expect(statFailed.calls()).toBe(3);
   });
+
+  it('evicts only the oldest unsupported directory once the cache is full', async () => {
+    const root = makeTempDir('qwen-fp-cap-');
+    fakeBin(root);
+    const stub = respondWith(
+      JSON.stringify({ version: 1, kind: 'unsupported' }) + '\n',
+    );
+    const dirs = Array.from({ length: 257 }, (_, i) => {
+      const dir = path.join(root, `d-${i}`);
+      fs.mkdirSync(dir);
+      return dir;
+    });
+    for (const dir of dirs) {
+      expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+    }
+    expect(stub.calls()).toBe(257);
+
+    // 257 distinct states through a 256-entry cache evict exactly one: the
+    // oldest. The second-oldest and the newest must still be remembered, which
+    // is what pins the cap itself rather than just "some eviction happens".
+    await fingerprintCatalogDirWithRust(dirs[1]);
+    expect(stub.calls()).toBe(257);
+    await fingerprintCatalogDirWithRust(dirs[256]);
+    expect(stub.calls()).toBe(257);
+    await fingerprintCatalogDirWithRust(dirs[0]);
+    expect(stub.calls()).toBe(258);
+  });
+
+  it('honours an abort signal between entry batches and leaves the helper usable', async () => {
+    const dir = makeTempDir('qwen-fp-abort-');
+    fakeBin(dir);
+    respondWith(ndjson(5000));
+    const controller = new AbortController();
+    const reason = new Error('aborted mid-parse');
+    // Queued before the call, so it lands after the first batch's yield is
+    // scheduled but before that yield resumes: the parse is already underway.
+    setImmediate(() => controller.abort(reason));
+    await expect(
+      fingerprintCatalogDirWithRust(dir, { signal: controller.signal }),
+    ).rejects.toBe(reason);
+
+    // The helper answered before the abort, so the admission slot is already
+    // settled: cancelling mid-parse must not block the next capture.
+    const after = await fingerprintCatalogDirWithRust(dir);
+    expect(after?.kind).toBe('fingerprinted');
+    expect(after?.kind === 'fingerprinted' && after.entries.length).toBe(5000);
+  });
 });
