@@ -303,6 +303,7 @@ export default {
   'toolDisplayName.RecordSource': 'تسجيل مصدر',
   'toolDisplayName.ReportFindings': 'تقرير النتائج',
   'toolDisplayName.DisplayImage': 'عرض صورة',
+  'toolDisplayName.PruneToolResult': 'اختصار نتيجة الأداة',
   'toolDisplayName.Skill': 'مهارة',
   'toolDisplayName.EnterPlanMode': 'دخول وضع التخطيط',
   'toolDisplayName.ExitPlanMode': 'خروج من وضع التخطيط',
