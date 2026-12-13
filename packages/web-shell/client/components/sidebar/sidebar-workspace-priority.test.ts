@@ -416,7 +416,7 @@ describe('sidebar-workspace-priority', () => {
         secondaryActiveSnapshots: freshSnap([
           makeSession('s2', '/work/b', { isWaitingForPermission: true }),
         ]),
-        hiddenSince: 0,
+        visibleSince: 0,
         preferences: basePreferences,
         completedUnreadIds: new Set(),
         getIdentityForSession: getId,
@@ -434,7 +434,7 @@ describe('sidebar-workspace-priority', () => {
             isWaitingForPermission: true,
           }),
         ]),
-        hiddenSince: 0,
+        visibleSince: 0,
         preferences: basePreferences,
         completedUnreadIds: new Set(['/work/a:s1']),
         getIdentityForSession: getId,
@@ -446,7 +446,7 @@ describe('sidebar-workspace-priority', () => {
       hasLoadedSidebarActivityAttention({
         sessions: [],
         secondaryActiveSnapshots: [],
-        hiddenSince: 0,
+        visibleSince: 0,
         attentionFallbackSessions: [
           makeSession('collapsed', '/work/b', {
             isWaitingForPermission: true,
@@ -470,7 +470,7 @@ describe('sidebar-workspace-priority', () => {
       hasLoadedSidebarActivityAttention({
         sessions: [foreign],
         secondaryActiveSnapshots: freshSnap([foreign]),
-        hiddenSince: 0,
+        visibleSince: 0,
         attentionFallbackSessions: [foreign],
         allowedWorkspaceCwds: allowed,
         preferences: basePreferences,
@@ -499,12 +499,69 @@ describe('sidebar-workspace-priority', () => {
             },
           },
         ],
-        hiddenSince: 2000,
+        visibleSince: 2000,
         preferences: basePreferences,
         completedUnreadIds: new Set(),
         getIdentityForSession: getId,
         isCurrentSession: () => false,
       }),
     ).toBe(false);
+
+    // R7-1: a refresh in flight keeps the committed page (loading flipped,
+    // page retained), so a provably fresh page must still certify attention.
+    // Re-inserting the !snapshot.loading term turns this red.
+    expect(
+      hasLoadedSidebarActivityAttention({
+        sessions: [],
+        secondaryActiveSnapshots: [
+          {
+            loading: true,
+            stale: true,
+            updatedAt: Date.now(),
+            page: {
+              sessions: [
+                makeSession('refreshing', '/work/b', {
+                  isWaitingForPermission: true,
+                }),
+              ],
+            },
+          },
+        ],
+        visibleSince: 0,
+        preferences: basePreferences,
+        completedUnreadIds: new Set(),
+        getIdentityForSession: getId,
+        isCurrentSession: () => false,
+      }),
+    ).toBe(true);
+
+    // R7-2: a page committed before the visible window but live-state-patched
+    // since is fresh — the patch stamp, not the commit stamp, certifies it.
+    // Reverting to the updatedAt-only gate turns this red.
+    expect(
+      hasLoadedSidebarActivityAttention({
+        sessions: [],
+        secondaryActiveSnapshots: [
+          {
+            loading: false,
+            stale: false,
+            updatedAt: 1000,
+            liveStateAppliedAt: 3000,
+            page: {
+              sessions: [
+                makeSession('patched', '/work/b', {
+                  isWaitingForPermission: true,
+                }),
+              ],
+            },
+          },
+        ],
+        visibleSince: 2000,
+        preferences: basePreferences,
+        completedUnreadIds: new Set(),
+        getIdentityForSession: getId,
+        isCurrentSession: () => false,
+      }),
+    ).toBe(true);
   });
 });

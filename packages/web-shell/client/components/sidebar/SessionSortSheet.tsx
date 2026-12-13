@@ -43,6 +43,8 @@ export interface SessionSortSheetProps {
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
   questionEnabled?: boolean;
+  createdAtEnabled?: boolean;
+  onDetailedChange: (next: boolean) => void;
   currentWorkspaceLabel: string;
   triggerClassName: string;
 }
@@ -59,6 +61,8 @@ export function SessionSortSheet({
   sortEnabled = true,
   recencyEnabled = false,
   questionEnabled = true,
+  createdAtEnabled = false,
+  onDetailedChange,
   currentWorkspaceLabel,
   triggerClassName,
 }: SessionSortSheetProps) {
@@ -258,6 +262,28 @@ export function SessionSortSheet({
                         />
                       )}
                     </button>
+                    {createdAtEnabled && (
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={value === 'createdAt'}
+                        className={OPTION_ROW_CLASS}
+                        onClick={() => {
+                          onChange('createdAt');
+                          handleOpenChange(false);
+                        }}
+                      >
+                        <span className="min-w-0 flex-1 truncate">
+                          {t('sidebar.sortCreated')}
+                        </span>
+                        {value === 'createdAt' && (
+                          <CheckIcon
+                            className="size-4 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    )}
                     {questionEnabled && (
                       <button
                         type="button"
@@ -317,6 +343,7 @@ export function SessionSortSheet({
                         onGroupChange,
                         onWorkspaceChange,
                         onChange,
+                        onDetailedChange,
                         recencyEnabled,
                       });
                       handleOpenChange(false);

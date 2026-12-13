@@ -24,6 +24,12 @@ export interface SessionCatalogSnapshot {
   stale: boolean;
   error?: Error;
   updatedAt?: number;
+  /**
+   * When live-state last patched this page in place. The commit stamp
+   * (updatedAt) does not advance on a live-state patch, so freshness checks
+   * that must honour volatile permission/error state compare against this too.
+   */
+  liveStateAppliedAt?: number;
 }
 
 export interface SessionCatalogSubscriptionOptions {
@@ -1193,6 +1199,7 @@ export class SessionCatalogStore {
       this.setSnapshot(entry, {
         ...entry.snapshot,
         page: { ...entry.snapshot.page, sessions },
+        liveStateAppliedAt: Date.now(),
       });
     }
     return absorbed;

@@ -18,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
@@ -478,10 +479,11 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     @Override
     public int reconcileExpired() {
         var expired = jdbc.query("SELECT tenant_id,session_id,query_id FROM ma_side_query WHERE state IN ('preparing','running')"
-                        + " AND (deadline_at<=? OR (state='preparing' AND is_input_ready=0 AND read_deadline_at<=?)"
+                        + " AND (deadline_at<=" + ManagedSchemaTime.SQL_NOW + " OR (state='preparing' AND is_input_ready=0"
+                        + " AND read_deadline_at<=" + ManagedSchemaTime.SQL_NOW + ")"
                         + " OR NOT EXISTS (SELECT 1 FROM ma_session s WHERE s.tenant_id=ma_side_query.tenant_id"
                         + " AND s.session_id=ma_side_query.session_id AND s.status='ACTIVE' AND s.retired_at IS NULL)) LIMIT 32",
-                (row, index) -> List.of(row.getString(1), row.getString(2), row.getString(3)), now(), now());
+                (row, index) -> List.of(row.getString(1), row.getString(2), row.getString(3)));
         int changed = 0;
         for (var identity : expired) {
             interrupt(identity.get(0), identity.get(1), identity.get(2), "side_query_expired");

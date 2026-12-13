@@ -32,13 +32,16 @@ export function restoreSessionDisplayDefaults({
   onGroupChange,
   onWorkspaceChange,
   onChange,
+  onDetailedChange,
   recencyEnabled,
 }: {
   onGroupChange: (value: SessionGroupBy) => void;
   onWorkspaceChange: (value: WorkspaceFilter) => void;
   onChange: (value: SessionSort) => void;
+  onDetailedChange: (next: boolean) => void;
   recencyEnabled: boolean;
 }): void {
+  onDetailedChange(false);
   onGroupChange('workspace');
   onWorkspaceChange('all');
   onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');

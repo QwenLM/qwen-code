@@ -208,7 +208,7 @@ export function shouldShowWorkspaceSessionsSkeleton({
 export interface LoadedActivityAttentionInput {
   sessions: readonly DaemonSessionSummary[];
   secondaryActiveSnapshots: readonly SessionCatalogSnapshot[];
-  hiddenSince: number;
+  visibleSince: number;
   attentionFallbackSessions?: readonly DaemonSessionSummary[];
   allowedWorkspaceCwds?: ReadonlySet<string>;
   preferences: ActivityPreferences;
@@ -218,20 +218,24 @@ export interface LoadedActivityAttentionInput {
 }
 
 /**
- * Retained secondary pages are not refetched while the surface is visible.
- * Apply the same freshness boundary as the unread tracker so a resolved
- * prompt on a pre-visible page cannot keep the closed-Activity dot lit.
+ * Retained secondary pages are not refetched while the surface is visible, so
+ * a page committed before the current visible window is stale. A page is fresh
+ * once it has been committed OR live-state-patched at/after visibleSince: the
+ * live-state pump patches volatile permission/error state in place without
+ * advancing the commit stamp, and a refresh in flight keeps the committed page
+ * (loading alone is not staleness). A resolved prompt on a pre-visible page
+ * therefore cannot keep the closed-Activity dot lit.
  */
 export function freshSecondaryAttentionSessions(
   snapshots: readonly SessionCatalogSnapshot[],
-  hiddenSince: number,
+  visibleSince: number,
 ): DaemonSessionSummary[] {
   return snapshots
     .filter(
       (snapshot) =>
-        !snapshot.loading &&
         !snapshot.error &&
-        (snapshot.updatedAt ?? 0) >= hiddenSince,
+        Math.max(snapshot.updatedAt ?? 0, snapshot.liveStateAppliedAt ?? 0) >=
+          visibleSince,
     )
     .flatMap((snapshot) => snapshot.page?.sessions ?? []);
 }
@@ -239,7 +243,7 @@ export function freshSecondaryAttentionSessions(
 export function hasLoadedSidebarActivityAttention({
   sessions,
   secondaryActiveSnapshots,
-  hiddenSince,
+  visibleSince,
   attentionFallbackSessions = [],
   allowedWorkspaceCwds,
   preferences,
@@ -249,7 +253,7 @@ export function hasLoadedSidebarActivityAttention({
 }: LoadedActivityAttentionInput): boolean {
   const secondaryActiveSessions = freshSecondaryAttentionSessions(
     secondaryActiveSnapshots,
-    hiddenSince,
+    visibleSince,
   );
   const seen = new Set<string>();
   const check = (list: readonly DaemonSessionSummary[]): boolean => {

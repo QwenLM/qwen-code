@@ -8,12 +8,15 @@ describe('session display options leaf', () => {
     const onGroupChange = vi.fn();
     const onWorkspaceChange = vi.fn();
     const onChange = vi.fn();
+    const onDetailedChange = vi.fn();
     restoreSessionDisplayDefaults({
       onGroupChange,
       onWorkspaceChange,
       onChange,
+      onDetailedChange,
       recencyEnabled: true,
     });
+    expect(onDetailedChange).toHaveBeenCalledWith(false);
     expect(onGroupChange).toHaveBeenCalledWith('workspace');
     expect(onWorkspaceChange).toHaveBeenCalledWith('all');
     expect(onChange).toHaveBeenCalledWith('recencyAt');
@@ -23,6 +26,7 @@ describe('session display options leaf', () => {
       onGroupChange,
       onWorkspaceChange,
       onChange,
+      onDetailedChange,
       recencyEnabled: false,
     });
     expect(onChange).toHaveBeenCalledWith('updatedAt');

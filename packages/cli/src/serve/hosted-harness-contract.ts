@@ -19,6 +19,8 @@ export const HOSTED_HARNESS_CAPABILITY_DIGEST_ENV =
 export const HOSTED_LIFECYCLE_V2_PROFILES_ENV =
   'QWEN_HOSTED_LIFECYCLE_V2_PROFILES';
 export const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
+export const HOSTED_PACKAGE_PREPARATION_PREFIX =
+  '/internal/hosted-harness/v1/managed-packages';
 const LIFECYCLE_V2_PROFILES = [
   CONFINED_SHELL_PROFILE,
   'hosted-workspace-files/1',

@@ -99,6 +99,8 @@ async function renderMenu({
     root.render(
       <I18nProvider language="en">
         <SessionSortMenu
+          detailed={false}
+          onDetailedChange={vi.fn()}
           value={value}
           onChange={onChange}
           workspaceValue={workspaceValue}
@@ -399,6 +401,8 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
             onWorkspaceChange={onWorkspaceChange}
             groupValue="workspace"
             onGroupChange={onGroupChange}
+            detailed={false}
+            onDetailedChange={vi.fn()}
             groupEnabled
             workspaces={[
               {
@@ -551,5 +555,32 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
       ).toBeNull();
       expect(document.activeElement).toBe(trigger);
     });
+  });
+
+  it('R6-1: offers the capability-gated Created sort in the touch sheet', async () => {
+    await renderMenu({
+      touchFriendly: true,
+      createdAtEnabled: true,
+      value: 'createdAt',
+    });
+    await openMenu();
+    const created = radioItems().find((item) =>
+      item.textContent?.startsWith('Created'),
+    );
+    expect(created).toBeDefined();
+    expect(created!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('R6-1: hides Created in the touch sheet when the capability is absent', async () => {
+    await renderMenu({
+      touchFriendly: true,
+      createdAtEnabled: false,
+      value: 'createdAt',
+    });
+    await openMenu();
+    const created = radioItems().find((item) =>
+      item.textContent?.startsWith('Created'),
+    );
+    expect(created).toBeUndefined();
   });
 });

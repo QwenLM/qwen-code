@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2025 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import {
+  createSidebarMocks,
+  DAEMON_APPROVAL_MODES,
+  flushSidebar,
+  installSidebarDomShims,
+  makeSidebarSession as makeSession,
+  useResolvedWebShellSessions,
+  sidebarSessionPage,
+  useSidebarSessionCatalogQuery,
+} from '../../test/sidebarHarness';
+import { WebShellPortalRootContext } from '../../portalRoot';
+
+const mocks = createSidebarMocks({
+  connection: { capabilities: undefined },
+});
+const { connection, refreshSessionCatalogQueries } = mocks;
+
+const waitingSession: DaemonSessionSummary = makeSession('secondary-waiting', {
+  workspaceCwd: '/tmp/project',
+  isWaitingForPermission: true,
+});
+
+// A retained secondary page committed long before the visible window. While
+// the surface is hidden it is the only attention source; the compatibility
+// root is mocked empty so the dot must come from this page iff it is fresh.
+const secondaryState = {
+  snapshots: [
+    {
+      loading: false,
+      stale: false,
+      updatedAt: 1000,
+      page: { sessions: [waitingSession] },
+    },
+  ] as Array<{
+    loading: boolean;
+    stale: boolean;
+    updatedAt?: number;
+    liveStateAppliedAt?: number;
+    page?: { sessions: DaemonSessionSummary[] };
+  }>,
+  sessions: [waitingSession] as DaemonSessionSummary[],
+};
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  DAEMON_APPROVAL_MODES,
+  useConnection: () => mocks.connection,
+  useActions: () => mocks.actions,
+  useWorkspace: () => mocks.workspace,
+  useWorkspaceActions: () => mocks.workspaceActions,
+  useChannels: () => mocks.channels,
+  useSessions: (options?: { archiveState?: string; group?: string }) =>
+    sidebarSessionPage(mocks, options),
+}));
+
+vi.mock('../../session-catalog/session-catalog-hooks', () => ({
+  useWebShellSessions: (options?: {
+    enabled?: boolean;
+    archiveState?: string;
+    group?: string;
+  }) => useResolvedWebShellSessions(mocks, options),
+  useSessionCatalogController: () => ({
+    refreshQueries: refreshSessionCatalogQueries,
+    invalidateWorkspace: vi.fn(),
+    refreshWorkspace: vi.fn(),
+    renamed: vi.fn(),
+    toggleSessionPinned: vi.fn(),
+  }),
+  useSessionCatalogPolling: () => undefined,
+  useSessionCatalogQuery: (
+    client: typeof mocks.workspace.client,
+    query: { workspaceCwd: string; options?: Record<string, unknown> },
+    options: { autoLoad?: boolean; enabled?: boolean },
+  ) => useSidebarSessionCatalogQuery(client, query, options),
+  useSessionCatalogQueries: () => [],
+}));
+
+vi.mock('./use-sidebar-secondary-catalogs', () => ({
+  ACTIVE_SESSION_POLL_INTERVAL_MS: 2000,
+  IDLE_SESSION_POLL_INTERVAL_MS: 30_000,
+  useSidebarSecondaryCatalogs: () => ({
+    liveStateGroupCatalogs: new Map(),
+    primaryLiveStateGroupCatalog: undefined,
+    secondaryActiveQueries: [{}],
+    secondaryStatusQueriesActive: false,
+    secondaryActiveSnapshots: secondaryState.snapshots,
+    secondaryActiveSessions: secondaryState.sessions,
+    secondaryPinnedSnapshots: [],
+    secondaryPinnedSessions: [],
+  }),
+}));
+
+vi.mock('./use-closed-activity-attention', () => ({
+  useClosedActivityAttention: () => [],
+}));
+
+const { I18nProvider } = await import('../../i18n');
+const { WebShellSidebar } = await import('./WebShellSidebar');
+
+installSidebarDomShims();
+
+let root: Root;
+let container: HTMLDivElement;
+
+function renderSidebar(collapsed: boolean): void {
+  act(() => {
+    root.render(
+      <WebShellPortalRootContext.Provider value={null}>
+        <I18nProvider language="en">
+          <WebShellSidebar
+            collapsed={collapsed}
+            onCollapsedChange={() => {}}
+            onOpenSettings={() => {}}
+            onOpenDaemonStatus={() => {}}
+            onOpenScheduledTasks={() => {}}
+            onOpenGoals={() => {}}
+            onOpenSessions={() => {}}
+            onOpenSplitView={() => {}}
+            onNewSession={() => false}
+            onLoadSession={vi.fn()}
+            onError={() => {}}
+            sessionActions={{ inlineItems: ['pin'] }}
+          />
+        </I18nProvider>
+      </WebShellPortalRootContext.Provider>,
+    );
+  });
+}
+
+function dotPresent(): boolean {
+  return container.querySelector('[data-activity-attention]') !== null;
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  connection.sessionId = null;
+  connection.workspaceCwd = '/tmp/project';
+  connection.capabilities = { features: ['session_organization'] };
+  secondaryState.snapshots = [
+    {
+      loading: false,
+      stale: false,
+      updatedAt: 1000,
+      page: { sessions: [waitingSession] },
+    },
+  ];
+  secondaryState.sessions = [waitingSession];
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  window.localStorage.clear();
+});
+
+describe('WebShellSidebar closed-Activity freshness boundary at a hidden mount', () => {
+  it('R5-1: a sidebar that mounts collapsed does not certify a pre-visible retained page on first open', async () => {
+    // Mount collapsed: the hidden→visible transition has not happened yet.
+    renderSidebar(true);
+    await flushSidebar();
+    // Open: stamps visibleSince=now, far after the retained page's commit (1000).
+    renderSidebar(false);
+    await flushSidebar();
+    // The retained page predates the visible window and the compatibility root
+    // is empty, so the stale waiting row must not light the bell.
+    expect(dotPresent()).toBe(false);
+  });
+
+  it('R7-2: a live-state patch since the visible window re-certifies the retained page', async () => {
+    renderSidebar(true);
+    await flushSidebar();
+    renderSidebar(false);
+    await flushSidebar();
+    expect(dotPresent()).toBe(false);
+    // The live-state pump patches the page in place after the visible window.
+    secondaryState.snapshots = [
+      {
+        loading: false,
+        stale: false,
+        updatedAt: 1000,
+        liveStateAppliedAt: Date.now(),
+        page: { sessions: [waitingSession] },
+      },
+    ];
+    renderSidebar(false);
+    await flushSidebar();
+    expect(dotPresent()).toBe(true);
+  });
+});
