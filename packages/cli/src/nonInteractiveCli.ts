@@ -95,12 +95,10 @@ import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
 
-import { handleSlashCommand } from './nonInteractiveCliCommands.js';
 import { ModSession, type ModTurn } from './services/mod-session.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-import { handleAtCommand } from './ui/hooks/atCommandProcessor.js';
 import {
   AlreadyReportedError,
   handleError,
@@ -1321,6 +1319,9 @@ export async function runNonInteractive(
           modSession?.notePersonPrompt();
         let slashHandled = false;
         if (isSlashCommand(input)) {
+          const { handleSlashCommand } = await import(
+            './nonInteractiveCliCommands.js'
+          );
           const slashCommandResult = await handleSlashCommand(
             input,
             abortController,
@@ -1542,22 +1543,29 @@ export async function runNonInteractive(
             }
             promptContext = submitted.context;
           }
-          const { processedQuery, shouldProceed } = await handleAtCommand({
-            query: prompt,
-            config,
-            onDebugMessage: () => {},
-            messageId: Date.now(),
-            signal: abortController.signal,
-          });
-
-          if (!shouldProceed || !processedQuery) {
-            // An error occurred during @include processing (e.g., file not found).
-            // The error message is already logged by handleAtCommand.
-            throw new FatalInputError(
-              'Exiting due to an error processing the @ command.',
+          if (prompt.includes('@')) {
+            const { handleAtCommand } = await import(
+              './ui/hooks/atCommandProcessor.js'
             );
+            const { processedQuery, shouldProceed } = await handleAtCommand({
+              query: prompt,
+              config,
+              onDebugMessage: () => {},
+              messageId: Date.now(),
+              signal: abortController.signal,
+            });
+
+            if (!shouldProceed || !processedQuery) {
+              // An error occurred during @include processing (e.g., file not found).
+              // The error message is already logged by handleAtCommand.
+              throw new FatalInputError(
+                'Exiting due to an error processing the @ command.',
+              );
+            }
+            initialPartList = processedQuery as PartListUnion;
+          } else {
+            initialPartList = [{ text: prompt }];
           }
-          initialPartList = processedQuery as PartListUnion;
         }
       }
 

@@ -5673,11 +5673,11 @@ export class ChatRecordingService {
   /** Persists the latest attribution snapshot to its sidecar (or managed sink). */
   recordAttributionSnapshot(snapshot: AttributionSnapshot): void {
     try {
-      this.cachedGitBranch = undefined;
       if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
         return;
       const json = JSON.stringify(snapshot);
       if (json === this.lastAttributionSnapshotJson) return;
+      this.cachedGitBranch = undefined;
       if (this.managedSink) {
         this.appendRecord({
           ...this.createBaseRecord('system'),

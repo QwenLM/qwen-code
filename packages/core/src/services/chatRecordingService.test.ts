@@ -3824,6 +3824,23 @@ describe('ChatRecordingService', () => {
       expect(secondRecord.gitBranch).toBe('feature');
     });
 
+    it('keeps the cached git branch when the attribution snapshot is unchanged', async () => {
+      const execMock = vi.mocked(execFileSync);
+      execMock.mockClear();
+      execMock.mockReturnValue('main\n');
+
+      user('first');
+      svc.recordAttributionSnapshot(baseSnapshot);
+      user('second');
+      svc.recordAttributionSnapshot(baseSnapshot);
+      user('third');
+      await svc.flush();
+
+      // First turn probes git once; first distinct snapshot invalidates once;
+      // duplicate snapshot leaves the cache warm so the third turn skips git.
+      expect(execMock).toHaveBeenCalledTimes(2);
+    });
+
     it('should skip a snapshot identical to the previous write', async () => {
       svc.recordAttributionSnapshot(baseSnapshot);
       svc.recordAttributionSnapshot(baseSnapshot);
