@@ -4187,18 +4187,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.tool': '工具',
   'timeline.agent': 'Agent',
   'timeline.gap': '無活動記錄',
+  'timeline.summary': (v) => `${v?.spans ?? 0} 個區間 · ${v?.duration ?? ''}`,
+  'timeline.backgroundMemory': (v) =>
+    `背景記憶整理 · ${v?.runs ?? 0} 個任務 · ${v?.spans ?? 0} 個區間`,
   'timeline.truncated': '時間軸僅顯示近期的執行區間。',
   'timeline.note':
     '工作時間累加模型與工具耗時，包括並行呼叫，可能含審批。明確記錄的等待不重複計算，可與工作重疊。空檔狀態未知。',
   'tokenUsage.history.title': '即時歷史 · 分鐘',
+  'tokenUsage.history.minutesSection': '按分鐘',
   'tokenUsage.history.cache': '快取命中',
   'tokenUsage.history.context': '末次輸入',
-  'tokenUsage.history.avg': '平均毫秒',
+  'tokenUsage.history.avg': '平均',
   'tokenUsage.history.requests': '請求',
   'tokenUsage.history.errors': '失敗',
   'tokenUsage.history.tools': '工具',
   'tokenUsage.history.turns': '使用者輪次',
-  'tokenUsage.history.slow': '最慢（毫秒）',
+  'tokenUsage.history.slow': '最慢',
   'tokenUsage.history.truncated': '較早資料已截斷',
   'tokenUsage.history.retry': '重試',
   'tokenUsage.history.compression': '壓縮',
@@ -4256,6 +4260,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次計時請求`,
   'tokenUsage.trendTitle': '速度趨勢',
+  'tokenUsage.trendMode': '速度指標',
   'tokenUsage.trendSeconds': '秒',
   'tokenUsage.trendRange': '截至最新事件的時間範圍',
   'tokenUsage.trendAll': '全部',
@@ -4268,7 +4273,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.failureLimit': (v) =>
     `失敗記錄可能不完整（每模型 ${v?.count ?? 0} 筆）。`,
   'tokenUsage.trendNote': (v) =>
-    `截至最新事件，分 ${v?.count ?? 0} 段。× 失敗，— 資料不足。選擇速度切換圖表。下方分佈使用全部保留樣本。`,
+    `${v?.count ?? 0} 段截至最新 · 樣本視窗口徑 · × 失敗 · — 暫無樣本`,
+  'tokenUsage.trendTooltipHint': '懸停或拖曳時間軸檢視單段明細。',
+  'tokenUsage.trendNoSamplesInBin': '該時段暫無樣本。',
   'tokenUsage.trendFailure': (v) => `失敗 · ${v?.kind ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
