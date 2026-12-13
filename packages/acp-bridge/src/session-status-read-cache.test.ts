@@ -649,15 +649,12 @@ describe('SessionStatusReadCache', () => {
       activeWorkCloseInFlight: false,
       promptActive: false,
     };
-    const channelInfo: {
-      readonly channel: object;
-      readonly sessionIds: ReadonlySet<string>;
-      readonly harness: { isDying: boolean; transportFailed: boolean };
-    } = {
-      channel: channelToken,
+    const makeChannelInfo = (channel: object) => ({
+      channel,
       sessionIds: new Set([entry.sessionId]),
       harness: { isDying: false, transportFailed: false },
-    };
+    });
+    let channelInfo = makeChannelInfo(channelToken);
 
     let clock = 1000;
     let trusted = true;
@@ -706,6 +703,10 @@ describe('SessionStatusReadCache', () => {
         trusted = false;
       },
       () => coordinator.invalidate(entry.events, 'sources'),
+      // A worktree hand-back moves the session to another child mid-read.
+      () => {
+        channelInfo = makeChannelInfo({});
+      },
     ]) {
       await warm();
       clock += SESSION_SOURCES_CACHE_TTL_MS;
@@ -715,6 +716,7 @@ describe('SessionStatusReadCache', () => {
       revoke();
       await expect(pending).rejects.toBe(timeout);
       trusted = true;
+      channelInfo = makeChannelInfo(channelToken);
     }
     await warm();
     // transportFailed must bypass warm cache.
