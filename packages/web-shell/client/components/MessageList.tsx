@@ -2709,22 +2709,53 @@ export function applyBackgroundRoundCollapse(
   return changed ? result : items;
 }
 
-function findCollapsedBackgroundRoundGroupId(
+export function findCollapsedBackgroundRoundGroupId(
   items: readonly DisplayItem[],
   messageId: string,
   callId?: string,
+  records?: readonly string[],
+  recordSourceItems?: readonly DisplayItem[],
 ): string | null {
-  for (const item of items) {
+  // A call id can repeat across loaded windows; the persisted records of the
+  // hidden rows are what tell the two folded containers apart.
+  const hiddenRecordsMatch = (hiddenMessageIdSet: ReadonlySet<string>) => {
+    if (!records?.length || !recordSourceItems) return true;
+    return recordSourceItems.some(
+      (entry) =>
+        entry.type === 'message' &&
+        hiddenMessageIdSet.has(entry.message.id) &&
+        entry.message.sourceRecordIds?.some((id) => records.includes(id)),
+    );
+  };
+  const collapsedSummaries = items.filter(
+    (
+      item,
+    ): item is Extract<DisplayItem, { type: 'background_round_collapse' }> =>
+      item.type === 'background_round_collapse' &&
+      item.backgroundRoundCollapse.collapsed,
+  );
+  // The message id is the stronger identity: a call id can sit in several
+  // folded containers at once, so it only decides after no id matched.
+  for (const item of collapsedSummaries) {
+    const { groupId, hiddenMessageIdSet } = item.backgroundRoundCollapse;
     if (
-      item.type !== 'background_round_collapse' ||
-      !item.backgroundRoundCollapse.collapsed
+      messageId &&
+      hiddenMessageIdSet.has(messageId) &&
+      hiddenRecordsMatch(hiddenMessageIdSet)
     ) {
-      continue;
+      return groupId;
     }
+  }
+  for (const item of collapsedSummaries) {
     const { groupId, hiddenMessageIdSet, hiddenToolCallIdSet } =
       item.backgroundRoundCollapse;
-    if (callId && hiddenToolCallIdSet.has(callId)) return groupId;
-    if (messageId && hiddenMessageIdSet.has(messageId)) return groupId;
+    if (
+      callId &&
+      hiddenToolCallIdSet.has(callId) &&
+      hiddenRecordsMatch(hiddenMessageIdSet)
+    ) {
+      return groupId;
+    }
   }
   return null;
 }
@@ -2739,12 +2770,33 @@ export function findDisplayItemIndex(
   callId?: string,
   records?: readonly string[],
 ): number {
-  // Prefer the exact display identity: a call-id scan alone lands on the
-  // first occurrence when two loaded windows carry the same call id.
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (item.type === 'message' && item.message.id === messageId) {
-      return i;
+  const recordsMatch = (ids?: readonly string[]) =>
+    !records?.length || !!ids?.some((id) => records.includes(id));
+  // Call id first: splitting keeps the original id on segment 0, so an
+  // exact-id scan would land on the sibling segment. When the caller knows
+  // the persisted records, require them on every hit so a call id repeated
+  // across loaded windows cannot land on the wrong occurrence.
+  if (callId) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (
+        item.type === 'message' &&
+        item.message.role === 'tool_group' &&
+        item.message.tools.some((tool) => toolContainsCallId(tool, callId)) &&
+        recordsMatch(item.message.sourceRecordIds)
+      ) {
+        return i;
+      }
+      if (
+        item.type === 'parallel_agents' &&
+        item.agents.some(
+          (agent) =>
+            toolContainsCallId(agent, callId) &&
+            recordsMatch(agent.sourceRecordIds),
+        )
+      ) {
+        return i;
+      }
     }
   }
   if (records?.length) {
@@ -2757,26 +2809,19 @@ export function findDisplayItemIndex(
       ) {
         return i;
       }
-    }
-  }
-  if (callId) {
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
       if (
-        (item.type === 'message' &&
-          item.message.role === 'tool_group' &&
-          item.message.tools.some((tool) =>
-            toolContainsCallId(tool, callId),
-          )) ||
-        (item.type === 'parallel_agents' &&
-          item.agents.some((agent) => toolContainsCallId(agent, callId)))
+        item.type === 'parallel_agents' &&
+        item.agents.some((agent) =>
+          agent.sourceRecordIds?.some((id) => records.includes(id)),
+        )
       ) {
         return i;
       }
     }
-    return -1;
   }
-
+  // A call id that matches nothing must not fall back to the message id:
+  // the id may name a sibling segment or another occurrence entirely.
+  if (callId) return -1;
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (item.type === 'message' && item.message.id === messageId) {
@@ -2795,22 +2840,31 @@ function displayItemMatchesLocateTarget(
   const records = target.records;
   const recordsMatch = (ids?: readonly string[]) =>
     !records?.length || !!ids?.some((id) => records.includes(id));
+  const recordsHit = (ids?: readonly string[]) =>
+    !!records?.length && !!ids?.some((id) => records.includes(id));
   if (item.type === 'message') {
-    return callId
-      ? item.message.role === 'tool_group' &&
-          item.message.tools.some((tool) => toolContainsCallId(tool, callId)) &&
-          recordsMatch(item.message.sourceRecordIds)
-      : item.message.id === target.messageId;
+    if (callId) {
+      return (
+        item.message.role === 'tool_group' &&
+        item.message.tools.some((tool) => toolContainsCallId(tool, callId)) &&
+        recordsMatch(item.message.sourceRecordIds)
+      );
+    }
+    return (
+      item.message.id === target.messageId ||
+      (item.message.role === 'tool_group' &&
+        recordsHit(item.message.sourceRecordIds))
+    );
   }
   if (item.type === 'parallel_agents') {
-    return (
-      !!callId &&
-      item.agents.some(
+    if (callId) {
+      return item.agents.some(
         (agent) =>
           toolContainsCallId(agent, callId) &&
           recordsMatch(agent.sourceRecordIds),
-      )
-    );
+      );
+    }
+    return item.agents.some((agent) => recordsHit(agent.sourceRecordIds));
   }
   if (
     item.type === 'turn_outputs' ||
@@ -5819,6 +5873,8 @@ export const MessageList = memo(
           visibleItems,
           messageId,
           callId,
+          records,
+          displayItems,
         );
         if (collapsedBgGroupId) {
           pendingScrollRef.current = target;
@@ -5830,7 +5886,12 @@ export const MessageList = memo(
           });
           return true;
         }
-        const fullIndex = findDisplayItemIndex(displayItems, messageId, callId);
+        const fullIndex = findDisplayItemIndex(
+          displayItems,
+          messageId,
+          callId,
+          records,
+        );
         if (fullIndex < 0) return false;
         const turnId = findTurnIdForIndex(displayItems, fullIndex);
         if (!turnId) return false;
@@ -5867,6 +5928,8 @@ export const MessageList = memo(
           visibleItems,
           pending.messageId,
           pending.callId,
+          pending.records,
+          scrollToMessageState.current.displayItems,
         );
         if (collapsedBgGroupId) {
           setBackgroundRoundOverrides((prev) => {

@@ -429,6 +429,12 @@ import {
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
 } from './components/right-panel/RightPanelShell';
 import {
+  DEFAULT_CHAT_HEADER_ITEMS,
+  DEFAULT_ENVIRONMENT_PANEL_ITEMS,
+  DEFAULT_RIGHT_PANEL_ITEMS,
+  EMPTY_STATE_RIGHT_PANEL_ITEMS,
+} from './components/panels/panel-item-defaults';
+import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
 } from './components/terminal/TerminalPanel';
@@ -823,11 +829,8 @@ import {
   type ComposerHeaderRenderer,
   type ComposerFooterRenderer,
   type ChatHeaderRenderer,
-  type WebShellChatHeaderItem,
   type WebShellChatHeaderOptions,
-  type WebShellRightPanelItem,
   type WebShellRightPanelOptions,
-  type WebShellEnvironmentPanelItem,
   type WebShellEnvironmentPanelOptions,
   type FooterRenderer,
   type LoadingPhrasesResolver,
@@ -2105,44 +2108,12 @@ const EMPTY_SESSION_WORKFLOW_TODOS: FloatingTodosState = {
 };
 const EMPTY_ADDITIONAL_SLASH_COMMANDS: readonly CommandInfo[] = [];
 const DEFAULT_CHAT_MAX_WIDTH = 1000;
-const DEFAULT_CHAT_HEADER_ITEMS: readonly WebShellChatHeaderItem[] = [
-  'title',
-  'sessionPr',
-  'environment',
-  'rightPanel',
-  'scheduledTasks',
-  'artifacts',
-];
-const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
-  'review',
-  'sideTask',
-  'changeOverview',
-];
-/**
- * Right-panel entries that work without a session; the empty new-task page
- * offers only these.
- */
-const EMPTY_STATE_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
-  'files',
-  'terminal',
-  'webPreview',
-  'changeOverview',
-];
 /**
  * Key prefix backing the empty new-task page's panel state: one draft entry
  * per workspace, migrated to the session's key when the first prompt
  * materializes one.
  */
 const DRAFT_PANEL_KEY_PREFIX = 'draft\0';
-const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
-  [
-    'environment',
-    'sources',
-    'subagents',
-    'backgroundTasks',
-    'scheduledTasks',
-    'artifacts',
-  ];
 const ATTACHMENTS_REFRESH_INTERVAL_MS = 1000;
 const SESSION_AGENTS_REFRESH_INTERVAL_MS = 3000;
 const SESSION_AGENTS_MAX_RETRY_INTERVAL_MS = 30_000;
