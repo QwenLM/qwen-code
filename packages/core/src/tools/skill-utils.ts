@@ -16,6 +16,7 @@ import {
 } from '../skills/turn-skill-snapshot.js';
 import type { ToolRegistry } from './tool-registry.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
+import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import { ToolNames } from './tool-names.js';
 import { escapeXml } from '../utils/xml.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -820,7 +821,7 @@ export async function applySkillSideEffects(
       throw new ReviewWorkflowActivationError(error);
     }
   }
-  if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+  if (isBundledAutofixPr(skill)) {
     try {
       await config.enableAutofixPrTool();
     } catch (error) {
