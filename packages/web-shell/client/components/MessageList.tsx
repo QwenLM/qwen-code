@@ -76,6 +76,8 @@ import {
   mergeCompactToolGroups,
   splitStandaloneToolGroups,
 } from './messages/compactToolGroups';
+import { OpenTrajectoryScope } from '../trajectory/TrajectoryLink';
+import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
@@ -136,6 +138,8 @@ const UNMATCHED_AGENT_COMPLETION_GRACE_MS = 5_000;
 export interface MessageListProps {
   deletion?: MessageDeletionControls;
   messages: Message[];
+  trajectorySessionId?: string;
+  trajectoryOpenFromChat?: (target: ChatTarget) => void;
   frozenViewport?: boolean;
   hookStatisticsSessionId?: string;
   activeHookPromptBlockId?: string;
@@ -3591,6 +3595,8 @@ export const MessageList = memo(
     {
       messages,
       deletion,
+      trajectorySessionId,
+      trajectoryOpenFromChat,
       frozenViewport = false,
       hookStatisticsSessionId,
       activeHookPromptBlockId: activeHookPrompt,
@@ -7037,120 +7043,127 @@ export const MessageList = memo(
 
     const list = (
       <McpAppSessionContext.Provider value={mcpAppSessionId}>
-        <div className={styles.listFrame}>
-          <SessionTimeline
-            action={timelineAction}
-            entries={sessionTimelineEntries}
-            currentTurnId={currentTimelineTurnId}
-            currentRange={sessionTimelineRange}
-            hidden={
-              !isSessionTimelineVisible || !hasEnoughSessionTimelineEntries
-            }
-            onSelect={scrollToMessage}
-          />
-          <div
-            ref={containerRef}
-            className={joinClassNames(
-              styles.list,
-              deletion?.active ? styles.deletionMode : undefined,
-              hasHeader && centerWelcomeHeader
-                ? styles.listWithWelcomeHeader
-                : undefined,
-            )}
-            data-web-shell-message-list
-            onClickCapture={handleDisclosureClickCapture}
-          >
-            {showLoadingSkeleton && (
-              <LoadingTranscriptSkeleton label={t('editor.sessionLoading')} />
-            )}
-            {loadingOlderHistory &&
-              !showLoadingSkeleton &&
-              !suppressOlderHistoryLoadingStatus && (
+        <OpenTrajectoryScope
+          sessionId={trajectorySessionId}
+          openFromChat={trajectoryOpenFromChat}
+        >
+          <div className={styles.listFrame}>
+            <SessionTimeline
+              action={timelineAction}
+              entries={sessionTimelineEntries}
+              currentTurnId={currentTimelineTurnId}
+              currentRange={sessionTimelineRange}
+              hidden={
+                !isSessionTimelineVisible || !hasEnoughSessionTimelineEntries
+              }
+              onSelect={scrollToMessage}
+            />
+            <div
+              ref={containerRef}
+              className={joinClassNames(
+                styles.list,
+                deletion?.active ? styles.deletionMode : undefined,
+                hasHeader && centerWelcomeHeader
+                  ? styles.listWithWelcomeHeader
+                  : undefined,
+              )}
+              data-web-shell-message-list
+              onClickCapture={handleDisclosureClickCapture}
+            >
+              {showLoadingSkeleton && (
+                <LoadingTranscriptSkeleton label={t('editor.sessionLoading')} />
+              )}
+              {loadingOlderHistory &&
+                !showLoadingSkeleton &&
+                !suppressOlderHistoryLoadingStatus && (
+                  <div className={styles.historyStatus} role="status">
+                    {t('history.loadingEarlier')}
+                  </div>
+                )}
+              {historyCapacityReached && !showLoadingSkeleton && (
                 <div className={styles.historyStatus} role="status">
-                  {t('history.loadingEarlier')}
+                  {t('history.capacityReached')}
                 </div>
               )}
-            {historyCapacityReached && !showLoadingSkeleton && (
-              <div className={styles.historyStatus} role="status">
-                {t('history.capacityReached')}
-              </div>
-            )}
-            {historyPaginationError &&
-              !showLoadingSkeleton &&
-              !historyCapacityReached && (
-                <div className={styles.historyStatus}>
-                  <span role="status">{t('history.paginationError')}</span>
-                  {onLoadOlderHistory && (
-                    <button
-                      type="button"
-                      className={styles.historyRetryButton}
-                      onClick={retryOlderHistory}
-                    >
-                      {t('history.retry')}
-                    </button>
-                  )}
-                </div>
-              )}
-            {useVirtualScroll ? (
-              <div
-                ref={virtualizer.containerRef}
-                className={styles.virtualSizer}
-              >
-                {virtualItems.map((virtualRow) => (
-                  <div
-                    key={virtualRow.key}
-                    data-index={virtualRow.index}
-                    ref={measureVirtualRow}
-                    className={joinClassNames(
-                      styles.virtualRow,
-                      getRowClassName(
+              {historyPaginationError &&
+                !showLoadingSkeleton &&
+                !historyCapacityReached && (
+                  <div className={styles.historyStatus}>
+                    <span role="status">{t('history.paginationError')}</span>
+                    {onLoadOlderHistory && (
+                      <button
+                        type="button"
+                        className={styles.historyRetryButton}
+                        onClick={retryOlderHistory}
+                      >
+                        {t('history.retry')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              {useVirtualScroll ? (
+                <div
+                  ref={virtualizer.containerRef}
+                  className={styles.virtualSizer}
+                >
+                  {virtualItems.map((virtualRow) => (
+                    <div
+                      key={virtualRow.key}
+                      data-index={virtualRow.index}
+                      ref={measureVirtualRow}
+                      className={joinClassNames(
+                        styles.virtualRow,
+                        getRowClassName(
+                          visibleItems[virtualRow.index - headerOffset],
+                        ),
+                      )}
+                      data-message-row-key={String(
+                        getItemKey(virtualRow.index),
+                      )}
+                      data-source-block-ids={displayItemSourceBlockIds(
                         visibleItems[virtualRow.index - headerOffset],
-                      ),
-                    )}
-                    data-message-row-key={String(getItemKey(virtualRow.index))}
-                    data-source-block-ids={displayItemSourceBlockIds(
-                      visibleItems[virtualRow.index - headerOffset],
-                      messages,
-                    )}
-                    data-web-shell-message-row
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                    }}
-                  >
-                    {renderSelection(
-                      visibleItems[virtualRow.index - headerOffset],
-                    )}
-                    {renderVirtualItem(virtualRow.index)}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              Array.from({ length: totalCount }, (_, index) => {
-                const key = getItemKey(index);
-                const item = visibleItems[index - headerOffset];
-                return (
-                  <div
-                    key={key}
-                    data-index={index}
-                    className={getRowClassName(item)}
-                    data-message-row-key={String(key)}
-                    data-source-block-ids={displayItemSourceBlockIds(
-                      item,
-                      messages,
-                    )}
-                    data-web-shell-message-row
-                  >
-                    {renderSelection(item)}
-                    {renderVirtualItem(index)}
-                  </div>
-                );
-              })
-            )}
+                        messages,
+                      )}
+                      data-web-shell-message-row
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                      }}
+                    >
+                      {renderSelection(
+                        visibleItems[virtualRow.index - headerOffset],
+                      )}
+                      {renderVirtualItem(virtualRow.index)}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                Array.from({ length: totalCount }, (_, index) => {
+                  const key = getItemKey(index);
+                  const item = visibleItems[index - headerOffset];
+                  return (
+                    <div
+                      key={key}
+                      data-index={index}
+                      className={getRowClassName(item)}
+                      data-message-row-key={String(key)}
+                      data-source-block-ids={displayItemSourceBlockIds(
+                        item,
+                        messages,
+                      )}
+                      data-web-shell-message-row
+                    >
+                      {renderSelection(item)}
+                      {renderVirtualItem(index)}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
-        </div>
+        </OpenTrajectoryScope>
       </McpAppSessionContext.Provider>
     );
 

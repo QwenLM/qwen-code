@@ -398,11 +398,8 @@ import {
 import { SessionOverviewPanel } from './components/SessionOverviewPanel';
 import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
-import { OpenTrajectory } from './trajectory/TrajectoryLink';
-import {
-  trajectoryTabId,
-  useTrajectoryNavigation,
-} from './trajectory/trajectory-navigation';
+import { trajectoryTabId } from './trajectory/trajectory-navigation';
+import { useAppTrajectoryNavigation } from './trajectory/useAppTrajectoryNavigation';
 import { WorkspacesOverviewPanel } from './components/workspaces/WorkspacesOverviewPanel';
 import { WorkspaceLocation } from './components/workspaces/WorkspaceLocation';
 import {
@@ -2131,12 +2128,6 @@ const EMPTY_STATE_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
  * materializes one.
  */
 const DRAFT_PANEL_KEY_PREFIX = 'draft\0';
-/**
- * One trajectory tab per session, so re-opening an already-open one reveals it
- * rather than stacking a second. Shared with the entry, which hides itself
- * once this session's tab is open.
- */
-// Shared trajectory tab state is built by useTrajectoryNavigation below.
 const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
   [
     'environment',
@@ -27028,31 +27019,26 @@ export function App({
   });
   primaryContextControlsRef.current = primaryContextControls;
 
-  const trajectorySession =
-    trajectoryAvailable && !managedMode && !activePanel && mainView === 'chat'
-      ? connection.sessionId
-      : undefined;
-  const chatLoader = trajectorySession
-    ? createTrajectoryPageLoader(
-        workspace.client,
-        trajectorySession,
-        sessionContextKey(connection.sessionContext),
-      )
-    : undefined;
-  const currentSessionId = useCallback(() => currentSessionIdRef.current, []);
-  const { trajectoryNavigation, openFromChat } = useTrajectoryNavigation({
-    sessionId: trajectorySession ?? undefined,
-    loader: chatLoader,
-    open: artifactPanelOpen,
-    activeTabId: activeArtifactPanelTabId ?? undefined,
-    currentSessionId,
-    messages: () => messagesRef.current,
-    transcript: () => messageListRef.current,
-    floating: useFloatingArtifactPanel,
-    onClosePanel: closeArtifactPanel,
-    onRestoreLayout: () => setArtifactPanelFullscreen(false),
-    onOpenTrajectory: openTrajectoryPanel,
-  });
+  const { trajectoryNavigation, openFromChat, trajectorySession } =
+    useAppTrajectoryNavigation({
+      enabled:
+        trajectoryAvailable &&
+        !managedMode &&
+        !activePanel &&
+        mainView === 'chat',
+      sessionId: connection.sessionId,
+      contextKey: sessionContextKey(connection.sessionContext),
+      client: workspace.client,
+      open: artifactPanelOpen,
+      activeTabId: activeArtifactPanelTabId ?? undefined,
+      currentSessionId: () => currentSessionIdRef.current,
+      messages: () => messagesRef.current,
+      transcript: () => messageListRef.current,
+      floating: useFloatingArtifactPanel,
+      onClosePanel: closeArtifactPanel,
+      onRestoreLayout: () => setArtifactPanelFullscreen(false),
+      onOpenTrajectory: openTrajectoryPanel,
+    });
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -29992,6 +29978,8 @@ export function App({
                               <LiveMessageList
                                 ref={messageListRef}
                                 sessionKey={connection.sessionId}
+                                trajectorySessionId={trajectorySession}
+                                trajectoryOpenFromChat={openFromChat}
                                 baselineBlocks={blocks}
                                 baselineSummary={blockChangeSummary}
                                 baselineMessages={messages}
@@ -30139,9 +30127,7 @@ export function App({
                               <TurnCallsProvider
                                 onOpen={showToolCalls ? openTurnCalls : undefined}
                               >
-                                <OpenTrajectory.Provider value={trajectorySession ? openFromChat : undefined}>
-                                  {messageListContent}
-                                </OpenTrajectory.Provider>
+                                {messageListContent}
                               </TurnCallsProvider>
                             );
                             const messageListWithWorkflowDetails = (
