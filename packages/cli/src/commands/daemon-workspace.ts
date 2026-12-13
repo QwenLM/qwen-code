@@ -469,7 +469,9 @@ export async function handleDaemonWorkspaceAdd(
   }
   const notes: string[] = [];
   if (!result.trusted) notes.push('untrusted');
-  if (result.persisted === false) notes.push('ephemeral');
+  // Key off the request, not the response: the daemon omits `persisted` when it
+  // did not persist, so `persisted === false` never arrives on the wire.
+  if (!persist) notes.push('ephemeral');
   const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
   writeStdoutLine(
     `Added workspace ${result.id} (${result.cwd})${suffix} on port ${record.port}.`,

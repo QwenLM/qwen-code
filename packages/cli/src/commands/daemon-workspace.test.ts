@@ -310,7 +310,8 @@ describe('qwen daemon workspace command', () => {
             primary: false,
             trusted: false,
             removable: true,
-            persisted: false,
+            // The daemon omits `persisted` when it did not persist; it never
+            // sends `false`. Mirror that real wire shape.
           },
           201,
         ),
@@ -342,6 +343,35 @@ describe('qwen daemon workspace command', () => {
       expect(stdoutLines.join('')).toContain(
         `Added workspace ws-new (${path.resolve(tmpDir, 'repo')}) (untrusted, ephemeral) on port 4170.`,
       );
+    });
+
+    it('omits the ephemeral note when the add persists (negative control)', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse(
+          {
+            id: 'ws-per',
+            cwd: path.resolve(tmpDir, 'repo'),
+            primary: false,
+            trusted: true,
+            removable: true,
+            persisted: true,
+          },
+          201,
+        ),
+      );
+
+      await handleDaemonWorkspaceAdd(
+        { port: 4170, path: './repo' },
+        { discoveryDir: tmpDir, cwd: tmpDir, fetchImpl, env: {} },
+      );
+
+      const out = stdoutLines.join('');
+      expect(out).toContain('Added workspace ws-per');
+      expect(out).not.toContain('ephemeral');
+      expect(
+        JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)),
+      ).toMatchObject({ persist: true });
     });
 
     it('removes a startup workspace and prints a launch-script note to stderr', async () => {
