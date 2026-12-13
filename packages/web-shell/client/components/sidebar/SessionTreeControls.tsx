@@ -84,8 +84,7 @@ export function resolveParentNavigationWorkspaceFacts(options: {
       workspaces.find((entry) => entry.primary)?.cwd ??
       workspaceCapabilities?.workspaceCwd ??
       options.connectionWorkspaceCwd ??
-      options.connection?.workspaceCwd ??
-      options.workspace?.workspaceCwd,
+      options.connection?.workspaceCwd,
   };
 }
 
