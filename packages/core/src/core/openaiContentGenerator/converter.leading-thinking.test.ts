@@ -497,6 +497,39 @@ describe('OpenAIContentConverter', () => {
         ]);
       });
 
+      it('closes an open block when a bare tail completes the closing tag', () => {
+        const stream = contentOnlyStream();
+        expectHeld(send(stream, { content: '<thinking>secret<' }));
+        emitReasoning(stream, 'plan');
+        expect(partsOf(send(stream, { content: '/thinking>Answer' }))).toEqual([
+          thoughtPart('secret'),
+          { text: 'Answer' },
+        ]);
+      });
+
+      it('holds a whitespace delta before the closing tag', () => {
+        const stream = contentOnlyStream();
+        expectHeld(send(stream, { content: '<thinking>secret' }));
+        emitReasoning(stream, 'plan');
+        expectHeld(send(stream, { content: ' ' }));
+        expect(partsOf(send(stream, { content: '</thinking>Answer' }))).toEqual(
+          [thoughtPart('secret '), { text: 'Answer' }],
+        );
+      });
+
+      it('continues a partial opening tag after a balanced block', () => {
+        const stream = contentOnlyStream();
+        expectHeld(send(stream, { content: '<thinking>a</thinking><thin' }));
+        emitReasoning(stream, 'plan');
+        expect(
+          partsOf(send(stream, { content: 'king>secret</thinking>Answer' })),
+        ).toEqual([
+          thoughtPart('a'),
+          thoughtPart('secret'),
+          { text: 'Answer' },
+        ]);
+      });
+
       it('holds a prefix that completes into an open block after reasoning', () => {
         const stream = contentOnlyStream();
 

@@ -588,7 +588,10 @@ function flushThinkingHolds(
   let leadingParts: Part[] = [];
   if (demoter) {
     if (completed && abortSignal?.aborted !== true) {
-      const flushed = demoter.flush();
+      const blockOnlyIsReasoning =
+        context.hasStructuredReasoningContent === true ||
+        (context.toolCallParser?.getCompletedToolCalls().length ?? 0) > 0;
+      const flushed = demoter.flush(blockOnlyIsReasoning);
       if (flushed.unclosed) {
         throw new InvalidStreamError(
           'Model response leaked thinking tags.',

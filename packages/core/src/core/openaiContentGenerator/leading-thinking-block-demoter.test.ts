@@ -209,6 +209,95 @@ describe('LeadingThinkingBlockDemoter', () => {
     });
   });
 
+  it('keeps a fenced closing tag inside the block body', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content =
+      '<thinking>plan\n```html\n</thinking>\nrest\n```\nmore</thinking>\nAnswer';
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart('plan\n```html\n</thinking>\nrest\n```\nmore'),
+      textPart('\nAnswer'),
+    ]);
+  });
+
+  it('holds a fence marker split across deltas', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+
+    expect(demoter.parse('<thinking>plan\n``', false)).toEqual([]);
+    expect(demoter.parse('`html\n</thinking>\nrest\n``', false)).toEqual([]);
+    expect(demoter.parse('`\nmore</thinking>\nAnswer', true)).toEqual([
+      thoughtPart('plan\n```html\n</thinking>\nrest\n```\nmore'),
+      textPart('\nAnswer'),
+    ]);
+  });
+
+  it('treats a tilde fence the same as backticks', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content =
+      '<thinking>plan\n~~~\n</thinking>\nrest\n~~~\nmore</thinking>\nAnswer';
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart('plan\n~~~\n</thinking>\nrest\n~~~\nmore'),
+      textPart('\nAnswer'),
+    ]);
+  });
+
+  it('does not close a longer fence with a shorter marker', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content =
+      '<thinking>plan\n````\n</thinking>\n```\nmore\n````\n</thinking>\nAnswer';
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart('plan\n````\n</thinking>\n```\nmore\n````\n'),
+      textPart('\nAnswer'),
+    ]);
+  });
+
+  it('does not treat an indented fence as a fence', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content = '<thinking>plan\n    ```\n</thinking>\nAnswer';
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart('plan\n    ```\n'),
+      textPart('\nAnswer'),
+    ]);
+  });
+
+  it('recognizes a CRLF fenced block', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const crlf = String.fromCharCode(13, 10);
+    const content = [
+      '<thinking>plan',
+      '```html',
+      '</thinking>',
+      'rest',
+      '```',
+      'more</thinking>',
+      'Answer',
+    ].join(crlf);
+    const thought = [
+      'plan',
+      '```html',
+      '</thinking>',
+      'rest',
+      '```',
+      'more',
+    ].join(crlf);
+
+    expect(demoter.parse(content, true)).toEqual([
+      thoughtPart(thought),
+      textPart(crlf + 'Answer'),
+    ]);
+  });
+
+  it('rejects an unclosed fence at the end of the block', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content = '<thinking>plan\n```html\n</thinking>';
+
+    expect(demoter.parse(content, true)).toEqual([textPart(content)]);
+    expect(demoter.flush().unclosed).toBe(true);
+  });
+
   it('discards buffered text on request', () => {
     const demoter = new LeadingThinkingBlockDemoter();
     const content = '<think>unfinished';

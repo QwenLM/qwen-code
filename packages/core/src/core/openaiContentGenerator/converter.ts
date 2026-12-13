@@ -1531,15 +1531,21 @@ function settleLeadingHoldAsReasoning(
     return settled.parts;
   }
 
-  // Feed the arriving text only where it can resolve the hold: a leading
-  // prefix needs it to become prose or a tag, and an open block needs a
-  // closing tag (possibly continued from an earlier chunk) to finish.
-  // Ordinary text after an open block settles the hold first, so the answer is
-  // not swallowed into the block body.
+  // Feed the arriving text only where it can resolve the hold. An open block
+  // accepts whitespace, a closing tag, or the continuation of a partial tag;
+  // ordinary text settles it first so the answer is not swallowed. A settled
+  // block accepts an answer or whitespace, but not a fresh thinking tag, which
+  // stays with the content-only guard.
+  const tagLike =
+    canBeStandaloneThinkingTagPrefix(text) ||
+    LEADING_THINKING_TAG_PATTERN.test(text);
   const feed =
-    demoter.hasLeadingPrefix() ||
-    (demoter.hasOpenBlock() &&
-      (text.trimStart().startsWith('</') || demoter.hasPartialClosingTag()));
+    !demoter.isDecided() &&
+    (demoter.hasLeadingPrefix() ||
+      demoter.hasPendingTagPrefix() ||
+      (demoter.hasOpenBlock() &&
+        (!/\S/.test(text) || text.trimStart().startsWith('</'))) ||
+      (demoter.isSettledBlock() && (!/\S/.test(text) || !tagLike)));
   if (feed) {
     const parsed = demoter.parse(text, final, true);
     if (!demoter.isDecided()) {

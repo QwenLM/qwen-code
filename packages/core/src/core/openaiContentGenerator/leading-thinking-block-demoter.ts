@@ -39,6 +39,20 @@ function findPartialTagStart(text: string, offset: number): number | null {
   return canBeStandaloneThinkingTagPrefix(text.slice(start)) ? start : null;
 }
 
+type FenceRun = { char: '`' | '~'; length: number; rest: string };
+
+function parseFenceRun(line: string): FenceRun | null {
+  const match = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
+  if (!match) return null;
+  const run = match[1]!;
+  return { char: run[0] as '`' | '~', length: run.length, rest: match[2]! };
+}
+
+/** True while a partial line can still grow into a fence marker. */
+function isPotentialFenceLine(line: string): boolean {
+  return /^ {0,3}[`~]*$/.test(line);
+}
+
 export class LeadingThinkingBlockDemoter {
   /**
    * Raw input kept only for a verbatim release. Parsing reads `pending`, never
@@ -47,7 +61,10 @@ export class LeadingThinkingBlockDemoter {
    */
   private rawSegments: string[] = [];
   private rawLength = 0;
-  /** Unconsumed tail; bounded by a partial tag plus the current delta. */
+  /**
+   * Unconsumed tail; bounded by a partial tag or a partial fence line plus the
+   * current delta.
+   */
   private pending = '';
   private decided = false;
   private unclosed = false;
@@ -66,6 +83,10 @@ export class LeadingThinkingBlockDemoter {
   private currentThought: string[] = [];
   private phase: Phase = 'leading';
   private depth = 0;
+  /** Open code fence inside the current block, if any. */
+  private fence: { char: '`' | '~'; length: number } | null = null;
+  /** Whether the first byte of `pending` sits at the start of a line. */
+  private atLineStart = false;
 
   /**
    * Demotes a leading balanced block sequence only once a visible answer
@@ -134,12 +155,17 @@ export class LeadingThinkingBlockDemoter {
     return !this.decided && this.phase === 'inBlock';
   }
 
-  /** True while the tail is an incomplete closing thinking tag. */
-  hasPartialClosingTag(): boolean {
+  /** True when at least one block is closed and no answer has arrived yet. */
+  isSettledBlock(): boolean {
+    return !this.decided && this.phase === 'settled';
+  }
+
+  /** True while the tail is a partial tag that can still resolve. */
+  hasPendingTagPrefix(): boolean {
     return (
       !this.decided &&
-      this.phase === 'inBlock' &&
-      this.pending.trimStart().startsWith('</')
+      this.pending.trimStart().length > 0 &&
+      canBeStandaloneThinkingTagPrefix(this.pending)
     );
   }
 
@@ -164,6 +190,8 @@ export class LeadingThinkingBlockDemoter {
     this.pending = '';
     this.whitespaceRun = [];
     this.leadingWhitespace = [];
+    this.fence = null;
+    this.atLineStart = false;
     this.decided = true;
     debugLogger.debug(
       `leading thinking block: released prefix ${released.length} chars at a reasoning takeover`,
@@ -181,6 +209,8 @@ export class LeadingThinkingBlockDemoter {
     this.rawLength = 0;
     this.pending = '';
     this.whitespaceRun = [];
+    this.fence = null;
+    this.atLineStart = false;
     this.decided = true;
     debugLogger.debug(
       `leading thinking block: discarded ${discarded} chars on a truncated or aborted stream`,
@@ -239,6 +269,8 @@ export class LeadingThinkingBlockDemoter {
         this.phase = 'inBlock';
         this.depth = 1;
         this.currentThought = [];
+        this.fence = null;
+        this.atLineStart = false;
         continue;
       }
 
@@ -277,32 +309,127 @@ export class LeadingThinkingBlockDemoter {
   }
 
   private scanBlock(final: boolean): 'complete' | 'need-more' | 'unclosed' {
-    THINKING_TAG_GLOBAL_PATTERN.lastIndex = 0;
-    let last = 0;
     for (;;) {
-      const match = THINKING_TAG_GLOBAL_PATTERN.exec(this.pending);
-      if (!match) break;
-
-      const body = this.pending.slice(last, match.index);
-      if (body) this.currentThought.push(body);
-      const closing = match[0].startsWith('</');
-      this.depth += closing ? -1 : 1;
-      last = match.index + match[0].length;
-      if (this.depth === 0) {
-        this.pending = this.pending.slice(last);
-        return 'complete';
+      if (this.atLineStart) {
+        const fenceLine = this.scanFenceLine(final);
+        if (fenceLine === 'need-more') return 'need-more';
+        if (fenceLine === 'consumed') continue;
       }
-      this.currentThought.push(match[0]);
+
+      if (this.fence) {
+        const newline = this.pending.indexOf('\n');
+        if (newline === -1) {
+          if (this.pending) {
+            this.currentThought.push(this.pending);
+            this.pending = '';
+          }
+          this.atLineStart = false;
+          return final ? 'unclosed' : 'need-more';
+        }
+        this.currentThought.push(this.pending.slice(0, newline + 1));
+        this.pending = this.pending.slice(newline + 1);
+        this.atLineStart = true;
+        continue;
+      }
+
+      THINKING_TAG_GLOBAL_PATTERN.lastIndex = 0;
+      const tag = THINKING_TAG_GLOBAL_PATTERN.exec(this.pending);
+      const newline = this.pending.indexOf('\n');
+      if (tag && (newline === -1 || tag.index < newline)) {
+        const body = this.pending.slice(0, tag.index);
+        if (body) this.currentThought.push(body);
+        const closing = tag[0].startsWith('</');
+        this.depth += closing ? -1 : 1;
+        this.pending = this.pending.slice(tag.index + tag[0].length);
+        this.atLineStart = false;
+        if (this.depth === 0) return 'complete';
+        this.currentThought.push(tag[0]);
+        continue;
+      }
+
+      if (newline !== -1) {
+        this.currentThought.push(this.pending.slice(0, newline + 1));
+        this.pending = this.pending.slice(newline + 1);
+        this.atLineStart = true;
+        continue;
+      }
+
+      if (final) {
+        if (this.pending) {
+          this.currentThought.push(this.pending);
+          this.pending = '';
+        }
+        this.atLineStart = false;
+        return 'unclosed';
+      }
+
+      const partialStart = findPartialTagStart(this.pending, 0);
+      const end = partialStart ?? this.pending.length;
+      if (end > 0) this.currentThought.push(this.pending.slice(0, end));
+      this.pending =
+        partialStart === null ? '' : this.pending.slice(partialStart);
+      this.atLineStart = false;
+      return 'need-more';
+    }
+  }
+
+  /**
+   * Handles a line that starts at `pending[0]`. Fence markers only count at the
+   * start of a line, and a closing tag inside a fenced region is literal.
+   */
+  private scanFenceLine(
+    final: boolean,
+  ): 'consumed' | 'not-fence' | 'need-more' {
+    const newline = this.pending.indexOf('\n');
+    const complete = newline !== -1;
+    const rawLine = complete ? this.pending.slice(0, newline) : this.pending;
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    const run = parseFenceRun(line);
+
+    if (this.fence) {
+      const sameFence =
+        run !== null &&
+        run.char === this.fence.char &&
+        run.length >= this.fence.length &&
+        /^[ \t\r]*$/.test(run.rest);
+      if (sameFence && (complete || final)) {
+        this.consumeLineAsBody();
+        this.fence = null;
+        return 'consumed';
+      }
+      if (!complete && !final) {
+        const couldClose =
+          isPotentialFenceLine(line) ||
+          (run !== null &&
+            run.char === this.fence.char &&
+            /^[ \t\r]*$/.test(run.rest));
+        if (couldClose) return 'need-more';
+      }
+      this.consumeLineAsBody();
+      return 'consumed';
     }
 
-    const partialStart = findPartialTagStart(this.pending, last);
-    const end = partialStart ?? this.pending.length;
-    if (end > last) {
-      this.currentThought.push(this.pending.slice(last, end));
+    if (run) {
+      if (!complete && !final) return 'need-more';
+      this.consumeLineAsBody();
+      this.fence = { char: run.char, length: run.length };
+      return 'consumed';
     }
-    this.pending =
-      partialStart === null ? '' : this.pending.slice(partialStart);
-    return final ? 'unclosed' : 'need-more';
+    if (!complete && !final && isPotentialFenceLine(line)) return 'need-more';
+    return 'not-fence';
+  }
+
+  private consumeLineAsBody(): void {
+    const newline = this.pending.indexOf('\n');
+    if (newline === -1) {
+      if (this.pending) this.currentThought.push(this.pending);
+      this.pending = '';
+      this.atLineStart = false;
+      return;
+    }
+    this.currentThought.push(this.pending.slice(0, newline + 1));
+    this.pending = this.pending.slice(newline + 1);
+    this.atLineStart = true;
   }
 
   private appendSeparator(separator: string): void {
@@ -321,6 +448,8 @@ export class LeadingThinkingBlockDemoter {
       this.whitespaceRun = [];
       this.leadingWhitespace = [];
       this.thoughts = [];
+      this.fence = null;
+      this.atLineStart = false;
       debugLogger.debug(
         `leading thinking block: released ${length} chars verbatim` +
           (this.unclosed ? ' (unclosed)' : ''),
@@ -357,6 +486,8 @@ export class LeadingThinkingBlockDemoter {
     this.whitespaceRun = [];
     this.leadingWhitespace = [];
     this.thoughts = [];
+    this.fence = null;
+    this.atLineStart = false;
     debugLogger.debug(
       `leading thinking block: demoted ${blockCount} block(s), ` +
         `${thoughtChars} thought chars, ${answerChars} answer chars`,

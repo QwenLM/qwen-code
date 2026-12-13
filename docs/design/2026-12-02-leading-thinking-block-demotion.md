@@ -25,8 +25,7 @@ The rule is deliberately narrow:
 - block-only responses stay visible, except a tool-call finish, where
   completed blocks are reasoning;
 - tags after visible prose are not parsed;
-- tags inside fenced code after the leading block are not parsed; a fenced
-  closing tag inside a leading block is still counted as structure (follow-up);
+- tags inside fenced code are not parsed, in the leading block and in the answer;
 - an unclosed block at the start of the sequence is a `PROTOCOL_TAG_LEAK`;
 - an unresolved opening prefix before the first block is a leak at a clean end
   and in non-streaming, while a finish chunk keeps the converter's existing
@@ -48,11 +47,12 @@ rescanning the whole buffer on every delta:
 
 The parser keeps the raw deltas for a verbatim release and records each block
 body separately. Only the unconsumed tail is scanned, so a block body is not
-rescanned; consumed body bytes leave the scan buffer. A partial tag at the end
-is held until more bytes arrive; only an unresolved opening prefix before the
+rescanned; consumed body bytes leave the scan buffer. A partial tag or a
+partial fence line at the end is held until more bytes arrive; only an
+unresolved opening prefix before the
 first block is capped (128 bytes, mirroring the converter's quarantine cap). A
 confirmed opening tag is held until it closes or the stream ends, matching the
-converter's own candidate handling for production leaks.
+converter's own candidate handling for production leaks. Fenced code blocks inside a block are tracked, so a tag inside a fence stays body text; a fence marker split across deltas is held with the tail.
 
 ## Release outcomes
 
@@ -118,11 +118,6 @@ call follows. A block-only finish with no tool call remains visible.
   legitimate literal examples.
 
 ## Follow-ups
-
-A fenced `</think>`/`</thinking>` inside a leading block still closes that block,
-because the block scanner tracks no fence state. Teaching it to skip fenced
-closers is a follow-up; this design only guarantees fence immunity on the
-answer side.
 
 The output-boundary work in #10559 can absorb this detector if it lands. The
 other leak shapes (#10700, #10797) are out of scope.

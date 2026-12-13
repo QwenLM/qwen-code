@@ -217,7 +217,7 @@ describe('ContentGenerationPipeline leading thinking blocks', () => {
       expect(visibleText(items)).toBe(content);
     }));
 
-  it('releases a balanced leading block before the guard states on a clean end', async () =>
+  it('withholds a balanced leading block after reasoning on a clean end', async () =>
     withRealChunkConverter(async () => {
       const content = '<thinking>\nsecret\n</thinking>';
       const { items, error } = await settle(
@@ -230,7 +230,47 @@ describe('ContentGenerationPipeline leading thinking blocks', () => {
       );
 
       expect(error).toBeUndefined();
-      expect(visibleText(items)).toBe(content);
+      const parts = items.flatMap(
+        (item) => item.candidates?.[0]?.content?.parts ?? [],
+      );
+      expect(parts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ text: '\nsecret\n', thought: true }),
+        ]),
+      );
+      expect(visibleText(items)).toBe('');
+    }));
+
+  it('withholds a balanced leading block before a tool call at a frameless clean end', async () =>
+    withRealChunkConverter(async () => {
+      const { items, error } = await settle(
+        await streamFrom(
+          streamOf(
+            chunkOf({ content: '<thinking>hidden</thinking>' }),
+            chunkOf({
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_1',
+                  type: 'function',
+                  function: { name: 'read_file', arguments: '{}' },
+                },
+              ],
+            }),
+          ),
+        ),
+      );
+
+      expect(error).toBeUndefined();
+      const parts = items.flatMap(
+        (item) => item.candidates?.[0]?.content?.parts ?? [],
+      );
+      expect(parts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ text: 'hidden', thought: true }),
+        ]),
+      );
+      expect(visibleText(items)).toBe('');
     }));
 
   it('rejects an unresolved leading block at a clean end after the guard states', async () =>
