@@ -5758,6 +5758,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.openSettings': '開啟設定',
   'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
+  'welcome.placeholder': '描述任務，或用 @ 引用檔案',
   'welcome.prompt': '你想構建什麼？',
   'welcome.taskSuggestions': '任務建議',
   'welcome.titlePrefix': '歡迎使用',
