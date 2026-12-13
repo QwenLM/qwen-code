@@ -129,7 +129,7 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
-  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width', async ({
+  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width @smoke', async ({
     page,
   }, testInfo) => {
     const symbols = ['✓', '⚠', '☺', '⛹'];
@@ -1252,7 +1252,7 @@ test.describe('enhanced table fullscreen', () => {
     });
   }
 
-  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane', async ({
+  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane @smoke', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, {
@@ -1311,6 +1311,14 @@ test.describe('enhanced table fullscreen', () => {
     );
     await page.mouse.up();
     await expect.poll(width).toBe(160);
+    // Only the pane changes size: observing the header alone misses the new limit.
+    await expect(handle).toHaveAttribute('aria-valuemax', '200');
+    await resize(360);
+    await expect(handle).toHaveAttribute('aria-valuemax', '240');
+    expect(await width()).toBe(160);
+    await resize(180);
+    await expect.poll(width).toBe(80);
+    await expect(handle).toHaveAttribute('aria-valuemax', '80');
   });
 
   for (const freeze of [false, true]) {

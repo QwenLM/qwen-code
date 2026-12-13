@@ -61,7 +61,12 @@ describe('estimateTextWidthPx', () => {
     shell.style.fontFamily = 'serif';
     try {
       computeAdaptiveColumnMetrics(
-        [{ headerText: 'ABC', cellTexts: ['中文 ⚠️ ❤️‍🔥 1️⃣'] }],
+        [
+          {
+            headerText: 'ABC $',
+            cellTexts: ['+ < = > | ~ ^ `', '中文 ⚠️ ❤️‍🔥 1️⃣'],
+          },
+        ],
         'standard',
         shell,
       );
@@ -72,10 +77,19 @@ describe('estimateTextWidthPx', () => {
       expect(measureText).toHaveBeenCalledExactlyOnceWith('✓');
       expect(metric?.headerFloor).toBe(101);
       expect(metric?.autoFitWidth).toBe(171);
+      // 14px × 0.56, rounded up once per line, plus 88px header or 24px body chrome.
+      const fallback = { headerFloor: 96, autoFitWidth: 119 };
+      measureText.mockReturnValue({ width: 0 });
+      expect(
+        computeAdaptiveColumnMetrics(columns, 'standard', shell)[0],
+      ).toMatchObject(fallback);
       getContext.mockReturnValue(null);
-      expect(computeAdaptiveColumnMetrics(columns, 'standard', shell)).toEqual(
-        computeAdaptiveColumnMetrics(columns, 'standard'),
-      );
+      expect(
+        computeAdaptiveColumnMetrics(columns, 'standard', shell)[0],
+      ).toMatchObject(fallback);
+      expect(
+        computeAdaptiveColumnMetrics(columns, 'standard')[0],
+      ).toMatchObject(fallback);
     } finally {
       getContext.mockRestore();
       vi.unstubAllGlobals();
