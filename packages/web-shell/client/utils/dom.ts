@@ -1,3 +1,26 @@
+// Open content of the shell's modal primitives (ui/dialog, ui/alert-dialog,
+// ui/drawer). Matching the primitives rather than ARIA roles skips non-modal
+// popovers that carry role="dialog" (session/workspace details tooltips) and
+// the inline tool-approval card's role="alertdialog". Every ui/drawer in the
+// shell is modal: DrawerContent always mounts its overlay, both for the
+// floating artifact panel (narrow viewport or split view, fullscreen or not)
+// and for the composer's mobile add menu.
+const OPEN_MODAL_SURFACE_SELECTOR =
+  '[data-slot="dialog-content"][data-state="open"], ' +
+  '[data-slot="alert-dialog-content"][data-state="open"], ' +
+  '[data-slot="drawer-content"][data-state="open"]';
+
+// Modal confirms owned by a component (the Session Overview archive/delete
+// AlertDialog) are not in the shell's own dialog state. They portal into
+// the shell portal root, which a shadowDom `portals` embedding places inside
+// a shadow root that document.querySelector cannot see, so query it too.
+export function hasOpenModalSurface(portalRoot: HTMLElement | null): boolean {
+  return (
+    document.querySelector(OPEN_MODAL_SURFACE_SELECTOR) !== null ||
+    (portalRoot?.querySelector(OPEN_MODAL_SURFACE_SELECTOR) ?? null) !== null
+  );
+}
+
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
