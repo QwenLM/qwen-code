@@ -158,7 +158,10 @@ import { recordStartupEvent } from '../utils/startupEventSink.js';
 import { ToolRegistry, type ToolFactory } from '../tools/tool-registry.js';
 import type { McpBudgetEvent } from '../tools/mcp-client-manager.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { forgetAutofixPrSession } from '../tools/autofix-pr-grants.js';
+import {
+  autofixPrWatchGate,
+  forgetAutofixPrSession,
+} from '../tools/autofix-pr-grants.js';
 import {
   ToolMode,
   type ToolMode as ToolModeValue,
@@ -6438,6 +6441,19 @@ export class Config {
       forgetAutofixPrSession(previousSessionId);
       forgetAutofixPrSession(nextSessionId);
       this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
+      // Its session-only watch tasks go with it. The successor is refused the
+      // skill, so the round that would delete a task whose watch is no longer
+      // this session's never runs: left armed, the probe would keep firing
+      // into a session that cannot act on it until the task expired. Durable
+      // tasks stay — they are project-level and another session may own them.
+      if (this.cronScheduler) {
+        for (const job of this.cronScheduler.list()) {
+          if (job.durable) continue;
+          if (autofixPrWatchGate(job.gate)?.session === previousSessionId) {
+            this.cronScheduler.cancelSessionCron(job.id);
+          }
+        }
+      }
       // The web search budget belongs to the session, like the grants above.
       this.webSearchSessionUsage.calls = 0;
       // So does the Advisor budget, reset in place for the same reason the

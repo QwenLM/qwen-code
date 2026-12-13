@@ -83,18 +83,30 @@ if (isBundledAutofixPr(skill)) {
    while it still lists as this session's. Scoping the signal to `targetDir`
    means `/cd` to another clone stops offering the skill there, while that
    watch's own scheduled rounds still reach it through signal 2.
-2. `config.isCronEnabled()` and a scheduled task whose gate names this session:
-   `autofixPrWatchGateSession(job.gate) === sessionId`. The matcher is anchored
-   to the exact probe command
-   `packages/cli/src/commands/autofix-pr/schedule.ts` prints and captures its
-   `--session` value, with a CLI contract test pinning producer and matcher
-   together. Ownership is read from the gate rather than from
-   `job.boundSessionId`: a terminal watch is session-only and carries no
-   binding, and `/clear` keeps the Config and its scheduler jobs, so the gate's
-   session is what keeps a departed session's task from offering the skill to
-   its successor — and keeps a sibling sharing the project task file clean. A
-   durable task bound to this session survives a restart, so a rehydrated round
-   still finds the skill even though no in-memory watch exists.
+2. `config.isCronEnabled()` and a scheduled task whose probe names this session
+   **and matches a record the helper wrote**. `autofixPrWatchGate(job.gate)`
+   parses `{pr, session, task?}`; the arm requires `session === sessionId` plus
+   `hasRecordedWatchTask(...)` (this session's `schedule` record) or
+   `watchStateConfirmsTask(...)` (the state file `prepare`/`schedule` write).
+   The matcher is anchored to the exact probe command
+   `packages/cli/src/commands/autofix-pr/schedule.ts` prints, with a CLI
+   contract test pinning producer and matcher together across the shapes the
+   producer emits (default, port-bearing host, watch without a task id).
+   **The shape is not authorization**: `cron_create` takes the gate from the
+   model, so a watch-free session could otherwise hand-write a probe naming
+   itself and win the skill and its `allowedTools`. The task id must come from
+   the helper's record; the state file carries that provenance across a
+   restart. Ownership is read from the gate rather than from
+   `job.boundSessionId` because a terminal watch is session-only and carries no
+   binding. A durable task bound to this session survives a restart, so a
+   rehydrated round still finds the skill.
+
+`Config.startNewSession()` also drops the departing session's **session-only**
+watch tasks beside `forgetAutofixPrSession`. The successor is refused the skill,
+so the round that would delete a task whose watch is no longer this session's
+never runs; left armed, the probe would keep firing into a session that cannot
+act on it until the task expired. Durable tasks stay — they are project-level
+and another session may own them.
 
 In `SkillTool.validateToolParams()`:
 
@@ -188,9 +200,15 @@ liveOnly = true)` here handles both transitions without needing a
   skill commands under `tools.executionSandbox`, so model invocations there are
   refused with a message naming the actual blocker rather than advertising the
   skill or pointing at a setting the session cannot change.
-- **After `/cd` to another clone** the confirmed watch no longer offers the
-  skill in the new directory. Its scheduled rounds still reach it through the
-  gate signal, and moving back to the original directory offers it again.
+- **After `/cd` to another clone** a watch this session _confirmed_ there no
+  longer offers the skill, and moving back offers it again. A watch it has
+  already scheduled stays reachable: the gate arm is deliberately
+  directory-independent, or that watch's own round after `/cd` would be refused
+  the skill it needs.
+- **`/clear` drops the departing session's session-only watch tasks.** The
+  successor is refused the skill, so the round that would delete a task whose
+  watch is no longer this session's never runs; left armed, the probe would keep
+  firing until the task expired. Durable tasks are project-level and stay.
 - **A watch whose task expired and whose state file remains** is not offered on
   resume, so a restored transcript does not re-arm the skill's side effects.
   There is no live watch to serve in that state; `/autofix-pr resume <n>`
@@ -202,7 +220,7 @@ liveOnly = true)` here handles both transitions without needing a
 
 ## Validation plan
 
-- `packages/core/src/skills/autofix-pr-listing.test.ts` (new, 16 tests) against
+- `packages/core/src/skills/autofix-pr-listing.test.ts` (new, 17 tests) against
   real `Config` instances in temporary directories:
   - no watch → absent from the listing and `isSkillActive()` false;
   - confirm → present and allowed, then `forgetConfirmedWatch` without a
@@ -222,8 +240,11 @@ liveOnly = true)` here handles both transitions without needing a
     refused with the cron-disabled message on both live and pinned-turn paths;
   - pinned-turn snapshot → refused with no watch and accepted with a watch;
   - stale cached listing predating a watch → accepted;
-  - a session-only watch task survives `startNewSession()` in the scheduler,
-    yet the successor session's listing and validation both refuse it;
+  - `/clear` → the departing session's session-only watch task is gone from
+    `list()` while an unrelated job stays, and the successor is refused;
+  - a watch-shaped probe installed with no `schedule` record and no state file
+    → absent and refused; a record for a different task id does not authorize
+    it, the matching record does;
   - `relocateWorkingDirectory()` to another clone → the confirmed watch stops
     offering the skill there;
   - `restoreLoadedSkillsFromHistory()` on a real Config → re-arms `autofix_pr`
@@ -233,17 +254,22 @@ liveOnly = true)` here handles both transitions without needing a
 - `packages/core/src/tools/autofix-pr.test.ts`: verifies `status` (`thisSession:
 false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
   preserved when `unreadable` is non-empty) and every watch-loss refusal code
-  (`not_prepared`, `watch_stopped`, `watched_elsewhere` forget; `pr_closed`
-  preserves).
+  (`not_prepared`, `watch_stopped`, `watched_elsewhere` forget; `pr_closed` and
+  `task_replaced` preserve).
 - `packages/cli/src/commands/autofix-pr/schedule.test.ts`: contract test
-  feeding real `runSchedule` output to core's `isAutofixPrWatchGate()`.
-- Seven mutation witnesses, each run against the test it is meant to protect
-  and restored: dropping gate-session ownership, dropping `targetDir` scoping,
-  dropping the sandbox branch, dropping the bare-`status` sweep arm, dropping
-  the `ended` clause, shrinking the watch-loss code set, and deleting the cron
-  arm of `hasAutofixPrWatch()` — each reddens its own named test.
-- Related suites green: 10 core test files and 2 CLI test files; core and CLI
-  full `typecheck` pass.
+  feeding real `runSchedule` output to core's `isAutofixPrWatchGate()`, plus a
+  table over the shapes the real `scheduledTask` emits — default, port-bearing
+  host, watch without a task id.
+- Mutation witnesses, each run against the test it is meant to protect and
+  restored: dropping gate-session ownership, dropping the helper-provenance
+  check, dropping the `/clear` job sweep, dropping `targetDir` scoping, dropping
+  the sandbox branch, dropping the bare-`status` sweep arm, dropping the `ended`
+  clause, shrinking the watch-loss code set, adding `task_replaced` to it,
+  tightening the host or task segment of the anchored regex, resolving the live
+  gate by level instead of by name, and deleting the cron arm of
+  `hasAutofixPrWatch()` — each reddens its own named test.
+- Related suites green: 11 core test files (684 tests) and 2 CLI test files
+  (50 tests); core and CLI full `typecheck` pass.
 - TUI evidence, both arms from the same scratch project, the same 110-column
   terminal and the same theme, driven through
   `integration-tests/terminal-capture`: `/context detail` reports `Skills`
@@ -263,9 +289,12 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
 - In cron-enabled sessions, `/autofix-pr` works in every session.
 - A model invocation with no watch is refused on both validation paths — even
   when `BundledSkillLoader` registered the `/autofix-pr` command, after a prior
-  watch stopped, after `/clear` left a session-only task behind, and after
-  `/cd` to another clone — with the slash-command hint, or the message naming
-  the sandbox or cron when that is the blocker.
+  watch stopped, when the model hand-wrote a well-shaped probe it never
+  scheduled, and after `/cd` to another clone (for a watch confirmed there) —
+  with the slash-command hint, or the message naming the sandbox or cron when
+  that is the blocker.
+- After `/clear`, the departing session's session-only watch task is gone from
+  `getCronScheduler().list()`, while unrelated and durable tasks stay.
 - All targeted core/CLI unit tests, mutation witnesses, typecheck, lint, and
   local real-environment checks pass.
 

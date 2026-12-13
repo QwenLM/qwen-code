@@ -113,23 +113,90 @@ export function isBundledAutofixPr(
 // Anchored to the exact gate `packages/cli/src/commands/autofix-pr/schedule.ts`
 // prints, so an arbitrary command whose argument mentions the words cannot pass.
 const AUTOFIX_PR_WATCH_GATE_RE =
-  /^"\$\{QWEN_CODE_CLI:-qwen\}" autofix-pr snapshot [1-9]\d* --gate --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+ --host [A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)? --session ([A-Za-z0-9][A-Za-z0-9._-]*)(?: --task [A-Za-z0-9][A-Za-z0-9._-]*)?$/;
+  /^"\$\{QWEN_CODE_CLI:-qwen\}" autofix-pr snapshot ([1-9]\d*) --gate --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+ --host [A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)? --session ([A-Za-z0-9][A-Za-z0-9._-]*)(?: --task ([A-Za-z0-9][A-Za-z0-9._-]*))?$/;
 
-/** Whether `gate` is a watch probe printed by `qwen autofix-pr schedule`. */
-export function isAutofixPrWatchGate(gate: string | undefined): boolean {
-  return autofixPrWatchGateSession(gate) !== undefined;
+/** The watch a probe command names. */
+export interface WatchGate {
+  pr: number;
+  session: string;
+  /** Absent on a probe printed before tasks had ids. */
+  task?: string;
 }
 
 /**
- * The session a watch probe names, or undefined when `gate` is not one. The
- * probe carries its owner, so a task a departed session left in the scheduler
- * (`/clear` keeps the Config and its jobs) is not its successor's watch.
+ * The watch a probe command names, or undefined when `gate` is not one. The
+ * shape alone is not authorization: `cron_create` takes the gate from the
+ * model, so a caller must also check the probe against a record the helper
+ * wrote (`hasRecordedWatchTask` / `watchStateConfirmsTask`).
  */
+export function autofixPrWatchGate(
+  gate: string | undefined,
+): WatchGate | undefined {
+  if (typeof gate !== 'string') return undefined;
+  const match = AUTOFIX_PR_WATCH_GATE_RE.exec(gate);
+  if (!match) return undefined;
+  return {
+    pr: Number(match[1]),
+    session: match[2],
+    ...(match[3] === undefined ? {} : { task: match[3] }),
+  };
+}
+
+/** Whether `gate` is a watch probe printed by `qwen autofix-pr schedule`. */
+export function isAutofixPrWatchGate(gate: string | undefined): boolean {
+  return autofixPrWatchGate(gate) !== undefined;
+}
+
+/** The session a watch probe names, or undefined when `gate` is not one. */
 export function autofixPrWatchGateSession(
   gate: string | undefined,
 ): string | undefined {
-  if (typeof gate !== 'string') return undefined;
-  return AUTOFIX_PR_WATCH_GATE_RE.exec(gate)?.[1];
+  return autofixPrWatchGate(gate)?.session;
+}
+
+/**
+ * Whether this session's `schedule` recorded the probe's task. The model reads
+ * that id from the helper's output but cannot invent one for a watch it never
+ * scheduled, so this separates a real watch from a hand-written gate.
+ */
+export function hasRecordedWatchTask(
+  sessionId: string,
+  pr: number,
+  task?: string,
+): boolean {
+  const recorded = watchTask(sessionId, pr);
+  if (!recorded) return false;
+  return task === undefined || recorded.task === task;
+}
+
+/**
+ * Whether the helper-written state file confirms the probe. A restart drops
+ * the in-memory record, and `prepare`/`schedule` write this file rather than
+ * the model, so it carries the same provenance across one.
+ */
+export function watchStateConfirmsTask(
+  targetDir: string,
+  pr: number,
+  sessionId: string,
+  task?: string,
+): boolean {
+  try {
+    const file = path.join(
+      targetDir,
+      '.qwen',
+      'tmp',
+      `autofix-pr-${pr}-state.json`,
+    );
+    const state = JSON.parse(readFileSync(file, 'utf8')) as {
+      sessionId?: unknown;
+      watch?: { task?: unknown } | null;
+    };
+    if (state.sessionId !== sessionId) return false;
+    if (!state.watch || typeof state.watch !== 'object') return false;
+    return task === undefined || state.watch.task === task;
+  } catch {
+    return false;
+  }
 }
 
 /**

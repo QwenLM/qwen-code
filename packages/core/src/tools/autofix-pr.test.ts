@@ -1126,14 +1126,17 @@ describe('running a helper', () => {
     expect(endedReport.watches[0].preparedHere).toBe(false);
     expect(confirmedWatch('session-a', 12)).toBeUndefined();
 
-    // `pr_closed` keeps the grant so cleanup can still run confirmed; every
-    // watch-loss code forgets it.
-    vi.stubEnv('FAKE_AUTOFIX_MODE', '');
-    await prepare();
-    vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
-    vi.stubEnv('FAKE_REFUSE_CODE', 'pr_closed');
-    await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
-    expect(confirmedWatch('session-a', 12)).toBeDefined();
+    // Codes that do NOT prove loss keep the grant: `pr_closed` so cleanup can
+    // still run confirmed, `task_replaced` so an ordinary same-session
+    // reschedule does not revoke the watch mid-round.
+    for (const code of ['pr_closed', 'task_replaced'] as const) {
+      vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+      await prepare();
+      vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
+      vi.stubEnv('FAKE_REFUSE_CODE', code);
+      await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
+      expect(confirmedWatch('session-a', 12)).toBeDefined();
+    }
 
     for (const code of [
       'not_prepared',

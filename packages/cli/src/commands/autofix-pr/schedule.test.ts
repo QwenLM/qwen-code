@@ -16,8 +16,11 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { isAutofixPrWatchGate } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
-import { runSchedule } from './schedule.js';
+import {
+  autofixPrWatchGateSession,
+  isAutofixPrWatchGate,
+} from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
+import { runSchedule, scheduledTask } from './schedule.js';
 import {
   autofixPrPaths,
   readState,
@@ -403,5 +406,38 @@ describe('runSchedule', () => {
   it('prints a gate that core recognizes as an autofix-pr watch gate', () => {
     const scheduled = runSchedule({ pr: 7 });
     expect(isAutofixPrWatchGate(scheduled.gate)).toBe(true);
+  });
+
+  it('prints gates core recognizes for every shape the producer emits', () => {
+    runSchedule({ pr: 7 });
+    const base = state();
+    const watch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'feedc0ffee12',
+    };
+    // A port-bearing enterprise host and a watch saved before tasks had ids
+    // are real producer outputs, not hand-written literals.
+    const shapes = [
+      ['default', base, watch],
+      ['host with port', { ...base, host: 'ghe.example.com:8443' }, watch],
+      ['watch without task', base, { ...watch, task: undefined }],
+    ] as const;
+
+    expect(
+      shapes.map(([name, st, w]) => {
+        const printed = scheduledTask(st, w);
+        return [
+          name,
+          isAutofixPrWatchGate(printed.gate),
+          autofixPrWatchGateSession(printed.gate),
+        ];
+      }),
+    ).toEqual([
+      ['default', true, base.sessionId],
+      ['host with port', true, base.sessionId],
+      ['watch without task', true, base.sessionId],
+    ]);
   });
 });

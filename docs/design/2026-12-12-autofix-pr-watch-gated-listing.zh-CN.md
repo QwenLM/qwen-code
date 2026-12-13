@@ -45,7 +45,7 @@ if (isBundledAutofixPr(skill)) {
 `hasAutofixPrWatch()` 在任一信号成立时为真：
 
 1. `hasConfirmedWatch(sessionId, config.getTargetDir())` —— 本会话通过自己的 `prepare`、**在它当前所处的目录下**确认过 watch，无论该 watch 的工作树根植于哪个目录。过期条目不仅在 `cleanup` / `prepare` 时清理，在 `status` 或 helper 拒绝（`not_prepared`、`watch_stopped`、`watched_elsewhere`）证明本会话不再拥有该 watch 时也会立即清除；已 `ended` 的 watch 即便仍列为本会话的也会被丢弃。把该信号限定到 `targetDir`，意味着 `/cd` 到另一个克隆后不再在那里提供该技能，而该 watch 自己的定时轮次仍可通过信号 2 触达。
-2. `config.isCronEnabled()` 且存在 gate 点名本会话的定时任务：`autofixPrWatchGateSession(job.gate) === sessionId`。匹配器整行锚定到 `packages/cli/src/commands/autofix-pr/schedule.ts` 打印的精确探测命令并捕获其 `--session` 值，并通过 CLI 契约测试把生产端与匹配端钉在一起。归属取自 gate 而非 `job.boundSessionId`：终端 watch 是 session-only、根本没有绑定，而 `/clear` 会保留 Config 及其调度任务，因此只有 gate 里的 session 才能阻止已离开会话的任务把技能提供给它的后继会话——同时也让共享项目任务文件的兄弟会话保持干净。绑定到本会话的 durable 任务在重启后存续，因此即使没有内存中的 watch，重新水合的轮次仍能找到技能。
+2. `config.isCronEnabled()` 且存在探测命令点名本会话、**并且能对上 helper 写入记录**的定时任务：`autofixPrWatchGate(job.gate)` 解析出 `{pr, session, task?}`，要求 `session === sessionId`，且 `hasRecordedWatchTask(...)`（本会话 `schedule` 的记录）或 `watchStateConfirmsTask(...)`（`prepare`/`schedule` 写入的状态文件）成立。匹配器整行锚定到 `packages/cli/src/commands/autofix-pr/schedule.ts` 打印的精确探测命令，并通过 CLI 契约测试把生产端与匹配端钉在一起（含带端口主机与无 `--task` 的历史形态）。**形状本身不是授权**：`cron_create` 的 gate 由模型提供，无 watch 的会话本可手写一条点名自己的探测命令来换取技能及其 `allowedTools`；任务 id 必须来自 helper 的记录，状态文件则让该 provenance 跨重启存续。归属取自 gate 而非 `job.boundSessionId`：终端 watch 是 session-only、根本没有绑定。绑定到本会话的 durable 任务在重启后存续，因此重新水合的轮次仍能找到技能。
 
 在 `SkillTool.validateToolParams()` 中：
 
@@ -58,7 +58,8 @@ if (isBundledAutofixPr(skill)) {
 - **用 watch 状态，而不是新的 frontmatter 标志。** 该条件是会话的属性，而非技能文件的属性，且 core 已持有两个信号。新增标志只会为单一消费者增加接口面。
 - **仅限 bundled 层级。** 名为 `autofix-pr` 的项目级或个人级技能会遮蔽内置技能，必须保持其自身行为；`isBundledAutofixPr()` 检查 `skill.level === 'bundled'`。
 - **用内存信号，而不是扫描 `.qwen/tmp`。** 在 daemon 之外 watch 根植于克隆的主工作树，在 daemon 之内根植于会话自身的 toplevel，因此以 `getProjectRoot()` 为键的扫描会漏掉「在链接工作树中运行的终端会话所拥有的 watch」。confirmed-watch 映射记录的是「从哪个目录确认的」，列表判定正是拿它与本会话当前的 `targetDir` 比较。
-- **归属取自 gate，而不是 `boundSessionId`。** `CronScheduler.list()` 会把共享项目文件里所有会话的 durable 任务暴露出来，而终端 watch 是 session-only、完全没有绑定。由于 `/clear` 保留 Config 及其任务，基于绑定的判定会把已离开会话的任务交给它的后继会话。探测命令总会打印属主的 `--session`，因此拿它与当前会话比较，可用一条规则同时覆盖 durable、session-only 与历史遗留的未绑定任务。把匹配器锚定到 `schedule.ts` 的精确格式，还能防止任意提到 `autofix-pr snapshot` 的调度命令解锁技能。
+- **授权取自 helper 写入的记录，形状只作筛选。** `cron_create` 的 gate 由模型提供，因此「长得像探测命令」绝不能等于授权：任务 id 必须对上 `schedule` 的记录，或 `prepare`/`schedule` 写入的状态文件（后者让 provenance 跨重启存续）。归属再取自 gate 而非 `boundSessionId`，因为终端 watch 是 session-only、完全没有绑定。把匹配器锚定到 `schedule.ts` 的精确格式，可防止任意提到 `autofix-pr snapshot` 的调度命令解锁技能。
+- **`/clear` 一并删除离开会话的 session-only watch 任务。** 后继会话被拒绝加载技能，「删除不属于本会话的任务」那一轮永远跑不到；任务若留着，探测命令会一直触发到过期。durable 任务不删——它们是项目级的，可能归属别的会话。
 - **按 `targetDir` 限定确认项，而不是加目录迁移钩子。** 所有失效路径读的都是当前克隆，因此会话级的确认项在 `/cd` 之后永远无法被清除。在列表判定里比较记录的目录即可闭合该问题，无需改动 `Config.relocateWorkingDirectory`，且该 watch 的定时轮次仍由 gate 信号服务。
 - **在缓存短路前实时读取校验。** `availableSkills` 只在 `SkillManager` 事件时刷新，确认和忘掉 watch 都不会触发事件。把实时闸门放在 `skillExists` 和 `commandExists` 之前，确保开启与关闭两个方向都立即生效，且内置斜杠命令不会绕过闸门。
 - **两条校验路径给出相同答复，并按沙箱 / cron 拆分提示。** 一轮可能运行在 pinned 技能快照下，也可能针对实时列表；两条路径共用同一辅助函数，沙箱开启时点名沙箱、cron 关闭时点名 cron，其余情况指向 `/autofix-pr`。
@@ -75,13 +76,13 @@ if (isBundledAutofixPr(skill)) {
 
 - **可发现性。** 在没有 watch 的会话中，用自然语言要求模型去 watch 某个 PR 不再能触达技能；拒绝消息会点名斜杠命令（或沙箱、或 cron）。这是为节省上下文而有意接受的取舍，已记录在 `docs/users/features/autofix-pr.md`。
 - **技能根本无法运行的会话。** `BundledSkillLoader` 在 cron 禁用时本就隐藏依赖 cron 的内置斜杠命令，并在 `tools.executionSandbox` 下拒绝技能命令，因此这些会话里的模型调用会收到点名真实阻塞因素的拒绝消息，而不是无条件广告该技能、或指向一个会话内改不了的设置。
-- **`/cd` 到另一个克隆之后**，已确认的 watch 不再在新目录提供该技能；它的定时轮次仍通过 gate 信号触达，切回原目录后又会重新提供。
+- **`/cd` 到另一个克隆之后**，本会话在原目录**确认**的 watch 不再提供该技能（切回原目录后恢复）；已经排过任务的 watch 仍保持可达——gate 信号有意不按目录隔离，否则 `/cd` 之后该 watch 自己的定时轮次会被拒绝加载它需要的技能。
 - **任务已过期但状态文件仍在的 watch** 在 resume 时不被提供，因此恢复的转录不会重新武装该技能的副作用。该状态下没有存活的 watch 需要服务；`/autofix-pr resume <n>` 会启动一个并重新应用它们。
 - 拒绝 resume 重新武装时的调试原因，对本技能仍写作 "its `paths:` activation has not fired"。这是一条本地调试日志，且既有措辞被一条针对 `paths:` 技能的测试断言；保持不变。
 
 ## 验证计划
 
-- `packages/core/src/skills/autofix-pr-listing.test.ts`（新增，16 条用例），在临时目录中针对真实 `Config` 实例：
+- `packages/core/src/skills/autofix-pr-listing.test.ts`（新增，17 条用例），在临时目录中针对真实 `Config` 实例：
   - 无 watch → 不在列表中且 `isSkillActive()` 为 false；
   - 确认后在列表且允许调用，随后不发 `SkillManager` 事件直接 `forgetConfirmedWatch` → 不在列表且被拒绝（覆盖 release 侧缓存穿透）；
   - 双会话隔离 → 内存 confirmed watch 仅对确认会话生效；
@@ -99,8 +100,11 @@ if (isBundledAutofixPr(skill)) {
   - 沙箱开启且 cron 关闭 → 两条校验路径都返回沙箱消息，而非 cron 消息。
 - `packages/core/src/tools/autofix-pr.test.ts`：验证 `status`（`thisSession: false`、已 `ended` 的 watch、不带 `pr` 的裸 `status` 空列表、`unreadable` 非空时保留）与全部失去所有权的拒绝码（`not_prepared`、`watch_stopped`、`watched_elsewhere` 清除；`pr_closed` 保留）。
 - `packages/cli/src/commands/autofix-pr/schedule.test.ts`：契约测试，把真实 `runSchedule` 的输出喂给 core 的 `isAutofixPrWatchGate()`。
-- 七臂变异见证，每臂都对着它要保护的那条用例运行并还原：去掉 gate-session 归属、去掉 `targetDir` 限定、去掉沙箱分支、去掉裸 `status` 清扫分支、去掉 `ended` 子句、缩小失去所有权拒绝码集合、删除 `hasAutofixPrWatch()` 的 cron 分支——每一臂都让各自点名的用例转红。
-- 相关套件全绿：10 个 core 测试文件与 2 个 CLI 测试文件；core 与 CLI 全量 `typecheck` 通过。
+- 装入一条形状正确但既无 `schedule` 记录也无状态文件的探测命令 → 不在列表且被拒绝；记录了另一个任务 id 也不放行，记录匹配才放行。
+- `/clear` → 离开会话的 session-only watch 任务从 `list()` 消失，无关任务保留。
+- `packages/cli/src/commands/autofix-pr/schedule.test.ts` 另以真实 `scheduledTask` 输出建表，覆盖生产端会打印的各形态（默认、带端口主机、无任务 id 的 watch），逐一喂给 core 匹配器。
+- 变异见证，每臂都对着它要保护的那条用例运行并还原：去掉 gate-session 归属、去掉 helper provenance 校验、去掉 `/clear` 任务清扫、去掉 `targetDir` 限定、去掉沙箱分支、去掉裸 `status` 清扫分支、去掉 `ended` 子句、缩小失去所有权拒绝码集合、把 `task_replaced` 加进该集合、收紧锚定正则的主机段或任务段、把实时闸门改为按层级而非按名字解析、删除 `hasAutofixPrWatch()` 的 cron 分支——每一臂都让各自点名的用例转红。
+- 相关套件全绿：11 个 core 测试文件（684 条）与 2 个 CLI 测试文件（50 条）；core 与 CLI 全量 `typecheck` 通过。
 - TUI 证据：两臂取自同一个临时项目、同一 110 列终端与同一主题，经 `integration-tests/terminal-capture` 驱动。`/context detail` 在基线树上报告 `Skills` 为 2.0k tokens、`autofix-pr` 行为 144 tokens；在本分支上为 1.9k tokens、该行 0。
 - 本地真实环境验证：在隔离 `HOME` 与临时 git 仓库中针对本地 CLI/daemon 进程验证无 watch 列表、真实 `commandExists` 拒绝、watch 启动确认、跨会话持久化水合与停止释放。
 
@@ -109,7 +113,8 @@ if (isBundledAutofixPr(skill)) {
 - 普通会话的 `<available_skills>` 不携带 `autofix-pr` 条目，即使同项目另一会话持有 durable watch 也不泄漏。
 - 持有 watch 的会话列表携带它，且重启后定时轮次仍能调用该技能。
 - 在启用 cron 的会话中，`/autofix-pr` 在每个会话中可用。
-- 无 watch 时的模型调用在两条校验路径上均被拒绝——即使 `BundledSkillLoader` 已注册 `/autofix-pr` 命令、即使之前的 watch 刚刚停止、即使 `/clear` 留下了 session-only 任务、以及即使 `/cd` 到了另一个克隆——给出斜杠命令提示，或在沙箱 / cron 才是阻塞因素时给出点名它们的消息。
+- 无 watch 时的模型调用在两条校验路径上均被拒绝——即使 `BundledSkillLoader` 已注册 `/autofix-pr` 命令、即使之前的 watch 刚刚停止、即使模型手写了一条形状正确的探测命令、以及即使 `/cd` 到了另一个克隆（就该会话在原目录确认的 watch 而言）——给出斜杠命令提示，或在沙箱 / cron 才是阻塞因素时给出点名它们的消息。
+- `/clear` 之后，离开会话的 session-only watch 任务不再出现在 `getCronScheduler().list()` 中，无关任务与 durable 任务保持不变。
 - 上述全部 core/CLI 单测、变异见证、类型检查、lint 与本地真实环境检查均通过。
 
 ## 待决问题

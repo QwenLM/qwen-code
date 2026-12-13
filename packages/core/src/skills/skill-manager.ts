@@ -60,9 +60,11 @@ import {
 } from '../hooks/types.js';
 import { hasInvalidCommandHookArgs } from '../hooks/hookRegistry.js';
 import {
-  autofixPrWatchGateSession,
+  autofixPrWatchGate,
   hasConfirmedWatch,
+  hasRecordedWatchTask,
   isBundledAutofixPr,
+  watchStateConfirmsTask,
 } from '../tools/autofix-pr-grants.js';
 
 const debugLogger = createDebugLogger('SKILL_MANAGER');
@@ -619,24 +621,36 @@ export class SkillManager {
 
   /**
    * Whether this session holds an `/autofix-pr` watch: one its own `prepare`
-   * confirmed from this directory, or a scheduled task whose gate names this
-   * session. The task outlives a restart, so a rehydrated round still finds
-   * the skill; the confirmed watch covers a start before its task exists, and
-   * one rooted outside this session's directory (a terminal session in a
-   * linked worktree watches from the clone's main worktree). Ownership is read
-   * from the gate rather than from `boundSessionId`: a session-only task has
-   * no binding, and `/clear` keeps this Config and its scheduler jobs, so the
-   * gate's session is what keeps a departed session's task from offering the
-   * skill to its successor — or to a sibling sharing the project task file.
+   * confirmed from this directory, or a scheduled task whose probe names this
+   * session AND matches a record the helper wrote. The task outlives a
+   * restart, so a rehydrated round still finds the skill; the confirmed watch
+   * covers a start before its task exists, and one rooted outside this
+   * session's directory (a terminal session in a linked worktree watches from
+   * the clone's main worktree).
+   *
+   * The probe's shape is not authorization on its own: `cron_create` takes the
+   * gate from the model, so a watch-free session could otherwise hand-write a
+   * probe naming itself and have the skill — with its `allowedTools` — offered
+   * without asking. The task id must therefore come from `schedule`'s own
+   * record, or from the state file `prepare`/`schedule` wrote, which is what
+   * survives a restart.
    */
   private hasAutofixPrWatch(): boolean {
     const sessionId = this.config.getSessionId();
-    if (hasConfirmedWatch(sessionId, this.config.getTargetDir())) return true;
+    const targetDir = this.config.getTargetDir();
+    if (hasConfirmedWatch(sessionId, targetDir)) return true;
     if (!this.config.isCronEnabled()) return false;
     return this.config
       .getCronScheduler()
       .list()
-      .some((job) => autofixPrWatchGateSession(job.gate) === sessionId);
+      .some((job) => {
+        const probe = autofixPrWatchGate(job.gate);
+        if (!probe || probe.session !== sessionId) return false;
+        return (
+          hasRecordedWatchTask(sessionId, probe.pr, probe.task) ||
+          watchStateConfirmsTask(targetDir, probe.pr, sessionId, probe.task)
+        );
+      });
   }
 
   /**
