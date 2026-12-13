@@ -349,10 +349,10 @@ describe('plain sent sub-session launches', () => {
     launcher.stop();
   });
 
-  it('keeps every result a parked wait still needs across another launch', async () => {
-    // 18 held `/send` rows + a completed A + a running B fill the list. A
-    // later launch's started() trims without `keep`, so only pinning the
-    // parked wait's own ids keeps A readable until B settles.
+  // 18 held `/send` rows + a completed A + a running B fill the list to the
+  // cap. A later launch's started() trims without `keep`, so A is the only
+  // row it can evict.
+  async function fillListToCap() {
     const opts: {
       blockAfterEvents: boolean;
       events: (pid: string) => Array<ReturnType<typeof chunk>>;
@@ -393,6 +393,11 @@ describe('plain sent sub-session launches', () => {
       completion: 'sent',
       callerSessionId,
     });
+    return { launcher, callerSessionId, a, b, signal };
+  }
+
+  it('keeps every result a parked wait still needs across another launch', async () => {
+    const { launcher, callerSessionId, a, b, signal } = await fillListToCap();
     const parked = new AbortController();
     const waiting = launcher.queryOutgoing(
       {
@@ -421,6 +426,63 @@ describe('plain sent sub-session launches', () => {
     parked.abort();
     await expect(waiting).rejects.toBeDefined();
     await launcher.launchForPerson({ prompt: 'another', callerSessionId });
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toEqual({
+      tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+      timedOut: false,
+    });
+    launcher.stop();
+  });
+
+  it('keeps a row pinned while another concurrent wait still needs it', async () => {
+    const { launcher, callerSessionId, a, b, signal } = await fillListToCap();
+    const info = {
+      callerSessionId,
+      taskIds: [a.sessionId, b.sessionId],
+      timeoutMs: 30000,
+    };
+    const first = new AbortController();
+    const second = new AbortController();
+    const waiting1 = launcher.queryOutgoing(info, first.signal);
+    const waiting2 = launcher.queryOutgoing(info, second.signal);
+    await launcher.launchForPerson({ prompt: 'one more', callerSessionId });
+    first.abort();
+    await expect(waiting1).rejects.toBeDefined();
+    // One wait released its reference; the other still holds it, so this trim
+    // must not evict A. The caller's active-launch cap allows two extra
+    // launches on top of the full list, which is exactly what this needs.
+    await launcher.launchForPerson({ prompt: 'another', callerSessionId });
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: a.sessionId, status: 'completed', result: 'answer-A' }],
+    });
+    second.abort();
+    await expect(waiting2).rejects.toBeDefined();
+    launcher.stop();
+  });
+
+  it('releases the pin when a parked wait times out', async () => {
+    const { launcher, callerSessionId, a, b, signal } = await fillListToCap();
+    // B never settles, so the wait ends on its timer rather than a change.
+    await expect(
+      launcher.queryOutgoing(
+        {
+          callerSessionId,
+          taskIds: [a.sessionId, b.sessionId],
+          timeoutMs: 20,
+        },
+        signal,
+      ),
+    ).resolves.toMatchObject({ timedOut: true });
+    await launcher.launchForPerson({ prompt: 'one more', callerSessionId });
     await expect(
       launcher.queryOutgoing(
         { callerSessionId, taskIds: [a.sessionId], timeoutMs: 0 },

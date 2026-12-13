@@ -29,48 +29,79 @@ interface WaitParams {
 }
 
 /**
- * Total room for result text in one wait's `llmContent`. The daemon caps each
- * cached result at 8000 UTF-16 units and a wait may name 20 tasks, so the raw
- * payload can reach ~160k — past the scheduler's truncation threshold, which
- * would replace the JSON with an envelope the model cannot parse. This tool
- * therefore manages its own size and shares this budget across the tasks that
- * actually carry a result, marking any it had to shorten. The budget leaves
- * room for the per-task metadata the daemon adds (~9k for 20 tasks), so the
- * whole body stays under the scheduler's threshold as well.
+ * Room for one wait's serialized JSON body, under the scheduler's default
+ * 25,000-unit truncation threshold. The daemon caps each cached result at 8000
+ * UTF-16 units and a wait may name 20 tasks, so the raw payload can reach
+ * ~160k — past that threshold, where the gate would replace the JSON with an
+ * envelope the model cannot parse. This tool therefore sizes its own body: it
+ * measures the metadata the daemon adds, then shares what is left across the
+ * results, shortest first, so a long result keeps the room the short ones do
+ * not need. Sizes are measured in the form JSON emits them, where escaping
+ * expands quotes and control characters, and a shortened result is marked
+ * `resultTruncated`. Metadata is not bounded here: if it alone fills the
+ * budget, the results are cut to empty strings.
  */
-const WAIT_RESULT_BUDGET_CHARS = 14_000;
+const WAIT_BODY_BUDGET_CHARS = 24_000;
 
-/** Shorten `text` to `limit` UTF-16 units without splitting a surrogate pair. */
-function clampResult(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  const end =
-    limit > 0 &&
-    text.charCodeAt(limit - 1) >= 0xd800 &&
-    text.charCodeAt(limit - 1) <= 0xdbff
-      ? limit - 1
-      : limit;
-  return text.slice(0, Math.max(0, end));
+/** `,"resultTruncated":true`, reserved for every result that may be cut. */
+const TRUNCATION_MARKER_CHARS = ',"resultTruncated":true'.length;
+
+/** Length of `text` as JSON emits it, without the surrounding quotes. */
+function jsonTextLength(text: string): number {
+  return JSON.stringify(text).length - 2;
 }
 
-/** Bound a wait's result text so its JSON stays parseable and under budget. */
+/** Shorten `text` until its JSON form fits `limit`, keeping pairs whole. */
+function clampResult(text: string, limit: number): string {
+  let end = Math.min(text.length, limit);
+  let emitted = jsonTextLength(text.slice(0, end));
+  while (end > 0 && emitted > limit) {
+    end = Math.floor((end * limit) / emitted);
+    emitted = jsonTextLength(text.slice(0, end));
+  }
+  // The cut can land inside a surrogate pair; drop its leading half.
+  const last = end > 0 ? text.charCodeAt(end - 1) : 0;
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+/** Bound a wait's body so its JSON stays parseable and inside the budget. */
 function boundWaitResults(
   snapshot: Record<string, unknown>,
 ): Record<string, unknown> {
   const tasks = Array.isArray(snapshot['tasks']) ? snapshot['tasks'] : [];
-  const withResult = tasks.filter(
-    (task) => typeof (task as Record<string, unknown>)?.['result'] === 'string',
-  ) as Array<Record<string, unknown>>;
-  if (!withResult.length) return snapshot;
-  const share = Math.floor(WAIT_RESULT_BUDGET_CHARS / withResult.length);
+  const carried = tasks
+    .map((task, index) => ({ index, entry: task as Record<string, unknown> }))
+    .filter(({ entry }) => typeof entry?.['result'] === 'string');
+  if (!carried.length) return snapshot;
+  const sized = carried
+    .map(({ index, entry }) => ({
+      index,
+      length: jsonTextLength(entry['result'] as string),
+    }))
+    .sort((a, b) => a.length - b.length);
+  const overhead =
+    JSON.stringify(snapshot).length -
+    sized.reduce((total, { length }) => total + length, 0) +
+    sized.length * TRUNCATION_MARKER_CHARS;
+  let room = Math.max(0, WAIT_BODY_BUDGET_CHARS - overhead);
+  const limits = new Map<number, number>();
+  sized.forEach(({ index, length }, position) => {
+    const keep = Math.min(length, Math.floor(room / (sized.length - position)));
+    limits.set(index, keep);
+    room -= keep;
+  });
   let changed = false;
-  const bounded = tasks.map((task) => {
+  const bounded = tasks.map((task, index) => {
+    const limit = limits.get(index);
+    if (limit === undefined) return task;
     const entry = task as Record<string, unknown>;
-    const result = entry?.['result'];
-    if (typeof result !== 'string' || result.length <= share) return task;
+    const result = entry['result'] as string;
+    if (jsonTextLength(result) <= limit) return task;
     changed = true;
     return {
       ...entry,
-      result: clampResult(result, share),
+      result: clampResult(result, limit),
       resultTruncated: true,
     };
   });
@@ -80,8 +111,8 @@ function boundWaitResults(
 /**
  * A wait can name 20 tasks whose cached results are each capped at 8000 UTF-16
  * units, so its payload is far too large for the UI display path. The model
- * gets the whole snapshot as JSON with result text bounded by
- * {@link WAIT_RESULT_BUDGET_CHARS}; the display keeps one line per task.
+ * gets the whole snapshot as JSON, its body bounded by
+ * {@link WAIT_BODY_BUDGET_CHARS}; the display keeps one line per task.
  */
 function summarizeSnapshot(snapshot: Record<string, unknown>): string {
   const tasks = Array.isArray(snapshot['tasks']) ? snapshot['tasks'] : [];

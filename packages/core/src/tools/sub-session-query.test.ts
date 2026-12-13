@@ -30,8 +30,10 @@ describe('sub-session queries', () => {
     const res = await list.build({}).execute(signal);
     expect(query).toHaveBeenCalledWith({}, signal);
     expect(res.llmContent).toBe('{"tasks":[{"taskId":"a"}]}');
-    // A list is bounded metadata, so its display keeps every field.
+    // A list is bounded metadata, so its display keeps every field and the
+    // scheduler's gate still owns its size.
     expect(res.returnDisplay).toBe(res.llmContent);
+    expect(res.outputBudgetApplied).toBeUndefined();
   });
 
   it('forwards wait defaults, snapshot mode and cancellation signal', async () => {
@@ -126,7 +128,6 @@ describe('sub-session queries', () => {
     // The generic gate stands down only for a marked body.
     expect(res.outputBudgetApplied).toBe(true);
     const text = String(res.llmContent);
-    expect(text.length).toBeLessThan(25_000);
     const parsed = JSON.parse(text) as {
       tasks: Array<{
         result: string;
@@ -136,8 +137,108 @@ describe('sub-session queries', () => {
     };
     expect(parsed.tasks).toHaveLength(20);
     expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
-    expect(parsed.tasks.every((t) => t.result.length <= 700)).toBe(true);
+    expect(parsed.tasks.every((t) => t.result.length > 0)).toBe(true);
+    // Inside the tool's own budget, and so under the scheduler's 25,000 default.
+    expect(text.length).toBeLessThanOrEqual(24_000);
     expect(parsed.tasks[0]?.workspaceCwd).toBe(tasks[0].workspaceCwd);
+  });
+
+  it('gives a long result the room the short ones do not need', async () => {
+    const long = 'y'.repeat(8000);
+    const tasks = [
+      ...Array.from({ length: 19 }, (_, i) => ({
+        taskId: `short-${i}`,
+        status: 'completed',
+        result: 'ok',
+      })),
+      { taskId: 'long', status: 'completed', result: long },
+    ];
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => ({ timedOut: false, tasks }))),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    const parsed = JSON.parse(String(res.llmContent)) as {
+      tasks: Array<{ result: string; resultTruncated?: boolean }>;
+    };
+    expect(parsed.tasks[19]?.result).toBe(long);
+    expect(parsed.tasks[19]?.resultTruncated).toBeUndefined();
+    expect(parsed.tasks.slice(0, 19).every((t) => t.result === 'ok')).toBe(
+      true,
+    );
+  });
+
+  it('sizes results in the form JSON emits them, not their raw length', async () => {
+    // Escaping expands a quote or backslash 2x and a control character 6x, so
+    // a raw-length budget alone lets the body past the threshold.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `escaped-${i}`,
+      status: 'completed',
+      result: '"\\\u0001'.repeat(2667),
+    }));
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => ({ timedOut: false, tasks }))),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    const text = String(res.llmContent);
+    expect(text.length).toBeLessThanOrEqual(24_000);
+    const parsed = JSON.parse(text) as {
+      tasks: Array<{ result: string; resultTruncated?: boolean }>;
+    };
+    expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
+    expect(parsed.tasks.every((t) => t.result.length > 0)).toBe(true);
+  });
+
+  it('empties the results when metadata alone fills the budget', async () => {
+    // The documented residual: metadata is the daemon's to bound, so the body
+    // can still exceed the budget — but no result text is added to it.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `deep-${i}`,
+      status: 'completed',
+      workspaceCwd: `/w/${'p'.repeat(2000)}`,
+      result: 'x'.repeat(8000),
+    }));
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => ({ timedOut: false, tasks }))),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    const parsed = JSON.parse(String(res.llmContent)) as {
+      tasks: Array<{ result: string; resultTruncated?: boolean }>;
+    };
+    expect(parsed.tasks.every((t) => t.result === '')).toBe(true);
+    expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
+  });
+
+  it('never ends a cut result on half a surrogate pair', async () => {
+    // A control-character prefix shifts the pairs off the even offsets, so a
+    // cut that fits the escaped budget can still end on the leading half of a
+    // pair. The lengths differ so the water-filled shares do too.
+    const tasks = Array.from({ length: 20 }, (_, i) => ({
+      taskId: `0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1${String(i).padStart(2, '0')}`,
+      sessionId: `0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1${String(i).padStart(2, '0')}`,
+      workspaceCwd: `/Users/dev/work/monorepo/packages/sub-project-${i}/src`,
+      label: `investigate failure ${i} in the parser pipeline`,
+      status: 'completed',
+      startTime: 1_797_000_000_000,
+      endTime: 1_797_000_060_000,
+      waitingForInput: false,
+      result: '\u0001'.repeat(3) + '😀'.repeat(4000 - i),
+    }));
+    const res = await new WaitSubSessionsTool(
+      config(vi.fn(async () => ({ timedOut: false, tasks }))),
+    )
+      .build({ taskIds: tasks.map((t) => t.taskId) })
+      .execute(signal);
+    const parsed = JSON.parse(String(res.llmContent)) as {
+      tasks: Array<{ result: string; resultTruncated?: boolean }>;
+    };
+    const loneSurrogate =
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    expect(parsed.tasks.every((t) => t.resultTruncated === true)).toBe(true);
+    expect(parsed.tasks.every((t) => !loneSurrogate.test(t.result))).toBe(true);
+    expect(parsed.tasks.every((t) => t.result.endsWith('😀'))).toBe(true);
   });
 
   it('leaves a small wait result untouched', async () => {
