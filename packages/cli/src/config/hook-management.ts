@@ -370,6 +370,16 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
         // a truthy non-string matcher (e.g. ['Bash'] or []) interpolates the same
         // way the runtime's disable key does, instead of being pre-folded to '*'.
         const matcher = definition['matcher'] as string | undefined;
+        // The display/JSON matcher must always be a string (sanitizeText calls
+        // .replace on it); a truthy non-string raw matcher is stringified here
+        // while the key above keeps core's single `matcher || '*'` coercion.
+        const rawMatcher = definition['matcher'];
+        const displayMatcher =
+          typeof rawMatcher === 'string'
+            ? rawMatcher || '*'
+            : rawMatcher
+              ? String(rawMatcher) || '*'
+              : '*';
         (definition['hooks'] as unknown[]).forEach((raw, hookIndex) => {
           const config = asSettingsHookConfig(raw);
           if (!config) return;
@@ -440,7 +450,7 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
                   })
                 : undefined,
             eventName: event,
-            matcher: matcher || '*',
+            matcher: displayMatcher,
             source,
             scope,
             config,

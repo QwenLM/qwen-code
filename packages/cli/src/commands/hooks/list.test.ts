@@ -253,6 +253,25 @@ describe('qwen hooks list', () => {
     expect(state.out).toEqual(['No broken or warning hooks found.']);
   });
 
+  it('does not crash on truthy non-string matchers and keeps JSON matcher a string', () => {
+    fixture.writeUser({
+      hooks: {
+        PreToolUse: [
+          { matcher: ['Bash'], hooks: [commandHook('echo a')] },
+          { matcher: [], hooks: [commandHook('echo b')] },
+          { matcher: 123, hooks: [commandHook('echo c')] },
+        ],
+      },
+    });
+    expect(() => handleList({})).not.toThrow();
+    state.out = [];
+    handleList({ json: true });
+    for (const line of state.out) {
+      const row = JSON.parse(line) as { matcher: unknown };
+      expect(typeof row.matcher).toBe('string');
+    }
+  });
+
   it('still prints the untrusted footnote for an empty --broken result', () => {
     state.workspaceTrusted = false;
     fixture.writeUser({});
