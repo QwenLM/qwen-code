@@ -298,8 +298,9 @@ export function useBranchCommand(
         uiSwapped = true;
         // Past the commit point: a failed switch rolls back before here,
         // so the session it returns to keeps its watch tasks.
-        // A resume onto the session already current is not a transition:
-        // its watch is still its own, so there is nothing to drop.
+        // Mirrors `Config.startNewSession`'s `isSessionTransition`: a branch
+        // always mints a fresh id, so this holds, and the guard keeps the
+        // four switch sites reading alike.
         if (oldSessionId !== newSessionId) {
           config.dropSessionWatchTasks(oldSessionId);
         }

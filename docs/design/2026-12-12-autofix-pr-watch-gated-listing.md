@@ -318,9 +318,11 @@ false`, an `ended` watch, a bare `status` with no `pr` over an empty list,
 - `packages/cli/src/ui/commands/clearCommand.test.ts`: `/clear` calls
   `dropSessionWatchTasks` with the departing session id, once, before
   `startNewSession` — the wiring that keeps the drop off the rotation path.
-- `packages/cli/src/ui/opentui/session-switch.test.ts`: a committed resume
-  drops the departing session's watch tasks; a resume whose client
-  initialization fails rolls back to it and drops nothing.
+- `packages/cli/src/ui/opentui/session-switch.test.ts`, five legs: a
+  committed resume and a committed branch each drop the departing
+  session's watch tasks; a resume and a branch whose client initialization
+  fails roll back to it and drop nothing; and a resume onto the session
+  already current keeps its own tasks, since that is not a transition.
 - Mutation witnesses, each run against the test it is meant to protect and
   restored: dropping gate-session ownership, dropping the helper-provenance
   check, dropping the `/clear` job sweep, dropping `targetDir` scoping, dropping
