@@ -8791,6 +8791,7 @@ export function WebShellSidebar({
     primaryNavEntries.push({
       key: 'prWatches',
       label: prWatchesLabel,
+      displayLabel: phoneNav ? t('sidebar.prWatches') : undefined,
       active: activePage === 'prWatches',
       icon: <GitPullRequestIcon size={16} strokeWidth={1.2} />,
       iconOverlay:

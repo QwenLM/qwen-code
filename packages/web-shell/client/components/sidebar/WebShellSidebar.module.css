@@ -539,7 +539,7 @@
 .navigationSheet .navigationGroup .footerButton {
   flex: 1 0 max-content;
   width: auto;
-  min-width: min(100%, max(156px, 50% - 4px));
+  min-width: calc(50% - 4px);
   max-width: 100%;
 }
 
