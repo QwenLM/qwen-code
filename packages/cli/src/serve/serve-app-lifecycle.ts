@@ -5,6 +5,7 @@
  */
 
 import type { Server } from 'node:http';
+import type { Duplex } from 'node:stream';
 import type { Application } from 'express';
 import { conversationRuntimeUnavailableError } from './conversations/conversation-runtime-errors.js';
 
@@ -19,6 +20,7 @@ export interface ServeAppLifecycleBindingOptions {
 
 export interface ServeAppLifecycle {
   bindServer(server: Server, options?: ServeAppLifecycleBindingOptions): void;
+  bindListenerless(options?: ServeAppLifecycleBindingOptions): void;
   close(options?: { timeoutMs?: number }): Promise<void>;
 }
 
@@ -44,6 +46,7 @@ function deferred(): {
 export class ServeAppLifecycleController implements ServeAppLifecycle {
   private readonly admission = deferred();
   private server?: Server;
+  private bound = false;
   private startupReady = true;
   private listenerReady = false;
   private listenerClosed = false;
@@ -51,6 +54,11 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
   private closePending?: Promise<void>;
   private appDrain?: () => Promise<void>;
   private readonly additionalAppDrains: Array<() => Promise<void>> = [];
+  // closeAllConnections() does not reach sockets detached by an upgrade, so
+  // the shutdown force timer destroys whatever is still tracked here. Track
+  // from 'connection', not 'upgrade': any 'upgrade' listener suppresses
+  // Node's no-listener fall-through to the request handler (hidden 404).
+  private readonly openSockets = new Set<Duplex>();
   private hostDrain?: () => Promise<void>;
   private bootStarter?: () => Promise<void> | void;
   private bootPending?: Promise<void>;
@@ -60,19 +68,30 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     server: Server,
     options: ServeAppLifecycleBindingOptions = {},
   ): void {
-    if (this.server || server.listening || this.bootStarted || this.sealed) {
+    if (
+      this.bound ||
+      this.server ||
+      server.listening ||
+      this.bootStarted ||
+      this.sealed
+    ) {
       throw new Error(
         'Serve app lifecycle must bind one server before its first listen.',
       );
     }
+    this.bound = true;
     this.server = server;
     this.hostDrain = options.drainHost;
     this.startupReady = options.startupReady === undefined;
+    server.on('connection', (socket) => {
+      this.openSockets.add(socket);
+      socket.once('close', () => this.openSockets.delete(socket));
+    });
     server.once('listening', () => {
       this.listenerReady = true;
       if (this.sealed) {
         server.close();
-        server.closeAllConnections();
+        this.forceCloseConnections(server);
         return;
       }
       this.openAdmissionIfReady();
@@ -101,6 +120,31 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     }
   }
 
+  bindListenerless(options: ServeAppLifecycleBindingOptions = {}): void {
+    if (this.bound || this.server || this.bootStarted || this.sealed) {
+      throw new Error(
+        'Serve app lifecycle must bind once before startup completes.',
+      );
+    }
+    this.bound = true;
+    this.listenerReady = true;
+    this.hostDrain = options.drainHost;
+    this.startupReady = options.startupReady === undefined;
+    if (options.startupReady) {
+      void options.startupReady.then(
+        () => {
+          this.startupReady = true;
+          this.openAdmissionIfReady();
+        },
+        (error: unknown) => {
+          this.seal(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    } else {
+      this.openAdmissionIfReady();
+    }
+  }
+
   close(options: { timeoutMs?: number } = {}): Promise<void> {
     if (this.closePending) return this.closePending;
     const pending = this.closeOnce(options);
@@ -125,7 +169,7 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
   }
 
   async awaitBootAdmission(): Promise<void> {
-    if (!this.server || this.sealed) {
+    if (!this.bound || this.sealed) {
       throw conversationRuntimeUnavailableError();
     }
     try {
@@ -151,6 +195,22 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     return this.bootStarted;
   }
 
+  isListenerClosed(): boolean {
+    return this.sealed && this.listenerIsGone();
+  }
+
+  /**
+   * Shared with `closeListener()`'s early return: the update restart forgives a
+   * failed `close()` on this predicate, so the two must not drift apart.
+   */
+  private listenerIsGone(): boolean {
+    return (
+      !this.server ||
+      this.listenerClosed ||
+      (!this.listenerReady && !this.server.listening)
+    );
+  }
+
   sealBoot(): void {
     this.seal();
   }
@@ -158,7 +218,7 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
   private openAdmissionIfReady(): void {
     if (
       this.sealed ||
-      !this.server ||
+      !this.bound ||
       !this.listenerReady ||
       !this.startupReady
     ) {
@@ -232,15 +292,19 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     }
   }
 
+  private forceCloseConnections(server: Server): void {
+    server.closeAllConnections();
+    for (const socket of this.openSockets) socket.destroy();
+    this.openSockets.clear();
+  }
+
   private closeListener(timeoutMs: number): Promise<void> {
-    if (
-      !this.server ||
-      this.listenerClosed ||
-      (!this.listenerReady && !this.server.listening)
-    ) {
+    const server = this.server;
+    // The local binding keeps `server` narrowed below; the predicate itself is
+    // shared with isListenerClosed() so the two cannot drift.
+    if (!server || this.listenerIsGone()) {
       return Promise.resolve();
     }
-    const server = this.server;
     if (!server.listening) {
       return this.waitForClosingListener(server, timeoutMs);
     }
@@ -248,7 +312,7 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
       let secondaryTimer: NodeJS.Timeout | undefined;
       const forceTimer = setTimeout(
         () => {
-          server.closeAllConnections();
+          this.forceCloseConnections(server);
           secondaryTimer = setTimeout(() => {
             reject(new Error('The serve listener did not confirm shutdown.'));
           }, SECONDARY_CLOSE_TIMEOUT_MS);
@@ -284,7 +348,7 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
       };
       const forceTimer = setTimeout(
         () => {
-          server.closeAllConnections();
+          this.forceCloseConnections(server);
           secondaryTimer = setTimeout(() => {
             server.off('close', onClose);
             reject(new Error('The serve listener did not confirm shutdown.'));

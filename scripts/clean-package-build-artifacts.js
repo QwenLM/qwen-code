@@ -13,6 +13,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = join(__dirname, '..');
 const RMRF_OPTIONS = { recursive: true, force: true };
 const CLI_BUILD_PACKAGE_PATHS = [
+  'packages/network-policy',
   'packages/core',
   'packages/web-templates',
   'packages/channels/base',
@@ -23,12 +24,16 @@ const CLI_BUILD_PACKAGE_PATHS = [
   'packages/channels/email',
   'packages/channels/wecom',
   'packages/channels/feishu',
+  'packages/channels/generic-webhook',
   'packages/channels/qqbot',
   'packages/channels/github',
+  'packages/channels/msteams',
   'packages/channels/plugin-example',
   'packages/audio-capture',
   'packages/acp-bridge',
   'packages/sdk-typescript',
+  'packages/serve',
+  'packages/settings',
   'packages/cli',
 ];
 

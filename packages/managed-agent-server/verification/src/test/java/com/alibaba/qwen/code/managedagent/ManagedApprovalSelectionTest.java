@@ -10,9 +10,9 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,8 +55,8 @@ class ManagedApprovalSelectionTest {
     @Autowired private @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc;
     @Autowired private ObjectMapper json;
     @Autowired private MockMvc mvc;
-    @Autowired private ManagedWorkspaceRegistry registry;
-    @Autowired private ManagedAgentDefinitionStore definitions;
+    @Autowired private JdbcManagedWorkspaceRegistry registry;
+    @Autowired private JdbcManagedAgentDefinitionStore definitions;
     @Qualifier("managedAgentTransactionManager")
     @Autowired private PlatformTransactionManager manager;
 
@@ -246,6 +246,7 @@ class ManagedApprovalSelectionTest {
                 mvc.perform(
                                 post(BASE + "/sessions/create")
                                         .header(TenantContextFilter.HEADER, tenant)
+                                        .principal(actor(tenant))
                                         .contentType(MediaType.APPLICATION_JSON)
                                         .content(
                                                 "{\"agentId\":\"qwen-code\",\"idempotencyKey\":\"legacy\"}"))
@@ -257,6 +258,7 @@ class ManagedApprovalSelectionTest {
         mvc.perform(
                         post(BASE + "/sessions/get")
                                 .header(TenantContextFilter.HEADER, tenant)
+                                .principal(actor(tenant))
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"sessionId\":\"" + legacyId + "\"}"))
                 .andExpect(status().isOk())
@@ -282,7 +284,7 @@ class ManagedApprovalSelectionTest {
     }
 
     private String workspace() {
-        String tenant = "approval-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         jdbc.update(
                 "INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
                     + " storage_id, display_name, config_ref, policy_ref, state) VALUES (?, 'ws',"

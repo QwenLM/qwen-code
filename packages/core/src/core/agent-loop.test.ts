@@ -14,15 +14,23 @@ import { ExecTool } from '../tools/exec.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { Kind } from '../tools/tools.js';
 import {
+  getRuntimeContentGenerator,
+  type RuntimeContentGeneratorView,
+} from '../agents/runtime/agent-context.js';
+import {
   createSchedulerExecutor,
   runAgentLoop,
+  runModelRound,
   runToolBatch,
+  turnModelRound,
   type AgentLoopDuplicateState,
   type AgentLoopHost,
   type AgentLoopSettledCall,
   type AgentLoopToolExecutor,
   type AgentLoopToolResult,
+  type ModelRoundSource,
 } from './agent-loop.js';
+import type { LlmChat } from './llm-chat.js';
 import { SendMessageType } from './client.js';
 import { PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE } from './plan-mode-entry-policy.js';
 import type { LlmClient, SendMessageOptions } from './client.js';
@@ -35,7 +43,7 @@ import {
   type ServerLlmStreamEvent,
   type ToolCallRequestInfo,
   type ToolCallResponseInfo,
-  type Turn,
+  Turn,
 } from './turn.js';
 
 function toolRequest(
@@ -674,6 +682,52 @@ describe('runAgentLoop', () => {
     expect((await stops(false)).reason).toBe('completed');
   });
 
+  it('stops on a hook stop with the first reason, on every surface', async () => {
+    const respond = (r: ToolCallRequestInfo) =>
+      r.callId === 'c1'
+        ? okResponse(r)
+        : okResponse(r, { hookStopReason: `stop ${r.callId}` });
+    const { client, sends } = fakeClient([
+      [
+        requestEvent(toolRequest('c1')),
+        requestEvent(toolRequest('c2')),
+        requestEvent(toolRequest('c3')),
+      ],
+      [content],
+    ]);
+
+    const result = await runAgentLoop({
+      client,
+      config: fakeConfig().config,
+      signal: new AbortController().signal,
+      first: first(),
+      executor: fakeExecutor(respond).executor,
+      host: { endsOnTerminateTurn: () => false },
+    });
+
+    expect(result.reason).toBe('hook_stopped');
+    expect(result.hookStopReason).toBe('stop c2');
+    expect(ids(result.parts)).toEqual(['c1', 'c2', 'c3']);
+    expect(sends).toHaveLength(1);
+  });
+
+  it('lets a Goal tool that ends the turn win over a hook stop', async () => {
+    const respond = (r: ToolCallRequestInfo) =>
+      okResponse(r, { terminateTurn: true, hookStopReason: 'stop' });
+    const { client } = fakeClient([[requestEvent(toolRequest('c1'))]]);
+
+    const result = await runAgentLoop({
+      client,
+      config: fakeConfig().config,
+      signal: new AbortController().signal,
+      first: first(),
+      executor: fakeExecutor(respond).executor,
+    });
+
+    expect(result.reason).toBe('tool_ended_turn');
+    expect(result.hookStopReason).toBe('stop');
+  });
+
   it('ends after the batch when a result callback asks', async () => {
     const { client, sends } = fakeClient([[requestEvent(toolRequest('c1'))]]);
     const { config, recordToolResult } = fakeConfig();
@@ -843,6 +897,82 @@ describe('runToolBatch', () => {
     expect(recordToolResult).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps only the calls a cancelled batch started for a surface that asks', async () => {
+    const controller = new AbortController();
+    const { client } = fakeClient([]);
+    const { config, recordToolResult } = fakeConfig();
+    const onToolResult = vi.fn();
+
+    const result = await runToolBatch([toolRequest('c1'), toolRequest('c2')], {
+      config,
+      client,
+      signal: controller.signal,
+      duplicates: duplicates(),
+      host: {
+        beforeToolLaunch: () => !controller.signal.aborted,
+        onToolResult,
+      },
+      executor: fakeExecutor((request) => {
+        controller.abort();
+        return okResponse(request);
+      }).executor,
+      keepCancelledResults: 'launched',
+    });
+
+    expect(result.stop).toBe('cancelled');
+    expect(ids(result.parts)).toEqual(['c1']);
+    expect(recordToolResult).toHaveBeenCalledTimes(1);
+    expect(onToolResult).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not keep replay or duplicate results from a cancelled batch in launched mode', async () => {
+    const controller = new AbortController();
+    const { client } = fakeClient([]);
+    const { config, recordToolResult } = fakeConfig();
+    const state = duplicates();
+    const onToolResult = vi.fn<NonNullable<AgentLoopHost['onToolResult']>>();
+    const launched = toolRequest('c1');
+    const replay = {
+      ...toolRequest('previous__qwen_dup_2'),
+      providerCallId: 'previous',
+    };
+    recordHandledToolCall(
+      state.handled,
+      replay.providerCallId,
+      getCachedToolCallFingerprint(replay, replay.name, replay.args),
+    );
+    const { executor, batches } = fakeExecutor((request) => {
+      controller.abort();
+      return okResponse(request);
+    });
+
+    const result = await runToolBatch([replay, launched, toolRequest('c1')], {
+      config,
+      client,
+      signal: controller.signal,
+      duplicates: state,
+      host: {
+        beforeToolLaunch: () => !controller.signal.aborted,
+        onToolResult,
+      },
+      executor,
+      keepCancelledResults: 'launched',
+    });
+
+    expect(batches).toEqual([[launched]]);
+    expect(result.stop).toBe('cancelled');
+    expect(ids(result.parts)).toEqual(['c1']);
+    expect(result.responses?.map(({ callId }) => callId)).toEqual(['c1']);
+    expect(recordToolResult.mock.calls.map(([, data]) => data.callId)).toEqual([
+      'c1',
+    ]);
+    expect(onToolResult.mock.calls.map(([outcome]) => outcome.origin)).toEqual([
+      'replayed',
+      'executed',
+    ]);
+    expect(state.responded).toEqual(new Set(['previous']));
+  });
+
   it('runs one batch with the scheduler executor a surface passes', async () => {
     const { client } = fakeClient([]);
     const { config } = fakeConfig();
@@ -961,4 +1091,334 @@ describe('createSchedulerExecutor', () => {
     );
     expect(outputs).toContainEqual(['exec-1', 'probing']);
   }, 20_000);
+
+  /** Called without `url`, it fails validation the same way every time. */
+  const fetchProbe = () =>
+    new MockTool({
+      name: 'fetch_probe',
+      kind: Kind.Read,
+      params: {
+        type: 'object',
+        properties: { url: { type: 'string' } },
+        required: ['url'],
+        additionalProperties: false,
+      },
+      execute: async () => ({ llmContent: 'ok', returnDisplay: 'ok' }),
+    });
+
+  it('counts a repeated validation failure across batches', async () => {
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.YOLO,
+      chatRecording: false,
+      targetDir: '/tmp',
+      cwd: '/tmp',
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    registry.registerTool(fetchProbe());
+    const executor = createSchedulerExecutor(config);
+    const flagged: boolean[] = [];
+
+    for (const callId of ['retry-1', 'retry-2', 'retry-3']) {
+      const [completed] = await executor.run(
+        [toolRequest(callId, 'fetch_probe')],
+        new AbortController().signal,
+        { beforeLaunch: () => true, output: () => {} },
+      );
+      flagged.push(
+        completed.response.error?.message.includes('RETRY LOOP DETECTED') ??
+          false,
+      );
+    }
+
+    expect(flagged).toEqual([false, false, true]);
+  });
+
+  it('starts the count again after a batch without the failing tool', async () => {
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.YOLO,
+      chatRecording: false,
+      targetDir: '/tmp',
+      cwd: '/tmp',
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    registry.registerTool(fetchProbe());
+    registry.registerTool(
+      new MockTool({
+        name: 'read_probe',
+        kind: Kind.Read,
+        params: { type: 'object', additionalProperties: false },
+        execute: async () => ({ llmContent: 'read', returnDisplay: 'read' }),
+      }),
+    );
+    const executor = createSchedulerExecutor(config);
+    const flagged: boolean[] = [];
+
+    for (const name of [
+      'fetch_probe',
+      'read_probe',
+      'fetch_probe',
+      'fetch_probe',
+      'fetch_probe',
+    ]) {
+      const [completed] = await executor.run(
+        [toolRequest(`${name}-${flagged.length}`, name)],
+        new AbortController().signal,
+        { beforeLaunch: () => true, output: () => {} },
+      );
+      flagged.push(
+        completed.response.error?.message.includes('RETRY LOOP DETECTED') ??
+          false,
+      );
+    }
+
+    // A batch drops the counts of the tools it leaves out, so the failure
+    // before the read-only batch is not counted.
+    expect(flagged).toEqual([false, false, false, false, true]);
+  });
+
+  it("keeps a batch's retry counts through the calls its exec script makes", async () => {
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.YOLO,
+      chatRecording: false,
+      targetDir: '/tmp',
+      cwd: '/tmp',
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    registry.registerTool(new ExecTool(config));
+    registry.registerTool(
+      new MockTool({
+        name: 'read_probe',
+        kind: Kind.Read,
+        params: { type: 'object', additionalProperties: false },
+        execute: async () => ({ llmContent: 'read', returnDisplay: 'read' }),
+      }),
+    );
+    registry.registerTool(fetchProbe());
+    const executor = createSchedulerExecutor(config);
+    const flagged: boolean[] = [];
+    const run = async (requests: ToolCallRequestInfo[]) => {
+      const completed = await executor.run(
+        requests,
+        new AbortController().signal,
+        { beforeLaunch: () => true, output: () => {} },
+      );
+      const fetch = completed.find(
+        (call) => call.request.name === 'fetch_probe',
+      );
+      flagged.push(
+        fetch?.response.error?.message.includes('RETRY LOOP DETECTED') ?? false,
+      );
+    };
+
+    await run([
+      toolRequest('fetch-1', 'fetch_probe'),
+      toolRequest('exec-1', 'exec', {
+        source: 'const r = await tools.read_probe({}); text(r.output);',
+      }),
+    ]);
+    await run([toolRequest('fetch-2', 'fetch_probe')]);
+    await run([toolRequest('fetch-3', 'fetch_probe')]);
+
+    expect(flagged).toEqual([false, false, true]);
+  }, 20_000);
+
+  it('forwards scheduler options to the CoreToolScheduler', async () => {
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.YOLO,
+      chatRecording: false,
+      targetDir: '/tmp',
+      cwd: '/tmp',
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    registry.registerTool(
+      new MockTool({
+        name: 'probe',
+        kind: Kind.Read,
+        params: { type: 'object', additionalProperties: false },
+        execute: async () => ({ llmContent: 'ok', returnDisplay: 'ok' }),
+      }),
+    );
+    const onToolCallsUpdate = vi.fn();
+    const onAllToolCallsComplete = vi.fn();
+
+    const completed = await createSchedulerExecutor(config, {
+      onToolCallsUpdate,
+      onAllToolCallsComplete,
+    }).run([toolRequest('c1', 'probe')], new AbortController().signal, {
+      beforeLaunch: () => true,
+      output: () => {},
+    });
+
+    expect(completed.map((call) => call.status)).toEqual(['success']);
+    expect(completed.map((call) => call.request.callId)).toEqual(['c1']);
+    expect(onToolCallsUpdate).toHaveBeenCalled();
+    // The executor resolves with the same calls handed to the callback.
+    expect(onAllToolCallsComplete).toHaveBeenCalledOnce();
+  });
+
+  it('runs the batch under the provided runtimeView', async () => {
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.YOLO,
+      chatRecording: false,
+      targetDir: '/tmp',
+      cwd: '/tmp',
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    let seen: RuntimeContentGeneratorView | undefined;
+    registry.registerTool(
+      new MockTool({
+        name: 'probe',
+        kind: Kind.Read,
+        params: { type: 'object', additionalProperties: false },
+        execute: async () => {
+          seen = getRuntimeContentGenerator();
+          return { llmContent: 'ok', returnDisplay: 'ok' };
+        },
+      }),
+    );
+    const runtimeView = {
+      contentGenerator: { marker: 'runtime-view' },
+      contentGeneratorConfig: {},
+    } as unknown as RuntimeContentGeneratorView;
+
+    await createSchedulerExecutor(config, {}, runtimeView).run(
+      [toolRequest('c1', 'probe')],
+      new AbortController().signal,
+      { beforeLaunch: () => true, output: () => {} },
+    );
+
+    expect(seen).toBe(runtimeView);
+  });
+});
+
+describe('runModelRound on a round source', () => {
+  const round = {
+    parts: [{ text: 'go' }],
+    promptId: 'agent-prompt',
+    options: { type: SendMessageType.UserQuery },
+  };
+
+  it("sends the round on a Turn over the agent's chat, with its request fields", async () => {
+    const call = { id: 'call-1', name: 'read_file', args: { path: 'a' } };
+    const onStreamReady = vi.fn();
+    const onChunk = vi.fn();
+    const chat = {
+      sendMessageStream: vi.fn(async () =>
+        (async function* () {
+          yield {
+            type: 'chunk',
+            value: {
+              functionCalls: [call],
+              responseId: 'response-1',
+              usageMetadata: { totalTokenCount: 3 },
+            },
+          };
+          yield { type: 'retry', maxOutputTokensEscalated: 8_192 };
+          yield { type: 'chunk', value: { functionCalls: [call] } };
+        })(),
+      ),
+    } as unknown as LlmChat;
+    const tools = [{ functionDeclarations: [{ name: 'read_file' }] }];
+    const events: ServerLlmStreamEvent[] = [];
+
+    const result = await runModelRound(
+      turnModelRound(chat, 'agent-model', {
+        requestConfig: { tools, maxOutputTokens: 4_096 },
+        onStreamReady,
+        onChunk,
+      }),
+      round,
+      new AbortController().signal,
+      { onModelEvent: (event) => void events.push(event) },
+    );
+
+    expect(chat.sendMessageStream).toHaveBeenCalledWith(
+      'agent-model',
+      {
+        message: round.parts,
+        config: {
+          abortSignal: expect.any(AbortSignal),
+          tools,
+          maxOutputTokens: 4_096,
+        },
+      },
+      'agent-prompt',
+      undefined,
+      // turnModelRound is a background round: no session-turn ledger flag.
+      {},
+    );
+    expect(result.turn).toBeInstanceOf(Turn);
+    // The attempt the retry replaced is dropped.
+    expect(result.calls.map((request) => request.callId)).toEqual(['call-1']);
+    expect(result.stop).toBeUndefined();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: LlmEventType.Retry,
+        maxOutputTokensEscalated: 8_192,
+      }),
+    );
+    expect(
+      events.find((event) => event.type === LlmEventType.ToolCallRequest),
+    ).toMatchObject({ functionCall: call });
+    expect(onStreamReady).toHaveBeenCalledOnce();
+    expect(onChunk).toHaveBeenCalledTimes(2);
+    expect(onChunk).toHaveBeenNthCalledWith(1, {
+      text: '',
+      thoughtText: '',
+      responseId: 'response-1',
+      usageMetadata: { totalTokenCount: 3 },
+    });
+  });
+
+  it('throws a failed request as it came when asked to', async () => {
+    const failure = new Error('upstream exploded');
+    const chat = {
+      sendMessageStream: vi.fn(async () => {
+        throw failure;
+      }),
+    } as unknown as LlmChat;
+
+    await expect(
+      runModelRound(
+        turnModelRound(chat, 'agent-model', { throwErrors: true }),
+        round,
+        new AbortController().signal,
+        {},
+      ),
+    ).rejects.toBe(failure);
+  });
+
+  it("ends the round at the surface's stop and closes the source's stream", async () => {
+    let closed = false;
+    let read = 0;
+    const source: ModelRoundSource = {
+      sendRound: () =>
+        (async function* () {
+          try {
+            for (;;) {
+              read++;
+              yield content;
+            }
+          } finally {
+            closed = true;
+          }
+        })(),
+    };
+
+    const result = await runModelRound(
+      source,
+      round,
+      new AbortController().signal,
+      { onModelEvent: () => 'loop_detected' },
+    );
+
+    expect(result).toEqual({ calls: [], stop: 'loop_detected' });
+    expect(read).toBe(1);
+    expect(closed).toBe(true);
+  });
 });

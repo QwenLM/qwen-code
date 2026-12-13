@@ -170,17 +170,24 @@ describe('buildEnvStatusFromProcess', () => {
     expect(cell!.value).not.toContain('<redacted>');
   });
 
-  it('falls back to a scrubbed authority for unparseable proxy values rather than the raw input', () => {
-    process.env['HTTP_PROXY'] = 'garbage://[not a valid url]:::abc';
-    const status = buildEnvStatusFromProcess('/ws', false);
-    const cell = status.cells.find(
-      (c) => c.kind === 'proxy' && c.name === 'HTTP_PROXY',
-    );
-    expect(cell!.present).toBe(true);
-    // Whatever the value is, it must NOT contain credential-shaped userinfo
-    // and must NOT be the original raw string verbatim.
-    expect(cell!.value).not.toMatch(/[^@/?#]*:[^@/?#]+@/);
-  });
+  it.each([
+    'garbage://[not a valid url]:::abc',
+    'http://alice:secret@[bad]:8080',
+    'alice:p@ss@[bad]:8080',
+    'alice:secret_token_only',
+    'sample proxy setting',
+  ])(
+    'omits unparseable proxy value %j from the environment snapshot',
+    (rawProxy) => {
+      const status = buildEnvStatusFromEnv('/ws', false, {
+        HTTP_PROXY: rawProxy,
+      });
+      const cell = status.cells.find(
+        (c) => c.kind === 'proxy' && c.name === 'HTTP_PROXY',
+      );
+      expect(cell).toMatchObject({ present: true, value: '<unparseable>' });
+    },
+  );
 
   it('reads lowercase proxy env vars when uppercase is unset', () => {
     process.env['http_proxy'] = 'http://proxy.local:3128';

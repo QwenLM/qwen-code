@@ -10,8 +10,8 @@ import {
   OutputFormat,
   FatalInputError,
   ToolErrorType,
-  parseAndFormatApiError,
 } from '@qwen-code/qwen-code-core';
+import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 import {
   AlreadyReportedError,
   _resetExitLatchForTest,
@@ -19,6 +19,7 @@ import {
   handleError,
   handleToolError,
   handleCancellationError,
+  handleBudgetExceededError,
   handleMaxTurnsExceededError,
 } from './errors.js';
 import { _resetCleanupFunctionsForTest, registerCleanup } from './cleanup.js';
@@ -32,39 +33,46 @@ const debugLoggerSpy = vi.hoisted(() => ({
 }));
 
 // Mock the core modules
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    debug: debugLoggerSpy.debug,
+    info: debugLoggerSpy.info,
+    warn: debugLoggerSpy.warn,
+    error: debugLoggerSpy.error,
+  }),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/errorParsing.js', () => ({
+  parseAndFormatApiError: vi.fn((error: unknown) => {
+    if (error instanceof Error) {
+      return `API Error: ${error.message}`;
+    }
+    return `API Error: ${String(error)}`;
+  }),
+}));
+vi.mock('@qwen-code/qwen-code-core/output/json-formatter.js', () => ({
+  JsonFormatter: vi.fn().mockImplementation(() => ({
+    formatError: vi.fn((error: Error, code?: string | number) =>
+      JSON.stringify(
+        {
+          error: {
+            type: error.constructor.name,
+            message: error.message,
+            ...(code && { code }),
+          },
+        },
+        null,
+        2,
+      ),
+    ),
+  })),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/errors.js', async (importOriginal) => {
   const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-
+    await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/errors.js')
+    >();
   return {
     ...original,
-    createDebugLogger: () => ({
-      debug: debugLoggerSpy.debug,
-      info: debugLoggerSpy.info,
-      warn: debugLoggerSpy.warn,
-      error: debugLoggerSpy.error,
-    }),
-    parseAndFormatApiError: vi.fn((error: unknown) => {
-      if (error instanceof Error) {
-        return `API Error: ${error.message}`;
-      }
-      return `API Error: ${String(error)}`;
-    }),
-    JsonFormatter: vi.fn().mockImplementation(() => ({
-      formatError: vi.fn((error: Error, code?: string | number) =>
-        JSON.stringify(
-          {
-            error: {
-              type: error.constructor.name,
-              message: error.message,
-              ...(code && { code }),
-            },
-          },
-          null,
-          2,
-        ),
-      ),
-    })),
     FatalToolExecutionError: class extends Error {
       constructor(message: string) {
         super(message);
@@ -867,6 +875,106 @@ describe('errors', () => {
       });
     });
   });
+
+  describe.each([
+    ['cancellation', OutputFormat.JSON, 130],
+    ['cancellation', OutputFormat.STREAM_JSON, 130],
+    ['budget', OutputFormat.JSON, 55],
+    ['budget', OutputFormat.STREAM_JSON, 55],
+  ] as const)(
+    '%s exit commitment observer in %s',
+    (reason, outputFormat, exitCode) => {
+      beforeEach(() => {
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(outputFormat);
+      });
+
+      afterEach(() => {
+        mockWriteStderrLine.mockReset();
+      });
+
+      const terminate = (onExitCommitted: () => void) =>
+        reason === 'cancellation'
+          ? handleCancellationError(mockConfig, onExitCommitted)
+          : handleBudgetExceededError(
+              mockConfig,
+              {
+                kind: 'wall-time',
+                limit: 1,
+                observed: 1,
+                message: 'Run aborted: wall-time budget exceeded',
+              },
+              onExitCommitted,
+            );
+
+      it('does not commit exit when stderr throws and permits a later exit', async () => {
+        const writeError = new Error('stderr write failed');
+        const onExitCommitted = vi.fn();
+        const cleanup = vi.fn();
+        registerCleanup(cleanup);
+        mockWriteStderrLine.mockImplementationOnce(() => {
+          throw writeError;
+        });
+
+        await expect(terminate(onExitCommitted)).rejects.toBe(writeError);
+
+        expect(onExitCommitted).not.toHaveBeenCalled();
+        expect(cleanup).not.toHaveBeenCalled();
+        expect(processExitSpy).not.toHaveBeenCalled();
+
+        await expect(terminate(onExitCommitted)).rejects.toThrow(
+          `process.exit called with code: ${exitCode}`,
+        );
+        expect(onExitCommitted).toHaveBeenCalledOnce();
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(processExitSpy).toHaveBeenCalledExactlyOnceWith(exitCode);
+      });
+
+      it('notifies once before cleanup and exit, excluding a reentrant handler', async () => {
+        const events: string[] = [];
+        mockWriteStderrLine.mockImplementation(() => {
+          events.push('write');
+        });
+        const onReentrantExitCommitted = vi.fn();
+        let reentrantSettled = false;
+        const onExitCommitted = vi.fn(() => {
+          events.push('committed');
+          void terminate(onReentrantExitCommitted).then(
+            () => {
+              reentrantSettled = true;
+            },
+            () => {
+              reentrantSettled = true;
+            },
+          );
+        });
+        const cleanup = vi.fn(() => {
+          events.push('cleanup');
+        });
+        registerCleanup(cleanup);
+        processExitSpy.mockImplementation((code) => {
+          events.push(`exit:${code}`);
+          throw new Error(`process.exit called with code: ${code}`);
+        });
+
+        await expect(terminate(onExitCommitted)).rejects.toThrow(
+          `process.exit called with code: ${exitCode}`,
+        );
+
+        expect(events).toEqual([
+          'write',
+          'committed',
+          'write',
+          'cleanup',
+          `exit:${exitCode}`,
+        ]);
+        expect(onExitCommitted).toHaveBeenCalledOnce();
+        expect(onReentrantExitCommitted).not.toHaveBeenCalled();
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(processExitSpy).toHaveBeenCalledExactlyOnceWith(exitCode);
+        expect(reentrantSettled).toBe(false);
+      });
+    },
+  );
 
   describe('cleanup-before-exit invariant', () => {
     // Regression: previously these handlers called process.exit synchronously,

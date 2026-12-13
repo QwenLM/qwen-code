@@ -17,44 +17,61 @@ allocated byte.
 
 Change qwen-code's notification production and retention, without modifying
 Opencode's periodic extension checks or the public ACP event schema. Preserve
-live ACP/Desktop skill details, SDK/browser redaction, event IDs, epoch checks,
-and existing reconnect recovery.
+live ACP/Desktop compact skill metadata (and bounded latest-snapshot recovery
+for legacy or third-party agents that still emit skill bodies), SDK/browser
+redaction, event IDs, epoch checks, and existing reconnect recovery.
 
 ## Source deduplication
 
 Each ACP `Session` serializes command snapshot construction and publication.
-Hash the complete wire `SessionUpdate` using SHA-256 and retain only the last
-successfully sent digest. The first snapshot sends; a byte-identical snapshot
-is suppressed. A changed command, array order, skill metadata, enablement, or
-body sends again. Commit the digest after successful delivery, so failure does
-not poison a later retry. Check held/disposed state within queued work and after
+`Session` omits full `SKILL.md` bodies from `_meta.availableSkillDetails`,
+retaining only compact metadata (`name`, `description`, `filePath`, `level`,
+`modelInvocable`, and extension identifiers); skill execution continues to read
+the current body from the skill or turn snapshot. Hash the complete wire
+`SessionUpdate` using SHA-256 and retain only the last successfully sent
+digest. The first snapshot sends; a byte-identical snapshot is suppressed. A
+changed command, array order, skill metadata, or enablement sends again, while
+a body-only skill edit produces an identical wire snapshot and is intentionally
+suppressed. Commit the digest after successful delivery, so failure does not
+poison a later retry. Check held/disposed state within queued work and after
 asynchronous discovery. Workflow-mode refresh and skill-consumer notification
 still run even when a redundant command frame is suppressed.
 
 ## Latest full snapshot
 
-The shared immutable projection removes only
-`update._meta.availableSkillDetails`, supporting wrapped and flat events. The
-live fanout and `publish()` result remain complete. Ring entries and both
-compaction journals receive the projection with the original ID and metadata.
-A single EventBus-owned slot retains the latest complete command event; replacing
-it releases the prior body independently of journal eviction.
+Compact body-free `available_commands_update` frames (the default emitted by
+current CLIs) are stored once directly in the replay ring and both compaction
+journals without projection, without a second serialization pass, and with
+`availableCommandsSnapshotBytes: 0`. The shared immutable projection removes
+`update._meta.availableSkillDetails` (supporting wrapped and flat events) and
+is applied in EventBus retention only when an `available_commands_update` frame
+still carries skill bodies (or non-compact detail entries, failing closed), as
+emitted by legacy or third-party ACP agents. For those body-bearing frames, the
+live fanout and `publish()` result remain complete, ring entries and both
+compaction journals receive the projection with the original ID and metadata,
+and a single EventBus-owned slot retains the latest body-bearing command event;
+replacing it releases the prior body independently of journal eviction.
 
-Reconnect replay, `snapshotReplay()`, and `liveJournalSnapshot()` restore that
-complete event only at its original matching ID. Earlier command events retain
-commands and names, but not old skill bodies. This is state replay, not a
-historical archive of skill source. If eviction or replay truncation removed the
-matching event, do not synthesize an out-of-order replacement. Existing resync,
-load, and history-truncation behavior remains authoritative.
+Reconnect replay, `snapshotReplay()`, and `liveJournalSnapshot()` deliver
+compact command events directly from the ring and restore a retained legacy
+body-bearing event only at its original matching ID. Earlier legacy body-bearing
+command events retain commands and names, but not old skill bodies. This is
+state replay, not a historical archive of skill source. If eviction or replay
+truncation removed the matching event, do not synthesize an out-of-order
+replacement. Existing resync, load, and history-truncation behavior remains
+authoritative.
 
-Seeded replay uses the same projection and keeps only the last complete command
-event. Only complete command snapshots are serialized for snapshot-slot byte
-accounting; ordinary history avoids an extra serialization pass before compaction.
-Reset and close clear the ring and latest slot. A subsequent command event
-without details clears the prior complete slot, preventing stale skill bodies
-from resurfacing. No new protocol field, capability, cursor, or id-less snapshot
-notification is introduced. Browser/REST egress reuses the same projection;
-ACP egress continues to deliver the one complete latest snapshot.
+Seeded replay uses the same compact-vs-body-bearing split and keeps at most the
+last body-bearing command event. Only body-bearing command snapshots are
+serialized for snapshot-slot byte accounting; compact command snapshots and
+ordinary history avoid an extra serialization pass before compaction. Reset and
+close clear the ring and latest slot. A subsequent body-free or detail-free
+command event (in either `publish()` or `seedReplayEvents()`) clears the prior
+body-bearing slot, preventing stale skill bodies from resurfacing. No new
+protocol field, capability, cursor, or id-less snapshot notification is
+introduced. Browser/REST/SDK egress still reuses `omitAvailableSkillDetails` to
+strip `_meta.availableSkillDetails` completely; ACP egress delivers compact
+skill metadata (or the one latest body-bearing legacy snapshot) verbatim.
 
 ## Ring byte budget
 
@@ -89,12 +106,19 @@ limits and from bytes evicted over the run.
 
 ## Validation
 
-- First, unchanged, changed, failed, concurrent, held, and disposed Session sends.
-- Immutable full live delivery and lightweight ring/compaction retention.
-- Latest-only body recovery at original IDs, including seeded replay and
+- First, unchanged, body-only-edited, metadata-changed, failed, concurrent,
+  held, and disposed Session sends, confirming `body` is omitted from
+  `_meta.availableSkillDetails`.
+- Single-copy retention with zero duplicate snapshot (`availableCommandsSnapshotBytes: 0`)
+  and single serialization for compact body-free frames, plus immutable full
+  live delivery and lightweight ring/compaction retention for legacy
+  body-bearing frames.
+- Latest-only body recovery at original IDs and eviction by subsequent compact
+  or detail-free updates, including mixed-batch seeded replay and
   completed-turn snapshots.
-- ACP/Desktop initial load and reconnect keep complete latest skill details;
-  SDK/browser responses never expose bodies.
+- ACP/Desktop initial load and reconnect keep compact skill metadata (and
+  latest-only body recovery for legacy body-bearing frames); SDK/browser
+  responses never expose `availableSkillDetails`.
 - Count and byte limits, UTF-8 sizing, exact boundaries, oversized exceptions,
   reset/close, and eviction counters.
 - Epoch mismatch, stale cursor, contiguous in-window replay, and independent

@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.ssh;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -10,13 +12,15 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.host.HostCommandRunner;
-import com.alibaba.qwen.code.runtimebroker.persistence.InMemoryRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeStorage;
 import com.sun.net.httpserver.HttpServer;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,11 +37,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -58,6 +64,8 @@ class SshRuntimeProvisionerTest {
     private static final RuntimeScope SCOPE = new RuntimeScope("tenant", "workspace", "1", "/workspace/project",
             WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
     private final List<Map<String, Object>> commands = new ArrayList<>();
+    private final AtomicReference<String> lastAttestTraceparent = new AtomicReference<>();
+    private final AtomicReference<String> lastAttestTracestate = new AtomicReference<>();
     private Map<String, Object> boot;
     private Map<String, Object> attestation;
     private String state = "INTENT";
@@ -73,6 +81,8 @@ class SshRuntimeProvisionerTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/internal/managed-runtime/v3/attest", exchange -> {
             assertEquals("Bearer " + boot.get("token"), exchange.getRequestHeaders().getFirst("Authorization"));
+            lastAttestTraceparent.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACEPARENT));
+            lastAttestTracestate.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACESTATE));
             attestation = JsonCodec.parseObject(exchange.getRequestBody().readAllBytes(), "test attestation");
             byte[] response = JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot));
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
@@ -284,7 +294,7 @@ class SshRuntimeProvisionerTest {
 
     @Test
     void aProvenFailedLaunchCannotBeReplacedButCanBeRetiredWithoutALease() throws Exception {
-        var bindings = new InMemoryRuntimeBindingRepository();
+        var bindings = new JdbcRuntimeBindingRepository(source(), new AesGcmSecretProtector("test", new byte[32]));
         var request = provisioner.createRequest(SCOPE, "session");
         var original = bindings.findOrCreate(request);
         var claim = bindings.claimOperation(original.getBindingId(), "owner", Duration.ofMinutes(1));
@@ -318,7 +328,7 @@ class SshRuntimeProvisionerTest {
 
     @Test
     void verifiesEveryOriginalIdentityBeforeAcceptingCleanRetirement() throws Exception {
-        var bindings = new InMemoryRuntimeBindingRepository();
+        var bindings = new JdbcRuntimeBindingRepository(source(), new AesGcmSecretProtector("test", new byte[32]));
         var request = provisioner.createRequest(SCOPE, "session");
         var original = bindings.findOrCreate(request);
         var claim = bindings.claimOperation(original.getBindingId(), "owner", Duration.ofMinutes(1));
@@ -353,9 +363,68 @@ class SshRuntimeProvisionerTest {
         assertEquals(1, commands.size());
     }
 
+    @Test
+    void configureTracerPropagatesCallerTraceContextAcrossProvisionerPoolToWorkerAttestation() throws Exception {
+        SpanRecorder spans = new SpanRecorder();
+        provisioner.configureTracer(spans.tracer);
+        var request = provisioner.createRequest(SCOPE, "session");
+        var seed = RuntimeProvisionSeed.create("traced-binding", 1);
+        await(provisioner.ensureResource(request, seed, null));
+
+        String traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+        TraceContext inbound = TraceContext.parse("00-" + traceId + "-00f067aa0ba902b7-01", "vendor=ssh");
+        AtomicReference<RuntimeLease> leaseRef = new AtomicReference<>();
+        String provisionCallerSpanId = spans.tracer.spanBuilder("managed_agent.runtime.provision")
+                .parent(inbound)
+                .call(span -> {
+                    try {
+                        leaseRef.set(await(provisioner.provision(request, seed)));
+                        return span.traceContext().orElseThrow().spanId();
+                    } catch (Exception failure) {
+                        throw new IllegalStateException(failure);
+                    }
+                });
+
+        var workerCalls = spans.spans("managed_agent.runtime.worker_call");
+        assertEquals(1, workerCalls.size());
+        var provisionWorkerCall = workerCalls.getFirst();
+        assertEquals(traceId, provisionWorkerCall.getTraceId());
+        assertEquals(provisionCallerSpanId, provisionWorkerCall.getParentSpanId());
+        assertEquals("00-" + traceId + "-" + provisionWorkerCall.getSpanId() + "-01", lastAttestTraceparent.get());
+        assertEquals("vendor=ssh", lastAttestTracestate.get());
+        lastAttestTraceparent.set(null);
+        lastAttestTracestate.set(null);
+
+        String confirmCallerSpanId = spans.tracer.spanBuilder("managed_agent.runtime.attest")
+                .parent(inbound)
+                .call(span -> {
+                    try {
+                        await(provisioner.confirm(request, leaseRef.get()));
+                        return span.traceContext().orElseThrow().spanId();
+                    } catch (Exception failure) {
+                        throw new IllegalStateException(failure);
+                    }
+                });
+
+        workerCalls = spans.spans("managed_agent.runtime.worker_call");
+        assertEquals(2, workerCalls.size());
+        var confirmWorkerCall = workerCalls.get(1);
+        assertEquals(traceId, confirmWorkerCall.getTraceId());
+        assertEquals(confirmCallerSpanId, confirmWorkerCall.getParentSpanId());
+        assertEquals("00-" + traceId + "-" + confirmWorkerCall.getSpanId() + "-01", lastAttestTraceparent.get());
+        assertEquals("vendor=ssh", lastAttestTracestate.get());
+    }
+
     private SshRuntimeProvisioner provisioner() {
         return new SshRuntimeProvisioner(id -> id.equals(NODE.nodeId()) ? NODE : null, scope -> STORAGE,
                 connections, transport);
+    }
+
+    private static JdbcDataSource source() {
+        var source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:ssh-provisioner-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
+        return source;
     }
 
     private Map<String, Object> ready() {
