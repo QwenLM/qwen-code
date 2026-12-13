@@ -31,6 +31,7 @@ import { ManagedContextUsagePanel } from './ManagedContextUsagePanel';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
 import { ManagedUsageTab } from './ManagedUsageTab';
 import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
+import { managedTrajectoryContribution } from '../../trajectory/managed-trajectory-contribution';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -261,6 +262,9 @@ export function ManagedRightPanel({
           ]
         : []),
       // S3–S8: add one contribution per slice here, from its own module.
+      ...(typeof provider.getTranscript === 'function'
+        ? [managedTrajectoryContribution(t)]
+        : []),
     ],
     [t, diagnosticsText, reader, capabilities, provider],
   );

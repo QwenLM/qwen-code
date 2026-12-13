@@ -200,7 +200,7 @@ export interface ManagedRightPanelHost {
 ```
 
 Gating is expressed by conditionally including the entry in the contributions
-list, e.g. `...(provider.trajectory ? [trajectoryContribution] : [])` or
+list, e.g. `...(provider.getTranscript ? [trajectoryContribution] : [])` or
 `...(capabilities?.diagnostics && provider.diagnostics ? [usageContribution] : [])`,
 and any gating input must join the list's `useMemo` dependencies. Rules:
 
