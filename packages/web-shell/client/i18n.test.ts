@@ -2516,3 +2516,21 @@ describe('streaming token unit compact parity', () => {
     },
   );
 });
+
+describe('peer background sender prefix catalog parity', () => {
+  it.each([
+    ['en', 'From another session (bot)', 'Controller (ci)', 'Process (w1)'],
+    ['zh-CN', '来自另一个会话（bot）', '控制器（ci）', '进程（w1）'],
+    ['zh-TW', '來自另一個會話（bot）', '控制器（ci）', '進程（w1）'],
+    ['ru', 'Из другой сессии (bot)', 'Контроллер (ci)', 'Процесс (w1)'],
+    ['ar', 'من جلسة أخرى (bot)', 'وحدة تحكم (ci)', 'عملية (w1)'],
+  ] as Array<[WebShellLanguage, string, string, string]>)(
+    'pins localized peer sender prefixes in %s so hardcoded English cannot silently regress',
+    (language, from, controller, process_) => {
+      const t = getTranslator(language);
+      expect(t('background.peerFrom', { who: 'bot' })).toBe(from);
+      expect(t('background.peerController', { who: 'ci' })).toBe(controller);
+      expect(t('background.peerProcess', { who: 'w1' })).toBe(process_);
+    },
+  );
+});

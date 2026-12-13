@@ -311,7 +311,9 @@ test('keeps long peer background turn and shell chips on one line across desktop
     // Compact peer label sits on a single truncated line with full attribution
     // preserved in title, while metadata stays on one line and the minigame
     // trigger keeps its declared 22px width.
-    expect(g.labelText).toMatch(/^From qwen-code-9f: S2 round 5/);
+    expect(g.labelText).toMatch(
+      /^From another session \(qwen-code-9f\): S2 round 5/,
+    );
     expect(g.labelTitle).toBe(LONG_PEER_LABEL);
     expect(g.label!.height).toBeLessThanOrEqual(26);
     expect(g.labelTruncated).toBe(true);

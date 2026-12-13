@@ -45,12 +45,15 @@ function formatBackgroundStatus(
     const match = PEER_DISPLAY_RE.exec(label);
     if (match) {
       const [, sender, who, body = ''] = match;
+      // Keep the receiver-authored sender class in front so a peer-chosen
+      // name can never occupy the attribution slot (peer-envelope.ts: a
+      // sender that could choose the class string could impersonate a grant).
       const prefix =
         sender === 'a trusted controller'
-          ? `Controller (${who})`
+          ? t('background.peerController', { who })
           : sender === 'a process this session started'
-            ? `Process (${who})`
-            : `From ${who}`;
+            ? t('background.peerProcess', { who })
+            : t('background.peerFrom', { who });
       return {
         text: body ? `${prefix}: ${body}` : prefix,
         title: label,
@@ -167,7 +170,11 @@ export function StreamingStatus({
       >
         <span className={styles.spinner}>{spinnerChar}</span>
         {backgroundStatus && (
-          <span className={styles.label} title={backgroundStatus.title}>
+          <span
+            className={styles.label}
+            title={backgroundStatus.title}
+            aria-label={backgroundStatus.title}
+          >
             {backgroundStatus.text}
           </span>
         )}

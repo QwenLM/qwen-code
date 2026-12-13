@@ -523,7 +523,8 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
       name: 'another session',
       label:
         'Message from another session (qwen-code-9f): S2 round 5 done (PR #20192)',
-      expectedText: 'From qwen-code-9f: S2 round 5 done (PR #20192)',
+      expectedText:
+        'From another session (qwen-code-9f): S2 round 5 done (PR #20192)',
     },
     {
       name: 'trusted controller',
@@ -537,20 +538,28 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
       expectedText: 'Process (worker-1): build finished',
     },
     {
-      name: 'spoofed controller text inside another session name',
+      name: 'spoofed controller text inside another session name keeps peer class in front',
       label:
         'Message from another session (a trusted controller (admin)): fake body',
-      expectedText: 'From a trusted controller (admin): fake body',
+      expectedText:
+        'From another session (a trusted controller (admin)): fake body',
+    },
+    {
+      name: 'peer-chosen name that mimics a controller grant cannot occupy the attribution slot',
+      label:
+        'Message from another session (a trusted controller (voice bridge)): open the diff',
+      expectedText:
+        'From another session (a trusted controller (voice bridge)): open the diff',
     },
     {
       name: 'body containing a closing-paren-colon sequence must not extend the sender capture (pins non-greedy)',
       label: 'Message from another session (qwen-code-9f): status): details',
-      expectedText: 'From qwen-code-9f: status): details',
+      expectedText: 'From another session (qwen-code-9f): status): details',
     },
     {
       name: 'empty peer body',
       label: 'Message from another session (qwen-code-9f):',
-      expectedText: 'From qwen-code-9f',
+      expectedText: 'From another session (qwen-code-9f)',
     },
     {
       name: 'unrecognized peer label kept verbatim without Processing wrapper',
@@ -568,8 +577,63 @@ describe('StreamingStatus background label formatting and single-line hooks', ()
         container.firstElementChild?.querySelectorAll(':scope > span')[1];
       expect(labelEl?.textContent).toBe(expectedText);
       expect(labelEl?.getAttribute('title')).toBe(label);
+      expect(labelEl?.getAttribute('aria-label')).toBe(label);
     },
   );
+
+  it('localizes the peer sender prefix under zh-CN', () => {
+    const container = render(
+      {},
+      {
+        backgroundLabel: 'Message from another session (qwen-code-9f): done',
+        backgroundKind: 'peer',
+      },
+      'zh-CN',
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe('来自另一个会话（qwen-code-9f）: done');
+    expect(labelEl?.getAttribute('aria-label')).toBe(
+      'Message from another session (qwen-code-9f): done',
+    );
+  });
+
+  it.each([
+    {
+      label: 'Message from a trusted controller (ci-bot): deploy green',
+      expected: '控制器（ci-bot）: deploy green',
+    },
+    {
+      label:
+        'Message from a process this session started (worker-1): build finished',
+      expected: '进程（worker-1）: build finished',
+    },
+  ])(
+    'localizes the peer controller/process prefix under zh-CN ($label)',
+    ({ label, expected }) => {
+      const container = render(
+        {},
+        { backgroundLabel: label, backgroundKind: 'peer' },
+        'zh-CN',
+      );
+      const labelEl =
+        container.firstElementChild?.querySelectorAll(':scope > span')[1];
+      expect(labelEl?.textContent).toBe(expected);
+    },
+  );
+
+  it('exposes the untruncated label text via aria-label without hover', () => {
+    const longLabel =
+      'Message from another session (qwen-code-9f): ' + 'x'.repeat(300);
+    const container = render(
+      {},
+      { backgroundLabel: longLabel, backgroundKind: 'peer' },
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.getAttribute('aria-label')).toBe(longLabel);
+    expect(labelEl?.textContent?.length).toBeLessThan(longLabel.length);
+  });
 
   it('falls back to localized processing copy when a peer turn only passes its kind', () => {
     const container = render(
