@@ -19,26 +19,37 @@ Web Shell HTML 带 `Content-Security-Policy: img-src 'self' data: blob:`
   80/443；URL 不带凭据；每个解析地址与每个重定向跳（≤3）必须为公网
   （回环/私网/链路本地/CGNAT/组播拒绝，含 IPv4 映射 IPv6——映射字面量用
   core `ssrfGuard.extractMappedIPv4` 展开，覆盖 `new URL()` 产出的十六进制
-  写法 `::ffff:7f00:1` 及点分、展开写法）；仅图片
-  content-type（排除 SVG）；字节上限 10 MiB、超时 10 s；`nosniff`、
-  `Content-Disposition: inline`、`Cache-Control: private, max-age=300`。
+  写法 `::ffff:7f00:1` 及点分、展开写法；众所周知 NAT64 `64:ff9b::/96` 拒绝，
+  6to4/Teredo 因 macOS/Linux 无默认路由而不纳入）；仅图片
+  content-type（排除 SVG）；声明与流式 bodies 均受 10 MiB 上限；超时 10 s
+  且覆盖 DNS 解析；拒绝跨站 `Sec-Fetch-Site`；客户端断开即中止上游拉取并
+  尊重背压；`nosniff`、`Content-Disposition: inline`、
+  `Cache-Control: private, max-age=300`。
 - 前端：直播模式下 `MarkdownImage` 把远程 `http(s)` src 改写为
   `/image-proxy?url=…`；同源/data/本地图不变。代理失败仍回退现有 alt 占位。
   文档/导出模式不变。
 - 复制保真：渲染的 `<img>` 带 `data-markdown-image-src`（原始 URL）；
-  turndown `image` 规则优先读它，选区复制重建原始引用而非中继 URL。
+  turndown `image` 规则优先读它，选区复制重建原始引用而非中继 URL。该规则
+  镜像 turndown 内置的 escaping/归一化（alt 元字符、目的地空格/括号、引号
+  title、空 src 不输出），故覆盖内置规则不会回归其他图片。
 
 ## 范围与限制
 
 进程级路由，无工作区/会话选择器。远程 daemon 模式下中继跑在提供 shell 的
 daemon 上。开发服务器若无该路由则代理 404，回退占位。不新增设置。地址校验在
 fetch 前解析 DNS 但不固定解析 IP，故 rebinding 解析器可能校验时答公网、fetch
-时答私网；因路由需 bearer 鉴权且 daemon 默认回环、非开放中继，此风险被接受。
+时答私网。drive-by 面在于默认无 token 的回环模式：任意网页可嵌
+`<img src="http://127.0.0.1:<port>/image-proxy?url=…">`，图片加载不带 `Origin`，
+origin 墙不适用。拒绝跨站 `Sec-Fetch-Site` 以在发送 fetch metadata 的浏览器上
+关闭该面；不带该头的遗留浏览器仍暴露于盲 GET/可达性 oracle（响应字节不可
+外泄：content-type 门、无 CORS 头）。配置 token 的部署以 401 阻断 drive-by。
+残余 rebinding 窗口在上述边界下被接受，而非仅因 bearer。
 
 ## 验收
 
 单测：SSRF/私网/协议/端口/类型/体积/重定向拒绝与同源中继；映射回环/元数据
-字面量（`::ffff:7f00:1`、`::ffff:a9fe:a9fe`）在初始 URL 与重定向跳被拒绝、
-公网映射放行；直播改写 + 文档模式占位 + 复制保真。E2E：真实 daemon +
-WebKit，含远程图的助手 markdown 经 `/image-proxy` 加载且 `naturalWidth>0`，
-浏览器对远程主机零请求。
+字面量（`::ffff:7f00:1`、`::ffff:a9fe:a9fe`、展开写法）与 NAT64 在初始 URL 与
+重定向跳被拒绝、公网映射放行；无 content-length 的流式上限截断；DNS 与上游
+停滞在 deadline 被中止；跨站拒绝/同源放行；直播改写 + 复制保真与 escaping。
+E2E：真实 daemon + WebKit，含远程图的助手 markdown 经 `/image-proxy` 加载且
+`naturalWidth>0`，浏览器对远程主机零请求。

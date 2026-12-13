@@ -604,3 +604,44 @@ describe('review regressions', () => {
     expect(composedRanges).toHaveBeenCalledWith({ shadowRoots: [shadow] });
   });
 });
+
+describe('image copy fidelity and escaping', () => {
+  function markdownOf(html: string) {
+    const body = fixture(html);
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    return getSelectedReplyContent(body, range)!.markdown;
+  }
+
+  it('rebuilds the original URL from a proxied img', () => {
+    expect(
+      markdownOf(
+        '<p><img src="/image-proxy?url=https%3A%2F%2Fexample.com%2Fa.png" data-markdown-image-src="https://example.com/a.png" alt="shot"></p>',
+      ),
+    ).toBe('![shot](https://example.com/a.png)');
+  });
+
+  it('escapes markdown metacharacters in alt', () => {
+    expect(
+      markdownOf('<p><img src="https://example.com/a.png" alt="array[0]"></p>'),
+    ).toBe('![array\\[0\\]](https://example.com/a.png)');
+  });
+
+  it('angle-brackets a destination containing spaces or parens', () => {
+    expect(
+      markdownOf('<p><img src="https://example.com/y (1).png" alt="a"></p>'),
+    ).toBe('![a](<https://example.com/y \\(1\\).png>)');
+  });
+
+  it('escapes quotes in the title', () => {
+    expect(
+      markdownOf(
+        '<p><img src="https://example.com/a.png" alt="a" title="say &quot;hi&quot;"></p>',
+      ),
+    ).toBe('![a](https://example.com/a.png "say \\"hi\\"")');
+  });
+
+  it('drops an img with an empty src', () => {
+    expect(markdownOf('<p><img src="" alt="a"></p>')).toBe('');
+  });
+});

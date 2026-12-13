@@ -212,19 +212,56 @@ markdown.addRule('imageFallback', {
       node.getAttribute('data-markdown-image-src') ?? ''
     })`,
 });
+// Mirror turndown's built-in image escaping/normalization: overriding the
+// `image` rule (to prefer data-markdown-image-src) must not drop it.
+const IMAGE_MD_ESCAPES: Array<[RegExp, string]> = [
+  [/\\/g, '\\\\'],
+  [/\*/g, '\\*'],
+  [/^-/g, '\\-'],
+  [/^\+ /g, '\\+ '],
+  [/^(=+)/g, '\\$1'],
+  [/^(#{1,6}) /g, '\\$1 '],
+  [/`/g, '\\`'],
+  [/^~~~/g, '\\~~~'],
+  [/\[/g, '\\['],
+  [/\]/g, '\\]'],
+  [/^>/g, '\\>'],
+  [/_/g, '\\_'],
+  [/^(\d+)\. /g, '$1\\. '],
+];
+function cleanImageAttribute(value: string | null): string {
+  return value ? value.replace(/(\n+\s*)+/g, '\n') : '';
+}
+function escapeImageMarkdown(value: string): string {
+  return IMAGE_MD_ESCAPES.reduce(
+    (acc, [re, rep]) => acc.replace(re, rep),
+    value,
+  );
+}
+function escapeImageDestination(destination: string): string {
+  const escaped = destination.replace(/([<>()])/g, '\\$1');
+  return escaped.includes(' ') ? `<${escaped}>` : escaped;
+}
+function escapeImageTitle(title: string): string {
+  return title.replace(/"/g, '\\"');
+}
 // Proxied images display a same-origin /image-proxy URL; copy must rebuild
 // the original remote reference, not the relay URL.
 markdown.addRule('image', {
   filter: 'img',
   replacement: (_content, node) => {
-    const src =
+    const src = escapeImageDestination(
       node.getAttribute('data-markdown-image-src') ??
-      node.getAttribute('src') ??
-      '';
-    const title = node.getAttribute('title');
-    return `![${node.getAttribute('alt') ?? ''}](${src}${
-      title ? ` "${title}"` : ''
-    })`;
+        node.getAttribute('src') ??
+        '',
+    );
+    if (!src) return '';
+    const alt = escapeImageMarkdown(
+      cleanImageAttribute(node.getAttribute('alt')),
+    );
+    const title = cleanImageAttribute(node.getAttribute('title'));
+    const titlePart = title ? ` "${escapeImageTitle(title)}"` : '';
+    return `![${alt}](${src}${titlePart})`;
   },
 });
 markdown.addRule('strikethrough', {

@@ -5,9 +5,13 @@
  */
 
 import { lookup } from 'node:dns/promises';
+import type { LookupOptions } from 'node:dns';
 import type { Application, Request, Response } from 'express';
 import { isIP } from 'node:net';
 import { extractMappedIPv4 } from '@qwen-code/qwen-code-core/hooks/ssrfGuard.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+
+const debugLogger = createDebugLogger('IMAGE_PROXY');
 
 const ALLOWED_IMAGE_TYPES = new Set([
   'image/png',
@@ -44,6 +48,10 @@ function isPrivateAddress(address: string): boolean {
     if (lower === '::' || lower === '::1') return true;
     const mappedV4 = extractMappedIPv4(lower);
     if (mappedV4 !== null) return isPrivateAddress(mappedV4);
+    // Well-known NAT64 prefix (RFC 6052): a synthesizing gateway can reach
+    // private IPv4 through it, so refuse the literal outright. 6to4/Teredo are
+    // left out: they have no default routes on macOS/Linux.
+    if (lower.startsWith('64:ff9b:')) return true;
     return (
       lower.startsWith('fc') ||
       lower.startsWith('fd') ||
@@ -57,7 +65,10 @@ function isPrivateAddress(address: string): boolean {
   return true;
 }
 
-async function assertPublicTarget(url: URL): Promise<void> {
+async function assertPublicTarget(
+  url: URL,
+  signal: AbortSignal,
+): Promise<void> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error('unsupported protocol');
   }
@@ -70,7 +81,16 @@ async function assertPublicTarget(url: URL): Promise<void> {
     if (isPrivateAddress(host)) throw new Error('private address');
     return;
   }
-  const records = await lookup(host, { all: true, verbatim: true });
+  // The signal bounds DNS too: a blackholing resolver must not stall the
+  // request past the advertised deadline or hold a threadpool slot forever.
+  // Runtime dns.lookup honors AbortSignal; the bundled LookupOptions type
+  // predates it, so widen the options locally.
+  const options: LookupOptions & { all: true; signal: AbortSignal } = {
+    all: true,
+    verbatim: true,
+    signal,
+  };
+  const records = await lookup(host, options);
   if (records.length === 0) throw new Error('unresolvable host');
   for (const { address } of records) {
     if (isPrivateAddress(address)) throw new Error('private address');
@@ -86,8 +106,11 @@ async function assertPublicTarget(url: URL): Promise<void> {
  * not in the pre-auth static allowlist, so it inherits the daemon's standard
  * bearer policy (loopback without a configured token is locally trusted).
  * SSRF guards: http/https on port 80/443 only, no credentials, every resolved
- * address (and every redirect hop) must be public, image content types only
- * (SVG excluded), a byte cap and a deadline.
+ * address (and every redirect hop) must be public — IPv4-mapped IPv6 expanded
+ * via core ssrfGuard, well-known NAT64 refused — image content types only
+ * (SVG excluded), a byte cap (declared and streamed) and a deadline that also
+ * bounds DNS. Cross-site fetch metadata is refused; a client disconnect aborts
+ * the upstream pull and backpressure is honored.
  */
 export function registerImageProxyRoutes(
   app: Application,
@@ -96,18 +119,29 @@ export function registerImageProxyRoutes(
   const maxBytes = deps.maxBytes ?? 10 * 1024 * 1024;
   const timeoutMs = deps.timeoutMs ?? 10_000;
   app.get('/image-proxy', async (req: Request, res: Response) => {
-    const raw = typeof req.query['url'] === 'string' ? req.query['url'] : '';
-    let target: URL;
-    try {
-      target = new URL(raw);
-      await assertPublicTarget(target);
-    } catch {
-      res.status(400).json({ error: 'invalid image url' });
+    // A drive-by page can embed <img src=daemon/image-proxy>; image loads carry
+    // no Origin, so the origin wall does not apply. Fetch metadata does.
+    if (req.get('sec-fetch-site') === 'cross-site') {
+      res.status(403).json({ error: 'cross-site request refused' });
       return;
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // Stop pulling upstream bytes once the browser cancels the load.
+    res.on('close', () => controller.abort());
     try {
+      const raw = typeof req.query['url'] === 'string' ? req.query['url'] : '';
+      let target: URL;
+      try {
+        target = new URL(raw);
+        await assertPublicTarget(target, controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
+        debugLogger.debug('image-proxy rejected url:', raw, error);
+        if (res.destroyed) return;
+        res.status(400).json({ error: 'invalid image url' });
+        return;
+      }
       let current = target;
       let upstream: globalThis.Response | undefined;
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -125,8 +159,15 @@ export function registerImageProxyRoutes(
           }
           current = new URL(location, current);
           try {
-            await assertPublicTarget(current);
-          } catch {
+            await assertPublicTarget(current, controller.signal);
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+            debugLogger.debug(
+              'image-proxy rejected redirect:',
+              location,
+              error,
+            );
+            if (res.destroyed) return;
             res.status(400).json({ error: 'invalid image url' });
             return;
           }
@@ -135,6 +176,7 @@ export function registerImageProxyRoutes(
         break;
       }
       if (!upstream || !upstream.ok) {
+        debugLogger.debug('image-proxy upstream status:', upstream?.status);
         upstream?.body?.cancel();
         res.status(502).json({ error: 'upstream fetch failed' });
         return;
@@ -170,14 +212,28 @@ export function registerImageProxyRoutes(
         if (done) break;
         sent += value.byteLength;
         if (sent > maxBytes) {
+          debugLogger.debug('image-proxy stream cap exceeded:', sent);
           reader.cancel();
           res.destroy();
           return;
         }
-        res.write(Buffer.from(value));
+        if (!res.write(Buffer.from(value))) {
+          // Bound memory on a slow client; wake on drain or on disconnect.
+          await new Promise<void>((resolve) => {
+            res.once('drain', resolve);
+            res.once('close', resolve);
+          });
+          if (controller.signal.aborted) {
+            reader.cancel();
+            return;
+          }
+        }
       }
       res.end();
-    } catch {
+    } catch (error) {
+      debugLogger.debug('image-proxy fetch failed:', error);
+      // A client disconnect aborts the pull; the socket is already gone.
+      if (res.destroyed) return;
       if (!res.headersSent)
         res.status(502).json({ error: 'image fetch failed' });
       else res.destroy();

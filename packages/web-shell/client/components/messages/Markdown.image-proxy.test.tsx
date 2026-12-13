@@ -57,22 +57,10 @@ it('relays remote images through the same-origin proxy in live chat', () => {
   unmount();
 });
 
-it('keeps the fallback chip for remote images in document mode', () => {
-  const { container, unmount } = renderMd(
-    '![shot](https://example.com/a.png)',
-    'document',
-  );
-  expect(container.querySelector('img')).toBeNull();
-  expect(container.querySelector('[class*="imageFallback"]')?.textContent).toBe(
-    'shot',
-  );
-  unmount();
-});
-
-it('leaves same-origin and data images untouched', () => {
-  const { container, unmount } = renderMd('![local](/images/logo.png)');
-  expect(container.querySelector('img')?.getAttribute('src')).toBe(
-    '/images/logo.png',
-  );
-  unmount();
-});
+// This suite keeps only what is unique to the proxy rewrite. Document-mode
+// chip behavior is pinned more strongly by Markdown.test.ts ('does not put
+// remote Markdown image URLs into the DOM'); same-origin rendering by 'still
+// renders same-origin asset paths as images'. data: URIs never reach
+// MarkdownImage in live mode (react-markdown's urlTransform strips them), so
+// the rewrite regex's data: boundary is covered at the isSafeImageSrc unit
+// level, not here.

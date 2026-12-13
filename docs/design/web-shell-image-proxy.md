@@ -24,16 +24,22 @@ bytes, which the existing CSP already permits. No CSP change.
   redirect hop (≤3) must be public (loopback/private/link-local/CGNAT/multicast
   rejected, IPv4-mapped IPv6 included — mapped literals are expanded with core
   `ssrfGuard.extractMappedIPv4`, covering the hex form `new URL()` produces
-  (`::ffff:7f00:1`) plus dotted and expanded spellings); image content types only
-  (SVG excluded);
-  byte cap (10 MiB) and deadline (10 s); `nosniff`, `Content-Disposition: inline`,
+  (`::ffff:7f00:1`) plus dotted and expanded spellings; well-known NAT64
+  `64:ff9b::/96` refused, 6to4/Teredo left out as they have no default routes);
+  image content types only (SVG excluded); byte cap (10 MiB) on declared and
+  streamed bodies; a deadline (10 s) that also bounds DNS; cross-site fetch
+  metadata refused; a client disconnect aborts the upstream pull and
+  backpressure is honored; `nosniff`, `Content-Disposition: inline`,
   `Cache-Control: private, max-age=300`.
 - Frontend: `MarkdownImage` in live mode rewrites remote `http(s)` src to
   `/image-proxy?url=…`; same-origin/data/local images are untouched. On proxy
   failure the existing alt chip remains. Document/export mode is unchanged.
 - Copy fidelity: the rendered `<img>` carries `data-markdown-image-src` (the
   original URL); the turndown `image` rule prefers it, so selection copy
-  rebuilds the original reference, not the relay URL.
+  rebuilds the original reference, not the relay URL. The rule mirrors
+  turndown's built-in escaping/normalization (alt metacharacters, destination
+  spaces/parens, quoted title, empty src yields nothing) so overriding the
+  built-in does not regress other images.
 
 ## Scope and limits
 
@@ -41,15 +47,23 @@ Process-global route; no workspace/session selector. In remote-daemon mode the
 relay runs on the daemon serving the shell. Under a dev server without the
 route the proxy 404s and the chip fallback applies. No new setting. The address
 check resolves DNS before fetching but does not pin the resolved IP, so a
-rebinding resolver could answer public at check time and private at fetch time;
-this is accepted because the route is bearer-authenticated and the daemon is
-loopback-default, not an open relay.
+rebinding resolver could answer public at check time and private at fetch time.
+The drive-by surface is the default token-less loopback mode: any web page can
+embed `<img src="http://127.0.0.1:<port>/image-proxy?url=…">`, and image loads
+carry no `Origin`, so the origin wall does not apply. Cross-site `Sec-Fetch-Site`
+is refused to close that surface on browsers that send fetch metadata; legacy
+browsers without the header remain exposed to a blind-GET / reachability oracle
+(response bytes are not exfiltratable: content-type gate, no CORS headers).
+Token-configured deployments block drive-by use with 401. The residual rebinding
+window is accepted given those bounds, not because of the bearer alone.
 
 ## Acceptance
 
 Unit: SSRF/private/protocol/port/content-type/size/redirect rejection and a
 same-origin relay; mapped-loopback/metadata literals (`::ffff:7f00:1`,
-`::ffff:a9fe:a9fe`) rejected on the initial URL and a redirect hop, public
-mapped relayed; live-mode rewrite + document-mode chip + copy fidelity.
+`::ffff:a9fe:a9fe`, expanded spelling) and NAT64 rejected on the initial URL and
+a redirect hop, public mapped relayed; streamed-cap truncation without
+content-length; DNS and upstream stalls aborted at the deadline; cross-site
+refused / same-origin allowed; live-mode rewrite + copy fidelity and escaping.
 E2E: real daemon + WebKit, assistant markdown with a remote image loads via
 `/image-proxy` with `naturalWidth>0` and zero browser requests to the remote host.
