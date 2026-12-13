@@ -32,10 +32,10 @@ Project-level `.mcp.json` files (following the Claude Code `.mcp.json` format) r
      - Only own string properties of `env` are read (`Object.prototype.hasOwnProperty.call`), preventing prototype property leakage (`${toString}`, `${constructor}`).
    - `resolveProjectMcpServerEnvVars(config, env?)`:
      - Returns non-`project` configs unchanged (`settings.json` scopes are already expanded at load time, preventing double expansion).
-     - Expands **allowlisted execution/connection fields only**: `command`, `args`, `env` (values only; keys untouched), `cwd`, `url`, `httpUrl`, and `headers` (values only; keys untouched).
+     - Expands **allowlisted execution/connection fields only**: `command`, `args`, `env` (values only; keys untouched), `cwd`, `url`, `httpUrl`, `tcp` (WebSocket URL), and `headers` (values only; keys untouched). `tcp` is included for consistency with the other connection URL fields even though `createTransport` does not yet construct a WebSocket transport; when a WS transport ships, expansion already applies.
      - Never expands display/metadata/policy fields (`description`, `extensionName`, `scope`, `includeTools`, `excludeTools`, `oauth`, `trust`, etc.) and never mutates the input config object or its nested arrays/records.
 2. **Post-approval expansion hook points (before pooling fingerprint and transport creation)**:
-   - `McpClientManager.getEffectiveMcpServers()` (`packages/core/src/tools/mcp-client-manager.ts`): expands approved, enabled `scope === 'project'` configs (when the folder is not untrusted) before `populateMcpServerCommand()`, `connectionIdOf()` / `fingerprint()`, and `createTransport()`. Distinct env values (e.g., `MY_TOKEN=a` vs `MY_TOKEN=b`) therefore produce distinct pool keys and never share pooled connections. Running expansion before `populateMcpServerCommand()` also avoids accidentally expanding literal `${...}` sequences inside a workspace `targetDir` path stamped as default `cwd`.
+   - `McpClientManager.getEffectiveMcpServers()` (`packages/core/src/tools/mcp-client-manager.ts`): expands approved, enabled `scope === 'project'` configs (when the folder is not untrusted) before `populateMcpServerCommand()`, `connectionIdOf()` / `fingerprint()`, and `createTransport()`. All gating reads `this.cliConfig` (the same object that supplies `getMcpServers()`), so there are no unreachable dual-config branches. Distinct env values (e.g., `MY_TOKEN=a` vs `MY_TOKEN=b`) therefore produce distinct pool keys and never share pooled connections. Running expansion before `populateMcpServerCommand()` also avoids accidentally expanding literal `${...}` sequences inside a workspace `targetDir` path stamped as default `cwd`. The expanded config flows to every downstream consumer (transport, pool key, OAuth set/clear) so `oauthRecoveryKey` (derived from `httpUrl`/`url`) stays consistent; raw and expanded configs must never be mixed across those consumers.
    - `connectAndDiscover()` (`packages/core/src/tools/mcp-client.ts`): enforces `cliConfig.isMcpServerPendingApproval?.(mcpServerName)` before returning early, then expands `scope === 'project'` configs (when folder is not untrusted) prior to `connectToMcpServer()`.
    - `qwen mcp list` (`packages/cli/src/commands/mcp/list.ts`): computes display strings and approval checks from the raw template, then expands `scope === 'project'` only after `state === 'approved'` for the live probe.
 
@@ -43,6 +43,16 @@ Project-level `.mcp.json` files (following the Claude Code `.mcp.json` format) r
 
 - Changing `packages/core/src/utils/envVarResolver.ts` (which expands all `settings.json` sections including hooks at load time; changing its syntax globally could alter shell hook commands containing `${VAR:-default}`).
 - Transport `stderr`, `roots`, `getServerInstructions()`, and `oauth-*` flows (owned by separate PRs).
+
+### Deliberate third-resolver decision
+
+This is the third `${VAR}` resolver in the repo alongside `utils/envVarResolver.ts` (settings load-time, all sections) and `packages/harness/core/src/mcp/mcpEnvExpansion.ts` (harness MCP). A separate core module is deliberate, not accidental:
+
+1. **Core cannot import harness** (package dependency direction), so the harness implementation is not reusable here.
+2. **`envVarResolver.ts` must stay unchanged**: it runs at `settings.json` load time across every section including shell hook commands; adding `${VAR:-default}` there would silently rewrite hook commands that contain that literal syntax.
+3. **Different semantics are required**: this resolver uses POSIX `:-` (fallback on unset OR empty) plus a strict internal-secret/session-ID blocklist evaluated before any env read, neither of which the other two resolvers provide.
+
+Consolidating the three resolvers is a separate cross-package refactor outside this PR's scope.
 
 ## Verification and acceptance criteria
 

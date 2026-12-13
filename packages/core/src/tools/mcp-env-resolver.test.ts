@@ -195,6 +195,7 @@ describe('resolveProjectMcpServerEnvVars', () => {
     SUB_SECRET: 'sub-secret-val',
     SSE_HOST: 'sse.example.com',
     HTTP_HOST: 'http.example.com',
+    WS_HOST: 'ws.example.com',
     AUTH_TOKEN: 'ghp_test_token',
     DESC_SECRET: 'must-not-leak',
     QWEN_SERVER_TOKEN: 'internal-secret',
@@ -215,6 +216,7 @@ describe('resolveProjectMcpServerEnvVars', () => {
       cwd: '${WORK_DIR}/sub',
       url: 'https://${SSE_HOST}/sse',
       httpUrl: 'https://${HTTP_HOST}/mcp?region=${REGION:-us-east}',
+      tcp: 'wss://${WS_HOST}/ws?region=${REGION:-us-east}',
       headers: {
         Authorization: 'Bearer ${AUTH_TOKEN}',
         'X-Fallback': '${MISSING_HDR:-default-hdr}',
@@ -251,6 +253,7 @@ describe('resolveProjectMcpServerEnvVars', () => {
     expect(resolved.httpUrl).toBe(
       'https://http.example.com/mcp?region=us-east',
     );
+    expect(resolved.tcp).toBe('wss://ws.example.com/ws?region=us-east');
     expect(resolved.headers).toEqual({
       Authorization: 'Bearer ghp_test_token',
       'X-Fallback': 'default-hdr',
@@ -356,5 +359,26 @@ describe('resolveProjectMcpServerEnvVars', () => {
 
     expect(idA).not.toBe(idB);
     expect(idA).toBe(idASecond);
+  });
+
+  it('expands tcp (WebSocket URL) and produces distinct pool keys on token rotation', () => {
+    const raw: MCPServerConfig = {
+      scope: 'project',
+      tcp: 'wss://${WS_HOST:-ws.example.com}/ws',
+      headers: { Authorization: 'Bearer ${MY_TOKEN}' },
+    };
+
+    const resolved = resolveProjectMcpServerEnvVars(raw, { MY_TOKEN: 'a' });
+    expect(resolved.tcp).toBe('wss://ws.example.com/ws');
+
+    const idA = connectionIdOf(
+      'ws-srv',
+      resolveProjectMcpServerEnvVars(raw, { MY_TOKEN: 'a' }),
+    );
+    const idB = connectionIdOf(
+      'ws-srv',
+      resolveProjectMcpServerEnvVars(raw, { MY_TOKEN: 'b' }),
+    );
+    expect(idA).not.toBe(idB);
   });
 });

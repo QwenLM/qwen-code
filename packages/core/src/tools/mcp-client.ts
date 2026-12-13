@@ -1548,6 +1548,10 @@ export async function connectAndDiscover(
     return;
   }
 
+  // Expand only after the approval gate. Pass the expanded config to EVERY
+  // downstream consumer (connect, discovery, OAuth set/clear): oauthRecoveryKey
+  // is derived from httpUrl/url, so mixing raw and expanded configs across
+  // set/clear would silently fail to clear the OAuth marker.
   const effectiveServerConfig =
     mcpServerConfig.scope === 'project' &&
     cliConfig.isTrustedFolder?.() !== false

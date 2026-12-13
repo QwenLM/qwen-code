@@ -157,6 +157,16 @@ export function resolveProjectMcpServerEnvVars(
       : config.httpUrl;
   if (httpUrl !== config.httpUrl) changed = true;
 
+  // `tcp` is the WebSocket connection URL field on MCPServerConfig.
+  // createTransport does not yet construct a WS transport, but the field is
+  // passed through normalizeClaudeMcpServer and mapped by mcpTransportOf, so
+  // expand it alongside url/httpUrl to keep all connection URL fields consistent.
+  const tcp =
+    typeof config.tcp === 'string'
+      ? expandMcpEnvString(config.tcp, env)
+      : config.tcp;
+  if (tcp !== config.tcp) changed = true;
+
   let headers = config.headers;
   if (config.headers && typeof config.headers === 'object') {
     const res = expandStringRecord(config.headers, env);
@@ -178,6 +188,7 @@ export function resolveProjectMcpServerEnvVars(
     ...(cwd !== undefined && { cwd }),
     ...(url !== undefined && { url }),
     ...(httpUrl !== undefined && { httpUrl }),
+    ...(tcp !== undefined && { tcp }),
     ...(headers !== undefined && { headers }),
   };
 }

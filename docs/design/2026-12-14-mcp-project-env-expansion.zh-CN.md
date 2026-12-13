@@ -32,10 +32,10 @@
      - 仅读取 `env` 的自有字符串属性（`Object.prototype.hasOwnProperty.call`），杜绝原型链属性（如 `${toString}`、`${constructor}`）泄露。
    - `resolveProjectMcpServerEnvVars(config, env?)`：
      - 对 `scope !== 'project'` 的配置原样返回（`settings.json` 各作用域已在加载期处理，避免二次展开）。
-     - **仅白名单展开执行/连接字段**：`command`、`args`、`env`（仅展开 value，key 不动）、`cwd`、`url`、`httpUrl`、`headers`（仅展开 value，key 不动）。
+     - **仅白名单展开执行/连接字段**：`command`、`args`、`env`（仅展开 value，key 不动）、`cwd`、`url`、`httpUrl`、`tcp`（WebSocket 地址）、`headers`（仅展开 value，key 不动）。`tcp` 与其余连接 URL 字段保持一致而纳入白名单，尽管 `createTransport` 尚未实现 WebSocket 传输；待 WS 传输落地时展开已自动生效。
      - 绝不展开展示/元数据/策略字段（`description`、`extensionName`、`scope`、`includeTools`、`excludeTools`、`oauth`、`trust` 等），且绝不原地修改输入对象或其嵌套数组/映射。
 2. **审批后展开接入点（位于连接池指纹计算与传输建连之前）**：
-   - `McpClientManager.getEffectiveMcpServers()`（`packages/core/src/tools/mcp-client-manager.ts`）：在目录非未信任前提下，对已审批且未禁用的 `scope === 'project'` 条目应用 `resolveProjectMcpServerEnvVars()`，顺序位于 `populateMcpServerCommand()`、`connectionIdOf()`/`fingerprint()` 与 `createTransport()` 之前。因此不同环境变量值（如 `MY_TOKEN=a` 与 `MY_TOKEN=b`）自动生成不同池化键，不会错误共享连接；且先于 `populateMcpServerCommand()` 执行可避免误展开工作目录路径 `targetDir` 中可能出现的字面量 `${...}`。
+   - `McpClientManager.getEffectiveMcpServers()`（`packages/core/src/tools/mcp-client-manager.ts`）：在目录非未信任前提下，对已审批且未禁用的 `scope === 'project'` 条目应用 `resolveProjectMcpServerEnvVars()`，顺序位于 `populateMcpServerCommand()`、`connectionIdOf()`/`fingerprint()` 与 `createTransport()` 之前。全部门控均读取 `this.cliConfig`（与提供 `getMcpServers()` 的是同一对象），不存在不可达的双配置分支。因此不同环境变量值（如 `MY_TOKEN=a` 与 `MY_TOKEN=b`）自动生成不同池化键，不会错误共享连接；且先于 `populateMcpServerCommand()` 执行可避免误展开工作目录路径 `targetDir` 中可能出现的字面量 `${...}`。展开后的配置流向所有下游消费方（传输、池化键、OAuth set/clear），使 `oauthRecoveryKey`（由 `httpUrl`/`url` 派生）保持一致；绝不在这些消费方之间混用原始与展开后的配置。
    - `connectAndDiscover()`（`packages/core/src/tools/mcp-client.ts`）：在入口先执行 `cliConfig.isMcpServerPendingApproval?.(mcpServerName)` 门控（未审批直接返回），再对目录非未信任的 `scope === 'project'` 条目展开环境变量，随后传给 `connectToMcpServer()`。
    - `qwen mcp list`（`packages/cli/src/commands/mcp/list.ts`）：先基于原始未展开模板生成终端展示文本与审批状态检查，仅在 `state === 'approved'` 之后展开 `scope === 'project'` 配置用于连接探测。
 
@@ -43,6 +43,16 @@
 
 - 修改 `packages/core/src/utils/envVarResolver.ts`（该模块在 `settings.json` 加载期作用于包括 hooks 在内的全部配置，贸然扩展语法可能改变 shell hook 命令中的 `${VAR:-default}`）。
 - 传输层 `stderr`、`roots`、`getServerInstructions()` 与 `oauth-*` 流程（归属其他并行 PR）。
+
+### 第三个解析器的刻意决策
+
+本模块是仓库中第三个 `${VAR}` 解析器，另两个是 `utils/envVarResolver.ts`（settings 加载期、全部配置节）与 `packages/harness/core/src/mcp/mcpEnvExpansion.ts`（harness MCP）。在 core 单独建模块是刻意决定而非意外：
+
+1. **core 不能引用 harness**（包依赖方向），因此 harness 的实现无法在此复用。
+2. **`envVarResolver.ts` 必须保持不变**：它在 `settings.json` 加载期作用于包括 shell hook 命令在内的每个配置节；为其增加 `${VAR:-default}` 会静默改写包含该字面量语法的 hook 命令。
+3. **所需语义不同**：本解析器采用 POSIX `:-`（未定义或空串均回退）并在读取任何环境变量之前执行严格的内部密钥/会话 ID 屏蔽，这两点是另外两个解析器都不提供的。
+
+将三个解析器合并为一个是独立的跨包重构，不在本 PR 范围内。
 
 ## 验证与验收标准
 
