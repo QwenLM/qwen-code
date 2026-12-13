@@ -798,6 +798,9 @@ export default {
   'Stopped because': 'توقف بسبب',
   'Version:': 'الإصدار:',
   'Status:': 'الحالة:',
+  'Key:': 'المفتاح:',
+  'Mute:': 'الكتم:',
+  'Health:': 'الحالة الصحية:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'هل أنت متأكد أنك تريد إلغاء تثبيت الإضافة "{{name}}"؟',
   'This action cannot be undone.': 'لا يمكن التراجع عن هذا الإجراء.',
@@ -815,7 +818,11 @@ export default {
   'disabled (not approved)': 'معطّل (غير معتمد)',
   'disabled (rejected)': 'معطّل (مرفوض)',
   'disabled (folder not trusted)': 'معطّل (المجلد غير موثوق)',
+  'disabled (persistently disabled in settings)':
+    'معطّل (معطّل بشكل دائم في الإعدادات)',
   'disabled (turned off for this session)': 'معطّل (موقف لهذه الجلسة)',
+  'disabled (auto-muted after repeated failures)':
+    'معطّل (كتم تلقائي بعد إخفاقات متكررة)',
   'View Details': 'عرض التفاصيل',
   'Update failed:': 'فشل التحديث:',
   'Updating {{name}}...': 'جارٍ تحديث {{name}}...',
@@ -2793,6 +2800,8 @@ export default {
     'تعذر التحقق من التحديثات: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'تم التحديث بنجاح! سيُستخدم الإصدار الجديد في التشغيل التالي.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'هناك تحديث قيد التنفيذ بالفعل. أعد تشغيل Qwen Code عند اكتماله.',
   'Update downloaded. It will be applied after you exit this session.':
     'تم تنزيل التحديث. سيتم تطبيقه بعد الخروج من هذه الجلسة.',
   'Update failed: {{error}}': 'فشل التحديث: {{error}}',

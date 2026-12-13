@@ -84,6 +84,7 @@ const STRING_OPTION_BY_FLAG = new Map<string, keyof ServeFastPathOptions>([
   ['token', 'token'],
   ['conversations-dir', 'conversationsDir'],
   ['memory-project-scope', 'memoryProjectScope'],
+  ['openai-logging-dir', 'openaiLoggingDir'],
   ['tls-cert', 'tlsCert'],
   ['tls-key', 'tlsKey'],
 ]);
@@ -452,6 +453,10 @@ export function parseServeFastPathArgs(
         (options[stringTarget] !== undefined || read.value === '')
       ) {
         return { kind: 'fallback' };
+      }
+      if (stringTarget === 'openaiLoggingDir' && read.value === '') {
+        delete options.openaiLoggingDir;
+        continue;
       }
       setServeOption(options, stringTarget, read.value);
       continue;

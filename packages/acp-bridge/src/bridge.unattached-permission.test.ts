@@ -716,4 +716,89 @@ describe('unattached sub-session permission bound (#19253)', () => {
     await coldTurn;
     await bridge.shutdown();
   });
+
+  it('keeps unattached permission timeout armed on backgroundClient resumes (live & cold) until a normal human resume (#19253 R1-3)', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      unattachedPermissionTimeoutMs: 50,
+    });
+
+    try {
+      // 1) Live follow-up path: model-spawned child resumed with backgroundClient: true
+      const sub = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+        parentSessionId: 'parent-1',
+      });
+      await bridge.resumeSession({
+        sessionId: sub.sessionId,
+        workspaceCwd: WS_A,
+        backgroundClient: true,
+      });
+
+      const followUpPerm = handle.agentConnection.requestPermission({
+        sessionId: sub.sessionId,
+        toolCall: { toolCallId: 'call-bg-live', title: 'Write file' },
+        options: [
+          { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+        ],
+      });
+      await expect(followUpPerm).resolves.toEqual({
+        outcome: { outcome: 'cancelled' },
+        _meta: { 'qwen.daemon.permissionCancelReason': 'unattended_timeout' },
+      });
+
+      // 2) Cold-restored follow-up with backgroundClient: true still arms and expires timer
+      const coldBg = await bridge.resumeSession({
+        sessionId: 'cold-bg-sub',
+        workspaceCwd: WS_A,
+        parentSessionId: 'parent-1',
+        backgroundClient: true,
+      });
+      const coldBgPerm = handle.agentConnection.requestPermission({
+        sessionId: coldBg.sessionId,
+        toolCall: { toolCallId: 'call-bg-cold', title: 'Write file' },
+        options: [
+          { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+        ],
+      });
+      await expect(coldBgPerm).resolves.toEqual({
+        outcome: { outcome: 'cancelled' },
+        _meta: { 'qwen.daemon.permissionCancelReason': 'unattended_timeout' },
+      });
+
+      // 3) Normal human resume (no backgroundClient) disarms the timer; detaching re-arms it
+      const heldPerm = handle.agentConnection.requestPermission({
+        sessionId: sub.sessionId,
+        toolCall: { toolCallId: 'call-human-reattach', title: 'Write file' },
+        options: [
+          { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+        ],
+      });
+      await vi.waitFor(() =>
+        expect(
+          bridge.getSessionPendingPermissionIds(sub.sessionId),
+        ).toHaveLength(1),
+      );
+      const human = await bridge.resumeSession({
+        sessionId: sub.sessionId,
+        workspaceCwd: WS_A,
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+        1,
+      );
+      await bridge.detachClient(sub.sessionId, human.clientId);
+      await expect(heldPerm).resolves.toEqual({
+        outcome: { outcome: 'cancelled' },
+        _meta: { 'qwen.daemon.permissionCancelReason': 'unattended_timeout' },
+      });
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 });

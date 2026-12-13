@@ -111,6 +111,7 @@ export interface UnattachedPermissionSessionState {
   personInitiated?: boolean;
   clientIds: ReadonlyMap<string, number>;
   modelSpawnClientId?: string;
+  backgroundClientIds?: ReadonlySet<string>;
   pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
 }
@@ -128,8 +129,12 @@ export function clearUnattachedPermissionTimers(
 
 function hasAttachedClient(entry: UnattachedPermissionSessionState): boolean {
   for (const [clientId, refs] of entry.clientIds) {
-    // The model's initial spawn ref can be reused by a subsequent attach.
-    if (clientId !== entry.modelSpawnClientId || refs > 1) {
+    // The model's initial spawn ref or a daemon background resume can be reused
+    // only if a human attach bumps refs above 1.
+    const isBackgroundOnly =
+      clientId === entry.modelSpawnClientId ||
+      entry.backgroundClientIds?.has(clientId) === true;
+    if (!isBackgroundOnly || refs > 1) {
       return true;
     }
   }
@@ -160,6 +165,38 @@ export function syncUnattachedPermissionTimers(
     timer.unref?.();
     timers.set(requestId, timer);
   }
+}
+
+export function unregisterSessionClientEntry(
+  entry: {
+    clientIds: Map<string, number>;
+    backgroundClientIds?: Set<string>;
+    suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
+    attachments: { cancelClientUploads(clientId: string): void };
+    mcpAppCalls?: ReadonlyMap<string, { clientId: string; cancel(): void }>;
+    clientLastSeenAt: Map<string, number>;
+  },
+  clientId: string,
+  onFinalDrop: () => void,
+  onDecrement: () => void,
+): boolean {
+  const count = entry.clientIds.get(clientId);
+  if (count === undefined) return false;
+  if (count <= 1) {
+    entry.clientIds.delete(clientId);
+    entry.backgroundClientIds?.delete(clientId);
+    entry.suspendedWorkflowApprovalRefs?.delete(clientId);
+    onFinalDrop();
+    entry.attachments.cancelClientUploads(clientId);
+    for (const call of entry.mcpAppCalls?.values() ?? []) {
+      if (call.clientId === clientId) call.cancel();
+    }
+    entry.clientLastSeenAt.delete(clientId);
+  } else {
+    entry.clientIds.set(clientId, count - 1);
+    onDecrement();
+  }
+  return true;
 }
 
 export function registerUnattachedPermission(

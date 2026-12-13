@@ -154,6 +154,28 @@ interface CallState {
   cancelMessage?: string;
 }
 
+const retryCountsBySession = new WeakMap<
+  SessionContext,
+  { sessionId: string; counts: Map<string, number> }
+>();
+
+/** ACP keeps the same context object when /clear starts a new conversation. */
+function sessionRetryCounts(ctx: SessionContext): Map<string, number> {
+  const sessionId = ctx.config.getSessionId();
+  const current = retryCountsBySession.get(ctx);
+  if (current?.sessionId === sessionId) {
+    return current.counts;
+  }
+  const counts = new Map<string, number>();
+  retryCountsBySession.set(ctx, { sessionId, counts });
+  return counts;
+}
+
+/** A rewind keeps the session id but discards the timeline the counts saw. */
+export function resetAcpToolRetryCounts(ctx: SessionContext): void {
+  retryCountsBySession.delete(ctx);
+}
+
 /**
  * Runs one tool batch of an ACP prompt turn on the shared loop's batch, in
  * the `runAgentLoop` call of the round that requested it: one
@@ -525,7 +547,7 @@ export async function runAcpToolBatch(
     if (response.visionBridgeNotice) {
       const notice = response.visionBridgeNotice;
       emit(
-        () => host.messageEmitter.emitAgentMessage(notice),
+        () => host.messageEmitter.emitNotice(notice),
         'vision bridge notice',
       );
     }
@@ -676,6 +698,7 @@ export async function runAcpToolBatch(
       toolSignal: tools.signal,
       ...(managed && { getPendingToolSettlement }),
       executor: createSchedulerExecutor(config, {
+        validationRetryCounts: sessionRetryCounts(host.ctx),
         onManagedRuntimeOutcomeUnknown: (error, callId) => {
           runtimeBatchError ??= error;
           closed = true;

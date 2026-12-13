@@ -7,6 +7,7 @@
 import { t } from './i18n/index.js';
 import { isWrappedSystemReminderPart } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { getLastApiPromptCancellation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import { UnauthorizedError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import {
   runAgentLoop,
@@ -187,6 +188,7 @@ function suppressedOutputBody(structuredCaptured: boolean): string {
 import { normalizePartList } from './utils/normalize-part-list.js';
 import {
   extractPartsFromUserMessage,
+  fireStopFailure,
   buildSystemMessage,
   createToolProgressHandler,
   createAgentToolProgressHandler,
@@ -2106,6 +2108,9 @@ export async function runNonInteractive(
       // Once a provider id reaches this set, seeing it again is terminal for
       // the current tool batch so we do not send partial tool responses.
       const duplicateProviderToolCallResponseIds = new Set<string>();
+      // The main turn runs each round as its own loop call, so the run keeps
+      // the validation retry counts a retry loop builds across rounds.
+      const validationRetryCounts = new Map<string, number>();
 
       logAgentLoopEntry(config, 'headless');
       type SharedLoopScope = {
@@ -2237,6 +2242,7 @@ export async function runNonInteractive(
           },
           scheduler: {
             onToolResultFullTurnModel,
+            validationRetryCounts,
             ...(toolCallUpdateCallback && {
               onToolCallsUpdate: toolCallUpdateCallback,
             }),
@@ -2304,6 +2310,7 @@ export async function runNonInteractive(
                   config.getContentGeneratorConfig()?.authType,
                   outputFormat === OutputFormat.TEXT ? t : undefined,
                 );
+                fireStopFailure(config, event.value.error);
                 if (outputFormat === OutputFormat.TEXT) {
                   process.stderr.write(`${errorText}\n`);
                 }
@@ -2410,7 +2417,16 @@ export async function runNonInteractive(
               suppressedOutputBody(structuredSubmission !== undefined),
             endsOnTerminateTurn: scope.endsOnTerminateTurn,
           },
-        }).then(ended);
+        }).then(ended, (error: unknown) => {
+          // Turn.run rethrows authentication failures instead of emitting Error.
+          if (
+            error instanceof UnauthorizedError &&
+            !abortController.signal.aborted
+          ) {
+            fireStopFailure(config, error);
+          }
+          throw error;
+        });
       };
 
       let currentPromptId = prompt_id;

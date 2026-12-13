@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
@@ -369,6 +370,10 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         if (stageStore != null) {
             stageStore.configureActionParkingMetrics(metrics);
         }
+    }
+
+    public void configureMetrics(ManagedMetrics metrics) {
+        service.configureMetrics(metrics == null ? ManagedMetrics.NOOP : metrics);
     }
 
     @Override

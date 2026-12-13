@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import { SessionService } from '@qwen-code/qwen-code-core';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 
 const { stderrLines, updateSessionOrganization } = vi.hoisted(() => ({
@@ -180,5 +181,86 @@ describe('unattached sub-session permission bound (#19253)', () => {
     expect(outcome.stopReason).toBe('end_turn');
     expect(outcome.result).toBe('continued after permission timeout');
     expect(cancelled).toEqual([]);
+  });
+
+  it('forwards backgroundClient: true and stored parent metadata on reaped parent restore (#19253 R1-3)', async () => {
+    const resolve = vi
+      .spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
+      .mockResolvedValue('parent-reaped');
+    const read = vi
+      .spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
+      .mockResolvedValue({
+        parentSessionId: 'grandparent',
+        personInitiated: true,
+      });
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('durable result'), turnComplete(pid)],
+      reapedParentSessionId: 'parent-reaped',
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      notifySentCompletion: true,
+    });
+
+    try {
+      const launched = await launcher.launch({
+        prompt: 'finish after parent goes idle',
+        completion: 'sent',
+        callerSessionId: 'parent-reaped',
+      });
+      await vi.waitFor(() =>
+        expect(fake.parentObserverClosures).toEqual([launched.sessionId]),
+      );
+      expect(resolve).toHaveBeenCalledWith('parent-reaped');
+      expect(read).toHaveBeenCalledWith('parent-reaped', 'active');
+      expect(fake.resumes).toEqual([
+        {
+          sessionId: 'parent-reaped',
+          workspaceCwd: WS,
+          backgroundClient: true,
+          parentSessionId: 'grandparent',
+          personInitiated: true,
+        },
+      ]);
+    } finally {
+      read.mockRestore();
+      resolve.mockRestore();
+      launcher.stop();
+    }
+  });
+
+  it('forwards backgroundClient: true on follow-up bridge.resumeSession (#19253 R1-3)', async () => {
+    const fake = makeFakeBridge({
+      resumable: ['sub-1'],
+      approvalModes: { caller: 'default', 'sub-1': 'default' },
+      events: (pid) => [chunk('follow up ok'), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+    });
+
+    await fake.bridge.spawnOrAttach({
+      workspaceCwd: WS,
+      sessionScope: 'thread',
+      parentSessionId: 'caller',
+    });
+    const res = await launcher.launch({
+      prompt: 'follow up',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+      sessionId: 'sub-1',
+    });
+    expect(res.sessionId).toBe('sub-1');
+    expect(fake.resumes).toContainEqual(
+      expect.objectContaining({
+        sessionId: 'sub-1',
+        workspaceCwd: WS,
+        backgroundClient: true,
+      }),
+    );
+    launcher.stop();
   });
 });

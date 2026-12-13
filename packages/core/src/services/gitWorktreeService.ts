@@ -5565,7 +5565,8 @@ export class GitWorktreeService {
    * carried, which the source checkout still holds. Any other file
    * refuses the removal. Callers: the branch-worktree route cleanup and
    * the startup journal recovery, both passing the journal's
-   * `carriedPaths` and `worktreeBranch !== ''` ownership.
+   * `carriedPaths` and a named branch. Sub-session rollback uses
+   * owner-or-null, no overlay, `branchOwned = false`, pre-admission.
    */
   async removePreparedUserWorktree(
     slug: string,

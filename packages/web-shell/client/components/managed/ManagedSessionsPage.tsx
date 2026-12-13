@@ -5,6 +5,7 @@ import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -82,6 +83,11 @@ import { ManagedSessionProgress } from './ManagedSessionProgress';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
+import {
+  ManagedGatewayContext,
+  ManagedStandaloneSidebar,
+} from './ManagedStandaloneSidebar';
+import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import {
@@ -123,6 +129,12 @@ import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
+import {
+  appendOptimisticManagedMessage,
+  createOptimisticManagedMessage,
+  hasReconciledManagedOptimisticMessage,
+  type OptimisticManagedMessage,
+} from './optimistic-managed-messages';
 
 interface PendingPrompt {
   idempotencyKey: string;
@@ -451,6 +463,8 @@ function ManagedSessionsContent({
   const diagnosticsText = useManagedDiagnosticsText();
   const recoveryText = useManagedRecoveryText();
   const home = hostSessionOnly || navigationTarget !== undefined;
+  const gateway = useContext(ManagedGatewayContext) && !home;
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
     [provider.storageKey],
@@ -616,7 +630,7 @@ function ManagedSessionsContent({
     'unarchived' | 'archived'
   >('unarchived');
   const archiveState = home ? 'unarchived' : standaloneArchiveState;
-  const [titleQuery, setTitleQuery] = useState('');
+  const [titleQuery, setTitleQuery] = useState<string>();
   const [confirmation, setConfirmation] = useState<{
     session: ManagedAgentSessionSummary;
     action: ManagedLifecycleAction;
@@ -662,6 +676,7 @@ function ManagedSessionsContent({
   const [raisedError, setRaisedError] = useState<{
     sessionId?: string;
     message: string;
+    submitError?: Error;
     pageLevel?: boolean;
   }>();
   const setError = useCallback(
@@ -669,11 +684,12 @@ function ManagedSessionsContent({
       message?: string,
       pageLevel = false,
       owner: string | undefined = sessionId,
+      submitError?: Error,
     ) =>
       setRaisedError(
         message === undefined
           ? undefined
-          : { sessionId: owner, message, pageLevel },
+          : { sessionId: owner, message, pageLevel, submitError },
       ),
     [sessionId],
   );
@@ -758,6 +774,9 @@ function ManagedSessionsContent({
   const [pending, setPending] = useState<PendingPrompt | undefined>(() =>
     readPending(pendingKey),
   );
+  const [optimisticMessage, setOptimisticMessage] = useState<
+    OptimisticManagedMessage | undefined
+  >(undefined);
   // 未确认记录仍按原 client key 保存；切会话只改变展示归属，不能覆盖或重放别人的请求。
   const pendingHere = pending?.sessionId === sessionId ? pending : undefined;
   const pendingElsewhere = pending !== undefined && pendingHere === undefined;
@@ -960,6 +979,42 @@ function ManagedSessionsContent({
         recovery.value === undefined
       ? recoveryText('managed.recovery.explanation.recovering')
       : undefined;
+  const previousOptimisticSessionIdRef = useRef(sessionId);
+  useEffect(() => {
+    if (previousOptimisticSessionIdRef.current !== sessionId) {
+      previousOptimisticSessionIdRef.current = sessionId;
+      setOptimisticMessage((current) =>
+        current && current.sessionId !== sessionId ? undefined : current,
+      );
+    }
+  }, [sessionId]);
+  useEffect(() => {
+    if (
+      optimisticMessage &&
+      optimisticMessage.sessionId !== undefined &&
+      optimisticMessage.sessionId === sessionId &&
+      hasReconciledManagedOptimisticMessage(optimisticMessage, detail.events)
+    ) {
+      setOptimisticMessage(undefined);
+    }
+  }, [optimisticMessage, sessionId, detail.events]);
+  const submitError = requestError ? raisedError?.submitError : undefined;
+  const httpError =
+    submitError instanceof JavaManagedAgentHttpError ? submitError : undefined;
+  const submitMessage = submitError
+    ? [
+        t('chat.failedToSend'),
+        httpError ? httpError.serverMessage : submitError.message,
+        httpError &&
+          t('managed.errorDetails', {
+            status: httpError.status,
+            code: httpError.code,
+            requestId: httpError.requestId ?? '',
+          }),
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : undefined;
   const messages = useMemo<Message[]>(() => {
     // Only the unconfirmed request itself can be retried. A transcript read
     // failure or a recovery verdict describes a different condition, and
@@ -979,33 +1034,49 @@ function ManagedSessionsContent({
         ].filter((message): message is string => Boolean(message)),
       ),
     ];
+    const visibleTranscriptMessages = appendOptimisticManagedMessage(
+      transcriptMessages,
+      optimisticMessage,
+      sessionId,
+      detail.events,
+    );
     const existingErrors = new Set(
-      transcriptMessages.flatMap((message) =>
+      visibleTranscriptMessages.flatMap((message) =>
         message.role === 'system' && message.variant === 'error'
           ? [message.content]
           : [],
       ),
     );
     return [
-      ...transcriptMessages,
+      ...visibleTranscriptMessages,
       ...failures
-        .filter((message) => !existingErrors.has(message))
+        .filter(
+          (message) =>
+            (submitMessage && message === requestFailure) ||
+            !existingErrors.has(message),
+        )
         .map(
           (content): Message => ({
             id: `managed-error:${sessionId ?? 'new'}:${content}`,
             role: 'system',
             variant: 'error',
             retryable: content === requestFailure,
-            content,
+            content:
+              content === requestFailure && submitMessage
+                ? submitMessage
+                : content,
             timestamp: Date.now(),
           }),
         ),
     ];
   }, [
     transcriptMessages,
+    optimisticMessage,
+    detail.events,
     detail.stoppedReason,
     detail.error,
     requestError,
+    submitMessage,
     failureMessage,
     recoveryError,
     recoveryNotice,
@@ -1300,8 +1371,9 @@ function ManagedSessionsContent({
   const listTitleQuery = provider.titleSearch
     ? home
       ? navigationSearch
-      : titleQuery
+      : (titleQuery ?? '')
     : '';
+  const searching = gateway && Boolean(listTitleQuery);
   const navigationSessions = listTitleQuery ? sessions : navigationSummaries;
   useEffect(() => {
     if (hostSessionOnly) return;
@@ -1362,14 +1434,21 @@ function ManagedSessionsContent({
       return;
     setSessions((rows) => {
       const previous = rows.find((row) => row.sessionId === current.sessionId);
-      if (previous === current) return rows;
+      if (previous === current || (searching && !previous)) return rows;
       return previous
         ? rows.map((row) =>
             row.sessionId === current.sessionId ? current : row,
           )
         : [...rows, current];
     });
-  }, [detail.summary, sessionId, sessions, provider.lifecycle, archiveState]);
+  }, [
+    detail.summary,
+    sessionId,
+    sessions,
+    provider.lifecycle,
+    archiveState,
+    searching,
+  ]);
 
   const backgroundSessionIds = JSON.stringify(
     sessions
@@ -1703,6 +1782,21 @@ function ManagedSessionsContent({
     setBusy(true);
     setError(undefined);
     const selectedAtSubmit = selection.current;
+    const optimisticId = `optimistic-managed:${attempt.idempotencyKey}`;
+    if (!attempt.queued) {
+      setOptimisticMessage(
+        createOptimisticManagedMessage({
+          id: optimisticId,
+          sessionId: attempt.sessionId,
+          afterEventId:
+            attempt.sessionId !== undefined && attempt.sessionId === sessionId
+              ? (detail.events.at(-1)?.id ?? 0)
+              : 0,
+          text: attempt.text,
+          input: attempt.input,
+        }),
+      );
+    }
     try {
       const opts = {
         clientId,
@@ -1744,7 +1838,39 @@ function ManagedSessionsContent({
                 },
                 opts,
               );
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) {
+        if (!attempt.queued) {
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId ? undefined : current,
+          );
+        }
+        return;
+      }
+      if (!attempt.queued) {
+        if (selection.current !== selectedAtSubmit) {
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId ? undefined : current,
+          );
+        } else {
+          const turnId =
+            'turnId' in admission && typeof admission.turnId === 'string'
+              ? admission.turnId
+              : undefined;
+          setOptimisticMessage((current) =>
+            current?.id === optimisticId
+              ? {
+                  ...current,
+                  sessionId: admission.sessionId,
+                  turnId,
+                  afterEventId:
+                    admission.sessionId === attempt.sessionId
+                      ? current.afterEventId
+                      : 0,
+                }
+              : current,
+          );
+        }
+      }
       sideQueries.mainInputAccepted();
       if (attempt.queued) void userMessages.refresh();
       pendingRef.current = undefined;
@@ -1776,6 +1902,11 @@ function ManagedSessionsContent({
         detail.reload();
       }
     } catch (failure) {
+      if (!attempt.queued) {
+        setOptimisticMessage((current) =>
+          current?.id === optimisticId ? undefined : current,
+        );
+      }
       if (abort.signal.aborted) return;
       if (isNonRetryableClientError(failure)) {
         pendingRef.current = undefined;
@@ -1786,12 +1917,11 @@ function ManagedSessionsContent({
         if (selection.current === selectedAtSubmit)
           restoreManagedAttachments(composerRef.current, attempt.input);
       }
-      if (selection.current === selectedAtSubmit)
-        setError(
-          failure instanceof Error ? failure.message : String(failure),
-          false,
-          attempt.sessionId,
-        );
+      if (selection.current === selectedAtSubmit) {
+        const cause =
+          failure instanceof Error ? failure : new Error(String(failure));
+        setError(cause.message, false, attempt.sessionId, cause);
+      }
     } finally {
       if (!abort.signal.aborted) setBusy(false);
     }
@@ -2070,6 +2200,7 @@ function ManagedSessionsContent({
     if (abort?.signal.aborted) return false;
     pendingRef.current = undefined;
     setPending(undefined);
+    setOptimisticMessage(undefined);
     setText(current.text);
     composerRef.current?.setText(current.text);
     restoreManagedAttachments(composerRef.current, current.input);
@@ -2085,7 +2216,22 @@ function ManagedSessionsContent({
 
   discardPendingRef.current = discardPending;
 
+  function newSession() {
+    onSelectSession(undefined);
+    setText('');
+    setError(undefined);
+    if (gateway) {
+      setSidebarOpen(false);
+      setTitleQuery(undefined);
+      setArchiveState('unarchived');
+    }
+  }
+
   function openSession(id: string, targetWorkspaceId?: string) {
+    if (gateway) {
+      setSidebarOpen(false);
+      setTitleQuery(undefined);
+    }
     const open = onOpenSession ?? onSelectSession;
     if (targetWorkspaceId) open(id, targetWorkspaceId);
     else open(id);
@@ -2093,16 +2239,20 @@ function ManagedSessionsContent({
     setError(undefined);
   }
 
+  const grouped = (home || gateway) && !searching && provider.workspaceBinding;
   const navigation = (
     <nav
       ref={sessionsNavRef}
       tabIndex={-1}
       aria-label={t('managed.sessions')}
-      className={`flex min-h-0 flex-col gap-1 overflow-y-auto ${home ? '' : 'max-h-48 md:max-h-none'}`}
+      className={`flex min-h-0 flex-col gap-1 overflow-y-auto ${home || gateway ? '' : 'max-h-48 md:max-h-none'}`}
     >
       {!interactive && error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
+        <p
+          role="alert"
+          className="whitespace-pre-line text-sm text-destructive"
+        >
+          {submitMessage ?? error}
         </p>
       )}
       {Object.entries(lifecycle.states).map(([id, state]) => (
@@ -2192,12 +2342,12 @@ function ManagedSessionsContent({
           ))}
         </div>
       )}
-      {!home && provider.titleSearch && (
+      {!home && !gateway && provider.titleSearch && (
         <label className="px-2 py-1">
           <span className="sr-only">{t('managed.titleSearch')}</span>
           <Input
             type="search"
-            value={titleQuery}
+            value={titleQuery ?? ''}
             maxLength={512}
             placeholder={t('managed.titleSearchPlaceholder')}
             aria-label={t('managed.titleSearch')}
@@ -2235,7 +2385,7 @@ function ManagedSessionsContent({
           </Button>
         </div>
       )}
-      {home && provider.workspaceBinding ? (
+      {grouped ? (
         <ManagedWorkspaceNavigation
           provider={provider}
           clientId={clientId}
@@ -2272,7 +2422,7 @@ function ManagedSessionsContent({
           .map((session) => {
             const current =
               summary?.sessionId === session.sessionId ? summary : session;
-            if (home) {
+            if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow
                   key={session.sessionId}
@@ -2335,9 +2485,9 @@ function ManagedSessionsContent({
         !listError &&
         !sessions.length &&
         !listLoading &&
-        !(home && provider.workspaceBinding) && (
+        !grouped && (
           <p className="p-2 text-sm text-muted-foreground">
-            {t('managed.empty')}
+            {t(searching ? 'sidebar.searchEmpty' : 'managed.empty')}
           </p>
         )}
       {listLoading && (
@@ -2346,14 +2496,13 @@ function ManagedSessionsContent({
         </p>
       )}
       {nextCursor && (
-        <Button
-          variant="ghost"
-          aria-label={`${t('managed.more')} ${t('managed.sessions')}`}
-          disabled={listLoading}
+        <ListLoadMore
+          ghost
+          ariaLabel={`${t('managed.more')} ${t('managed.sessions')}`}
+          loading={listLoading}
           onClick={() => void loadMore()}
-        >
-          {t('managed.more')}
-        </Button>
+          label={t('managed.more')}
+        />
       )}
     </nav>
   );
@@ -2415,7 +2564,7 @@ function ManagedSessionsContent({
         </div>
       </div>
     ) : null;
-  return (
+  const page = (
     <div
       ref={pageRef}
       tabIndex={-1}
@@ -2477,22 +2626,14 @@ function ManagedSessionsContent({
           onClose={rename.close}
         />
       )}
-      {home && (
+      {(home || gateway) && (
         <div className="flex justify-end">
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
-      {!home && (
+      {!home && !gateway && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            variant="outline"
-            onClick={() => {
-              onSelectSession(undefined);
-              setText('');
-              setError(undefined);
-            }}
-            disabled={busy}
-          >
+          <Button variant="outline" onClick={newSession} disabled={busy}>
             {t('managed.new')}
           </Button>
           <div className="flex flex-wrap items-center gap-2">
@@ -2521,6 +2662,7 @@ function ManagedSessionsContent({
               }
               pendingRef.current = undefined;
               setPending(undefined);
+              setOptimisticMessage(undefined);
               setPendingRestoreFailed(false);
               setRestoreBusy(false);
               setError(undefined);
@@ -2531,18 +2673,19 @@ function ManagedSessionsContent({
         </div>
       )}
       <div
-        className={`grid min-h-0 flex-1 gap-4 ${home ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
+        className={`grid min-h-0 flex-1 gap-4 ${home || gateway ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
           taskPanelOpen && wideTasks
             ? {
-                gridTemplateColumns: home
-                  ? 'minmax(0,1fr) 360px'
-                  : 'minmax(180px,240px) minmax(0,1fr) 360px',
+                gridTemplateColumns:
+                  home || gateway
+                    ? 'minmax(0,1fr) 360px'
+                    : 'minmax(180px,240px) minmax(0,1fr) 360px',
               }
             : undefined
         }
       >
-        {hostSessionOnly
+        {hostSessionOnly || gateway
           ? null
           : home
             ? navigationTarget
@@ -3769,5 +3912,22 @@ function ManagedSessionsContent({
           )}
       </div>
     </div>
+  );
+  return gateway ? (
+    <ManagedStandaloneSidebar
+      navigation={navigation}
+      busy={busy}
+      onNew={newSession}
+      onRefresh={refresh}
+      query={titleQuery}
+      onSearch={provider.titleSearch ? setTitleQuery : undefined}
+      loading={listLoading}
+      open={sidebarOpen}
+      onOpenChange={setSidebarOpen}
+    >
+      {page}
+    </ManagedStandaloneSidebar>
+  ) : (
+    page
   );
 }

@@ -6,11 +6,15 @@ import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.SessionAttachment;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpStore.SessionBinding;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.security.PublicSurface;
+import com.alibaba.qwen.code.managedagent.session.ClientFilesRelayService;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.ServerHttpRequest;
@@ -21,6 +25,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.socket.BinaryMessage;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.PingMessage;
+import org.springframework.web.socket.SubProtocolCapable;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.WebSocketSession;
@@ -50,7 +55,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * socket closure to immediate SQL connection cleanup.
  */
 @Component
-public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
+public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements SubProtocolCapable {
+    /** Non-secret subprotocol echoed on ticket-authenticated browser upgrades; never the bearer ticket. */
+    public static final String WS_SUBPROTOCOL = "qwen-ws";
     private static final Logger LOG = LoggerFactory.getLogger(ManagedAcpWebSocketHandler.class);
     static final Duration INIT_TIMEOUT = Duration.ofSeconds(30);
     static final int MAX_PRE_INIT_SOCKETS = 128;
@@ -63,20 +70,30 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
     private int preInitTotal;
     private final ManagedAcpController controller;
     private final ManagedAcpStore store;
+    private final ObjectProvider<ClientFilesRelayService> clientFilesProvider;
+    private final ManagedAgentSettings settings;
     private final ExecutorService executor;
     private final TaskScheduler scheduler;
     private final ObjectMapper mapper;
     volatile Duration initTimeout = INIT_TIMEOUT;
 
     public ManagedAcpWebSocketHandler(ManagedAcpController controller, ManagedAcpStore store,
+            ObjectProvider<ClientFilesRelayService> clientFilesProvider, ManagedAgentSettings settings,
             @Qualifier("managedAgentExecutor") ExecutorService executor,
             @Qualifier("managedAgentScheduler") TaskScheduler scheduler,
             @Qualifier("managedAgentObjectMapper") ObjectMapper mapper) {
         this.controller = controller;
         this.store = store;
+        this.clientFilesProvider = clientFilesProvider;
+        this.settings = settings;
         this.executor = executor;
         this.scheduler = scheduler;
         this.mapper = mapper;
+    }
+
+    @Override
+    public List<String> getSubProtocols() {
+        return List.of(WS_SUBPROTOCOL);
     }
 
     @Override
@@ -143,6 +160,15 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
         if (frame != null && frame.isArray()) {
             sendErrorQuietly(state, ManagedAcpController.errorFrame(
                     null, 501, "acp_batch_unsupported", "JSON-RPC batch requests are not supported."));
+            return;
+        }
+        if (ManagedAcpClientFilesBridge.isClientMcpFrame(frame)) {
+            if (state.connection.get() == null) {
+                sendErrorQuietly(state, ManagedAcpClientFilesBridge.mcpError(
+                        null, "not_initialized", "Initialize the ACP connection before client-MCP frames."));
+                return;
+            }
+            clientMcpBridge(state).handleFrame(frame);
             return;
         }
         if (!ManagedAcpController.validFrame(frame)) {
@@ -252,7 +278,7 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         try {
-            sendFrame(state, ManagedAcpFrames.result(id, ManagedAcpFrames.initializeResult()));
+            sendFrame(state, ManagedAcpFrames.result(id, controller.initializeResult()));
         } catch (IOException disconnected) {
             cleanup(session);
             return;
@@ -352,6 +378,11 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
                 }
 
                 @Override
+                public void sendSynthetic(JsonNode frame) throws IOException {
+                    sendFrame(state, frame);
+                }
+
+                @Override
                 public void keepalive() throws IOException {
                     sendPing(state);
                 }
@@ -417,6 +448,10 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
             pump.cancel();
         }
         state.sessionPumps.clear();
+        ManagedAcpClientFilesBridge bridge = state.clientMcp.getAndSet(null);
+        if (bridge != null) {
+            bridge.dispose();
+        }
         String connHash = state.connectionHash.getAndSet(null);
         if (connHash != null) {
             try {
@@ -482,6 +517,25 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
+    private ManagedAcpClientFilesBridge clientMcpBridge(SocketState state) {
+        ManagedAcpClientFilesBridge existing = state.clientMcp.get();
+        if (existing != null) {
+            return existing;
+        }
+        boolean enabled = settings.getClientFiles().isEnabled();
+        ClientFilesRelayService service = enabled ? clientFilesProvider.getIfAvailable() : null;
+        ManagedAcpClientFilesBridge created = new ManagedAcpClientFilesBridge(
+                state.tenant, service, enabled, executor, mapper, frame -> sendFrame(state, frame));
+        if (state.clientMcp.compareAndSet(null, created)) {
+            if (state.closed.get()) {
+                created.dispose();
+            }
+            return created;
+        }
+        created.dispose();
+        return state.clientMcp.get();
+    }
+
     private void sendFrame(SocketState state, JsonNode frame) throws IOException {
         String payload = mapper.writeValueAsString(frame);
         synchronized (state.sendLock) {
@@ -521,6 +575,7 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
         private final AtomicReference<String> connectionHash = new AtomicReference<>();
         private final AtomicReference<Connection> connection = new AtomicReference<>();
         private final AtomicReference<Future<?>> controlPump = new AtomicReference<>();
+        private final AtomicReference<ManagedAcpClientFilesBridge> clientMcp = new AtomicReference<>();
         private final ConcurrentHashMap<String, SessionPump> sessionPumps = new ConcurrentHashMap<>();
 
         private SocketState(WebSocketSession ws, TenantContext tenant, AtomicBoolean preInitSlot) {
@@ -545,18 +600,26 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
     }
 
     /**
-     * Transfers the authenticated {@link TenantContext} established by the
-     * public HTTP filters into the WebSocket session attributes and rejects
-     * actorless upgrades with {@code 401 Unauthorized}.
+     * Authenticates {@code GET /acp} WebSocket upgrades using either the
+     * {@link TenantContext} established by the public HTTP filters or a
+     * single-use browser upgrade ticket offered via
+     * {@code Sec-WebSocket-Protocol: qwen-bearer.<ticket>}. Rejects actorless
+     * or invalid-ticket upgrades with {@code 401 Unauthorized}.
      */
     public static final class AcpHandshakeInterceptor implements HandshakeInterceptor {
         public static final String TENANT_ATTRIBUTE = AcpHandshakeInterceptor.class.getName() + ".tenant";
         static final String PRE_INIT_SLOT_ATTRIBUTE = AcpHandshakeInterceptor.class.getName() + ".preInitSlot";
 
         private final ManagedAcpWebSocketHandler handler;
+        private final AcpTicketStore tickets;
 
         public AcpHandshakeInterceptor(ManagedAcpWebSocketHandler handler) {
+            this(handler, null);
+        }
+
+        public AcpHandshakeInterceptor(ManagedAcpWebSocketHandler handler, AcpTicketStore tickets) {
             this.handler = handler;
+            this.tickets = tickets;
         }
 
         @Override
@@ -567,10 +630,26 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
                 return false;
             }
             HttpServletRequest http = servletRequest.getServletRequest();
-            Object attr = http.getAttribute(TenantContextFilter.ATTRIBUTE);
-            if (!(attr instanceof TenantContext tenant)) {
-                response.setStatusCode(HttpStatus.UNAUTHORIZED);
-                return false;
+            TenantContext tenant;
+            if (PublicSurface.acpTicketUpgrade(http)) {
+                if (tickets == null) {
+                    response.setStatusCode(HttpStatus.UNAUTHORIZED);
+                    return false;
+                }
+                String ticket = PublicSurface.singleBearerSubprotocolTicket(http);
+                AcpTicketStore.Admission admission = tickets.consume(ticket);
+                if (admission == null) {
+                    response.setStatusCode(HttpStatus.UNAUTHORIZED);
+                    return false;
+                }
+                tenant = new TenantContext(admission.tenantId(), admission.actorId());
+            } else {
+                Object attr = http.getAttribute(TenantContextFilter.ATTRIBUTE);
+                if (!(attr instanceof TenantContext resolved)) {
+                    response.setStatusCode(HttpStatus.UNAUTHORIZED);
+                    return false;
+                }
+                tenant = resolved;
             }
             try {
                 tenant.requireActorId();
@@ -586,6 +665,7 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
             }
             attributes.put(TENANT_ATTRIBUTE, tenant);
             attributes.put(PRE_INIT_SLOT_ATTRIBUTE, slot);
+            http.setAttribute(TENANT_ATTRIBUTE, tenant);
             http.setAttribute(PRE_INIT_SLOT_ATTRIBUTE, slot);
             return true;
         }
@@ -595,7 +675,10 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
                 WebSocketHandler wsHandler, Exception exception) {
             if (exception != null && request instanceof ServletServerHttpRequest servletRequest) {
                 HttpServletRequest http = servletRequest.getServletRequest();
-                Object tenantAttr = http.getAttribute(TenantContextFilter.ATTRIBUTE);
+                Object tenantAttr = http.getAttribute(TENANT_ATTRIBUTE);
+                if (!(tenantAttr instanceof TenantContext)) {
+                    tenantAttr = http.getAttribute(TenantContextFilter.ATTRIBUTE);
+                }
                 Object slotAttr = http.getAttribute(PRE_INIT_SLOT_ATTRIBUTE);
                 if (tenantAttr instanceof TenantContext tenant && slotAttr instanceof AtomicBoolean slot) {
                     handler.releasePreInitSlot(tenant.tenantId(), slot);

@@ -1826,15 +1826,6 @@ describe('sub-session launcher', () => {
   });
 
   it('sent mode: restores a reaped parent and keeps it alive through the automatic continuation', async () => {
-    const resolve = vi
-      .spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
-      .mockResolvedValue('parent-reaped');
-    const read = vi
-      .spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
-      .mockResolvedValue({
-        parentSessionId: 'grandparent',
-        personInitiated: true,
-      });
     const fake = makeFakeBridge({
       events: (pid) => [chunk('durable result'), turnComplete(pid)],
       reapedParentSessionId: 'parent-reaped',
@@ -1845,43 +1836,35 @@ describe('sub-session launcher', () => {
       notifySentCompletion: true,
     });
 
-    try {
-      const launched = await launcher.launch({
-        prompt: 'finish after the parent goes idle',
-        completion: 'sent',
-        callerSessionId: 'parent-reaped',
-      });
+    const launched = await launcher.launch({
+      prompt: 'finish after the parent goes idle',
+      completion: 'sent',
+      callerSessionId: 'parent-reaped',
+    });
 
-      await vi.waitFor(() =>
-        expect(fake.parentObserverClosures).toEqual([launched.sessionId]),
-      );
-      expect(resolve).toHaveBeenCalledWith('parent-reaped');
-      expect(read).toHaveBeenCalledWith('parent-reaped', 'active');
-      expect(fake.resumes).toEqual([
-        {
-          sessionId: 'parent-reaped',
-          workspaceCwd: WS,
-          parentSessionId: 'grandparent',
-          personInitiated: true,
-        },
-      ]);
-      expect(fake.notifications).toHaveLength(1);
-      expect(fake.notifications[0]).toMatchObject({
+    await vi.waitFor(() =>
+      expect(fake.parentObserverClosures).toEqual([launched.sessionId]),
+    );
+    expect(fake.resumes).toEqual([
+      {
         sessionId: 'parent-reaped',
-        notification: {
-          taskId: launched.sessionId,
-          status: 'completed',
-        },
-      });
-      // Child completion + parent notification/continuation observer.
-      expect(fake.subscribeCalls()).toBe(2);
-      expect(stderrLines).toEqual([]);
-      expect(fake.relocations).toEqual([]);
-    } finally {
-      read.mockRestore();
-      resolve.mockRestore();
-      launcher.stop();
-    }
+        workspaceCwd: WS,
+        backgroundClient: true,
+      },
+    ]);
+    expect(fake.notifications).toHaveLength(1);
+    expect(fake.notifications[0]).toMatchObject({
+      sessionId: 'parent-reaped',
+      notification: {
+        taskId: launched.sessionId,
+        status: 'completed',
+      },
+    });
+    // Child completion + parent notification/continuation observer.
+    expect(fake.subscribeCalls()).toBe(2);
+    expect(stderrLines).toEqual([]);
+    expect(fake.relocations).toEqual([]);
+    launcher.stop();
   });
 
   it('sent mode: relocates a reaped isolated parent before delivering its automatic continuation', async () => {
@@ -2087,7 +2070,11 @@ describe('sub-session launcher', () => {
       ]),
     );
     expect(fake.resumes).toEqual([
-      { sessionId: 'parent-reaped', workspaceCwd: WS },
+      {
+        sessionId: 'parent-reaped',
+        workspaceCwd: WS,
+        backgroundClient: true,
+      },
     ]);
     expect(fake.kills).toEqual([]);
     expect(fake.detaches).toEqual([]);
@@ -4108,7 +4095,12 @@ describe('following up a sub-session', () => {
       expect(resolve).toHaveBeenCalledWith(sessionId);
       expect(read).toHaveBeenCalledWith(storedId, 'active');
       expect(fake.resumes).toEqual([
-        { sessionId, workspaceCwd: WS, parentSessionId: 'caller' },
+        {
+          sessionId,
+          workspaceCwd: WS,
+          backgroundClient: true,
+          parentSessionId: 'caller',
+        },
       ]);
     } finally {
       read.mockRestore();
@@ -4189,7 +4181,12 @@ describe('following up a sub-session', () => {
       ).resolves.toMatchObject({ sessionId, result: 'ok' });
       expect(injected).toBeGreaterThan(0);
       expect(fake.resumes).toEqual([
-        { sessionId, workspaceCwd: workspaceDir, parentSessionId: 'caller' },
+        {
+          sessionId,
+          workspaceCwd: workspaceDir,
+          backgroundClient: true,
+          parentSessionId: 'caller',
+        },
       ]);
       launcher.stop();
     } finally {
@@ -5327,6 +5324,19 @@ describe('launches on a linked daemon', () => {
     });
     return { url, launches };
   }
+
+  it('refuses a follow-up before posting the prompt to an older daemon', async () => {
+    const { url, launches } = await scriptedTarget('');
+    const { launcherA } = caller(url);
+    await expect(
+      launcherA.launch({ ...launchInfo('sent'), sessionId: randomUUID() }),
+    ).rejects.toMatchObject({
+      code: 'follow_up_unsupported',
+      mayHaveStarted: false,
+    });
+    expect(launches).toEqual([]);
+    expect(launcherA.listOutgoing('caller')).toEqual([]);
+  });
 
   it('says a first-turn launch may still be running when contact is lost, and never resends', async () => {
     const { url, launches } = await scriptedTarget('');
