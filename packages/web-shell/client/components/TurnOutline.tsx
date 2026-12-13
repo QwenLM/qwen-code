@@ -105,15 +105,37 @@ function OutlinePage({ state, store, current, onSelect }: OutlineProps) {
       cancelled = true;
     };
   }, [targets, store, retry]);
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
   const date = new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
+  const monthDay = new Intl.DateTimeFormat(language, {
+    month: 'short',
+    day: 'numeric',
+  });
+  function dayLabel(stamp: number) {
+    const day = new Date(stamp);
+    if (day.toDateString() === today.toDateString()) return t('activity.today');
+    if (day.toDateString() === yesterday.toDateString())
+      return t('activity.yesterday');
+    return day.getFullYear() === today.getFullYear()
+      ? monthDay.format(day)
+      : date.format(day);
+  }
   const time = new Intl.DateTimeFormat(language, { timeStyle: 'short' });
   let previousDay: string | undefined;
   return (
     <>
       <div className="flex items-center gap-1 border-b pb-1">
         <strong className="me-auto text-sm">{t('timeline.outline')}</strong>
-        <span dir="ltr" className="text-xs text-muted-foreground tabular-nums">
-          {start + 1}–{end} / {count}
+        <span dir="auto" className="text-xs text-muted-foreground tabular-nums">
+          {count > PAGE_SIZE ? (
+            <bdi dir="ltr">
+              {start + 1}–{end} / {count}
+            </bdi>
+          ) : (
+            t(count === 1 ? 'goal.turn' : 'goal.turns', { count })
+          )}
         </span>
         {count > PAGE_SIZE && (
           <>
@@ -161,7 +183,7 @@ function OutlinePage({ state, store, current, onSelect }: OutlineProps) {
             state.provisionalTurns[ordinal - state.totalTurns]?.label ||
             t('timeline.turnPrefix', { index: ordinal + 1 });
           const stamp = entry?.timestamp ? Date.parse(entry.timestamp) : NaN;
-          const day = Number.isFinite(stamp) ? date.format(stamp) : undefined;
+          const day = Number.isFinite(stamp) ? dayLabel(stamp) : undefined;
           const heading = day !== previousDay && day;
           previousDay = day;
           return (
@@ -176,13 +198,19 @@ function OutlinePage({ state, store, current, onSelect }: OutlineProps) {
                 data-outline-ordinal={ordinal}
                 aria-current={current === ordinal ? 'location' : undefined}
                 title={label}
-                className="flex min-h-8 pointer-coarse:min-h-11 w-full items-center gap-2 rounded-md px-2 py-1 text-start hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=location]:bg-accent aria-[current=location]:font-semibold aria-[current=location]:text-accent-foreground"
+                className="flex min-h-8 pointer-coarse:min-h-11 w-full items-center gap-2 rounded-md px-2 py-1 text-start hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=location]:bg-accent aria-[current=location]:text-accent-foreground"
                 onClick={() => onSelect(ordinal)}
               >
-                <span className="text-xs text-muted-foreground tabular-nums">
+                <span
+                  className="shrink-0 text-end text-xs text-muted-foreground tabular-nums"
+                  style={{ width: `${String(end).length}ch` }}
+                >
                   {ordinal + 1}
                 </span>
-                <span dir="auto" className="min-w-0 flex-1 truncate">
+                <span
+                  dir="auto"
+                  className={`min-w-0 flex-1 truncate${current === ordinal ? ' font-medium' : ''}`}
+                >
                   {label}
                 </span>
                 {day && (
