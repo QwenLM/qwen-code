@@ -11,19 +11,6 @@ import {
   parseSandboxedVerificationFromComments,
 } from './pr-comment-insights.js';
 
-const { warnSpy } = vi.hoisted(() => ({ warnSpy: vi.fn() }));
-
-vi.mock('./debugLogger.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./debugLogger.js')>();
-  return {
-    ...actual,
-    createDebugLogger: (tag?: string) => {
-      const logger = actual.createDebugLogger(tag);
-      return { ...logger, warn: warnSpy };
-    },
-  };
-});
-
 const HEAD_A = 'a'.repeat(40);
 const HEAD_B = 'b'.repeat(40);
 const BOT_AUTHOR = { login: 'qwen-code-review-bot' };
@@ -716,7 +703,7 @@ describe('parseSandboxedVerificationFromComments', () => {
     }
   });
 
-  it('accepts case and [bot] variants of trusted publishers and warns once on untrusted ones', () => {
+  it('accepts case and [bot] variants of trusted publishers and reports untrusted ones once', () => {
     // R2-5: dropping toLowerCase() or a [bot] entry must not stay green, and a
     // rotated identity must be distinguishable from "nothing was posted".
     const body = [
@@ -730,17 +717,19 @@ describe('parseSandboxedVerificationFromComments', () => {
       body,
     });
 
+    const rejected = vi.fn();
     for (const login of [
       'Qwen-Code-Review-Bot',
       'QWEN-CODE-REVIEW-BOT[BOT]',
       'github-actions[bot]',
       'GitHub-Actions',
     ]) {
-      warnSpy.mockClear();
+      rejected.mockClear();
       expect(
-        parseSandboxedVerificationFromComments([comment(login)])?.status,
+        parseSandboxedVerificationFromComments([comment(login)], rejected)
+          ?.status,
       ).toBe('failed');
-      expect(warnSpy).not.toHaveBeenCalled();
+      expect(rejected).not.toHaveBeenCalled();
     }
 
     for (const login of [
@@ -750,34 +739,42 @@ describe('parseSandboxedVerificationFromComments', () => {
       'github-actions[bot]extra',
       'Some-Random-User',
     ]) {
-      warnSpy.mockClear();
+      rejected.mockClear();
       expect(
-        parseSandboxedVerificationFromComments([comment(login)]),
+        parseSandboxedVerificationFromComments([comment(login)], rejected),
       ).toBeUndefined();
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(warnSpy.mock.calls[0]?.[1]).toBe(login);
+      expect(rejected).toHaveBeenCalledTimes(1);
+      expect(rejected).toHaveBeenCalledWith(login);
     }
 
-    warnSpy.mockClear();
+    rejected.mockClear();
     expect(
-      parseSandboxedVerificationFromComments([comment(null)]),
+      parseSandboxedVerificationFromComments([comment(null)], rejected),
     ).toBeUndefined();
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0]?.[1]).toBe('(none)');
+    expect(rejected).toHaveBeenCalledTimes(1);
+    expect(rejected).toHaveBeenCalledWith('(none)');
 
-    // A comment without the marker must not warn, whoever posted it.
-    warnSpy.mockClear();
+    // A comment without the marker must not report, whoever posted it.
+    rejected.mockClear();
     expect(
-      parseSandboxedVerificationFromComments([
-        {
-          id: 'IC_plain',
-          author: { login: 'random-user' },
-          createdAt: '2026-12-13T01:00:00Z',
-          body: 'Just a normal comment',
-        },
-      ]),
+      parseSandboxedVerificationFromComments(
+        [
+          {
+            id: 'IC_plain',
+            author: { login: 'random-user' },
+            createdAt: '2026-12-13T01:00:00Z',
+            body: 'Just a normal comment',
+          },
+        ],
+        rejected,
+      ),
     ).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
+    expect(rejected).not.toHaveBeenCalled();
+
+    // The sink is optional: omitting it must not change the verdict.
+    expect(
+      parseSandboxedVerificationFromComments([comment('qwen-code-dev-bot')]),
+    ).toBeUndefined();
   });
 
   it('ignores inconsistent assertion tallies and assertions smuggled inside details or unfolded reports', () => {

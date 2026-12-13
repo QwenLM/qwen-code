@@ -78,7 +78,7 @@ export interface SessionPrVerification {
   - 剥离 Markdown 链接、图片、标题、引用块（含引用块内的围栏代码）、列表与强调格式噪声；在 `sanitizeBoundedText(line, 160)` **之前**执行单趟命名与数字 HTML 实体解码，确保 `&#7;`、`&#x202e;` 等数字实体被清洗剔除而不会绕过 sidecar 校验。
 - **`parseSandboxedVerificationFromComments(comments)`**：
   - 逆序扫描窗口内 PR 顶层评论（`comments(last: 15)`，最新优先）。
-  - 严格校验评论发布者白名单（`qwen-code-review-bot`、`qwen-code-review-bot[bot]`、`github-actions`、`github-actions[bot]`，忽略大小写），对 `author: null` 或任意非可信用户 fail-closed，杜绝普通 PR 评论者伪造或覆盖验证结论。带标记但发布者不可信时输出一条有界 `debugLogger.warn`（仅记录净化后的 login），使「发布身份轮换」与「从未发布验证」可区分。
+  - 严格校验评论发布者白名单（`qwen-code-review-bot`、`qwen-code-review-bot[bot]`、`github-actions`、`github-actions[bot]`，忽略大小写），对 `author: null` 或任意非可信用户 fail-closed，杜绝普通 PR 评论者伪造或覆盖验证结论。带标记但发布者不可信时，经可选的 `onUntrustedPublisher(login)` 回调上报一次净化后的 login；PR watch 观察层把该回调接到自身 `log` 接缝，daemon 再把它绑定到 `daemonLog.warn`，使「发布身份轮换」与「从未发布验证」在 `daemon.log` 中可区分。
   - **仅读取正文第 0 行开始的连续单行 `<!-- ... -->` 注释头**，遇到首个非注释行即终止，从结构上免疫正文引用、代码块和展开验证报告中的伪造标记。
   - 判定优先级：
     1. `<!-- qwen-triage:verify-state=running -->` -> `status: 'running'`。

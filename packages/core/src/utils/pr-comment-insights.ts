@@ -5,9 +5,6 @@
  */
 
 import { Lexer, type Token, type Tokens } from 'marked';
-import { createDebugLogger } from './debugLogger.js';
-
-const debugLogger = createDebugLogger('PR_COMMENT_INSIGHTS');
 
 export const SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH = 160;
 export const SESSION_PR_VERIFICATION_ASSERTION_MAX = 100_000;
@@ -777,9 +774,14 @@ function parseAssertionsFromTrustedHeader(bodyAfterHeader: string):
  * the contiguous line-0 HTML comment header, and notice-class `incomplete`
  * rounds only serve as a fallback so a later cancelled/infra notice cannot mask
  * an earlier substantive verdict for the same head.
+ *
+ * `onUntrustedPublisher` receives the sanitized login of each marker-bearing
+ * comment the allowlist rejects, so a rotated publishing identity is
+ * distinguishable from "no verification was ever posted".
  */
 export function parseSandboxedVerificationFromComments(
   comments: readonly PrCommentInsightInput[],
+  onUntrustedPublisher?: (login: string) => void,
 ): SessionPrVerification | undefined {
   let fallbackIncomplete: SessionPrVerification | undefined;
 
@@ -799,8 +801,7 @@ export function parseSandboxedVerificationFromComments(
         !Array.isArray(comment.author)
           ? (comment.author as Record<string, unknown>)['login']
           : undefined;
-      debugLogger.warn(
-        'Ignoring qwen-triage:verify comment from untrusted publisher',
+      onUntrustedPublisher?.(
         typeof login === 'string' ? sanitizeBoundedText(login, 100) : '(none)',
       );
       continue;

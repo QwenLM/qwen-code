@@ -201,4 +201,77 @@ describe('pr-watch-observation verification and excerpt handling', () => {
       expect(stored.state.latestComment).toBeUndefined();
     }
   });
+
+  it('routes untrusted verification publishers to the log seam on both the single and batched comment paths', async () => {
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-untrusted-'),
+    );
+    tempDirs.push(watchDir);
+    const prUrl = 'https://github.com/QwenLM/qwen-code/pull/20303';
+    const bindings = [
+      {
+        sessionId: 's1',
+        workspaceCwd: '/tmp/workspace',
+        prs: [{ number: 20303, url: prUrl, state: 'open' as const }],
+      },
+    ];
+    const logs: string[] = [];
+    const viewPullRequest = async () => ({
+      kind: 'ok' as const,
+      view: {
+        url: prUrl,
+        title: 'PR with verification',
+        state: 'open' as const,
+        headSha: HEAD_A,
+        checks: 'passing' as const,
+        failingChecks: [],
+      },
+    });
+    const emptyActivity = {
+      kind: 'ok' as const,
+      unresolvedReviewThreads: 0,
+      approvedBy: [],
+    };
+    const expectedLog =
+      'PR watch: ignoring qwen-triage:verify comment from untrusted publisher qwen-code-dev-bot';
+
+    // Single-PR seam: a custom viewCommentActivity disables batch derivation.
+    let singleSink: ((login: string) => void) | undefined;
+    await observeWorkspacePrBindings(bindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      events: new Set(),
+      now: () => Date.parse(T0),
+      log: (message) => logs.push(message),
+      viewPullRequest,
+      viewCommentActivity: async (_url, _cwd, _env, options) => {
+        singleSink = options?.onUntrustedPublisher;
+        return emptyActivity;
+      },
+    });
+    expect(singleSink).toBeTypeOf('function');
+    singleSink?.('qwen-code-dev-bot');
+    expect(logs).toEqual([expectedLog]);
+
+    // Batched seam: the sink must ride the batch options too.
+    logs.length = 0;
+    let batchSink: ((login: string) => void) | undefined;
+    await observeWorkspacePrBindings(bindings, {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      events: new Set(),
+      now: () => Date.parse(T1),
+      log: (message) => logs.push(message),
+      viewPullRequest,
+      viewCommentActivitiesBatch: async (urls, _cwd, _env, options) => {
+        batchSink = options?.onUntrustedPublisher;
+        return new Map(urls.map((url) => [url, emptyActivity]));
+      },
+    });
+    expect(batchSink).toBeTypeOf('function');
+    batchSink?.('qwen-code-dev-bot');
+    expect(logs).toEqual([expectedLog]);
+  });
 });

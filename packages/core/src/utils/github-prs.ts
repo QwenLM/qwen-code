@@ -1810,6 +1810,7 @@ const GH_PR_VIEW_PAGE_FRAGMENT = `fragment PrRollupContextPage on StatusCheckRol
 interface BatchOptions {
   signal?: AbortSignal;
   canStart?: () => boolean;
+  onUntrustedPublisher?: (login: string) => void;
 }
 
 type BatchEnv = Readonly<Record<string, string | undefined>>;
@@ -2505,6 +2506,7 @@ function commentNodes(value: unknown): unknown[] {
 /** Parse one GraphQL pullRequest node into bounded comment/thread/approver metadata. */
 function parseGhPrCommentActivityRecord(
   record: Record<string, unknown>,
+  onUntrustedPublisher?: (login: string) => void,
 ): GitHubPullRequestCommentActivity {
   const candidates: CommentCandidateEntry[] = [];
   const issueCommentNodes = commentNodes(record['comments']);
@@ -2550,6 +2552,7 @@ function parseGhPrCommentActivityRecord(
       (node): node is PrCommentInsightInput =>
         node !== null && typeof node === 'object' && !Array.isArray(node),
     ),
+    onUntrustedPublisher,
   );
 
   const threadsContainer = record['reviewThreads'];
@@ -2669,6 +2672,7 @@ function parseGhPrCommentActivityRecord(
 /** Parse the bounded GraphQL comment envelope into one latest visible item. */
 export function parseGhPrCommentActivity(
   raw: string,
+  onUntrustedPublisher?: (login: string) => void,
 ): GitHubPullRequestCommentActivity {
   const parsed = JSON.parse(raw) as unknown;
   if (parsed === null || typeof parsed !== 'object') {
@@ -2690,7 +2694,10 @@ export function parseGhPrCommentActivity(
   if (pr === null || typeof pr !== 'object') {
     throw new Error('gh api graphql returned no pull request data');
   }
-  return parseGhPrCommentActivityRecord(pr as Record<string, unknown>);
+  return parseGhPrCommentActivityRecord(
+    pr as Record<string, unknown>,
+    onUntrustedPublisher,
+  );
 }
 
 /**
@@ -2704,7 +2711,10 @@ export async function fetchGitHubPullRequestCommentActivity(
   url: string,
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
-  options?: { signal?: AbortSignal },
+  options?: {
+    signal?: AbortSignal;
+    onUntrustedPublisher?: (login: string) => void;
+  },
 ): Promise<FetchGitHubPullRequestCommentActivityResult> {
   const canonical = pullRequestViewUrl(url);
   if (!canonical) {
@@ -2746,7 +2756,10 @@ export async function fetchGitHubPullRequestCommentActivity(
       GH_TIMEOUT_MS,
       options?.signal,
     );
-    return { kind: 'ok', ...parseGhPrCommentActivity(stdout) };
+    return {
+      kind: 'ok',
+      ...parseGhPrCommentActivity(stdout, options?.onUntrustedPublisher),
+    };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return {
@@ -2779,7 +2792,13 @@ export function fetchGitHubPullRequestCommentActivitiesBatch(
       const record = node as Record<string, unknown>;
       if (!record['comments'] || !record['reviews'])
         throw new Error('incomplete PR activity');
-      return { kind: 'ok', ...parseGhPrCommentActivityRecord(record) };
+      return {
+        kind: 'ok',
+        ...parseGhPrCommentActivityRecord(
+          record,
+          options?.onUntrustedPublisher,
+        ),
+      };
     },
     (error) => {
       if (error.kind === 'cli_unavailable') return error;

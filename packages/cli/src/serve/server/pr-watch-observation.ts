@@ -1097,7 +1097,15 @@ export async function observeWorkspacePrBindings(
       return false;
     }
   };
-  const batchOptions = { signal: options.signal, canStart };
+  const onUntrustedPublisher = (login: string) =>
+    log(
+      `PR watch: ignoring qwen-triage:verify comment from untrusted publisher ${login}`,
+    );
+  const batchOptions = {
+    signal: options.signal,
+    canStart,
+    onUntrustedPublisher,
+  };
   const remaining = new Set(rotated);
   let dispatched = 0;
   while (remaining.size && dispatched < PR_WATCH_VIEW_CAP && !stopped) {
@@ -1247,11 +1255,12 @@ export async function observeWorkspacePrBindings(
             batchOptions,
           );
         else if (singleComment) {
-          const result = options.signal
-            ? await singleComment(target.url, deps.watchDir, deps.env, {
-                signal: options.signal,
-              })
-            : await singleComment(target.url, deps.watchDir, deps.env);
+          const result = await singleComment(
+            target.url,
+            deps.watchDir,
+            deps.env,
+            { signal: options.signal, onUntrustedPublisher },
+          );
           comments = new Map([[target.url, result]]);
         } else break;
         if (options.signal?.aborted) break;
