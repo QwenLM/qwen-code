@@ -553,16 +553,27 @@ export function StandaloneRecents({
     [onError, onLoadSession, t],
   );
 
+  const lastEmittedSessionIdsRef = useRef<ReadonlySet<string> | null>(null);
   useEffect(() => {
     if (!onSessionIdsChange) return;
-    onSessionIdsChange(
-      supported ? new Set(sessions.map((entry) => entry.sessionId)) : new Set(),
-    );
+    const next: ReadonlySet<string> = supported
+      ? new Set(sessions.map((entry) => entry.sessionId))
+      : new Set();
+    const prev = lastEmittedSessionIdsRef.current;
+    if (
+      prev &&
+      prev.size === next.size &&
+      Array.from(next).every((id) => prev.has(id))
+    )
+      return;
+    lastEmittedSessionIdsRef.current = next;
+    onSessionIdsChange(next);
   }, [onSessionIdsChange, sessions, supported]);
 
   useEffect(() => {
     if (!onSessionIdsChange) return;
     return () => {
+      lastEmittedSessionIdsRef.current = null;
       onSessionIdsChange(new Set());
     };
   }, [onSessionIdsChange]);

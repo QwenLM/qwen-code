@@ -137,6 +137,7 @@ describe('StandaloneRecents', () => {
       onLoadSession?: (sessionId: string) => Promise<void> | void;
       onNewSession?: () => void;
       onMutated?: () => void;
+      onSessionIdsChange?: (sessionIds: ReadonlySet<string>) => void;
       renderRecent?: Parameters<typeof StandaloneRecents>[0]['renderRecent'];
     } = {},
   ) {
@@ -185,12 +186,44 @@ describe('StandaloneRecents', () => {
           onError={onError}
           onRenameSession={onRenameSession}
           onMutated={onMutated}
+          onSessionIdsChange={options.onSessionIdsChange}
           onNotice={vi.fn()}
         />,
       );
     });
     return { onError, onRenameSession, onMutated, renderSession };
   }
+
+  it('does not re-emit session ids when a refresh keeps membership unchanged', async () => {
+    const onSessionIdsChange = vi.fn();
+    await render({ onSessionIdsChange });
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain('Active chat'),
+    );
+    const emissionsAfterLoad = onSessionIdsChange.mock.calls.length;
+    expect(
+      Array.from(
+        onSessionIdsChange.mock.calls.at(-1)![0] as ReadonlySet<string>,
+      ).sort(),
+    ).toEqual(['active']);
+
+    list.mockImplementation(
+      async ({ archiveState }: { archiveState: string }) => ({
+        sessions:
+          archiveState === 'archived'
+            ? []
+            : [
+                summary('active', 'Active chat refreshed'),
+                summary('child', 'Child chat', { parentSessionId: 'active' }),
+              ],
+      }),
+    );
+    await render({ onSessionIdsChange, refreshKey: 1 });
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain('Active chat refreshed'),
+    );
+    expect(onSessionIdsChange.mock.calls.length).toBe(emissionsAfterLoad);
+  });
 
   it('lists only top-level active chats under No workspace', async () => {
     const onNewSession = vi.fn();

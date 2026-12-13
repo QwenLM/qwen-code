@@ -759,20 +759,15 @@ export function RecentSessions({
   );
   const isAmbiguousEntry = (entry: RecentSessionEntry): boolean => {
     const scopes = ambiguousScopes.get(entry.session.sessionId);
-    if (scopes) {
-      let activeScopes = 0;
-      for (const cwd of scopes) {
-        if (cwd === undefined ? includeStandalone : workspaceCwds.has(cwd)) {
-          activeScopes += 1;
-          if (activeScopes >= 2) return true;
-        }
+    if (!scopes) return false;
+    let activeScopes = 0;
+    for (const cwd of scopes) {
+      if (cwd === undefined ? includeStandalone : workspaceCwds.has(cwd)) {
+        activeScopes += 1;
+        if (activeScopes >= 2) return true;
       }
     }
-    return scopedEntries.some(
-      (other) =>
-        other.session.sessionId === entry.session.sessionId &&
-        other.workspaceCwd !== entry.workspaceCwd,
-    );
+    return false;
   };
   // Count renderable rows, not raw entries: renderSession returns null for
   // entries this list does not draw (e.g. an optimistically pinned session),

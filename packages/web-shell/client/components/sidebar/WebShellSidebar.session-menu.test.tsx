@@ -467,7 +467,7 @@ describe('WebShellSidebar session menu P0', () => {
     expect(desktopGroups).toEqual([
       ['Copy session link', 'Add to Split View'],
       ['Rename', 'Pin', 'Group', 'Move to workspace…'],
-      ['Bind PR', 'Autofix PR #42 in this session'],
+      ['Bind PR', 'Watch and fix PR #42 in this session'],
       ['Export conversation record'],
       ['Archive', 'Delete'],
     ]);
@@ -968,6 +968,47 @@ describe('WebShellSidebar session menu P0', () => {
       await flushSidebar();
     });
     expect(deleteStandaloneSessions).toHaveBeenCalledWith(['twin']);
+
+    // R2-1: the collision latch must release when the standalone section
+    // unmounts — clearing standaloneSessionIds lets the primary tree row regain
+    // Split View. Deleting the unmount cleanup would keep the twin colliding.
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          ...makeSession('st-tree-twin', {
+            displayName: 'Standalone tree twin',
+            updatedAt: '2020-01-01T00:00:00Z',
+            createdAt: '2020-01-01T00:00:00Z',
+            lastUserPromptAt: '2020-01-01T00:00:00Z',
+          }),
+          sourceType: 'standalone',
+          context: { kind: 'standalone' },
+        },
+      ],
+    });
+    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    renderSidebar(
+      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
+      { navBasePath: '/app', enableNav: true },
+    );
+    await act(async () => flushSidebar());
+    const collidedTwinMenu = await openDesktopMenu('Primary active twin');
+    expect(
+      readGroupOrder(collidedTwinMenu, '[role="menuitem"]').flat(),
+    ).not.toContain('Add to Split View');
+    renderSidebar(
+      {
+        canOpenSplitView: true,
+        onAddSessionToSplitView: vi.fn(),
+        onLoadStandaloneSession: undefined,
+      },
+      { navBasePath: '/app', enableNav: true },
+    );
+    await act(async () => flushSidebar());
+    const releasedTwinMenu = await openDesktopMenu('Primary active twin');
+    expect(
+      readGroupOrder(releasedTwinMenu, '[role="menuitem"]').flat(),
+    ).toContain('Add to Split View');
   });
 
   it('hides ID-only split on non-Recent secondary rows colliding with primary and emits context=live for live workspaces', async () => {
@@ -1368,6 +1409,44 @@ describe('WebShellSidebar session menu P0', () => {
     });
     expect(sheet.textContent).toContain('SecGroup');
     expect(sheet.textContent).not.toContain('Work');
+
+    // R2-2: closing the sheet must release the latch so a later primary group
+    // reload commits menuGroups (moving it off the secondary workspace). A
+    // sticky ref would keep skipping every reload, leaving the secondary
+    // catalog pinned and the primary picker stale for the sidebar's lifetime.
+    const closeSheet = sheet.querySelector<HTMLButtonElement>(
+      'button[aria-label="close"]',
+    )!;
+    await act(async () => {
+      click(closeSheet);
+      await flushSidebar();
+    });
+    workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [
+        { id: 'g-updated', name: 'UpdatedPrimaryGroup', color: 'green' },
+      ],
+      colorOptions: ['red', 'green'],
+    });
+    renderSidebar({}, { navBasePath: '/app', enableNav: true });
+    await act(async () => flushSidebar());
+    const recentAfterReload = container.querySelector(
+      '[data-testid="recent-sessions"]',
+    )!;
+    const reopenTrigger = findRow(
+      'Secondary touch group',
+      recentAfterReload,
+    ).querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!;
+    await act(async () => {
+      click(reopenTrigger);
+      await flushSidebar();
+    });
+    const reopenedSheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    const reopenedGroupItem = Array.from(
+      reopenedSheet.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((el) => el.textContent?.includes('Group'))!;
+    expect(reopenedGroupItem.textContent).not.toContain('SecGroup');
   });
 
   it('offers Split View for scheduled task rows on desktop and touch while keeping ID-collision guards', async () => {

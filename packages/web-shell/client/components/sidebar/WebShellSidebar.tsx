@@ -6577,9 +6577,10 @@ export function WebShellSidebar({
       const items: SessionActionSheetItem[] = [];
       const scope = resolveSessionWorkspaceScope(session);
       const identity = getIdentityForSession(session);
-      const busy = standalone
+      const standaloneBusy = standalone
         ? standalone.busy || standalone.actionsBusy
-        : busySessionIds.has(identity);
+        : false;
+      const busy = standalone ? standaloneBusy : busySessionIds.has(identity);
       const isCurrent = standalone
         ? connection.sessionContext?.kind === 'standalone' &&
           connection.sessionId === session.sessionId
@@ -6794,7 +6795,7 @@ export function WebShellSidebar({
           id: 'export',
           label: t('sidebar.export'),
           disabled: standalone
-            ? standalone.busy || standalone.actionsBusy
+            ? standaloneBusy
             : exportingSessionIds.has(identity),
           onSelect: standalone
             ? standalone.onExport
@@ -6928,6 +6929,7 @@ export function WebShellSidebar({
       const busy = standalone?.busy ?? busySessionIds.has(sessionIdentity);
       const exporting =
         standalone?.busy ?? exportingSessionIds.has(sessionIdentity);
+      const archivedActionsBusy = busy || (standalone?.actionsBusy ?? false);
       const completedUnread =
         !standalone &&
         !isCurrentSession(session) &&
@@ -7111,9 +7113,7 @@ export function WebShellSidebar({
                   <button
                     className={styles.archivedIconAction}
                     type="button"
-                    disabled={
-                      standalone ? busy || standalone.actionsBusy : exporting
-                    }
+                    disabled={standalone ? archivedActionsBusy : exporting}
                     aria-label={t('sidebar.export')}
                     title={t('sidebar.export')}
                     onClick={() => {
@@ -7146,9 +7146,7 @@ export function WebShellSidebar({
                       <DropdownMenuGroup>
                         {showArchivedRename && (
                           <DropdownMenuItem
-                            disabled={
-                              standalone ? busy || standalone.actionsBusy : busy
-                            }
+                            disabled={archivedActionsBusy}
                             onSelect={() => {
                               if (standalone) standalone.onRename();
                               else handleRenameFromMenu(session);
@@ -7161,9 +7159,7 @@ export function WebShellSidebar({
                         {showArchivedDelete && (
                           <DropdownMenuItem
                             variant="destructive"
-                            disabled={
-                              standalone ? busy || standalone.actionsBusy : busy
-                            }
+                            disabled={archivedActionsBusy}
                             onSelect={() => {
                               if (standalone) standalone.onDelete();
                               else handleDeleteSession(session);
@@ -7181,9 +7177,7 @@ export function WebShellSidebar({
                   <button
                     className={styles.archivedRestoreButton}
                     type="button"
-                    disabled={
-                      standalone ? busy || standalone.actionsBusy : busy
-                    }
+                    disabled={archivedActionsBusy}
                     aria-label={t('sidebar.unarchive')}
                     title={t('sidebar.unarchive')}
                     onClick={() => {
