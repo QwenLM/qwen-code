@@ -1395,7 +1395,7 @@ describe('workflow wiring', () => {
     );
     assert.deepEqual(scanEnv, {
       REVIEW_BOT_LOGIN:
-        '"${{ vars.APPROVAL_GATE_TEAMS != \'\' && (vars.REVIEW_BOT_LOGIN || \'qwen-code-review-bot\') || \'\' }}"',
+        "\"${{ vars.APPROVAL_GATE_TEAMS != '' && (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot') || '' }}\"",
     });
     const run = {
       head_branch: 'fix/omni',
