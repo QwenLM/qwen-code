@@ -544,6 +544,32 @@ describe('session-scan split audit CLI', () => {
           label,
         ).toBe(true);
       }
+      fs.rmSync(path.join(baseline, 'lib.rs'));
+      fs.rmSync(path.join(crate, 'src', 'lib.rs'));
+      fs.writeFileSync(
+        path.join(baseline, 'a.rs'),
+        'mod outer {\n#[cfg(unix)]\nimpl Row {}\n}\n',
+      );
+      fs.writeFileSync(path.join(crate, 'src', 'a.rs'), '');
+      fs.writeFileSync(
+        path.join(crate, 'src', 'b.rs'),
+        'mod other {\n#[cfg(unix)]\nimpl Row {}\n}\n',
+      );
+      fs.writeFileSync(
+        path.join(crate, 'src', 'c.rs'),
+        'mod outer {\n#[cfg(unix)]\nimpl Row {}\n}\n',
+      );
+      const resettled = run();
+      expect(resettled.code).toBe(1);
+      expect(
+        resettled.report.findings.find(
+          (finding) =>
+            finding.kind === 'attribute-stack' && finding.key === 'impl Row',
+        ),
+      ).toMatchObject({
+        file: 'c.rs',
+        position: '["c.rs","mod outer",0]',
+      });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

@@ -644,10 +644,7 @@ function items(lines) {
     };
     const moduleScope = enclosingScope(line);
     entry.moduleScope = moduleScope;
-    if (
-      entry.scope === undefined &&
-      /^(?:struct|enum|union|fn|use|field|variant) /.test(key)
-    )
+    if (entry.scope === undefined && /^(?:fn|use|field|variant) /.test(key))
       entry.scope = moduleScope;
     arr.push(entry);
     if (entry.end !== undefined && typeof entry.scope === 'string')
