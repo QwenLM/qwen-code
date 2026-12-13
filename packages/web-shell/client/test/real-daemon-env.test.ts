@@ -20,6 +20,10 @@ describe('buildDaemonEnv', () => {
         QWEN_CODE_SESSION_ID: 'leaked-session',
         QWEN_CODE_API_KEY: 'leaked-key',
         QWEN_SERVER_TOKEN: 'leaked-token',
+        QWEN_MODEL: 'leaked-model',
+        OPENAI_API_KEY: 'leaked-openai-key',
+        OPENAI_BASE_URL: 'https://real.provider/v1',
+        OPENAI_MODEL: 'leaked-openai-model',
         PATH: '/usr/bin',
       },
       '/tmp/rig/home',
@@ -35,6 +39,10 @@ describe('buildDaemonEnv', () => {
       'QWEN_CODE_SESSION_ID',
       'QWEN_CODE_API_KEY',
       'QWEN_SERVER_TOKEN',
+      'QWEN_MODEL',
+      'OPENAI_API_KEY',
+      'OPENAI_BASE_URL',
+      'OPENAI_MODEL',
     ]) {
       expect(env[key]).toBeUndefined();
     }

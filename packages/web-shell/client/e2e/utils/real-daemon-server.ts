@@ -100,6 +100,8 @@ export function buildDaemonEnv(
     if (
       key.startsWith('QWEN_CODE_') ||
       key.startsWith('QWEN_SERVER_') ||
+      key.startsWith('OPENAI_') ||
+      key === 'QWEN_MODEL' ||
       key === 'QWEN_HOME' ||
       key === 'QWEN_CONFIG_DIR' ||
       key === 'QWEN_CLI_HOME' ||
