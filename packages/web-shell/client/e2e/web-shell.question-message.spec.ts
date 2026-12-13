@@ -203,9 +203,14 @@ test('completed questions stay visible outside Processed after reload', async ({
     await expect(list).not.toContainText(
       'User has provided the following answers:',
     );
-    await expect(
-      list.getByRole('button', { name: 'Expand steps', exact: true }),
-    ).toContainText('2 tool calls');
+    const execution = list
+      .getByRole('button', { name: 'Expand steps', exact: true })
+      .locator('[data-turn-execution]');
+    await expect(execution).toHaveText('Search × 2');
+    await expect(execution.locator('..')).toHaveAttribute(
+      'title',
+      /2 tool calls/,
+    );
     const partialRow = list.locator(
       '[data-transcript-tool-call-id="partial-ask"]',
     );

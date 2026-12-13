@@ -1313,7 +1313,9 @@ describe('MessageList — turn collapse (DOM)', () => {
         undefined,
         { compactMode },
       );
-      expect(c.textContent).toContain('2 tool calls');
+      const summary = c.querySelector<HTMLElement>('[data-turn-execution]')!;
+      expect(summary.parentElement!.title).toContain('2 tool calls');
+      expect(summary.textContent).toBe('Read × 2');
       expect(c.textContent).not.toContain('3 tool calls');
       const assertAnswerVisible = () => {
         expect(c.querySelectorAll('[data-tool-ids="call-ask"]')).toHaveLength(
@@ -4703,8 +4705,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     const summaries = c.querySelectorAll('[data-turn-execution]');
     expect(summaries).toHaveLength(1);
     expect(summaries[0].textContent).toContain('Tool failed × 1');
-    expect(summaries[0].textContent).toContain('Edited files 2 times');
-    expect(summaries[0].textContent).toContain('Read files 1 time');
+    expect(summaries[0].textContent).toBe(
+      'Tool failed × 1 · Edit × 2 · Read × 1',
+    );
   });
 
   it('renders collapse metrics in the standalone turn row', () => {
@@ -4724,13 +4727,17 @@ describe('MessageList — turn collapse (DOM)', () => {
       },
     ]);
     const text = c.textContent ?? '';
+    const execution = c.querySelector('[data-turn-execution]')!;
+    expect(execution.textContent).toBe('Read × 1');
+    expect(execution.parentElement!.textContent).not.toContain('1 tool call');
+    expect(execution.parentElement!.title).toContain('1 tool call');
     expect(text).toContain('Processed');
     expect(text).toContain('13s');
     expect(text).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
-    expect(text).toContain('1 tool call');
+    expect(text).not.toContain('1 tool call');
     expect(text).toContain('1 thought');
     expect(text).not.toContain('1 step');
-    expect(text.indexOf('↓5.1k')).toBeLessThan(text.indexOf('1 tool call'));
+    expect(text.indexOf('Read × 1')).toBeLessThan(text.indexOf('↓5.1k'));
   });
 
   it('includes final subagent usage in the processing row', () => {

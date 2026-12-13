@@ -3039,11 +3039,15 @@ function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
   )}`;
 }
 
-function turnMetricsText(collapse: TurnCollapseHead, t: Translate): string {
+function turnMetricsText(
+  collapse: TurnCollapseHead,
+  t: Translate,
+  includeCount = true,
+): string {
   const parts: string[] = [];
   const tokenMetric = tokenMetricText(collapse, t);
   if (tokenMetric) parts.push(tokenMetric);
-  if (collapse.toolCallCount !== undefined && collapse.toolCallCount > 0) {
+  if (includeCount && collapse.toolCallCount) {
     parts.push(t('turn.toolCalls', { count: collapse.toolCallCount }));
   }
   if (collapse.thinkingCount !== undefined && collapse.thinkingCount > 0) {
@@ -3108,13 +3112,9 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
 
   const visibleMetrics = durationMetricText(displayElapsedMs, t);
   const hiddenMetrics = turnMetricsText(turnCollapse, t);
-  const summaryMetrics = turnMetricsText(turnCollapse, t);
+  const summaryMetrics = turnMetricsText(turnCollapse, t, false);
   const statusLabel =
     liveStartedAt !== undefined ? t('turn.processing') : t('turn.processed');
-  const showVisibleMetrics = !!visibleMetrics && showMetadataRow;
-  const showHiddenMetrics = !!hiddenMetrics && showMetadataRow;
-  const showSummaryMetrics = !!summaryMetrics && showMetadataRow;
-
   if (!showMetadataRow) return null;
   const toggleExpanded = () => {
     if (!hasToggle) return;
@@ -3160,22 +3160,21 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
       <span className={turnCollapseStyles.collapseLabel}>
         <span className={turnCollapseStyles.processedLabel}>
           {statusLabel}
-          {showVisibleMetrics && (
+          {visibleMetrics && (
             <span className={turnCollapseStyles.processedMeta}>
               {' '}
               {visibleMetrics}
             </span>
           )}
         </span>
-        {showSummaryMetrics && (
-          <span className={turnCollapseStyles.summaryMetrics}>
+        {(tools.length > 0 || summaryMetrics) && (
+          <span
+            className={turnCollapseStyles.summaryMetrics}
+            title={hiddenMetrics}
+          >
+            {tools.length > 0 && <TurnExecution tools={tools} />}
+            {tools.length > 0 && summaryMetrics && ' · '}
             {summaryMetrics}
-          </span>
-        )}
-        {tools.length > 0 && <TurnExecution tools={tools} />}
-        {showHiddenMetrics && (
-          <span className={turnCollapseStyles.hiddenMetrics}>
-            {hiddenMetrics}
           </span>
         )}
       </span>

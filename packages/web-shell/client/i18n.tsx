@@ -1039,6 +1039,7 @@ const EN: Messages = {
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
   'timeline.outline': 'Conversation outline',
+  'turn.read': 'Read',
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
   'timeline.currentTurn': 'Current turn',
   'timeline.kind.thought': 'thinking',

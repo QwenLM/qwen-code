@@ -974,10 +974,11 @@ function SingleToolSummary({
   );
 }
 
-function formatCompletedToolSummary(
+export function formatCompletedToolSummary(
   tools: ACPToolCall[],
   t: ReturnType<typeof useI18n>['t'],
   summarizeAgents: boolean,
+  compact = false,
 ): string {
   const agents = summarizeAgents ? tools.filter(isSubAgentToolCall).length : 0;
   if (agents > 0) {
@@ -997,10 +998,13 @@ function formatCompletedToolSummary(
   let todos = 0;
   let askedQuestions = 0;
   let other = 0;
+  let agentCalls = 0;
 
   for (const tool of tools) {
     const name = tool.toolName.toLowerCase();
-    if (isShellToolName(name)) {
+    if (compact && isSubAgentToolCall(tool)) {
+      agentCalls++;
+    } else if (isShellToolName(name)) {
       commands++;
     } else if (
       name === 'edit' ||
@@ -1028,6 +1032,21 @@ function formatCompletedToolSummary(
     } else {
       other++;
     }
+  }
+
+  if (compact) {
+    const count = (key: string, n: number) => n && `${t(key)} × ${n}`;
+    return [
+      count('queue.edit', edited),
+      count('shell.result.command', commands),
+      count('turn.read', read),
+      count('common.search', searched),
+      count('common.agent', agentCalls),
+      count('sidebar.sessionSource.tasks', todos),
+      count('turnCalls.other', other),
+    ]
+      .filter(Boolean)
+      .join(' · ');
   }
 
   const parts = [

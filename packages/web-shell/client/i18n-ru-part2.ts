@@ -93,6 +93,7 @@ export const RU_PART2: Record<
   'timeline.noActivity': 'Нет активности',
   'timeline.sessionTimeline': 'Лента сессии',
   'timeline.outline': 'Оглавление беседы',
+  'turn.read': 'Чтение',
   'timeline.turnPrefix': (v) => `Ход ${v?.index ?? 0}`,
   'timeline.currentTurn': 'Текущий ход',
   'timeline.kind.thought': 'размышление',

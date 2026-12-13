@@ -149,6 +149,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'timeline.noActivity': 'لا يوجد نشاط',
   'timeline.sessionTimeline': 'الخط الزمني للجلسة',
   'timeline.outline': 'فهرس المحادثة',
+  'turn.read': 'قراءة',
   'timeline.turnPrefix': (v) => `الجولة ${v?.index ?? 0}`,
   'timeline.currentTurn': 'الجولة الحالية',
   'timeline.kind.thought': 'تفكير',

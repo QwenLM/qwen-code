@@ -1008,6 +1008,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.noActivity': '無活動',
   'timeline.sessionTimeline': '會話時間線',
   'timeline.outline': '會話目錄',
+  'turn.read': '讀取',
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 輪`,
   'timeline.currentTurn': '當前輪次',
   'timeline.kind.thought': '思考',

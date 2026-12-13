@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { createContext, useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, ListTree } from 'lucide-react';
 import type {
   DaemonTurnNavigationSnapshot,
@@ -8,6 +8,8 @@ import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../constants/sessions';
 import { useI18n } from '../i18n';
 import { Button } from './ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+
+export const TurnOutlineSlot = createContext<HTMLElement | null>(null);
 
 const PAGE_SIZE = 25;
 
@@ -49,7 +51,7 @@ export function TurnOutline(props: OutlineProps) {
         data-turn-outline
         aria-label={title}
         collisionPadding={10}
-        className="max-h-[min(70dvh,var(--radix-popover-content-available-height))] w-[min(22rem,90vw)] gap-1"
+        className="max-h-[min(70dvh,var(--radix-popover-content-available-height))] w-[min(25rem,90vw)] gap-1"
       >
         <OutlinePage
           {...props}
@@ -173,20 +175,18 @@ function OutlinePage({ state, store, current, onSelect }: OutlineProps) {
                 type="button"
                 data-outline-ordinal={ordinal}
                 aria-current={current === ordinal ? 'location' : undefined}
-                className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 py-1 text-start hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=location]:bg-accent aria-[current=location]:font-semibold aria-[current=location]:text-accent-foreground"
+                title={label}
+                className="flex min-h-8 pointer-coarse:min-h-11 w-full items-center gap-2 rounded-md px-2 py-1 text-start hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=location]:bg-accent aria-[current=location]:font-semibold aria-[current=location]:text-accent-foreground"
                 onClick={() => onSelect(ordinal)}
               >
                 <span className="text-xs text-muted-foreground tabular-nums">
                   {ordinal + 1}
                 </span>
-                <span
-                  dir="auto"
-                  className="line-clamp-2 min-w-0 flex-1 wrap-anywhere"
-                >
+                <span dir="auto" className="min-w-0 flex-1 truncate">
                   {label}
                 </span>
                 {day && (
-                  <span className="text-xs text-muted-foreground tabular-nums">
+                  <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
                     {time.format(stamp)}
                   </span>
                 )}

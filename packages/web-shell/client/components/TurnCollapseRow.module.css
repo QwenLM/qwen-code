@@ -28,8 +28,7 @@
 .collapseLabel {
   display: flex;
   align-items: center;
-  gap: 5px 8px;
-  flex-wrap: wrap;
+  gap: 8px;
   min-width: 0;
   color: var(--muted-foreground);
 }
@@ -43,10 +42,6 @@
 
 .processedMeta {
   color: var(--muted-foreground);
-}
-
-.hiddenMetrics {
-  display: none;
 }
 
 .summaryMetrics {
