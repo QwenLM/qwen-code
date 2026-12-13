@@ -207,9 +207,9 @@ AgentDefinition revisions: [English](../../docs/design/2026-10-01-managed-agent-
 
 ## On-demand tool details
 
-Managed ReadFile and Shell cards read saved arguments, output and errors only
-when expanded, through `/api/agent/web-shell/v1/tool-details/get`, without a
-feature switch. Each request requires a trusted actor and current
+Managed Web Shell tool cards read saved arguments, output and errors only when
+expanded, through `/api/agent/web-shell/v1/tool-details/get`, without a feature
+switch. Each request requires a trusted actor and current
 Session/Workspace read access, rechecked before returning. It does not require
 Artifact publication or download permissions and never executes a tool or starts
 a Harness.
@@ -227,6 +227,10 @@ parts the route never returns. A call without a recorded result is answered
 without scanning older history. See
 [English](../../docs/design/2026-12-12-managed-tool-details-coverage.md) |
 [简体中文](../../docs/design/2026-12-12-managed-tool-details-coverage.zh-CN.md).
+Web Shell loads these details for every expanded card that lacks them and notes
+too-large input, a missing result and omitted media; see
+[English](../../docs/design/2026-12-13-managed-web-shell-tool-details.md) |
+[简体中文](../../docs/design/2026-12-13-managed-web-shell-tool-details.zh-CN.md).
 Saved version-1 Shell display records also supply structured execution details to
 the shared daemon card. Their text fields share a separate 8 KiB/200-line budget,
 and directory/output-file paths share an 8 KiB budget. Unsupported or malformed
