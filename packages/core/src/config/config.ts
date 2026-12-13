@@ -14102,6 +14102,12 @@ export class Config {
       );
       return new ReadMcpResourceTool(this);
     });
+    await registerLazy(ToolNames.PRUNE_TOOL_RESULT, async () => {
+      const { PruneToolResultTool } = await import(
+        '../tools/prune-tool-result.js'
+      );
+      return new PruneToolResultTool(this);
+    });
     await registerLazy(ToolNames.AGENT, async () => {
       const { AgentTool } = await import('../tools/agent/agent.js');
       return new AgentTool(this);

@@ -47,6 +47,7 @@ import {
   microcompactHistory,
   type MicrocompactMeta,
   type MicrocompactOptions,
+  type ModelPruneRejection,
 } from '../services/microcompaction/microcompact.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
 import {
@@ -3826,6 +3827,32 @@ export class LlmClient {
     }
   }
 
+  private async applyMicrocompactionResult(
+    targetChat: LlmChat,
+    historyBefore: Content[],
+    historyAfter: Content[],
+    meta: MicrocompactMeta,
+    logTag: string,
+    recordToTranscript: boolean,
+  ): Promise<void> {
+    if (recordToTranscript) {
+      this.config
+        .getChatRecordingService()
+        ?.recordMicrocompaction(historyBefore, historyAfter);
+    }
+    // setHistory conservatively clears loaded-skill tracking.
+    targetChat.setHistory(historyAfter, targetChat.getCompletedToolCallIds());
+    await this.disarmFileReadCacheAfterEviction(meta, logTag);
+    const memoryManager = this.config.getMemoryManager();
+    if (meta.unresolvedEvictedMemoryBodies > 0) {
+      memoryManager.markAllMemoryBodiesEvictedFromHistory();
+    } else {
+      memoryManager.markMemoryBodiesEvictedFromHistory(
+        meta.evictedMemoryBodies ?? [],
+      );
+    }
+  }
+
   private async microcompactHistoryBeforeSend(
     lastCompletionTimestamp: number | null,
     opts?: MicrocompactOptions,
@@ -3852,23 +3879,14 @@ export class LlmClient {
       const m = mcResult.meta;
       const changed = m.tokensSaved > 0;
       if (changed) {
-        this.config
-          .getChatRecordingService()
-          ?.recordMicrocompaction(history, mcResult.history);
-        // setHistory conservatively clears loaded-skill tracking.
-        this.getChat().setHistory(
+        await this.applyMicrocompactionResult(
+          this.getChat(),
+          history,
           mcResult.history,
-          this.getChat().getCompletedToolCallIds(),
+          m,
+          'microcompaction',
+          true,
         );
-        await this.disarmFileReadCacheAfterEviction(m, 'microcompaction');
-        const memoryManager = this.config.getMemoryManager();
-        if (m.unresolvedEvictedMemoryBodies > 0) {
-          memoryManager.markAllMemoryBodiesEvictedFromHistory();
-        } else {
-          memoryManager.markMemoryBodiesEvictedFromHistory(
-            m.evictedMemoryBodies ?? [],
-          );
-        }
       }
       debugLogger.info(formatMicrocompactionLog(m));
       return changed;
@@ -3878,6 +3896,83 @@ export class LlmClient {
       );
       return false;
     }
+  }
+
+  /**
+   * Model-initiated single-call microcompaction: replaces one current-turn
+   * tool result with a concise one-line summary via the shared reclamation
+   * path so transcript recording, file-read cache disarming, and memory-body
+   * eviction tracking stay consistent with automatic microcompaction.
+   */
+  async pruneToolResult(
+    callId: string,
+    summary: string,
+    opts?: { chat?: LlmChat },
+  ): Promise<{
+    pruned: boolean;
+    callId: string;
+    replacementText?: string;
+    tokensSaved?: number;
+    rejection?: ModelPruneRejection;
+  }> {
+    const trimmedCallId = callId.trim();
+    const mainChat = this.isInitialized() ? this.getChat() : undefined;
+    const targetChat = opts?.chat ?? mainChat;
+    if (!targetChat) {
+      return {
+        pruned: false,
+        callId: trimmedCallId,
+        rejection: {
+          reason: 'not_found',
+          message: 'No active conversation history is available to prune.',
+        },
+      };
+    }
+
+    const projectRoot = this.config.getProjectRoot();
+    const targetDir = this.config.getTargetDir?.() ?? projectRoot;
+    const owner = this.config.getProjectMemoryOwner?.();
+    const history = targetChat.getHistoryShallow?.() ?? targetChat.getHistory();
+    const mcResult = microcompactHistory(
+      history,
+      null,
+      this.config.getClearContextOnIdle(),
+      {
+        modelPrune: {
+          callId: trimmedCallId,
+          summary,
+        },
+        preserveReadFileResult: (filePath) =>
+          isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
+      },
+    );
+    if (!mcResult.meta || mcResult.meta.tokensSaved <= 0) {
+      return {
+        pruned: false,
+        callId: trimmedCallId,
+        rejection: mcResult.pruneRejection ?? {
+          reason: 'not_found',
+          message: `Tool result "${trimmedCallId}" could not be pruned.`,
+        },
+      };
+    }
+
+    const isMainChat = mainChat !== undefined && targetChat === mainChat;
+    await this.applyMicrocompactionResult(
+      targetChat,
+      history,
+      mcResult.history,
+      mcResult.meta,
+      'model-prune',
+      isMainChat,
+    );
+    debugLogger.info(formatMicrocompactionLog(mcResult.meta));
+    return {
+      pruned: true,
+      callId: mcResult.meta.prunedCallId ?? trimmedCallId,
+      replacementText: mcResult.meta.replacementText,
+      tokensSaved: mcResult.meta.tokensSaved,
+    };
   }
 
   private restoreMemoryBodyStateFromHistory(): void {
