@@ -469,6 +469,7 @@ export function StandaloneApp({
                         'environment',
                         'sources',
                         'subagents',
+                        'subSessions',
                         'backgroundTasks',
                         'scheduledTasks',
                         'attachments',
