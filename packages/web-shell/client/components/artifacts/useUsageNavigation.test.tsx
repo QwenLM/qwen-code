@@ -21,7 +21,7 @@ function mountUsageNavigation(
 ) {
   const scrollToMessage = vi.fn().mockReturnValue(true);
   const closeArtifactPanel = vi.fn();
-  const blocks = (options.blocks ?? [{ id: 'b1', promptId: 'p1' }]).map(
+  let blocks = (options.blocks ?? [{ id: 'b1', promptId: 'p1' }]).map(
     (block) => ({ ...block, kind: 'user' }) as unknown as DaemonTranscriptBlock,
   );
   const messages = (
@@ -31,11 +31,13 @@ function mountUsageNavigation(
   const messageListRef = {
     current: { scrollToMessage },
   } as unknown as RefObject<MessageListHandle | null>;
+  const getBlocks = vi.fn(() => blocks);
+  const getMessages = vi.fn(() => messages);
   let resolver: UsageNavigationResolver | undefined;
   function Probe() {
     resolver = useUsageNavigation(
-      blocks,
-      messages,
+      getBlocks,
+      getMessages,
       connection,
       messageListRef,
       options.panelCoversChat ?? false,
@@ -52,6 +54,14 @@ function mountUsageNavigation(
       resolver!(status, promptId),
     scrollToMessage,
     closeArtifactPanel,
+    getBlocks,
+    getMessages,
+    appendBlock: (block: { id: string; promptId: string }) => {
+      blocks = [
+        ...blocks,
+        { ...block, kind: 'user' } as unknown as DaemonTranscriptBlock,
+      ];
+    },
     unmount: () => {
       act(() => root.unmount());
       host.remove();
@@ -60,6 +70,26 @@ function mountUsageNavigation(
 }
 
 describe('useUsageNavigation', () => {
+  it('does not read the transcript until a turn is resolved', () => {
+    const view = mountUsageNavigation();
+    expect(view.getBlocks).not.toHaveBeenCalled();
+    expect(view.getMessages).not.toHaveBeenCalled();
+    act(() => view.navigate(STATUS, 'p1')!());
+    expect(view.getBlocks).toHaveBeenCalledTimes(1);
+    expect(view.getMessages).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it('indexes once per transcript version, not once per resolved row', () => {
+    const view = mountUsageNavigation();
+    for (let i = 0; i < 5; i++) view.navigate(STATUS, 'p1');
+    expect(view.getMessages).toHaveBeenCalledTimes(1);
+    view.appendBlock({ id: 'b2', promptId: 'p2' });
+    view.navigate(STATUS, 'p1');
+    expect(view.getMessages).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
   it('scrolls immediately while the chat is visible', () => {
     const view = mountUsageNavigation();
     act(() => view.navigate(STATUS, 'p1')!());

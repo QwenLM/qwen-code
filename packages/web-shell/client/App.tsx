@@ -5343,20 +5343,23 @@ export function App({
   const failedPromptRetryKey = failedPromptRetry
     ? `${failedPromptRetry.startedAt}:${failedPromptRetry.admitted ? 1 : 0}:${failedPromptRetry.settled ? 1 : 0}:${failedPromptRetry.transcriptIdentity.kind}`
     : '';
-  const { summary: transcriptSummary, getLatestMessages } =
-    useAppTranscriptSummary({
-      t,
-      sessionId: connection.sessionId,
-      failedPromptMessageId: failedPrompt?.messageId ?? null,
-      failedPromptRetryKey,
-      failedPromptRetryMatches: failedPromptRetry
-        ? (currentBlocks) =>
-            retryTranscriptIdentityMatches(
-              currentBlocks,
-              failedPromptRetry.transcriptIdentity,
-            )
-        : undefined,
-    });
+  const {
+    summary: transcriptSummary,
+    getLatestMessages,
+    getLatestBlocks,
+  } = useAppTranscriptSummary({
+    t,
+    sessionId: connection.sessionId,
+    failedPromptMessageId: failedPrompt?.messageId ?? null,
+    failedPromptRetryKey,
+    failedPromptRetryMatches: failedPromptRetry
+      ? (currentBlocks) =>
+          retryTranscriptIdentityMatches(
+            currentBlocks,
+            failedPromptRetry.transcriptIdentity,
+          )
+      : undefined,
+  });
   const toolActivityMessages = transcriptSummary.toolActivityMessages;
   const cancelledRetryStatesRef = useRef(
     new Map<string, CancelledRetryEntry[]>(),
@@ -27160,8 +27163,8 @@ export function App({
   const headerPrLabel = sessionDisplayName ?? t('session.new');
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
   const resolveUsageNavigation = useUsageNavigation(
-    blocks,
-    messages,
+    getLatestBlocks,
+    getLatestMessages,
     connection,
     messageListRef,
     artifactPanelFullscreen || useFloatingArtifactPanel,

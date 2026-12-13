@@ -73,6 +73,7 @@ export interface AppTranscriptSummary {
 export interface AppTranscriptSummaryResult {
   readonly summary: AppTranscriptSummary;
   readonly getLatestMessages: () => Message[];
+  readonly getLatestBlocks: () => readonly DaemonTranscriptBlock[];
 }
 
 export function getFallbackUserTurnStartedAt(
@@ -342,6 +343,11 @@ export function useAppTranscriptSummary(
     return projectBlocks(store.getSnapshot().blocks, optionsRef.current.t);
   }, [projectBlocks, store]);
 
+  const getLatestBlocks = useCallback(
+    (): readonly DaemonTranscriptBlock[] => store.getSnapshot().blocks,
+    [store],
+  );
+
   const memoRef = useRef<{
     blocks: readonly DaemonTranscriptBlock[] | undefined;
     optionsKey: string;
@@ -511,5 +517,5 @@ export function useAppTranscriptSummary(
   );
   const summary = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
-  return { summary, getLatestMessages };
+  return { summary, getLatestMessages, getLatestBlocks };
 }

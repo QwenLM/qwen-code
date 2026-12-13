@@ -40,5 +40,6 @@ export function buildMockAppTranscriptSummary(
       compressionReconcileBlocks: blocks,
     },
     getLatestMessages: () => messages as Message[],
+    getLatestBlocks: () => blocks,
   };
 }
