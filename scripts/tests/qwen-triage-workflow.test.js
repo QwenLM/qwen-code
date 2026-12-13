@@ -29,6 +29,19 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 import { bracketOf } from './workflow-helpers.js';
+import {
+  fixture as publishFixture,
+  publish as publishRender,
+  render as renderBody,
+  publishScript as publishScriptOf,
+  job,
+  stepIn,
+  TERMINAL_BRANCH_CASES,
+  verdictMarker,
+  WEAK,
+  STRONG,
+  FLAKY_WEAK,
+} from './verify-publish-harness.js';
 
 const workflow = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
 const cacheProducerWorkflow = readFileSync(
@@ -87,20 +100,8 @@ function step(name) {
   return match?.[0] ?? '';
 }
 
-// Several step names exist in more than one job (both `tmux-testing` and
-// `verify` have "Install and build PR app"). `step()` returns the FIRST
-// match, so anything asserting on a verify-lane step must scope to the job
-// or it silently tests the tmux copy — which has bitten this suite before.
-function stepIn(jobName, stepName) {
-  const scope = job(jobName);
-  const escaped = escapeRegExp(stepName);
-  const match = scope.match(
-    new RegExp(
-      `\\n\\s+- name:\\s*(['"])${escaped}\\1[\\s\\S]*?(?=\\n\\s+- name:\\s*['"]|$)`,
-    ),
-  );
-  return match?.[0] ?? '';
-}
+// job()/stepIn() live in verify-publish-harness.js so the fidelity suite and
+// the verdict suite slice the workflow identically.
 
 // The paths publish-verify checks out at the trusted ref.
 function publisherSparseCheckout() {
@@ -108,17 +109,6 @@ function publisherSparseCheckout() {
     (s) => s.name === 'Checkout the evidence publisher scripts',
   );
   return checkout.with['sparse-checkout'].split('\n');
-}
-
-function job(name) {
-  const start = workflow.indexOf(`\n  ${name}:`);
-  if (start === -1) {
-    return '';
-  }
-  const nextJob = workflow.slice(start + 1).search(/\n {2}\S/);
-  return nextJob === -1
-    ? workflow.slice(start)
-    : workflow.slice(start, start + 1 + nextJob);
 }
 
 function ecsProxyEnv() {
@@ -11017,115 +11007,11 @@ describe('qwen-triage verify hardening round 2', () => {
 });
 
 describe('qwen-triage verify publish fidelity', () => {
-  const publishScript = () =>
-    step('Post verification report comment')
-      .match(/run: \|-\n([\s\S]*)$/)?.[1]
-      .replace(/^ {10}/gm, '');
+  const publishScript = publishScriptOf;
+  const publish = publishRender;
+  const render = renderBody;
 
-  // Render the publisher for a given outcome with a stubbed gh and the real
-  // artifact checker, and return the comment body it would post plus the
-  // step log. The publisher reads the agent's word only from verdict.txt
-  // beside the report, so AGENT_VERDICT names what the fixture writes there.
-  // Set only by the NO_REPORT branch below, so a later arm gets the fixture
-  // default back without clobbering arms that manage report.md themselves.
-  let reportRemovedByHelper = false;
-  const publish = (dir, env) => {
-    const out = join(dir, `body-${env.NAME}.md`);
-    const work = join(dir, 'work');
-    const verdictFile = join(
-      work,
-      'verify-results',
-      'prA-verify-1',
-      'verdict.txt',
-    );
-    rmSync(verdictFile, { force: true });
-    if (env.AGENT_VERDICT) {
-      writeFileSync(verdictFile, `${env.AGENT_VERDICT}\n`);
-    }
-    // The fixture ships a report, so the "no report" terminal shapes must
-    // say so explicitly — otherwise they would be asserting the very claim
-    // the publisher is no longer allowed to make without checking.
-    const reportFile = join(
-      work,
-      'verify-results',
-      'prA-verify-1',
-      'report.md',
-    );
-    if (env.NO_REPORT) {
-      rmSync(reportFile, { force: true });
-      reportRemovedByHelper = true;
-    } else if (reportRemovedByHelper) {
-      if (!existsSync(reportFile)) {
-        writeFileSync(reportFile, '## real report\n');
-      }
-      reportRemovedByHelper = false;
-    }
-    const res = spawnSync('bash', ['-c', publishScript()], {
-      cwd: work,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PATH: `${dir}:${process.env.PATH}`,
-        GH_STUB_OUT: out,
-        GH_TOKEN: 'x',
-        GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-        RUNNER_TEMP: dir,
-        GITHUB_STEP_SUMMARY: '/dev/null',
-        GITHUB_RUN_ID: '1',
-        GITHUB_RUN_ATTEMPT: '1',
-        PR_NUMBER: '7999',
-        RUN_URL: 'u',
-        VERIFY_RESULT: 'success',
-        DOWNLOAD_OUTCOME: 'success',
-        VERDICT: 'pass',
-        AGENT_VERDICT: '',
-        SKIP_REASON: '',
-        PREPARE_FAILURE_PHASE: '',
-        VERIFY_PR_CHECK: join(process.cwd(), 'scripts', 'verify-pr-check.mjs'),
-        VERIFY_REPORT_SANITIZER: join(
-          process.cwd(),
-          'scripts',
-          'verify-pr-sanitize-report.mjs',
-        ),
-        ...env,
-      },
-    });
-    expect(res.status).toBe(0);
-    // The shared checker returns its state on stdout, so its diagnostics
-    // go to stderr; both streams land in the job log.
-    return {
-      body: readFileSync(out, 'utf8'),
-      log: res.stdout,
-      err: res.stderr,
-    };
-  };
-  const render = (dir, env) => publish(dir, env).body;
-
-  const fixture = () => {
-    const dir = mkdtempSync(join(tmpdir(), 'verify-publish2-'));
-    writeFileSync(
-      join(dir, 'gh'),
-      [
-        '#!/usr/bin/env bash',
-        'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$GH_STUB_OUT";; esac; done',
-        'case "$*" in *user*--jq*) echo qwen-code-ci-bot ;; *comments*GET*) echo "[]" ;; esac',
-        'exit 0',
-      ].join('\n'),
-      { mode: 0o755 },
-    );
-    const art = join(dir, 'work', 'verify-results', 'prA-verify-1');
-    mkdirSync(art, { recursive: true });
-    writeFileSync(join(art, 'report.md'), '## real report\n');
-    writeFileSync(
-      join(art, 'assertions.json'),
-      '{"pass":10,"fail":0,"total":10}',
-    );
-    writeFileSync(
-      join(dir, 'work', 'verify-results', 'prepare.log'),
-      'npm ERR boom\n',
-    );
-    return dir;
-  };
+  const fixture = publishFixture;
 
   // The artifact download is continue-on-error, so the publisher can run
   // with no results at all. It must say so instead of rendering the
@@ -12174,104 +12060,7 @@ describe('qwen-triage verify publish fidelity', () => {
   it('opens every terminal body with its header', () => {
     const dir = fixture();
     try {
-      const weak = [
-        '<!-- qwen-triage:verify -->',
-        '<!-- qwen-triage:verify-run=41 -->',
-      ];
-      const strong = [...weak, '<!-- qwen-triage:verify-substantive -->'];
-      // Every body a flaky verdict can reach is demoted, and its header says
-      // so ahead of the substantive marker.
-      const flakyMark = '<!-- qwen-triage:verify-flaky -->';
-      const flakyWeak = [...weak, flakyMark];
-      const flakyStrong = [
-        ...flakyWeak,
-        '<!-- qwen-triage:verify-substantive -->',
-      ];
-      const variants = [
-        ['real report', strong, { AGENT_VERDICT: 'merge-ready' }],
-        [
-          'incomplete — cancelled',
-          weak,
-          { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
-        ],
-        [
-          'incomplete — infrastructure failure',
-          weak,
-          { VERIFY_RESULT: 'failure', VERDICT: '', NO_REPORT: '1' },
-        ],
-        [
-          'not run — skipped',
-          weak,
-          { VERDICT: 'skipped', SKIP_REASON: 'closed', NO_REPORT: '1' },
-        ],
-        ['not run — n/a', weak, { VERDICT: 'n/a', NO_REPORT: '1' }],
-        [
-          'results unavailable',
-          weak,
-          { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
-        ],
-        // The same arm WITH the report present: four-line header, and the
-        // report embedded. This row is what the derived-input helper hid.
-        ['results unavailable', strong, { DOWNLOAD_OUTCOME: 'failure' }],
-        [
-          'result artifact unavailable',
-          flakyStrong,
-          { DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' },
-        ],
-        [
-          'the PR could not be built',
-          strong,
-          { VERDICT: 'fail', PREPARE_FAILURE_PHASE: 'build' },
-        ],
-        [
-          'was unreachable from the runner',
-          weak,
-          {
-            VERDICT: 'infra-error',
-            PREPARE_FAILURE_PHASE: 'install',
-            NO_REPORT: '1',
-          },
-        ],
-        [
-          'non-deterministic tests (flakiness gate)**',
-          flakyStrong,
-          { AGENT_VERDICT: 'merge-ready', FLAKE_VERDICT: 'flaky' },
-        ],
-        [
-          'job cancelled before the report',
-          flakyWeak,
-          {
-            VERIFY_RESULT: 'cancelled',
-            FLAKE_VERDICT: 'flaky',
-            NO_REPORT: '1',
-          },
-        ],
-        [
-          'the job then failed before the report',
-          flakyWeak,
-          {
-            VERIFY_RESULT: 'failure',
-            VERDICT: '',
-            FLAKE_VERDICT: 'flaky',
-            NO_REPORT: '1',
-          },
-        ],
-        [
-          'result artifact unavailable',
-          flakyWeak,
-          {
-            DOWNLOAD_OUTCOME: 'failure',
-            FLAKE_VERDICT: 'flaky',
-            NO_REPORT: '1',
-          },
-        ],
-        [
-          'real report',
-          strong,
-          { AGENT_VERDICT: 'merge-ready', FLAKE_VERDICT: 'pass' },
-        ],
-      ];
-      variants.forEach(([shown, header, env], i) => {
+      TERMINAL_BRANCH_CASES.forEach(([shown, header, env, verdict], i) => {
         // NO_REPORT is declared per row, never derived from the expected
         // header: deriving the input from the expectation lets a wrong
         // expectation delete the report and pass instead of going red.
@@ -12281,7 +12070,10 @@ describe('qwen-triage verify publish fidelity', () => {
           ...env,
         });
         expect(body).toContain(shown);
-        expect(body.split('\n\n')[0].split('\n')).toEqual(header);
+        expect(body.split('\n\n')[0].split('\n')).toEqual([
+          ...header,
+          verdictMarker(verdict),
+        ]);
       });
       // The pinned head travels as a header marker, ahead of the
       // substantive marker the branch appends: the next round's deepen
@@ -12296,9 +12088,10 @@ describe('qwen-triage verify publish fidelity', () => {
         VERIFY_HEAD_OID: oid,
       });
       expect(withHead.split('\n\n')[0].split('\n')).toEqual([
-        ...weak,
+        ...WEAK,
         headMark,
         substantive,
+        verdictMarker('passed:merge_ready'),
       ]);
       const flakyWithHead = render(dir, {
         NAME: 'hdr-head-flaky',
@@ -12308,9 +12101,10 @@ describe('qwen-triage verify publish fidelity', () => {
         VERIFY_HEAD_OID: oid,
       });
       expect(flakyWithHead.split('\n\n')[0].split('\n')).toEqual([
-        ...flakyWeak,
+        ...FLAKY_WEAK,
         headMark,
         substantive,
+        verdictMarker('failed:flaky'),
       ]);
       // Empty or malformed: no marker. A cancelled job's outputs come
       // through empty, and a stray value must not reach the comment.
@@ -12322,7 +12116,10 @@ describe('qwen-triage verify publish fidelity', () => {
             AGENT_VERDICT: 'merge-ready',
             VERIFY_HEAD_OID: bad,
           });
-          expect(body.split('\n\n')[0].split('\n')).toEqual(strong);
+          expect(body.split('\n\n')[0].split('\n')).toEqual([
+            ...STRONG,
+            verdictMarker('passed:merge_ready'),
+          ]);
         },
       );
       // A run whose artifact holds no report has no findings to keep.
@@ -12332,13 +12129,19 @@ describe('qwen-triage verify publish fidelity', () => {
         GITHUB_RUN_ID: '41',
       });
       expect(reportless).toContain('No report.md was found');
-      expect(reportless.split('\n\n')[0].split('\n')).toEqual(weak);
+      expect(reportless.split('\n\n')[0].split('\n')).toEqual([
+        ...WEAK,
+        verdictMarker('inconclusive:inconclusive'),
+      ]);
       const flakyReportless = render(dir, {
         NAME: 'hdr-noreport-flaky',
         GITHUB_RUN_ID: '41',
         FLAKE_VERDICT: 'flaky',
       });
-      expect(flakyReportless.split('\n\n')[0].split('\n')).toEqual(flakyWeak);
+      expect(flakyReportless.split('\n\n')[0].split('\n')).toEqual([
+        ...FLAKY_WEAK,
+        verdictMarker('failed:flaky'),
+      ]);
 
       // Written once, before the branches, which only append: a new branch
       // cannot open its body without it.
@@ -15077,7 +14880,7 @@ describe('qwen-triage verify round-3 hardening', () => {
     // finding-bearing with no report), but it must be mutually exclusive
     // with the header probe or the header carries the marker twice.
     expect(publish).toMatch(
-      /if \[ -z "\$ROUND_REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'\s+fi\s+printf '\\n'/,
+      /if \[ -z "\$ROUND_REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'\s+fi\s+emit_verdict failed:build_failed/,
     );
     // R2-4: one round selection, one verdict reader, one tally rule, one
     // artifact check. These are duplications, not behaviour differences, so
@@ -15127,23 +14930,31 @@ describe('qwen-triage verify round-3 hardening', () => {
   // input from the expected header lets a wrong expectation delete the
   // report and pass instead of going red.
   it('never derives a fixture input from its own expectation', () => {
-    const src = readFileSync(
+    const guardedFiles = [
+      'scripts/tests/verify-publish-harness.js',
       'scripts/tests/qwen-triage-workflow.test.js',
-      'utf8',
-    );
-    // Whole file, not a slice: a derivation could equally live in the
-    // publish()/run() fixture helpers, which sit outside the matrix. The
-    // joined literal appears nowhere in this source, so it cannot self-match.
-    expect(src).not.toContain(['wants', 'Substantive'].join(''));
-    expect(src).not.toMatch(/NO_REPORT:\s*header\b/);
-    const matrix = src.slice(
-      src.indexOf("it('opens every terminal body with its header'"),
-      src.indexOf("it('marks a body substantive only when a report exists'"),
+      'scripts/tests/qwen-triage-verify-verdict-workflow.test.js',
+    ];
+    // Scan the harness plus both suites that iterate TERMINAL_BRANCH_CASES: a
+    // derivation could live in the helpers OR in a suite's forEach / hand-built
+    // arms. The joined literal appears nowhere in these files, and the regex
+    // avoids matching itself.
+    let harnessSrc = '';
+    for (const file of guardedFiles) {
+      const src = readFileSync(file, 'utf8');
+      if (file === 'scripts/tests/verify-publish-harness.js') {
+        harnessSrc = src;
+      }
+      expect(src, file).not.toContain(['wants', 'Substantive'].join(''));
+      expect(src, file).not.toMatch(/NO_REPORT:\s*header\b/);
+    }
+    const matrix = harnessSrc.slice(
+      harnessSrc.indexOf('export const TERMINAL_BRANCH_CASES'),
     );
     // The report-present flaky download row is the one the derived helper hid.
     expect(matrix).toContain("'result artifact unavailable',");
     expect(matrix).toMatch(
-      /flakyStrong,\s*\{ DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' \}/,
+      /FLAKY_STRONG,\s*\{ DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' \}/,
     );
   });
 });
