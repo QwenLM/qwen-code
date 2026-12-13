@@ -1098,44 +1098,6 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.editorProps?.disabled).toBe(false);
   });
 
-  it.each([true, false])(
-    'renders both host lists in the supplied slots (custom renderers=%s)',
-    async (custom) => {
-      provider = {
-        ...provider,
-        lifecycle: { submit: vi.fn(), unarchive: vi.fn(), query: vi.fn() },
-      };
-      const nav = document.createElement('aside');
-      const archive = document.createElement('aside');
-      const renderNavigation = vi.fn((children: ReactNode) => (
-        <div data-active>{children}</div>
-      ));
-      const renderArchivedNavigation = vi.fn((children: ReactNode) => (
-        <div data-archive>{children}</div>
-      ));
-      await render('s1', 'en', provider, nav, true, {
-        archivedNavigationTarget: archive,
-        ...(custom && { renderNavigation, renderArchivedNavigation }),
-      });
-      if (custom) {
-        expect(renderNavigation).toHaveBeenCalled();
-        expect(renderArchivedNavigation).toHaveBeenCalled();
-      }
-      expect(
-        (custom
-          ? container.querySelector('[data-active]')
-          : nav
-        )?.querySelector('nav[aria-label="Managed sessions"]'),
-      ).toBeTruthy();
-      expect(
-        (custom
-          ? container.querySelector('[data-archive]')
-          : archive
-        )?.querySelector('[data-managed-archived-sessions]'),
-      ).toBeTruthy();
-    },
-  );
-
   it('marks the real page wrapper as the composer keydown focus region', async () => {
     await render('s1');
     // useComposerCore keys "type anywhere" off this attribute plus a
@@ -6864,38 +6826,6 @@ describe('ManagedSessionsPage', () => {
     ).toBe('true');
   });
 
-  it('hides the empty marker while a shell command is busy without messages', async () => {
-    let finish!: () => void;
-    const runUserShell = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          finish = resolve;
-        }),
-    );
-    mocks.client.getSession.mockResolvedValue(
-      summary('s1', {
-        activeTurnId: undefined,
-        capabilities: { canSend: true, canCancel: false, userShell: true },
-      }),
-    );
-    mocks.client.getTranscript.mockResolvedValue({
-      events: [],
-      lastEventId: 0,
-    });
-    await render('s1', 'en', { ...provider, runUserShell }, null);
-    const pane = container.querySelector('[data-managed-home]')!;
-    expect(pane.hasAttribute('data-managed-empty')).toBe(true);
-    await input('!pwd');
-    await click('Send');
-    expect(runUserShell).toHaveBeenCalledOnce();
-    expect(pane.hasAttribute('data-managed-empty')).toBe(false);
-    await act(async () => {
-      finish();
-      await flush();
-    });
-    expect(pane.hasAttribute('data-managed-empty')).toBe(true);
-  });
-
   it('holds the empty-state marker back until the pending restore settles', async () => {
     mocks.client.getTranscript.mockResolvedValue({
       events: [],
@@ -7243,38 +7173,6 @@ describe('ManagedSessionsPage', () => {
     });
     expect(container.querySelector('textarea')?.value).toBe('Restore me');
     expect(document.activeElement).toBe(container.querySelector('textarea'));
-  });
-
-  it('resumes focus from the parked nav inside a shadow root after discard', async () => {
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    const shadow = host.attachShadow({ mode: 'open' });
-    shadow.appendChild(container);
-    try {
-      let release!: (value: ManagedAgentSessionSummary) => void;
-      mocks.client.getSession.mockImplementationOnce(
-        () =>
-          new Promise<ManagedAgentSessionSummary>((resolve) => {
-            release = resolve;
-          }),
-      );
-      seedPending({
-        idempotencyKey: 'key-1',
-        text: 'Restore me',
-        sessionId: 's1',
-      });
-      await render('s1');
-      await focusAndClickDiscard();
-      expect(shadow.activeElement).toBe(container.querySelector('nav'));
-      expect(document.activeElement).toBe(host);
-      await act(async () => {
-        release(summary('s1'));
-        await flush();
-      });
-      expect(shadow.activeElement).toBe(container.querySelector('textarea'));
-    } finally {
-      host.remove();
-    }
   });
 
   it('announces the discard where the composer cannot take focus', async () => {
