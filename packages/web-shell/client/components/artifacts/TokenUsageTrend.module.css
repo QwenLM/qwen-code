@@ -56,7 +56,7 @@
   width: 100%;
   touch-action: pan-y;
 }
-.chart > svg {
+.chart svg {
   display: block;
   overflow: visible;
 }
@@ -64,13 +64,6 @@
 .grid {
   stroke: var(--trend-grid);
   stroke-width: 1;
-}
-.axisLabel,
-.axisUnit {
-  fill: var(--trend-ink);
-  font-family: ui-monospace, monospace;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
 }
 
 .line {
@@ -95,38 +88,46 @@
   stroke-width: 1;
   stroke-dasharray: 2 3;
 }
-.highlight {
-  fill: none;
-  stroke: var(--model-color);
-  stroke-width: 2;
-}
-.highlight[data-failure] {
-  stroke: var(--trend-failure);
-}
-
+.stat,
+.chart,
 .tooltip {
-  position: absolute;
-  z-index: 2;
-  max-width: 100%;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  margin-block: 8px;
+}
+.stat {
+  --model-color: var(--foreground);
+  border-bottom: 1px solid var(--trend-grid);
+  padding-bottom: 6px;
+}
+.stat button {
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.stat button[aria-pressed='true'] {
+  text-decoration: underline;
+  font-weight: 600;
+}
+.trend button {
+  min-height: 30px;
+}
+.stat .header,
+.chart .header {
+  margin-bottom: 2px;
+}
+.stat .line {
+  stroke-width: 6;
+}
+.tooltip {
   padding: 6px 8px;
   border-radius: 8px;
   background: var(--foreground);
   color: var(--card);
-  font-size: 11px;
   line-height: 1.5;
-  white-space: nowrap;
-  pointer-events: none;
-  font-variant-numeric: tabular-nums;
-}
-.tooltipHead {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.tooltipHead strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: 600;
 }
 
 .swatch {

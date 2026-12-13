@@ -38,16 +38,14 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import {
   prefetchBridgeTranscriptTailUuid,
   withPrimedTranscriptTailUuid,
 } from './prompt-terminal-ledger.js';
-import {
-  createDebugLogger,
-  SessionService,
-  Storage,
-  stripTerminalControlSequences,
-} from '@qwen-code/qwen-code-core';
 import {
   escapeXml,
   escapeXmlWithinBudget,
@@ -71,6 +69,8 @@ import {
   resolveBranchWorktreeBaseCheckout,
 } from './branch-worktree-preparation.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
+import { DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS } from '@qwen-code/qwen-code-core/subSessionConstants';
+import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -188,6 +188,8 @@ const ROLLBACK_CLOSE_WATCHDOG_SLACK_MS = 5_000;
 /** Cap on returned first-turn text so a runaway sub-session can't flood the
  * caller's context. Excess is dropped with a truncation marker. */
 const MAX_RESULT_CHARS = 32_000;
+const MAX_QUERY_RESULTS = 128;
+const MAX_QUERY_RESULT_CHARS = 8_000;
 
 /** Agent-side validation applies to the fully serialized model text. */
 const MAX_SENT_COMPLETION_MODEL_TEXT_CHARS = 32_768;
@@ -233,6 +235,10 @@ export interface SubSessionLauncher {
    * launches. Kept in memory, a bounded number per caller.
    */
   listOutgoing(callerSessionId: string): OutgoingSubSessionTask[];
+  queryOutgoing(
+    info: { callerSessionId: string } & SubSessionQuery,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>>;
   /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. */
   stop(reason?: 'workspace_stopped'): void;
 }
@@ -300,6 +306,7 @@ interface OutgoingReport {
   waiting(waitingForInput: boolean): void;
   settled(
     status: Exclude<OutgoingSubSessionStatus, 'running'>,
+    result?: string,
     lostContact?: boolean,
   ): void;
 }
@@ -745,11 +752,11 @@ function buildSentCompletionNotification(
   const sessionLink = `[${sessionId.slice(0, 8)}](${sessionUrl})`;
   const safeResult =
     result.trim() || `No text output (stopReason: ${stopReason}).`;
-  const modelSessionId = truncateCodePoints(sessionId, 256);
+  const modelTaskId = truncateCodePoints(taskId, 256);
   const modelLabel = truncateUtf16(label, 256);
   const modelTextPrefix = [
     '<task-notification>',
-    `<task-id>${escapeXml(modelSessionId)}</task-id>`,
+    `<task-id>${escapeXml(modelTaskId)}</task-id>`,
     `<status>${status}</status>`,
     personMessage === undefined
       ? `<summary>Sub-session &quot;${escapeXml(modelLabel)}&quot; ${escapeXml(statusText)}.</summary>`
@@ -2396,6 +2403,7 @@ export function createSubSessionLauncher(
           remote !== undefined && stopAc.signal.reason === 'workspace_stopped';
         void (async () => {
           try {
+            let result: string | undefined;
             let notification:
               | ReturnType<typeof buildSentCompletionNotification>
               | undefined;
@@ -2454,6 +2462,7 @@ export function createSubSessionLauncher(
                 );
               }
               settledStatus = sentCompletionStatus(completion.stopReason);
+              result = completion.result;
               if (notify) {
                 notification = buildSentCompletionNotification(
                   sessionId,
@@ -2488,7 +2497,7 @@ export function createSubSessionLauncher(
                 sentRecord?.modelText,
               );
             } finally {
-              listed?.settled(settledStatus);
+              listed?.settled(settledStatus, result);
               releaseListed?.();
               if (remote) {
                 drainAc.abort();
@@ -2590,8 +2599,9 @@ export function createSubSessionLauncher(
           ]);
           void (async () => {
             let status: Exclude<OutgoingSubSessionStatus, 'running'> = 'failed';
+            let result: string | undefined;
             try {
-              const { stopReason } = await Promise.race([
+              const completion = await Promise.race([
                 awaitFirstTurn(
                   bridge,
                   sessionId,
@@ -2607,13 +2617,14 @@ export function createSubSessionLauncher(
                 ),
                 turnError,
               ]);
-              status = sentCompletionStatus(stopReason);
+              status = sentCompletionStatus(completion.stopReason);
+              result = completion.result;
             } catch {
               if (followSignal.aborted) status = 'cancelled';
             } finally {
               // A failed dispatch settles the record while its stream is open.
               followAc.abort();
-              listed.settled(status);
+              listed.settled(status, result);
               releaseListed();
               if (slotFollowsTurn) releaseOnce();
             }
@@ -2627,6 +2638,7 @@ export function createSubSessionLauncher(
           sessionId,
           ...(remote || worktree ? { workspaceCwd: boundWorkspace } : {}),
           ...(worktree ? { worktreePath: worktree.path } : {}),
+          ...(reusing ? { taskId: completionTaskId } : {}),
           result,
           stopReason,
           ...(sub.parentSessionPersisted !== undefined
@@ -2862,12 +2874,27 @@ export function createSubSessionLauncher(
 
   // Listed launches per caller, for the caller's task list.
   const outgoing = new Map<string, OutgoingSubSessionTask[]>();
+  // Key by record, not task id: different targets can issue the same id.
+  // Keep text out of Web Shell snapshots and bound it across all callers.
+  const results = new Map<OutgoingSubSessionTask, string>();
+  const waiters = new Map<string, Set<() => void>>();
   const activeOutgoing = new Map<string, number>();
   const activeFirstTurn = new Map<string, number>();
-  const trimOutgoing = (list: OutgoingSubSessionTask[]) => {
+  const trimOutgoing = (
+    list: OutgoingSubSessionTask[],
+    keep?: OutgoingSubSessionTask,
+  ) => {
     while (list.length > MAX_OUTGOING_PER_CALLER) {
-      const settled = list.findIndex((entry) => entry.status !== 'running');
+      // `keep` is the record whose own settlement is trimming: running sent
+      // and first-turn launches are capped separately, so a caller can hold
+      // more than MAX_OUTGOING_PER_CALLER running rows and this row can be the
+      // only trimmable one. Evicting it here would drop the result before any
+      // waiter re-snapshots, reporting a completed task as unavailable.
+      const settled = list.findIndex(
+        (entry) => entry.status !== 'running' && entry !== keep,
+      );
       if (settled === -1) break;
+      results.delete(list[settled]!);
       list.splice(settled, 1);
     }
   };
@@ -2881,7 +2908,93 @@ export function createSubSessionLauncher(
       else counts.set(key, active - 1);
     };
   };
+  const queryOutgoing: SubSessionLauncher['queryOutgoing'] = async (
+    {
+      callerSessionId,
+      taskIds,
+      mode,
+      timeoutMs = DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
+    },
+    signal,
+  ) => {
+    const key = normalizeSessionIdForLookup(callerSessionId);
+    const cancellation = AbortSignal.any([stopAc.signal, signal]);
+    cancellation.throwIfAborted();
+    const snapshot = () => {
+      const bridge = getBridge();
+      const trusted = bridge && isTrusted?.(bridge);
+      const visible = (outgoing.get(key) ?? []).filter(
+        (task) =>
+          !task.byPerson &&
+          (trusted ||
+            (!task.daemonLink && task.workspaceCwd === boundWorkspace)),
+      );
+      const ids = taskIds ?? [...new Set(visible.map((task) => task.id))];
+      const tasks = ids.map((taskId) => {
+        const matches = visible.filter((task) => task.id === taskId);
+        const task = matches[0];
+        if (!task || matches.length !== 1) {
+          return { taskId, status: 'unavailable' };
+        }
+        const { id, byPerson: _byPerson, ...metadata } = task;
+        const result = taskIds ? results.get(task) : undefined;
+        return {
+          taskId: id,
+          ...metadata,
+          ...(taskIds && task.status !== 'running'
+            ? result === undefined
+              ? { resultUnavailable: true }
+              : { result }
+            : {}),
+        };
+      });
+      const running = tasks.filter((task) => task.status === 'running').length;
+      // An unavailable id is terminal but never settles, so `any` counts only
+      // the tasks that can still report a result.
+      const settleable = tasks.filter(
+        (task) => task.status !== 'unavailable',
+      ).length;
+      const timedOut =
+        !!taskIds &&
+        (mode === 'any' ? running > 0 && running === settleable : running > 0);
+      return { tasks, timedOut };
+    };
+    const initial = snapshot();
+    if (!initial.timedOut || timeoutMs === 0) return initial;
+
+    return new Promise<typeof initial>((resolve, reject) => {
+      const listeners = waiters.get(key) ?? new Set<() => void>();
+      const cleanup = () => {
+        clearTimeout(timer);
+        cancellation.removeEventListener('abort', abort);
+        listeners.delete(changed);
+        if (!listeners.size) waiters.delete(key);
+      };
+      const abort = () => {
+        cleanup();
+        reject(cancellation.reason);
+      };
+      const changed = () => {
+        const current = snapshot();
+        if (!current.timedOut) {
+          cleanup();
+          resolve(current);
+        }
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve(snapshot());
+      }, timeoutMs);
+      timer.unref();
+      listeners.add(changed);
+      waiters.set(key, listeners);
+      cancellation.addEventListener('abort', abort, { once: true });
+    });
+  };
   const outgoingChanged = (callerSessionId: string) => {
+    waiters
+      .get(normalizeSessionIdForLookup(callerSessionId))
+      ?.forEach((notify) => notify());
     getBridge()?.publishWorkspaceEvent({
       type: 'sub_session_task_changed',
       data: { sessionId: callerSessionId },
@@ -2929,14 +3042,24 @@ export function createSubSessionLauncher(
         record.waitingForInput = waitingForInput;
         outgoingChanged(callerSessionId);
       },
-      settled(status, lostContact) {
+      settled(status, result, lostContact) {
         if (!record || record.status !== 'running') return;
         record.status = status;
         record.endTime = Date.now();
         record.waitingForInput = false;
         if (lostContact) record.lostContact = true;
+        if (
+          !record.byPerson &&
+          status === 'completed' &&
+          result !== undefined
+        ) {
+          results.set(record, truncateUtf16(result, MAX_QUERY_RESULT_CHARS));
+        }
         const list = outgoing.get(key);
-        if (list) trimOutgoing(list);
+        if (list) trimOutgoing(list, record);
+        if (results.size > MAX_QUERY_RESULTS) {
+          results.delete(results.keys().next().value!);
+        }
         outgoingChanged(callerSessionId);
       },
     };
@@ -3161,7 +3284,9 @@ export function createSubSessionLauncher(
       let taskId: string | undefined;
       let workspaceCwd = binding.workspaceCwd;
       let answered = false;
+      let firstTurnSeen = false;
       type FinalStatus = BridgeBackgroundNotification['status'];
+      let linkedResult: string | undefined;
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
       let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3223,6 +3348,11 @@ export function createSubSessionLauncher(
               const timedOut: CreateSubSessionResult = {
                 sessionId,
                 workspaceCwd,
+                // A fresh launch's task id is its session id; only a
+                // follow-up has a distinct per-prompt id to hand back.
+                ...(taskId !== undefined && taskId !== sessionId
+                  ? { taskId }
+                  : {}),
                 result: '',
                 stopReason: 'timeout',
               };
@@ -3238,16 +3368,32 @@ export function createSubSessionLauncher(
               record?.waiting(event.waitingForInput);
               return;
             case 'first_turn':
-              if (sessionId === undefined || sent) return;
+              if (sessionId === undefined || sent || firstTurnSeen) return;
+              firstTurnSeen = true;
+              // Protocol v1 sends only the status after a first-turn timeout.
+              if (event.stopReason !== 'timeout') {
+                linkedResult = truncateUtf16(event.result, MAX_RESULT_CHARS);
+              }
               answer({
                 sessionId,
                 workspaceCwd,
+                ...(taskId !== undefined && taskId !== sessionId
+                  ? { taskId }
+                  : {}),
                 result: truncateUtf16(event.result, MAX_RESULT_CHARS),
                 stopReason: event.stopReason,
               });
               return;
             case 'completion':
-              if (sessionId === undefined || !sent) return;
+              if (
+                sessionId === undefined ||
+                !sent ||
+                deliveredStatus !== undefined
+              )
+                return;
+              linkedResult = readLinkedCompletionResult(
+                event.notification['modelText'],
+              );
               deliver(
                 linkedCompletionNotification(
                   link.name,
@@ -3288,7 +3434,7 @@ export function createSubSessionLauncher(
                 ),
               );
             }
-            record?.settled(settledStatus ?? 'failed');
+            record?.settled(settledStatus ?? 'failed', linkedResult);
           },
           (error: unknown) => {
             const message =
@@ -3302,7 +3448,7 @@ export function createSubSessionLauncher(
             answer(new Error(`${message}${note}`));
             if (sessionId === undefined) return;
             if (deliveredStatus !== undefined) {
-              record?.settled(deliveredStatus);
+              record?.settled(deliveredStatus, linkedResult);
               return;
             }
             if (sent) {
@@ -3318,7 +3464,7 @@ export function createSubSessionLauncher(
                 ),
               );
             }
-            record?.settled('failed', true);
+            record?.settled('failed', undefined, true);
           },
         )
         .finally(releaseSlot);
@@ -3353,6 +3499,7 @@ export function createSubSessionLauncher(
     launch,
     launchForPerson,
     listOutgoing,
+    queryOutgoing,
     resolveDestination,
     launchForRemoteCaller: (info, caller) => run(info, caller),
     stop: (reason) => {

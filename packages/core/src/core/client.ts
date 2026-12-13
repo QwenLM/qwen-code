@@ -122,7 +122,7 @@ import {
 
 // Services
 import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
-import type { AttributionSnapshot } from '../services/commitAttribution.js';
+import { resolveRestoredAttributionSnapshot } from '../services/session-attribution-sidecar.js';
 import type {
   NotificationRecordPayload,
   UserPromptRecordPayload,
@@ -789,12 +789,9 @@ export class LlmClient {
   // stay refused even after a new main turn starts, and prompt ids are per-turn
   // unique, so a recorded id is never legitimately reused.
   private readonly concurrentSideQueryPromptIds = new Set<string>();
-  // Async hook blocks drained by a send that consumed them but never pushed
-  // them to history (a pre-send exit or a chat-side pre-push throw). Held here
-  // so the next drain-eligible send re-attaches them instead of losing them;
-  // settled by the history-push snapshot, never by prompt id (a TUI Retry mints
-  // a new id). Re-attachment re-checks the ownership gate.
-  private readonly retainedAsyncHookParts: Array<{ text: string }> = [];
+  // Retain unpushed blocks for the next eligible send, even across Retry ids.
+  // Each send owns its chat's array so a late settlement cannot refill a reset chat.
+  private retainedAsyncHookParts: Array<{ text: string }> = [];
   private lastPromptId: string | undefined = undefined;
   private activeTodoWorkChainPromptId: string | undefined;
   private readonly activeAutomaticTodoWorkChainPromptIds = new Set<string>();
@@ -989,8 +986,11 @@ export class LlmClient {
         );
       }
 
-      // Restore attribution state from the last snapshot in the session
-      this.restoreAttributionFromSession(resumedSessionData.conversation);
+      // Restore attribution state from the session sidecar or legacy transcript
+      this.restoreAttributionFromSession(
+        resumedSessionData.conversation,
+        resumedSessionData.attributionSnapshot,
+      );
     } else {
       if (sessionStartSource !== undefined) {
         await this.startChat(undefined, sessionStartSource, signal);
@@ -1018,29 +1018,21 @@ export class LlmClient {
     void cleanupOldToolResults(Storage.getGlobalTempDir(), 24 * 60 * 60 * 1000);
   }
 
-  /**
-   * Restore attribution state from the last snapshot in a resumed session.
-   */
-  private restoreAttributionFromSession(conversation: {
-    messages: Array<{ subtype?: string; systemPayload?: unknown }>;
-  }): void {
-    // Find the last attribution snapshot in the session
-    let lastSnapshot: unknown = null;
-    for (const msg of conversation.messages) {
-      if (
-        msg.subtype === 'attribution_snapshot' &&
-        msg.systemPayload &&
-        typeof msg.systemPayload === 'object' &&
-        'snapshot' in msg.systemPayload
-      ) {
-        lastSnapshot = (msg.systemPayload as { snapshot: unknown }).snapshot;
-      }
-    }
-    if (lastSnapshot && typeof lastSnapshot === 'object') {
+  private restoreAttributionFromSession(
+    conversation: {
+      messages: Array<{ subtype?: string; systemPayload?: unknown }>;
+    },
+    sidecarSnapshot?: unknown,
+  ): void {
+    const lastSnapshot = resolveRestoredAttributionSnapshot(
+      conversation.messages,
+      sidecarSnapshot,
+    );
+    if (lastSnapshot) {
       try {
         this.config
           .getCommitAttributionService?.()
-          .restoreFromSnapshot(lastSnapshot as AttributionSnapshot);
+          .restoreFromSnapshot(lastSnapshot);
         debugLogger.debug('Restored attribution state from session snapshot');
       } catch {
         debugLogger.warn('Failed to restore attribution snapshot');
@@ -2267,6 +2259,8 @@ export class LlmClient {
 
   async resetChat(): Promise<void> {
     const hookSystem = this.config.getHookSystem();
+    this.retainedAsyncHookParts = [];
+    hookSystem?.getAsyncRegistry?.().resetDelivery();
     // /clear has switched Config sessions while its caller still owns the old turn.
     const hookOwner = hookSystem
       ? Object.freeze({
@@ -4037,6 +4031,7 @@ export class LlmClient {
       SendMessageType.UserQuery,
   ): AsyncGenerator<ServerLlmStreamEvent, Turn> {
     const messageType = options?.type ?? SendMessageType.UserQuery;
+    const retainedAsyncHookParts = this.retainedAsyncHookParts;
     const humanInput =
       messageType === SendMessageType.UserQuery &&
       !options?.isConcurrentSideQuery &&
@@ -4418,7 +4413,7 @@ export class LlmClient {
           .map((p) => ({ text: p.text as string }));
         if (asyncTexts.length > 0) {
           entry.parts = parts.filter((p) => !isAsyncPart(p));
-          this.retainedAsyncHookParts.push(...asyncTexts);
+          retainedAsyncHookParts.push(...asyncTexts);
           recoveredAsyncParts += asyncTexts.length;
         }
       }
@@ -5706,14 +5701,14 @@ export class LlmClient {
       // a concurrent side query and its unflagged ToolResult continuations (the
       // recorded prompt id, not the flag); getHookSystem is read defensively.
       const skipAsyncHookDrain =
+        retainedAsyncHookParts !== this.retainedAsyncHookParts ||
         options?.isConcurrentSideQuery === true ||
         (messageType === SendMessageType.ToolResult &&
           this.concurrentSideQueryPromptIds.has(prompt_id));
       if (!skipAsyncHookDrain) {
-        const retained = this.retainedAsyncHookParts.splice(0);
-        const drained = drainAsyncHookContextPart(
-          this.config.getHookSystem?.(),
-        );
+        const retained = retainedAsyncHookParts.splice(0);
+        const hooks = this.config.getHookSystem?.();
+        const drained = drainAsyncHookContextPart(hooks);
         const candidates = drained ? [...retained, drained] : retained;
         // A continue-interrupted Retry payload clones the pushed trailing entry
         // (envelope included), so drop a candidate the request already carries
@@ -6591,7 +6586,7 @@ export class LlmClient {
           asyncPushSnapshot !== undefined &&
           currentPushCount() > asyncPushSnapshot;
         if (!asyncPushed) {
-          this.retainedAsyncHookParts.push(...attachedAsyncHookParts);
+          retainedAsyncHookParts.push(...attachedAsyncHookParts);
         }
         debugLogger.info('[AsyncHook] settle attached blocks', {
           attached: attachedAsyncHookParts.length,
