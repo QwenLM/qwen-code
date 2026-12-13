@@ -5,12 +5,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import {
-  partToString,
-  stripTerminalControlSequences,
-  type ChatRecord,
-  type SessionService,
-} from '@qwen-code/qwen-code-core';
+import { partToString } from '@qwen-code/qwen-code-core/utils/partUtils.js';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
+import type { ChatRecord, SessionService } from '@qwen-code/qwen-code-core';
 import {
   SessionArchivedError,
   SessionNotFoundError,
@@ -1157,6 +1154,7 @@ export class LiveTaskService {
       sessionId: task.bridgeSessionId,
       workspaceCwd: task.runtime.workspaceCwd,
       ...metadata,
+      backgroundClient: true,
     });
     if (task.runtime.provenance === 'live-conversation') {
       const directory = await this.options.materializeConversationDirectory(

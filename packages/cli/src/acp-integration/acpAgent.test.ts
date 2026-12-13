@@ -20,6 +20,7 @@ import * as ts from 'typescript';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 
 // Spy-mode interception so the unverifiable-inode degradation test can
 // pose the managed-directory stats; everything else delegates to the real
@@ -6893,6 +6894,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           isTurnIdle: vi.fn().mockReturnValue(true),
           getCreatedAt: vi.fn().mockReturnValue(1_700_000_000_000),
           getTurnCount: vi.fn().mockReturnValue(3),
+          usageHistory: new UsageHistory(createdConfig, createdSessionId),
           prompt: vi.fn().mockResolvedValue({ stopReason: 'end_turn' }),
         };
         lastSessionMock = sessionMock;
@@ -18116,11 +18118,27 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     } as never);
     const { agent, agentPromise } = await bootAcpAgent();
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    (
+      lastSessionMock as unknown as { usageHistory: UsageHistory }
+    ).usageHistory.request(
+      1_700_000_000_000,
+      42,
+      'p-1',
+      false,
+      undefined,
+      undefined,
+      'model-a',
+    );
     try {
       const stats = await agent.extMethod(
         SERVE_STATUS_EXT_METHODS.sessionStats,
         { sessionId },
       );
+      expect(stats).toMatchObject({
+        usageHistory: { minutes: [{ requests: 1 }] },
+        executionSpans: [{ kind: 'model', label: 'model-a' }],
+        executionSpansTruncated: false,
+      });
       // Sources use invocation metrics while legacy bySource remains keyed by
       // stable subagent names.
       expect(stats).toMatchObject({

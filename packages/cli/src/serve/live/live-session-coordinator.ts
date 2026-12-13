@@ -7,11 +7,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  escapeXml,
-  stripTerminalControlSequences,
-  type SessionListItem,
-} from '@qwen-code/qwen-code-core';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
+import { escapeXml } from '@qwen-code/qwen-code-core/utils/xml.js';
+import type { SessionListItem } from '@qwen-code/qwen-code-core';
 import type {
   AcpSessionBridge,
   BridgeSession,

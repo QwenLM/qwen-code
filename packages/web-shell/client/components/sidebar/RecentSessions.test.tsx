@@ -54,7 +54,10 @@ function setDocumentHidden(hidden: boolean): void {
 async function render(
   currentSessionId = 'standalone',
   refreshPaused = false,
-  renderSessionOverride?: (entry: RecentSessionEntry) => ReactNode,
+  renderSessionOverride?: (
+    entry: RecentSessionEntry,
+    ambiguousId: boolean,
+  ) => ReactNode,
   sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt',
   scope?: {
     workspaces: DaemonWorkspaceCapability[];

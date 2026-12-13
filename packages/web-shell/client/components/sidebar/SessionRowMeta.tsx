@@ -8,6 +8,7 @@ function cx(...classes: Array<string | false | null | undefined>) {
 
 export interface SessionRowMetaProps {
   useActionSheet: boolean;
+  details?: { activity: { full: string; short?: string }; branch?: string };
   reserveActionsWidth: boolean;
   actionsWidthPx: number;
   hasPrBadge: boolean;
@@ -54,6 +55,7 @@ export function hasMobileSecondaryMeta(
 
 export function SessionRowMeta({
   useActionSheet,
+  details,
   reserveActionsWidth,
   actionsWidthPx,
   hasPrBadge,
@@ -131,7 +133,7 @@ export function SessionRowMeta({
       <span className={styles.sessionGitIcon}>{gitIcon}</span>
     ) : null;
 
-  if (!useActionSheet) {
+  if (!useActionSheet && !details) {
     return (
       <>
         {prBadge}
@@ -153,14 +155,21 @@ export function SessionRowMeta({
     );
   }
 
-  const showSecondary = hasMobileSecondaryMeta({
-    hasPrBadge,
-    goalMarker,
-    scheduledTaskMarker,
-    attention,
-    needsContinuation,
-    worktreeLabel,
-  });
+  const branchLabel = worktreeLabel || details?.branch;
+  const prefix =
+    details && branchLabel?.match(/^[a-zA-Z0-9_-]{1,8}\/(?=.)/)?.[0];
+  const activity = details?.activity;
+  const shortTime = hasPrBadge || branchLabel ? activity?.short : undefined;
+  const showSecondary =
+    details ||
+    hasMobileSecondaryMeta({
+      hasPrBadge,
+      goalMarker,
+      scheduledTaskMarker,
+      attention,
+      needsContinuation,
+      worktreeLabel,
+    });
 
   return (
     <>
@@ -171,7 +180,7 @@ export function SessionRowMeta({
         )}
         style={metaStyle}
       >
-        {loadingSpinner ?? branchIconNode}
+        {loadingSpinner ?? (!details && branchIconNode)}
         {actionsContent}
       </div>
       {showSecondary && (
@@ -180,15 +189,26 @@ export function SessionRowMeta({
           data-web-shell-session-secondary-meta=""
         >
           {prBadge}
-          {worktreeLabel && (
+          {branchLabel && (
             <span
               className={styles.sessionWorktreeBadge}
-              data-web-shell-session-worktree=""
-              title={worktreeLabel}
+              data-web-shell-session-worktree={worktreeLabel ? '' : undefined}
+              title={branchLabel}
             >
               <GitBranchIcon aria-hidden="true" />
               <span className={styles.sessionWorktreeBadgeText}>
-                {worktreeLabel}
+                {details ? (
+                  <bdi dir="ltr">
+                    {prefix}
+                    <span className={styles.branchTail}>
+                      <bdi dir="ltr">
+                        {branchLabel.slice(prefix?.length ?? 0)}
+                      </bdi>
+                    </span>
+                  </bdi>
+                ) : (
+                  branchLabel
+                )}
               </span>
             </span>
           )}
@@ -196,6 +216,14 @@ export function SessionRowMeta({
           {scheduledTaskMarker}
           {attentionNode}
           {continuationNode}
+          {activity?.full && (
+            <time
+              title={shortTime ? activity.full : undefined}
+              aria-label={shortTime ? activity.full : undefined}
+            >
+              {shortTime ?? activity.full}
+            </time>
+          )}
         </div>
       )}
     </>

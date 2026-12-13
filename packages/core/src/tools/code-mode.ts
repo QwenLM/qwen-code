@@ -43,6 +43,8 @@ const DIRECT_ONLY_TOOLS = new Set<string>([
   ToolNames.ENTER_WORKTREE,
   ToolNames.EXIT_WORKTREE,
   ToolNames.CREATE_SUB_SESSION,
+  ToolNames.LIST_SUB_SESSIONS,
+  ToolNames.WAIT_SUB_SESSIONS,
   // Its confirmations are the user's consent to push and to run unattended.
   ToolNames.AUTOFIX_PR,
   'speak_to_user',

@@ -94,6 +94,11 @@ import type {
   ServeWorkspaceSkillStatus,
 } from '@qwen-code/acp-bridge/status';
 import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as coreTel from '@qwen-code/qwen-code-core/telemetry/config.js';
+import * as telSdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
+import * as dMetrics from '@qwen-code/qwen-code-core/telemetry/daemon-metrics.js';
+import * as dTrace from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import * as loopLag from '@qwen-code/qwen-code-core/telemetry/event-loop-lag.js';
 import * as serverModule from './server.js';
 import * as daemonLoggerModule from './daemon-logger.js';
 import { expectWorkflowRuntimeLoggerPropagation } from './workflow-runtime-log.test-helpers.js';
@@ -1165,7 +1170,7 @@ it.each([
         modelProviders: { openai: [model] },
       }),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -1342,7 +1347,7 @@ it.each(
       );
     }
     settingsRuntime.resetEnvironmentTrackingForTesting();
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -5956,7 +5961,7 @@ describe('runQwenServe telemetry validation', () => {
     const secondary = path.join(tmpDir, 'secondary');
     fs.mkdirSync(primary);
     fs.mkdirSync(secondary);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -6119,7 +6124,7 @@ describe('runQwenServe telemetry validation', () => {
     const secondary = path.join(tmpDir, 'secondary');
     fs.mkdirSync(primary);
     fs.mkdirSync(secondary);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -6170,7 +6175,7 @@ describe('runQwenServe telemetry validation', () => {
     const secondary = path.join(tmpDir, 'secondary');
     fs.mkdirSync(primary);
     fs.mkdirSync(secondary);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -6239,7 +6244,7 @@ describe('runQwenServe telemetry validation', () => {
     );
     const workspace = path.join(tmpDir, 'workspace');
     fs.mkdirSync(workspace);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -6302,7 +6307,7 @@ describe('runQwenServe telemetry validation', () => {
     );
     const workspace = path.join(tmpDir, 'workspace');
     fs.mkdirSync(workspace);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -6390,7 +6395,7 @@ describe('runQwenServe telemetry validation', () => {
     fs.mkdirSync(primary);
     fs.mkdirSync(secondary);
     const secondaryCwd = canonicalizeWorkspace(secondary);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -6763,7 +6768,7 @@ exec ${JSON.stringify(realGit)} "$@"
         GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_CONFIG_SYSTEM: '/dev/null',
       });
-      vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+      vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
         enabled: false,
         sensitiveSpanAttributeMaxLength: 1024 * 1024,
       });
@@ -6926,7 +6931,7 @@ exec ${JSON.stringify(realGit)} "$@"
     const secondary = path.join(tmpDir, 'secondary');
     fs.mkdirSync(primary);
     fs.mkdirSync(secondary);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -7034,7 +7039,7 @@ exec ${JSON.stringify(realGit)} "$@"
       workspaceServiceRuntime,
       'createDaemonWorkspaceService',
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -7187,7 +7192,7 @@ exec ${JSON.stringify(realGit)} "$@"
       fs.mkdirSync(cwd);
       return cwd;
     });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -7248,7 +7253,7 @@ exec ${JSON.stringify(realGit)} "$@"
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-channel-idle-timeout-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -7292,7 +7297,7 @@ exec ${JSON.stringify(realGit)} "$@"
           typeof acpBridge.createAcpSessionBridge
         >,
       );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -7352,7 +7357,7 @@ exec ${JSON.stringify(realGit)} "$@"
     tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qws-ws-')));
     const primary = path.join(tmpDir, 'primary');
     fs.mkdirSync(primary);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -7385,9 +7390,9 @@ exec ${JSON.stringify(realGit)} "$@"
   it('uses a daemon-scoped telemetry service instance id', async () => {
     tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qws-tv-')));
     const initializeTelemetry = vi
-      .spyOn(qwenCore, 'initializeTelemetry')
+      .spyOn(telSdk, 'initializeTelemetry')
       .mockResolvedValue(undefined);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -7422,15 +7427,15 @@ exec ${JSON.stringify(realGit)} "$@"
   it('awaits telemetry initialization before daemon metrics', async () => {
     tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qws-tm-')));
     const callOrder: string[] = [];
-    vi.spyOn(qwenCore, 'initializeTelemetry').mockImplementation(async () => {
+    vi.spyOn(telSdk, 'initializeTelemetry').mockImplementation(async () => {
       callOrder.push('telemetry-start');
       await Promise.resolve();
       callOrder.push('telemetry-resolved');
     });
-    vi.spyOn(qwenCore, 'initializeDaemonMetrics').mockImplementation(() => {
+    vi.spyOn(dMetrics, 'initializeDaemonMetrics').mockImplementation(() => {
       callOrder.push('daemon-metrics');
     });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: true,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -7730,7 +7735,7 @@ describe('runQwenServe paired execution engines', () => {
         JSON.stringify({ advanced: { runtimeOutputDir: storageOf(dir) } }),
       );
     }
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -9701,7 +9706,7 @@ describe('runQwenServe initializeTimeoutMs validation', () => {
       .mockReturnValue(
         bridge as ReturnType<typeof acpBridge.createAcpSessionBridge>,
       );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -10110,7 +10115,7 @@ describe('runQwenServe TLS (--tls-cert / --tls-key)', () => {
     let resolveTelemetry:
       | ((settings: qwenCore.ResolvedTelemetrySettings) => void)
       | undefined;
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockReturnValue(
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockReturnValue(
       new Promise<qwenCore.ResolvedTelemetrySettings>((resolve) => {
         resolveTelemetry = resolve;
       }),
@@ -11435,7 +11440,7 @@ describe('runQwenServe runtime startup failures', () => {
     } else {
       process.env['QWEN_CODE_MEMORY_PROJECT_SCOPE'] = launchScope;
     }
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -11515,7 +11520,7 @@ describe('runQwenServe runtime startup failures', () => {
     process.env['QWEN_TEST_REMOVED_FROM_DOTENV'] = 'stale';
     delete process.env['QWEN_TEST_RELOAD_LEAK'];
 
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -11730,7 +11735,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-runtime-env-fallback-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -11924,7 +11929,7 @@ describe('runQwenServe runtime startup failures', () => {
     fs.mkdirSync(primary);
     fs.mkdirSync(secondary, { recursive: true });
     fs.mkdirSync(dynamic);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -12179,7 +12184,7 @@ describe('runQwenServe runtime startup failures', () => {
     const stderrWrite = vi
       .spyOn(process.stderr, 'write')
       .mockImplementation(() => true);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -12334,7 +12339,7 @@ describe('runQwenServe runtime startup failures', () => {
     const stderrWrite = vi
       .spyOn(process.stderr, 'write')
       .mockImplementation(() => true);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -12441,7 +12446,7 @@ describe('runQwenServe runtime startup failures', () => {
   );
 
   function stubCapacityRuntimeDeps() {
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -12608,7 +12613,7 @@ describe('runQwenServe runtime startup failures', () => {
       canonicalizeWorkspace(root),
     );
     const bridgeFsBoundWorkspaces: string[][] = [];
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -12695,7 +12700,7 @@ describe('runQwenServe runtime startup failures', () => {
       process.env['QWEN_CODE_IDE_WORKSPACE_PATH'];
     process.env['QWEN_CODE_IDE_WORKSPACE_PATH'] = JSON.stringify(roots);
     const bridgeFsBoundWorkspaces: string[][] = [];
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -12777,7 +12782,7 @@ describe('runQwenServe runtime startup failures', () => {
       canonicalizeWorkspace(root),
     );
     const pathLocks: unknown[] = [];
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -12840,7 +12845,7 @@ describe('runQwenServe runtime startup failures', () => {
       canonicalizeWorkspace(root),
     );
     const bridgeFsBoundWorkspaces: string[][] = [];
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -13003,7 +13008,7 @@ describe('runQwenServe runtime startup failures', () => {
         resolveTelemetry = resolve;
       },
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockReturnValue(
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockReturnValue(
       telemetryPromise,
     );
     const bridge = makeRuntimeBridge();
@@ -13055,7 +13060,7 @@ describe('runQwenServe runtime startup failures', () => {
         resolveTelemetry = resolve;
       },
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockReturnValue(
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockReturnValue(
       telemetryPromise,
     );
     const createBridge = vi
@@ -13119,7 +13124,7 @@ describe('runQwenServe runtime startup failures', () => {
     );
     const logBaseDir = path.join(tmpDir, 'debug');
     const resolveTelemetrySettings = vi
-      .spyOn(qwenCore, 'resolveTelemetrySettings')
+      .spyOn(coreTel, 'resolveTelemetrySettings')
       .mockResolvedValue({
         enabled: false,
         sensitiveSpanAttributeMaxLength: 1024 * 1024,
@@ -13219,7 +13224,7 @@ describe('runQwenServe runtime startup failures', () => {
         resolveTelemetry = resolve;
       },
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockReturnValue(
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockReturnValue(
       telemetryPromise,
     );
     const bridge = makeRuntimeBridge();
@@ -13286,7 +13291,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-health-deep-first-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -13344,7 +13349,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-health-dedupe-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -13406,7 +13411,7 @@ describe('runQwenServe runtime startup failures', () => {
       },
     );
     const resolveTelemetrySettings = vi
-      .spyOn(qwenCore, 'resolveTelemetrySettings')
+      .spyOn(coreTel, 'resolveTelemetrySettings')
       .mockReturnValue(telemetryPromise);
     const bridge = makeRuntimeBridge();
     const createBridge = vi
@@ -14369,7 +14374,7 @@ describe('runQwenServe runtime startup failures', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-deferred-webshell-fail-')),
     );
     writeWebShellFixture(tmpDir);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -14447,7 +14452,7 @@ describe('runQwenServe runtime startup failures', () => {
       }),
       'utf8',
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -14884,7 +14889,7 @@ describe('runQwenServe runtime startup failures', () => {
         resolveTelemetry = resolve;
       },
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockReturnValue(
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockReturnValue(
       telemetryPromise,
     );
     const bridge = makeRuntimeBridge();
@@ -14936,7 +14941,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-runtime-route-fail-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -15081,7 +15086,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-health-close-after-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -15125,7 +15130,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-health-reconciler-close-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -15175,7 +15180,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-maintenance-drain-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -15223,7 +15228,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-maintenance-failure-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -15273,7 +15278,7 @@ describe('runQwenServe runtime startup failures', () => {
       },
     );
     const resolveTelemetrySettings = vi
-      .spyOn(qwenCore, 'resolveTelemetrySettings')
+      .spyOn(coreTel, 'resolveTelemetrySettings')
       .mockReturnValue(telemetryPromise);
     const bridge = makeRuntimeBridge();
     const createBridge = vi
@@ -15332,7 +15337,7 @@ describe('runQwenServe runtime startup failures', () => {
       },
     );
     const resolveTelemetrySettings = vi
-      .spyOn(qwenCore, 'resolveTelemetrySettings')
+      .spyOn(coreTel, 'resolveTelemetrySettings')
       .mockReturnValue(telemetryPromise);
     const bridge = makeRuntimeBridge();
     vi.spyOn(acpBridge, 'createAcpSessionBridge').mockReturnValue(
@@ -15345,7 +15350,7 @@ describe('runQwenServe runtime startup failures', () => {
     const stopWorkspaceGitState = vi.fn();
     const stopSubSession = vi.fn();
     const disposeEventLoopMonitor = vi.fn();
-    vi.spyOn(qwenCore, 'startEventLoopLagMonitor').mockReturnValueOnce({
+    vi.spyOn(loopLag, 'startEventLoopLagMonitor').mockReturnValueOnce({
       snapshot: () => ({
         meanMs: 0,
         p50Ms: 0,
@@ -15441,7 +15446,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-health-fail-once-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -15539,7 +15544,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-runtime-flush-pending-')),
     );
-    const forceFlushMetrics = vi.spyOn(qwenCore, 'forceFlushMetrics');
+    const forceFlushMetrics = vi.spyOn(telSdk, 'forceFlushMetrics');
     forceFlushMetrics.mockReturnValue(new Promise<void>(() => {}));
     const bridge = {
       spawnOrAttach: vi.fn(),
@@ -15590,7 +15595,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-runtime-queue-wait-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -15609,11 +15614,9 @@ describe('runQwenServe runtime startup failures', () => {
         return request;
       },
     };
-    vi.spyOn(qwenCore, 'createDaemonBridgeTelemetry').mockReturnValue(
-      telemetry,
-    );
+    vi.spyOn(dTrace, 'createDaemonBridgeTelemetry').mockReturnValue(telemetry);
     const recordPromptQueueWait = vi.spyOn(
-      qwenCore,
+      dMetrics,
       'recordDaemonPromptQueueWait',
     );
     const bridge = makeRuntimeBridge();
@@ -15679,7 +15682,7 @@ describe('runQwenServe runtime startup failures', () => {
         resolveTelemetry = resolve;
       },
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockReturnValue(
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockReturnValue(
       telemetryPromise,
     );
     const bridge = {
@@ -16718,7 +16721,7 @@ describe('runQwenServe runtime startup failures', () => {
       bridge as ReturnType<typeof acpBridge.createAcpSessionBridge>,
     );
     const dispose = vi.fn();
-    vi.spyOn(qwenCore, 'startEventLoopLagMonitor').mockReturnValueOnce({
+    vi.spyOn(loopLag, 'startEventLoopLagMonitor').mockReturnValueOnce({
       snapshot: () => ({
         meanMs: 0,
         p50Ms: 0,
@@ -17575,7 +17578,7 @@ describe('runQwenServe channel worker supervisor', () => {
       ).mockReturnValue({
         effective: { state: 'trusted' },
       } as ReturnType<typeof trustedFoldersRuntime.getWorkspaceTrustStatus>);
-      vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+      vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
         enabled: false,
         sensitiveSpanAttributeMaxLength: 1024 * 1024,
       });
@@ -19260,7 +19263,7 @@ describe('runQwenServe channel worker supervisor', () => {
         serve: { channels: ['discord'] },
       }),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -19368,7 +19371,7 @@ describe('runQwenServe channel worker supervisor', () => {
       channels: { discord: { type: 'discord' } },
       serve: { channels: ['discord'] },
     });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -19451,7 +19454,7 @@ describe('runQwenServe channel worker supervisor', () => {
       },
       serve: { channels: ['local'] },
     });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -19517,7 +19520,7 @@ describe('runQwenServe channel worker supervisor', () => {
       serve: { channels: ['telegram'] },
     });
     writeWorkspaceSettings(secondary, { serve: { channels: ['ghost'] } });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -19600,7 +19603,7 @@ describe('runQwenServe channel worker supervisor', () => {
       serve: { channels: ['telegram'] },
     });
     writeWorkspaceSettings(other, { serve: { channels: ['telegram'] } });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -19664,7 +19667,7 @@ describe('runQwenServe channel worker supervisor', () => {
     // Neither configures `ghost`, and both asked for it.
     writeWorkspaceSettings(first, { serve: { channels: ['ghost'] } });
     writeWorkspaceSettings(second, { serve: { channels: ['ghost'] } });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -19730,7 +19733,7 @@ describe('runQwenServe channel worker supervisor', () => {
       tmpDir = fs.realpathSync(
         fs.mkdtempSync(path.join(os.tmpdir(), 'qws-bootstrap-native-')),
       );
-      vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+      vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
         enabled: false,
         sensitiveSpanAttributeMaxLength: 1024 * 1024,
       });
@@ -19834,7 +19837,7 @@ describe('runQwenServe channel worker supervisor', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-bootstrap-sse-caps-')),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -19920,7 +19923,7 @@ describe('runQwenServe channel worker supervisor', () => {
     const secondary = path.join(tmpDir, 'secondary');
     fs.mkdirSync(primary);
     writeWorkspaceSettings(secondary, { serve: { channels: ['feishu'] } });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -19985,7 +19988,7 @@ describe('runQwenServe channel worker supervisor', () => {
     const secondary = path.join(tmpDir, 'secondary');
     fs.mkdirSync(primary);
     writeWorkspaceSettings(secondary, { serve: { channels: ['feishu'] } });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -20074,7 +20077,7 @@ describe('runQwenServe channel worker supervisor', () => {
       channels: { discord: { type: 'discord' } },
       serve: { channels: ['discord'] },
     });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -20141,7 +20144,7 @@ describe('runQwenServe channel worker supervisor', () => {
       channels: { feishu: { type: 'feishu' } },
       serve: { channels: ['feishu'] },
     });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -21230,7 +21233,7 @@ describe('runQwenServe channel worker supervisor', () => {
     // startup toggle produces for a channel defined once in user scope.
     writeWorkspaceSettings(hosting, { serve: { channels: ['shared'] } });
     writeWorkspaceSettings(claimant, { serve: { channels: ['shared'] } });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -21345,7 +21348,7 @@ describe('runQwenServe channel worker supervisor', () => {
     writeWorkspaceSettings(claimant, {
       serve: { channels: ['shared', 'other'] },
     });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -22544,7 +22547,7 @@ describe('runQwenServe channel worker supervisor', () => {
     const secondary = path.join(tmpDir, 'secondary');
     fs.mkdirSync(primary);
     fs.mkdirSync(secondary);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -22608,7 +22611,7 @@ describe('runQwenServe channel worker supervisor', () => {
     fs.mkdirSync(secondary);
     const primaryCwd = canonicalizeWorkspace(primary);
     const secondaryCwd = canonicalizeWorkspace(secondary);
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -22737,7 +22740,7 @@ describe('runQwenServe channel worker supervisor', () => {
       path.join(secondary, '.qwen', 'settings.json'),
       JSON.stringify({ channels: { feishu: secondaryChannelConfig } }),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(coreTel, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });

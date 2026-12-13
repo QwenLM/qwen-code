@@ -45,21 +45,25 @@ import {
   withPrimedTranscriptTailUuid,
 } from '../prompt-terminal-ledger.js';
 import {
-  createDebugLogger,
-  readSessionPrs,
   SessionIdCaseConflictError,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
+} from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
   SessionTranscriptChangedError,
   SessionWriterError,
   SessionWriterLostError,
   SessionWriterUnavailableError,
-  type ApprovalMode,
-  type SessionArchiveState,
-  type SessionListItem,
-  type SessionService,
-  type SessionWriterErrorKind,
-  type SessionWriterLease,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import type {
+  ApprovalMode,
+  SessionArchiveState,
+  SessionListItem,
+  SessionService,
+  SessionWriterErrorKind,
+  SessionWriterLease,
 } from '@qwen-code/qwen-code-core';
 import {
   AcpChildCapacityExceededError,
@@ -1745,7 +1749,13 @@ export class StandaloneSessionService {
     rawSessionId: string,
     options: RestoreStandaloneSessionOptions = {},
   ): Promise<RestoredStandaloneSession> {
-    return this.restore('resume', rawSessionId, options, 'any', 'any');
+    return this.restore(
+      'resume',
+      rawSessionId,
+      { ...options, backgroundClient: true },
+      'any',
+      'any',
+    );
   }
 
   restoreLegacyForCompatibility(
@@ -3211,7 +3221,7 @@ export class StandaloneSessionService {
   private async restore(
     action: 'load' | 'resume',
     rawSessionId: string,
-    options: RestoreStandaloneSessionOptions,
+    options: RestoreStandaloneSessionOptions & { backgroundClient?: true },
     requiredPersistence: 'any' | 'legacy' = 'any',
     requiredScope: 'top-level' | 'any' = 'top-level',
   ): Promise<RestoredStandaloneSession> {
@@ -3354,6 +3364,7 @@ export class StandaloneSessionService {
             const request: BridgeStandaloneRestoreSessionRequest = {
               sessionId,
               workspaceCwd: runtime.workspaceCwd,
+              ...(options.backgroundClient ? { backgroundClient: true } : {}),
               ...(durable.source.metadata.parentSessionId !== undefined
                 ? {
                     parentSessionId: normalizeSessionIdForLookup(

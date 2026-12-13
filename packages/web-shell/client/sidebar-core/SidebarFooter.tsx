@@ -18,6 +18,37 @@ export interface SidebarFooterThemeControl {
   onThemeChange: (theme: WebShellTheme) => void;
 }
 
+export function SidebarThemeButton({
+  control,
+  className,
+  showLabel,
+}: {
+  control: SidebarFooterThemeControl;
+  className: string;
+  showLabel?: boolean;
+}) {
+  const { t } = useI18n();
+  const dark = control.theme === WebShellThemeId.Dark;
+  const label = t(dark ? 'sidebar.themeLight' : 'sidebar.themeDark');
+  const Icon = dark ? SunIcon : MoonIcon;
+  return (
+    <button
+      className={className}
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={() =>
+        control.onThemeChange(
+          dark ? WebShellThemeId.Light : WebShellThemeId.Dark,
+        )
+      }
+    >
+      <Icon size={16} strokeWidth={1.2} />
+      {showLabel && <span>{label}</span>}
+    </button>
+  );
+}
+
 export interface SidebarFooterProps {
   railLayout: boolean;
   collapsed: boolean;
@@ -36,6 +67,7 @@ export interface SidebarFooterProps {
   /** Host navigation/status buttons between the theme toggle and custom items. */
   actions?: ReactNode;
   customItems: readonly SidebarFooterCustomItem[];
+  pairFileControls?: boolean;
   localFilesSlot?: ReactNode;
   desktopRelaySlot?: ReactNode;
   /** Rendered in the plain layout only; the rail places it in its own footer. */
@@ -61,6 +93,7 @@ export function SidebarFooter({
   themeControl,
   actions,
   customItems,
+  pairFileControls,
   localFilesSlot,
   desktopRelaySlot,
   collapseControl,
@@ -109,42 +142,11 @@ export function SidebarFooter({
       </div>
       <div className={styles.footerActions}>
         {themeControl && (
-          <button
+          <SidebarThemeButton
+            control={themeControl}
             className={styles.collapseButton}
-            type="button"
-            title={
-              themeControl.theme === WebShellThemeId.Dark
-                ? t('sidebar.themeLight')
-                : t('sidebar.themeDark')
-            }
-            aria-label={
-              themeControl.theme === WebShellThemeId.Dark
-                ? t('sidebar.themeLight')
-                : t('sidebar.themeDark')
-            }
-            onClick={() => {
-              themeControl.onThemeChange(
-                themeControl.theme === WebShellThemeId.Dark
-                  ? WebShellThemeId.Light
-                  : WebShellThemeId.Dark,
-              );
-            }}
-          >
-            {themeControl.theme === WebShellThemeId.Dark ? (
-              <SunIcon size={16} strokeWidth={1.2} />
-            ) : (
-              <MoonIcon size={16} strokeWidth={1.2} />
-            )}
-            {railLayout && (
-              <span>
-                {t(
-                  themeControl.theme === WebShellThemeId.Dark
-                    ? 'sidebar.themeLight'
-                    : 'sidebar.themeDark',
-                )}
-              </span>
-            )}
-          </button>
+            showLabel={railLayout}
+          />
         )}
         {actions}
         {customItems.map((item) => (
@@ -163,8 +165,17 @@ export function SidebarFooter({
             {railLayout && <span>{item.label}</span>}
           </button>
         ))}
-        {localFilesSlot}
-        {desktopRelaySlot}
+        {pairFileControls ? (
+          <div className={styles.navigationPair}>
+            {localFilesSlot}
+            {desktopRelaySlot}
+          </div>
+        ) : (
+          <>
+            {localFilesSlot}
+            {desktopRelaySlot}
+          </>
+        )}
         {!railLayout && collapseControl}
       </div>
     </div>

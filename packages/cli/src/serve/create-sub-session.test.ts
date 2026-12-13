@@ -4016,7 +4016,11 @@ describe('following up a sub-session', () => {
   it('first-turn: queues the prompt on its own sub-session and returns only that turn', async () => {
     const { fake, launcher } = ownChild();
     const res = await followUp(launcher);
-    expect(res).toMatchObject({ sessionId: 'kid', result: 'follow-up answer' });
+    expect(res).toMatchObject({
+      sessionId: 'kid',
+      taskId: `kid:${fake.prompts[0]!.promptId}`,
+      result: 'follow-up answer',
+    });
     expect(fake.spawns).toEqual([]);
     expect(fake.resumes).toEqual([
       expect.objectContaining({
@@ -4683,6 +4687,7 @@ describe('following up a sub-session', () => {
     });
     expect(a.notifications[0]!.notification).toMatchObject({
       taskId: res.taskId,
+      modelText: expect.stringContaining(`<task-id>${res.taskId}</task-id>`),
       status: 'completed',
     });
   });
