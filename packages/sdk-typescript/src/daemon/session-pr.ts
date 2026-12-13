@@ -104,6 +104,21 @@ function isDaemonSessionPrBlockingReview(
   );
 }
 
+function parseOptionalRefreshedPr(
+  raw: unknown,
+  prNumber: number,
+  errorMessage: string,
+): DaemonSessionPrInfo | undefined {
+  if (isDaemonSessionPrInfo(raw)) {
+    if (raw.number !== prNumber) {
+      throw new Error(errorMessage);
+    }
+    return raw;
+  }
+  if (raw === undefined) return undefined;
+  throw new Error(errorMessage);
+}
+
 /** Update a bound pull request's head branch via server-side merge. */
 export async function updateWorkspaceSessionPrBranch(
   client: Pick<DaemonClient, 'workspaceJsonRequest'>,
@@ -126,18 +141,18 @@ export async function updateWorkspaceSessionPrBranch(
     throw new Error('Daemon returned an invalid PR branch update response');
   }
   const v = body as Record<string, unknown>;
-  const pr = v['pr'];
-  if (
-    v['updated'] !== true ||
-    typeof v['message'] !== 'string' ||
-    (pr !== undefined && (!isDaemonSessionPrInfo(pr) || pr.number !== prNumber))
-  ) {
+  if (v['updated'] !== true || typeof v['message'] !== 'string') {
     throw new Error('Daemon returned an invalid PR branch update response');
   }
+  const validatedPr = parseOptionalRefreshedPr(
+    v['pr'],
+    prNumber,
+    'Daemon returned an invalid PR branch update response',
+  );
   return {
     updated: true,
     message: v['message'],
-    ...(pr !== undefined ? { pr } : {}),
+    ...(validatedPr !== undefined ? { pr: validatedPr } : {}),
   };
 }
 
@@ -210,17 +225,17 @@ export async function dismissWorkspaceSessionPrReview(
     throw new Error('Daemon returned an invalid PR review dismissal response');
   }
   const v = body as Record<string, unknown>;
-  const pr = v['pr'];
-  if (
-    v['dismissed'] !== true ||
-    v['reviewId'] !== trimmedReviewId ||
-    (pr !== undefined && (!isDaemonSessionPrInfo(pr) || pr.number !== prNumber))
-  ) {
+  if (v['dismissed'] !== true || v['reviewId'] !== trimmedReviewId) {
     throw new Error('Daemon returned an invalid PR review dismissal response');
   }
+  const validatedPr = parseOptionalRefreshedPr(
+    v['pr'],
+    prNumber,
+    'Daemon returned an invalid PR review dismissal response',
+  );
   return {
     dismissed: true,
     reviewId: trimmedReviewId,
-    ...(pr !== undefined ? { pr } : {}),
+    ...(validatedPr !== undefined ? { pr: validatedPr } : {}),
   };
 }
