@@ -4628,6 +4628,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'environment.history': '提交歷史',
   'environment.agents': '子智慧體',
   'environment.unnamedAgent': (v) => `智慧體（${v?.index ?? 0}）`,
+  'environment.subSessions': '子會話',
   'workflow.open': '開啟智慧體工作流',
   'workflow.mainAgent': '主智慧體',
   'workflow.empty': '此工作流中暫無子智慧體',
