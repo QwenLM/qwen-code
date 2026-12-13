@@ -1,0 +1,438 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { EventEmitter } from 'node:events';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  encodeSessionTranscriptSnapshot,
+  resetSessionTranscriptIndexCacheForTest,
+  SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES,
+  SessionTranscriptReader,
+  setSessionTranscriptExpandedPageBytesForTest,
+} from './session-transcript-reader.js';
+import {
+  isRustTranscriptSelectDisabled,
+  setNativeTranscriptSelectModeHookForTest,
+  setNativeTranscriptSelectSpawnForTest,
+  type NativeTranscriptSelectModeEvent,
+} from './session-transcript-native-select.js';
+import { resolveSessionScanner } from './session-scanner.js';
+import { persistedTranscriptIndexCachePath } from './session-transcript-index-cache.js';
+
+// Admission, precedence and defensive branches of the native selector. The
+// parity suite proves the selected records match; these cases pin the gates
+// that decide whether the helper runs at all, so a one-sided edit to a gate
+// cannot pass unnoticed.
+
+type FakeChild = EventEmitter & {
+  stdout: EventEmitter;
+  stderr: EventEmitter;
+  kill: () => boolean;
+};
+
+function fakeChild(): FakeChild {
+  const child = new EventEmitter() as FakeChild;
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.kill = () => true;
+  return child;
+}
+
+function asSpawn(
+  impl: () => FakeChild,
+): typeof import('node:child_process').spawn {
+  return impl as unknown as typeof import('node:child_process').spawn;
+}
+
+const describeGuards =
+  resolveSessionScanner() && !isRustTranscriptSelectDisabled()
+    ? describe
+    : describe.skip;
+
+describeGuards('session-transcript-native-select admission and guards', () => {
+  let tmpRoot: string;
+  let workspaceDir: string;
+  let runtimeDir: string;
+  let reader: SessionTranscriptReader;
+
+  beforeEach(async () => {
+    resetSessionTranscriptIndexCacheForTest();
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'w9-guards-'));
+    workspaceDir = path.join(tmpRoot, 'ws');
+    runtimeDir = path.join(tmpRoot, 'rt');
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.mkdir(runtimeDir, { recursive: true });
+    reader = new SessionTranscriptReader(workspaceDir, undefined, runtimeDir, {
+      allowPersistedIndexCache: false,
+    });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    resetSessionTranscriptIndexCacheForTest();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  async function writeRecords(
+    sessionId: string,
+    records: ReadonlyArray<Record<string, unknown>>,
+  ): Promise<string> {
+    const filePath = reader.getSessionFilePath(sessionId);
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      records.map((record) => JSON.stringify(record)).join('\n') + '\n',
+    );
+    return filePath;
+  }
+
+  function chain(
+    sessionId: string,
+    count: number,
+    padBytes: number,
+  ): Array<Record<string, unknown>> {
+    const records: Array<Record<string, unknown>> = [];
+    let parent: string | null = null;
+    const pad = 'x'.repeat(padBytes);
+    for (let i = 0; i < count; i += 1) {
+      const user = i % 2 === 0;
+      const uuid = `r${i}`;
+      records.push({
+        uuid,
+        parentUuid: parent,
+        sessionId,
+        timestamp: '2026-06-01T00:00:00.000Z',
+        type: user ? 'user' : 'assistant',
+        message: {
+          role: user ? 'user' : 'model',
+          parts: [{ text: `${i} ${pad}` }],
+        },
+      });
+      parent = uuid;
+    }
+    return records;
+  }
+
+  async function observe<T>(
+    fn: () => Promise<T>,
+  ): Promise<{ value: T; events: NativeTranscriptSelectModeEvent[] }> {
+    const events: NativeTranscriptSelectModeEvent[] = [];
+    setNativeTranscriptSelectModeHookForTest((event) => events.push(event));
+    try {
+      return { value: await fn(), events };
+    } finally {
+      setNativeTranscriptSelectModeHookForTest(undefined);
+    }
+  }
+
+  it('admits the helper at the default 2 MiB threshold and not below it', async () => {
+    const smallId = '77777777-7777-4777-8777-000000000001';
+    const largeId = '77777777-7777-4777-8777-000000000002';
+    // No QWEN_TRANSCRIPT_SELECT_MIN_BYTES override: the production default decides.
+    const smallPath = await writeRecords(smallId, chain(smallId, 40, 1024));
+    const largePath = await writeRecords(largeId, chain(largeId, 60, 40_000));
+    expect((await fs.stat(smallPath)).size).toBeLessThan(2 * 1024 * 1024);
+    expect((await fs.stat(largePath)).size).toBeGreaterThan(2 * 1024 * 1024);
+
+    const small = await observe(() => reader.readPage(smallId, { limit: 5 }));
+    expect(small.events).toEqual([]);
+    expect(small.value.records).toHaveLength(5);
+
+    const large = await observe(() => reader.readPage(largeId, { limit: 5 }));
+    expect(large.events.map((event) => event.mode)).toEqual(['rust']);
+    expect(large.value.records).toHaveLength(5);
+  });
+
+  it('defers prompt reconciliation to the reader that can produce a verdict', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000003';
+    await writeRecords(sessionId, chain(sessionId, 6, 2048));
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    const target = {
+      v: 1 as const,
+      promptId: `${sessionId}########1`,
+      at: 1,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+    };
+    const { events } = await observe(() =>
+      reader.readRestoreProjection(sessionId, {
+        replay: { kind: 'none' },
+        promptReconciliation: target,
+      }),
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('prompt_reconciliation');
+  });
+
+  it('honours maxBytes when slicing a page', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000004';
+    await writeRecords(sessionId, chain(sessionId, 8, 4096));
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    const budgeted = await observe(() =>
+      reader.readPage(sessionId, {
+        direction: 'backward',
+        limit: 8,
+        maxBytes: 5_000,
+      }),
+    );
+    expect(budgeted.events.map((event) => event.mode)).toEqual(['rust']);
+    expect(budgeted.value.records.length).toBeLessThan(8);
+    expect(budgeted.value.records.length).toBeGreaterThan(0);
+
+    resetSessionTranscriptIndexCacheForTest();
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+    const legacy = await reader.readPage(sessionId, {
+      direction: 'backward',
+      limit: 8,
+      maxBytes: 5_000,
+    });
+    expect(budgeted.value.records.map((record) => record.uuid)).toEqual(
+      legacy.records.map((record) => record.uuid),
+    );
+  });
+
+  it('bounds anchored turn expansion by the expansion byte budget', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000005';
+    const records = chain(sessionId, 8, 8192);
+    // r4 must be a realtime navigation record, not a replay page start: a
+    // plain user record is itself a page boundary, so the selector would
+    // early-return at the anchor and never consult the expansion budget.
+    records[4]!['subtype'] = 'realtime_message';
+    await writeRecords(sessionId, records);
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    const filePath = reader.getSessionFilePath(sessionId);
+    const stats = await fs.stat(filePath);
+    const snapshot = encodeSessionTranscriptSnapshot(
+      {
+        v: 1,
+        kind: 'turn_index',
+        sessionId,
+        fileIdentity: { dev: stats.dev, ino: stats.ino },
+        snapshotSize: stats.size,
+        leafUuid: 'r7',
+        startTime: '2026-06-01T00:00:00.000Z',
+        lastUpdated: new Date(stats.mtimeMs).toISOString(),
+      },
+      workspaceDir,
+    );
+    // The nearest replay boundary before the realtime anchor r4 is the
+    // assistant record r3; a tiny expansion budget must keep the page at
+    // the anchor instead of pulling r3's turn in.
+    setSessionTranscriptExpandedPageBytesForTest(64);
+    const anchored = await observe(() =>
+      reader.readPage(sessionId, {
+        atRecordId: 'r4',
+        snapshot,
+        limit: 2,
+      }),
+    );
+    setSessionTranscriptExpandedPageBytesForTest(
+      SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES,
+    );
+    expect(anchored.events.map((event) => event.mode)).toEqual(['rust']);
+    expect(anchored.value.records.map((record) => record.uuid)).toEqual([
+      'r4',
+      'r5',
+    ]);
+    expect(anchored.value.targetRecordId).toBe('r4');
+
+    // Accept path: with the default budget the same anchor expands to the
+    // preceding assistant turn, and the legacy track selects the same page.
+    resetSessionTranscriptIndexCacheForTest();
+    const expanded = await observe(() =>
+      reader.readPage(sessionId, {
+        atRecordId: 'r4',
+        snapshot,
+        limit: 2,
+      }),
+    );
+    expect(expanded.events.map((event) => event.mode)).toEqual(['rust']);
+    expect(expanded.value.records.map((record) => record.uuid)).toEqual([
+      'r3',
+      'r4',
+      'r5',
+    ]);
+
+    resetSessionTranscriptIndexCacheForTest();
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+    const legacy = await reader.readPage(sessionId, {
+      atRecordId: 'r4',
+      snapshot,
+      limit: 2,
+    });
+    expect(legacy.records.map((record) => record.uuid)).toEqual(
+      expanded.value.records.map((record) => record.uuid),
+    );
+  });
+
+  it('falls back when the helper payload version is not 1', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000006';
+    await writeRecords(sessionId, chain(sessionId, 4, 1024));
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    setNativeTranscriptSelectSpawnForTest(
+      asSpawn(() => {
+        const child = fakeChild();
+        queueMicrotask(() => {
+          child.stdout.emit(
+            'data',
+            Buffer.from(JSON.stringify({ version: 2, status: 'ok' })),
+          );
+          child.emit('close', 0);
+        });
+        return child;
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('invalid_json_shape');
+    expect(value.records).toHaveLength(4);
+  });
+
+  it('falls back when helper stdout exceeds the cap', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000007';
+    await writeRecords(sessionId, chain(sessionId, 4, 1024));
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    setNativeTranscriptSelectSpawnForTest(
+      asSpawn(() => {
+        const child = fakeChild();
+        queueMicrotask(() => {
+          const chunk = Buffer.alloc(4 * 1024 * 1024, 0x20);
+          for (let i = 0; i < 9; i += 1) child.stdout.emit('data', chunk);
+          child.emit('close', 0);
+        });
+        return child;
+      }),
+    );
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { limit: 5 }),
+    );
+    expect(events[0]?.mode).toBe('fallback');
+    expect(events[0]?.reason).toBe('stdout_cap');
+    expect(value.records).toHaveLength(4);
+  });
+
+  it('stops respawning a helper that rejected the subcommand', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000008';
+    await writeRecords(sessionId, chain(sessionId, 4, 1024));
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    let spawns = 0;
+    setNativeTranscriptSelectSpawnForTest(
+      asSpawn(() => {
+        spawns += 1;
+        const child = fakeChild();
+        queueMicrotask(() => child.emit('close', 2));
+        return child;
+      }),
+    );
+    const first = await observe(() => reader.readPage(sessionId, { limit: 5 }));
+    expect(first.events[0]?.reason).toBe('unsupported_subcommand');
+    expect(spawns).toBe(1);
+    // A different cold session: the first read's legacy fallback warmed only
+    // its own index, so only the denylist can prevent a second spawn here.
+    const otherId = '77777777-7777-4777-8777-00000000000b';
+    await writeRecords(otherId, chain(otherId, 4, 1024));
+    const second = await observe(() => reader.readPage(otherId, { limit: 5 }));
+    expect(second.value.records).toHaveLength(4);
+    expect(spawns).toBe(1);
+  });
+
+  it('prefers an extendable in-memory base over a fresh native selection', async () => {
+    const sessionId = '77777777-7777-4777-8777-000000000009';
+    const records = chain(sessionId, 6, 2048);
+    const filePath = await writeRecords(sessionId, records);
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+    await reader.readPage(sessionId, { limit: 5 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '');
+    await fs.appendFile(
+      filePath,
+      JSON.stringify({
+        uuid: 'appended',
+        parentUuid: 'r5',
+        sessionId,
+        timestamp: '2026-06-01T00:00:01.000Z',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'tail' }] },
+      }) + '\n',
+    );
+    const { events, value } = await observe(() =>
+      reader.readPage(sessionId, { direction: 'backward', limit: 3 }),
+    );
+    expect(events).toEqual([]);
+    expect(value.records.at(-1)?.uuid).toBe('appended');
+  });
+
+  it('prefers an existing on-disk index over a fresh native selection', async () => {
+    const sessionId = '77777777-7777-4777-8777-00000000000a';
+    // Above PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES so the on-disk lookup runs.
+    const filePath = await writeRecords(
+      sessionId,
+      chain(sessionId, 40, 40_000),
+    );
+    const trusted = new SessionTranscriptReader(
+      workspaceDir,
+      undefined,
+      runtimeDir,
+    );
+    const cachePath = persistedTranscriptIndexCachePath(runtimeDir, filePath);
+    await fs.mkdir(path.dirname(cachePath), { recursive: true });
+    await fs.writeFile(cachePath, '{}');
+    vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+    const { events } = await observe(() =>
+      trusted.readPage(sessionId, { limit: 5 }).catch(() => undefined),
+    );
+    expect(events).toEqual([]);
+  });
+
+  it('bounds concurrent preads by bytes as well as by count', async () => {
+    const sessionId = '77777777-7777-4777-8777-00000000000c';
+    // 12 records of 4 MiB: the count bound alone would keep all 12 in flight,
+    // while the 32 MiB byte bound admits only 8 at a time.
+    const filePath = await writeRecords(
+      sessionId,
+      chain(sessionId, 12, 4 * 1024 * 1024),
+    );
+    const probe = await fs.open(filePath, 'r');
+    const handleProto = Object.getPrototypeOf(probe) as {
+      read: (...args: unknown[]) => Promise<unknown>;
+    };
+    await probe.close();
+    const originalRead = handleProto.read;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const spy = vi
+      .spyOn(handleProto, 'read')
+      .mockImplementation(async function (this: unknown, ...args: unknown[]) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        try {
+          return await originalRead.apply(this, args);
+        } finally {
+          inFlight -= 1;
+        }
+      });
+    try {
+      const { events } = await observe(() =>
+        reader.readRestoreProjection(sessionId, {
+          replay: { kind: 'recent', limit: 50, hideInheritedHistory: false },
+        }),
+      );
+      expect(events.map((event) => event.mode)).toEqual(['rust']);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(8);
+  });
+});
