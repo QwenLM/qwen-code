@@ -364,6 +364,21 @@ describe('renew-desktop-rpm-root workflow contract', () => {
     assert.doesNotMatch(workflow, /\bgh pr edit\b/);
   });
 
+  it('publishes the renewal branch only from main', () => {
+    const stepStart = workflow.indexOf("- name: 'Open or update renewal PR'");
+    assert.notEqual(stepStart, -1);
+    const publish = workflow.slice(stepStart);
+    const guard = publish.search(/GITHUB_REF.*!= *'refs\/heads\/main'/);
+    const branch = publish.indexOf('git checkout -B');
+    assert.notEqual(guard, -1);
+    assert.notEqual(branch, -1);
+    assert.ok(
+      guard < branch,
+      'the main-ref guard must run before the renewal branch is created',
+    );
+    assert.match(publish.slice(guard, branch), /exit 1/);
+  });
+
   it('registers renew-desktop-rpm-root.yml in .size-baseline and its test suite in ci.yml', () => {
     assert.match(sizeBaseline, /^\d+ renew-desktop-rpm-root\.yml$/m);
     for (const key of ['HELPER_TESTS_DEP_FREE', 'HELPER_TESTS']) {

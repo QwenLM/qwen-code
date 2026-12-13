@@ -76,6 +76,15 @@ jobs:
           set -euo pipefail
           unset GH_ENTERPRISE_TOKEN GH_TOKEN
 
+          # `workflow_dispatch` checks out whichever ref triggered the run,
+          # while the branch below is cut from HEAD and its PR always targets
+          # main: publishing from another ref would fold that ref's commits
+          # into the renewal PR and force-push them over the renewal branch.
+          if [[ "${GITHUB_REF}" != 'refs/heads/main' ]]; then
+            echo "::error::Refusing to publish a renewal PR from ${GITHUB_REF}; dispatch publishing runs from main, or use dry_run to inspect another ref."
+            exit 1
+          fi
+
           if [[ -z "${GITHUB_TOKEN}" ]]; then
             echo '::error::CI_DEV_BOT_PAT is required to push and open renewal PRs.'
             exit 1
