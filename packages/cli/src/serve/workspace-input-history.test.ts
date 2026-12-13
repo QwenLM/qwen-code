@@ -309,9 +309,12 @@ describe('workspace-input-history', () => {
       1_765_350_000_000,
     );
     expect(afterAppend?.entries).toEqual(['legacy-b', 'legacy-a']);
+    // A migrated entry carries `lastUsedAt === 0` (no timestamp was ever
+    // recorded), so its first stamped submission counts as 1 — the same count
+    // the browser client computes for a legacy entry's first push.
     expect(afterAppend?.items).toEqual([
       { text: 'legacy-b', count: 1, lastUsedAt: 0 },
-      { text: 'legacy-a', count: 2, lastUsedAt: 1_765_350_000_000 },
+      { text: 'legacy-a', count: 1, lastUsedAt: 1_765_350_000_000 },
     ]);
   });
 
@@ -661,6 +664,75 @@ describe('workspace-input-history', () => {
     );
   });
 
+  it('keeps an unpinned entry ahead of equally unstamped peers so the authoritative snapshot does not re-invert the client demotion', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify(['alpha', 'beta', 'gamma']),
+      'utf8',
+    );
+    const t0 = 1_765_350_000_000;
+    await setWorkspaceInputHistoryPinned(workspaceA, 'alpha', true, t0);
+
+    const afterUnpin = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'alpha',
+      false,
+      t0 + 1000,
+    );
+    expect(afterUnpin?.entries).toEqual(['alpha', 'beta', 'gamma']);
+    const onDisk = await readWorkspaceInputHistory(workspaceA, 'prompt');
+    expect(onDisk.entries).toEqual(['alpha', 'beta', 'gamma']);
+    expect(onDisk.items?.every((item) => item.lastUsedAt === 0)).toBe(true);
+  });
+
+  it('keeps the newest entry at the tail when pinning and unpinning it in an all-unstamped history', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify(['alpha', 'beta', 'gamma']),
+      'utf8',
+    );
+    const t0 = 1_765_350_000_000;
+    await setWorkspaceInputHistoryPinned(workspaceA, 'gamma', true, t0);
+
+    const afterUnpin = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'gamma',
+      false,
+      t0 + 1000,
+    );
+    // `gamma` was the newest recall before it was pinned and must stay there.
+    expect(afterUnpin?.entries).toEqual(['alpha', 'beta', 'gamma']);
+    const onDisk = await readWorkspaceInputHistory(workspaceA, 'prompt');
+    expect(onDisk.entries).toEqual(['alpha', 'beta', 'gamma']);
+    expect(onDisk.items?.every((item) => item.lastUsedAt === 0)).toBe(true);
+  });
+
+  it('inserts a prompt pinned while absent at the oldest end instead of the newest tail', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, JSON.stringify(['alpha', 'beta']), 'utf8');
+
+    const pinned = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'never-sent',
+      true,
+      1_765_350_000_000,
+    );
+    expect(pinned?.entries).toEqual(['never-sent', 'alpha', 'beta']);
+
+    const unpinned = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'never-sent',
+      false,
+      1_765_350_001_000,
+    );
+    expect(unpinned?.entries).toEqual(['never-sent', 'alpha', 'beta']);
+  });
+
   it('records count 1 on the first genuine append after pinning an unstored prompt, and leaves count flat when recordUsage is false', async () => {
     const t0 = 1_765_350_000_000;
     await setWorkspaceInputHistoryPinned(
@@ -707,5 +779,99 @@ describe('workspace-input-history', () => {
       count: 1,
       lastUsedAt: 0,
     });
+
+    // The unpinned draft-preserved entry must also count its first genuine
+    // submission as 1, then increment normally from there.
+    const draftFirstSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'draft-only',
+      t0 + 4000,
+      'client',
+    );
+    const firstSendItem = draftFirstSend?.items?.find(
+      (i) => i.text === 'draft-only',
+    );
+    expect(firstSendItem).toEqual({
+      text: 'draft-only',
+      count: 1,
+      lastUsedAt: t0 + 4000,
+    });
+    const draftSecondSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'draft-only',
+      t0 + 5000,
+      'client',
+    );
+    const secondSendItem = draftSecondSend?.items?.find(
+      (i) => i.text === 'draft-only',
+    );
+    expect(secondSendItem).toEqual({
+      text: 'draft-only',
+      count: 2,
+      lastUsedAt: t0 + 5000,
+    });
+
+    // Draft preservation records no echo: an opposite-source session leg must
+    // still stamp the first genuine send after two draft writes.
+    for (const draftTime of [t0 + 1000, t0 + 2000]) {
+      await appendWorkspaceInputHistory(
+        workspaceA,
+        'prompt',
+        'echo-draft',
+        draftTime,
+        'client',
+        false,
+      );
+    }
+    const sessionFirstSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'echo-draft',
+      t0 + 2500,
+      'session',
+    );
+    expect(
+      sessionFirstSend?.items?.find((i) => i.text === 'echo-draft'),
+    ).toEqual({ text: 'echo-draft', count: 1, lastUsedAt: t0 + 2500 });
+    const sessionSecondSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'echo-draft',
+      t0 + 6000,
+      'session',
+    );
+    expect(
+      sessionSecondSend?.items?.find((i) => i.text === 'echo-draft'),
+    ).toEqual({ text: 'echo-draft', count: 2, lastUsedAt: t0 + 6000 });
+  });
+
+  it('increments an unstamped entry that already carries count above 1 instead of resetting it', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        version: 2,
+        items: [{ text: 'unstamped-frequent', count: 3, lastUsedAt: 0 }],
+      }),
+      'utf8',
+    );
+
+    const sent = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'unstamped-frequent',
+      1_765_350_000_000,
+      'client',
+    );
+    expect(sent?.items).toEqual([
+      {
+        text: 'unstamped-frequent',
+        count: 4,
+        lastUsedAt: 1_765_350_000_000,
+      },
+    ]);
   });
 });
