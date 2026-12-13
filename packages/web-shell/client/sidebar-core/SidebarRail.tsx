@@ -140,7 +140,9 @@ function NavigationItems({ entries }: { entries: readonly SidebarNavEntry[] }) {
       onClick={entry.onClick}
     >
       <span className={styles.navIcon}>{entry.icon}</span>
-      <span className={styles.footerButtonLabel}>{entry.label}</span>
+      <span className={styles.footerButtonLabel}>
+        {entry.displayLabel ?? entry.label}
+      </span>
       {entry.trailingBadge}
     </button>
   ));

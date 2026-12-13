@@ -110,12 +110,50 @@ export interface SessionUsageSource {
   readonly tokens: SessionUsageTokens;
 }
 
+/** Minute- and turn-level usage history; omitted when unrecorded. */
+export interface SessionUsageHistory {
+  readonly truncated: boolean;
+  readonly minutes: ReadonlyArray<{
+    readonly startMs: number;
+    readonly requests: number;
+    readonly errors: number;
+    readonly durationMs: number;
+    readonly cacheInput: number;
+    readonly cached: number;
+    readonly contextTokens?: number;
+    readonly retry: number;
+    readonly compression: number;
+    readonly modelChange: number;
+  }>;
+  readonly turns: ReadonlyArray<{
+    readonly turnId: string;
+    readonly daemonPromptId?: string;
+    readonly startMs: number;
+    readonly requests: number;
+    readonly errors: number;
+    readonly tools: number;
+    readonly slowestMs: number;
+  }>;
+}
+
+/** One recorded execution interval in Unix ms; omitted when unrecorded. */
+export interface SessionUsageExecutionSpan {
+  readonly id: string;
+  readonly kind: 'model' | 'tool' | 'agent' | 'wait';
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly agentId?: string;
+  readonly label?: string;
+  readonly turnId?: string;
+}
+
 /**
  * The full panel snapshot: the composer's neutral totals plus the optional
  * tool-time and subagent boards. Backends that cannot report a board omit it
  * and the panel renders an unavailable state instead of fabricating zeros.
  */
 export interface SessionUsagePanelSnapshot extends SessionUsageStatsSnapshot {
+  readonly workspaceCwd?: string;
   readonly tools?: {
     readonly totalCalls: number;
     readonly totalFail: number;
@@ -123,6 +161,9 @@ export interface SessionUsagePanelSnapshot extends SessionUsageStatsSnapshot {
     readonly byName?: Readonly<Record<string, SessionUsageToolMetrics>>;
   };
   readonly sources?: ReadonlyArray<SessionUsageSource>;
+  readonly usageHistory?: SessionUsageHistory;
+  readonly executionSpans?: ReadonlyArray<SessionUsageExecutionSpan>;
+  readonly executionSpansTruncated?: boolean;
   /** The backend trimmed its recent-observation window; samples are a tail. */
   readonly timingSamplesTruncated?: boolean;
   /** Observations retained in the trimmed window, for the trend's disclosure. */

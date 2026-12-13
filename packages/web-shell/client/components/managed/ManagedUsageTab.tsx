@@ -8,16 +8,15 @@ import { useMemo } from 'react';
 import { useI18n } from '../../i18n';
 import { TokenUsagePanel } from '../artifacts/TokenUsagePanel';
 import type { UsageStatsReader } from '../artifacts/tokenUsageTotals';
-import type {
-  ManagedDiagnosticStats,
-  ManagedDiagnosticsProvider,
+import {
+  MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
+  type ManagedDiagnosticStats,
+  type ManagedDiagnosticsProvider,
 } from './managed-agent-provider';
 import { managedDiagnosticStatsToPanelSnapshot } from './managed-usage-stats';
 
 /** Managed reads are POST side-queries; poll at the diagnostics cadence. */
 const MANAGED_POLL_INTERVAL_MS = 5_000;
-/** Exact error message thrown by `requireDiagnosticSnapshot` on schema/session mismatch. */
-const DIAGNOSTICS_IDENTITY_MISMATCH = 'Managed diagnostics identity mismatch';
 
 /**
  * The Managed "Usage & Time" tab: the same panel the Daemon renders, fed by
@@ -45,7 +44,7 @@ export function ManagedUsageTab({
         } catch (error) {
           if (
             error instanceof Error &&
-            error.message === DIAGNOSTICS_IDENTITY_MISMATCH
+            error.message === MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH
           ) {
             return { sessionId, promptCount: 0, models: {}, unavailable: true };
           }

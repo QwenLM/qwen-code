@@ -12,7 +12,10 @@ import {
   projectJavaAgentItem,
 } from './java-managed-agent-event-projector';
 import { managedRequestId } from './managed-session-storage';
-import { isManagedApprovalMode } from './managed-agent-provider';
+import {
+  isManagedApprovalMode,
+  MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
+} from './managed-agent-provider';
 import { browserArtifactSave } from './managed-artifact-download';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
@@ -46,7 +49,7 @@ function requireDiagnosticSnapshot<
   T extends { schemaVersion: 1; sessionId: string },
 >(snapshot: T, sessionId: string): T {
   if (snapshot?.schemaVersion !== 1 || snapshot.sessionId !== sessionId) {
-    throw new Error('Managed diagnostics identity mismatch');
+    throw new Error(MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH);
   }
   return snapshot;
 }
