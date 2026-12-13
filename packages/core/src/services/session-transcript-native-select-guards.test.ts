@@ -586,4 +586,71 @@ describeGuards('session-transcript-native-select admission and guards', () => {
       expect(value.records.length).toBeGreaterThan(0);
     });
   }
+  for (const [name, segments] of boundsCells) {
+    it(`falls back when restore helper segments are ${name}`, async () => {
+      const sessionId = '77777777-7777-4777-8777-000000000011';
+      await writeRecords(sessionId, chain(sessionId, 4, 1024));
+      vi.stubEnv('QWEN_TRANSCRIPT_SELECT_MIN_BYTES', '0');
+      setSessionTranscriptMaxLineBytesForTest(4096);
+      setNativeTranscriptSelectSpawnForTest(
+        asSpawn(() => {
+          const child = fakeChild();
+          queueMicrotask(() => {
+            child.stdout.emit(
+              'data',
+              Buffer.from(
+                JSON.stringify({
+                  version: 1,
+                  status: 'ok',
+                  firstRecordUuid: 'r0',
+                  leafUuid: 'r3',
+                  startTime: null,
+                  firstRecordTimestamp: null,
+                  gaps: [],
+                  compressionSelected: false,
+                  executionEngine: {
+                    status: 'verified',
+                    engine: 'legacy',
+                    recorded: false,
+                  },
+                  deletedTelemetry: {},
+                  turnState: {
+                    initialTurn: 0,
+                    turnParentUuids: [],
+                    turnPromptIds: [],
+                    turnDaemonPromptIds: [],
+                    backgroundNotificationTaskIds: [],
+                  },
+                  roles: {
+                    tokenUuid: null,
+                    attributionUuid: null,
+                    parentSessionUuid: null,
+                    sessionSourceUuid: null,
+                    lastAssistantUuid: null,
+                    sourcesUuid: null,
+                    goalUuids: [],
+                    replayGoalUuids: [],
+                    artifactUuids: [],
+                  },
+                  runtimeSelected: [],
+                  extraSegments: segments,
+                  stats: { recordCount: 4, runtimeCount: 0, replayCount: 0 },
+                }),
+              ),
+            );
+            child.emit('close', 0);
+          });
+          return child;
+        }),
+      );
+      const { events, value } = await observe(() =>
+        reader.readRestoreProjection(sessionId, {
+          replay: { kind: 'recent', limit: 5, hideInheritedHistory: false },
+        }),
+      );
+      expect(events[0]?.mode).toBe('fallback');
+      expect(events[0]?.reason).toBe('invalid_restore_payload');
+      expect(value?.runtime).toBeDefined();
+    });
+  }
 });

@@ -25,9 +25,11 @@ const SCANNER_TARGET =
     ? 'x64-linux'
     : process.platform === 'linux' && process.arch === 'arm64'
       ? 'arm64-linux'
-      : process.platform === 'darwin' && process.arch === 'arm64'
-        ? 'arm64-darwin'
-        : undefined;
+      : process.platform === 'linux' && process.arch === 'riscv64'
+        ? 'riscv64-linux'
+        : process.platform === 'darwin' && process.arch === 'arm64'
+          ? 'arm64-darwin'
+          : undefined;
 const SCANNER = path.join(
   REPO_ROOT,
   'packages/core/vendor/session-scan',
