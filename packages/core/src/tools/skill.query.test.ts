@@ -260,6 +260,48 @@ describe('SkillTool query mode', () => {
     expect(mixed).not.toContain('React TSX helper');
   });
 
+  it('does not expose a disableModelInvocation skill that is also in skills.disabled', async () => {
+    lists([
+      ...mockSkills,
+      hiddenPromptSkill('Secret hidden description', 'secret body'),
+    ]);
+    vi.mocked(config.getDisabledSkillNames).mockReturnValue(
+      new Set(['mcp-prompt-a']),
+    );
+    clearCollectedSkillEntriesCache();
+    await skillTool.refreshSkills();
+
+    const validationErr = skillTool.validateToolParams({
+      skill: 'mcp-prompt-a',
+    });
+    expect(validationErr).toContain('not found');
+    expect(validationErr).not.toContain('is disabled');
+
+    const queryOut = await execText({ query: 'select:mcp-prompt-a' });
+    expect(queryOut).toBe('No skills matched the query "select:mcp-prompt-a".');
+    expect(queryOut).not.toContain('Disabled');
+    expect(queryOut).not.toContain('Secret hidden description');
+  });
+
+  it('always admits at least one intact entry when a single match exceeds MAX_SKILL_QUERY_CHARS', async () => {
+    const oversized = {
+      name: 'oversized-single',
+      description: `mega ${'x'.repeat(MAX_SKILL_QUERY_CHARS + 5_000)}`,
+      body: 'body',
+      level: 'project' as const,
+      filePath: '/p/oversized/SKILL.md',
+    };
+    lists([oversized]);
+    clearCollectedSkillEntriesCache();
+
+    const res = await inv({ query: 'select:oversized-single' }).execute();
+    const text = partToString(res.llmContent);
+    expect(res.returnDisplay).toBe('Queried 1 skill(s)');
+    expect(text).toContain('<name>\noversized-single\n</name>');
+    expect(text).toContain('x'.repeat(MAX_SKILL_QUERY_CHARS + 5_000));
+    expect(text).not.toContain('Truncated');
+  });
+
   it('caps rendered query descriptions by MAX_SKILL_QUERY_CHARS at entry boundaries', async () => {
     const huge = Array.from({ length: 12 }, (_, i) => ({
       name: `huge-${String(i).padStart(2, '0')}`,

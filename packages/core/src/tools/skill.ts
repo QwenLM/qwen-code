@@ -365,9 +365,15 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     const knownSkill = this.skillManager
       .getCachedSkills()
       ?.find((skill) => skill.name === params.skill);
+    const isAuthorHidden =
+      knownSkill?.disableModelInvocation === true ||
+      [...this.hiddenSkillNames].some(
+        (name) => name.toLowerCase() === params.skill!.toLowerCase(),
+      );
     if (
-      this.config.getDisabledSkillNames().has(params.skill.toLowerCase()) ||
-      (knownSkill && !this.config.isSkillEnabled(knownSkill))
+      !isAuthorHidden &&
+      (this.config.getDisabledSkillNames().has(params.skill.toLowerCase()) ||
+        (knownSkill && !this.config.isSkillEnabled(knownSkill)))
     ) {
       return `Skill "${params.skill}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
     }
@@ -852,7 +858,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     _signal?: AbortSignal,
     _updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
-    const { entries, pendingConditionalSkillNames } =
+    const { entries, pendingConditionalSkillNames, hiddenSkillNames } =
       await collectAvailableSkillEntries(this.skillManager, this.config);
     const rawQuery = this.params.query ?? '';
     const { matched, dropped, notFound } = searchSkillEntries(
@@ -869,17 +875,21 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     if (notFound.length > 0) {
       const cachedSkills = this.skillManager.getCachedSkills?.();
       const disabledNames = this.config.getDisabledSkillNames?.();
+      const hiddenLower = new Set(
+        [...(hiddenSkillNames ?? [])].map((name) => name.toLowerCase()),
+      );
       for (const name of notFound) {
         if (pendingConditionalSkillNames.has(name)) {
           gated.push(name);
         } else if (
-          disabledNames?.has(name.toLowerCase()) ||
-          cachedSkills?.some(
-            (s) =>
-              s.name === name &&
-              !s.disableModelInvocation &&
-              !(this.config.isSkillEnabled?.(getSkillSource(s)) ?? true),
-          )
+          !hiddenLower.has(name.toLowerCase()) &&
+          (disabledNames?.has(name.toLowerCase()) ||
+            cachedSkills?.some(
+              (s) =>
+                s.name === name &&
+                !s.disableModelInvocation &&
+                !(this.config.isSkillEnabled?.(getSkillSource(s)) ?? true),
+            ))
         ) {
           disabled.push(name);
         } else {
