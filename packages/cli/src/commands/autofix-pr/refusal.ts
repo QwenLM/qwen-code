@@ -17,6 +17,10 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { ArgumentsCamelCase, CommandModule } from 'yargs';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  GH_NOT_AUTHENTICATED_MESSAGE,
+  isGhAuthError,
+} from '../review/lib/gh.js';
 
 export const REFUSAL_CODES = [
   /** Another helper of the PR holds the lock: this one did nothing. */
@@ -164,9 +168,15 @@ const UNSAFE =
 
 export function refusalOf(command: string, error: unknown): RefusalLine {
   const code = error instanceof AutofixPrRefusal ? error.code : 'failed';
-  const whole = stripVTControlCharacters(
+  const raw = stripVTControlCharacters(
     error instanceof Error ? error.message : String(error ?? 'unknown error'),
   ).replace(UNSAFE, '');
+  const whole =
+    !(error instanceof AutofixPrRefusal) &&
+    isGhAuthError(error) &&
+    !raw.includes('gh auth login')
+      ? `${GH_NOT_AUTHENTICATED_MESSAGE}${raw ? ` (${raw})` : ''}`
+      : raw;
   // What failed comes first, and what git or gh said last: both are kept.
   let message = whole;
   for (

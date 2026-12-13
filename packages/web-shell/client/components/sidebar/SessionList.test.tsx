@@ -46,11 +46,17 @@ it('compares ranks only among surviving rows and skips zero displacement', () =>
   ).toEqual([{ row: b, delta: 68, promoted: true }]);
 });
 
-const animate = vi.fn(() => ({ cancel: vi.fn() }));
+const animate = vi.fn(() => ({
+  cancel: vi.fn(),
+  onfinish: null as (() => void) | null,
+  oncancel: null as (() => void) | null,
+}));
+let host: HTMLDivElement;
 let unmount: () => void;
 function setup(group = false, gap = 34) {
-  const host = document.createElement('div');
-  const root = createRoot(host.attachShadow({ mode: 'open' }));
+  host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const root = createRoot(shadow);
   unmount = () => act(() => root.unmount());
   let origin = 120;
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
@@ -177,7 +183,7 @@ it('resets nested lists on filter, sort, collapse, tree and preview changes', ()
   expect(animate).toHaveBeenCalledTimes(3);
 });
 
-it('limits long moves to the promotion cue', () => {
+it('limits long moves to the promotion cue without glide attributes', () => {
   Object.defineProperty(HTMLElement.prototype, 'animate', {
     configurable: true,
     value: animate,
@@ -189,6 +195,85 @@ it('limits long moves to the promotion cue', () => {
     expect.any(Array),
     expect.objectContaining({ duration: 700 }),
   );
+  const rows = Array.from(
+    host.shadowRoot!.querySelectorAll<HTMLElement>(`.${styles.sessionRow}`),
+  );
+  expect(rows.map((row) => row.dataset.sessionReorder)).toEqual([
+    undefined,
+    undefined,
+  ]);
+});
+
+it('marks gliding rows for layering and clears on finish, replacement, and unmount', () => {
+  Object.defineProperty(HTMLElement.prototype, 'animate', {
+    configurable: true,
+    value: animate,
+  });
+  const render = setup();
+  const states = () =>
+    Object.fromEntries(
+      Array.from(
+        host.shadowRoot!.querySelectorAll<HTMLElement>(`.${styles.sessionRow}`),
+      ).map((row) => [row.textContent, row.dataset.sessionReorder]),
+    );
+  render('abc');
+  expect(states()).toEqual({ a: undefined, b: undefined, c: undefined });
+
+  render('cab');
+  expect(states()).toEqual({ c: 'promoted', a: 'moving', b: 'moving' });
+  const firstAnimations = animate.mock.results.map((result) => result.value);
+  expect(firstAnimations[0].onfinish).toBeTypeOf('function');
+
+  // Finishing or browser-cancelling a glide clears only its own attribute.
+  firstAnimations[0].onfinish?.();
+  expect(states()).toEqual({ c: undefined, a: 'moving', b: 'moving' });
+  firstAnimations[3].oncancel?.();
+  expect(states()).toEqual({ c: undefined, a: 'moving', b: undefined });
+
+  // Replacing mid-flight cancels prior handlers before applying new states.
+  const staleFinish = firstAnimations[2].onfinish;
+  render('bca');
+  expect(firstAnimations[2].onfinish).toBeNull();
+  expect(firstAnimations[2].oncancel).toBeNull();
+  staleFinish?.();
+  expect(states()).toEqual({ b: 'promoted', c: 'moving', a: 'moving' });
+
+  // Finishing every glide returns all rows to neutral state.
+  for (const result of animate.mock.results.slice(4)) result.value.onfinish?.();
+  expect(states()).toEqual({ b: undefined, c: undefined, a: undefined });
+
+  // Reduced-motion change clears active glide attributes synchronously.
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => media),
+  );
+  render('abc', 'updated');
+  render('cab', 'updated');
+  expect(states()).toEqual({ c: 'promoted', a: 'moving', b: 'moving' });
+  media.matches = true;
+  media.dispatchEvent(new Event('change'));
+  expect(states()).toEqual({ c: undefined, a: undefined, b: undefined });
+
+  // Unmounting mid-glide clears attributes on detached rows and cancels animations.
+  media.matches = false;
+  media.dispatchEvent(new Event('change'));
+  render('abc', 'created');
+  render('cab', 'created');
+  const rows = Array.from(
+    host.shadowRoot!.querySelectorAll<HTMLElement>(`.${styles.sessionRow}`),
+  );
+  expect(rows.map((row) => row.dataset.sessionReorder)).toEqual([
+    'promoted',
+    'moving',
+    'moving',
+  ]);
+  unmount();
+  expect(rows.map((row) => row.dataset.sessionReorder)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
 });
 
 it('skips unsupported animation and cancels when motion is reduced', () => {
