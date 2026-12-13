@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDaemonTurnNavigationStore } from '../daemon/session/turn-navigation-store';
 import { GlobalTurnNavigation } from './GlobalTurnNavigation';
+import { TurnOutline } from './TurnOutline';
 
 vi.mock('../i18n', () => ({
   useI18n: () => ({
@@ -67,6 +68,69 @@ async function setup(count = 5000, cachedTail = true) {
   );
   return { load, select, state, store };
 }
+
+it('opens at the current page and selects a provisional turn by ordinal', async () => {
+  const { state, store, select, load } = await setup(30);
+  await act(async () =>
+    root.render(
+      <TurnOutline
+        store={store}
+        current={29}
+        readCurrent={() => 2}
+        onSelect={select}
+        state={{
+          ...state,
+          effectiveTurnCount: 31,
+          provisionalTurns: [
+            { promptId: 'p', provisionalId: 'temp', label: 'New prompt' },
+          ],
+        }}
+      />,
+    ),
+  );
+  const click = async (selector: string) =>
+    act(async () =>
+      document.querySelector<HTMLButtonElement>(selector)!.click(),
+    );
+  await click('[data-turn-outline-trigger]');
+  expect(
+    document
+      .querySelector('[data-outline-ordinal="2"]')
+      ?.getAttribute('aria-current'),
+  ).toBe('location');
+  expect(document.querySelectorAll('[data-outline-ordinal]')).toHaveLength(6);
+  await click('[aria-label="common.previous"]');
+  expect(document.querySelectorAll('[data-outline-ordinal]')).toHaveLength(25);
+  expect(
+    document.querySelector('[data-outline-ordinal]')?.textContent,
+  ).toContain('New prompt');
+  await click('[data-outline-ordinal="30"]');
+  expect(select).toHaveBeenCalledWith(30);
+  expect(document.querySelector('[data-turn-outline]')).toBeNull();
+  expect(load).not.toHaveBeenCalled();
+});
+
+it('loads only the missing outline page and retries on demand', async () => {
+  const { state, store, select, load } = await setup(5000);
+  load.mockRejectedValue(new Error('offline'));
+  await act(async () =>
+    root.render(
+      <TurnOutline store={store} current={1} onSelect={select} state={state} />,
+    ),
+  );
+  expect(load).not.toHaveBeenCalled();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[data-turn-outline-trigger]')!
+      .click(),
+  );
+  expect(load.mock.calls).toEqual([[0]]);
+  const retry = [...document.querySelectorAll('button')].find(
+    (b) => b.textContent === 'history.retry',
+  );
+  await act(async () => retry!.click());
+  expect(load.mock.calls).toEqual([[0], [0]]);
+});
 
 it('keeps a keyboard entry point when a rewind reduces the turn count', async () => {
   const { state, store, select } = await setup();
