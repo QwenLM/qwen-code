@@ -811,41 +811,31 @@ export async function inspectConfirmedWatch(
     };
   }
 
+  // An anchor that is absent, unreadable, unparseable or names another
+  // repository is an unconfirmed clone — a cleaned anchor store or a
+  // different HOME says nothing about the PR's tree, so it gets the same
+  // actionable remedy the CLI's `trustAnchor()` gives, not a tamper report.
+  const unconfirmedAnchor = {
+    ok: false as const,
+    reason: `PR #${pr} has no confirmed trust anchor; re-run \`qwen autofix-pr prepare ${pr}\` (or resume it) to confirm the clone before its worktree can be validated`,
+  };
   const trustRoot = readConfirmedTrustRoot(state, pr, cloneRoot);
-  if (trustRoot === null) {
-    return {
-      ok: false,
-      reason: `PR #${pr}'s worktree hands git a config the PR's tree controls`,
-    };
-  }
+  if (trustRoot === null) return unconfirmedAnchor;
   const commonRes = await execGitAsync(
     ['-C', trustRoot, 'rev-parse', '--git-common-dir'],
     { env: sanitizedGitEnv(), signal },
   );
-  if (!commonRes.ok) {
-    return {
-      ok: false,
-      reason: `PR #${pr}'s worktree hands git a config the PR's tree controls`,
-    };
-  }
+  if (!commonRes.ok) return unconfirmedAnchor;
   let resolvedCommon: string;
   try {
     const commonRaw = commonRes.stdout
       .toString('utf8')
       .replace(/\r\n/g, '\n')
       .trim();
-    if (commonRaw === '') {
-      return {
-        ok: false,
-        reason: `PR #${pr}'s worktree hands git a config the PR's tree controls`,
-      };
-    }
+    if (commonRaw === '') return unconfirmedAnchor;
     resolvedCommon = realpathSync.native(path.resolve(trustRoot, commonRaw));
   } catch {
-    return {
-      ok: false,
-      reason: `PR #${pr}'s worktree hands git a config the PR's tree controls`,
-    };
+    return unconfirmedAnchor;
   }
 
   const gitBad = state.inPlace
@@ -902,8 +892,38 @@ const HOOKS_ENV_KEYS = [
   'XDG_CONFIG_HOME',
 ] as const;
 
-function hooksEnvSignature(): string {
-  return HOOKS_ENV_KEYS.map((k) => `${k}=${process.env[k] ?? ''}`).join('\0');
+/**
+ * The transport variables `networkGitEnv()` puts back after sanitizing, so a
+ * `push`/`sync` still connects and authenticates as the user.
+ */
+const USER_TRANSPORT_ENV = [
+  'GIT_SSH_COMMAND',
+  'GIT_SSH',
+  'GIT_ASKPASS',
+  'GIT_PROXY_COMMAND',
+  'GIT_CONFIG_GLOBAL',
+  'XDG_CONFIG_HOME',
+] as const;
+
+/**
+ * The environment of the git calls this gate stands in front of. `push` and
+ * `sync` run under `networkGitEnv()`, which drops the discovery redirects
+ * (`GIT_DIR` and friends); inspecting `process.env` verbatim would resolve
+ * `core.hooksPath` in a different repository than the one about to push, and
+ * answer "no PR hooks" for a worktree whose `pre-push` the PR wrote.
+ */
+function hooksGitEnv(): NodeJS.ProcessEnv {
+  const env = sanitizedGitEnv();
+  for (const key of USER_TRANSPORT_ENV) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  env['GIT_TERMINAL_PROMPT'] = '0';
+  return env;
+}
+
+function hooksEnvSignature(env: NodeJS.ProcessEnv): string {
+  return HOOKS_ENV_KEYS.map((k) => `${k}=${env[k] ?? ''}`).join('\0');
 }
 
 function lstatSignature(
@@ -929,11 +949,42 @@ function isNullDevice(p: string): boolean {
   return p === '/dev/null' || p.toUpperCase() === 'NUL';
 }
 
+/**
+ * The git dirs of `worktree` read from the filesystem alone, so the config
+ * signatures can be taken BEFORE the git probe they vouch for. Git's own
+ * answer is checked against this afterwards; a layout this cannot describe
+ * simply is not cached.
+ */
+function localGitDirs(
+  worktree: string,
+): { gitDir: string; commonDir: string } | null {
+  const dotGit = path.join(worktree, '.git');
+  let st;
+  try {
+    st = lstatSync(dotGit);
+  } catch {
+    return null;
+  }
+  if (st.isSymbolicLink()) return null;
+  if (st.isDirectory()) return { gitDir: dotGit, commonDir: dotGit };
+  if (!st.isFile()) return null;
+  const read = readRegularFileUtf8(dotGit, MAX_CONFIG_SCAN_BYTES);
+  if (read.kind !== 'ok') return null;
+  const pointer = gitfilePointer(read.content);
+  if (pointer === null) return null;
+  const gitDir = path.resolve(worktree, pointer);
+  const parent = path.dirname(gitDir);
+  const commonDir =
+    path.basename(parent) === 'worktrees' ? path.dirname(parent) : gitDir;
+  return { gitDir, commonDir };
+}
+
 function collectGitConfigPaths(
   worktree: string,
   gitDir: string,
   commonDir: string,
   originFile: string | null,
+  env: NodeJS.ProcessEnv,
 ): string[] {
   const candidates = new Set<string>();
   candidates.add(path.resolve(worktree, commonDir, 'config'));
@@ -941,7 +992,7 @@ function collectGitConfigPaths(
   if (originFile) {
     candidates.add(path.resolve(worktree, originFile));
   }
-  const globalOverride = process.env['GIT_CONFIG_GLOBAL'];
+  const globalOverride = env['GIT_CONFIG_GLOBAL'];
   if (globalOverride !== undefined) {
     if (globalOverride !== '' && !isNullDevice(globalOverride)) {
       candidates.add(path.resolve(globalOverride));
@@ -949,12 +1000,12 @@ function collectGitConfigPaths(
   } else {
     const home = os.homedir();
     candidates.add(path.join(home, '.gitconfig'));
-    const xdg = process.env['XDG_CONFIG_HOME'] || path.join(home, '.config');
+    const xdg = env['XDG_CONFIG_HOME'] || path.join(home, '.config');
     candidates.add(path.join(xdg, 'git', 'config'));
   }
-  const noSystem = (process.env['GIT_CONFIG_NOSYSTEM'] ?? '').toLowerCase();
+  const noSystem = (env['GIT_CONFIG_NOSYSTEM'] ?? '').toLowerCase();
   if (noSystem !== '1' && noSystem !== 'true' && noSystem !== 'yes') {
-    const sysOverride = process.env['GIT_CONFIG_SYSTEM'];
+    const sysOverride = env['GIT_CONFIG_SYSTEM'];
     if (sysOverride !== undefined) {
       if (sysOverride !== '' && !isNullDevice(sysOverride)) {
         candidates.add(path.resolve(sysOverride));
@@ -968,11 +1019,12 @@ function collectGitConfigPaths(
 
 function buildConfigSigsIfCacheable(
   configPaths: string[],
+  env: NodeJS.ProcessEnv,
 ): Array<{ path: string; sig: string }> | null {
   if (
-    process.env['GIT_CONFIG'] !== undefined ||
-    process.env['GIT_CONFIG_COUNT'] !== undefined ||
-    process.env['GIT_CONFIG_PARAMETERS'] !== undefined
+    env['GIT_CONFIG'] !== undefined ||
+    env['GIT_CONFIG_COUNT'] !== undefined ||
+    env['GIT_CONFIG_PARAMETERS'] !== undefined
   ) {
     return null;
   }
@@ -999,7 +1051,7 @@ function isHooksCacheEntryValid(
   if (now < entry.cachedAt || now - entry.cachedAt >= HOOKS_CACHE_TTL_MS) {
     return false;
   }
-  if (entry.envSig !== hooksEnvSignature()) return false;
+  if (entry.envSig !== hooksEnvSignature(hooksGitEnv())) return false;
   const dotGitSig = lstatSignature(path.join(worktree, '.git'), true);
   if (dotGitSig === null || dotGitSig !== entry.dotGitSig) return false;
   for (const { path: configPath, sig } of entry.configSigs) {
@@ -1065,7 +1117,27 @@ export async function hooksMayRunPrCode(
   }
   if (cached) hooksConfigCache.delete(cacheKey);
 
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  const env = hooksGitEnv();
+  const envSig = hooksEnvSignature(env);
+  // Signatures are taken BEFORE the probe they vouch for: a config write
+  // landing during the probe then changes them, and the entry is not stored.
+  // Capturing afterwards would store the post-write signature against the
+  // pre-write answer and keep that answer for the whole TTL.
+  const dotGitSigBefore = lstatSignature(path.join(worktree, '.git'), true);
+  const localDirs = localGitDirs(worktree);
+  const preConfigSigs =
+    dotGitSigBefore !== null && localDirs !== null
+      ? buildConfigSigsIfCacheable(
+          collectGitConfigPaths(
+            worktree,
+            localDirs.gitDir,
+            localDirs.commonDir,
+            null,
+            env,
+          ),
+          env,
+        )
+      : null;
   try {
     const [revRes, cfgRes] = await Promise.all([
       execGitAsync(
@@ -1122,23 +1194,38 @@ export async function hooksMayRunPrCode(
       return true;
     }
 
-    if (cacheableOrigin) {
-      const dotGitSig = lstatSignature(path.join(worktree, '.git'), true);
-      const configSigs =
-        dotGitSig !== null
-          ? buildConfigSigsIfCacheable(
-              collectGitConfigPaths(worktree, gitDir, commonDir, originFile),
-            )
-          : null;
-      if (dotGitSig !== null && configSigs !== null) {
+    if (
+      cacheableOrigin &&
+      dotGitSigBefore !== null &&
+      preConfigSigs !== null &&
+      localDirs !== null
+    ) {
+      // Git must agree with the layout the pre-signatures were taken from,
+      // and every file that produced this answer must have been covered by
+      // them; otherwise the next call probes again rather than trust a
+      // signature that never watched the file that changed.
+      const answeredPaths = collectGitConfigPaths(
+        worktree,
+        gitDir,
+        commonDir,
+        originFile,
+        env,
+      );
+      const preByPath = new Map(preConfigSigs.map((s) => [s.path, s.sig]));
+      const covered = answeredPaths.every((p) => preByPath.has(p));
+      const unchanged =
+        covered &&
+        lstatSignature(path.join(worktree, '.git'), true) === dotGitSigBefore &&
+        preConfigSigs.every((s) => lstatSignature(s.path, false) === s.sig);
+      if (unchanged) {
         if (hooksConfigCache.size >= MAX_HOOKS_CACHE_ENTRIES) {
           const oldestKey = hooksConfigCache.keys().next().value;
           if (oldestKey !== undefined) hooksConfigCache.delete(oldestKey);
         }
         hooksConfigCache.set(cacheKey, {
-          envSig: hooksEnvSignature(),
-          dotGitSig,
-          configSigs,
+          envSig,
+          dotGitSig: dotGitSigBefore,
+          configSigs: preConfigSigs,
           hooksDir,
           configured,
           cachedAt: Date.now(),

@@ -132,10 +132,13 @@ function snapshotJobNamesForRun(
   runId: number,
 ): Map<number, string> {
   const names = new Map<number, string>();
-  if (!isRegularFile(snapshotPath)) return names;
-  const raw = readRegularFile(snapshotPath);
-  if (!raw) return names;
   try {
+    // The read sits inside the advisory block: `readRegularFile` throws on a
+    // descriptor swapped for a FIFO or symlink between the check and the
+    // open, and losing the names must not cost the round its log.
+    if (!isRegularFile(snapshotPath)) return names;
+    const raw = readRegularFile(snapshotPath);
+    if (!raw) return names;
     const parsed = JSON.parse(raw) as {
       headSha?: unknown;
       events?: unknown;

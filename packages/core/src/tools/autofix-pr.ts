@@ -222,13 +222,15 @@ export function validateAutofixPrParams(
       if (!Array.isArray(value)) {
         return '"job_ids" must be an array of positive integers.';
       }
-      if (value.length > MAX_JOB_IDS) {
-        return `"job_ids" accepts at most ${MAX_JOB_IDS} job ids.`;
-      }
       for (const item of value) {
         if (!Number.isSafeInteger(item) || item < 1) {
           return '"job_ids" entries must be positive integers.';
         }
+      }
+      // Count distinct ids, as `ci-log --job-ids` does: 60 failed checks over
+      // 55 jobs are 101 entries but one fetch set the CLI accepts.
+      if (new Set(value).size > MAX_JOB_IDS) {
+        return `"job_ids" accepts at most ${MAX_JOB_IDS} job ids.`;
       }
     } else {
       if (typeof value !== 'string' || value === '') {

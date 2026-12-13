@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   writeFileSync,
+  chmodSync,
   symlinkSync,
   lstatSync,
   existsSync,
@@ -247,6 +248,49 @@ describe('runCiLog', () => {
         '',
       ].join('\n'),
     );
+  });
+
+  it('bounds every in-flight fetch by the remaining budget, not just the gaps between fetches', async () => {
+    mocks.ghAsync.mockResolvedValue('boom');
+    await runCiLog(7, 456, 200, undefined, [401, 402]);
+    expect(mocks.ghAsync.mock.calls.length).toBe(2);
+    for (const call of mocks.ghAsync.mock.calls) {
+      const options = call[1] as { timeoutMs?: number } | undefined;
+      // Without a per-fetch timeout a stalled download runs until the
+      // helper's own ten-minute kill, and no log file is ever written.
+      expect(typeof options?.timeoutMs).toBe('number');
+      expect(options!.timeoutMs!).toBeGreaterThan(0);
+      expect(options!.timeoutMs!).toBeLessThanOrEqual(8 * 60_000);
+    }
+  });
+
+  it('still writes the log with job-<id> names when the snapshot cannot be read', async () => {
+    if (process.platform === 'win32') return;
+    const snapshot = join(
+      mocks.root,
+      '.qwen',
+      'tmp',
+      'autofix-pr-7-snapshot.json',
+    );
+    writeFileSync(
+      snapshot,
+      JSON.stringify({
+        headSha: 'a'.repeat(40),
+        events: [{ type: 'ci_failed', check: 'Unit', runId: 456, jobId: 501 }],
+      }),
+    );
+    // A regular file the open still fails on: `isRegularFile` passes and
+    // `readRegularFile` throws, which must not cost the round its log.
+    chmodSync(snapshot, 0o000);
+    mocks.ghAsync.mockResolvedValue('failed here');
+    try {
+      await runCiLog(7, 456, 200, undefined, [501]);
+    } finally {
+      chmodSync(snapshot, 0o600);
+    }
+    const { path, jobs } = JSON.parse(mocks.stdout.mock.calls[0][0]);
+    expect(jobs).toEqual(['job-501']);
+    expect(readFileSync(path, 'utf8')).toBe('job-501\tfailed here\n');
   });
 
   it('downloads failed job logs with bounded concurrency and preserves original job order', async () => {
