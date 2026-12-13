@@ -318,3 +318,13 @@ web-shell package typecheck 0; ESLint/Prettier clean; root typecheck **0**
 after a full `npm run build` (the first pass in this worktree showed
 stale-sibling-dist errors in `packages/cli`; rebuilding all packages cleared
 them — no inherited red remains at this base).
+
+**Follow-up — sandbox verify round 3, F1.** The verify lane measured that
+the new `@smoke` mobile spec's `.tap()` on the ring never lands under stock
+Playwright WebKit (`maxTouchPoints` 0; `<html>` intercepts pointer events).
+Reproduced locally in a `node:22-bookworm` container with installed WebKit
+(60 s timeout, identical signature); the measured fix — `.click()` on the
+ring, follow-on assertions unchanged — passes 1/1 under `mobile-webkit` and
+7/7 on the host chromium + mobile-chromium S5 batch; the full joint batch
+re-ran **26/26** with zero page errors. Test-interaction defect only; the
+product path is healthy under WebKit.

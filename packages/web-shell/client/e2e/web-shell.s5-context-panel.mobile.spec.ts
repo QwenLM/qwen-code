@@ -76,7 +76,10 @@ test('managed context usage opens in the shared drawer on mobile @smoke', async 
     });
   });
   const errors = await openManagedSession(page, RP_SESSION_2);
-  await page.locator('[data-web-shell-context-usage]').tap();
+  // Stock Playwright WebKit reports maxTouchPoints 0 and tap on the ring
+  // never lands (<html> intercepts pointer events); click exercises the
+  // same opener path on every mobile project.
+  await page.locator('[data-web-shell-context-usage]').click();
   const dialog = page.locator('[role="dialog"]');
   await expect(dialog).toBeVisible();
   await expect(

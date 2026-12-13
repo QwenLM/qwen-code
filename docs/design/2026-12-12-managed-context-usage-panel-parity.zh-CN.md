@@ -258,3 +258,11 @@ mobile-WebKit 留 CI）零页面错误，含真实回环后端腿；真实构建
 包级 typecheck 0；ESLint/Prettier 净；全量 `npm run build` 后 root
 typecheck **0**（本 worktree 首遍红为兄弟包 dist 过期所致的
 `packages/cli` 错误；重建全部包后清零——该 base 无继承红）。
+
+**跟进——沙箱 verify 第 3 轮 F1。** verify 车道实测新 `@smoke` mobile
+spec 的 `.tap()` 在原生 Playwright WebKit（`maxTouchPoints` 0）下不落地
+（`<html>` 拦截指针事件）。本机 `node:22-bookworm` 容器装 WebKit 复现
+（60s 超时、同签名）；按实测改环交互为 `.click()`（后续断言不变）：
+mobile-webkit 1/1 绿，宿主 chromium + mobile-chromium S5 批 7/7；全量
+联合批复跑 **26/26** 零页面错误。仅用例交互缺陷，产品路径在 WebKit 下
+健康。
