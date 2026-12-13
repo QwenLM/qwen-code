@@ -627,4 +627,57 @@ describe('enrichWorkspaceHooksStatus', () => {
     expect(enriched.hooks).toEqual([]);
     expect(enriched.brokenCount).toBe(0);
   });
+
+  it('does not replay free-form child error envelopes after enrichment', () => {
+    const secret = 'expanded-hook-error-secret';
+    for (const legacy of [false, true]) {
+      const status = baseStatus();
+      if (legacy) {
+        for (const entry of status.hooks) {
+          delete entry.publicProjection;
+          entry.config = { type: 'command', command: secret };
+        }
+      }
+      const childStatus = {
+        ...status,
+        errors: [
+          {
+            kind: 'hooks',
+            status: 'error',
+            error: `spawn /expanded/${secret} ENOENT`,
+            errorKind: 'parse_error',
+            hint: `diagnostic: ${secret}`,
+          },
+          {
+            kind: 'session_hooks',
+            status: 'error',
+            error: secret,
+            errorKind: secret,
+          },
+          { kind: 'other', status: 'error', error: secret },
+          null,
+          secret,
+        ],
+      };
+      const sanitized = sanitizeChildHooksStatus(childStatus);
+      const enriched = enrichWorkspaceHooksStatus(sanitized, load());
+      for (const result of [sanitized, enriched]) {
+        expect(JSON.stringify(result)).not.toContain(secret);
+        expect(result.errors).toEqual([
+          {
+            kind: 'hooks',
+            status: 'error',
+            error: 'Hook execution status unavailable.',
+            errorKind: 'parse_error',
+          },
+          {
+            kind: 'session_hooks',
+            status: 'error',
+            error: 'Hook execution status unavailable.',
+          },
+        ]);
+      }
+      expect(childStatus.errors[0].error).toContain(secret);
+    }
+  });
 });

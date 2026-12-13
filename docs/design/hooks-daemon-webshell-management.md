@@ -728,3 +728,24 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   extension, channel and context summaries are not replayed from the retained
   overview after trust is lost, including through header actions. Other
   management surfaces retain their trusted-only gates.
+
+## Revision (cross-runtime identity and error envelope hardening)
+
+- **An expanded alias must resolve back to its raw origin.** For each runtime,
+  the daemon resolves the raw user hooks with that runtime's own environment;
+  it never reuses an environment-selected snapshot as a different runtime's
+  layer. A new alias is accepted only when its event, raw definition index and
+  raw hook index still match the unique origin. Ambiguous, missing or sibling
+  positions are not expanded. This permits the same dynamic hook to be
+  disabled under each runtime's key without disabling a literal hook that
+  happens to resolve to the same identity. Command deletion remains bound to
+  its original literal identity.
+- **Error envelopes are projected as well as hook rows.** Current and legacy
+  child errors can contain expanded commands, paths or other values. Public
+  errors retain only the known `hooks` / `session_hooks` kinds, `error`
+  status, a validated closed-set `errorKind` when present, and daemon-authored
+  generic text. Raw
+  error messages, hints, malformed cells and unknown categories are withheld.
+  Sanitization remains before enrich, so fallback construction cannot replay
+  the original envelope. Internal runtime diagnostics, approval hashes and
+  destructive hook identities are unchanged.

@@ -299,13 +299,34 @@ function expandUserScopeKeysAcrossRuntimes(
           ? resolvedDef.matcher
           : undefined;
       if (expanded && typeof expanded['type'] === 'string') {
-        add(
-          computeHookKey(
-            pos.eventName,
-            resolvedMatcher,
-            expanded as { type: string },
-          ),
+        const expandedKey = computeHookKey(
+          pos.eventName,
+          resolvedMatcher,
+          expanded as { type: string },
         );
+        let layer = runtimeLayers.get(runtime);
+        if (!layer) {
+          const resolvedLayer = resolveEnvVarsInObjectWithHooks(
+            { hooks: rawHooks },
+            env !== undefined ? toEnvRecord(env) : undefined,
+            { processEnvFallback: env === undefined },
+          ) as { hooks: Record<string, unknown> };
+          layer = resolvedLayer.hooks;
+          runtimeLayers.set(runtime, layer);
+        }
+        const candidate = indexHookPositions(layer).get(expandedKey);
+        // A newly computed alias is valid only when it still points back to
+        // this exact raw origin, never to a sibling with the same hash.
+        if (
+          candidate === null ||
+          !candidate ||
+          candidate.eventName !== pos.eventName ||
+          candidate.definitionIndex !== pos.definitionIndex ||
+          candidate.hookIndex !== pos.hookIndex
+        ) {
+          continue;
+        }
+        add(expandedKey);
       }
     }
   }

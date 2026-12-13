@@ -229,7 +229,8 @@ describe('Daemon hooks routes includeHealth opt-in forwarding', () => {
 });
 
 describe('Daemon session hooks privacy projection', () => {
-  it('returns the projected workspace status with healthy literal fields', async () => {
+  it('returns the projected workspace status with healthy literal fields and projected errors', async () => {
+    const secret = 'expanded-workspace-error-secret';
     const scratch = await fsp.mkdtemp(
       path.join(os.tmpdir(), 'hooks-workspace-projection-'),
     );
@@ -278,6 +279,14 @@ describe('Daemon session hooks privacy projection', () => {
           matcherKind: 'toolName',
         },
       },
+      errors: [
+        {
+          kind: 'hooks',
+          status: 'error',
+          error: `spawn /expanded/${secret} ENOENT`,
+          hint: `diagnostic: ${secret}`,
+        },
+      ],
     };
     const workspaceHooks = vi.fn(
       async (_ctx, options: { includeHealth?: boolean } = {}) => {
@@ -333,8 +342,16 @@ describe('Daemon session hooks privacy projection', () => {
         .get('/workspace/hooks?includeHealth=true')
         .set('Host', HOST);
       expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain(secret);
       expect(res.body).toEqual({
         ...hooks,
+        errors: [
+          {
+            kind: 'hooks',
+            status: 'error',
+            error: 'Hook execution status unavailable.',
+          },
+        ],
         hooks: [
           {
             kind: 'hook',
@@ -374,6 +391,15 @@ describe('Daemon session hooks privacy projection', () => {
       sessionId: 's-1',
       workspaceCwd: primaryCwd,
       disabled: false,
+      errors: [
+        {
+          kind: 'session_hooks',
+          status: 'error',
+          error: `spawn /expanded/${secret} ENOENT`,
+          errorKind: secret,
+          hint: `diagnostic: ${secret}`,
+        },
+      ] as unknown as ServeSessionHooksStatus['errors'],
       hooks: [
         {
           kind: 'hook',
@@ -460,6 +486,13 @@ describe('Daemon session hooks privacy projection', () => {
       expect(JSON.stringify(res.body)).not.toContain(secret);
       expect(res.body).toEqual({
         ...payload,
+        errors: [
+          {
+            kind: 'session_hooks',
+            status: 'error',
+            error: 'Hook execution status unavailable.',
+          },
+        ],
         hooks: [
           {
             kind: 'hook',

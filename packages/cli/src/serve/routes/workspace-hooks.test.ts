@@ -1241,6 +1241,59 @@ describe('user-scope fan-out across runtimes', () => {
     });
   }
 
+  it('does not expand aliases to a sibling with the same resolved key', async () => {
+    writeUserSettings({
+      hooks: {
+        UserPromptSubmit: [
+          { hooks: [{ type: 'prompt', prompt: '${DOC}' }] },
+          { hooks: [{ type: 'prompt', prompt: 'alpha' }] },
+        ],
+      },
+    });
+    const dynamicKey = computeHookKey('UserPromptSubmit', undefined, {
+      type: 'prompt',
+      prompt: 'beta',
+    });
+    const unrelatedLiteralKey = computeHookKey('UserPromptSubmit', undefined, {
+      type: 'prompt',
+      prompt: 'alpha',
+    });
+    expect(dynamicKey).not.toBe(unrelatedLiteralKey);
+    vi.stubEnv('DOC', 'alpha');
+    const { app } = makeApp({
+      secondaryEnv: {
+        mode: 'runtime-overlay',
+        overlayKeys: ['DOC'],
+        effectiveEnv: { QWEN_HOME: home, DOC: 'beta' },
+      },
+    });
+
+    const disabled = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({
+        scope: 'user',
+        disable: [dynamicKey],
+        environmentWorkspace: secondary,
+      });
+    expect(disabled.status).toBe(200);
+    expect(
+      (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([dynamicKey]);
+
+    writeUserSettings({ hooks: { disabled: [unrelatedLiteralKey] } });
+    const enabled = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({
+        scope: 'user',
+        enable: [dynamicKey],
+        environmentWorkspace: secondary,
+      });
+    expect(enabled.status).toBe(200);
+    expect(
+      (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([unrelatedLiteralKey]);
+  });
+
   it.each(['primary', 'secondary'])(
     'reports incomplete reload after %s failure but still tries and notifies both',
     async (failed) => {

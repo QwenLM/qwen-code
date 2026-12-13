@@ -579,3 +579,17 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   facet。信任撤销后，保留的 MCP、skill、extension、channel、context 摘要
   不再显示，包括 header actions 所使用的值；其他管理界面仍保持原有
   trusted-only 门。
+
+## 修订（跨 runtime 身份与错误 envelope 加固）
+
+- **展开 alias 必须能回指原 raw 位置。** Daemon 对每个 runtime 使用该 runtime
+  自身环境重新解析用户 raw hooks，不把按请求选择的 snapshot 误当成另一个
+  runtime 的 layer。新增 alias 的事件、raw definition index 与 raw hook index
+  必须仍对应那个唯一来源；歧义、未命中或 sibling 位置都不展开。这样同一个动态
+  hook 可以在各 runtime 的键下禁用，却不会连带禁用恰好解析到同一身份的 literal
+  hook。command 删除仍按原 literal 身份处理。
+- **除 hook 行外，错误 envelope 也要投影。** 当前和旧 child 的错误都可能包含展开
+  后的命令、路径或其他值。公开错误仅保留已知的 `hooks` / `session_hooks` kind、
+  `error` status、闭集校验通过的可选 `errorKind`，以及 daemon 自己生成的通用文本。原始错误消息、
+  hint、畸形 cell 和未知类别均不外送。清洗仍在 enrich 之前，fallback 构造也不能
+  重新放回原 envelope。runtime 内部诊断、审批 hash 与破坏性 hook 身份均不变。

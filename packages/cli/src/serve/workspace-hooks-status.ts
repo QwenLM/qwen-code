@@ -13,6 +13,8 @@
 
 import {
   HOOK_PUBLIC_PROJECTION,
+  SERVE_ERROR_KINDS,
+  type ServeErrorKind,
   type ServeHookConfig,
   type ServeHookEntry,
   type ServeWorkspaceHooksStatus,
@@ -168,9 +170,41 @@ function hasUnverifiableText(config: ServeHookConfig): boolean {
 export function sanitizeChildHooksStatus<T extends { hooks: ServeHookEntry[] }>(
   status: T,
 ): T {
+  const childErrors = (status as { errors?: unknown }).errors;
+  const errors = Array.isArray(childErrors)
+    ? childErrors.flatMap((cell: unknown) => {
+        if (cell === null || typeof cell !== 'object') return [];
+        const candidate = cell as {
+          kind?: unknown;
+          status?: unknown;
+          errorKind?: unknown;
+        };
+        if (
+          (candidate.kind !== 'hooks' && candidate.kind !== 'session_hooks') ||
+          candidate.status !== 'error'
+        ) {
+          return [];
+        }
+        // Error text can contain expanded values; retain only machine state.
+        return [
+          {
+            kind: candidate.kind,
+            status: 'error' as const,
+            error: 'Hook execution status unavailable.',
+            ...(typeof candidate.errorKind === 'string' &&
+            (SERVE_ERROR_KINDS as readonly string[]).includes(
+              candidate.errorKind,
+            )
+              ? { errorKind: candidate.errorKind as ServeErrorKind }
+              : {}),
+          },
+        ];
+      })
+    : undefined;
   return {
     ...status,
     disabledHookKeys: undefined,
+    ...(errors !== undefined ? { errors } : {}),
     hooks: status.hooks.map((entry): ServeHookEntry => {
       const current = entry.publicProjection === HOOK_PUBLIC_PROJECTION;
       const projected: ServeHookEntry = {
