@@ -89,6 +89,7 @@ import {
   MessagesSquareIcon,
   SearchIcon,
   SquarePenIcon,
+  MenuIcon,
 } from 'lucide-react';
 import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
 import { hasActiveDiskAlert, SidebarHealthStrips } from './SidebarHealthStrips';
@@ -124,6 +125,7 @@ import {
   PopoverTrigger,
 } from '../ui/popover';
 import { formatDateTime } from '../../utils/formatDateTime';
+import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import {
   BindSessionPrDialog,
   type BindSessionPrPayload,
@@ -213,7 +215,11 @@ import {
 } from '../../sidebar-core/sidebarWidth';
 import { useSidebarResize } from '../../sidebar-core/useSidebarResize';
 import { SidebarShell } from '../../sidebar-core/SidebarShell';
-import { SidebarRail, SidebarPrimaryNav } from '../../sidebar-core/SidebarRail';
+import {
+  SidebarRail,
+  SidebarPrimaryNav,
+  SidebarNavigationSheet,
+} from '../../sidebar-core/SidebarRail';
 import { SidebarFooter } from '../../sidebar-core/SidebarFooter';
 import { SidebarHeader } from '../../sidebar-core/SidebarHeader';
 import { SidebarCollapseButton } from '../../sidebar-core/SidebarCollapseButton';
@@ -249,6 +255,11 @@ import {
   SIDEBAR_SESSION_PREVIEW_LIMIT,
   isSplitViewSessionSource,
 } from '../../constants/sessions';
+import {
+  LivePendingRow,
+  useWorkspaceCreations,
+  type SidebarCreations,
+} from './PendingSessions';
 import styles from './WebShellSidebar.module.css';
 import { UpdateControl } from './UpdateControl';
 import {
@@ -835,6 +846,7 @@ interface WebShellSidebarProps {
   primaryNav?: WebShellSidebarPrimaryNavOptions;
   /** Replace daemon history with navigation owned by an external session provider. */
   sessionContent?: ReactNode;
+  creations?: SidebarCreations;
   sessionHeader?: ReactNode;
   managedWorkspaces?: ReactNode;
   canOpenSettings?: boolean;
@@ -1355,6 +1367,7 @@ export function WebShellSidebar({
   branding,
   primaryNav: primaryNavOptions,
   sessionContent,
+  creations,
   sessionHeader,
   managedWorkspaces,
   managedArchivedSessions,
@@ -1520,16 +1533,6 @@ export function WebShellSidebar({
     containerWidth,
     narrowViewport,
   );
-  const isNarrowSidebar = isNarrowSidebarColumn({
-    containerWidth,
-    viewportWidth,
-    mobileOpen: Boolean(mobileOpen),
-    railLayout,
-    railWidth: SIDEBAR_RAIL_WIDTH,
-    drawerMinWidth: SIDEBAR_MIN_WIDTH + (railLayout ? SIDEBAR_RAIL_WIDTH : 0),
-    drawerMaxWidth: getSidebarMaxWidth(),
-    narrowViewport,
-  });
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
@@ -1562,6 +1565,31 @@ export function WebShellSidebar({
       connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE),
   );
   const sortHost = focusedHostOrigin.replace(/\/+$/, '');
+  const [detailed, setDetailed] = useState(() => {
+    try {
+      return localStorage.getItem('web-shell:session-layout') === 'detailed';
+    } catch {
+      return false;
+    }
+  });
+  const changeDetailed = (next: boolean) => {
+    setDetailed(next);
+    try {
+      localStorage.setItem(
+        'web-shell:session-layout',
+        next ? 'detailed' : 'compact',
+      );
+    } catch {
+      // Embedded hosts may disable storage.
+    }
+  };
+  const [activityNow, setActivityNow] = useState(Date.now);
+  useEffect(() => {
+    if (!detailed) return;
+    setActivityNow(Date.now());
+    const timer = window.setInterval(() => setActivityNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [detailed]);
   const [sortPreference, setSortPreference] = useState(() => ({
     host: sortHost,
     value: readSessionSort(sortHost, 'recencyAt'),
@@ -1614,6 +1642,22 @@ export function WebShellSidebar({
   const liveView =
     liveNavigationEnabled && activePage === 'live' && !homePreviewOpen;
   const sectionView = channelView || liveView;
+  const phoneNav =
+    railLayout &&
+    Boolean(mobileOpen) &&
+    (sectionView || shouldRenderBrand) &&
+    (containerWidth ?? viewportWidth) <= 480;
+  useEffect(() => setMoreOpen(false), [phoneNav]);
+  const isNarrowSidebar = isNarrowSidebarColumn({
+    containerWidth,
+    viewportWidth,
+    mobileOpen: Boolean(mobileOpen),
+    railLayout: railLayout && !phoneNav,
+    railWidth: SIDEBAR_RAIL_WIDTH,
+    drawerMinWidth: SIDEBAR_MIN_WIDTH + (railLayout ? SIDEBAR_RAIL_WIDTH : 0),
+    drawerMaxWidth: getSidebarMaxWidth(),
+    narrowViewport,
+  });
   const homeHidden =
     railLayout &&
     (collapsed || (activePage !== 'home' && !sectionView)) &&
@@ -4536,35 +4580,16 @@ export function WebShellSidebar({
     ],
   );
 
-  const livePendingContent = livePresence ? (
-    <>
-      <LoaderCircleIcon aria-hidden="true" />
-      <span>{t('sidebar.liveVoicePending')}</span>
-    </>
-  ) : null;
-  const liveCoordinator = livePresence?.coordinator;
-  const livePendingRow = liveCoordinator ? (
-    <button
-      type="button"
-      className={styles.livePendingSession}
-      data-live-pending-session
-      onClick={() =>
-        handleLoadSession(
-          liveCoordinator.sessionId,
-          liveCoordinator.workspaceCwd,
-        )
+  const owner = livePresence?.coordinator;
+  const livePendingRow = livePresence ? (
+    <LivePendingRow
+      label={t('sidebar.liveVoicePending')}
+      onOpen={
+        owner
+          ? () => handleLoadSession(owner.sessionId, owner.workspaceCwd)
+          : undefined
       }
-    >
-      {livePendingContent}
-    </button>
-  ) : livePresence ? (
-    <div
-      className={styles.livePendingSession}
-      role="status"
-      data-live-pending-session
-    >
-      {livePendingContent}
-    </div>
+    />
   ) : null;
 
   const startRename = useCallback(
@@ -6137,14 +6162,20 @@ export function WebShellSidebar({
     ],
   );
 
+  const { sessions: rows, pending } = useWorkspaceCreations(
+    includePrimaryWorkspaceSessions ? creations : undefined,
+    primaryWorkspaceCwd,
+    selectedSessionSource,
+    sessions,
+  );
   const sourceScopedSessions = useMemo(
     () =>
-      sessions
+      rows
         .map(applyOptimisticPin)
         .filter((session) =>
           matchesSessionSource(session, selectedSessionSource),
         ),
-    [applyOptimisticPin, selectedSessionSource, sessions],
+    [applyOptimisticPin, selectedSessionSource, rows],
   );
   const isPinnedSectionMember = useCallback(
     (session: DaemonSessionSummary) =>
@@ -6567,7 +6598,7 @@ export function WebShellSidebar({
             session.sourceId === `realtime_voice:${livePresence.callId}`));
       const label = getSessionLabel(session, t('sidebar.untitledSession'));
       const stamp = sessionSortStamp(session, sessionSort);
-      // Rows stay text-only; the precise date lives in the hover popover.
+      // The hover popover follows the sort key, not the relative activity label.
       const time = stamp ? formatDateTime(stamp) : '';
       const busy = standalone?.busy || busySessionIds.has(sessionIdentity);
       const exporting =
@@ -7112,6 +7143,17 @@ export function WebShellSidebar({
         liveStarting ||
         backgroundRunning ||
         (!completedUnread && (session.hasActivePrompt || sessionWorkActive));
+      const details =
+        detailed && !searchSnippet && !isEditing
+          ? {
+              activity: formatRelativeTime(
+                session.updatedAt || session.createdAt || '',
+                t,
+                activityNow,
+              ),
+              branch: session.branch?.name,
+            }
+          : undefined;
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({
@@ -7138,7 +7180,9 @@ export function WebShellSidebar({
             openRowActionSheet(trigger);
           }}
           className={cx(
-            isMobileTwoLineRow && styles.sessionRowTwoLine,
+            details
+              ? styles.detailedRow
+              : isMobileTwoLineRow && styles.sessionRowTwoLine,
             tree && tree.depth > 0 && styles.sessionTreeRow,
             session.isPinned && styles.pinnedSession,
             busy && styles.busySession,
@@ -7246,6 +7290,7 @@ export function WebShellSidebar({
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
               <SessionRowMeta
+                details={details}
                 useActionSheet={useActionSheet}
                 reserveActionsWidth={reserveActionsWidth}
                 actionsWidthPx={
@@ -7671,6 +7716,8 @@ export function WebShellSidebar({
       startRename,
       splitSessionIds,
       effectiveArchivedSort,
+      detailed,
+      activityNow,
       sessionSort,
       buildAutofixMenuActions,
       getParentSessionDetails,
@@ -7782,10 +7829,10 @@ export function WebShellSidebar({
     // Gate notices on the resource, not the filtered view: background
     // refreshes set loading/error while retaining the settled page, so a
     // filter-empty or empty-but-settled view must not flash or swap to retry.
-    if (loading && sessionsPage === undefined) {
+    if ((loading || pending) && sessionsPage === undefined && !rows.length) {
       return { body: null, primaryVisibleSessions: [] };
     }
-    if (error && sessionsPage === undefined) {
+    if (error && sessionsPage === undefined && !rows.length) {
       return {
         primaryVisibleSessions: [],
         body: (
@@ -7808,7 +7855,9 @@ export function WebShellSidebar({
     ) {
       return {
         primaryVisibleSessions: [],
-        body: <div className={styles.notice}>{t('sidebar.noSessions')}</div>,
+        body: pending ? null : (
+          <div className={styles.notice}>{t('sidebar.noSessions')}</div>
+        ),
       };
     }
     const resolveSectionPreview = (
@@ -7945,6 +7994,8 @@ export function WebShellSidebar({
     pinnedSectionHostsEditing,
     primaryActiveSessionId,
     primaryGroupVisibleCounts,
+    pending,
+    rows.length,
     buildSessionTreeRows,
     reload,
     renderSessionRow,
@@ -8518,6 +8569,7 @@ export function WebShellSidebar({
     standaloneSessionsSupported,
   ]);
   const displayMenuEnabled =
+    managedWorkspaces === undefined ||
     activityDateGroupingSupported ||
     sessionSortSupported ||
     standaloneSessionsVisible ||
@@ -9279,6 +9331,38 @@ export function WebShellSidebar({
     };
   })();
 
+  const statusBadge = collapsedSessionStatus ? (
+    <span
+      className={cx(
+        styles.collapsedSessionStatusDot,
+        collapsedSessionStatus === 'approval' &&
+          styles.collapsedSessionStatusApproval,
+        collapsedSessionStatus === 'question' &&
+          styles.collapsedSessionStatusQuestion,
+      )}
+      data-web-shell-collapsed-session-status={collapsedSessionStatus}
+    />
+  ) : undefined;
+  const Navigation = phoneNav ? SidebarNavigationSheet : SidebarRail;
+  const navigationTrigger = phoneNav && (
+    <button
+      ref={homeTriggerRef}
+      type="button"
+      className={styles.navigationTrigger}
+      data-web-shell-navigation-trigger
+      aria-label={
+        collapsedSessionStatusLabel
+          ? `${t('sidebar.navigation')}: ${collapsedSessionStatusLabel}`
+          : t('sidebar.navigation')
+      }
+      aria-haspopup="dialog"
+      aria-expanded={moreOpen}
+      onClick={() => setMoreOpen(true)}
+    >
+      <MenuIcon size={20} />
+      {statusBadge}
+    </button>
+  );
   const sidebarTree = (
     <>
       {searchOpen && searchEnabled && (
@@ -9770,7 +9854,7 @@ export function WebShellSidebar({
           </DialogShell>
         )}
         {railLayout && (
-          <SidebarRail
+          <Navigation
             entries={primaryNavEntries}
             mobileOpen={mobileOpen}
             settingsActive={activePage === 'settings'}
@@ -9779,20 +9863,7 @@ export function WebShellSidebar({
               active: activePage === 'home',
               expanded: !homeHidden || homePreviewOpen,
               previewAvailable: homePreviewAvailable,
-              badge: collapsedSessionStatus ? (
-                <span
-                  className={cx(
-                    styles.collapsedSessionStatusDot,
-                    collapsedSessionStatus === 'approval' &&
-                      styles.collapsedSessionStatusApproval,
-                    collapsedSessionStatus === 'question' &&
-                      styles.collapsedSessionStatusQuestion,
-                  )}
-                  data-web-shell-collapsed-session-status={
-                    collapsedSessionStatus
-                  }
-                />
-              ) : undefined,
+              badge: statusBadge,
               triggerRef: homeTriggerRef,
               onClick: () => openNavigation(onOpenHome, true),
               onPointerEnter: (event) => {
@@ -9867,6 +9938,7 @@ export function WebShellSidebar({
           {sectionView && (
             <>
               <div className={styles.sectionHeader}>
+                {navigationTrigger}
                 {t(liveView ? 'sidebar.live' : 'sidebar.channels')}
                 {channelView && searchEnabled && shouldRenderBrand && (
                   <div className={styles.topRowActions}>
@@ -9887,6 +9959,7 @@ export function WebShellSidebar({
             )}
           {!sectionView && shouldRenderBrand && (
             <SidebarHeader
+              leading={navigationTrigger}
               brandingRender={branding?.render}
               theme={theme}
               showBrandName={!collapsed || mobileOpen || homePreviewOpen}
@@ -9984,6 +10057,8 @@ export function WebShellSidebar({
                   <div className="ms-auto flex shrink-0 items-center gap-1">
                     {displayMenuEnabled && hideProjectHeader && (
                       <SessionSortMenu
+                        detailed={detailed}
+                        onDetailedChange={changeDetailed}
                         value={sessionSort}
                         onChange={changeSessionSort}
                         workspaceValue={workspaceFilter}
@@ -10299,6 +10374,8 @@ export function WebShellSidebar({
                       displayMenuEnabled &&
                       sessionContent === undefined && (
                         <SessionSortMenu
+                          detailed={detailed}
+                          onDetailedChange={changeDetailed}
                           value={sessionSort}
                           onChange={changeSessionSort}
                           workspaceValue={workspaceFilter}
@@ -10618,6 +10695,7 @@ export function WebShellSidebar({
                                     );
                                   }
                             }
+                            creations={creations}
                             renderSessions={!ws.primary}
                             renderSession={(session, renderOptions) =>
                               renderSessionRow(
@@ -11074,6 +11152,7 @@ export function WebShellSidebar({
                                 workspaceDrag ? { display: 'none' } : undefined
                               }
                             >
+                              {pending}
                               {body}
                             </SessionList>
                           ) : null}
