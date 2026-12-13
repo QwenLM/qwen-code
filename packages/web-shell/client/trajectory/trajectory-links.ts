@@ -85,7 +85,7 @@ export function chatTarget(
     // destination, so count distinct messages rather than tool hits.
     const destinations = [...new Set(matches)];
     return destinations.length === 1
-      ? { id: destinations[0]!, callId }
+      ? { id: destinations[0]!, callId, records: row.block.sourceRecordIds }
       : undefined;
   }
   if (row.kind !== 'user' && row.kind !== 'message') return;
@@ -96,7 +96,12 @@ export function chatTarget(
       message.role === role &&
       intersects(message.sourceRecordIds, row.block.sourceRecordIds ?? []),
   );
-  if (matches.length === 1) return { id: matches[0]!.id, callId: undefined };
+  if (matches.length === 1)
+    return {
+      id: matches[0]!.id,
+      callId: undefined,
+      records: row.block.sourceRecordIds,
+    };
   // Compact mode folds a thought into the adjacent tool group, so the
   // standalone `thinking` row no longer exists. Resolve to the group that
   // carries the thought's persisted records; its synthetic id is a real
@@ -109,7 +114,12 @@ export function chatTarget(
           intersects(thought.sourceRecordIds, row.block.sourceRecordIds ?? []),
         ),
     );
-    if (folded.length === 1) return { id: folded[0]!.id, callId: undefined };
+    if (folded.length === 1)
+      return {
+        id: folded[0]!.id,
+        callId: undefined,
+        records: row.block.sourceRecordIds,
+      };
   }
   return undefined;
 }

@@ -87,7 +87,12 @@ export function useTrajectoryNavigation({
                   return;
                 }
                 const reached =
-                  transcript()?.scrollToMessage(hit.id, hit.callId) === true;
+                  transcript()?.scrollToMessage(
+                    hit.id,
+                    hit.callId,
+                    undefined,
+                    hit.records,
+                  ) === true;
                 if (reached || row.kind !== 'message' || !row.thought) {
                   resolve(reached);
                   return;
@@ -106,8 +111,12 @@ export function useTrajectoryNavigation({
                 );
                 resolve(
                   folded
-                    ? transcript()?.scrollToMessage(folded.id, hit.callId) ===
-                        true
+                    ? transcript()?.scrollToMessage(
+                        folded.id,
+                        hit.callId,
+                        undefined,
+                        hit.records,
+                      ) === true
                     : false,
                 );
               });

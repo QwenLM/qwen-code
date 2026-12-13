@@ -136,6 +136,17 @@ describe('chat jump landing', () => {
     // a transition rather than an initially-empty state.
     await draw({ callId: 'call_1' });
     expect(container.querySelector('[data-selected="true"]')).not.toBeNull();
+    // Open the drill-in inspector on the landed row so the records really
+    // are inert before the miss; without this the assertion cannot fail.
+    const landed = container.querySelector('[data-selected="true"]')!;
+    await act(async () => {
+      landed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(
+      container
+        .querySelector('[data-testid="trajectory-rows"]')!
+        .closest('[inert]'),
+    ).not.toBeNull();
     await draw({ callId: 'absent' });
     expect(container.textContent).toContain('No unique match');
     expect(container.querySelector('[data-selected="true"]')).toBeNull();

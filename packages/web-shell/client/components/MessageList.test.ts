@@ -1326,6 +1326,26 @@ describe('findDisplayItemIndex', () => {
     expect(findDisplayItemIndex(items, 'g2', 'call-x')).toBe(-1);
   });
 
+  it('prefers the exact occurrence over the first call-id hit', () => {
+    const g1: Message = {
+      id: 'g-1',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-a'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const g2: Message = {
+      id: 'g-2',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-b'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const items = groupParallelAgents([g1, g2]);
+    expect(findDisplayItemIndex(items, 'g-2', 'call_1')).toBe(1);
+    expect(findDisplayItemIndex(items, 'gone', 'call_1', ['rec-b'])).toBe(1);
+    // Without the intended records the call-id fallback still lands first.
+    expect(findDisplayItemIndex(items, 'gone', 'call_1')).toBe(0);
+  });
+
   it('finds tool calls grouped into a parallel agents row', () => {
     const items = groupParallelAgents([
       makeAgentToolGroup('a1'),

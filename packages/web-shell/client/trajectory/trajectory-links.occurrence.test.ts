@@ -72,6 +72,7 @@ describe('repeated call ids across windows', () => {
     expect(chatTarget([toolMessage('m-1', 'call_1', ['rec-1'])], row)).toEqual({
       id: 'm-1',
       callId: 'call_1',
+      records: ['rec-1'],
     });
   });
 
@@ -81,6 +82,7 @@ describe('repeated call ids across windows', () => {
     expect(chatTarget([toolMessage('m-legacy', 'call_1', [])], row)).toEqual({
       id: 'm-legacy',
       callId: 'call_1',
+      records: [],
     });
   });
 
@@ -128,6 +130,7 @@ describe('repeated call ids across windows', () => {
     expect(chatTarget(merged, toolRow('occ-a', 'call_1', ['rec-a']))).toEqual({
       id: summaryRunId('g-1'),
       callId: 'call_1',
+      records: ['rec-a'],
     });
   });
 });

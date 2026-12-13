@@ -2737,7 +2737,28 @@ export function findDisplayItemIndex(
   items: readonly DisplayItem[],
   messageId: string,
   callId?: string,
+  records?: readonly string[],
 ): number {
+  // Prefer the exact display identity: a call-id scan alone lands on the
+  // first occurrence when two loaded windows carry the same call id.
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.type === 'message' && item.message.id === messageId) {
+      return i;
+    }
+  }
+  if (records?.length) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (
+        item.type === 'message' &&
+        item.message.role === 'tool_group' &&
+        item.message.sourceRecordIds?.some((id) => records.includes(id))
+      ) {
+        return i;
+      }
+    }
+  }
   if (callId) {
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -2771,15 +2792,24 @@ function displayItemMatchesLocateTarget(
 ): boolean {
   if (!target) return false;
   const callId = target.callId;
+  const records = target.records;
+  const recordsMatch = (ids?: readonly string[]) =>
+    !records?.length || !!ids?.some((id) => records.includes(id));
   if (item.type === 'message') {
     return callId
       ? item.message.role === 'tool_group' &&
-          item.message.tools.some((tool) => toolContainsCallId(tool, callId))
+          item.message.tools.some((tool) => toolContainsCallId(tool, callId)) &&
+          recordsMatch(item.message.sourceRecordIds)
       : item.message.id === target.messageId;
   }
   if (item.type === 'parallel_agents') {
     return (
-      !!callId && item.agents.some((agent) => toolContainsCallId(agent, callId))
+      !!callId &&
+      item.agents.some(
+        (agent) =>
+          toolContainsCallId(agent, callId) &&
+          recordsMatch(agent.sourceRecordIds),
+      )
     );
   }
   if (
@@ -2829,6 +2859,7 @@ export interface MessageListHandle {
     messageId: string,
     callId?: string,
     searchMatch?: ConversationSearchMatch,
+    records?: readonly string[],
   ) => boolean;
   /** 定位持久化历史搜索结果；调用方可取消仍在加载的选择。 */
   scrollToSearchHit?: (
@@ -5765,14 +5796,16 @@ export const MessageList = memo(
         messageId: string,
         callId?: string,
         searchMatch?: ConversationSearchMatch,
+        records?: readonly string[],
       ): boolean => {
         const { visibleItems, displayItems, headerOffset, performScrollToRow } =
           scrollToMessageState.current;
-        const target = { messageId, callId, searchMatch };
+        const target = { messageId, callId, searchMatch, records };
         const visibleIndex = findDisplayItemIndex(
           visibleItems,
           messageId,
           callId,
+          records,
         );
         if (visibleIndex >= 0) {
           pendingScrollRef.current = null;
@@ -5827,6 +5860,7 @@ export const MessageList = memo(
         visibleItems,
         pending.messageId,
         pending.callId,
+        pending.records,
       );
       if (idx < 0) {
         const collapsedBgGroupId = findCollapsedBackgroundRoundGroupId(

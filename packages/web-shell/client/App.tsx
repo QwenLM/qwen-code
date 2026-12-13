@@ -27019,6 +27019,9 @@ export function App({
   });
   primaryContextControlsRef.current = primaryContextControls;
 
+  // Stable getter: openFromChat lists it as a dependency, and an inline
+  // arrow would republish the context and defeat the transcript memo.
+  const currentSessionId = useCallback(() => currentSessionIdRef.current, []);
   const { trajectoryNavigation, openFromChat, trajectorySession } =
     useAppTrajectoryNavigation({
       enabled:
@@ -27031,7 +27034,7 @@ export function App({
       client: workspace.client,
       open: artifactPanelOpen,
       activeTabId: activeArtifactPanelTabId ?? undefined,
-      currentSessionId: () => currentSessionIdRef.current,
+      currentSessionId,
       messages: () => messagesRef.current,
       transcript: () => messageListRef.current,
       floating: useFloatingArtifactPanel,

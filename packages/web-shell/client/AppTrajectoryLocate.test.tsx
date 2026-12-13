@@ -95,6 +95,8 @@ describe('trajectory locate reports the transcript answer', () => {
     expect(messageListScrollToMessage).toHaveBeenCalledWith(
       'tool-message',
       'call-1',
+      undefined,
+      ['rec-1'],
     );
   });
 
@@ -137,6 +139,8 @@ describe('trajectory locate reports the transcript answer', () => {
     expect(messageListScrollToMessage).toHaveBeenCalledWith(
       summaryRunId('think-1'),
       undefined,
+      undefined,
+      ['rec-t'],
     );
   });
 });
