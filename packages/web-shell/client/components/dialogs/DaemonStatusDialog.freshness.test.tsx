@@ -628,6 +628,81 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     expect(badge()).toBe('OK');
   });
 
+  it('keeps the cached critical row when a bytes-only re-read carried the inode figures', () => {
+    // `carryInodes` emits exactly this shape: bytes re-read this tick, inode
+    // figures retained from t0 with their own older stamp, and an unresolved
+    // sibling freezing the aggregate sentinel. Only the inode half of the
+    // tick-fresh conjunct stands between this and clearing an inode alert
+    // nothing re-verified.
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    const tick = t0 + 60_000;
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'warning',
+        sampledAtMs: t0,
+        tickSampledAtMs: tick,
+        mounts: [
+          {
+            ...healthyInodeMount,
+            level: 'warning',
+            reason: 'inodes',
+            freeInodes: 20_000,
+            freeInodeRatio: 20_000 / 2_000_000,
+            sampledAtMs: tick,
+            inodesSampledAtMs: t0,
+          },
+        ],
+      }),
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('Error');
+  });
+
+  it('clears the cached row once the carried inode figures are genuinely re-read', () => {
+    // Same shape as above with the inode stamp moved onto this tick: now every
+    // figure was re-read, so the tick is re-verification and the row clears.
+    const t0 = Date.parse('2026-12-11T08:00:00.000Z');
+    const tick = t0 + 60_000;
+    fullState = {
+      report: fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T08:02:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: t0,
+        tickSampledAtMs: tick,
+        mounts: [
+          {
+            ...healthyInodeMount,
+            sampledAtMs: tick,
+            inodesSampledAtMs: tick,
+          },
+        ],
+      }),
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
+    expect(badge()).toBe('OK');
+  });
+
   it('accepts a producer-emittable ok reading between the entry and exit thresholds', () => {
     const t0 = Date.parse('2026-12-11T08:00:00.000Z');
     const betweenBands = { ...healthyMount, freeBytes: 5.5 * GIB };

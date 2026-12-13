@@ -9,7 +9,11 @@ import type {
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
-import { getDiskFreshness } from './daemon-disk-copy';
+import {
+  formatDiskCarriedAgeClause,
+  formatDiskInodeAgeClause,
+  getDiskFreshness,
+} from './daemon-disk-copy';
 import { isFullReportFresher } from './daemon-status-format';
 
 export interface DaemonDiagnosticsExportInput {
@@ -663,22 +667,14 @@ export function formatDaemonDiagnosticsSummary({
             : 'n/a';
         // A mount flagged `inodes` / `both` trips on inode exhaustion, so the
         // byte figures alone do not explain the warning.
-        const inodeAge =
-          mount.inodesSampledAtMs !== undefined &&
-          mount.sampledAtMs !== undefined &&
-          mount.inodesSampledAtMs < mount.sampledAtMs
-            ? ` [inodes last read ${new Date(mount.inodesSampledAtMs).toISOString()}]`
-            : '';
+        const inodeAge = formatDiskInodeAgeClause(mount);
         const inodeText =
           mount.freeInodes !== null &&
           mount.totalInodes !== null &&
           mount.freeInodeRatio !== null
             ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)${inodeAge}`
             : '';
-        const carriedAge =
-          mount.sampledAtMs !== undefined && mount.sampledAtMs < tickAtMs
-            ? ` [last real reading ${new Date(mount.sampledAtMs).toISOString()}]`
-            : '';
+        const carriedAge = formatDiskCarriedAgeClause(mount, tickAtMs);
         lines.push(
           `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]${carriedAge}: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
         );

@@ -266,8 +266,8 @@ describe('daemon-disk-copy', () => {
     expect(partialText).toContain(
       'Sampled at: 2023-11-14T22:13:50.000Z (last complete: 2023-11-14T22:13:20.000Z)',
     );
-    expect(homeLine).toContain('last real reading: 2023-11-14T22:13:20.000Z');
-    expect(tmpLine).not.toContain('last real reading:');
+    expect(homeLine).toContain('last real reading 2023-11-14T22:13:20.000Z');
+    expect(tmpLine).not.toContain('last real reading');
 
     // Cold-start partial sample (sampledAtMs 0, one mount read) marks partial.
     expect(
@@ -286,7 +286,7 @@ describe('daemon-disk-copy', () => {
     };
     const completeText = formatDiskDiagnosticsText(completeTick);
     expect(completeText).toContain('Sampled at: 2023-11-14T22:13:50.000Z\n');
-    expect(completeText).not.toContain('last real reading:');
+    expect(completeText).not.toContain('last real reading');
   });
 
   it('marks a tick that carried every device instead of pasting as a fresh sample', () => {
@@ -311,7 +311,7 @@ describe('daemon-disk-copy', () => {
     // Every mount stamp equals the sentinel here, so only the attempt clock can
     // mark the row itself as carried.
     expect(stalledText).toContain(
-      '/home/dev [last real reading: 2023-11-14T22:13:20.000Z]',
+      '/home/dev [last real reading 2023-11-14T22:13:20.000Z]',
     );
     // An older daemon without the attempt clock keeps the previous wording.
     expect(
@@ -335,10 +335,10 @@ describe('daemon-disk-copy', () => {
     };
     const text = formatDiskDiagnosticsText(snapshot);
     expect(text).toContain(
-      'inodes 400000 / 2000000 (20%) [inodes last read: 2023-11-14T22:13:20.000Z]',
+      'inodes 400000 / 2000000 (20%) [inodes last read 2023-11-14T22:13:20.000Z]',
     );
     // The whole mount was re-read, so it must not also claim a carried row.
-    expect(text).not.toContain('last real reading:');
+    expect(text).not.toContain('last real reading');
 
     const fresh = formatDiskDiagnosticsText({
       ...snapshot,
@@ -346,7 +346,7 @@ describe('daemon-disk-copy', () => {
         { ...snapshot.mounts[0]!, inodesSampledAtMs: 1_700_000_030_000 },
       ],
     });
-    expect(fresh).not.toContain('inodes last read:');
+    expect(fresh).not.toContain('inodes last read');
   });
 
   it('reports a stalled carried ok snapshot instead of healthy on the runtime row', () => {
@@ -479,6 +479,9 @@ describe('daemon-disk-copy', () => {
           mounts: [{ ...mount, sampledAtMs: T0 }],
         },
       ],
+      // Legacy daemon: mounts with figures but no stamps at all. Untimed
+      // partial, so this state prints no timestamp in any locale.
+      ['partialUntimed', { ...base, sampledAtMs: 0, mounts: [mount] }],
     ];
     const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g;
     const LRI = '\u2066';

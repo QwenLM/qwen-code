@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–9 (2026-12-11 → 2026-12-13).
+Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–10 (2026-12-11 → 2026-12-13).
 
 ## Problem
 
@@ -320,6 +320,25 @@ This round merged `main` again — which brought #20290, the upstream fix for th
 - Production mutation matrix: 3/3 killed with byte-exact restoration — dropping the carried-age clause, a reverse control that makes it fire on a live tick too (`<` → `<=`), and shadowing the inode clause with the carried one (which also reds the round-8 inode-age arm).
 - Real Chromium on the bundled production component: 6/6 checks passed. The carried snapshot renders `data-disk-freshness="stalled"`, both the byte and inode age markers render, and the reading stamp stays contiguous in both locales (`ar`: `direction: rtl`, `date.right === time.left === 568`; `en`: `ltr`, `166`). This also confirms the merged upstream sidebar/i18n work did not disturb the disk card.
 - Independent real environment: 12/12 checks passed against the rebuilt daemon in a private user and mount namespace over three real tmpfs devices. Real byte exhaustion drove the workspace device to 9 MB free and raised critical; `POST /session` returned HTTP 200 under that pressure; replacing the monitored path with a self-referential symlink produced a genuine `ELOOP` probe failure that carried the whole mount, and the issue message then named `last real reading <the previous reading's ISO>` while differing from the live message; both recoveries returned to `ok`; and real OS inode exhaustion reached `ffree=0` with bytes still healthy. A negative control confirms the broken workspace's session rejection is `ELOOP` path validation rather than disk admission, so the non-blocking claim is carried by the byte-exhaustion arm alone.
+
+## Tenth Round: The Approver's Three Notes and the Inherited E2E Red (2026-12-13)
+
+The expert review that approved this PR left three non-blocking notes. All three are addressed here, and `main` was merged again (zero file overlap; the PR's net delta is unchanged).
+
+- **The inode half of the tick-fresh conjunct had no test (R3-1).** Replacing it with `true` left every dialog suite green. The reachable producer shape is `carryInodes`: bytes re-read this tick, inode figures retained with an older stamp, and an unresolved sibling freezing the aggregate sentinel — so only that conjunct stands between a bytes-only re-read and clearing a cached inode-critical row. Two arbitration arms now pin it in both directions: the carried-inode tick keeps the cached critical row and the Error badge, and moving the inode stamp onto the tick clears them.
+- **The two paste surfaces spelled the same age differently (R3-2).** The export printed `[inodes last read X]` while the card's copied text printed `[inodes last read: X]`. Both clauses now come from one shared helper in the copy module, so the wording and the predicates live in one place; the spelling is the one the export and the cli-side issue message already used. A cross-surface arm extracts the bracketed clauses from both renderings of one snapshot and requires them to be equal.
+- **An untimed legacy cold-start tick read `pending` on the card but `partial sample` in the export (R3-3).** Mounts carrying figures mean a sample did happen, so the classifier now returns an untimed `partial` for that shape and both surfaces agree by construction. The all-language sweep covers the new state.
+
+### Round-10 validation counts
+
+- CLI: 138 tests across 7 files; Web Shell: 587 tests across 15 files; SDK public-surface: 35 tests; TS line-count ratchet: 9 tests.
+- Full `npm run build` and full `npm run typecheck` green after the merge; Prettier, ESLint and oxlint clean on every changed file.
+- Production mutation matrix: 3/3 killed with byte-exact restoration — the inode conjunct replaced by `true`, the export hand-writing the colon spelling again, and dropping the untimed-partial classification.
+
+### CI attribution at this head
+
+- **`web-shell E2E Smoke` is an inherited red, not a regression.** Its four failures are all in one spec about transcript/composer alignment and timeline centering, and the assertion fails with a strict-mode violation: the navigation rail's `action` prop is a fragment of two titled buttons, so `:scope > button[title]` matches two. The spec, the navigation component, the viewport that passes the fragment, the app shell and its stylesheet are all byte-identical between this PR's base and head, and the same spec reproduces locally. Nothing in this PR's diff is in that render path.
+- **The Java lane's `Hosted failover E2E` failure is infrastructure.** It reports that the Spring server never became ready although its own log shows it started and bound its port, alongside Maven checksum-validation failures. This PR changes no Java or managed-agent file.
 
 ## Open Questions
 

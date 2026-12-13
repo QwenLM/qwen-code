@@ -6,6 +6,7 @@
 
 import type {
   DaemonDiskSpaceLevel,
+  DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from '../../daemon/index.js';
 import type { WebShellLanguage } from '../../i18n.js';
@@ -66,7 +67,7 @@ export interface DaemonDiskCopy {
  */
 export type DiskFreshnessState =
   | { kind: 'pending'; attempt?: string }
-  | { kind: 'partial'; at: string }
+  | { kind: 'partial'; at?: string }
   | { kind: 'complete'; at: string }
   | { kind: 'partialAfterComplete'; at: string; lastComplete: string }
   | { kind: 'stalled'; at: string; attempt: string }
@@ -93,7 +94,12 @@ export function getDiskFreshness(
   const everCompleted = snapshot.sampledAtMs > 0;
   const iso = (ms: number) => new Date(ms).toISOString();
   let state: DiskFreshnessState;
-  if (newestReading === 0) {
+  if (newestReading === 0 && snapshot.mounts.length > 0) {
+    // Older daemons omit per-mount stamps. Mounts with figures mean a sample
+    // did happen, so this is an untimed partial reading, not "pending" — the
+    // toolbar export's fallback already calls it a partial sample.
+    state = { kind: 'partial' };
+  } else if (newestReading === 0) {
     // A monitor broken since boot must not read like one started a second ago.
     state =
       tickAtMs > 0
@@ -146,7 +152,9 @@ function freshnessLine(state: DiskFreshnessState, l: FreshnessLabels): string {
         ? `${head}${l.pending} (${l.lastAttempt(state.attempt)})`
         : `${head}${l.pending}`;
     case 'partial':
-      return `${head}${l.at(state.at)} (${l.partial})`;
+      return state.at
+        ? `${head}${l.at(state.at)} (${l.partial})`
+        : `${head}${l.partial}`;
     case 'complete':
       return `${head}${l.at(state.at)}`;
     case 'partialAfterComplete':
@@ -167,6 +175,34 @@ const ENGLISH_FRESHNESS_LABELS: FreshnessLabels = {
   lastAttempt: (iso) => `last attempt ${iso}`,
   lastComplete: (iso) => `last complete: ${iso}`,
 };
+
+/**
+ * Bracketed reading-age clauses shared by the card's copied text and the
+ * toolbar diagnostics export, so one snapshot cannot be pasted with two
+ * spellings of the same age. The cli-side issue message uses this wording too.
+ */
+export function formatDiskInodeAgeClause(
+  mount: DaemonDiskSpaceMountSnapshot,
+): string {
+  // Inode figures older than this row's own byte figures: the bytes were
+  // re-read while the inode counts were carried.
+  return mount.inodesSampledAtMs !== undefined &&
+    mount.sampledAtMs !== undefined &&
+    mount.inodesSampledAtMs < mount.sampledAtMs
+    ? ` [inodes last read ${new Date(mount.inodesSampledAtMs).toISOString()}]`
+    : '';
+}
+
+export function formatDiskCarriedAgeClause(
+  mount: DaemonDiskSpaceMountSnapshot,
+  tickAtMs: number,
+): string {
+  // Compare against the attempt clock, not the newest reading: on a tick that
+  // carried every device all stamps equal the sentinel, yet nothing is fresh.
+  return mount.sampledAtMs !== undefined && mount.sampledAtMs < tickAtMs
+    ? ` [last real reading ${new Date(mount.sampledAtMs).toISOString()}]`
+    : '';
+}
 
 /** English `Sampled at:` line for the card's copied diagnostics text. */
 export function formatDiskSampledAtLine(
@@ -707,14 +743,7 @@ export function formatDiskDiagnosticsText(
   ];
   for (const mount of snapshot.mounts) {
     const bytesLine = `${formatDiskBytes(mount.freeBytes)} / ${formatDiskBytes(mount.totalBytes)} (${formatPercent(mount.freeRatio)})`;
-    // Inode figures older than this row's own byte figures: the bytes were
-    // re-read while the inode counts were carried.
-    const inodeAge =
-      mount.inodesSampledAtMs !== undefined &&
-      mount.sampledAtMs !== undefined &&
-      mount.inodesSampledAtMs < mount.sampledAtMs
-        ? ` [inodes last read: ${new Date(mount.inodesSampledAtMs).toISOString()}]`
-        : '';
+    const inodeAge = formatDiskInodeAgeClause(mount);
     const inodeLine =
       mount.freeInodes !== null &&
       mount.totalInodes !== null &&
@@ -722,12 +751,7 @@ export function formatDiskDiagnosticsText(
         ? `, inodes ${mount.freeInodes} / ${mount.totalInodes} (${formatPercent(mount.freeInodeRatio)})${inodeAge}`
         : '';
     const roles = mount.roles.join(', ');
-    // Compare against the attempt clock, not the newest reading: on a tick that
-    // carried every device all stamps equal the sentinel, yet nothing is fresh.
-    const readingAge =
-      mount.sampledAtMs !== undefined && mount.sampledAtMs < tickAtMs
-        ? ` [last real reading: ${new Date(mount.sampledAtMs).toISOString()}]`
-        : '';
+    const readingAge = formatDiskCarriedAgeClause(mount, tickAtMs);
     lines.push(
       `- [${mount.level}${mount.reason ? `:${mount.reason}` : ''}] ${mount.probePath}${readingAge} (${roles}): ${bytesLine}${inodeLine}`,
     );

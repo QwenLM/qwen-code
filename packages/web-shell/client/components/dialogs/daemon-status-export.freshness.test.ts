@@ -259,4 +259,104 @@ describe('daemon-status-export disk freshness', () => {
     });
     expect(stalledPartial).toContain('(partial sample; no reading since');
   });
+
+  it('uses one spelling of each reading-age clause across both paste surfaces', () => {
+    const base = makeSummaryReport();
+    const t0 = Date.parse('2026-12-10T09:59:59.000Z');
+    const snapshot = {
+      enabled: true,
+      level: 'warning' as const,
+      sampledAtMs: t0,
+      tickSampledAtMs: t0 + 30_000,
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/home/dev',
+          paths: ['/home/dev/.qwen'],
+          roles: ['qwen_home'],
+          level: 'warning' as const,
+          reason: 'bytes' as const,
+          freeBytes: 2 * 1024 ** 3,
+          totalBytes: 100 * 1024 ** 3,
+          freeRatio: 0.02,
+          freeInodes: 400_000,
+          totalInodes: 2_000_000,
+          freeInodeRatio: 0.2,
+          warnEnterBytes: 5 * 1024 ** 3,
+          warnExitBytes: 6 * 1024 ** 3,
+          critEnterBytes: 1024 ** 3,
+          critExitBytes: 1.5 * 1024 ** 3,
+          warnEnterInodes: 50_000,
+          warnExitInodes: 60_000,
+          critEnterInodes: 10_000,
+          critExitInodes: 15_000,
+          // Both clauses fire: the row was carried, and its inode figures are
+          // older still than the byte reading it carries.
+          sampledAtMs: t0,
+          inodesSampledAtMs: t0 - 60_000,
+        },
+      ],
+    };
+    const exportText = formatDaemonDiagnosticsSummary({
+      report: makeSummaryReport({
+        runtime: { ...base.runtime, diskSpace: snapshot as never },
+      }),
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    const cardText = formatDiskDiagnosticsText(snapshot as never);
+    const clauses = /\[(?:last real reading|inodes last read)[^\]]*\]/g;
+    const fromExport = exportText.match(clauses) ?? [];
+    const fromCard = cardText.match(clauses) ?? [];
+    // Non-vacuous: both surfaces really printed both ages.
+    expect(fromExport).toHaveLength(2);
+    expect(fromCard).toEqual(fromExport);
+  });
+
+  it('calls an untimed legacy cold-start tick partial on both surfaces', () => {
+    // Older daemons omit per-mount stamps and the attempt clock. Mounts with
+    // figures mean a sample happened, so neither surface may call it pending.
+    const base = makeSummaryReport();
+    const snapshot = {
+      enabled: true,
+      level: 'warning' as const,
+      sampledAtMs: 0,
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/home/dev',
+          paths: ['/home/dev/.qwen'],
+          roles: ['qwen_home'],
+          level: 'warning' as const,
+          reason: 'bytes' as const,
+          freeBytes: 2 * 1024 ** 3,
+          totalBytes: 100 * 1024 ** 3,
+          freeRatio: 0.02,
+          freeInodes: null,
+          totalInodes: null,
+          freeInodeRatio: null,
+          warnEnterBytes: 5 * 1024 ** 3,
+          warnExitBytes: 6 * 1024 ** 3,
+          critEnterBytes: 1024 ** 3,
+          critExitBytes: 1.5 * 1024 ** 3,
+          warnEnterInodes: null,
+          warnExitInodes: null,
+          critEnterInodes: null,
+          critExitInodes: null,
+        },
+      ],
+    };
+    const exportText = formatDaemonDiagnosticsSummary({
+      report: makeSummaryReport({
+        runtime: { ...base.runtime, diskSpace: snapshot as never },
+      }),
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    const cardText = formatDiskDiagnosticsText(snapshot as never);
+    expect(cardText).toContain('Sampled at: partial sample');
+    expect(exportText).toContain('(partial sample)');
+    expect(cardText).not.toContain('pending');
+    expect(exportText).not.toContain('not yet sampled');
+  });
 });
