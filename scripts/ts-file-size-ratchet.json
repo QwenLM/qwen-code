@@ -20,7 +20,7 @@
     "packages/core/src/config/config.ts": 14819,
     "packages/core/src/core/client.ts": 6915,
     "packages/core/src/core/coreToolScheduler.ts": 9559,
-    "packages/core/src/core/llm-chat.ts": 8530,
+    "packages/core/src/core/llm-chat.ts": 8452,
     "packages/core/src/managed-runtime/managed-session-authority.ts": 5281,
     "packages/core/src/services/chatRecordingService.ts": 5912,
     "packages/core/src/services/gitWorktreeService.ts": 6079,
