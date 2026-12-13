@@ -709,6 +709,29 @@ describe('web-shell i18n catalog', () => {
     );
   });
 
+  it.each([
+    [
+      'en',
+      'Rewind to before this message',
+      'This message has no rewind point.',
+    ],
+    ['zh-CN', '回退到这条消息之前', '这条消息没有可回退的节点。'],
+    ['zh-TW', '回退到這則訊息之前', '這則訊息沒有可回退的節點。'],
+    [
+      'ru',
+      'Откатить к моменту перед этим сообщением',
+      'У этого сообщения нет точки отката.',
+    ],
+    ['ar', 'الإرجاع إلى ما قبل هذه الرسالة', 'لا تملك هذه الرسالة نقطة إرجاع.'],
+  ] as const)(
+    'translates the rewind-to-here button and toast in %s',
+    (language, toHere, targetUnavailable) => {
+      const t = getTranslator(language);
+      expect(t('rewind.toHere')).toBe(toHere);
+      expect(t('rewind.targetUnavailable')).toBe(targetUnavailable);
+    },
+  );
+
   it('pluralizes deletion counts and explains unsupported sessions in both locales', () => {
     const en = getTranslator('en');
     expect(en('messageDelete.selected', { count: 1 })).toBe('1 group selected');

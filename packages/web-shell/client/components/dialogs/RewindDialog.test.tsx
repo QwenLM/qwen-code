@@ -238,6 +238,15 @@ describe('RewindDialog keyboard', () => {
     expect(rewind).not.toHaveBeenCalled();
   });
 
+  it('opens without a target, as from /rewind, with no notice and no selection', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind);
+
+    expect(container!.textContent).not.toContain('has no rewind point');
+    expect(rewindButton().disabled).toBe(true);
+    expect(rewind).not.toHaveBeenCalled();
+  });
+
   it('clears the no-rewind-point message once a turn is picked', async () => {
     await mount(vi.fn(), snapshots, blocks, 'daemon-unknown');
     expect(container!.textContent).toContain('has no rewind point');

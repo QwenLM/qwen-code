@@ -42,7 +42,7 @@ The button is shown only on a user message that:
 
 ### Resolving the turn
 
-One rule decides whether a row is a rewind target: the row's `promptId` must resolve back to that row alone, the rule `findDaemonRewindUserBlock` (the lookup the dialog already uses) applies. A row without an identity, or whose identity is shared, for example with an injected mid-turn row, does not resolve.
+One rule decides whether a row is a rewind target: the row's `promptId` must resolve back to that row alone, the rule `findDaemonRewindUserBlock` (the lookup the dialog already uses) applies. Only rows that are conversational turns count: injected rows (mid-turn messages, background notifications) are skipped, so a turn whose identity an injected row also carries still resolves, while the injected row itself does not. A row without an identity, or whose identity two turns share, does not resolve.
 
 The rule lives next to the other user-block helpers (`rewindableUserBlockIds` and `rewindPromptIdForMessage`). `rewindableUserBlockIds` builds the set of rewindable rows in one pass, once per transcript change, and the list checks each row against that set, so rendering does not re-scan the transcript per row. The same helpers resolve the turn on click and back the existing edit-and-resend and cancel-and-rewind paths, which keep their own "exactly one snapshot" checks. A test pins that the helpers agree with `findDaemonRewindUserBlock`.
 
@@ -71,7 +71,8 @@ Unit tests, colocated:
 - `MessageList.rewind.test.tsx`: the button opens the rewind for its own message; it is hidden while a reply is streaming and returns once idle; it is hidden on a user message that does not resolve to a rewind target, and in a frozen viewport.
 - `TranscriptViewport.test.tsx`: the frozen viewport withholds the rewind handler and restores it when returning live.
 - `userBlocks.rewind.test.ts`: a row resolves to its identity; a row without an identity, a row not in the transcript, rows sharing an identity, and an injected row sharing its owner's identity do not; the one-pass set agrees with `findDaemonRewindUserBlock` for every row of a mixed transcript.
-- `RewindDialog.test.tsx`: the given identity's turn is pre-selected and the rewind still waits for the button; an identity with no snapshot, or a duplicated one, selects nothing and shows the notice; picking a turn clears that notice but keeps a rewind failure; a pick survives a transcript update.
+- `RewindDialog.test.tsx`: opened without an identity, as from `/rewind`, it selects nothing and shows no notice; the given identity's turn is pre-selected and the rewind still waits for the button; an identity with no snapshot, or a duplicated one, selects nothing and shows the notice; picking a turn clears that notice but keeps a rewind failure; a pick survives a transcript update.
+- `i18n.test.ts`: the button label and the no-rewind-point toast are translated in all five catalogs, so a dropped translation does not silently fall back to English.
 - `AppRewindButton.test.tsx`: a row that stopped resolving before the click shows a toast and opens no dialog; `/rewind` after a closed button-opened dialog has no pre-selection.
 
 Each new test was checked to fail when the behavior it covers is removed: the render gate, the frozen-viewport gate and override, the streaming gate, the uniqueness rule, the click-time re-check, the `/rewind` reset, the availability and apply-once guards of the pre-selection, and the conditional notice reset.

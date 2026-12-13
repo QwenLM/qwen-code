@@ -158,7 +158,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Same merged tree at a26e5c3f13b, measured on this host's Node 26 build;
 // the earlier ledger rows pin CI build lanes where available, so the next
 // reference-build lane measurement is the portable figure for this head.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_089;
+// Rewind-to-here on user messages (#19980: two `rewind.*` keys in every
+// catalog plus the action-row button) adds 912 injected JS bytes: 2,197,636
+// against 2,198,548 on main 33e06ab7 without and with the change, both
+// rebuilt here on Node 22. Re-track by that difference, keeping the margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_001;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

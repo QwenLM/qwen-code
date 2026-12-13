@@ -76,9 +76,9 @@ import {
   countUserTurns,
   getLatestUserBlock,
   getLatestUserBlockId,
-  rewindableUserBlockIds,
   rewindPromptIdForMessage,
 } from './utils/userBlocks';
+import { useRewindToUserMessage } from './hooks/useRewindToUserMessage';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
 import {
   createRef,
@@ -11383,9 +11383,6 @@ export function App({
     { sessionId?: string; workspaceCwd?: string } | undefined
   >(undefined);
   const [showRewindDialog, setShowRewindDialog] = useState(false);
-  const [rewindTargetPromptId, setRewindTargetPromptId] = useState<
-    string | undefined
-  >(undefined);
   const [showThemeDialog, setShowThemeDialog] = useState(false);
   const [showToolsDialog, setShowToolsDialog] = useState(false);
   // The workspace the Git dialog reads. Set by whichever entry point opened
@@ -22009,30 +22006,17 @@ export function App({
     [sessionActions],
   );
 
-  const openRewindAtUserMessage = useCallback(
-    (messageId: string) => {
-      if (!requireActiveSessionForLocalCommand()) return;
-      const promptId = rewindPromptIdForMessage(
-        store.getSnapshot().blocks,
-        messageId,
-      );
-      if (!promptId) {
-        pushToast('error', t('rewind.targetUnavailable'));
-        return;
-      }
-      setRewindTargetPromptId(promptId);
-      setShowRewindDialog(true);
-    },
-    [pushToast, requireActiveSessionForLocalCommand, store, t],
-  );
-
-  const rewindableUserMessageIds = useMemo(
-    () => rewindableUserBlockIds(blocks),
-    [blocks],
-  );
-  const canRewindToUserMessage = useCallback(
-    (messageId: string) => rewindableUserMessageIds.has(messageId),
-    [rewindableUserMessageIds],
+  const {
+    targetPromptId: rewindTargetPromptId,
+    clearTarget: clearRewindTarget,
+    open: openRewindAtUserMessage,
+    canOpen: canRewindToUserMessage,
+  } = useRewindToUserMessage(
+    blocks,
+    requireActiveSessionForLocalCommand,
+    pushToast,
+    setShowRewindDialog,
+    t,
   );
 
   const rewindConversationOnly = useCallback(
@@ -23014,7 +22998,7 @@ export function App({
           }
           if (cmd === 'rewind') {
             if (!requireActiveSessionForLocalCommand()) return false;
-            setRewindTargetPromptId(undefined);
+            clearRewindTarget();
             setShowRewindDialog(true);
             return true;
           }
@@ -24116,6 +24100,7 @@ export function App({
       sendCommandAvailable,
       reconcileCatalogRename,
       requireActiveSessionForLocalCommand,
+      clearRewindTarget,
       selectedLanguage,
       setPendingModel,
       selectWelcomeModel,

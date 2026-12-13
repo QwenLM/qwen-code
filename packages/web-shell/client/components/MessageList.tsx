@@ -78,6 +78,7 @@ import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
 import { MessageTimestamp } from './MessageTimestamp';
+import { userEditTarget, userRewindHandler } from './userMessageActions';
 import {
   TurnOutputs,
   type TurnOutputFileChange,
@@ -6833,26 +6834,11 @@ export const MessageList = memo(
             displayItem.message.role === 'assistant' && !agentReply
               ? displayItem.message.branchRecordId
               : undefined;
-          const editableUserContent =
-            displayItem.message.role === 'user'
-              ? displayItem.message.content
-              : undefined;
-          // Only the newest user turn can be edited, and only while the
-          // transcript still holds the turn the rewind would target.
-          const userMessageEditTarget =
-            editableUserContent !== undefined &&
-            displayItem.message.id === editableUserTurn.lastId &&
-            !isResponding &&
-            !hasOlderHistory &&
-            !historyCapacityReached
-              ? {
-                  turnIndex:
-                    editableUserTurn.turnIndexById.get(
-                      displayItem.message.id,
-                    ) ?? 0,
-                  content: editableUserContent,
-                }
-              : undefined;
+          const userMessageEditTarget = userEditTarget(
+            displayItem.message,
+            editableUserTurn,
+            isResponding || hasOlderHistory || historyCapacityReached,
+          );
 
           return (
             <MessageItem
@@ -6884,15 +6870,12 @@ export const MessageList = memo(
                   : undefined
               }
               deleteMessageDisabled={deletion?.active}
-              onRewindToMessage={
-                !frozenViewport &&
-                displayItem.message.role === 'user' &&
-                !displayItem.message.agentMessage?.sentTo &&
-                !isResponding &&
-                canRewindToUserMessage?.(displayItem.message.id)
-                  ? onRewindToUserMessage
-                  : undefined
-              }
+              onRewindToMessage={userRewindHandler(
+                displayItem.message,
+                frozenViewport || isResponding,
+                canRewindToUserMessage,
+                onRewindToUserMessage,
+              )}
               pendingApproval={pendingApproval}
               onShowContextDetail={onShowContextDetail}
               onOpenMemoryFile={onOpenMemoryFile}
