@@ -139,9 +139,11 @@ describe('chat jump landing', () => {
     await draw({ callId: 'absent' });
     expect(container.textContent).toContain('No unique match');
     expect(container.querySelector('[data-selected="true"]')).toBeNull();
-    // The table must stay operable: a stale selection would keep it inert.
+    // The table must stay operable: a stale selection would keep the records
+    // wrapper inert. The grid never sets aria-disabled, so pin the real
+    // mechanism instead of an attribute that is always absent.
     const grid = container.querySelector('[data-testid="trajectory-rows"]')!;
-    expect(grid.getAttribute('aria-disabled')).not.toBe('true');
+    expect(grid.closest('[inert]')).toBeNull();
     expect(grid.querySelectorAll('[role="row"]').length).toBeGreaterThan(0);
   });
 });

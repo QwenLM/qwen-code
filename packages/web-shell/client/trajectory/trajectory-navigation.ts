@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { MessageListHandle } from '../components/MessageList';
+import { mergeCompactToolGroups } from '../components/messages/compactToolGroups';
 import type { DaemonMessage } from '../adapters/messageTypes';
 import {
   chatTarget,
@@ -85,8 +86,26 @@ export function useTrajectoryNavigation({
                   resolve(false);
                   return;
                 }
+                const reached =
+                  transcript()?.scrollToMessage(hit.id, hit.callId) === true;
+                if (reached || !row.thought) {
+                  resolve(reached);
+                  return;
+                }
+                // Production hands chatTarget the pre-fold list, so a folded
+                // thought resolves to its raw thinking id, which compact mode
+                // removes from the display items; retry the summary carrying
+                // it before reporting a failure.
+                const folded = mergeCompactToolGroups(messages(), null).find(
+                  (message) =>
+                    message.role === 'tool_group' &&
+                    message.thoughts?.some((thought) => thought.id === hit.id),
+                );
                 resolve(
-                  transcript()?.scrollToMessage(hit.id, hit.callId) === true,
+                  folded
+                    ? transcript()?.scrollToMessage(folded.id, hit.callId) ===
+                        true
+                    : false,
                 );
               });
             });

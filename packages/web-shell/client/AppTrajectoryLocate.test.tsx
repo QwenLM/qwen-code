@@ -14,6 +14,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { act } from 'react';
 import type { TrajectoryRow } from './trajectory/types';
+import { summaryRunId } from './components/summaryRunId';
 
 const TOOL_ROW = {
   key: 'tool:call-1',
@@ -31,15 +32,32 @@ const TOOL_ROW = {
   },
 } as unknown as TrajectoryRow;
 
-async function locate() {
-  testState.messages = [
+const THOUGHT_ROW = {
+  key: 'message:think-1',
+  kind: 'message',
+  thought: true,
+  depth: 0,
+  turnIndex: 1,
+  block: {
+    id: 'think-1',
+    kind: 'message',
+    thought: true,
+    sourceRecordIds: ['rec-t'],
+  },
+} as unknown as TrajectoryRow;
+
+async function locate(
+  messages: typeof testState.messages = [
     {
       id: 'tool-message',
       role: 'tool_group',
       sourceRecordIds: ['rec-1'],
       tools: [{ callId: 'call-1', toolName: 'read_file', status: 'completed' }],
     },
-  ];
+  ],
+  row: TrajectoryRow = TOOL_ROW,
+) {
+  testState.messages = messages;
   window.localStorage.setItem(
     'qwen-code-web-shell-right-panel-state',
     JSON.stringify({
@@ -65,7 +83,7 @@ async function locate() {
   messageListScrollToMessage.mockClear();
   let result: boolean | undefined;
   await act(async () => {
-    result = await navigation!.locate(TOOL_ROW);
+    result = await navigation!.locate(row);
   });
   return result;
 }
@@ -86,5 +104,39 @@ describe('trajectory locate reports the transcript answer', () => {
     // failure notice the reader needs.
     messageListScrollToMessage.mockReturnValue(false);
     expect(await locate()).toBe(false);
+  });
+
+  it('reaches a folded thought via its compact summary (production shape)', async () => {
+    // Production assigns the message ref before MessageList folds, and the
+    // raw thinking message carries records, so chatTarget returns the raw
+    // id; only the summary carrying the thought is a display item.
+    messageListScrollToMessage.mockImplementation(
+      (id: string) => id === summaryRunId('think-1'),
+    );
+    expect(
+      await locate(
+        [
+          {
+            id: 'think-1',
+            role: 'thinking',
+            content: 'plan',
+            sourceRecordIds: ['rec-t'],
+          },
+          {
+            id: 'tool-message',
+            role: 'tool_group',
+            sourceRecordIds: ['rec-1'],
+            tools: [
+              { callId: 'call-1', toolName: 'read_file', status: 'completed' },
+            ],
+          },
+        ],
+        THOUGHT_ROW,
+      ),
+    ).toBe(true);
+    expect(messageListScrollToMessage).toHaveBeenCalledWith(
+      summaryRunId('think-1'),
+      undefined,
+    );
   });
 });

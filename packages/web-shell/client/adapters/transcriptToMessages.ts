@@ -1586,6 +1586,15 @@ function attachDeletionIdentity(
       ...new Set(sources.flatMap((block) => block.sourceRecordIds ?? [])),
     ];
     if (records.length) message.sourceRecordIds = records;
+    if (message.role === 'tool_group') {
+      // Per-call records let a folded group's links narrow to the exact
+      // occurrence; the group-level union alone cannot disambiguate repeats.
+      for (const tool of message.tools) {
+        const block = byId.get(tool.sourceBlockIds?.[0] ?? tool.callId);
+        if (block?.sourceRecordIds?.length)
+          tool.sourceRecordIds = block.sourceRecordIds;
+      }
+    }
     for (const block of sources) {
       const meta = 'meta' in block ? getRecord(block.meta) : undefined;
       const local =

@@ -928,6 +928,9 @@ export function TrajectoryPanel({
    * click has to hand focus back to it: the rows themselves are not focusable,
    * and leaving focus on the document would strand the arrow keys.
    */
+  const detailOpen = inspectorOpen || !!selectedExecution;
+  const detailPresentation = wide ? 'side' : 'drill-in';
+  const recordsInert = detailOpen && detailPresentation === 'drill-in';
   const selectRow = useCallback(
     (key: string, focus = true) => {
       pauseFollowing();
@@ -936,12 +939,15 @@ export function TrajectoryPanel({
       if (inspectorOpen && trajectory && loadPage) {
         setInspectorSelection({ of: trajectory, loader: loadPage, key });
       }
-      // In drill-in the grid is replaced by the inspector, so scrollRef is
-      // unmounted; fall back to the panel so focus never strands on body.
+      // In drill-in the grid stays mounted but inert beneath the inspector,
+      // and focus() on an inert subtree is ignored; hand focus to the panel
+      // instead so it never strands on body.
       if (focus)
-        (scrollRef.current ?? panelRef.current)?.focus({ preventScroll: true });
+        (recordsInert ? panelRef.current : scrollRef.current)?.focus({
+          preventScroll: true,
+        });
     },
-    [inspectorOpen, trajectory, loadPage, pauseFollowing],
+    [inspectorOpen, trajectory, loadPage, pauseFollowing, recordsInert],
   );
 
   const openInspector = useCallback(
@@ -974,9 +980,6 @@ export function TrajectoryPanel({
   // so focus can only go back once they are live again.
   const recordsRef = useRef<HTMLDivElement>(null);
   const pendingRecordsFocusRef = useRef<(() => void) | undefined>(undefined);
-  const detailOpen = inspectorOpen || !!selectedExecution;
-  const detailPresentation = wide ? 'side' : 'drill-in';
-  const recordsInert = detailOpen && detailPresentation === 'drill-in';
   useLayoutEffect(() => {
     // An attribute rather than the prop: React 18 does not know `inert`.
     recordsRef.current?.toggleAttribute('inert', recordsInert);

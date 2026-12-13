@@ -137,7 +137,10 @@ it('does not present unreported input or output as zero', async () => {
       },
     },
   });
-  expect(byTestId('trajectory-metrics')?.textContent).not.toContain('0 → 0');
+  // With neither side reported the stat must disappear entirely; asserting
+  // on '0 → 0' would stay green even if the guard were deleted (it renders
+  // '— → —'), so pin the absence of the arrow instead.
+  expect(byTestId('trajectory-metrics')?.textContent).not.toContain('→');
 });
 
 it('shows failures as a toggle for the failed filter', async () => {

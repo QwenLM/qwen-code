@@ -92,9 +92,36 @@ describe('repeated call ids across windows', () => {
     expect(trajectoryTarget(rows, { callId: 'call_1' })).toBeUndefined();
   });
 
+  it('narrows a folded repeated call id to the clicked tool occurrence', () => {
+    const g1 = toolMessage('g-1', 'call_1', ['rec-a']);
+    const g2 = toolMessage('g-2', 'call_1', ['rec-b']);
+    g1.tools[0]!.sourceRecordIds = ['rec-a'];
+    g2.tools[0]!.sourceRecordIds = ['rec-b'];
+    const merged = mergeCompactToolGroups([g1, g2], null);
+    const rows = [
+      toolRow('occ-a', 'call_1', ['rec-a']),
+      toolRow('occ-b', 'call_1', ['rec-b']),
+    ];
+    expect(
+      trajectoryTarget(rows, {
+        callId: 'call_1',
+        records: merged[0]!.tools[0]!.sourceRecordIds,
+      }),
+    ).toBe('occ-a');
+    expect(
+      trajectoryTarget(rows, {
+        callId: 'call_1',
+        records: merged[0]!.tools[1]!.sourceRecordIds,
+      }),
+    ).toBe('occ-b');
+  });
+
   it('resolves a repeated call id folded into one compact group to that group', () => {
     const merged = mergeCompactToolGroups(
-      [toolMessage('g-1', 'call_1', ['rec-a']), toolMessage('g-2', 'call_1', ['rec-b'])],
+      [
+        toolMessage('g-1', 'call_1', ['rec-a']),
+        toolMessage('g-2', 'call_1', ['rec-b']),
+      ],
       null,
     );
     expect(merged).toHaveLength(1);

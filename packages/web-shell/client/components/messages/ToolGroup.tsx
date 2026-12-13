@@ -1784,7 +1784,10 @@ export const ToolLine = memo(function ToolLine({
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
       {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
         <TrajectoryLink
-          target={{ callId: tool.callId, records: sourceRecordIds }}
+          target={{
+            callId: tool.callId,
+            records: tool.sourceRecordIds ?? sourceRecordIds,
+          }}
           className={styles.trajectoryLink}
         />
       )}
@@ -2361,7 +2364,10 @@ export const ToolGroup = memo(function ToolGroup({
       <div className={isLocateFlashing ? flashStyles.flash : undefined}>
         {singleTool && !compactToolLines && !documentMode && (
           <TrajectoryLink
-            target={{ callId: singleTool.callId, records: sourceRecordIds }}
+            target={{
+              callId: singleTool.callId,
+              records: singleTool.sourceRecordIds ?? sourceRecordIds,
+            }}
             className={styles.trajectoryLink}
           />
         )}
