@@ -5,11 +5,12 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { constants as fsConstants, lstatSync, promises as fsp } from 'node:fs';
+import { constants as fsConstants, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import {
-  glob as globAsync,
+  Glob,
   Ignore as GlobIgnore,
+  type GlobOptions as RawGlobOptions,
   type IgnoreLike,
   type Path as GlobPath,
 } from 'glob';
@@ -81,9 +82,44 @@ import { PathMutexRegistry } from './path-mutex-registry.js';
 const GLOB_RESOLVE_CONCURRENCY = 32;
 const BUILTIN_GLOB_IGNORES = ['**/node_modules/**', '**/.git/**'];
 
+async function preverifyGlobFixedPrefixAncestors(
+  rootCwd: string,
+  patterns: Glob<RawGlobOptions>['patterns'],
+  cache: Map<string, boolean>,
+): Promise<void> {
+  for (const pat of patterns) {
+    if (pat.isAbsolute() || pat.isUNC() || pat.isDrive()) continue;
+    let curDir = rootCwd;
+    let cursor: Glob<RawGlobOptions>['patterns'][number] | null = pat;
+    while (cursor !== null && cursor.isString()) {
+      const segment = cursor.pattern() as string;
+      cursor = cursor.rest();
+      // The final literal segment of a pattern can match a file or directory
+      // directly, but never acts as an ancestor of a deeper walked entry.
+      if (cursor === null) break;
+      if (segment === '' || segment === '.') continue;
+      if (segment === '..') break;
+      curDir = path.join(curDir, segment);
+      const cached = cache.get(curDir);
+      if (cached === false) break;
+      if (cached === true) continue;
+      let physical = false;
+      try {
+        const st = await fsp.lstat(curDir);
+        physical = !st.isSymbolicLink() && st.isDirectory();
+      } catch {
+        physical = false;
+      }
+      cache.set(curDir, physical);
+      if (!physical) break;
+    }
+  }
+}
+
 function buildGlobWalkIgnore(
   searchRoot: { cwd: string; workspace: WorkspaceRoot },
   includeIgnored: boolean,
+  physicalAncestorCache: ReadonlyMap<string, boolean>,
 ): IgnoreLike {
   // Reuse glob's own Ignore matcher for the built-in exclusions so fixed-prefix
   // patterns (`node_modules/demo/*.js`) and platform case-insensitivity on
@@ -102,27 +138,16 @@ function buildGlobWalkIgnore(
 
   // Fixed directory prefixes in a glob pattern (e.g. `alias/*.ts`) are jumped
   // to without calling `readdir` on the parent, so `path-scurry` marks those
-  // ancestor `Path` nodes as unknown (`isUnknown() === true`). Cache a single
-  // `lstatSync` per unverified ancestor directory so symlinked prefixes such as
-  // `alias -> src` are never walk-pruned under alias-path rules (`/alias/*.ts`),
-  // while physical fixed prefixes (`packages/core/**/*.ts`) still prune ignored
-  // subtrees (`packages/core/dist/`).
-  const physicalAncestorCache = new Map<string, boolean>();
+  // ancestor `Path` nodes as unknown (`isUnknown() === true`). Consult the
+  // asynchronously pre-verified `physicalAncestorCache` (populated via
+  // `fsp.lstat` before `walk()`) so symlinked prefixes such as `alias -> src`
+  // are never walk-pruned under alias-path rules (`/alias/*.ts`), while
+  // physical fixed prefixes (`packages/core/**/*.ts`) still prune ignored
+  // subtrees (`packages/core/dist/`) without blocking the event loop.
   const isVerifiedPhysicalDir = (dir: GlobPath): boolean => {
     if (dir.isSymbolicLink()) return false;
     if (dir.isDirectory()) return true;
-    const full = dir.fullpath();
-    const cached = physicalAncestorCache.get(full);
-    if (cached !== undefined) return cached;
-    let physical = false;
-    try {
-      const st = lstatSync(full);
-      physical = !st.isSymbolicLink() && st.isDirectory();
-    } catch {
-      physical = false;
-    }
-    physicalAncestorCache.set(full, physical);
-    return physical;
+    return physicalAncestorCache.get(dir.fullpath()) === true;
   };
 
   const hasVerifiedPhysicalAncestors = (p: GlobPath): boolean => {
@@ -1203,16 +1228,27 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
             err.code = 'ENOTDIR';
             throw err;
           }
-          matches = await globAsync(pattern, {
+          const includeIgnored = opts.includeIgnored === true;
+          const physicalAncestorCache = new Map<string, boolean>();
+          const globRunner = new Glob(pattern, {
             cwd: searchRoot.cwd,
             nodir: false,
             absolute: true,
             dot: true,
             ignore: buildGlobWalkIgnore(
               searchRoot,
-              opts.includeIgnored === true,
+              includeIgnored,
+              physicalAncestorCache,
             ),
           });
+          if (!includeIgnored) {
+            await preverifyGlobFixedPrefixAncestors(
+              globRunner.scurry.cwd.fullpath(),
+              globRunner.patterns,
+              physicalAncestorCache,
+            );
+          }
+          matches = await globRunner.walk();
         } catch (err) {
           globErrors.push(err);
           this.deps.audit.recordDenied(this.deps.ctx, {

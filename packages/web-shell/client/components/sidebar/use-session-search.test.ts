@@ -125,6 +125,37 @@ describe('useSessionSearch', () => {
     },
   );
 
+  it('requests creation order for both workspace and standalone search pages', async () => {
+    const createdAt = '2026-08-17';
+    listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        { ...session('old'), createdAt: '2026-08-16', updatedAt: '2026-08-18' },
+        { ...session('b'), createdAt },
+        { ...session('a'), createdAt },
+      ],
+    });
+    await render({
+      workspaces: [{ cwd: '/a' }],
+      sortBy: 'createdAt',
+      includeStandalone: true,
+    });
+    await advance();
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
+      '/a',
+      expect.objectContaining({ sortBy: 'createdAt' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(listStandaloneSessionsPage).toHaveBeenCalledWith(
+      expect.objectContaining({ sortBy: 'createdAt' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
+      'a',
+      'b',
+      'old',
+    ]);
+  });
+
   it('requests recency ordering for capable servers and keeps late output below newer turns', async () => {
     const older = {
       ...session('older'),
@@ -137,7 +168,7 @@ describe('useSessionSearch', () => {
       updatedAt: '2026-08-17T00:00:02Z',
     };
     listWorkspaceSessionsPage.mockResolvedValue({ sessions: [newer, older] });
-    await render({ workspaces: [{ cwd: '/a' }], recencySortSupported: true });
+    await render({ workspaces: [{ cwd: '/a' }], sortBy: 'recencyAt' });
     await advance();
     expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
       '/a',

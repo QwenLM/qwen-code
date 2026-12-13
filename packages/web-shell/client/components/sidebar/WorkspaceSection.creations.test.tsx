@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
+import type { SidebarCreations } from './PendingSessions';
+
+const { workspaceGit } = vi.hoisted(() => ({ workspaceGit: vi.fn() }));
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/web-shell/daemon-react-sdk')
+    >();
+  return {
+    ...actual,
+    useWorkspace: () => ({
+      client: { workspaceByCwd: () => ({ workspaceGit }) },
+      capabilities: { features: [] },
+    }),
+  };
+});
+
+const { I18nProvider } = await import('../../i18n');
+const { WorkspaceSection } = await import('./WorkspaceSection');
+
+let root: Root;
+let container: HTMLDivElement;
+
+function makeClient(list: ReturnType<typeof vi.fn>): DaemonClient {
+  return {
+    workspaceByCwd: vi.fn(() => ({
+      workspaceGit,
+      listWorkspaceSessionsPage: list,
+      listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+    })),
+  } as unknown as DaemonClient;
+}
+
+function makeCreations(
+  client: DaemonClient,
+  cwd: string,
+  session?: DaemonSessionSummary,
+): SidebarCreations {
+  return {
+    rows: [
+      {
+        key: 1,
+        client,
+        workspaceCwd: cwd,
+        sourceType: 'default',
+        displayName: 'Optimistic row',
+        ...(session ? { session } : {}),
+      },
+    ],
+    remove: vi.fn(),
+  };
+}
+
+function renderSection(
+  cwd: string,
+  client: DaemonClient,
+  creations: SidebarCreations,
+): void {
+  const workspace: DaemonWorkspaceCapability = {
+    id: cwd,
+    cwd,
+    primary: true,
+    trusted: true,
+    removable: false,
+  };
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <WorkspaceSection
+          workspace={workspace}
+          client={client}
+          reloadToken={0}
+          expanded
+          untrustedLabel="Untrusted"
+          readOnlyLabel="Read-only"
+          trustToOpenLabel="Trust to open"
+          noSessionsLabel="No sessions"
+          loadErrorLabel="Load failed"
+          organizationEnabled={false}
+          sessionCatalogRequestsEnabled
+          ungroupedLabel="Ungrouped"
+          creations={creations}
+          renderSession={(session: DaemonSessionSummary) => (
+            <div key={session.sessionId}>{session.displayName}</div>
+          )}
+        />
+      </I18nProvider>,
+    );
+  });
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+describe('WorkspaceSection optimistic creations', () => {
+  it('keeps an allocated creation row visible when the catalog load fails', async () => {
+    const cwd = '/tmp/creations-error';
+    const client = makeClient(vi.fn().mockRejectedValue(new Error('boom')));
+    const session: DaemonSessionSummary = {
+      sessionId: 'opt-1',
+      workspaceCwd: cwd,
+      displayName: 'Optimistic row',
+      createdAt: new Date().toISOString(),
+    };
+    renderSection(cwd, client, makeCreations(client, cwd, session));
+    await flush();
+    await flush();
+
+    expect(container.textContent).toContain('Load failed');
+    expect(container.textContent).toContain('Optimistic row');
+  });
+
+  it('shows a creating placeholder without the empty label before allocation', async () => {
+    const cwd = '/tmp/creations-pending';
+    const client = makeClient(vi.fn().mockResolvedValue({ sessions: [] }));
+    renderSection(cwd, client, makeCreations(client, cwd));
+    await flush();
+
+    expect(container.textContent).toContain('Optimistic row');
+    expect(container.textContent).not.toContain('No sessions');
+    expect(
+      container.querySelector('[role="status"][aria-disabled="true"]'),
+    ).not.toBeNull();
+  });
+});

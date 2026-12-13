@@ -7,6 +7,7 @@
 import { t } from './i18n/index.js';
 import { isWrappedSystemReminderPart } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { getLastApiPromptCancellation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import { UnauthorizedError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import {
   runAgentLoop,
@@ -187,6 +188,7 @@ function suppressedOutputBody(structuredCaptured: boolean): string {
 import { normalizePartList } from './utils/normalize-part-list.js';
 import {
   extractPartsFromUserMessage,
+  fireStopFailure,
   buildSystemMessage,
   createToolProgressHandler,
   createAgentToolProgressHandler,
@@ -2308,6 +2310,7 @@ export async function runNonInteractive(
                   config.getContentGeneratorConfig()?.authType,
                   outputFormat === OutputFormat.TEXT ? t : undefined,
                 );
+                fireStopFailure(config, event.value.error);
                 if (outputFormat === OutputFormat.TEXT) {
                   process.stderr.write(`${errorText}\n`);
                 }
@@ -2414,7 +2417,16 @@ export async function runNonInteractive(
               suppressedOutputBody(structuredSubmission !== undefined),
             endsOnTerminateTurn: scope.endsOnTerminateTurn,
           },
-        }).then(ended);
+        }).then(ended, (error: unknown) => {
+          // Turn.run rethrows authentication failures instead of emitting Error.
+          if (
+            error instanceof UnauthorizedError &&
+            !abortController.signal.aborted
+          ) {
+            fireStopFailure(config, error);
+          }
+          throw error;
+        });
       };
 
       let currentPromptId = prompt_id;

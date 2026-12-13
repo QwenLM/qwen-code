@@ -39,6 +39,7 @@ import {
   channelEventsQuerySuffix,
   daemonStatusQuerySuffix,
   sessionListPageSuffix,
+  sessionSortCapability,
   sessionTasksSuffix,
   transcriptPageSuffix,
   turnIndexPageSuffix,
@@ -1545,6 +1546,7 @@ export class DaemonClient {
     if (
       capability === 'session_source_metadata' ||
       capability === 'session_last_user_prompt_sort' ||
+      capability === 'session_created_at_sort' ||
       capability === 'session_recency_sort'
     ) {
       const cache = this.capabilitiesCache;
@@ -3405,11 +3407,7 @@ export class DaemonClient {
     opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonStandaloneSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability(
-        options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
-      );
+      await this.requireCapability(sessionSortCapability(options.sortBy));
     const query = new URLSearchParams();
     if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
     if (options.cursor !== undefined) query.set('cursor', options.cursor);
@@ -3713,7 +3711,7 @@ export class DaemonClient {
   async listWorkspaceSessions(
     workspaceCwd: string,
     options?: {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+      sortBy?: DaemonSessionListPageOptions['sortBy'];
       pageSize?: number;
       archiveState?: DaemonSessionArchiveState;
       parentSessionId?: string;
@@ -3731,11 +3729,7 @@ export class DaemonClient {
     opts: { signal?: AbortSignal } = {},
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability(
-        options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
-      );
+      await this.requireCapability(sessionSortCapability(options.sortBy));
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
@@ -3770,9 +3764,7 @@ export class DaemonClient {
   ): Promise<DaemonSessionCatalogResult> {
     if (request.options?.sortBy !== undefined)
       await this.requireCapability(
-        request.options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
+        sessionSortCapability(request.options.sortBy),
       );
     const { pageSize, ...options } = request.options ?? {};
     return await this.jsonRequest<DaemonSessionCatalogResult>(
@@ -10069,9 +10061,7 @@ export class WorkspaceDaemonClient {
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
       await this.client.requireCapability(
-        options.sortBy === 'recencyAt'
-          ? 'session_recency_sort'
-          : 'session_last_user_prompt_sort',
+        sessionSortCapability(options.sortBy),
       );
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.client.requireCapability('session_source_metadata');

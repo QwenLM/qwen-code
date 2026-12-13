@@ -9,7 +9,7 @@ import { constants as fsConstants } from 'node:fs';
 import { execSync, spawn } from 'node:child_process';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { wrapForMultiplexer } from '../../utils/osc.js';
 import { fileUriToLocalPath, isFileUri } from './file-uri.js';
 

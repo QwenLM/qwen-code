@@ -14,7 +14,7 @@ import type {
   PermissionResolvedEvent,
   ToolCallEvent,
 } from '@qwen-code/channel-base';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { loadSettings, type LoadedSettings } from '../../config/settings.js';
 import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
 import { getPlugin, registerPlugin } from './channel-registry.js';
