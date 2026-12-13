@@ -129,6 +129,39 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
+  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width', async ({
+    page,
+  }, testInfo) => {
+    const symbols = ['✓', '⚠', '☺', '⛹'];
+    await openFixture(page, testInfo, {
+      markdown: `## Fullscreen table acceptance\n\n| A | B | C | D |\n| --- | --- | --- | --- |\n| ${symbols.map((s) => s.repeat(12)).join(' | ')} |`,
+    });
+    for (const [index, label] of ['A', 'B', 'C', 'D'].entries()) {
+      const cell = page.locator(`td[data-column-index="${index}"]`).first();
+      const rendered = await cell.evaluate((td) => {
+        const span = document.createElement('span');
+        span.style.cssText = 'position:absolute;white-space:nowrap';
+        span.textContent = td.textContent;
+        td.appendChild(span);
+        const width = span.getBoundingClientRect().width;
+        span.remove();
+        return width;
+      });
+      expect(rendered).toBeGreaterThan(0);
+      await page
+        .getByRole('separator', { name: `Resize ${label}`, exact: true })
+        .dblclick();
+      const fitted = await page
+        .locator('col')
+        .nth(index + 1)
+        .evaluate((col) => parseFloat(col.style.width));
+      expect(
+        Math.abs(fitted - (rendered + 24)),
+        symbols[index],
+      ).toBeLessThanOrEqual(2);
+    }
+  });
+
   test('resizes a flexible column wider than the manual cap without snapping back', async ({
     page,
   }, testInfo) => {

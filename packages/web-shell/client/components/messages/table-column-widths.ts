@@ -100,7 +100,10 @@ function getGraphemeSegmenter(): Intl.Segmenter | undefined {
  * Estimates the single-line rendered pixel width of text at the table font size.
  * Multi-line strings return the width of their widest individual line.
  */
-export function estimateTextWidthPx(text: string): number {
+export function estimateTextWidthPx(
+  text: string,
+  measureSymbol?: (symbol: string) => number,
+): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
   let maxLineWidth = 0;
@@ -124,6 +127,12 @@ export function estimateTextWidthPx(text: string): number {
         segment.endsWith('\u20e3')
       ) {
         width += TABLE_FONT_SIZE_PX * 1.06;
+      } else if (
+        measureSymbol &&
+        codePoint > 127 &&
+        /^\p{Symbol}/u.test(segment)
+      ) {
+        width += measureSymbol(segment) || TABLE_FONT_SIZE_PX * 0.56;
       } else if (NARROW_ASCII_RE.test(segment)) {
         width += TABLE_FONT_SIZE_PX * 0.42;
       } else if (WIDE_ASCII_RE.test(segment)) {
@@ -158,15 +167,38 @@ function nearestRankPercentile(
 export function computeAdaptiveColumnMetrics(
   columns: readonly AdaptiveTableColumnInput[],
   density: AdaptiveTableDensity,
+  shell?: HTMLElement | null,
 ): AdaptiveColumnMetric[] {
   const profile = DENSITY_PROFILES[density];
+  // Only settled tables with text-presentation symbols need font metrics.
+  const widths = new Map<string, number>();
+  let context: CanvasRenderingContext2D | null | undefined;
+  const measureSymbol = (symbol: string) => {
+    if (
+      context === undefined &&
+      shell &&
+      typeof CanvasRenderingContext2D !== 'undefined'
+    ) {
+      context = shell.ownerDocument.createElement('canvas').getContext('2d');
+      if (context) {
+        context.font = `${TABLE_FONT_SIZE_PX}px ${getComputedStyle(shell).fontFamily}`;
+      }
+    }
+    if (!context) return 0;
+    const cached = widths.get(symbol);
+    if (cached !== undefined) return cached;
+    const width = context.measureText(symbol).width;
+    widths.set(symbol, width);
+    return width;
+  };
   return columns.map((column) => {
     const headerTarget =
-      estimateTextWidthPx(column.headerText) + profile.headerChromePx;
+      estimateTextWidthPx(column.headerText, measureSymbol) +
+      profile.headerChromePx;
 
     const nonEmptyWidths: number[] = [];
     for (const cellText of column.cellTexts) {
-      const estimated = estimateTextWidthPx(cellText);
+      const estimated = estimateTextWidthPx(cellText, measureSymbol);
       if (estimated > 0) nonEmptyWidths.push(estimated);
     }
     nonEmptyWidths.sort((left, right) => left - right);

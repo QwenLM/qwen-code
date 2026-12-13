@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildAdaptiveFlexibleWidths,
@@ -47,6 +48,38 @@ describe('estimateTextWidthPx', () => {
       'short\na much wider second line\nend',
     );
     expect(multiline).toBe(estimateTextWidthPx('a much wider second line'));
+  });
+
+  it('measures text symbols once across header and body without changing emoji or ordinary text', () => {
+    vi.stubGlobal('CanvasRenderingContext2D', class {});
+    const measureText = vi.fn(() => ({ width: 12.25 }));
+    const context = { font: '', measureText };
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    const shell = document.createElement('div');
+    shell.style.fontFamily = 'serif';
+    try {
+      computeAdaptiveColumnMetrics(
+        [{ headerText: 'ABC', cellTexts: ['中文 ⚠️ ❤️‍🔥 1️⃣'] }],
+        'standard',
+        shell,
+      );
+      expect(getContext).not.toHaveBeenCalled();
+      const columns = [{ headerText: '✓', cellTexts: ['✓'.repeat(12)] }];
+      const [metric] = computeAdaptiveColumnMetrics(columns, 'standard', shell);
+      expect(context.font).toBe('14px serif');
+      expect(measureText).toHaveBeenCalledExactlyOnceWith('✓');
+      expect(metric?.headerFloor).toBe(101);
+      expect(metric?.autoFitWidth).toBe(171);
+      getContext.mockReturnValue(null);
+      expect(computeAdaptiveColumnMetrics(columns, 'standard', shell)).toEqual(
+        computeAdaptiveColumnMetrics(columns, 'standard'),
+      );
+    } finally {
+      getContext.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('measures complex lines without Intl.Segmenter', async () => {

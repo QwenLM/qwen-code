@@ -2890,8 +2890,9 @@ export function EnhancedTable({
           ),
         })),
         density,
+        shell,
       ),
-    [density, table.headers, table.rows],
+    [density, shell, table.headers, table.rows],
   );
   const adaptiveFlexibleWidths = useMemo(
     () =>
