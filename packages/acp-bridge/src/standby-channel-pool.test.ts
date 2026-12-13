@@ -1117,4 +1117,58 @@ describe('StandbyChannelPool & createSpawnChannelFactory integration', () => {
     await waitForCondition(() => !isPidAlive(pid));
     expect(registry.committedProcessCount).toBe(0);
   });
+
+  it('reaps a still-booting standby before ProcessRegistry.shutdown runs and waits across concurrent shutdown calls', async () => {
+    const fixture = makeFixture();
+    // Script that never installs a SIGTERM handler and never emits ready,
+    // mimicking a replacement standby child hit during top-level ESM evaluation.
+    const bootingScript = path.join(
+      path.dirname(fixture.workerScript),
+      'slow-boot-worker.mjs',
+    );
+    fs.writeFileSync(bootingScript, 'setInterval(() => {}, 1000);\n', 'utf8');
+    const registry = new ProcessRegistry();
+    registries.push(registry);
+    const onDispose = vi.fn();
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      QWEN_CLI_ENTRY: bootingScript,
+    };
+    const pool = new StandbyChannelPool({
+      processRegistry: registry,
+      initialWarmupDelayMs: 5,
+      readyTimeoutMs: 10_000,
+      onDispose,
+      resolveLaunchSpec: () => {
+        const launch = prepareAcpChildLaunch({ sourceEnv: baseEnv });
+        return {
+          execPath: process.execPath,
+          cliEntry: launch.cliEntry,
+          nodeArgs: launch.nodeArgs,
+          cliArgs: launch.cliArgs,
+          childEnv: launch.childEnv,
+          standbyCwd: fixture.standbyCwd,
+        };
+      },
+    });
+    pools.push(pool);
+    pool.scheduleInitialWarmup();
+    await waitForCondition(() => pool.snapshot().state === 'warming');
+    const pid = pool.snapshot().pid!;
+    expect(registry.committedProcessCount).toBe(1);
+
+    // A second concurrent shutdown caller must await the same in-flight
+    // shutdown rather than returning immediately while the child is still live.
+    const firstShutdown = pool.shutdown();
+    const secondShutdown = pool.shutdown();
+    await secondShutdown;
+    expect(registry.committedProcessCount).toBe(0);
+    await firstShutdown;
+    expect(isPidAlive(pid)).toBe(false);
+    expect(onDispose).toHaveBeenCalledTimes(1);
+
+    // Registry shutdown afterwards must see zero remaining standby children
+    // and resolve cleanly without an unclean-SIGTERM AggregateError.
+    await expect(registry.shutdown()).resolves.toBeUndefined();
+  });
 });

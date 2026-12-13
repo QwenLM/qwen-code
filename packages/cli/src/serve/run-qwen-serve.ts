@@ -10847,16 +10847,16 @@ async function runQwenServeImpl(
             let processRegistryShutdown: Promise<Error | undefined> | undefined;
             const startProcessRegistryShutdown = () => {
               if (!managedStandbyPool && !managedProcessRegistry) return;
-              processRegistryShutdown ??= Promise.allSettled([
-                managedStandbyPool?.shutdown(),
-                managedProcessRegistry?.shutdown(),
-              ]).then(([, registryResult]) =>
-                registryResult.status === 'rejected'
-                  ? registryResult.reason instanceof Error
-                    ? registryResult.reason
-                    : new Error(String(registryResult.reason))
-                  : undefined,
-              );
+              processRegistryShutdown ??= (async () => {
+                // Reap any booting standby before registry shutdown so its signal death cannot fail daemon stop.
+                await managedStandbyPool?.shutdown().catch(() => {});
+                try {
+                  await managedProcessRegistry?.shutdown();
+                  return undefined;
+                } catch (err) {
+                  return err instanceof Error ? err : new Error(String(err));
+                }
+              })();
             };
             startProcessRegistryShutdown();
             clearRuntimeStartAfterHealthTimer();

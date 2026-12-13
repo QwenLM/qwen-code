@@ -396,8 +396,13 @@ class StandbyBindRejectedError extends Error {
 export class StandbyChannelPool {
   private slot: StandbySlot | undefined;
   private readonly claimingSlots = new Set<StandbySlot>();
+  private readonly inFlightTerminations = new Map<
+    TrackedChildProcess,
+    Promise<void>
+  >();
   private warmupTimer: NodeJS.Timeout | undefined;
   private evictInFlight: Promise<void> | undefined;
+  private shutdownPromise: Promise<void> | undefined;
   private disposed = false;
   private consecutiveFailures = 0;
   private claimsSucceeded = 0;
@@ -636,11 +641,8 @@ export class StandbyChannelPool {
     return true;
   }
 
-  async shutdown(): Promise<void> {
-    if (this.disposed) {
-      if (this.evictInFlight) await this.evictInFlight;
-      return;
-    }
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise;
     this.disposed = true;
     this.clearWarmupTimer();
 
@@ -654,20 +656,29 @@ export class StandbyChannelPool {
     }
     this.claimingSlots.clear();
 
-    await Promise.allSettled([
-      ...(this.evictInFlight ? [this.evictInFlight] : []),
-      ...slotsToTerminate.map((slot) => {
-        this.clearSlotTimers(slot);
-        slot.cancelReadyWait?.();
-        return this.terminateSlotSilently(slot);
-      }),
-    ]);
+    this.shutdownPromise = (async () => {
+      await Promise.allSettled([
+        ...(this.evictInFlight ? [this.evictInFlight] : []),
+        ...slotsToTerminate.map((slot) => {
+          this.clearSlotTimers(slot);
+          slot.cancelReadyWait?.();
+          return this.terminateSlotSilently(slot);
+        }),
+      ]);
+      // Drain any fire-and-forget teardown started right as shutdown began so
+      // no standby child remains registered when ProcessRegistry.shutdown runs.
+      while (this.inFlightTerminations.size > 0) {
+        await Promise.allSettled([...this.inFlightTerminations.values()]);
+      }
 
-    try {
-      this.options.onDispose?.();
-    } catch {
-      // Best-effort cleanup of neutral standby cwd.
-    }
+      try {
+        this.options.onDispose?.();
+      } catch {
+        // Best-effort cleanup of neutral standby cwd.
+      }
+    })();
+
+    return this.shutdownPromise;
   }
 
   killAllSync(): void {
@@ -687,6 +698,13 @@ export class StandbyChannelPool {
       slot.cancelReadyWait?.();
       try {
         slot.trackedChild.killSync();
+      } catch {
+        // Best-effort synchronous teardown.
+      }
+    }
+    for (const trackedChild of this.inFlightTerminations.keys()) {
+      try {
+        trackedChild.killSync();
       } catch {
         // Best-effort synchronous teardown.
       }
@@ -974,22 +992,32 @@ export class StandbyChannelPool {
     await this.terminateTrackedSilently(slot.trackedChild);
   }
 
-  private async terminateTrackedSilently(
+  private terminateTrackedSilently(
     trackedChild: TrackedChildProcess,
   ): Promise<void> {
-    try {
-      await trackedChild.terminate();
-    } catch {
+    const existing = this.inFlightTerminations.get(trackedChild);
+    if (existing) return existing;
+    const task = (async () => {
       try {
-        trackedChild.killSync();
-      } catch {
-        // Ignore teardown race.
+        try {
+          await trackedChild.terminate();
+        } catch {
+          try {
+            trackedChild.killSync();
+          } catch {
+            // Ignore teardown race.
+          }
+        }
+        try {
+          await trackedChild.registryReleased;
+        } catch {
+          // Ignore teardown race.
+        }
+      } finally {
+        this.inFlightTerminations.delete(trackedChild);
       }
-    }
-    try {
-      await trackedChild.registryReleased;
-    } catch {
-      // Ignore teardown race.
-    }
+    })();
+    this.inFlightTerminations.set(trackedChild, task);
+    return task;
   }
 }
