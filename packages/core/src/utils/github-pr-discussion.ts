@@ -316,9 +316,11 @@ interface LeadingHeaderScan {
 
 /**
  * Parses only contiguous HTML comments starting from line 1 of the comment
- * (whitespace/blank lines between leading comments are allowed). Any non-comment
- * content ends the header immediately, so body text and fenced code blocks
- * cannot forge machine markers.
+ * (blank lines between leading comments are allowed). Any non-comment content
+ * ends the header immediately, so body text and fenced code blocks cannot
+ * forge machine markers. A comment opening indented by four or more spaces (or
+ * a tab) is an indented code block in Markdown, not an HTML block, so it is
+ * rejected too; up to three leading spaces stay valid per CommonMark.
  */
 export function scanLeadingHtmlCommentHeader(body: string): LeadingHeaderScan {
   const normalized = normalizeNewlines(body);
@@ -327,16 +329,36 @@ export function scanLeadingHtmlCommentHeader(body: string): LeadingHeaderScan {
   const len = normalized.length;
 
   while (pos < len) {
-    while (
-      pos < len &&
-      (normalized[pos] === ' ' ||
-        normalized[pos] === '\t' ||
-        normalized[pos] === '\n')
-    ) {
-      pos += 1;
-    }
-    if (!normalized.startsWith('<!--', pos)) {
-      break;
+    const atLineStart = pos === 0 || normalized[pos - 1] === '\n';
+    if (atLineStart) {
+      const lineEnd = normalized.indexOf('\n', pos);
+      const line = normalized.slice(pos, lineEnd === -1 ? len : lineEnd);
+      if (line.trim() === '') {
+        pos = lineEnd === -1 ? len : lineEnd + 1;
+        continue;
+      }
+      const indent = /^ */.exec(line)![0].length;
+      if (indent > 3 || line[indent] === '\t') {
+        break;
+      }
+      if (!normalized.startsWith('<!--', pos + indent)) {
+        break;
+      }
+      pos += indent;
+    } else {
+      while (
+        pos < len &&
+        (normalized[pos] === ' ' || normalized[pos] === '\t')
+      ) {
+        pos += 1;
+      }
+      if (normalized[pos] === '\n') {
+        pos += 1;
+        continue;
+      }
+      if (!normalized.startsWith('<!--', pos)) {
+        break;
+      }
     }
     const closeIdx = normalized.indexOf('-->', pos + 4);
     if (closeIdx === -1) {
@@ -693,8 +715,9 @@ function extractTopLevelDetailsBlocks(markdown: string): DetailsBlock[] {
       continue;
     }
 
-    const openCount = (line.match(/<details\b[^>]*>/gi) ?? []).length;
-    const closeCount = (line.match(/<\/details>/gi) ?? []).length;
+    const tagLine = stripInlineCodeSpans(line);
+    const openCount = (tagLine.match(/<details\b[^>]*>/gi) ?? []).length;
+    const closeCount = (tagLine.match(/<\/details>/gi) ?? []).length;
 
     if (depth === 0 && openCount > 0) {
       depth += openCount - closeCount;
@@ -759,8 +782,9 @@ function stripDetailsBlocks(
       }
       continue;
     }
-    const openCount = (line.match(/<details\b[^>]*>/gi) ?? []).length;
-    const closeCount = (line.match(/<\/details>/gi) ?? []).length;
+    const tagLine = stripInlineCodeSpans(line);
+    const openCount = (tagLine.match(/<details\b[^>]*>/gi) ?? []).length;
+    const closeCount = (tagLine.match(/<\/details>/gi) ?? []).length;
     if (depth === 0 && openCount > 0) {
       depth += openCount - closeCount;
       currentLines = [line];
@@ -854,8 +878,9 @@ function extractMarkdownSection(
     }
 
     if (capturingLevel !== null) {
-      const openCount = (line.match(/<details\b[^>]*>/gi) ?? []).length;
-      const closeCount = (line.match(/<\/details>/gi) ?? []).length;
+      const tagLine = stripInlineCodeSpans(line);
+      const openCount = (tagLine.match(/<details\b[^>]*>/gi) ?? []).length;
+      const closeCount = (tagLine.match(/<\/details>/gi) ?? []).length;
       if (detailsDepth + openCount - closeCount < 0) {
         break;
       }

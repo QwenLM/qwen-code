@@ -24,7 +24,7 @@
 - 与兄弟切片共享逐字一致的封闭验证枚举：
   - `status`：`'running' | 'passed' | 'passed_with_findings' | 'failed' | 'inconclusive' | 'incomplete'`
   - `reason`：`'merge_ready' | 'findings' | 'blocked' | 'flaky' | 'build_failed' | 'cancelled' | 'timeout' | 'infra_error' | 'skipped' | 'unavailable' | 'inconclusive'`
-  - 机器标记（`<!-- qwen-triage:verify -->`、`<!-- qwen-triage:verify-verdict=<status>:<reason> -->`、`<!-- qwen-triage:verify-state=running -->`、`<!-- qwen-triage:verify-head=<sha> -->`）**仅**在评论第 1 行起的连续 HTML 注释头中生效，免疫正文或代码块内的伪造标记；缺少 `verify-verdict` 的旧评论回退解析代码块之外的英文标题行与 `Scripted assertions:` 行。
+  - 机器标记（`<!-- qwen-triage:verify -->`、`<!-- qwen-triage:verify-verdict=<status>:<reason> -->`、`<!-- qwen-triage:verify-state=running -->`、`<!-- qwen-triage:verify-head=<sha> -->`）**仅**在评论第 1 行起的连续 HTML 注释头中生效，免疫正文或代码块内的伪造标记；缩进 ≥4 空格（或 tab）的开头属于 Markdown 缩进代码块而非 HTML 块，同样拒绝，≤3 空格的前导缩进按 CommonMark 仍有效，头注释之间的空行允许；缺少 `verify-verdict` 的旧评论回退解析代码块之外的英文标题行与 `Scripted assertions:` 行。
 
 ## 3. Core 层（`packages/core/src/utils/github-pr-discussion.ts`）
 
@@ -39,10 +39,11 @@
 - `reviews(last: 20)`：`id`、`url`、`state`、`submittedAt`、`author { login }`、`body`
 - `reviewThreads(last: 50)`：`pageInfo { hasPreviousPage }`、`id`、`isResolved`、`isOutdated`、`path`、`line`、`comments(first: 1)`（含 `totalCount` 与 `pullRequestReview { state }`），以及 `lastComments: comments(last: 1)`，仅拉取首条与末条评论，避免抓取并丢弃中间未使用评论正文。
 - 带端口的企业版 host（`host:port/owner/repo`）通过 `GH_HOST` 环境变量传递而非 `--hostname`，与兄弟 `github-prs.ts` 包装器保持一致。
+- 客户端对 `github.com` URL 也保留 host（`github.com/owner/repo`）：无 host 的 slug 会按工作区 `GH_HOST` 解析，可能展示同号的他站 PR。
 
 ### 3.2 结构化提取与硬边界
 
-- **`verificationReport?`**：取最新 20 条评论中最新一条首部连续注释含 `<!-- qwen-triage:verify -->` **且**通过 fail-closed 作者身份门控（`author.__typename === 'Bot'` 或 `authorAssociation ∈ {'OWNER', 'MEMBER', 'COLLABORATOR'}`）的评论；当最新 20 条中无受信任报告且存在更早评论时置 `verificationReportWindowTruncated: true`。提取 `status`、可选 `reason`、`headSha`、`matchesHead`（与 PR `headRefOid` 进行不区分大小写、长度 ≥ 7 的前缀/精确比对）、`assertionsSummary`、`targetedGatesSummary`（兼容括号说明形式 `Targeted gates (...):`）、`flakinessGateSummary`、`summaryMarkdown`（优先提取 `中文摘要` `<details>` 区块，无中文时回退英文摘要并剥离重复 CI 指标行）与 `findingsMarkdown`（代码块之外的 `Findings` / `发现` 节正文，追踪嵌套 `<details>` 深度并剥离重复中文摘要折叠块）。报告合并正文硬上限 **4,000 字符** 并附 `truncated: boolean`。
+- **`verificationReport?`**：取最新 20 条评论中最新一条首部连续注释含 `<!-- qwen-triage:verify -->` **且**通过 fail-closed 作者身份门控（`author.__typename === 'Bot'` 或 `authorAssociation ∈ {'OWNER', 'MEMBER', 'COLLABORATOR'}`）的评论；当最新 20 条中无受信任报告且存在更早评论时置 `verificationReportWindowTruncated: true`。提取 `status`、可选 `reason`、`headSha`、`matchesHead`（与 PR `headRefOid` 进行不区分大小写、长度 ≥ 7 的前缀/精确比对）、`assertionsSummary`、`targetedGatesSummary`（兼容括号说明形式 `Targeted gates (...):`）、`flakinessGateSummary`、`summaryMarkdown`（优先提取 `中文摘要` `<details>` 区块，无中文时回退英文摘要并剥离重复 CI 指标行）与 `findingsMarkdown`（代码块之外的 `Findings` / `发现` 节正文，追踪嵌套 `<details>` 深度并剥离重复中文摘要折叠块）。所有扫描器在计数标签前先遮蔽行内代码span 中的 `<details>` / `</details>` 提及，避免正文引用标签截断小节或吞掉折叠块。报告合并正文硬上限 **4,000 字符** 并附 `truncated: boolean`。
 - **`unresolvedThreads`**：仅保留 `isResolved === false` 且首条评论不属 `PENDING` 评审的线程；按 `critical` 优先、再按未过期与最新活跃时间倒序排列。最多返回 **20** 条，附 `totalUnresolvedThreads`（窗口内计数）、`unresolvedThreadsTruncated`（超 20 条或 `reviewThreads.pageInfo.hasPreviousPage`）与 `unresolvedThreadsWindowTruncated`（`hasPreviousPage`）。从首部或尾部锚定评审标记提取 `severity?: 'critical' | 'suggestion'`（忽略行内/围栏代码与非严重级别标记）。首条与末条评论剥离首尾注释与 bidi/零宽控制符，单条上限 **1,200 字符** 并各自标记 `truncated`。
 - **`recentComments`**：合并顶层评论与非空已提交评审正文（`state !== 'PENDING'`），分类为 `'verify' | 'review' | 'comment'`，按时间倒序最多保留 **10** 条并附 `recentCommentsTruncated`。每条提供换行折叠为空格的单行 `excerpt`（≤ **160 字符**）与剥离 bidi/零宽控制符的有界 `body`（≤ **2,000 字符** + `truncated`）。
 - 所有对外 URL 均校验 `http:` / `https:` 协议白名单。

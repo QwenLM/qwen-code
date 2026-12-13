@@ -21,8 +21,6 @@ export interface InspectableGitHubPr {
   url: string;
 }
 
-const DEFAULT_GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
-
 /**
  * Parses a bound PR entry into an inspectable GitHub PR descriptor.
  * Works for open, draft, merged, and closed PRs on github.com and Enterprise
@@ -52,10 +50,9 @@ export function parseInspectableGitHubPr(
   if (urlNumber !== pr.number) return null;
   const hostname = parsed.hostname.toLowerCase();
   const hostSpec = parsed.port ? `${hostname}:${parsed.port}` : hostname;
-  const repo =
-    !parsed.port && DEFAULT_GITHUB_HOSTS.has(hostname)
-      ? `${owner}/${name}`
-      : `${hostSpec}/${owner}/${name}`;
+  // Keep the host even for github.com: a hostless slug would resolve against
+  // the workspace's GH_HOST and could surface a foreign same-numbered PR.
+  const repo = `${hostSpec}/${owner}/${name}`;
   return {
     number: pr.number,
     repo,

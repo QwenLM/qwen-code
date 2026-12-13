@@ -276,7 +276,7 @@ describe('PrDiscussionProvider & three-entry capability/trust/prefill gating', (
       expect.objectContaining({
         cwd: '/work/repo/.qwen/worktrees/wt-1',
         sessionId: 'sess-1',
-        repo: 'QwenLM/qwen-code',
+        repo: 'github.com/QwenLM/qwen-code',
       }),
     );
 

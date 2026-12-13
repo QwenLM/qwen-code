@@ -147,6 +147,58 @@ describe('github-pr-discussion query & leading header scanner', () => {
     expect(parsed.recentComments).toHaveLength(1);
     expect(parsed.recentComments[0]?.kind).toBe('comment');
   });
+
+  it('rejects indented-code-block headers (4 spaces or tab) while accepting up to 3 spaces and blank separators', () => {
+    const headerLines = [
+      '<!-- qwen-triage:verify -->',
+      '<!-- qwen-triage:verify-verdict=passed:merge_ready -->',
+    ];
+    const markers = [
+      'qwen-triage:verify',
+      'qwen-triage:verify-verdict=passed:merge_ready',
+    ];
+    expect(
+      scanLeadingHtmlCommentHeader(
+        headerLines.map((l) => `    ${l}`).join('\n') + '\nBody',
+      ).markers,
+    ).toEqual([]);
+    expect(
+      scanLeadingHtmlCommentHeader(
+        headerLines.map((l) => `\t${l}`).join('\n') + '\nBody',
+      ).markers,
+    ).toEqual([]);
+    expect(
+      scanLeadingHtmlCommentHeader(
+        headerLines.map((l) => `   ${l}`).join('\n') + '\nBody',
+      ).markers,
+    ).toEqual(markers);
+    expect(
+      scanLeadingHtmlCommentHeader('   \n' + headerLines.join('\n') + '\nBody')
+        .markers,
+    ).toEqual(markers);
+
+    const parsed = parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_indented',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-2',
+              createdAt: '2026-12-13T04:00:00Z',
+              author: { __typename: 'User', login: 'qwen-code-review-bot' },
+              authorAssociation: 'COLLABORATOR',
+              body:
+                headerLines.map((l) => `    ${l}`).join('\n') +
+                '\nExample only, never verified.',
+            },
+          ],
+        },
+      }),
+      '2026-12-13T05:00:00Z',
+    );
+    expect(parsed.verificationReport).toBeUndefined();
+  });
 });
 
 describe('verification report extraction & author trust gate', () => {
@@ -221,6 +273,50 @@ describe('verification report extraction & author trust gate', () => {
     expect(report?.findingsMarkdown).not.toContain('本次沙箱验证发现');
     expect(report?.truncated).toBe(false);
     expect(discussion.verificationReportWindowTruncated).toBe(false);
+  });
+
+  it('keeps Findings intact when a line mentions details tags inside inline code spans', () => {
+    const body = [
+      '<!-- qwen-triage:verify -->',
+      '<!-- qwen-triage:verify-head=16cf5e301053 -->',
+      '<!-- qwen-triage:verify-verdict=failed:findings -->',
+      '**Sandboxed verification: ❌ not passed — findings detected**',
+      '',
+      '## Findings',
+      '- F1: close the fold with `</details>` when quoting it in prose.',
+      '- F2: tail finding that must survive the inline mentions.',
+      '',
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '本次沙箱验证发现 2 个问题。',
+      '</details>',
+    ].join('\n');
+    const discussion = parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_inline_details',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-11',
+              createdAt: '2026-12-13T04:10:00Z',
+              author: { __typename: 'User', login: 'qwen-code-review-bot' },
+              authorAssociation: 'COLLABORATOR',
+              body,
+            },
+          ],
+        },
+      }),
+      '2026-12-13T05:00:00Z',
+    );
+    const report = discussion.verificationReport;
+    expect(report?.status).toBe('failed');
+    expect(report?.findingsMarkdown).toContain('F1: close the fold');
+    expect(report?.findingsMarkdown).toContain(
+      'F2: tail finding that must survive',
+    );
+    expect(report?.summaryMarkdown).toContain('本次沙箱验证发现 2 个问题');
+    expect(report?.truncated).toBe(false);
   });
 
   it('rejects untrusted non-bot commenters trying to spoof a newer passing verification report', () => {
@@ -809,6 +905,15 @@ describe('fetchGitHubPullRequestDiscussion subprocess integration', () => {
     expect(portRes.kind).toBe('ok');
     expect(readFileSync(argsFile, 'utf8')).not.toContain('--hostname');
     expect(readFileSync(hostEnvFile, 'utf8')).toBe('ghe.example.com:8443');
+
+    const dotComRes = await fetchGitHubPullRequestDiscussion(
+      repoDir,
+      42,
+      { ...env, GH_HOST: 'ghe.example.com' },
+      'github.com/QwenLM/qwen-code',
+    );
+    expect(dotComRes.kind).toBe('ok');
+    expect(readFileSync(argsFile, 'utf8')).toContain('--hostname\ngithub.com');
   });
 
   it('omits binary field when gh is resolved via PATH as bare "gh" and includes it for absolute fallback paths', async () => {

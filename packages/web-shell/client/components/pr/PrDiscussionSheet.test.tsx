@@ -132,7 +132,7 @@ function renderSheet(
 }
 
 describe('pr-discussion-utils', () => {
-  it('parses github.com, bare Enterprise, and port-qualified GHES PR URLs while rejecting unsafe URLs', () => {
+  it('parses github.com (host kept), www, bare Enterprise, and port-qualified GHES PR URLs while rejecting unsafe URLs', () => {
     expect(
       parseInspectableGitHubPr({
         number: 42,
@@ -140,8 +140,18 @@ describe('pr-discussion-utils', () => {
       }),
     ).toEqual({
       number: 42,
-      repo: 'QwenLM/qwen-code',
+      repo: 'github.com/QwenLM/qwen-code',
       url: 'https://github.com/QwenLM/qwen-code/pull/42',
+    });
+    expect(
+      parseInspectableGitHubPr({
+        number: 42,
+        url: 'https://www.github.com/QwenLM/qwen-code/pull/42',
+      }),
+    ).toEqual({
+      number: 42,
+      repo: 'www.github.com/QwenLM/qwen-code',
+      url: 'https://www.github.com/QwenLM/qwen-code/pull/42',
     });
     expect(
       parseInspectableGitHubPr({

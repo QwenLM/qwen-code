@@ -49,7 +49,10 @@ To remain conflict-free with sibling slices shipping in parallel:
     `<!-- qwen-triage:verify-state=running -->`,
     `<!-- qwen-triage:verify-head=<sha> -->`) are honored **only** inside a
     contiguous HTML comment header starting on line 1 of the comment so body
-    text or fenced code blocks cannot spoof verdicts. Legacy reports without
+    text or fenced code blocks cannot spoof verdicts. A header opening indented
+    by four or more spaces (or a tab) is an indented Markdown code block, not an
+    HTML block, and is rejected; up to three leading spaces remain valid per
+    CommonMark, and blank lines between header comments are allowed. Legacy reports without
     `verify-verdict` fall back to parsing the top-level English headline and
     `Scripted assertions:` line outside fenced code blocks.
 
@@ -76,6 +79,9 @@ Executes one `gh api graphql` call (never paginating):
   latest comments without fetching unused middle comments.
 - Port-qualified Enterprise hosts (`host:port/owner/repo`) are routed through
   `GH_HOST` rather than `--hostname`, matching sibling `github-prs.ts` helpers.
+- The client keeps the host even for `github.com` URLs
+  (`github.com/owner/repo`): a hostless slug would resolve against the
+  workspace's `GH_HOST` and could surface a foreign same-numbered PR.
 
 ### 3.2 Structured Extraction & Hard Bounds
 
@@ -92,8 +98,10 @@ Executes one `gh api graphql` call (never paginating):
   summary block when present, else English overview with duplicate CI metrics
   stripped), and `findingsMarkdown` (`Findings` / `发现` section body outside
   code blocks, tracking nested `<details>` depth and excluding duplicate
-  Chinese summary folds). Combined report markdown is capped at **4,000
-  characters** with `truncated: boolean`.
+  Chinese summary folds). `<details>` / `</details>` mentions inside inline
+  code spans are masked before tag counting in every scanner, so prose quoting
+  a tag cannot truncate a section or swallow a fold. Combined report markdown
+  is capped at **4,000 characters** with `truncated: boolean`.
 - **`unresolvedThreads`**: filters to `isResolved === false` where the first
   comment is not from a `PENDING` review; prioritizes `critical` threads, then
   non-outdated and most recently active. Returns at most **20** threads plus
