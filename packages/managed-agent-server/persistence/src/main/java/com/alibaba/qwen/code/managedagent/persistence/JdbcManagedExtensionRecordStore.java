@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.Body;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.TaskProjection;
@@ -17,7 +18,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
-import com.alibaba.qwen.code.runtimebroker.ManagedCheckpointHistory;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -45,6 +46,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -74,7 +76,7 @@ public class JdbcManagedExtensionRecordStore
                                     .MAX_JSON_DEPTH).build()).build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
-    public com.fasterxml.jackson.databind.JsonNode currentMcpSettings(String tenant, String session) { return ManagedMcpSettings.find(jdbc, tenant, session); }
+    public JsonNode currentMcpSettings(String tenant, String session) { return ManagedMcpSettings.find(jdbc, tenant, session); }
 
     public static final String OPENING_COMMAND_QUERY = "SELECT COUNT(*) FROM"
             + " ma_session_record WHERE record_kind = 'DOMAIN' AND"
@@ -129,6 +131,7 @@ public class JdbcManagedExtensionRecordStore
     private final ManagedModelDiagnosticProjection modelDiagnostics;
     private final ManagedActivityDiagnosticProjection activityDiagnostics;
     private final ManagedMcpSettingsProjection mcpSettingsProjection;
+    private final ManagedSkillActivationProjection skillActivationProjection;
     private JdbcJournalPacks packs;
 
     @Autowired(required = false)
@@ -145,6 +148,7 @@ public class JdbcManagedExtensionRecordStore
         this.modelDiagnostics = new ManagedModelDiagnosticProjection(jdbc, this);
         this.activityDiagnostics = new ManagedActivityDiagnosticProjection(jdbc, this);
         this.mcpSettingsProjection = new ManagedMcpSettingsProjection(jdbc, sessions);
+        this.skillActivationProjection = new ManagedSkillActivationProjection(jdbc);
     }
 
     /** A store beside no public Session table, which announces nothing. */
@@ -190,6 +194,11 @@ public class JdbcManagedExtensionRecordStore
         return ManagedExtensionQueries.configRef(jdbc, tenantId, sessionId);
     }
 
+    @Override
+    public Optional<JsonNode> diagnosticSkillActivationRef(String tenantId, String sessionId) {
+        return ManagedExtensionQueries.skillActivationRef(jdbc, tenantId, sessionId);
+    }
+
     public List<JsonNode> diagnosticMcpRecordRefs(String tenantId, String sessionId, int limit) {
         return ManagedExtensionQueries.mcpRefs(jdbc, tenantId, sessionId, limit);
     }
@@ -209,7 +218,7 @@ public class JdbcManagedExtensionRecordStore
 
     public JsonNode findActivityStatistics(String tenantId, String sessionId) {
         return activityDiagnostics.find(tenantId, sessionId,
-                com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics.STATS, "latest");
+                ManagedActivityDiagnostics.STATS, "latest");
     }
 
     boolean rebuildActivityBatch(String tenant, String workspace, String session, boolean hasActivityDiagnostics, long revision, long sequence, String digest,
@@ -226,9 +235,9 @@ public class JdbcManagedExtensionRecordStore
 
     public ActivityPage listActivity(String tenantId, String sessionId, String domain, long upperSequence,
             Long beforeCreatedAt, String beforeKey, int limit) {
-        require(java.util.Set.of(com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics.TOOLS,
-                com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics.FILES,
-                com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics.SKILLS).contains(domain),
+        require(Set.of(ManagedActivityDiagnostics.TOOLS,
+                ManagedActivityDiagnostics.FILES,
+                ManagedActivityDiagnostics.SKILLS).contains(domain),
                 "Invalid activity domain.");
         return activityDiagnostics.page(tenantId, sessionId, domain, upperSequence, beforeCreatedAt, beforeKey, limit);
     }
@@ -251,8 +260,7 @@ public class JdbcManagedExtensionRecordStore
         Map<String, WebShellModelContext> contexts = new HashMap<>();
         jdbc.query("SELECT r.session_id, r.settled_at, u.kind, u.byte_length, u.sha256, u.inline_bytes"
                         + " FROM ma_session_record r JOIN ma_resource u ON"
-                        + " " + ManagedSchemaJdbcTemplate.binaryIdentity(jdbc, "u.resource_id")
-                        + " = r.record_resource_id AND"
+                        + " u.resource_id = r.record_resource_id AND"
                         + " u.tenant_id = r.tenant_id AND u.session_id = r.session_id AND"
                         + " u.workspace_id = r.workspace_id JOIN ma_session s ON s.tenant_id ="
                         + " r.tenant_id AND s.session_id = r.session_id AND s.workspace_id ="
@@ -367,70 +375,24 @@ public class JdbcManagedExtensionRecordStore
      * must hold only those events and then its commit marker, as the authority writes it.
      */
     ApplyResult apply(String tenantId, String workspaceId, String sessionId,
-            long firstSequence, int eventCount, byte[] recordBytes,
+            long firstSequence, int eventCount, byte[] recordBytes, List<JsonNode> records,
             Function<String, StoredResource> resources, long committedAt) {
-        return apply(
-                tenantId,
-                workspaceId,
-                sessionId,
-                firstSequence,
-                eventCount,
-                recordBytes,
-                resources,
-                committedAt,
-                null);
-    }
-
-    ApplyResult applyNative(
-            String tenantId,
-            String workspaceId,
-            String sessionId,
-            long firstSequence,
-            int eventCount,
-            byte[] recordBytes,
-            Function<String, StoredResource> resources,
-            long committedAt) {
-        return apply(
-                tenantId,
-                workspaceId,
-                sessionId,
-                firstSequence,
-                eventCount,
-                recordBytes,
-                resources,
-                committedAt,
-                ManagedCheckpointHistory.records(recordBytes));
-    }
-
-    private ApplyResult apply(
-            String tenantId,
-            String workspaceId,
-            String sessionId,
-            long firstSequence,
-            int eventCount,
-            byte[] recordBytes,
-            Function<String, StoredResource> resources,
-            long committedAt,
-            List<JsonNode> nativeRecords) {
         String[] lines = new String(recordBytes, StandardCharsets.UTF_8)
                 .split("\n");
         List<JsonNode> receipts = new ArrayList<>();
-        List<JsonNode> records = new ArrayList<>();
         int applied = 0;
         JsonNode lastActivation = null;
         boolean shaped = true;
         boolean managed = false;
         String lastSubtype = null;
         for (int index = 0; index < lines.length; index++) {
-            JsonNode record =
-                    nativeRecords == null ? ManagedExtensionRecordStore.parse(lines[index]) : nativeRecords.get(index);
+            JsonNode record = records.get(index);
             if (record == null) {
                 throw new ManagedAgentException(400,
                         ManagedSessionStoreModels.ERROR_INVALID_REQUEST,
                         "Record line " + (index + 1) + " is not a JSON object"
                                 + " the Session authority can read.");
             }
-            records.add(record);
             String subtype = record.path("subtype").textValue();
             lastSubtype = subtype;
             if (!EVENT_SUBTYPE.equals(subtype)) {
@@ -520,7 +482,7 @@ public class JdbcManagedExtensionRecordStore
                 }
                 if ("compressed".equals(maintenance.path("outcome").asText())) {
                     long compaction = maintenance.path("compactionRevision").longValue();
-                    boolean sameTransaction = java.util.Arrays.stream(lines).map(ManagedExtensionRecordStore::parse)
+                    boolean sameTransaction = Arrays.stream(lines).map(ManagedExtensionRecordStore::parse)
                             .filter(Objects::nonNull).map(line -> line.path("managedSession"))
                             .anyMatch(candidate -> "context.compacted".equals(candidate.path("kind").asText())
                                     && candidate.path("sequence").longValue() == compaction
@@ -546,6 +508,9 @@ public class JdbcManagedExtensionRecordStore
             if (ManagedMcpSettings.DOMAIN.equals(domain)) {
                 mcpSettingsProjection.project(tenantId, workspaceId, sessionId, payload, resources,
                         firstSequence + index, occurredAt, lines);
+            } else if (ManagedSkillActivationProjection.DOMAIN.equals(domain)) {
+                skillActivationProjection.project(tenantId, workspaceId, sessionId, payload, resources,
+                        firstSequence + index, occurredAt);
             }
             if (body != null) {
                 require(applied == 0, "A transaction carries at most one"
@@ -724,7 +689,7 @@ public class JdbcManagedExtensionRecordStore
         List<String> lineage = jdbc.query(
                         "SELECT session_id FROM ma_session WHERE session_kind = 'PUBLIC' AND"
                             + " tenant_id = ? AND parent_session_id = ? AND parent_child_run_id = ?"
-                            + " FOR UPDATE",
+                            + JdbcLockClauses.share(jdbc),
                 (result, rowNum) -> result.getString(1), tenantId,
                 sessionId, recordId);
         JsonNode named = record.get("childSessionId");
@@ -753,7 +718,7 @@ public class JdbcManagedExtensionRecordStore
     boolean hasNewLifecycleDispatch(String tenantId, String sessionId, byte[] bytes,
             Function<String, StoredResource> resources, boolean v2, boolean resourcePhase) {
         boolean dispatch = false;
-        var revisions = new java.util.HashMap<String, JsonNode>();
+        var revisions = new HashMap<String, JsonNode>();
         for (String line : new String(bytes, StandardCharsets.UTF_8).split("\n")) {
             JsonNode parsed = ManagedExtensionRecordStore.parse(line);
             if (parsed == null) {
@@ -818,7 +783,7 @@ public class JdbcManagedExtensionRecordStore
 
     void requireLifecycleSettlement(String tenantId, String sessionId, byte[] bytes,
             Function<String, StoredResource> resources) {
-        var revisions = new java.util.HashMap<String, JsonNode>();
+        var revisions = new HashMap<String, JsonNode>();
         for (String line : new String(bytes, StandardCharsets.UTF_8).split("\n")) {
             JsonNode parsed = ManagedExtensionRecordStore.parse(line);
             if (parsed == null) {
@@ -849,7 +814,7 @@ public class JdbcManagedExtensionRecordStore
     }
 
     private JsonNode previousLifecycleRecord(String tenantId, String sessionId, String domain, JsonNode next,
-            java.util.Map<String, JsonNode> revisions) {
+            Map<String, JsonNode> revisions) {
         String id = ManagedExtensionProjection.RECORD_BODIES.get(domain).recordId().apply(next);
         String key = domain + ":" + id;
         JsonNode previous = revisions.get(key);
@@ -887,6 +852,15 @@ public class JdbcManagedExtensionRecordStore
                 (result, row) -> taskRow(result, tenantId, sessionId));
     }
 
+    @Override
+    public List<TaskRow> listUsageTasks(String tenantId, String sessionId, int limit) {
+        // Unlike the public task page, a rollup needs no hash ordering within timestamp ties.
+        return jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns()
+                        + " FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?"
+                        + " AND domain = 'child_run' AND task_kind IN ('child_agent', 'workflow') ORDER BY record_id LIMIT ?",
+                (result, row) -> taskRow(result, tenantId, sessionId), tenantId, sessionId, limit);
+    }
+
     public TaskPage listChildTasks(String tenantId, String sessionId,
             Long beforeCreatedAt, String beforeTaskId, int limit) {
         return ManagedExtensionQueries.tasks(jdbc, tenantId, sessionId, beforeCreatedAt, recordKey(beforeTaskId), limit, true,
@@ -913,7 +887,7 @@ public class JdbcManagedExtensionRecordStore
                 recordKeys, (result, row) -> taskRow(result, tenantId, sessionId));
         Map<String, TaskRow> byTaskId = new HashMap<>();
         for (var entry : byKey.entrySet()) {
-            byTaskId.put(com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection
+            byTaskId.put(ManagedExtensionProjection
                     .taskId(entry.getKey()), entry.getValue());
         }
         return byTaskId;
@@ -1228,7 +1202,8 @@ public class JdbcManagedExtensionRecordStore
         if (domain.equals("hook_execution")) {
             StoredResource plan = resources.apply(record.get("planRef").get("resourceId").textValue());
             if (plan.kind().equals("managed-hook-plan")) {
-                JsonNode messagesRef = readBody(plan).get("messagesRef");
+                JsonNode planBody = readBody(plan);
+                JsonNode messagesRef = planBody.get("messagesRef");
                 if (messagesRef != null && !messagesRef.isNull()) {
                     try {
                         ManagedExtensionRecords.durableRef(messagesRef, "plan.messagesRef");
@@ -1250,6 +1225,32 @@ public class JdbcManagedExtensionRecordStore
                     } catch (InvalidRecordException error) {
                         throw rejected(error.getMessage());
                     }
+                }
+                JsonNode planInputRef = planBody.get("inputRef");
+                if (planInputRef != null && !planInputRef.isNull()) {
+                    require(planBody.get("input") == null || planBody.get("input").isNull(),
+                            "The Hook plan cannot carry both input and inputRef.");
+                    try {
+                        ManagedExtensionRecords.durableRef(planInputRef, "plan.inputRef");
+                        StoredResource planInput = resources.apply(planInputRef.get("resourceId").textValue());
+                        requireReference(planInput, planInputRef);
+                        require(List.of("managed-hook-input", "managed-hook-input-chunks").contains(planInput.kind()),
+                                "The Hook plan must reference an input snapshot or chunk"
+                                        + " manifest.");
+                        if (planInput.kind().equals("managed-hook-input-chunks")) {
+                            requireHookInputChunks(planInput, resources);
+                        }
+                    } catch (InvalidRecordException error) {
+                        throw rejected(error.getMessage());
+                    }
+                }
+            }
+            StoredResource input = resources.apply(record.get("inputRef").get("resourceId").textValue());
+            if (input.kind().equals("managed-hook-input-chunks")) {
+                try {
+                    requireHookInputChunks(input, resources);
+                } catch (InvalidRecordException error) {
+                    throw rejected(error.getMessage());
                 }
             }
         }
@@ -2080,6 +2081,19 @@ public class JdbcManagedExtensionRecordStore
                 .stream().findFirst()
                 .map(resource -> readBody(resources.apply(resource)))
                 .orElse(null);
+    }
+
+    private static void requireHookInputChunks(StoredResource input,
+            Function<String, StoredResource> resources) {
+        JsonNode parts = readBody(input).get("parts");
+        require(parts != null && parts.isArray() && !parts.isEmpty(),
+                "The Hook input manifest must contain parts.");
+        for (JsonNode part : parts) {
+            ManagedExtensionRecords.durableRef(part, "input.parts");
+            require("managed-hook-input-part".equals(part.get("kind").textValue()),
+                    "The Hook input manifest must reference input parts.");
+            requireReference(resources.apply(part.get("resourceId").textValue()), part);
+        }
     }
 
     static void requireReference(StoredResource resource, JsonNode ref) {

@@ -4,6 +4,10 @@ node_modules
 
 # Build artifacts (rebuilt from scratch inside the container)
 dist
+dist-native
+.dist-native-locks
+.dist-native-backup
+.dist-native-staging-*
 **/dist
 **/tsconfig.tsbuildinfo
 target

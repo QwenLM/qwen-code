@@ -1,9 +1,4 @@
-import {
-  expect,
-  test,
-  type ConsoleMessage,
-  type Request,
-} from '@playwright/test';
+import { expect, test, type ConsoleMessage, type Request } from './utils/test';
 import { createServer } from 'node:http';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { artifactPreviewDocument } from '../components/artifacts/artifactUtils';

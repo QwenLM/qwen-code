@@ -2436,6 +2436,27 @@ describe('fileUtils', () => {
       expect(result.linesShown).toEqual([6, 10]);
     });
 
+    it.each(['a\nb\nc\nd', 'x'.repeat(11 * MB)])(
+      'does not infer a line range from an empty remote read without an exact total',
+      async (diskText) => {
+        const result = await readText(
+          diskText,
+          withConfig({
+            getFileSystemService: () => ({
+              readTextFile: async () => ({ content: '' }),
+            }),
+          }),
+          { offset: 3, limit: 1 },
+        );
+        expect(result.llmContent).toBe('');
+        expect(result.linesShown).toBeUndefined();
+        expect(result.originalLineCount).toBeUndefined();
+        expect(result.returnDisplay).toBe(
+          'No text returned at offset 3. The total line count is unknown.',
+        );
+      },
+    );
+
     it('should preserve legacy positional pagination arguments', async () => {
       const lines = numberedLines(20);
       actualNodeFs.writeFileSync(testTextFilePath, lines.join('\n'));

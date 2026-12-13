@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # REPO/RUN_ID/RUN_URL/DEDUP_LABEL are injected by the invoking step's env block in codeql.yml; RUNNER_TEMP is runner-provided.
 # File (or comment on) one issue when the nightly CodeQL scan does not finish.
 #
 # The body below is the 'File or update the CodeQL failure issue' step of the

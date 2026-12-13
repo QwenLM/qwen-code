@@ -138,7 +138,9 @@ export async function runManagedWebServe(
   app.use(hostAllowlist(options.hostname, () => port));
   installRemoteSelfOriginMiddleware(app, options.hostname, token);
   app.use(
-    allowOriginCors(parseAllowOriginPatterns(options.allowOrigins ?? [])),
+    allowOriginCors(parseAllowOriginPatterns(options.allowOrigins ?? []), {
+      includeAcpHeaders: true,
+    }),
   );
 
   const assets = express();

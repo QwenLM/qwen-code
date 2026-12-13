@@ -24,6 +24,7 @@
 // outcome call is also held to the active report's identity: the same ids,
 // none dropped, none added.
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { ToolInvocation, ToolResult, ReportedFinding } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
@@ -289,6 +290,7 @@ class ReportFindingsInvocation extends BaseToolInvocation<
     return {
       llmContent: `${summaryLine} Nothing was persisted; the review's findings artifact remains the canonical record.`,
       returnDisplay: display,
+      ...codeModeFields(() => ({ count: findings.length })),
     };
   }
 }
@@ -347,6 +349,7 @@ export class ReportFindingsTool extends BaseDeclarativeTool<
   ReportFindingsParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature = 'count?: number';
   static readonly Name: string = ToolNames.REPORT_FINDINGS;
 
   // Id set of the most recent DELIVERED report whose findings all carried

@@ -4,17 +4,31 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigIns
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.io.IOException;
+import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Function;
 
 final class JournalLifecycleAuthorization {
     private final JournalFencing fencing;
     private final JournalStoreRows storeRows;
-    private final com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules harnessRules;
+    private final HarnessRules harnessRules;
     private final JdbcTemplate jdbc;
     private final JdbcManagedExtensionRecordStore extensionRecords;
     private final JdbcWorkspaceExecutionStore lifecycleExecution;
@@ -22,7 +36,7 @@ final class JournalLifecycleAuthorization {
 
     JournalLifecycleAuthorization(JournalFencing fencing,
             JournalStoreRows storeRows,
-            com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules harnessRules,
+            HarnessRules harnessRules,
             JdbcTemplate jdbc,
             JdbcManagedExtensionRecordStore extensionRecords,
             JdbcWorkspaceExecutionStore lifecycleExecution,
@@ -38,7 +52,7 @@ final class JournalLifecycleAuthorization {
 
     void authorizeLifecycle(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request,
-            com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority authority) {
+            RuntimeLifecycleAuthority authority) {
         JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
         fencing.requireCredential(tenantId, request.workspaceId(), sessionId,
                 writerToken);
@@ -63,7 +77,7 @@ final class JournalLifecycleAuthorization {
                             tenantId,
                             sessionId,
                             authority.operationId());
-            if (!kind.toLowerCase(java.util.Locale.ROOT).equals(request.kind())) {
+            if (!kind.toLowerCase(Locale.ROOT).equals(request.kind())) {
                 throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_operation_conflict");
             }
         } else if (!"DRAINING"
@@ -88,7 +102,7 @@ final class JournalLifecycleAuthorization {
         }
     }
 
-    void authorizeOrdinary(String tenantId, String sessionId, String writerToken,
+    String authorizeOrdinary(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
         fencing.requireCredential(tenantId, request.workspaceId(), sessionId,
@@ -96,12 +110,21 @@ final class JournalLifecycleAuthorization {
         // Ordinary authorisation fences per Session (drain + head): the
         // tenant-wide guard rows stay with lifecycle/publication paths, or
         // any long holder of them wedges unrelated Sessions (#13800). The
-        // Session root is locked before the drain admission reads the head
-        // row, keeping the root-then-head order of every other writer.
-        ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
-        fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
-        if (!"legacy-close".equals(request.kind()) || !JdbcWorkspaceLifecycleStore.legacyClose(jdbc, tenantId, sessionId)) {
-            fencing.requireOrdinaryAdmission(tenantId, sessionId);
+        // Session root is locked before the head row, keeping the
+        // root-then-head order of every other writer. The root row answers
+        // placement, retirement and status; the single head lock answers both
+        // drain fencing and writer authorization.
+        var root = fencing.lockRegisteredRoot(tenantId, sessionId);
+        fencing.requirePlacement(root, tenantId, request.workspaceId(), sessionId, writerToken, request.writerId());
+        boolean legacyClose = "legacy-close".equals(request.kind())
+                && JdbcWorkspaceLifecycleStore.legacyClose(jdbc, tenantId, sessionId);
+        if (!legacyClose) {
+            fencing.requireNoLifecycleClaim(tenantId, sessionId);
+        }
+        JournalStoreRows.HeadRow head = storeRows.lockHead(tenantId, sessionId, false);
+        if (!legacyClose && head != null && !"OPEN".equals(head.phase())) {
+            throw JournalStoreRows.conflict(
+                    "managed_session_lifecycle_active", "Ordinary execution admission is closed.");
         }
         if (request.kind() != null && request.kind().startsWith("configuration:")) {
             String operation = request.kind().substring("configuration:".length());
@@ -113,57 +136,166 @@ final class JournalLifecycleAuthorization {
         } else {
             ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
         }
-        JournalStoreRows.HeadRow head = storeRows.requireHeadForUpdate(tenantId, sessionId);
+        head = fencing.requireHeadUnderRoot(root, head, tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(), writerToken, storeRows.databaseNow(), true);
+        return root == null ? null : root.status();
     }
 
-    java.util.Map<String, Object> approvalSelection(String tenantId, String sessionId, String writerToken,
+    private static final String APPROVAL_COLUMNS = ", m.session_id AS session_row_id, m.agent_id,"
+            + " m.agent_definition_digest, m.tool_profile, m.workspace_id AS session_workspace_id,"
+            + " m.parent_session_id, m.public_child_agents_version, m.approval_mode,"
+            + " m.selected_approval_mode, m.approval_revision, m.permission_rules_json";
+
+    private record ApprovalRow(String agentId, String agentDefinitionDigest, String toolProfile,
+            String workspaceId, String parentSessionId, int publicChildAgentsVersion, String approvalMode,
+            String selectedApprovalMode, long approvalRevision, String permissionRulesJson) {
+    }
+
+    private record OrdinarySnapshot(JdbcHarnessPlacementStore.SessionRoot root, JournalStoreRows.HeadRow head,
+            boolean hasV2Claim, boolean configBlocked, Timestamp now, ApprovalRow approval,
+            boolean openMessages) {
+    }
+
+    void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        if (request.kind() != null) {
+            throw JournalStoreRows.invalid(
+                    "Read-only authorization does not accept lifecycle or configuration kinds.");
+        }
+        authorizeOrdinarySnapshot(tenantId, sessionId, writerToken, request, false, false);
+    }
+
+    /**
+     * Whether a user-message claim would answer nothing: the writer authorizes
+     * as in {@link #authorizeOrdinaryReadOnly}, and the Session is ACTIVE with
+     * no queued or claimed message, which the locked claim also answers with
+     * nothing.
+     */
+    boolean ordinaryClaimFindsNothing(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        OrdinarySnapshot snapshot = authorizeOrdinarySnapshot(tenantId, sessionId, writerToken, request, false, true);
+        return "ACTIVE".equals(snapshot.root().status()) && !snapshot.openMessages();
+    }
+
+    private OrdinarySnapshot authorizeOrdinarySnapshot(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request, boolean includeApproval,
+            boolean includeQueue) {
+        JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
+        fencing.requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
+        // Pure read-only authorization reads one consistent snapshot in a single
+        // statement, needing no transaction or row locks. Either row may be
+        // missing, and the refusals keep the locking path's order.
+        String sql = "SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns("h")
+                + ", m.harness_instance_id, m.harness_owner_boot_id, m.harness_placement_epoch,"
+                + " m.harness_placement_state, m.retired_at"
+                + (includeApproval ? APPROVAL_COLUMNS : "")
+                + ", CASE WHEN EXISTS (SELECT 1 FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ?"
+                + " AND operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE') AND tenant_id = ? AND session_id = ?"
+                + " AND lifecycle_protocol_version = 2) THEN 1 ELSE 0 END AS has_v2_claim,"
+                + " CASE WHEN EXISTS (SELECT 1 FROM ma_session_record WHERE tenant_id = ? AND session_id = ?"
+                + " AND record_kind = 'DOMAIN' AND domain = 'config_install' AND record_id = ?"
+                + " AND settled_at IS NULL) THEN 1 ELSE 0 END AS is_config_blocked, "
+                + (includeQueue ? "m.status AS session_status, CASE WHEN EXISTS (SELECT 1 FROM ma_user_message"
+                        + " WHERE tenant_id = ? AND session_id = ? AND "
+                        + JdbcManagedUserMessageStore.CLAIMABLE_STATES + ")"
+                        + " THEN 1 ELSE 0 END AS has_open_messages, " : "")
+                + ManagedSchemaTime.SQL_NOW + " AS database_now"
+                + " FROM (SELECT 1 AS present) one"
+                + " LEFT JOIN ma_session m ON m.tenant_id = ? AND m.session_id = ?"
+                + " LEFT JOIN ma_session_head h ON h.tenant_id = ? AND h.harness_session_id = ?";
+        List<Object> arguments = new ArrayList<>(List.of(ManagedSchemaKeys.identity(sessionId), tenantId, sessionId,
+                tenantId, sessionId, ManagedMcpSettings.RECORD_ID));
+        if (includeQueue) {
+            arguments.addAll(List.of(tenantId, sessionId));
+        }
+        arguments.addAll(List.of(tenantId, sessionId, tenantId, sessionId));
+        OrdinarySnapshot snapshot = jdbc.query(sql, (row, index) -> new OrdinarySnapshot(
+                        new JdbcHarnessPlacementStore.SessionRoot(new JdbcHarnessPlacementStore.Placement(
+                                tenantId, sessionId, request.workspaceId(),
+                                row.getString("harness_instance_id"), row.getString("harness_owner_boot_id"),
+                                row.getLong("harness_placement_epoch"), row.getString("harness_placement_state")),
+                                includeQueue ? row.getString("session_status") : null, null, false,
+                                row.getObject("retired_at") != null),
+                        row.getString("tenant_id") == null ? null : storeRows.headMapper.mapRow(row, index),
+                        row.getInt("has_v2_claim") == 1,
+                        row.getInt("is_config_blocked") == 1,
+                        ManagedSchemaTime.timestamp(row, "database_now"),
+                        includeApproval && row.getString("session_row_id") != null
+                                ? new ApprovalRow(
+                                        row.getString("agent_id"),
+                                        row.getString("agent_definition_digest"),
+                                        row.getString("tool_profile"),
+                                        row.getString("session_workspace_id"),
+                                        row.getString("parent_session_id"),
+                                        row.getInt("public_child_agents_version"),
+                                        row.getString("approval_mode"),
+                                        row.getString("selected_approval_mode"),
+                                        row.getLong("approval_revision"),
+                                        row.getString("permission_rules_json"))
+                                : null,
+                        includeQueue && row.getInt("has_open_messages") == 1),
+                arguments.toArray()).getFirst();
+        fencing.requirePlacement(snapshot.root(), tenantId, request.workspaceId(), sessionId,
+                writerToken, request.writerId());
+        if (snapshot.hasV2Claim()) {
+            throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
+        }
+        JournalStoreRows.HeadRow head = snapshot.head();
+        if (head != null && !"OPEN".equals(head.phase())) {
+            throw JournalStoreRows.conflict(
+                    "managed_session_lifecycle_active", "Ordinary execution admission is closed.");
+        }
+        if (snapshot.configBlocked()) {
+            throw JournalStoreRows.conflict(
+                    "session_config_recovery_required",
+                    "The Session configuration operation must be reconciled first.");
+        }
+        if (snapshot.root().retired()) {
+            throw ToolPublicationRetentionStore.retired();
+        }
+        if (head == null || !"MANAGED_SESSION".equals(head.headKind())) {
+            throw JournalStoreRows.sessionNotFound();
+        }
+        storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
+        fencing.requireWriter(head, request.writerId(), request.writerGeneration(),
+                writerToken, snapshot.now(), true);
+        return snapshot;
+    }
+
+    Map<String, Object> approvalSelection(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         if (request.kind() != null) {
             throw JournalStoreRows.invalid("Approval queries do not accept lifecycle authority.");
         }
-        authorizeOrdinary(tenantId, sessionId, writerToken, request);
-        var rows = jdbc.queryForList("SELECT agent_id, agent_definition_digest, tool_profile, workspace_id,"
-                + " parent_session_id, public_child_agents_version, approval_mode, selected_approval_mode, approval_revision, permission_rules_json FROM ma_session"
-                + " WHERE tenant_id=? AND session_id=? FOR UPDATE", tenantId, sessionId);
-        if (rows.size() != 1) {
-            throw JournalStoreRows.conflict("managed_session_scope_conflict", "The Managed Session is missing.");
-        }
-        var row = rows.getFirst();
-        String profile = (String) row.get("tool_profile");
-        int publicChildAgentsVersion = ((Number) row.get("public_child_agents_version")).intValue();
-        if (row.get("workspace_id") == null
-                || ("qwen-code".equals(row.get("agent_id"))
-                        ? row.get("agent_definition_digest") != null : row.get("agent_definition_digest") == null)
-                || !(com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
-                        ? "qwen-code".equals(row.get("agent_id")) && row.get("agent_definition_digest") == null
-                                && row.get("parent_session_id") == null
-                                && (publicChildAgentsVersion == 0 || publicChildAgentsVersion == 1)
-                        : com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.FILES.equals(profile)
-                        || com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.FILES_V3.equals(profile)
-                        || com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.FILES_V4.equals(profile)
-                        || com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.isPublicShell(profile))) {
+        ApprovalRow row = authorizeOrdinarySnapshot(tenantId, sessionId, writerToken, request, true, false).approval();
+        if (row == null || row.workspaceId() == null
+                || ("qwen-code".equals(row.agentId())
+                        ? row.agentDefinitionDigest() != null : row.agentDefinitionDigest() == null)
+                || !(WorkspaceToolProfiles.isExternal(row.toolProfile())
+                        ? "qwen-code".equals(row.agentId()) && row.agentDefinitionDigest() == null
+                                && row.parentSessionId() == null
+                                && (row.publicChildAgentsVersion() == 0 || row.publicChildAgentsVersion() == 1)
+                        : WorkspaceToolProfiles.FILES.equals(row.toolProfile())
+                        || WorkspaceToolProfiles.FILES_V3.equals(row.toolProfile())
+                        || WorkspaceToolProfiles.FILES_V4.equals(row.toolProfile())
+                        || WorkspaceToolProfiles.isPublicShell(row.toolProfile()))) {
             return null;
         }
-        String mode = (String) row.get("selected_approval_mode");
-        if (mode == null) {
-            mode = (String) row.get("approval_mode");
-        }
-        long revision = ((Number) row.get("approval_revision")).longValue();
-        if (!com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.supportsApprovalMode(mode)
-                || revision < 0 || revision > 9_007_199_254_740_991L) {
+        String mode = row.selectedApprovalMode() != null ? row.selectedApprovalMode() : row.approvalMode();
+        if (!WorkspaceToolProfiles.supportsApprovalMode(mode)
+                || row.approvalRevision() < 0 || row.approvalRevision() > 9_007_199_254_740_991L) {
             throw JournalStoreRows.conflict("approval_selection_conflict", "The approval selection is invalid.");
         }
-        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>(java.util.Map.of("mode", mode, "revision", revision));
-        if (row.get("permission_rules_json") != null) {
+        Map<String, Object> result = new LinkedHashMap<>(Map.of("mode", mode, "revision", row.approvalRevision()));
+        if (row.permissionRulesJson() != null) {
             try {
                 var rules = harnessRules.nonEmptyPermissionRules(harnessRules.permissionRules(
-                        JournalStoreRows.JSON.readValue((String) row.get("permission_rules_json"), java.util.Map.class)));
+                        JournalStoreRows.JSON.readValue(row.permissionRulesJson(), Map.class)));
                 if (rules != null) {
                     result.put("permissionRules", rules);
                 }
-            } catch (java.io.IOException | IllegalArgumentException invalid) {
+            } catch (IOException | IllegalArgumentException invalid) {
                 throw JournalStoreRows.conflict("approval_selection_conflict", "The permission rules are invalid.");
             }
         }
@@ -171,8 +303,8 @@ final class JournalLifecycleAuthorization {
     }
 
     void authorizeNewLifecycleDispatch(String tenantId, String sessionId,
-            com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority authority,
-            byte[] recordBytes, java.util.function.Function<String, StoredResource> reader) {
+            RuntimeLifecycleAuthority authority,
+            byte[] recordBytes, Function<String, StoredResource> reader) {
         boolean v2 = authority != null && jdbc.queryForObject(
                                         "SELECT lifecycle_protocol_version FROM ma_operation WHERE"
                                             + " operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE')"
@@ -187,7 +319,7 @@ final class JournalLifecycleAuthorization {
             }
             try {
                 lifecycleExecution.authorizeLifecycle(lifecycleSessions.requireSession(tenantId, sessionId), authority);
-            } catch (com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException refusal) {
+            } catch (RuntimeBrokerException refusal) {
                 if (refusal.getStatusCode() == 409 && "workspace_unavailable".equals(refusal.getCode())) {
                     throw WorkspaceLifecycleStore.blocked(
                             "workspace_lifecycle_authorization_revoked");

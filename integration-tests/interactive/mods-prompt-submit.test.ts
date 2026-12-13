@@ -13,6 +13,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   existsSync,
   mkdirSync,
@@ -190,6 +191,25 @@ describe(`$.prompt.submit in the ${renderer} terminal`, () => {
           record['type'] === 'user' && record['subtype'] === undefined,
       );
 
+  /**
+   * The recording is flushed a moment after the renderer paints the answer,
+   * and `waitForScreen` returns as soon as the screen matches — so a journal
+   * read taken right after it can miss a record the screen already shows.
+   * Poll for the records the scenario owes instead of assuming they are on
+   * disk; the assertion itself stays exact.
+   */
+  async function recordedUsers(count: number) {
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      const users = records().map((record) => [
+        record['provenance'],
+        (record['systemPayload'] as { mod?: string } | undefined)?.mod,
+      ]);
+      if (users.length >= count || Date.now() >= deadline) return users;
+      await delay(50);
+    }
+  }
+
   it('runs the prompt a hook submits once idle, under a line naming the Mod', async () => {
     const nonce = randomUUID().slice(0, 8);
     const terminal = await start(`
@@ -216,12 +236,7 @@ describe(`$.prompt.submit in the ${renderer} terminal`, () => {
     expect(prompts()[1]).toContain(
       `<qwen:mod-prompt mod="followup-mod">\nFollow up ${nonce}\n</qwen:mod-prompt>`,
     );
-    expect(
-      records().map((record) => [
-        record['provenance'],
-        (record['systemPayload'] as { mod?: string } | undefined)?.mod,
-      ]),
-    ).toEqual([
+    expect(await recordedUsers(2)).toEqual([
       ['real_user', undefined],
       ['mod_prompt', 'followup-mod'],
     ]);
