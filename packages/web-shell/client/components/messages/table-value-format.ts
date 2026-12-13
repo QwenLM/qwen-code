@@ -190,10 +190,6 @@ export function parseNumericValue(value: string): ParsedNumericValue | null {
   return null;
 }
 
-export function parseNumber(value: string): number | null {
-  return parseNumericValue(value)?.value ?? null;
-}
-
 type CompareGroup = 'scalar' | 'duration' | 'bytes' | 'multiplier';
 
 const COMPARE_GROUP_RANK: Record<CompareGroup, number> = {

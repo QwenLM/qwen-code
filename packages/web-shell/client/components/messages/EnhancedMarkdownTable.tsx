@@ -3203,8 +3203,13 @@ export function EnhancedTable({
 
   const longTextExpandedRef = useRef(longTextExpanded);
   longTextExpandedRef.current = longTextExpanded;
+  const resizingColumnRef = useRef(resizingColumn);
+  resizingColumnRef.current = resizingColumn;
   const measureCellOverflow = useCallback(() => {
     if (longTextExpandedRef.current) return;
+    // Column widths commit once per animation frame during a resize drag;
+    // measuring every frame would rescan every cell for a non-final width.
+    if (resizingColumnRef.current !== null) return;
     const scroller = containerRef.current;
     if (!scroller) {
       setHasMeasuredOverflow(false);
@@ -3706,6 +3711,7 @@ export function EnhancedTable({
     longTextExpanded,
     measureCellOverflow,
     orderedVisibleColumnIndexes,
+    resizingColumn,
     shell,
     visibleRows,
   ]);

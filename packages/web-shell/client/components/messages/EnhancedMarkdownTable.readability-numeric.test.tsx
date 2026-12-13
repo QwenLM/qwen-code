@@ -326,6 +326,8 @@ describe('soft line clamping without the 60-character cliff', () => {
 
 describe('cell details dialog typography, column context, and all-touch double-tap', () => {
   it('renders regular weight, responsive height class, and column name in the cell dialog title', () => {
+    const stackTrace =
+      'Stack trace line 1\nStack trace line 2\nStack trace line 3';
     const { container, portalRoot } = renderTable([
       <thead key="h">
         <tr>
@@ -334,7 +336,7 @@ describe('cell details dialog typography, column context, and all-touch double-t
       </thead>,
       <tbody key="b">
         <tr>
-          <td>Stack trace line 1\nStack trace line 2</td>
+          <td>{stackTrace}</td>
         </tr>
       </tbody>,
     ]);
@@ -354,6 +356,9 @@ describe('cell details dialog typography, column context, and all-touch double-t
     expect(valueBox?.className).toContain('font-normal');
     expect(valueBox?.className).not.toContain('font-semibold');
     expect(valueBox?.className).not.toContain('max-h-[200px]');
+    // Multi-line stack traces must keep their line breaks in the dialog.
+    expect(valueBox?.className).toContain('whitespace-pre-wrap');
+    expect(valueBox?.textContent).toBe(stackTrace);
   });
 
   it('pins readability catalog keys across all five locales and renders localized dialog titles', () => {

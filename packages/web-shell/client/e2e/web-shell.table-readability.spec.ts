@@ -297,71 +297,60 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
       const x = cellBox.x + cellBox.width / 2;
       const y = cellBox.y + cellBox.height / 2;
 
-      await page.evaluate(() => {
-        (
-          window as unknown as {
-            __touchEnds: Array<{ t: number; prevented: boolean }>;
-          }
-        ).__touchEnds = [];
-        document.addEventListener(
-          'touchend',
-          (event) => {
-            (
-              window as unknown as {
-                __touchEnds: Array<{ t: number; prevented: boolean }>;
-              }
-            ).__touchEnds.push({
-              t: performance.now(),
-              prevented: event.defaultPrevented,
+      // Dispatch two real DOM touch tap sequences synchronously in-page so
+      // the gap cannot be stretched by runner load or by the first tap's
+      // React render; the assertions below stay unconditional.
+      const touchEnds = await page.evaluate(
+        ({ px, py }) => {
+          const ends: Array<{ t: number; prevented: boolean }> = [];
+          const target = document.elementFromPoint(px, py)!;
+          const fire = (
+            type: string,
+            points: Array<{ x: number; y: number }>,
+          ) => {
+            const touches = points.map(
+              (p, i) =>
+                new Touch({
+                  identifier: i,
+                  target,
+                  clientX: p.x,
+                  clientY: p.y,
+                }),
+            );
+            const event = new TouchEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              touches,
+              targetTouches: touches,
+              changedTouches: touches,
             });
-          },
-          false,
-        );
-      });
-
-      // Queue the four CDP touch commands back-to-back (the session preserves
-      // order) so a busy runner cannot stretch the gap past the 350 ms window.
-      const cdp = await context.newCDPSession(page);
-      const sends = [
-        cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchStart',
-          touchPoints: [{ x, y }],
-        }),
-        cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchEnd',
-          touchPoints: [],
-        }),
-        cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchStart',
-          touchPoints: [{ x, y }],
-        }),
-        cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchEnd',
-          touchPoints: [],
-        }),
-      ];
-      await Promise.all(sends);
+            target.dispatchEvent(event);
+            return event;
+          };
+          const tap = () => {
+            fire('touchstart', [{ x: px, y: py }]);
+            const end = fire('touchend', []);
+            ends.push({
+              t: performance.now(),
+              prevented: end.defaultPrevented,
+            });
+          };
+          tap();
+          tap();
+          return ends;
+        },
+        { px: x, py: y },
+      );
 
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
       await expect(dialog).toContainText('Current field value · Latency');
       await expect(dialog).toContainText('1.2 s');
 
-      const touchEnds = await page.evaluate(
-        () =>
-          (
-            window as unknown as {
-              __touchEnds: Array<{ t: number; prevented: boolean }>;
-            }
-          ).__touchEnds,
-      );
-      // When the two taps land inside the synthesized window, our handler must
-      // have prevented the second touchend (rather than relying on Chromium's
-      // native dblclick fallback, which WebKit does not provide).
-      if (touchEnds.length === 2 && touchEnds[1]!.t - touchEnds[0]!.t <= 350) {
-        expect(touchEnds[0]!.prevented).toBe(false);
-        expect(touchEnds[1]!.prevented).toBe(true);
-      }
+      expect(touchEnds).toHaveLength(2);
+      expect(touchEnds[1]!.t - touchEnds[0]!.t).toBeLessThanOrEqual(350);
+      expect(touchEnds[0]!.prevented).toBe(false);
+      expect(touchEnds[1]!.prevented).toBe(true);
 
       const box = (await dialog.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(0);
@@ -453,19 +442,42 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
         .locator('td[data-row-index="0"][data-column-index="1"]')
         .first();
       await cell.tap({ trial: true });
-      const cdp = await touch.newCDPSession(touchPage);
-      const tapAt = async (x: number, y: number) => {
-        await cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchStart',
-          touchPoints: [{ x, y }],
-        });
-        await cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchEnd',
-          touchPoints: [],
-        });
-      };
+      const fireTap = (px: number, py: number, taps: number) =>
+        touchPage.evaluate(
+          ({ x, y, count }) => {
+            const target = document.elementFromPoint(x, y)!;
+            const fire = (
+              type: string,
+              points: Array<{ x: number; y: number }>,
+            ) => {
+              const touches = points.map(
+                (p, i) =>
+                  new Touch({
+                    identifier: i,
+                    target,
+                    clientX: p.x,
+                    clientY: p.y,
+                  }),
+              );
+              target.dispatchEvent(
+                new TouchEvent(type, {
+                  bubbles: true,
+                  cancelable: true,
+                  touches,
+                  targetTouches: touches,
+                  changedTouches: touches,
+                }),
+              );
+            };
+            for (let i = 0; i < count; i++) {
+              fire('touchstart', [{ x, y }]);
+              fire('touchend', []);
+            }
+          },
+          { x: px, y: py, count: taps },
+        );
       const box = (await cell.boundingBox())!;
-      await tapAt(box.x + 5, box.y + 5);
+      await fireTap(box.x + 5, box.y + 5, 1);
       await touchPage
         .locator('[data-selection-copy-table] table')
         .first()
@@ -473,7 +485,7 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
           el.parentElement!.scrollLeft += 60;
         });
       const moved = (await cell.boundingBox())!;
-      await tapAt(moved.x + 5, moved.y + 5);
+      await fireTap(moved.x + 5, moved.y + 5, 1);
       await expect(touchPage.getByRole('dialog')).toHaveCount(0);
 
       const control = touchPage
@@ -481,8 +493,7 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
         .first();
       await control.tap({ trial: true });
       const controlBox = (await control.boundingBox())!;
-      await tapAt(controlBox.x + 5, controlBox.y + 5);
-      await tapAt(controlBox.x + 5, controlBox.y + 5);
+      await fireTap(controlBox.x + 5, controlBox.y + 5, 2);
       await expect(touchPage.getByRole('dialog')).toBeVisible();
     } finally {
       await touch.close();

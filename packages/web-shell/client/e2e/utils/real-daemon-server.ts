@@ -91,6 +91,30 @@ export interface RealDaemon {
   stop(): Promise<void>;
 }
 
+export function buildDaemonEnv(
+  base: NodeJS.ProcessEnv,
+  home: string,
+): NodeJS.ProcessEnv {
+  const env = { ...base };
+  for (const key of Object.keys(env)) {
+    if (
+      key.startsWith('QWEN_CODE_') ||
+      key.startsWith('QWEN_SERVER_') ||
+      key === 'QWEN_HOME' ||
+      key === 'QWEN_CONFIG_DIR' ||
+      key === 'QWEN_CLI_HOME' ||
+      key === 'QWEN_CONFIG_DIR_NAME'
+    )
+      delete env[key];
+  }
+  env.HOME = home;
+  // Storage.getGlobalQwenDir prefers QWEN_HOME over os.homedir(); pin both
+  // config homes inside the temp root so the stub settings are the ones read.
+  env.QWEN_HOME = join(home, '.qwen');
+  env.QWEN_RUNTIME_DIR = join(home, '.qwen');
+  return env;
+}
+
 export async function startRealDaemon({
   markdown,
   port,
@@ -129,13 +153,7 @@ export async function startRealDaemon({
     'utf8',
   );
 
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (key.startsWith('QWEN_CODE_') || key.startsWith('QWEN_SERVER_'))
-      delete env[key];
-  }
-  env.HOME = home;
-  env.QWEN_RUNTIME_DIR = join(home, '.qwen');
+  const env = buildDaemonEnv(process.env, home);
 
   const child: ChildProcess = spawn(
     process.execPath,

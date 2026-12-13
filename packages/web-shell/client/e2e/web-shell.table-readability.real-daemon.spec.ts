@@ -152,26 +152,42 @@ test.describe('real daemon + real browser table readability', () => {
       await expect(cell).toBeVisible({ timeout: 30000 });
       await cell.tap({ trial: true });
       const box = (await cell.boundingBox())!;
-      const cdp = await context.newCDPSession(page);
-      const sends = [
-        cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchStart',
-          touchPoints: [{ x: box.x + 5, y: box.y + 5 }],
-        }),
-        cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchEnd',
-          touchPoints: [],
-        }),
-        cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchStart',
-          touchPoints: [{ x: box.x + 5, y: box.y + 5 }],
-        }),
-        cdp.send('Input.dispatchTouchEvent', {
-          type: 'touchEnd',
-          touchPoints: [],
-        }),
-      ];
-      await Promise.all(sends);
+      // Synchronous in-page touch taps keep the double-tap gap deterministic
+      // regardless of runner load.
+      const prevented = await page.evaluate(
+        ({ px, py }) => {
+          const target = document.elementFromPoint(px, py)!;
+          const fire = (
+            type: string,
+            points: Array<{ x: number; y: number }>,
+          ) => {
+            const touches = points.map(
+              (p, i) =>
+                new Touch({
+                  identifier: i,
+                  target,
+                  clientX: p.x,
+                  clientY: p.y,
+                }),
+            );
+            const event = new TouchEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              touches,
+              targetTouches: touches,
+              changedTouches: touches,
+            });
+            target.dispatchEvent(event);
+            return event.defaultPrevented;
+          };
+          fire('touchstart', [{ x: px, y: py }]);
+          fire('touchend', []);
+          fire('touchstart', [{ x: px, y: py }]);
+          return fire('touchend', []);
+        },
+        { px: box.x + 5, py: box.y + 5 },
+      );
+      expect(prevented).toBe(true);
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
       await expect(dialog).toContainText('Current field value · Latency');

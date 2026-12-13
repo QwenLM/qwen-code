@@ -12,7 +12,6 @@ import {
   getSelectionStatistics,
   isMostlyNumericColumn,
   matchesNumberFilter,
-  parseNumber,
   parseNumericValue,
   type TableRowCellsLike,
 } from './table-value-format';
@@ -266,7 +265,6 @@ describe('parseNumericValue', () => {
     '1.',
   ])('rejects non-numeric or ambiguous token %j', (token) => {
     expect(parseNumericValue(token)).toBeNull();
-    expect(parseNumber(token)).toBeNull();
   });
 });
 
