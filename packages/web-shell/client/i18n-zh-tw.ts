@@ -751,6 +751,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.team_plan_approval': '團隊計劃審批',
   'toolName.loop_wakeup': '迴圈喚醒',
   'toolName.create_sub_session': '建立子會話',
+  'toolName.list_sub_sessions': '列出子會話',
+  'toolName.wait_sub_sessions': '等待子會話',
   'toolName.read_mcp_resource': '讀取 MCP 資源',
   'toolName.artifact': '產物',
   'toolName.record_artifact': '記錄產物',
