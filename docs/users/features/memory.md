@@ -140,6 +140,32 @@ these files directly and can remove them with an explicit `/forget` request.
 > receives the same skip instruction, but does not yet receive the forked
 > worker's deterministic per-turn tool gate.
 
+#### Archiving and pruning memory
+
+`MEMORY.md` is generated from the active topic files in each managed-memory
+directory, so deleting lines only in `MEMORY.md` will not survive the next
+index rebuild. To permanently remove stale memories and rebuild `MEMORY.md` in
+one step, run `/forget <text>`.
+
+To retire stale topic files without deleting them, move them under the
+top-level `archive/` directory inside a managed-memory root — for example
+`~/.qwen/projects/<project>/memory/archive/`, `~/.qwen/memories/archive/`, or
+`.qwen/team-memory/archive/`. Files under top-level `archive/` stay on disk and
+are opted out of `MEMORY.md` index rebuilds, automatic recall, `search_memory`,
+`/forget`, Dream consolidation, and metadata or worktree migration.
+
+Only the top-level `archive/` directory directly inside a managed-memory root
+is opted out (matched case-insensitively); nested directories such as
+`memory/project/archive/` remain ordinary active memory. Automatic extraction,
+`/remember`, and forked Dream workers enforce a read-only boundary on top-level
+`archive/`, so background maintenance will not overwrite, edit, or delete
+archived files.
+
+If a large `MEMORY.md` catalog is triggering the always-on context warning, you
+can also enable [structured recall](#structured-recall-opt-in)
+(`memory.enableStructuredRecall: true`) so the flat catalog is no longer loaded
+into always-on session context.
+
 ### Periodic cleanup
 
 Qwen periodically goes through its saved memories to remove duplicates and clean up outdated entries. This runs automatically in the background once a day after enough sessions have accumulated. You can trigger it manually with `/dream` if you want it to run now.
