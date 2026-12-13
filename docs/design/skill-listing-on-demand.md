@@ -186,7 +186,13 @@ a new CI size pin.
   (#12702, governance plan) is recorded above; if E2E shows selection
   degradation, flip the default before shipping.
 - **D3 — Keep the XML skeleton in names mode.** ~1,100 chars more than a plain
-  name list buys zero contract churn (`/context` regex, per-entry rows, dedup).
+  name list buys zero contract churn for the _resident_ consumers (`/context`
+  regex, per-entry rows, dedup, opener anchor). The skeleton is NOT shape-neutral
+  for every consumer: the bundled generated-UI projection needs a location
+  anchor, so it ships two shape-specific patterns (full vs names) plus a
+  live-membership check to tell a shadowing same-named skill from the bundled
+  one (see `environmentContext.ts`). Any new names-shape consumer must likewise
+  disambiguate rather than assume the skeleton is the bundled entry.
 - **D4 — Deltas full, startup names.** Resident vs event-driven asymmetry (above).
 - **D5 — `requiresRestart: true`.** Avoids mid-session mode/prelude inconsistency.
 
@@ -198,10 +204,14 @@ a new CI size pin.
   `disabledLevels` definitions (new).
 - `packages/cli/src/config/config.ts` — `loadCliConfig` mapping.
 - `packages/core/src/config/config.ts` — `ConfigParameters` + `getSkillListingMode`.
-- `packages/core/src/tools/skill-utils.ts` — renderer `namesOnly` mode +
-  `searchSkillEntries` (case-insensitive `select:`, quote-stripping).
+- `packages/core/src/tools/skill-utils.ts` — renderer `namesOnly` +
+  `preserveOrder` modes; `searchSkillEntries` returning `{matched, dropped}`
+  (exact-spelling-first `select:`, whole comma-bearing names, unambiguous
+  case-insensitive fallback, quote-stripping, tokenized/normalized keywords,
+  truncation reporting).
 - `packages/core/src/core/environmentContext.ts` — `buildAvailableSkillsReminder`
-  mode + guidance; shape-agnostic bundled generated-UI entry pattern.
+  mode + guidance; two shape-specific bundled generated-UI entry patterns
+  (full / names) with live-membership shadow disambiguation.
 - `packages/core/src/tools/skill.ts` — `query` param, validation, execute branch,
   description sentence, sanitized query echo.
 - `settings.schema.json` — regenerated (byte-identical across the extraction).
@@ -255,7 +265,8 @@ a new CI size pin.
 - `npm run build && npm run typecheck` + focused unit tests green;
   `settings.schema.json` regenerated.
 
-## Open questions
+## Resolved questions
 
-- Default `'names'` vs `'full'` for the general population — recommendation
-  `'names'` (D2); maintainer decision at review.
+- Default `'names'` vs `'full'`: **decided** — the maintainer chose fully
+  on-demand (2026-12-12) and `'names'` ships as the product default in this PR
+  (D2); `'full'` remains the one-line escape hatch. No open decision remains.

@@ -276,6 +276,17 @@ Qwen Code discovers Skills from:
 
 When two Skills share a name, the first one found wins: project, then personal (including custom directories), then extension, then bundled.
 
+### Listing tier and context cost
+
+By default (`skills.listing: 'names'`) the session-start skill listing carries
+only skill **names**, keeping the resident context small; the model reads a
+skill's full description on demand through the Skill tool's `query` parameter
+(`select:<name>` or keywords) before choosing. Set
+[`skills.listing`](../configuration/settings#skills) to `'full'` to restore the
+previous name-plus-description listing (requires a restart). Skills enabled
+mid-session or activated by file access always announce their full description
+regardless of tier.
+
 ### Share Skills with other tools
 
 If you also use another agent, you can keep a single skills folder instead of copying Skills into `~/.qwen/skills/`:

@@ -505,6 +505,17 @@ describe('SkillTool', () => {
       expect(text).toContain('<available_skills>');
       expect(text).toContain('code-review');
       expect(text).toContain('<description>');
+      // The query must not load a body nor mark the skill loaded.
+      expect(mockSkillManager.loadSkillForRuntime).not.toHaveBeenCalled();
+    });
+
+    it('accepts empty-string args in query mode (invocation treats it as absent)', () => {
+      expect(
+        skillTool.validateToolParams({ query: 'select:code-review', args: '' }),
+      ).toBeNull();
+      expect(skillTool.validateToolParams({ query: 'x', args: 'a' })).toContain(
+        'only valid with "skill"',
+      );
     });
 
     it('select:* returns the catalog and a non-matching query reports empty', async () => {
@@ -538,6 +549,11 @@ describe('SkillTool', () => {
     });
 
     it('truncates and escapes the model-supplied query in display strings', async () => {
+      // Short query: the markdown payload survives truncation, so this pins
+      // escaping itself (removing escapeMarkdown reddens it).
+      const short = inv({ query: 'a`b*c' }).getDescription();
+      expect(short).toContain('a\\`b\\*c');
+      // Long query: pins truncation only.
       const long = 'x'.repeat(200) + '`*bold*`';
       const desc = inv({ query: long }).getDescription();
       expect(desc.length).toBeLessThan(200);

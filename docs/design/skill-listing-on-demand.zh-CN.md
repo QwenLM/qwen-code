@@ -163,8 +163,12 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
   工具更可行。针对 #12702 顾虑的缓解：(a) Skill 描述指示在没有名字明确匹配时先
   query；(b) 事件驱动增量带完整 description；(c) `full` 是一行回退开关。反证
   （#12702、治理计划）已记录于上；若 E2E 显示选择退化，发布前翻转默认值。
-- **D3 —— names 模式保留 XML 骨架。** 比纯名字列表多 ~1,100 字符，换来零契约改动
-  （`/context` 正则、逐条行、去重）。
+- **D3 —— names 模式保留 XML 骨架。** 比纯名字列表多 ~1,100 字符，换来*常驻*消费方
+  （`/context` 正则、逐条行、去重、opener 锚）零契约改动。但骨架对并非所有消费方都
+  形状中性：bundled generated-UI 投影需要 location 锚，故落地为两个按形状区分的正则
+  （full / names）加运行时成员判定，以区分同名 shadow skill 与 bundled 本体（见
+  `environmentContext.ts`）。任何新增的 names 形状消费方都必须同样消歧，不得假设骨架
+  即 bundled 条目。
 - **D4 —— 增量全量、启动名字。** 常驻 vs 事件驱动的不对称（见上）。
 - **D5 —— `requiresRestart: true`。** 避免中途模式/prelude 不一致。
 
@@ -176,10 +180,12 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
   `disabledLevels` 定义（新增）。
 - `packages/cli/src/config/config.ts` —— `loadCliConfig` 映射。
 - `packages/core/src/config/config.ts` —— `ConfigParameters` + `getSkillListingMode`。
-- `packages/core/src/tools/skill-utils.ts` —— 渲染器 `namesOnly` 模式 +
-  `searchSkillEntries`（大小写不敏感 `select:`、去引号）。
+- `packages/core/src/tools/skill-utils.ts` —— 渲染器 `namesOnly` + `preserveOrder`
+  模式；`searchSkillEntries` 返回 `{matched, dropped}`（exact-spelling 优先、整串含
+  逗号名、无歧义大小写回退、去引号、分词/规范化关键词、截断上报）。
 - `packages/core/src/core/environmentContext.ts` —— `buildAvailableSkillsReminder`
-  模式 + 指引；bundled generated-UI entry 正则改为形状无关。
+  模式 + 指引；bundled generated-UI 两个按形状区分的 entry 正则（full / names）加
+  运行时成员资格 shadow 消歧。
 - `packages/core/src/tools/skill.ts` —— `query` 参数、校验、execute 分支、描述句、
   query 回显 sanitization。
 - `settings.schema.json` —— 重新生成（提取前后逐字节一致）。
@@ -227,7 +233,7 @@ names 模式绕过 `trimSkillEntriesTowardsBudget`（已在预算内）。full �
 - `npm run build && npm run typecheck` + 聚焦单元测试绿；`settings.schema.json`
   已重新生成。
 
-## 待决问题
+## 已决问题
 
-- 面向全体用户的默认值 `'names'` vs `'full'`——推荐 `'names'`（D2）；评审时由维护者
-  定夺。
+- 默认值 `'names'` vs `'full'`：**已决**——维护者于 2026-12-12 选择完全按需，本 PR
+  以 `'names'` 为产品默认落地（D2）；`'full'` 仍为一行回退开关。无未决决策。

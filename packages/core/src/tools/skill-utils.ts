@@ -322,10 +322,12 @@ export const SKILLS_ACTIVATED_OPENER =
  */
 export function renderAvailableSkillsBlock(
   entries: AvailableSkillEntry[],
-  options: { namesOnly?: boolean } = {},
+  options: { namesOnly?: boolean; preserveOrder?: boolean } = {},
 ): string {
-  return [...entries]
-    .sort(compareSkillEntries)
+  const ordered = options.preserveOrder
+    ? [...entries]
+    : [...entries].sort(compareSkillEntries);
+  return ordered
     .map((entry) => {
       if (options.namesOnly) {
         // Names-only tier: keep the <skill><name> skeleton so the /context
@@ -383,55 +385,107 @@ function stripMatchingQuotes(s: string): string {
   return s;
 }
 
+/** Result of an on-demand query: matched entries in relevance/request order,
+ * plus the requested names that were not returned (over-cap, unresolved, or
+ * ambiguous) so the caller can tell the model to follow up (tool_search-style).
+ */
+export interface SkillQueryResult {
+  matched: AvailableSkillEntry[];
+  dropped: string[];
+}
+
+// Strip matching quotes and edge punctuation so "'pdf'" / "pdf." normalize to
+// "pdf"; the raw needle is still tried first so names ending in '.' resolve.
+function normalizeNeedle(s: string): string {
+  return stripMatchingQuotes(s)
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    .toLowerCase();
+}
+
 /**
  * On-demand description discovery for the names-only listing tier. Mirrors the
- * tool_search query grammar: a case-insensitive `select:name1,name2` (surrounding
- * quotes stripped per name) for exact entries, `select:*` for the full catalog,
- * or keywords for a case-insensitive substring search over
- * name/description/whenToUse (name matches rank first). Pure: callers pass the
- * same membership-filtered entries the listing renders, so disabled, hidden, or
- * path-gated skills never leak through a query.
+ * tool_search query grammar: `select:name1,name2` (exact spelling first, then an
+ * unambiguous case-insensitive fallback; surrounding quotes stripped; a whole
+ * comma-bearing name is honored before splitting), `select:*` for the full
+ * catalog, or keywords (raw contiguous needle first, then whitespace tokens that
+ * must all appear) over name/description/whenToUse, name matches ranked first.
+ * Pure: callers pass the same membership-filtered entries the listing renders,
+ * so disabled, hidden, or path-gated skills never leak through a query.
  */
 export function searchSkillEntries(
   entries: AvailableSkillEntry[],
   query: string,
-): AvailableSkillEntry[] {
+): SkillQueryResult {
   const trimmed = query.trim();
   if (trimmed.toLowerCase().startsWith('select:')) {
     const selector = trimmed.slice('select:'.length).trim();
     if (selector === '*') {
-      return [...entries].sort(compareSkillEntries);
+      return {
+        matched: [...entries].sort(compareSkillEntries),
+        dropped: [],
+      };
     }
-    const byName = new Map(
-      entries.map((entry) => [entry.name.toLowerCase(), entry]),
-    );
-    const matched: AvailableSkillEntry[] = [];
+    // A command name may itself contain commas; honor the whole selector as a
+    // single name before splitting on ','.
+    const whole = stripMatchingQuotes(selector);
+    const wholeEntry = entries.find((entry) => entry.name === whole);
+    if (wholeEntry) return { matched: [wholeEntry], dropped: [] };
+    const resolved: AvailableSkillEntry[] = [];
+    const requested: string[] = [];
     for (const raw of selector.split(',')) {
-      const entry = byName.get(stripMatchingQuotes(raw.trim()).toLowerCase());
-      if (entry && !matched.includes(entry)) {
-        matched.push(entry);
-        if (matched.length >= MAX_SKILL_QUERY_RESULTS) break;
+      const name = stripMatchingQuotes(raw.trim());
+      if (!name) continue;
+      requested.push(name);
+      let entry = entries.find((candidate) => candidate.name === name);
+      if (!entry) {
+        const variants = entries.filter(
+          (candidate) => candidate.name.toLowerCase() === name.toLowerCase(),
+        );
+        if (variants.length === 1) entry = variants[0];
       }
+      if (entry && !resolved.includes(entry)) resolved.push(entry);
     }
-    return matched;
+    const matched = resolved.slice(0, MAX_SKILL_QUERY_RESULTS);
+    const matchedNames = new Set(matched.map((entry) => entry.name));
+    return {
+      matched,
+      dropped: requested.filter((name) => !matchedNames.has(name)),
+    };
   }
-  const needle = trimmed.toLowerCase();
-  if (needle.length === 0) return [];
-  return entries
-    .map((entry) => {
-      const rank = entry.name.toLowerCase().includes(needle)
-        ? 0
-        : `${entry.description} ${entry.whenToUse ?? ''}`
-              .toLowerCase()
-              .includes(needle)
-          ? 1
-          : -1;
-      return { entry, rank };
-    })
-    .filter((ranked) => ranked.rank >= 0)
-    .sort((a, b) => a.rank - b.rank || a.entry.name.localeCompare(b.entry.name))
-    .slice(0, MAX_SKILL_QUERY_RESULTS)
-    .map((ranked) => ranked.entry);
+  if (trimmed.length === 0) return { matched: [], dropped: [] };
+  const raw = trimmed.toLowerCase();
+  const tokens = normalizeNeedle(trimmed).split(/\s+/).filter(Boolean);
+  const nameHay = (entry: AvailableSkillEntry) => entry.name.toLowerCase();
+  const hay = (entry: AvailableSkillEntry) =>
+    `${entry.name} ${entry.description} ${entry.whenToUse ?? ''}`.toLowerCase();
+  const rankWith = (predicate: (entry: AvailableSkillEntry) => boolean) =>
+    entries
+      .map((entry) => ({
+        entry,
+        rank: predicate(entry) ? (nameHay(entry).includes(raw) ? 0 : 1) : -1,
+      }))
+      .filter((ranked) => ranked.rank >= 0);
+  // Raw contiguous needle first (names ending in '.' still resolve), then
+  // whitespace-tokenized all-tokens match for multi-word / punctuated queries.
+  let ranked = rankWith((entry) => hay(entry).includes(raw));
+  if (ranked.length === 0 && tokens.length > 0) {
+    ranked = entries
+      .map((entry) => {
+        const all = (h: string) => tokens.every((token) => h.includes(token));
+        return {
+          entry,
+          rank: all(nameHay(entry)) ? 0 : all(hay(entry)) ? 1 : -1,
+        };
+      })
+      .filter((r) => r.rank >= 0);
+  }
+  ranked.sort(
+    (a, b) => a.rank - b.rank || a.entry.name.localeCompare(b.entry.name),
+  );
+  return {
+    matched: ranked.slice(0, MAX_SKILL_QUERY_RESULTS).map((r) => r.entry),
+    dropped: ranked.slice(MAX_SKILL_QUERY_RESULTS).map((r) => r.entry.name),
+  };
 }
 
 /**

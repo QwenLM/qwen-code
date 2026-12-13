@@ -784,6 +784,18 @@ describe('SettingsSchema', () => {
       ]);
     });
 
+    it('defines skills.listing as a restart-required names/full enum defaulting to names', () => {
+      const listing = getSettingsSchema().skills.properties.listing;
+
+      expect(listing.type).toBe('enum');
+      expect(listing.default).toBe('names');
+      expect(listing.requiresRestart).toBe(true);
+      expect(listing.options?.map((option) => option.value)).toEqual([
+        'names',
+        'full',
+      ]);
+    });
+
     it('should have consistent default values for boolean settings', () => {
       const checkBooleanDefaults = (schema: SettingsSchema) => {
         Object.entries(schema).forEach(([, definition]) => {
