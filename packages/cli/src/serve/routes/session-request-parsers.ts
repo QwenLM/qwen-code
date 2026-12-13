@@ -17,6 +17,7 @@ import {
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
+import { MAX_SUB_SESSION_WORKSPACE_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
@@ -26,7 +27,41 @@ import {
   isReservedStandaloneSessionSource,
 } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import type { ParsedSessionRestoreFields } from './restore-request-fields.js';
+import { DAEMON_LINK_LABEL } from '../daemon-link-grants.js';
 import { parseClientIdHeader } from '../server/request-helpers.js';
+
+export function parseSubSessionWorkspace(
+  body: Record<string, unknown>,
+  res: Response,
+): { daemon?: string; workspace?: string } | null {
+  const daemon = body['daemon'];
+  if (
+    daemon !== undefined &&
+    (typeof daemon !== 'string' || !DAEMON_LINK_LABEL.test(daemon))
+  ) {
+    res.status(400).json({
+      code: 'invalid_sub_session_daemon',
+      error: '`daemon` must be a daemon link name',
+    });
+    return null;
+  }
+  const workspace = body['workspace'];
+  if (daemon === undefined && workspace === undefined) return {};
+  if (
+    typeof workspace !== 'string' ||
+    workspace.trim().length === 0 ||
+    workspace.length > MAX_SUB_SESSION_WORKSPACE_CHARS ||
+    // eslint-disable-next-line no-control-regex -- rejecting C0 control chars
+    /[\x00-\x1f\x7f]/.test(workspace)
+  ) {
+    res.status(400).json({
+      code: 'invalid_sub_session_workspace',
+      error: `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters`,
+    });
+    return null;
+  }
+  return daemon === undefined ? { workspace } : { daemon, workspace };
+}
 
 function parseHistoryPageSize(
   body: Record<string, unknown>,

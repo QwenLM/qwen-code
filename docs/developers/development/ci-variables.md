@@ -67,7 +67,11 @@ Vitest's worker-to-main RPC budget (`Timeout calling "onTaskUpdate"`) was the
 only unhandled error. On this pool that shape is host contention rather than a
 regression — main runs 43018456551 and 43016357976 both went red with 902 of 902
 tests passing in `packages/channels/github`. The first attempt keeps npm's own
-batched call; only the workspaces npm names as failed are re-run, each alone.
+batched call. Each eligible workspace retries alone with half the lane's
+worker cap (rounded down, minimum one, fallback two if unset). The scripts
+suite uses the same rule. With a retry count above one, each new attempt
+requires fresh timeout evidence from the preceding attempt. A suite stops
+on success or any other failure, even if a different suite still needs a retry.
 
 The release lane already grants this same pass on its own shards
 (`.github/scripts/run-release-workspace-tests.sh`), and the evidence rules are
