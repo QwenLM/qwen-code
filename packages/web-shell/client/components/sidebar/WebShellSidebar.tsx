@@ -124,6 +124,7 @@ import {
   PopoverTrigger,
 } from '../ui/popover';
 import { formatDateTime } from '../../utils/formatDateTime';
+import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import {
   BindSessionPrDialog,
   type BindSessionPrPayload,
@@ -1563,6 +1564,31 @@ export function WebShellSidebar({
       connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE),
   );
   const sortHost = focusedHostOrigin.replace(/\/+$/, '');
+  const [detailed, setDetailed] = useState(() => {
+    try {
+      return localStorage.getItem('web-shell:session-layout') === 'detailed';
+    } catch {
+      return false;
+    }
+  });
+  const changeDetailed = (next: boolean) => {
+    setDetailed(next);
+    try {
+      localStorage.setItem(
+        'web-shell:session-layout',
+        next ? 'detailed' : 'compact',
+      );
+    } catch {
+      // Embedded hosts may disable storage.
+    }
+  };
+  const [activityNow, setActivityNow] = useState(Date.now);
+  useEffect(() => {
+    if (!detailed) return;
+    setActivityNow(Date.now());
+    const timer = window.setInterval(() => setActivityNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [detailed]);
   const [sortPreference, setSortPreference] = useState(() => ({
     host: sortHost,
     value: readSessionSort(sortHost, 'recencyAt'),
@@ -6567,7 +6593,7 @@ export function WebShellSidebar({
             session.sourceId === `realtime_voice:${livePresence.callId}`));
       const label = getSessionLabel(session, t('sidebar.untitledSession'));
       const stamp = sessionSortStamp(session, sessionSort);
-      // Rows stay text-only; the precise date lives in the hover popover.
+      // The hover popover follows the sort key, not the relative activity label.
       const time = stamp ? formatDateTime(stamp) : '';
       const busy = standalone?.busy || busySessionIds.has(sessionIdentity);
       const exporting =
@@ -7112,6 +7138,17 @@ export function WebShellSidebar({
         liveStarting ||
         backgroundRunning ||
         (!completedUnread && (session.hasActivePrompt || sessionWorkActive));
+      const details =
+        detailed && !searchSnippet && !isEditing
+          ? {
+              activity: formatRelativeTime(
+                session.updatedAt || session.createdAt || '',
+                t,
+                activityNow,
+              ),
+              branch: session.branch?.name,
+            }
+          : undefined;
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({
@@ -7138,7 +7175,9 @@ export function WebShellSidebar({
             openRowActionSheet(trigger);
           }}
           className={cx(
-            isMobileTwoLineRow && styles.sessionRowTwoLine,
+            details
+              ? styles.detailedRow
+              : isMobileTwoLineRow && styles.sessionRowTwoLine,
             tree && tree.depth > 0 && styles.sessionTreeRow,
             session.isPinned && styles.pinnedSession,
             busy && styles.busySession,
@@ -7246,6 +7285,7 @@ export function WebShellSidebar({
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
               <SessionRowMeta
+                details={details}
                 useActionSheet={useActionSheet}
                 reserveActionsWidth={reserveActionsWidth}
                 actionsWidthPx={
@@ -7671,6 +7711,8 @@ export function WebShellSidebar({
       startRename,
       splitSessionIds,
       effectiveArchivedSort,
+      detailed,
+      activityNow,
       sessionSort,
       buildAutofixMenuActions,
       getParentSessionDetails,
@@ -8518,6 +8560,7 @@ export function WebShellSidebar({
     standaloneSessionsSupported,
   ]);
   const displayMenuEnabled =
+    managedWorkspaces === undefined ||
     activityDateGroupingSupported ||
     sessionSortSupported ||
     standaloneSessionsVisible ||
@@ -9984,6 +10027,8 @@ export function WebShellSidebar({
                   <div className="ms-auto flex shrink-0 items-center gap-1">
                     {displayMenuEnabled && hideProjectHeader && (
                       <SessionSortMenu
+                        detailed={detailed}
+                        onDetailedChange={changeDetailed}
                         value={sessionSort}
                         onChange={changeSessionSort}
                         workspaceValue={workspaceFilter}
@@ -10299,6 +10344,8 @@ export function WebShellSidebar({
                       displayMenuEnabled &&
                       sessionContent === undefined && (
                         <SessionSortMenu
+                          detailed={detailed}
+                          onDetailedChange={changeDetailed}
                           value={sessionSort}
                           onChange={changeSessionSort}
                           workspaceValue={workspaceFilter}
