@@ -1806,14 +1806,28 @@ export async function forEachPrunedTranscriptLine(
       options.checkProjectionBytes?.(
         Buffer.byteLength(rawLine) - '#proj\t'.length,
       );
-      const frame = JSON.parse(rawLine.slice('#proj\t'.length)) as Record<
-        string,
-        unknown
-      > | null;
+      let frame: Record<string, unknown> | null;
+      try {
+        frame = JSON.parse(rawLine.slice('#proj\t'.length)) as Record<
+          string,
+          unknown
+        > | null;
+      } catch {
+        debugLogger.debug(
+          `prune-transcript protocol error: malformed #proj frame file=${filePath}`,
+        );
+        protocolError = true;
+        abandonChild();
+        return;
+      }
       if (
         frame?.['version'] !== 1 ||
         (frame['status'] !== 'ok' && frame['status'] !== 'fallback')
       ) {
+        // Name the observed envelope only; the frame carries transcript content.
+        debugLogger.debug(
+          `prune-transcript protocol error: #proj envelope version=${String(frame?.['version'])} status=${String(frame?.['status'])} file=${filePath}`,
+        );
         protocolError = true;
         abandonChild();
         return;

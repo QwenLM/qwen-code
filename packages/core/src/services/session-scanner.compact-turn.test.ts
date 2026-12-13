@@ -29,6 +29,27 @@ import {
   tryRunRustTranscriptIndexPass,
 } from './session-transcript-prefix-hash.js';
 
+const scannerDebug = vi.hoisted(() => ({ lines: [] as string[] }));
+
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      if (tag !== 'SESSION_SCANNER') return logger;
+      return {
+        ...logger,
+        debug: (...args: unknown[]) => {
+          scannerDebug.lines.push(args.map(String).join(' '));
+          logger.debug(...args);
+        },
+      };
+    },
+  };
+});
+
 interface CompactEntry {
   offset: number;
   length: number;
@@ -191,6 +212,55 @@ describe('compact-turn native protocol', () => {
       } finally {
         parse.mockRestore();
       }
+    },
+  );
+
+  it.each([
+    ['{not json', 'malformed #proj frame'],
+    [
+      '{"version":2,"status":"ok","secret":"leak-me"}',
+      '#proj envelope version=2',
+    ],
+  ])(
+    'reports a rejected #proj frame with the file path and without its payload (%s)',
+    async (payload, expected) => {
+      useMockScannerBinary();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      const header = JSON.stringify({
+        version: 1,
+        bytesRead: 10,
+        endsWithNewline: true,
+        projection: 'compact-turn-v2',
+      });
+      setSessionScannerSpawnForTesting(
+        fakeChild(`${header}\n#proj\t${payload}\n`),
+      );
+      scannerDebug.lines.length = 0;
+      const seen: unknown[] = [];
+      await expect(
+        forEachPrunedTranscriptLine(
+          'session.jsonl',
+          {
+            startOffset: 0,
+            endOffset: 10,
+            maxLineBytes: 1024,
+            compactTurnProjection: true,
+            collapseTurnProjection: true,
+            expectedSessionId: 'sid',
+            emitHash: true,
+            chunkOnly: true,
+            onCollapsedProjection: (f) => {
+              seen.push(f);
+            },
+          },
+          () => undefined,
+        ),
+      ).resolves.toBeUndefined();
+      expect(seen).toEqual([]);
+      const line = scannerDebug.lines.find((l) => l.includes(expected));
+      expect(line).toBeDefined();
+      expect(line).toContain('file=session.jsonl');
+      expect(line).not.toContain('leak-me');
     },
   );
 

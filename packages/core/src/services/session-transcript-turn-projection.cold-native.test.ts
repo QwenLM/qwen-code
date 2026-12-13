@@ -28,6 +28,7 @@ import {
   SessionTranscriptTooLargeError,
   setSessionTranscriptAvailableHeapBudgetForTest,
   setSessionTranscriptIndexBuildCompleteHookForTest,
+  setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptTurnProjectionModeHookForTest,
   type TurnProjectionModeEvent,
 } from './session-transcript-reader.js';
@@ -605,15 +606,59 @@ describe('session-transcript-turn-projection cold native construction', () => {
         'utf8',
       );
       vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
-      setSessionTranscriptAvailableHeapBudgetForTest(128);
+      // The budget must clear the real frame (~22 KB) so the in-frame heap
+      // sample, not the pre-parse byte gate, is what rejects. Heap occupancy
+      // rises when the native scan starts, and only the in-frame sample aborts
+      // the helper, so the kill is what distinguishes it from the final sample.
+      const growth = 1024 * 1024;
+      let heapUsed = 1_000_000;
+      const memorySpy = vi.spyOn(process, 'memoryUsage').mockImplementation(
+        () =>
+          ({
+            rss: 0,
+            heapTotal: 0,
+            heapUsed,
+            external: 0,
+            arrayBuffers: 0,
+          }) as NodeJS.MemoryUsage,
+      );
+      const kills: string[] = [];
+      setSessionScannerSpawnForTesting(((
+        bin: string,
+        args?: readonly string[],
+        opts?: Parameters<typeof spawn>[2],
+      ) => {
+        if (args?.includes('--compact-turn-projection')) heapUsed += growth;
+        const child = spawn(bin, args ?? [], opts ?? {});
+        const kill = child.kill.bind(child);
+        child.kill = ((sig?: NodeJS.Signals) => {
+          kills.push(String(sig));
+          return kill(sig);
+        }) as typeof child.kill;
+        return child;
+      }) as unknown as SessionScannerSpawn);
+      setSessionTranscriptAvailableHeapBudgetForTest(64 * 1024);
       const events: TurnProjectionModeEvent[] = [];
       setSessionTranscriptTurnProjectionModeHookForTest((event) =>
         events.push(event),
       );
-      await expect(
-        newTrustedReader().readTurnIndexPage(SESSION_ID),
-      ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
-      expect(events).toEqual([]);
+      try {
+        const error = await newTrustedReader()
+          .readTurnIndexPage(SESSION_ID)
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(SessionTranscriptTooLargeError);
+        expect((error as SessionTranscriptTooLargeError).measuredBytes).toBe(
+          growth,
+        );
+        expect((error as SessionTranscriptTooLargeError).maxBytes).toBe(
+          64 * 1024,
+        );
+        expect(kills).toContain('SIGTERM');
+        expect(events).toEqual([]);
+      } finally {
+        memorySpy.mockRestore();
+        setSessionScannerSpawnForTesting(undefined);
+      }
     },
   );
 
@@ -849,12 +894,23 @@ describe('session-transcript-turn-projection cold native construction', () => {
         arrayBuffers: 0,
       });
       try {
-        setSessionTranscriptAvailableHeapBudgetForTest(1024);
-        await expect(
-          newTrustedReader().readTurnIndexPage(SESSION_ID),
-        ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
+        // Both ceilings derive from the injected heap budget, so lowering that
+        // alone would let the pre-parse byte gate reject the ~22 KB frame first.
+        // Clear the frame with the heap budget and lower the separate estimate
+        // ceiling instead, keeping heap growth at zero.
+        setSessionTranscriptAvailableHeapBudgetForTest(1024 * 1024);
+        setSessionTranscriptMaxIndexEstimateBytesForTest(1024);
+        const error = await newTrustedReader()
+          .readTurnIndexPage(SESSION_ID)
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(SessionTranscriptTooLargeError);
+        expect((error as SessionTranscriptTooLargeError).maxBytes).toBe(1024);
+        expect(
+          (error as SessionTranscriptTooLargeError).measuredBytes,
+        ).toBeGreaterThan(1024);
       } finally {
         memorySpy.mockRestore();
+        setSessionTranscriptMaxIndexEstimateBytesForTest(undefined);
       }
     },
   );

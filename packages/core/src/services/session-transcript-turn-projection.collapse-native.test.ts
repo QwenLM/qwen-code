@@ -723,6 +723,7 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
       'hook max',
       'assistant uuid reuse',
       'hook uuid reuse',
+      'hook span reuse',
       'duplicate position',
       'anchor suffix position',
       'span reuse',
@@ -876,6 +877,30 @@ describe('session-transcript-turn-projection native Rust collapse (compact-turn-
                 offset >> 7,
                 1,
                 seq,
+              ]).toString('base64');
+              break;
+            }
+            case 'hook span reuse': {
+              // Stay inside the decoder's bounds so the hook span, not a
+              // bounds rejection, is what reaches the overlap check.
+              const varint = (n: number) => {
+                const out: number[] = [];
+                do {
+                  let byte = n & 127;
+                  n >>>= 7;
+                  if (n) byte |= 128;
+                  out.push(byte);
+                } while (n);
+                return out;
+              };
+              p.hooks[0][1] = Buffer.from([
+                1,
+                2,
+                104,
+                49,
+                ...varint(p.events[0][1]),
+                ...varint(p.events[0][2]),
+                2,
               ]).toString('base64');
               break;
             }
