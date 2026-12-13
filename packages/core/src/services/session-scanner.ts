@@ -1122,13 +1122,20 @@ function rememberUnsupportedDir(key: string): void {
   unsupportedDirs.set(key, true);
 }
 
+// Rejections fall back to JS, which in the field is indistinguishable from
+// a missing helper or a below-threshold skip unless the gate is named.
+function rejectDirFingerprint(dir: string, gate: string): undefined {
+  debugLogger.debug(`dir-fingerprint rejected: gate=${gate} dir=${dir}`);
+  return undefined;
+}
+
 export async function fingerprintCatalogDirWithRust(
   dir: string,
   options: RustDirFingerprintOptions = {},
 ): Promise<RustDirFingerprintResult | undefined> {
   options.signal?.throwIfAborted();
   const binary = resolveSessionScanner(options.binaryPath);
-  if (!binary) return undefined;
+  if (!binary) return rejectDirFingerprint(dir, 'no-helper');
 
   const args = ['dir-fingerprint', dir];
   if (options.maxFiles !== undefined) {
@@ -1140,22 +1147,23 @@ export async function fingerprintCatalogDirWithRust(
 
   const identity = unsupportedDirKey(dir);
   if (identity !== undefined && unsupportedDirs.has(identity)) {
-    return undefined;
+    return rejectDirFingerprint(dir, 'cached-unsupported');
   }
 
   const stdout = await runSessionScanner(binary, args, options.signal);
-  if (stdout === undefined) return undefined;
+  if (stdout === undefined) return rejectDirFingerprint(dir, 'exec-failed');
 
   const headerEnd = stdout.indexOf('\n');
   let parsed: unknown;
   try {
     parsed = JSON.parse(headerEnd === -1 ? stdout : stdout.slice(0, headerEnd));
   } catch {
-    return undefined;
+    return rejectDirFingerprint(dir, 'header-json');
   }
-  if (!parsed || typeof parsed !== 'object') return undefined;
+  if (!parsed || typeof parsed !== 'object')
+    return rejectDirFingerprint(dir, 'header-shape');
   const payload = parsed as Record<string, unknown>;
-  if (payload['version'] !== 1) return undefined;
+  if (payload['version'] !== 1) return rejectDirFingerprint(dir, 'version');
 
   const kind = payload['kind'];
   if (kind === 'missing') {
@@ -1164,7 +1172,8 @@ export async function fingerprintCatalogDirWithRust(
   if (kind === 'oversized' || kind === 'stat_failed') {
     const dirDev = payload['dirDev'];
     const dirIno = payload['dirIno'];
-    if (!isFiniteNumber(dirDev) || !isFiniteNumber(dirIno)) return undefined;
+    if (!isFiniteNumber(dirDev) || !isFiniteNumber(dirIno))
+      return rejectDirFingerprint(dir, 'state-identity');
     return { kind, dirDev, dirIno };
   }
   if (kind !== 'fingerprinted') {
@@ -1173,7 +1182,7 @@ export async function fingerprintCatalogDirWithRust(
     if (kind === 'unsupported' && identity !== undefined) {
       rememberUnsupportedDir(identity);
     }
-    return undefined;
+    return rejectDirFingerprint(dir, `kind:${String(kind)}`);
   }
 
   const dirDev = payload['dirDev'];
@@ -1191,7 +1200,7 @@ export async function fingerprintCatalogDirWithRust(
     entryCount < 0 ||
     headerEnd === -1
   ) {
-    return undefined;
+    return rejectDirFingerprint(dir, 'header-fields');
   }
 
   const entries: RustDirFingerprintEntry[] = [];
@@ -1210,9 +1219,10 @@ export async function fingerprintCatalogDirWithRust(
       try {
         rawEntry = JSON.parse(line);
       } catch {
-        return undefined;
+        return rejectDirFingerprint(dir, 'tuple-json');
       }
-      if (!Array.isArray(rawEntry) || rawEntry.length !== 5) return undefined;
+      if (!Array.isArray(rawEntry) || rawEntry.length !== 5)
+        return rejectDirFingerprint(dir, 'tuple-arity');
       const [name, ino, size, mtimeMs, ctimeMs] = rawEntry as unknown[];
       if (
         typeof name !== 'string' ||
@@ -1221,7 +1231,7 @@ export async function fingerprintCatalogDirWithRust(
         !isFiniteNumber(mtimeMs) ||
         !isFiniteNumber(ctimeMs)
       ) {
-        return undefined;
+        return rejectDirFingerprint(dir, 'tuple-types');
       }
       entries.push({ name, ino, size, mtimeMs, ctimeMs });
     }
@@ -1232,7 +1242,8 @@ export async function fingerprintCatalogDirWithRust(
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
   }
-  if (stdout.slice(cursor).trim() !== '') return undefined;
+  if (stdout.slice(cursor).trim() !== '')
+    return rejectDirFingerprint(dir, 'trailing-output');
   return {
     kind: 'fingerprinted',
     dirDev,

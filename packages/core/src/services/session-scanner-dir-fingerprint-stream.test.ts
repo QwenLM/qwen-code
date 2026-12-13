@@ -15,6 +15,27 @@ import {
   type SessionScannerExecFile,
 } from './session-scanner.js';
 
+const scannerLoggerMocks = vi.hoisted(() => ({ debug: vi.fn() }));
+
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      if (tag !== 'SESSION_SCANNER') return logger;
+      return {
+        ...logger,
+        debug: (...args: unknown[]) => {
+          scannerLoggerMocks.debug(...args);
+          logger.debug(...args);
+        },
+      };
+    },
+  };
+});
+
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix: string): string {
@@ -239,5 +260,38 @@ describe('dir-fingerprint NDJSON streaming and unsupported negative cache', () =
     const after = await fingerprintCatalogDirWithRust(dir);
     expect(after?.kind).toBe('fingerprinted');
     expect(after?.kind === 'fingerprinted' && after.entries.length).toBe(5000);
+  });
+
+  it('names the gate that rejected a payload instead of failing silently', async () => {
+    const dir = makeTempDir('qwen-fp-gates-');
+    fakeBin(dir);
+    const legacy = JSON.stringify({
+      version: 1,
+      kind: 'fingerprinted',
+      dirDev: 1,
+      dirIno: 2,
+      dirMtimeMs: 3,
+      dirCtimeMs: 4,
+      entries: [['a.jsonl', 1, 2, 3, 4]],
+    });
+    // A silent fallback is indistinguishable in the field from a missing
+    // helper or a below-threshold skip, so each rejection must name its gate.
+    for (const [gate, payload] of [
+      ['header-fields', legacy + '\n'],
+      ['tuple-arity', header(1) + '\n["a.jsonl",1,2,3,4,5]\n'],
+      ['tuple-types', header(1) + '\n["a.jsonl",1,"2",3,4]\n'],
+      ['trailing-output', ndjson(1) + 'junk\n'],
+    ] as const) {
+      scannerLoggerMocks.debug.mockClear();
+      respondWith(payload);
+      expect(await fingerprintCatalogDirWithRust(dir)).toBeUndefined();
+      const logged = scannerLoggerMocks.debug.mock.calls.map((call) =>
+        String(call[0]),
+      );
+      expect(
+        logged.some((line) => line.includes(`gate=${gate}`)),
+        `expected a debug line naming gate=${gate}, got ${JSON.stringify(logged)}`,
+      ).toBe(true);
+    }
   });
 });
