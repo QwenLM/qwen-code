@@ -10,6 +10,7 @@ import { describeMicError } from './capture-utils';
 import { formatVoiceError } from './voice-error';
 
 const errors = [
+  ['No voice detected. Please start speaking', '暂未检测到声音，请开始说话。'],
   ['Cannot reach the service.', '无法连接服务。'],
   [
     'No voice model is configured for this workspace.',

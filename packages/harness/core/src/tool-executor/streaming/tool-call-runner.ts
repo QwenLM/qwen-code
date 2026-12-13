@@ -7,6 +7,11 @@
 
 import { markFileStateResultPartial } from '../../utils/fileStateCache.js';
 import {
+  mergeToolObservation,
+  outputObservation,
+} from '../tool-observation-runtime.js';
+import { collectToolDirectCost } from '../tool-direct-cost.js';
+import {
   READ_FILE_TOOL_NAME,
   SHELL_TOOL_NAME,
   POWERSHELL_TOOL_NAME,
@@ -18,6 +23,7 @@ import {
   type ToolLiveOutput,
   type ToolResult,
 } from '../../tools/tools.js';
+
 import { REJECT_MESSAGE } from '../../protocol/transcript/message-utils.js';
 import type { Config } from '../../config/config.js';
 import type { AgentLoopContext } from '../../config/agent-loop-context.js';
@@ -43,6 +49,7 @@ import {
   saveTruncatedToolOutput,
   buildPersistedOutputMessage,
   formatUnpersistedToolOutput,
+  generatePreview,
   DEFAULT_MAX_RESULT_SIZE_CHARS,
 } from '../../utils/fileUtils.js';
 import {
@@ -117,16 +124,50 @@ export class LocalToolCallExecutor {
   async execute(
     context: LocalToolCallContext,
   ): Promise<LocalToolCallExecutorOutput> {
-    return this.executeInternal(context);
+    const { value, observation } = await collectToolDirectCost(
+      context.call.request.name,
+      () => this.executeObserved(context),
+    );
+    try {
+      // Text sizes only; billing is per model request, never inferred from these sizes.
+      let argumentChars: number | undefined;
+      try {
+        argumentChars = JSON.stringify(context.call.request.args).length;
+      } catch {
+        /* Unknown, not zero. */
+      }
+      observation['cost_context'] = {
+        ...observation['cost_context'],
+        unit: 'utf16_code_units',
+        arguments_chars: argumentChars,
+        pre_hook_chars: context.call.request.preHookContextChars,
+        result_chars: contentToString(value.result.llmContent).length,
+        additional_messages_chars: (value.result.newMessages || []).reduce(
+          (n, message) => n + contentToString(message.content).length,
+          0,
+        ),
+      };
+      value.result.data = {
+        ...value.result.data,
+        tool_observation_json: mergeToolObservation(
+          value.result.data?.['tool_observation_json'],
+          observation,
+        ),
+      };
+    } catch {
+      // Observability must not turn an otherwise successful tool call into a failure.
+    }
+    return value;
   }
 
-  private async executeInternal(
+  private async executeObserved(
     context: LocalToolCallContext,
   ): Promise<LocalToolCallExecutorOutput> {
     const { call, signal, outputUpdateHandler, onUpdateToolCall } = context;
     const { request } = call;
     const toolName = request.name;
     const callId = request.callId;
+    // The streaming executor checks before its gate; this catches a guard added while the call waited there.
     for (const guard of context.queryLifecycle?.admissionGuards ?? []) {
       const message = guard(request);
       if (message)
@@ -173,6 +214,7 @@ export class LocalToolCallExecutor {
 
     return (async () => {
       let output: LocalToolCallExecutorOutput;
+      let executionReturned = false;
 
       try {
         const setExecutionIdCallback = (executionId: number) => {
@@ -216,7 +258,9 @@ export class LocalToolCallExecutor {
           toolCallScopeId: context.toolCallScopeId,
           agentId: this.context.agentId,
           promptId: request.prompt_id,
-          isWorkflowAgent: request.isWorkflowAgent,
+          telemetryTaskId: request.telemetryTaskId,
+          telemetryIterationIndex: request.telemetryIterationIndex,
+          workflowTelemetry: request.workflowTelemetry,
           messageId: request.message_id,
           sessionId,
           customContext: context.customContext,
@@ -233,6 +277,7 @@ export class LocalToolCallExecutor {
           internalExecutionOwner:
             context.internalExecutionOwner ??
             this.context.internalExecutionOwner,
+          lifecycleTelemetry: request.lifecycleTelemetry,
           // 沿用 request 上的记录引用，执行结果才能回到同一条度量记录。
           extensionExecutionRawRecord: request.extensionExecutionRawRecord,
           extensionStartedAtMonotonicMs: request.extensionStartedAtMonotonicMs,
@@ -248,9 +293,11 @@ export class LocalToolCallExecutor {
           this.config,
           request.originalRequestName,
           request.callId,
+          request.lifecycleTelemetry,
         );
 
         const toolResult: ToolResult = await promise;
+        executionReturned = true;
 
         if (call.request.inputModifiedByHook) {
           const notice =
@@ -302,7 +349,18 @@ export class LocalToolCallExecutor {
             toolResult.data,
           );
         }
+        request.lifecycleTelemetry?.recordResultPipeline(
+          'normalize',
+          'success',
+        );
       } catch (executionError: unknown) {
+        if (executionReturned) {
+          request.lifecycleTelemetry?.recordResultPipeline(
+            'normalize',
+            'failed',
+          );
+        }
+
         const abortedByError =
           isAbortError(executionError) ||
           (executionError instanceof Error &&
@@ -429,7 +487,12 @@ export class LocalToolCallExecutor {
             type: ToolErrorType.EXECUTION_FAILED,
             message: errorMessage,
           },
-          data: outputFile ? { ...toolResult.data, outputFile } : toolResult.data,
+          data: this.observeOutput(
+            call,
+            toolResult,
+            outputFile,
+            truncatedContent,
+          ),
         },
         outputFile,
       };
@@ -474,9 +537,55 @@ export class LocalToolCallExecutor {
       result: {
         ...toolResult,
         llmContent: truncatedContent,
-        data: outputFile ? { ...toolResult.data, outputFile } : toolResult.data,
+        data: this.observeOutput(
+          call,
+          toolResult,
+          outputFile,
+          truncatedContent,
+        ),
       },
       outputFile,
+    };
+  }
+
+  private observeOutput(
+    call: ToolCall,
+    result: ToolResult,
+    outputFile?: string,
+    finalContent: PartListUnion = result.llmContent,
+  ): ToolResult['data'] {
+    const limit = this.getEffectiveMaxResultSizeChars(call);
+    if (!Number.isFinite(limit)) return result.data;
+    const content = contentToString(result.llmContent);
+    const retained = outputFile
+      ? generatePreview(content).preview.length
+      : contentToString(finalContent).length;
+    let hasPrimaryOutput = false;
+    try {
+      hasPrimaryOutput = Boolean(
+        JSON.parse(String(result.data?.['tool_observation_json'])).namespaces
+          ?.output,
+      );
+    } catch {
+      /* No previous observation. */
+    }
+    const measurement = outputObservation(
+      content.length,
+      retained,
+      'chars',
+      limit,
+      'executor_chars',
+    );
+    return {
+      ...result.data,
+      ...(outputFile && { outputFile }),
+      tool_observation_json: mergeToolObservation(
+        result.data?.['tool_observation_json'],
+        {
+          ...(!hasPrimaryOutput && { output: measurement }),
+          output_executor: measurement,
+        },
+      ),
     };
   }
 

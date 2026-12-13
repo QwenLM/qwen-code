@@ -787,6 +787,7 @@ export default {
     'L\'extension "{{name}}" n\'a aucun paramètre à configurer.',
   'Settings for "{{name}}":': 'Paramètres pour "{{name}}" :',
   '(workspace)': '(espace de travail)',
+  '(workspace default)': '(valeur par défaut de l’espace de travail)',
   '(user)': '(utilisateur)',
   '[not set]': '[non défini]',
   '[value stored in keychain]': '[valeur stockée dans le trousseau]',
@@ -1389,10 +1390,6 @@ export default {
     "Appuyez sur n'importe quelle touche pour revenir à la sélection du type d'authentification.",
   'Waiting for Qwen OAuth authentication...':
     "En attente de l'authentification Qwen OAuth...",
-  'Authentication timed out. Please try again.':
-    "L'authentification a expiré. Veuillez réessayer.",
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    "En attente d'authentification... (Appuyez sur ÉCHAP ou CTRL+C pour annuler)",
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     "API Key manquante pour l'authentification compatible OpenAI. Définissez settings.security.auth.apiKey ou la variable d'environnement {{envKeyHint}}.",
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1868,9 +1865,16 @@ export default {
   Cancel: 'Annuler',
   'Your answers:': 'Vos réponses :',
   '(not answered)': '(sans réponse)',
+  '(Recommended)': '(Recommandé)',
   'Ready to submit your answers?': 'Prêt à soumettre vos réponses ?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     "↑/↓ : Naviguer | ←/→ : Changer d'onglet | Enter : Sélectionner",
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    "↑/↓ : Naviguer | ←/→ : Changer d'onglet | Space : Basculer | Enter : Confirmer | Esc : Annuler",
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    "↑/↓ : Naviguer | ←/→ : Changer d'onglet | Enter : Sélectionner | Esc : Annuler",
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓ : Naviguer | Space : Basculer | Enter : Confirmer | Esc : Annuler',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓ : Naviguer | Enter : Sélectionner | Esc : Annuler',
   'Authenticate using Qwen OAuth': 'Authentifier avec Qwen OAuth',
@@ -2192,6 +2196,8 @@ export default {
     'Impossible de vérifier les mises à jour : {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Mise à jour réussie ! La nouvelle version sera utilisée lors de la prochaine exécution.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Une mise à jour est déjà en cours. Redémarrez Qwen Code une fois la mise à jour terminée.',
   'Update downloaded. It will be applied after you exit this session.':
     'Mise à jour téléchargée. Elle sera appliquée après avoir quitté cette session.',
   'Update failed: {{error}}': 'Échec de la mise à jour : {{error}}',

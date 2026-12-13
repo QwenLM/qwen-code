@@ -732,6 +732,7 @@ export default {
     'Расширение "{{name}}" не имеет настроек для конфигурирования.',
   'Settings for "{{name}}":': 'Настройки для "{{name}}":',
   '(workspace)': '(рабочее пространство)',
+  '(workspace default)': '(значение по умолчанию рабочего пространства)',
   '(user)': '(пользователь)',
   '[not set]': '[не задано]',
   '[value stored in keychain]': '[значение хранится в связке ключей]',
@@ -1224,7 +1225,11 @@ export default {
   'disabled (not approved)': 'отключен (не одобрен)',
   'disabled (rejected)': 'отключен (отклонён)',
   'disabled (folder not trusted)': 'отключен (папка не доверенная)',
+  'disabled (persistently disabled in settings)':
+    'отключен (постоянно отключен в настройках)',
   'disabled (turned off for this session)': 'отключен (выключен в этой сессии)',
+  'disabled (auto-muted after repeated failures)':
+    'отключен (автозаглушение после повторных сбоев)',
   'Server:': 'Сервер:',
   Reconnect: 'Переподключить',
   'View tools': 'Просмотреть инструменты',
@@ -1326,10 +1331,6 @@ export default {
     'Нажмите любую клавишу для возврата к выбору типа авторизации.',
   'Waiting for Qwen OAuth authentication...':
     'Ожидание авторизации Qwen OAuth...',
-  'Authentication timed out. Please try again.':
-    'Время ожидания авторизации истекло. Пожалуйста, попробуйте снова.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'Ожидание авторизации... (Нажмите ESC или CTRL+C для отмены)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'Отсутствует API Key для аутентификации, совместимой с OpenAI. Укажите settings.security.auth.apiKey или переменную окружения {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1815,6 +1816,9 @@ export default {
   'Press Enter to confirm, Esc to cancel':
     'Enter для подтверждения, Esc для отмены',
   'Status:': 'Статус:',
+  'Key:': 'Ключ:',
+  'Mute:': 'Отключение:',
+  'Health:': 'Состояние:',
   'Command:': 'Команда:',
   'Working Directory:': 'Рабочий каталог:',
   'No server selected': 'Сервер не выбран',
@@ -1861,9 +1865,16 @@ export default {
   Cancel: 'Отмена',
   'Your answers:': 'Ваши ответы:',
   '(not answered)': '(не отвечено)',
+  '(Recommended)': '(Рекомендуется)',
   'Ready to submit your answers?': 'Готовы отправить свои ответы?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор | Esc: Отмена',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Навигация | Enter: Выбор | Esc: Отмена',
   'Authenticate using Qwen OAuth': 'Аутентификация через Qwen OAuth',
@@ -2177,6 +2188,8 @@ export default {
     'Невозможно проверить обновления: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Обновление успешно! Новая версия будет использована при следующем запуске.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Обновление уже выполняется. После его завершения перезапустите Qwen Code.',
   'Update downloaded. It will be applied after you exit this session.':
     'Обновление загружено. Оно будет применено после выхода из этого сеанса.',
   'Update failed: {{error}}': 'Ошибка обновления: {{error}}',
@@ -2548,6 +2561,8 @@ export default {
   'toolDisplayName.AutofixPr': 'Автоисправление PR',
   'toolDisplayName.LoopWakeup': 'Пробуждение цикла',
   'toolDisplayName.CreateSubSession': 'Создать подсессию',
+  'toolDisplayName.ListSubSessions': 'Список подсессий',
+  'toolDisplayName.WaitSubSessions': 'Дождаться подсессий',
   'toolDisplayName.ListAgents': 'Список Agent',
   'toolDisplayName.TaskCreate': 'Создать задачу',
   'toolDisplayName.TaskUpdate': 'Обновить задачу',
@@ -2627,7 +2642,12 @@ export default {
     'URL страниц YouTube нельзя отправить как нативный видеоввод. Скачайте видео в рабочую область и передайте локальный путь к файлу в /learn.',
   'The local video could not be attached for /learn.':
     'Не удалось прикрепить локальное видео для /learn.',
-  'Code Mode Only (Experimental)': 'Только режим кода (экспериментально)',
+  'Tool Mode': 'Режим вызова инструментов',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Вызывайте инструменты напрямую, запускайте каждый exec в новой песочнице JavaScript или сохраняйте переменные JavaScript между вызовами exec в основном сеансе. В безопасном и минимальном режимах инструменты вызываются напрямую.',
+  Direct: 'Прямой вызов',
+  'Code Mode': 'Режим кода',
+  'Persistent REPL': 'REPL с сохранением состояния',
   'Mods (Experimental)': 'Mods (экспериментально)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'Включает экспериментальные Mods из включённых расширений в доверенном локальном терминале, сессиях без интерфейса и ACP. Требуется перезапуск.',
@@ -2742,6 +2762,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'Настройте модели в settings.modelProviders и задайте нужные переменные окружения. В интерактивном режиме выполните /auth, чтобы настроить или сменить провайдера, либо /model --compaction без модели, чтобы выбрать из уже настроенных.',
   'Voice Model': 'Голосовая модель',
+  'No voice detected. Please start speaking':
+    'Речь не обнаружена. Пожалуйста, начните говорить.',
   'Selected compaction model is unavailable.':
     'Выбранная модель сжатия недоступна.',
   'Selected voice model is unavailable.':

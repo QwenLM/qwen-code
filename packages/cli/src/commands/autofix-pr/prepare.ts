@@ -17,7 +17,7 @@ import { isWithinRoot } from '../../config/path-comparison.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
   currentUser,
-  ensureAuthenticated,
+  ensureLocalAuth,
   gh,
   isOwnerRepo,
   resolveGhHost,
@@ -542,7 +542,7 @@ function runInPlacePrepare(
     if (!isTakeOver(existing, args.takeOver)) assertOwnedBySession(existing);
   }
 
-  ensureAuthenticated();
+  ensureLocalAuth();
   const pr = JSON.parse(
     gh('pr', 'view', String(prNumber), '-R', args.repo, '--json', PR_FIELDS),
   ) as PrView;
@@ -842,7 +842,7 @@ export function runPrepare(args: PrepareArgs): void {
       // whether the PR may be watched at all — is asked of GitHub again,
       // not read back from it. Asked first: a failure leaves the watch with
       // the session that has it.
-      ensureAuthenticated();
+      ensureLocalAuth();
       const live = JSON.parse(
         gh(
           'pr',
@@ -921,7 +921,7 @@ export function runPrepare(args: PrepareArgs): void {
     if (!args.takeOver) assertOwnedBySession(existing);
   }
 
-  ensureAuthenticated();
+  ensureLocalAuth();
   const pr = JSON.parse(
     gh('pr', 'view', String(args.pr), '-R', args.repo, '--json', PR_FIELDS),
   ) as PrView;
@@ -1113,8 +1113,11 @@ export function runPrepare(args: PrepareArgs): void {
             deferredRuns: existing.deferredRuns,
             heldChecks: existing.heldChecks,
             failingChecks: existing.failingChecks,
-            // The task `resume` starts again, and what is left for a person.
+            // The task `resume` starts again, saved restart settings across
+            // `cleanup`, and what is left for a person.
             watch: existing.watch,
+            lastWatch: existing.lastWatch,
+            activity: existing.activity,
             needsHuman: existing.needsHuman,
           }
         : {}),

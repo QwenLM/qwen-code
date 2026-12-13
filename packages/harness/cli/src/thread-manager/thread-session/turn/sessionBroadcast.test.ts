@@ -29,6 +29,7 @@ import type { LoadedSettings } from '../../../config/settings.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CoreEvent,
   coreEvents,
   GoalStatus,
   OutputFormat,
@@ -73,7 +74,7 @@ const h = vi.hoisted(() => {
   return {
     disposeOrder,
     buildAvailableModelsSnapshot: vi.fn(),
-    buildSdkCommandSnapshot: vi.fn(),
+    readSdkCommandSnapshot: vi.fn(),
     getSdkPermissionMode: vi.fn(),
     artifactRuntimes: [] as Array<{
       subscribers: Array<(artifacts: unknown, observation?: unknown) => void>;
@@ -101,16 +102,16 @@ vi.mock('../../../sdkCommandCatalog.js', async (importOriginal) => {
   >[0][number];
   class SpiedPublisher extends actual.SdkCommandCatalogPublisher {
     constructor(
-      load: () => Promise<SDKSlashCommand[]>,
+      load: (signal: AbortSignal) => Promise<SDKSlashCommand[]>,
       publish: (commands: SDKSlashCommand[]) => void,
     ) {
       super(load, publish);
       // 直接改实例方法：广播面调的是这个实例，包一层代理对象是没人调的。
       const rawDrain = this.drain.bind(this);
       const rawDispose = this.dispose.bind(this);
-      this.drain = () => {
+      this.drain = (signal) => {
         h.disposeOrder.push('drain');
-        return rawDrain();
+        return rawDrain(signal);
       };
       this.dispose = () => {
         h.disposeOrder.push('publisherDispose');
@@ -125,7 +126,7 @@ vi.mock('../../../sdkCommandCatalog.js', async (importOriginal) => {
     SdkCommandCatalogPublisher: SpiedPublisher,
     // 必须一起替掉：真版本会经 CommandService 去读插件、workflow 等一整条装配链，
     // 测试里的 config 是个只有几个 getter 的壳，撑不住。
-    buildSdkCommandSnapshot: h.buildSdkCommandSnapshot,
+    readSdkCommandSnapshot: h.readSdkCommandSnapshot,
   };
 });
 
@@ -196,6 +197,9 @@ function setup(
     runner?: SessionQueryRunner;
     permissionListeners?: Set<() => void>;
     restrictions?: Map<string, string>;
+    buildSessionModelList?: Parameters<
+      typeof createSessionBroadcast
+    >[0]['buildSessionModelList'];
   } = {},
 ): Harness {
   h.disposeOrder.length = 0;
@@ -203,13 +207,15 @@ function setup(
   h.publishers.length = 0;
   h.buildAvailableModelsSnapshot.mockReset();
   // setup() 会 reset 掉 describe 级 beforeEach 里设的实现，所以缺省实现要在这里给。
-  h.buildAvailableModelsSnapshot.mockImplementation(async (config: Config) => ({
-    models: [{ modelId: config.getModel() }],
-    currentModel: config.getModel(),
-    fingerprint: `fp:${config.getModel()}`,
-  }));
-  h.buildSdkCommandSnapshot.mockReset();
-  h.buildSdkCommandSnapshot.mockResolvedValue([]);
+  h.buildAvailableModelsSnapshot.mockImplementation(
+    async (config: Config, models) => ({
+      models: models ?? [{ modelId: config.getModel() }],
+      currentModel: config.getModel(),
+      fingerprint: JSON.stringify({ currentModel: config.getModel(), models }),
+    }),
+  );
+  h.readSdkCommandSnapshot.mockReset();
+  h.readSdkCommandSnapshot.mockResolvedValue([]);
   h.getSdkPermissionMode.mockReset();
 
   const state = {
@@ -261,6 +267,7 @@ function setup(
     config,
     sessionId: MY_SESSION,
     emitNotice,
+    buildSessionModelList: options.buildSessionModelList,
     getSettings: () => ({ errors: [] }) as unknown as LoadedSettings,
     getQueryRunner: () => options.runner ?? null,
     isIndependentPlanModeControls: () => false,
@@ -291,7 +298,7 @@ function noticesOfKind<K extends ThreadNotice['kind']>(
 
 /**
  * SDK 的 `SlashCommand` 三个字段全是必填（protocol/common.d.ts:101-105），而命令目录
- * 的指纹是按整份快照算的——`initialCommands` 与 `buildSdkCommandSnapshot` 的返回必须
+ * 的指纹是按整份快照算的——`initialCommands` 与 `readSdkCommandSnapshot` 的返回必须
  * 逐字段一致，否则「指纹相同不发帧」这条会被自己造出来的差异推翻。
  */
 function slashCommand(name: string) {
@@ -504,6 +511,111 @@ describe('sessionBroadcast: availableModelsChanged 通知（宿主渲染为 avai
     );
   });
 
+  it('includes host pricing in the fingerprint and publishes rate-only changes', async () => {
+    let priceFactor = 0;
+    const buildSessionModelList = vi.fn(async () => [
+      {
+        modelId: 'm-1',
+        value: 'm-1',
+        displayName: 'M1',
+        description: '',
+        descriptionEn: '',
+        source: 'system' as const,
+        priceFactor,
+        isFree: false,
+      },
+    ]);
+    const harness = setup({ buildSessionModelList });
+    harness.broadcast.startAfterInitialize({
+      declarations: { supportsAvailableModelsUpdate: true },
+      initialCommands: [],
+    });
+    await vi.waitFor(() =>
+      expect(
+        noticesOfKind(harness.emitNotice, 'availableModelsChanged'),
+      ).toHaveLength(1),
+    );
+    expect(
+      noticesOfKind(harness.emitNotice, 'availableModelsChanged')[0]!.models[0],
+    ).toMatchObject({ priceFactor: 0, isFree: false });
+    coreEvents.emit(CoreEvent.ModelInfoChanged);
+    await vi.waitFor(() =>
+      expect(buildSessionModelList).toHaveBeenCalledTimes(2),
+    );
+    await Promise.resolve();
+    expect(
+      noticesOfKind(harness.emitNotice, 'availableModelsChanged'),
+    ).toHaveLength(1);
+    priceFactor = 0.1;
+    coreEvents.emit(CoreEvent.ModelInfoChanged);
+    await vi.waitFor(() =>
+      expect(
+        noticesOfKind(harness.emitNotice, 'availableModelsChanged'),
+      ).toHaveLength(2),
+    );
+    expect(
+      noticesOfKind(harness.emitNotice, 'availableModelsChanged')[1]!.models[0],
+    ).toMatchObject({ priceFactor: 0.1 });
+  });
+
+  it.each(['model', 'account', 'session', 'dispose', 'newer-query'])(
+    'drops late host model projection after %s changes',
+    async (change) => {
+      let finish!: (models: never[]) => void;
+      const builder = vi.fn(async () => []);
+      builder.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const harness = setup({ buildSessionModelList: builder });
+      harness.broadcast.startAfterInitialize({
+        declarations: { supportsAvailableModelsUpdate: true },
+        initialCommands: [],
+      });
+      if (change === 'model') harness.state.model = 'm-2';
+      if (change === 'account') harness.state.identity = 'account-2';
+      if (change === 'session') harness.state.sessionId = OTHER_SESSION;
+      if (change === 'dispose') await harness.broadcast.dispose();
+      if (change === 'newer-query') {
+        harness.state.model = 'm-2';
+        coreEvents.emitModelChanged(MY_SESSION, 'm-2');
+        await vi.waitFor(() =>
+          expect(
+            noticesOfKind(harness.emitNotice, 'availableModelsChanged'),
+          ).toHaveLength(1),
+        );
+      }
+      finish([]);
+      await Promise.resolve();
+      await Promise.resolve();
+      const notices = noticesOfKind(
+        harness.emitNotice,
+        'availableModelsChanged',
+      );
+      expect(notices).toHaveLength(change === 'newer-query' ? 1 : 0);
+      expect(notices.every((notice) => notice.currentModel === 'm-2')).toBe(
+        true,
+      );
+    },
+  );
+
+  it('does not silently fall back to a lossy public list when the host fails', async () => {
+    const builder = vi.fn().mockRejectedValue(new Error('catalog unavailable'));
+    const harness = setup({ buildSessionModelList: builder });
+    harness.broadcast.startAfterInitialize({
+      declarations: { supportsAvailableModelsUpdate: true },
+      initialCommands: [],
+    });
+    await vi.waitFor(() => expect(builder).toHaveBeenCalledOnce());
+    await Promise.resolve();
+    expect(h.buildAvailableModelsSnapshot).not.toHaveBeenCalled();
+    expect(noticesOfKind(harness.emitNotice, 'availableModelsChanged')).toEqual(
+      [],
+    );
+  });
+
   it.each(['model', 'account', 'session', 'dispose', 'newer-query'])(
     '目录查询丢弃 %s 变化后的迟到通知',
     async (change) => {
@@ -639,7 +751,7 @@ describe('sessionBroadcast: goal / plan 通知的会话归属过滤', () => {
 describe('sessionBroadcast: commandsChanged 通知（宿主渲染为 commands_changed 帧）', () => {
   it('未声明能力位时 publisher 不 start，目录变更不发通知', async () => {
     const harness = setup();
-    h.buildSdkCommandSnapshot.mockResolvedValue([{ name: 'c-1' }]);
+    h.readSdkCommandSnapshot.mockResolvedValue([{ name: 'c-1' }]);
     harness.broadcast.startAfterInitialize({
       declarations: {},
       initialCommands: [],
@@ -656,7 +768,7 @@ describe('sessionBroadcast: commandsChanged 通知（宿主渲染为 commands_ch
 
   it('声明能力位后用回包里的 commands 当初始指纹，目录真变了才发通知', async () => {
     const harness = setup();
-    h.buildSdkCommandSnapshot.mockResolvedValue([slashCommand('c-1')]);
+    h.readSdkCommandSnapshot.mockResolvedValue([slashCommand('c-1')]);
     harness.broadcast.startAfterInitialize({
       declarations: { supportsCommandsChanged: true },
       initialCommands: [slashCommand('c-1')],
@@ -667,7 +779,7 @@ describe('sessionBroadcast: commandsChanged 通知（宿主渲染为 commands_ch
       0,
     );
 
-    h.buildSdkCommandSnapshot.mockResolvedValue([
+    h.readSdkCommandSnapshot.mockResolvedValue([
       slashCommand('c-1'),
       slashCommand('c-2'),
     ]);
@@ -823,7 +935,7 @@ describe('sessionBroadcast: artifactsChanged 通知（宿主渲染为 artifacts_
 
   it('dispose 之后命令目录运行时变更不再发通知', async () => {
     const harness = setup();
-    h.buildSdkCommandSnapshot.mockResolvedValue([{ name: 'c-1' }]);
+    h.readSdkCommandSnapshot.mockResolvedValue([{ name: 'c-1' }]);
     harness.broadcast.startAfterInitialize({
       declarations: { supportsCommandsChanged: true },
       initialCommands: [],
@@ -834,7 +946,7 @@ describe('sessionBroadcast: artifactsChanged 通知（宿主渲染为 artifacts_
     const noticesBeforeDispose = harness.emitNotice.mock.calls.length;
     await harness.broadcast.dispose();
 
-    h.buildSdkCommandSnapshot.mockResolvedValue([
+    h.readSdkCommandSnapshot.mockResolvedValue([
       { name: 'c-1' },
       { name: 'c-2' },
     ]);

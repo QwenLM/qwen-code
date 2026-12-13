@@ -23,6 +23,7 @@
 // `package-scripts.test.js` ("mirrors the npm workspace boundaries in
 // pnpm-workspace.yaml"), so these tests read `package.json` only.
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -128,6 +129,23 @@ describe('desktop rpm build-root dependencies', () => {
     expect(source.indexOf('dnf install -y "$epel_rpm"')).toBeGreaterThan(
       source.indexOf('sha256sum -c -'),
     );
+  });
+
+  it('pins the RHEL 10 build root to the clean-container image', () => {
+    const buildLeg = release.jobs.build.strategy.matrix.include.find(
+      (leg) => leg.artifact_suffix === 'linux-x64-rpm-rhel10',
+    );
+    const verifyLeg =
+      release.jobs.verify_rpm_install.strategy.matrix.include.find(
+        (leg) => leg.artifact === 'desktop-linux-x64-rpm-rhel10',
+      );
+    expect(buildLeg).toBeDefined();
+    expect(verifyLeg).toBeDefined();
+    // The build root and the clean-container install image are the same CentOS
+    // Stream 10 snapshot; the Fedora pair intentionally differs, so only this
+    // leg must agree. A partial re-pin that edits one site only would build and
+    // install-test against different digests while the suite stays green.
+    expect(buildLeg.container).toBe(verifyLeg.image);
   });
 
   it('keeps the smoke runnable on rpm roots without Xvfb', () => {
@@ -309,6 +327,167 @@ describe('desktop isolation guard — nativePrefixes coverage', () => {
   });
 });
 
+describe('desktop rpm clean-container installation', () => {
+  const verify = release.jobs.verify_rpm_install;
+  const script = read('.github', 'scripts', 'verify-desktop-rpm.sh');
+  const install = verify.steps.find((step) =>
+    step.name?.startsWith('Install the published RPM in a clean'),
+  );
+
+  it('checks the release key and requires a package signature before installing a signed RPM', () => {
+    expect(install.env.RPM_PUBLIC_KEY).toBe(
+      '${{ needs.prepare.outputs.rpm_public_key }}',
+    );
+    expect(install.run).toContain(
+      'base64 --decode | cmp - rpm/RPM-GPG-KEY-Qwen-Code',
+    );
+    const checks = [
+      'set -euo pipefail',
+      'cd "$1"',
+      'rpms=(./*.rpm)',
+      '[ "${#rpms[@]}" -ne 1 ]',
+      'if [ "$3" = true ] && [ ! -f RPM-GPG-KEY-Qwen-Code ]; then',
+      'rpmkeys --dbpath "$keydb" --import RPM-GPG-KEY-Qwen-Code',
+      'rpmkeys --dbpath "$keydb" --define "_pkgverify_level all" --checksig ./*.rpm',
+      'rpmkeys --import RPM-GPG-KEY-Qwen-Code',
+      '--setopt=localpkg_gpgcheck=1 ./*.rpm',
+    ];
+    let previous = -1;
+    for (const check of checks) {
+      const index = script.indexOf(check);
+      expect(index, check).toBeGreaterThan(previous);
+      previous = index;
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects invalid signed RPM inputs before DNF can install',
+    () => {
+      const probe = `
+        set -eu
+        fixture="$(mktemp -d)"
+        trap 'rm -rf "$fixture"' EXIT
+        export TMPDIR="$fixture"
+        for file in "$@"; do touch "$fixture/$file"; done
+        rpmkeys() { [[ "$*" != *--checksig* ]] || return "$SIGNATURE_STATUS"; }
+        dnf() { echo "dnf $*"; exit 0; }
+        set -- "$fixture" fedora44 true
+        ${script}
+      `;
+      const key = 'RPM-GPG-KEY-Qwen-Code';
+      const rpm = 'desktop.rpm';
+      const run = (files, signature = 0) =>
+        spawnSync('bash', ['-c', probe, '--', ...files], {
+          encoding: 'utf8',
+          env: { SIGNATURE_STATUS: String(signature) },
+        });
+      const signed = run([key, rpm]);
+      expect(signed.status).toBe(0);
+      expect(signed.stdout).toContain(
+        '--setopt=localpkg_gpgcheck=1 ./desktop.rpm',
+      );
+      for (const result of [
+        run([key, rpm], 1),
+        run([rpm]),
+        run([key]),
+        run([key, rpm, 'other.rpm']),
+      ]) {
+        expect(result.status).toBe(1);
+        expect(result.stdout).not.toContain('dnf ');
+      }
+    },
+  );
+
+  it('runs the same clean images locally in signed verification without downloading installers', () => {
+    const verifyStep = release.jobs.build.steps.find(
+      (step) => step.uses === './.github/actions/verify-desktop-rpm',
+    );
+    expect(verifyStep?.if).toBe("inputs.verify_only && matrix.rpm == 'true'");
+    expect(verifyStep.with.target).toBe('${{ matrix.artifact_suffix }}');
+    const action = parseYaml(
+      read('.github', 'actions', 'verify-desktop-rpm', 'action.yml'),
+    );
+    expect(action.runs.using).toBe('composite');
+    for (const { root, image, artifact } of verify.strategy.matrix.include) {
+      const step = action.runs.steps.find(
+        (candidate) => candidate.uses === `docker://${image}`,
+      );
+      expect(step?.if).toBe(
+        `inputs.target == '${artifact.slice('desktop-'.length)}'`,
+      );
+      expect(step.with).toEqual({
+        entrypoint: '/bin/bash',
+        args: `.github/scripts/verify-desktop-rpm.sh rpm ${root} true`,
+      });
+    }
+  });
+
+  it('installs each delivered RPM in a clean target-distro container before publishing', () => {
+    expect(verify.needs).toEqual(['prepare', 'build']);
+    expect(verify.if).toBe(
+      "${{ !inputs.verify_only && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}",
+    );
+    expect(verify['runs-on']).toBe('ubuntu-latest');
+    expect(release.jobs.publish.needs).toContain('verify_rpm_install');
+
+    expect(verify.strategy.matrix.include).toEqual([
+      {
+        target: 'Fedora 45',
+        artifact: 'desktop-linux-x64-rpm-fedora44',
+        image:
+          'docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88',
+        root: 'fedora44',
+      },
+      {
+        target: 'CentOS Stream 10',
+        artifact: 'desktop-linux-x64-rpm-rhel10',
+        image:
+          'quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe',
+        root: 'rhel10',
+      },
+    ]);
+    const checkout = verify.steps.find((step) =>
+      step.uses?.startsWith('actions/checkout@'),
+    );
+    expect(checkout.with.ref).toBe('${{ github.workflow_sha }}');
+    const download = verify.steps.find((step) =>
+      step.uses?.startsWith('actions/download-artifact@'),
+    );
+    expect(download.with).toEqual({
+      name: '${{ matrix.artifact }}',
+      path: 'rpm',
+    });
+
+    expect(install.run).toContain('docker run --rm -i');
+    expect(install.run).toContain('--volume "$PWD/rpm:/rpms:ro"');
+    expect(install.run).toContain("'${{ matrix.image }}'");
+    expect(install.run).toContain(
+      "bash -s -- /rpms '${{ matrix.root }}' '${{ github.event_name == 'release' || inputs.dry_run == false }}'",
+    );
+    expect(install.run).toContain('< .github/scripts/verify-desktop-rpm.sh');
+    expect(script).toContain('if [ "$2" = rhel10 ]; then');
+    expect(script).toContain(
+      'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/Packages/e/epel-release-10-9.el10_3.noarch.rpm',
+    );
+    expect(script).toContain(
+      'f567aa5c3cde55f579ba5c41c79df97da692a391efddd14b123a4eec0824fbc0',
+    );
+    expect(script).toContain(
+      'echo "$epel_sha256  /tmp/epel-release.rpm" | sha256sum -c -',
+    );
+    expect(script).toContain('dnf config-manager --set-enabled crb');
+    expect(script).toContain(
+      'dnf install -y --setopt=install_weak_deps=False ./*.rpm',
+    );
+    expect(script).toContain('rpm -q qwen-code-desktop');
+    expect(script).toContain('test -x /usr/bin/qwen-code-desktop');
+    expect(script).toContain(
+      'ldd_output="$(ldd /usr/bin/qwen-code-desktop 2>&1)" || { echo "::error::$ldd_output"; exit 1; }',
+    );
+    expect(script).toContain(`grep -q 'not found' <<< "$ldd_output"`);
+  });
+});
+
 describe('desktop_shell CI job — the crate path agrees with itself', () => {
   const filterStep = desktopJob.steps.find((step) => step.id === 'filter');
   const filterRun = String(filterStep?.run ?? '');
@@ -409,6 +588,7 @@ describe('desktop_shell CI job — the crate path agrees with itself', () => {
       'prepare',
       'desktop_shell',
       'build',
+      'verify_rpm_install',
     ]);
     for (const name of ['desktop_shell', 'build', 'publish']) {
       const checkout = release.jobs[name].steps.find((step) =>

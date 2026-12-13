@@ -69,6 +69,7 @@ import {
   shouldOfferAssistantFeedback,
 } from '../utils/assistantFeedback';
 import { MessageItem } from './MessageItem';
+import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 import { Checkbox } from './ui/checkbox';
 import { streamingTailUpdatePosition } from './streaming-tail';
 import type { MessageDeletionControls } from '../hooks/useMessageDeletion';
@@ -105,6 +106,7 @@ import {
   ToolRevealProvider,
   useToolRevealStore,
 } from '../toolRevealContext';
+import { TurnExecution } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -113,6 +115,12 @@ import {
   WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS,
 } from '../constants/sessions';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
+import type {
+  ConversationSearchHit,
+  ConversationSearchMatch,
+} from '../daemon/session/turn-navigation-store';
+
+export { shouldAdjustVirtualScrollPosition } from './useMessageLocate';
 
 const noopTurnOutputAction = () => undefined;
 const RELOAD_TRANSCRIPT_DELAY_MS = 15_000;
@@ -128,6 +136,7 @@ export interface MessageListProps {
   messages: Message[];
   frozenViewport?: boolean;
   hookStatisticsSessionId?: string;
+  activeHookPromptBlockId?: string;
   terminalBackgroundShellTaskIds?: ReadonlySet<string>;
   pendingApproval: PermissionRequest | null;
   /** Run /context detail, exactly like typing it (context-usage panels). */
@@ -188,6 +197,8 @@ export interface MessageListProps {
   workspaceCwd?: string;
   tailContent?: ReactNode;
   tailKey?: string;
+  /** Position a selection within the tail once its virtual row is mounted. */
+  onLocateTail?: (viewport: HTMLElement) => void;
   virtualScrollThreshold?: number;
   activeTurnStartedAt?: number;
   /**
@@ -296,6 +307,7 @@ export type DisplayItem =
       type: 'turn_collapse';
       key: string;
       turnCollapse: TurnCollapseHead;
+      tools: ACPToolCall[];
     }
   | {
       type: 'background_round_collapse';
@@ -310,11 +322,6 @@ export type DisplayItem =
       artifacts: readonly DaemonSessionArtifact[];
       scheduledTasks: readonly TurnOutputScheduledTask[];
     };
-
-interface LocateFlashTarget {
-  messageId: string;
-  callId?: string;
-}
 
 export type TurnTimelineNodeKind =
   | 'thought'
@@ -1564,18 +1571,6 @@ function itemSubagentUsages(
   return item.message.tools.flatMap((tool) => subagentUsage(tool) ?? []);
 }
 
-function itemToolCallCount(item: DisplayItem): number {
-  if (item.type === 'parallel_agents') return item.agents.length;
-  if (item.type === 'turn_outputs') return 0;
-  if (item.type === 'turn_collapse') return 0;
-  if (item.type === 'background_round_collapse') return 0;
-  return item.message.role === 'tool_group'
-    ? item.message.tools.filter(
-        (tool) => !isAskUserQuestionToolName(tool.toolName),
-      ).length
-    : 0;
-}
-
 /**
  * Walk backwards from `index` to the user-message row that heads its turn and
  * return that turn's id, or null when `index` precedes the first turn.
@@ -2197,7 +2192,7 @@ export function applyTurnCollapse(
     let inputTokens = 0;
     let outputTokens = 0;
     let cachedTokens = 0;
-    let toolCallCount = 0;
+    const tools: ACPToolCall[] = [];
     let thinkingCount = 0;
     let hasUsage = false;
     const countedSubagents = new Set<string>();
@@ -2211,7 +2206,12 @@ export function applyTurnCollapse(
       if (isTurnErrorItem(item)) {
         hasTurnError = true;
       }
-      toolCallCount += itemToolCallCount(item);
+      if (item.type === 'parallel_agents') tools.push(...item.agents);
+      if (item.type === 'message' && item.message.role === 'tool_group') {
+        for (const tool of item.message.tools) {
+          if (!isAskUserQuestionToolName(tool.toolName)) tools.push(tool);
+        }
+      }
       if (item.type === 'message' && item.message.role === 'thinking') {
         thinkingCount++;
       } else if (
@@ -2335,7 +2335,7 @@ export function applyTurnCollapse(
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       ...(hasUsage ? { inputTokens, outputTokens } : {}),
       ...(cachedTokens > 0 ? { cachedTokens } : {}),
-      ...(toolCallCount > 0 ? { toolCallCount } : {}),
+      ...(tools.length ? { toolCallCount: tools.length } : {}),
       ...(thinkingCount > 0 ? { thinkingCount } : {}),
       ...(liveStartedAt !== undefined ? { liveStartedAt } : {}),
     };
@@ -2343,6 +2343,7 @@ export function applyTurnCollapse(
       type: 'turn_collapse',
       key: `tc-${turnId}`,
       turnCollapse: turnCollapseInfo,
+      tools,
     });
 
     if (!collapsed) {
@@ -2974,10 +2975,14 @@ export interface MessageListHandle {
    * Scroll the transcript so the given message is visible and briefly
    * highlight it. Returns false when the message is not in the list.
    */
-  scrollToMessage: (messageId: string, callId?: string) => boolean;
+  scrollToMessage: (
+    messageId: string,
+    callId?: string,
+    searchMatch?: ConversationSearchMatch,
+  ) => boolean;
   /** 定位持久化历史搜索结果；调用方可取消仍在加载的选择。 */
   scrollToSearchHit?: (
-    hit: import('../daemon/session/turn-navigation-store').ConversationSearchHit,
+    hit: ConversationSearchHit,
     isCurrent?: () => boolean,
   ) => Promise<boolean | 'cancelled'>;
   /** Resume bottom-follow mode and scroll to the latest output. */
@@ -2999,13 +3004,6 @@ export function shouldUseVirtualScroll(
   threshold = VIRTUAL_SCROLL_THRESHOLD,
 ): boolean {
   return totalCount > threshold;
-}
-
-export function shouldAdjustVirtualScrollPosition(
-  itemEnd: number,
-  scrollOffset: number,
-): boolean {
-  return itemEnd <= scrollOffset;
 }
 
 type Translate = (
@@ -3041,11 +3039,16 @@ function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
   )}`;
 }
 
-function turnMetricsText(collapse: TurnCollapseHead, t: Translate): string {
-  const parts: string[] = [];
+function turnMetricsText(
+  collapse: TurnCollapseHead,
+  t: Translate,
+  duration: string,
+  includeCount = true,
+): string {
+  const parts: string[] = duration ? [duration] : [];
   const tokenMetric = tokenMetricText(collapse, t);
   if (tokenMetric) parts.push(tokenMetric);
-  if (collapse.toolCallCount !== undefined && collapse.toolCallCount > 0) {
+  if (includeCount && collapse.toolCallCount) {
     parts.push(t('turn.toolCalls', { count: collapse.toolCallCount }));
   }
   if (collapse.thinkingCount !== undefined && collapse.thinkingCount > 0) {
@@ -3063,6 +3066,7 @@ function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
 }
 
 interface TurnCollapseRowProps {
+  tools: ACPToolCall[];
   turnCollapse: TurnCollapseHead;
   onToggleCollapse: (turnId: string, nextExpanded: boolean) => void;
 }
@@ -3076,6 +3080,7 @@ function hasTurnMetadataRow(turn: TurnCollapseHead): boolean {
 }
 
 const TurnCollapseRow = memo(function TurnCollapseRow({
+  tools,
   turnCollapse,
   onToggleCollapse,
 }: TurnCollapseRowProps) {
@@ -3106,16 +3111,15 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
     displayElapsedMs = undefined;
   }
 
-  const visibleMetrics = durationMetricText(displayElapsedMs, t);
-  const hiddenMetrics = turnMetricsText(turnCollapse, t);
-  const summaryMetrics = turnMetricsText(turnCollapse, t);
-  const statusLabel =
-    liveStartedAt !== undefined ? t('turn.processing') : t('turn.processed');
-  const showVisibleMetrics = !!visibleMetrics && showMetadataRow;
-  const showHiddenMetrics = !!hiddenMetrics && showMetadataRow;
-  const showSummaryMetrics = !!summaryMetrics && showMetadataRow;
-
   if (!showMetadataRow) return null;
+  const duration = durationMetricText(displayElapsedMs, t);
+  const actionFirst = tools.length > 0 && liveStartedAt === undefined;
+  const summaryMetrics = turnMetricsText(
+    turnCollapse,
+    t,
+    actionFirst ? duration : '',
+    false,
+  );
   const toggleExpanded = () => {
     if (!hasToggle) return;
     const nextExpanded = turnCollapse.collapsed;
@@ -3157,35 +3161,10 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           : undefined
       }
     >
-      <span className={turnCollapseStyles.collapseLabel}>
-        <span className={turnCollapseStyles.processedLabel}>
-          {statusLabel}
-          {showVisibleMetrics && (
-            <span className={turnCollapseStyles.processedMeta}>
-              {' '}
-              {visibleMetrics}
-            </span>
-          )}
-        </span>
-        {showSummaryMetrics && (
-          <span className={turnCollapseStyles.summaryMetrics}>
-            {summaryMetrics}
-          </span>
-        )}
-        {showHiddenMetrics && (
-          <span className={turnCollapseStyles.hiddenMetrics}>
-            {hiddenMetrics}
-          </span>
-        )}
-      </span>
       {hasToggle && (
         <span
           data-testid={`toggle-${turnCollapse.turnId}`}
           className={turnCollapseStyles.collapseIcon}
-          onClick={(event) => {
-            event.stopPropagation();
-            toggleExpanded();
-          }}
         >
           <span
             className={
@@ -3197,6 +3176,27 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           />
         </span>
       )}
+      <span
+        className={turnCollapseStyles.processedLabel}
+        title={turnMetricsText(turnCollapse, t, duration)}
+      >
+        {!actionFirst && (
+          <>
+            {liveStartedAt !== undefined
+              ? t('turn.processing')
+              : t('turn.processed')}
+            {duration && ` ${duration}`}
+            {tools.length > 0 && ' · '}
+          </>
+        )}
+        {tools.length > 0 && <TurnExecution tools={tools} />}
+        {summaryMetrics && (
+          <span className={turnCollapseStyles.summaryMetrics}>
+            {' '}
+            · {summaryMetrics}
+          </span>
+        )}
+      </span>
     </div>
   );
 });
@@ -3747,6 +3747,7 @@ export const MessageList = memo(
       deletion,
       frozenViewport = false,
       hookStatisticsSessionId,
+      activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
       terminalBackgroundShellTaskIds,
       pendingApproval,
@@ -3775,6 +3776,7 @@ export const MessageList = memo(
       workspaceCwd,
       tailContent,
       tailKey = 'tail',
+      onLocateTail,
       virtualScrollThreshold = VIRTUAL_SCROLL_THRESHOLD,
       autoScrollTailIntoView = false,
       bottomOverlayInset = 0,
@@ -4476,17 +4478,16 @@ export const MessageList = memo(
       }
       return heads;
     }, [messages]);
-    const hookTurns = useMemo<ReadonlyMap<string, HookStatisticsTurn>>(() => {
-      const sessionId = hookStatisticsSessionId ?? sourceSessionId;
-      return sessionId && transcriptRenderMode !== 'document'
-        ? collectHookStatisticsTurns(messages, sessionId)
-        : new Map();
-    }, [
-      messages,
-      hookStatisticsSessionId,
-      sourceSessionId,
-      transcriptRenderMode,
-    ]);
+    const hookSession = hookStatisticsSessionId ?? sourceSessionId;
+    const hookTurns = useMemo(() => {
+      if (!hookSession || transcriptRenderMode === 'document')
+        return new Map<string, HookStatisticsTurn>();
+      return collectHookStatisticsTurns(
+        messages,
+        hookSession,
+        activeHookPrompt,
+      );
+    }, [messages, hookSession, transcriptRenderMode, activeHookPrompt]);
     const assistantFeedbackEnabled = shouldOfferAssistantFeedback({
       renderMode: transcriptRenderMode,
       sessionId: sourceSessionId,
@@ -4606,6 +4607,7 @@ export const MessageList = memo(
     if (frozenViewport) shouldFollow.current = false;
     const followPausedByUserRef = useRef(false);
     const userScrollIntentUntil = useRef(0);
+    const userScrollGeneration = useRef(0);
     const lastScrollTop = useRef(0);
     const olderHistoryLoadInFlight = useRef(false);
     const olderHistoryLoadGeneration = useRef(0);
@@ -5063,6 +5065,7 @@ export const MessageList = memo(
 
     const markUserScrollIntent = useCallback(() => {
       userScrollIntentUntil.current = Date.now() + 1000;
+      userScrollGeneration.current += 1;
     }, []);
 
     const cancelTranscriptReloadTimer = useCallback(() => {
@@ -5471,13 +5474,24 @@ export const MessageList = memo(
       ],
     );
 
+    const discardOlderHistoryAnchor = useCallback(() => {
+      olderHistoryLoadGeneration.current += 1;
+      olderHistoryLoadInFlight.current = false;
+      pendingOlderHistoryTopLoad.current = undefined;
+      setSuppressOlderHistoryLoadingStatus(false);
+      setOlderHistoryAnchor(null);
+    }, []);
+
     const resumeBottomFollow = useCallback(
       (behavior: ScrollBehavior = 'smooth') => {
+        // A pending page can still prepend its messages after explicit
+        // navigation, but must not restore the position we just left.
+        discardOlderHistoryAnchor();
         followPausedByUserRef.current = false;
         setShouldFollow(true);
         scrollToBottom(behavior);
       },
-      [scrollToBottom, setShouldFollow],
+      [discardOlderHistoryAnchor, scrollToBottom, setShouldFollow],
     );
 
     const virtualizer = useVirtualizer({
@@ -5510,15 +5524,6 @@ export const MessageList = memo(
       useAnimationFrameWithResizeObserver: true,
       directDomUpdates: true,
     });
-    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
-      item,
-      _delta,
-      instance,
-    ) =>
-      shouldAdjustVirtualScrollPosition(
-        item.end,
-        containerRef.current?.scrollTop ?? instance.scrollOffset ?? 0,
-      );
     const measureVirtualRow = useCallback(
       (node: HTMLDivElement | null) => {
         virtualizer.measureElement(node);
@@ -5600,12 +5605,8 @@ export const MessageList = memo(
         if (
           olderHistoryAnchor.generation === olderHistoryLoadGeneration.current
         ) {
-          olderHistoryLoadGeneration.current += 1;
+          discardOlderHistoryAnchor();
         }
-        olderHistoryLoadInFlight.current = false;
-        pendingOlderHistoryTopLoad.current = undefined;
-        setSuppressOlderHistoryLoadingStatus(false);
-        setOlderHistoryAnchor(null);
         return;
       }
       if (!olderHistoryAnchor.settled) return;
@@ -5687,6 +5688,7 @@ export const MessageList = memo(
         setOlderHistoryAnchor(null);
       });
     }, [
+      discardOlderHistoryAnchor,
       hasVisibleRowKey,
       mergedMessages.length,
       olderHistoryAnchor,
@@ -5815,16 +5817,15 @@ export const MessageList = memo(
       isSessionTimelineVisible,
     ]);
 
-    // Imperative scroll-to-message (e.g. the floating TodoPanel's "show in
-    // transcript" button) with a brief highlight on the target message.
-    const [flashTarget, setFlashTarget] = useState<LocateFlashTarget | null>(
-      null,
-    );
-    useEffect(() => {
-      if (!flashTarget) return;
-      const timer = setTimeout(() => setFlashTarget(null), 1600);
-      return () => clearTimeout(timer);
-    }, [flashTarget]);
+    const { flashTarget, flashMessage } = useMessageLocate({
+      containerRef,
+      frozenViewportRef,
+      scrollGeneration: scrollCooldownCount,
+      userScrollGeneration,
+      useVirtualScroll,
+      virtualItems,
+      virtualizer,
+    });
 
     // Scroll a visible row to center and flash the target message inside it.
     const performScrollToRow = useCallback(
@@ -5841,6 +5842,7 @@ export const MessageList = memo(
         setShouldFollow(false);
         scrollCooldownCount.current += 1;
         const gen = scrollCooldownCount.current;
+        const userGen = userScrollGeneration.current;
         scrollCooldown.current = true;
         if (useVirtualScroll) {
           if (frozenViewportRef.current) {
@@ -5870,12 +5872,13 @@ export const MessageList = memo(
             scheduleScrollOverflowReport();
           }
         }, 150);
-        setFlashTarget(null);
-        requestAnimationFrame(() => setFlashTarget(target));
+        flashMessage(target, getItemKey(rowIndex), gen, userGen);
       },
       [
         useVirtualScroll,
         virtualizer,
+        getItemKey,
+        flashMessage,
         setShouldFollow,
         releaseScrollCooldown,
         scheduleSessionTimelineRangeUpdate,
@@ -5906,9 +5909,14 @@ export const MessageList = memo(
     const pendingScrollRef = useRef<LocateFlashTarget | null>(null);
 
     const scrollToMessage = useCallback(
-      (messageId: string, callId?: string): boolean => {
+      (
+        messageId: string,
+        callId?: string,
+        searchMatch?: ConversationSearchMatch,
+      ): boolean => {
         const { visibleItems, displayItems, headerOffset, performScrollToRow } =
           scrollToMessageState.current;
+        const target = { messageId, callId, searchMatch };
         const visibleIndex = findDisplayItemIndex(
           visibleItems,
           messageId,
@@ -5916,10 +5924,7 @@ export const MessageList = memo(
         );
         if (visibleIndex >= 0) {
           pendingScrollRef.current = null;
-          performScrollToRow(visibleIndex + headerOffset, {
-            messageId,
-            callId,
-          });
+          performScrollToRow(visibleIndex + headerOffset, target);
           return true;
         }
         // Not on screen — it may sit inside a collapsed background-round group
@@ -5931,7 +5936,7 @@ export const MessageList = memo(
           callId,
         );
         if (collapsedBgGroupId) {
-          pendingScrollRef.current = { messageId, callId };
+          pendingScrollRef.current = target;
           setBackgroundRoundOverrides((prev) => {
             if (prev.get(collapsedBgGroupId) === true) return prev;
             const next = new Map(prev);
@@ -5944,7 +5949,7 @@ export const MessageList = memo(
         if (fullIndex < 0) return false;
         const turnId = findTurnIdForIndex(displayItems, fullIndex);
         if (!turnId) return false;
-        pendingScrollRef.current = { messageId, callId };
+        pendingScrollRef.current = target;
         setCollapseOverrides((prev) => {
           if (prev.get(turnId) === true) return prev;
           const next = new Map(prev);
@@ -6768,6 +6773,7 @@ export const MessageList = memo(
           if (displayItem.type === 'turn_collapse') {
             return (
               <TurnCollapseRow
+                tools={displayItem.tools}
                 turnCollapse={displayItem.turnCollapse}
                 onToggleCollapse={handleToggleCollapse}
               />
@@ -6950,6 +6956,10 @@ export const MessageList = memo(
                 displayItem,
                 flashTarget,
               )}
+              expandOnSearch={Boolean(
+                flashTarget?.searchMatch &&
+                  displayItem.message.id === flashTarget.messageId,
+              )}
               assistantTurnFooterInfo={assistantTurnFooterInfo}
               turnSources={
                 finalAssistantTurnId
@@ -7077,7 +7087,7 @@ export const MessageList = memo(
         if (!followPausedByUserRef.current) {
           setShouldFollow(true);
         }
-        scrollToBottom(isNewUserMessage ? 'smooth' : 'auto');
+        scrollToBottom('auto');
         pendingNewUserSmoothScroll.current = false;
       }
     }, [
@@ -7088,6 +7098,17 @@ export const MessageList = memo(
       scrollToBottom,
       setShouldFollow,
     ]);
+
+    const tailMounted =
+      hasTailContent &&
+      (!useVirtualScroll || virtualItems.at(-1)?.index === tailContentIndex);
+    useLayoutEffect(() => {
+      const viewport = containerRef.current;
+      if (!onLocateTail || !tailMounted || !viewport) return;
+      followPausedByUserRef.current = true;
+      setShouldFollow(false);
+      onLocateTail(viewport);
+    }, [onLocateTail, setShouldFollow, tailMounted]);
 
     useLayoutEffect(() => {
       scheduleScrollOverflowReport();

@@ -32,6 +32,11 @@ on:
       - 'packages/sdk-typescript/src/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/web-shell-managed-host.yml'
+      - '!**/*.md'
+      - '!**/*.test.*'
+      - '!**/*.spec.*'
+      - '!**/__tests__/**'
+      - '!**/__snapshots__/**'
   push:
     branches:
       - 'main'
@@ -49,6 +54,11 @@ on:
       - 'packages/sdk-typescript/src/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/web-shell-managed-host.yml'
+      - '!**/*.md'
+      - '!**/*.test.*'
+      - '!**/*.spec.*'
+      - '!**/__tests__/**'
+      - '!**/__snapshots__/**'
   workflow_dispatch:
 
 permissions:
@@ -56,8 +66,10 @@ permissions:
 
 concurrency:
   # Post-merge runs must not cancel each other: a cancelled push run would
-  # erase the only post-merge witness of a regression.
-  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
+  # erase the only post-merge witness of a regression. Key pushes by commit
+  # SHA because GitHub keeps only one pending run per group and cancels an
+  # older queued run regardless of cancel-in-progress.
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 defaults:

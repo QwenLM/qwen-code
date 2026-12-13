@@ -44,6 +44,15 @@ const preToolUseSpecific = z.object({
   additionalContext: z.string().optional(),
 });
 
+const preModelSwitchSpecific = z.object({
+  hookEventName: z.literal('PreModelSwitch'),
+});
+
+const postModelSwitchSpecific = z.object({
+  hookEventName: z.literal('PostModelSwitch'),
+  additionalContext: z.string().optional(),
+});
+
 const postToolUseSpecific = z.object({
   hookEventName: z.literal('PostToolUse'),
   additionalContext: z.string().optional(),
@@ -199,6 +208,8 @@ const sessionEndSpecific = z.object({
  * fields like permissionDecision / updatedToolOutput.
  */
 const hookSpecificOutputSchema = z.discriminatedUnion('hookEventName', [
+  preModelSwitchSpecific,
+  postModelSwitchSpecific,
   preToolUseSpecific,
   postToolUseSpecific,
   subagentStartSpecific,

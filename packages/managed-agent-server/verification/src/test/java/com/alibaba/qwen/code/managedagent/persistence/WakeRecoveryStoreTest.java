@@ -218,6 +218,28 @@ public class WakeRecoveryStoreTest {
     }
 
     @Test
+    void aWakeLinksTheSessionsLatestTracedTurn() {
+        var wake = new JdbcWakeRecoveryStore.Candidate("tenant", "workspace", "session", 0, 0, 0, null, null, false);
+        assertThat(store.latestTurnTraceContext(wake)).isNull();
+        String older = "00-" + "1".repeat(32) + "-" + "a".repeat(16) + "-01";
+        String latest = "00-" + "2".repeat(32) + "-" + "b".repeat(16) + "-01";
+        insertTurn("session", "older", older, "vendor=older");
+        insertTurn("session", "latest", latest, "vendor=latest");
+        insertTurn("session", "untraced", null, null);
+        insertTurn("other", "other", "00-" + "3".repeat(32) + "-" + "c".repeat(16) + "-01", null);
+        var linked = store.latestTurnTraceContext(wake);
+        assertThat(linked.traceparent()).isEqualTo(latest);
+        assertThat(linked.tracestate()).isEqualTo("vendor=latest");
+    }
+
+    private void insertTurn(String session, String turn, String traceparent, String tracestate) {
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,"
+                        + " status, gmt_create, gmt_modified, traceparent, tracestate)"
+                        + " VALUES ('tenant', ?, ?, ?, '[]', 'digest', 'COMPLETED', 1, 1, ?, ?)",
+                session, turn, session + "-" + turn, traceparent, tracestate);
+    }
+
+    @Test
     void aFutureSettlementOutsideTheHeadCannotConsumeTheInput() {
         append("input.accepted", "turn", "monitor");
         append("turn.settled", "turn", null);
@@ -328,23 +350,83 @@ public class WakeRecoveryStoreTest {
     }
 
     @Test
-    void restartAndNewHeadDiscardPartialProofWithoutCertifyingConsumption() {
+    void restartOrSecondReplicaResumesPartialProofAndNewHeadDiscardsIt() {
         append("input.accepted", "pending", "monitor");
         for (int index = 0; index < 32; index++) {
             append("model.attempt", "pending", null);
         }
         var before = candidate();
         assertThat(store.hasPendingInput(before)).isEmpty();
-        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
-        store = new JdbcWakeRecoveryStore(reads);
-        assertThat(store.hasPendingInput(before)).isEmpty();
-        assertThat(reads.revisions.getFirst()).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isEqualTo(1L);
+
+        // A second replica (or restarted process) resumes from revision 32 instead of restarting at 0,
+        // completes the proof, and clears the checkpoint row.
+        var resumedReads = new CountingJdbcTemplate(jdbc.getDataSource());
+        var replicaB = new JdbcWakeRecoveryStore(resumedReads);
+        assertThat(replicaB.hasPendingInput(before)).contains(true);
+        assertThat(resumedReads.revisions).containsExactly(32L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isZero();
+
+        // Advance the head while a fresh partial checkpoint exists: the stale checkpoint must be
+        // discarded and restarted from revision 0 without certifying consumption.
+        var fresh = new JdbcWakeRecoveryStore(jdbc);
+        assertThat(fresh.hasPendingInput(before)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isEqualTo(1L);
         append("turn.settled", "pending", null);
         var after = candidate();
+        var afterReads = new CountingJdbcTemplate(jdbc.getDataSource());
+        store = new JdbcWakeRecoveryStore(afterReads);
         assertThat(store.recordPending(before, false)).isFalse();
         assertThat(store.hasPendingInput(after)).isEmpty();
-        assertThat(reads.revisions.get(32)).isZero();
+        assertThat(afterReads.revisions.getFirst()).isZero();
         assertThat(store.hasPendingInput(after)).contains(false);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isZero();
+    }
+
+    @Test
+    void secondReplicaReusesDeferredLoopCheckpointWithoutRereadingJournal() {
+        store.setNowMillis(() -> 1_000_000L);
+        ObjectNode future = event("input.accepted", "loop-future", "loop");
+        ((ObjectNode) future.get("payload")).put("notBefore", 2_000_000L);
+        appendBatch(future);
+        jdbc.update("UPDATE ma_session_head SET is_wake_pending = TRUE");
+        for (int index = 0; index < 40; index++) {
+            append("turn.settled", "settled-" + index, null);
+        }
+        var target = candidate();
+        assertThat(store.hasPendingInput(target)).isEmpty();
+        assertThat(store.hasPendingInput(target)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isEqualTo(1L);
+
+        // Before notBefore, a second replica reuses the persisted deferred proof with zero journal reads.
+        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
+        var replicaB = new JdbcWakeRecoveryStore(reads);
+        replicaB.setNowMillis(() -> 1_000_000L);
+        assertThat(replicaB.hasPendingInput(target)).isEmpty();
+        assertThat(reads.revisions).isEmpty();
+
+        // Once due, the deferred checkpoint expires and the replica proves from revision 0.
+        replicaB.setNowMillis(() -> 3_000_000L);
+        assertThat(replicaB.hasPendingInput(target)).isEmpty();
+        assertThat(reads.revisions.getFirst()).isZero();
+        assertThat(replicaB.hasPendingInput(target)).contains(true);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_wake_recovery_proof", Long.class)).isZero();
+    }
+
+    @Test
+    void corruptCheckpointRowIsDiscardedAndRestartsCleanly() {
+        append("input.accepted", "pending", "monitor");
+        for (int index = 0; index < 32; index++) {
+            append("model.attempt", "pending", null);
+        }
+        var target = candidate();
+        assertThat(store.hasPendingInput(target)).isEmpty();
+        jdbc.update("UPDATE ma_wake_recovery_proof SET proof_json = 'not-json'");
+        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
+        var replicaB = new JdbcWakeRecoveryStore(reads);
+        assertThat(replicaB.hasPendingInput(target)).isEmpty();
+        assertThat(reads.revisions.getFirst()).isZero();
+        assertThat(replicaB.hasPendingInput(target)).contains(true);
     }
 
     @Test

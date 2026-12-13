@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import postcss from 'postcss';
+import postcss, { type ChildNode, type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
 
 const css = postcss.parse(
@@ -23,6 +23,31 @@ function declarations(selector: string): Record<string, string> {
   return result;
 }
 
+const tidy = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+function ruleDeclarations(rule: Rule): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const node of (rule.nodes ?? []) as ChildNode[]) {
+    if (node.type === 'decl') {
+      map.set(node.prop, tidy(node.value));
+    }
+  }
+  return map;
+}
+
+function findRules(
+  root: postcss.Root,
+  selector: string,
+): Array<Map<string, string>> {
+  const matches: Array<Map<string, string>> = [];
+  root.walkRules((rule) => {
+    if (rule.selectors.map(tidy).includes(selector)) {
+      matches.push(ruleDeclarations(rule));
+    }
+  });
+  return matches;
+}
+
 describe('frozen table shadow direction', () => {
   it('keeps the overlay width in sync with its measured offset', () => {
     expect(declarations('.frozenColumnShadow').width).toBe('14px');
@@ -39,5 +64,89 @@ describe('frozen table shadow direction', () => {
       transform: 'translateX(1px)',
       background: 'linear-gradient(270deg, rgb(0 0 0 / 8%), rgb(0 0 0 / 0))',
     });
+  });
+});
+
+describe('EnhancedMarkdownTable CSS contracts', () => {
+  it('uses a 12px shell radius with matching 11px inner chrome corners and theme variables', () => {
+    const shellRules = findRules(css, '.tableShell');
+    expect(shellRules).toHaveLength(1);
+    const shell = shellRules[0]!;
+    expect(shell.get('border-radius')).toBe('12px');
+    expect(shell.get('--table-row-hover-bg')).toContain('color-mix');
+    expect(shell.get('--table-selected-border')).toBe(
+      'var(--agent-blue-400, var(--agent-blue-500))',
+    );
+    expect(shell.get('--table-detail-bg')).toContain('color-mix');
+
+    const toolbar = findRules(css, '.toolbar')[0]!;
+    expect(toolbar.get('border-radius')).toBe('11px 11px 0 0');
+    const scroller = findRules(css, '.scroller')[0]!;
+    expect(scroller.get('border-radius')).toBe('0 0 11px 11px');
+  });
+
+  it('uses 14px table typography with medium header weight and muted regular toolbar summary', () => {
+    const table = findRules(css, '.table')[0]!;
+    expect(table.get('font-size')).toBe('14px');
+
+    const headerCells = findRules(css, '.headerCell');
+    expect(
+      headerCells.some((decls) => decls.get('font-weight') === '500'),
+    ).toBe(true);
+
+    const summaryRules = findRules(css, '.summary');
+    expect(
+      summaryRules.some((decls) => decls.get('font-weight') === '400'),
+    ).toBe(true);
+    expect(summaryRules.find((decls) => decls.has('color'))?.get('color')).toBe(
+      'color-mix( in srgb, var(--secondary-foreground, var(--foreground)) 90%, var(--foreground) )',
+    );
+  });
+
+  it('draws logical horizontal and vertical grid borders while clearing trailing edges', () => {
+    for (const selector of ['.headerCell', '.cell']) {
+      const declsList = findRules(css, selector);
+      expect(
+        declsList.some(
+          (decls) =>
+            decls.get('border-bottom') === '1px solid var(--border)' &&
+            decls.get('border-inline-end') === '1px solid var(--border)',
+        ),
+      ).toBe(true);
+    }
+
+    for (const selector of [
+      '.table thead > tr > :last-child',
+      '.table tbody > tr > :last-child',
+    ]) {
+      const rules = findRules(css, selector);
+      expect(rules).toHaveLength(1);
+      expect(rules[0]?.get('border-inline-end')).toBe('0');
+    }
+
+    for (const selector of [
+      '.table tbody > tr:last-child > .cell',
+      '.table tbody > tr:last-child > .fillerCell',
+      '.table tbody > tr:last-child > .detailCell',
+    ]) {
+      const rules = findRules(css, selector);
+      expect(rules).toHaveLength(1);
+      expect(rules[0]?.get('border-bottom')).toBe('0');
+    }
+  });
+
+  it('styles hovered rows with the row hover variable and selected cells with card bg and 1px outline', () => {
+    const selectedRules = findRules(css, '.selectedCell');
+    expect(selectedRules).toHaveLength(1);
+    expect(selectedRules[0]?.get('background')).toBe('var(--card)');
+    expect(selectedRules[0]?.get('box-shadow')).toBe(
+      'inset 0 0 0 1px var(--table-selected-border)',
+    );
+
+    const hoveredCellRules = findRules(css, 'tr:hover .cell');
+    expect(hoveredCellRules).toHaveLength(1);
+    expect(hoveredCellRules[0]?.get('background')).toBe(
+      'var(--table-row-hover-bg)',
+    );
   });
 });

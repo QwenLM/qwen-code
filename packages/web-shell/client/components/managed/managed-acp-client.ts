@@ -4,17 +4,24 @@ import { nextFrameBoundary, parseEventFrameFields } from './managed-sse-fields';
 type RpcObject = Record<string, unknown>;
 type RpcId = string | number;
 
+const DEFAULT_RECONNECT_DELAYS_MS = [200, 600, 1500] as const;
+
 export interface ManagedAcpPermission {
   id: RpcId;
+  sessionId?: string;
   toolCallId: string;
   title?: string;
   options: { optionId: string; name: string; kind: string }[];
   text?: string;
 }
 
+export type ManagedAcpTurnState = 'running' | 'idle' | 'failed';
+
 export interface ManagedAcpClientOptions extends JavaManagedAgentClientOptions {
+  reconnectDelaysMs?: readonly number[];
   onUpdate(sessionId: string, update: RpcObject): void;
   onPermission(permission: ManagedAcpPermission): void;
+  onTurnState?(sessionId: string, state: ManagedAcpTurnState): void;
   onDisconnect(sessionId: string | undefined, error: Error): void;
 }
 
@@ -29,9 +36,21 @@ type Connection = {
   id?: string;
   sessionId?: string;
   loadingSessionId?: string;
+  adoptedTurnActive: boolean;
   promptPost?: Promise<Response>;
   pending: Map<number, PendingReply>;
 };
+
+class AcpHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+class AcpProtocolError extends Error {}
 
 function object(value: unknown): RpcObject | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -43,9 +62,38 @@ function errorValue(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
+function isTerminalReconnectError(error: unknown): boolean {
+  return (
+    error instanceof AcpHttpError &&
+    (error.status === 400 ||
+      error.status === 401 ||
+      error.status === 403 ||
+      error.status === 404 ||
+      error.status === 409 ||
+      error.status === 410)
+  );
+}
+
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(errorValue(signal.reason));
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(errorValue(signal.reason));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export class ManagedAcpClient {
   private readonly endpoint: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly reconnectDelaysMs: readonly number[];
   private connection: Connection | undefined;
   private nextId = 1;
 
@@ -59,6 +107,8 @@ export class ManagedAcpClient {
     base.search = '';
     this.endpoint = base.toString();
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.reconnectDelaysMs =
+      options.reconnectDelaysMs ?? DEFAULT_RECONNECT_DELAYS_MS;
   }
 
   async open(cwd: string, sessionId?: string): Promise<string> {
@@ -67,6 +117,7 @@ export class ManagedAcpClient {
       abort: new AbortController(),
       pending: new Map(),
       loadingSessionId: sessionId,
+      adoptedTurnActive: false,
     };
     this.connection = connection;
     try {
@@ -92,14 +143,19 @@ export class ManagedAcpClient {
       }
       await this.openStream(connection);
       const params = { cwd, mcpServers: [] };
+      let activeTurn = false;
       if (sessionId) {
         if (object(result['agentCapabilities'])?.['loadSession'] !== true) {
           throw new Error(
             'Managed Agent does not support loading ACP Sessions.',
           );
         }
-        await this.call(connection, 'session/load', { ...params, sessionId })
-          .result;
+        const loaded = object(
+          await this.call(connection, 'session/load', { ...params, sessionId })
+            .result,
+        );
+        activeTurn =
+          object(object(loaded?.['_meta'])?.['qwen'])?.['activeTurn'] === true;
       } else {
         const created = object(
           await this.call(connection, 'session/new', params).result,
@@ -111,8 +167,14 @@ export class ManagedAcpClient {
       }
       connection.sessionId = sessionId;
       connection.loadingSessionId = undefined;
+      if (activeTurn) {
+        connection.adoptedTurnActive = true;
+      }
       await this.openStream(connection, sessionId);
       connection.abort.signal.throwIfAborted();
+      if (connection.adoptedTurnActive) {
+        this.options.onTurnState?.(sessionId, 'running');
+      }
       return sessionId;
     } catch (error) {
       this.retire(connection, errorValue(error));
@@ -146,10 +208,13 @@ export class ManagedAcpClient {
   async cancel(): Promise<void> {
     const { connection, sessionId } = this.activeSession();
     const post = connection.promptPost;
-    if (!post) return;
-    // The HTTP acknowledgment guarantees the server has reserved the Prompt.
-    await post;
-    if (connection.promptPost !== post) return;
+    if (post) {
+      // The HTTP acknowledgment guarantees the server has reserved the Prompt.
+      await post;
+      if (connection.promptPost !== post) return;
+    } else if (!connection.adoptedTurnActive) {
+      return;
+    }
     await this.exchange(connection, 'POST', sessionId, {
       jsonrpc: '2.0',
       method: 'session/cancel',
@@ -188,6 +253,7 @@ export class ManagedAcpClient {
   private retire(connection: Connection, error: Error): void {
     if (connection.abort.signal.aborted) return;
     if (this.connection === connection) this.connection = undefined;
+    connection.adoptedTurnActive = false;
     connection.abort.abort();
     for (const pending of connection.pending.values()) pending.reject(error);
     connection.pending.clear();
@@ -226,10 +292,12 @@ export class ManagedAcpClient {
     method: string,
     sessionId?: string,
     frame?: RpcObject,
+    lastEventId?: string,
   ) {
     const headers = new Headers(await this.options.getHeaders?.());
     if (connection.id) headers.set('Acp-Connection-Id', connection.id);
     if (sessionId) headers.set('Acp-Session-Id', sessionId);
+    if (lastEventId !== undefined) headers.set('Last-Event-ID', lastEventId);
     headers.set(
       'Accept',
       method === 'GET' ? 'text/event-stream' : 'application/json',
@@ -249,7 +317,8 @@ export class ManagedAcpClient {
       const failure = object(await response.json().catch(() => undefined));
       const detail = object(failure?.['error']);
       const message = detail?.['message'];
-      throw new Error(
+      throw new AcpHttpError(
+        response.status,
         typeof message === 'string' ? message : `ACP HTTP ${response.status}`,
       );
     }
@@ -260,15 +329,8 @@ export class ManagedAcpClient {
     connection: Connection,
     sessionId?: string,
   ): Promise<void> {
-    const response = await this.exchange(connection, 'GET', sessionId);
-    if (
-      !response.body ||
-      !response.headers.get('Content-Type')?.startsWith('text/event-stream')
-    ) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error('The Managed Agent ACP stream is unavailable.');
-    }
-    void this.consume(connection, response.body, sessionId).catch(
+    const body = await this.connectStream(connection, sessionId);
+    void this.consumeWithReconnect(connection, body, sessionId).catch(
       (error: unknown) => {
         if (this.connection !== connection) return;
         const failure = errorValue(error);
@@ -278,10 +340,92 @@ export class ManagedAcpClient {
     );
   }
 
+  private async connectStream(
+    connection: Connection,
+    sessionId?: string,
+    lastEventId?: string,
+  ): Promise<ReadableStream<Uint8Array>> {
+    const response = await this.exchange(
+      connection,
+      'GET',
+      sessionId,
+      undefined,
+      lastEventId,
+    );
+    if (
+      !response.body ||
+      !response.headers.get('Content-Type')?.startsWith('text/event-stream')
+    ) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error('The Managed Agent ACP stream is unavailable.');
+    }
+    return response.body;
+  }
+
+  private async consumeWithReconnect(
+    connection: Connection,
+    initialBody: ReadableStream<Uint8Array>,
+    sessionId?: string,
+  ): Promise<void> {
+    const state: { lastEventId?: number; receivedFrames: number } = {
+      receivedFrames: 0,
+    };
+    let body = initialBody;
+    while (!connection.abort.signal.aborted) {
+      try {
+        await this.consume(connection, body, sessionId, state);
+        return;
+      } catch (error) {
+        if (connection.abort.signal.aborted) return;
+        if (error instanceof AcpProtocolError) throw error;
+        const resumeId =
+          state.lastEventId !== undefined
+            ? String(state.lastEventId)
+            : state.receivedFrames === 0
+              ? '0'
+              : undefined;
+        if (resumeId === undefined || this.reconnectDelaysMs.length === 0) {
+          throw error;
+        }
+        body = await this.resumeStream(
+          connection,
+          sessionId,
+          resumeId,
+          errorValue(error),
+        );
+      }
+    }
+  }
+
+  private async resumeStream(
+    connection: Connection,
+    sessionId: string | undefined,
+    lastEventId: string,
+    initialFailure: Error,
+  ): Promise<ReadableStream<Uint8Array>> {
+    let lastError = initialFailure;
+    for (const delayMs of this.reconnectDelaysMs) {
+      await waitAbortable(delayMs, connection.abort.signal);
+      if (this.connection !== connection || connection.abort.signal.aborted) {
+        throw lastError;
+      }
+      try {
+        return await this.connectStream(connection, sessionId, lastEventId);
+      } catch (error) {
+        lastError = errorValue(error);
+        if (isTerminalReconnectError(error)) {
+          throw lastError;
+        }
+      }
+    }
+    throw lastError;
+  }
+
   private async consume(
     connection: Connection,
     body: ReadableStream<Uint8Array>,
-    sessionId?: string,
+    sessionId: string | undefined,
+    state: { lastEventId?: number; receivedFrames: number },
   ) {
     const reader = body.getReader();
     const decoder = new TextDecoder();
@@ -295,21 +439,27 @@ export class ManagedAcpClient {
         buffer += decoder.decode(value, { stream: true });
         let boundary = nextFrameBoundary(buffer);
         while (boundary) {
-          const { data } = parseEventFrameFields(
+          const { data, id } = parseEventFrameFields(
             buffer.slice(0, boundary.index),
           );
           buffer = buffer.slice(boundary.index + boundary.length);
           if (data.length && !connection.abort.signal.aborted) {
-            this.receive(
-              connection,
-              sessionId,
-              JSON.parse(data.join('\n')) as unknown,
-            );
+            state.receivedFrames += 1;
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(data.join('\n')) as unknown;
+            } catch {
+              throw new AcpProtocolError('Invalid ACP message.');
+            }
+            this.receive(connection, sessionId, parsed);
           }
+          if (id !== undefined) state.lastEventId = id;
           boundary = nextFrameBoundary(buffer);
         }
         if (buffer.length > 8 * 1024 * 1024)
-          throw new Error('ACP stream frame exceeds its size limit.');
+          throw new AcpProtocolError(
+            'ACP stream frame exceeds its size limit.',
+          );
       }
     } finally {
       connection.abort.signal.removeEventListener('abort', abort);
@@ -323,15 +473,33 @@ export class ManagedAcpClient {
     value: unknown,
   ): void {
     const frame = object(value);
-    if (frame?.['jsonrpc'] !== '2.0') throw new Error('Invalid ACP message.');
+    if (frame?.['jsonrpc'] !== '2.0')
+      throw new AcpProtocolError('Invalid ACP message.');
     const method = frame['method'];
     const params = object(frame['params']);
     const id = frame['id'];
     if (method === 'session/update') {
       const scope = sessionId ?? connection.loadingSessionId;
       const update = object(params?.['update']);
-      if (scope && params?.['sessionId'] === scope && update)
+      if (scope && params?.['sessionId'] === scope && update) {
+        const settled =
+          update['sessionUpdate'] === 'notice'
+            ? object(
+                object(object(update['_meta'])?.['qwen'])?.[
+                  'adoptedTurnSettled'
+                ],
+              )
+            : undefined;
+        if (settled) {
+          connection.adoptedTurnActive = false;
+          this.options.onTurnState?.(
+            scope,
+            settled['status'] === 'failed' ? 'failed' : 'idle',
+          );
+          return;
+        }
         this.options.onUpdate(scope, update);
+      }
     } else if (
       method === 'session/request_permission' &&
       sessionId &&
@@ -357,7 +525,7 @@ export class ManagedAcpClient {
         typeof toolCallId !== 'string' ||
         !options.length
       ) {
-        throw new Error('Invalid ACP permission request.');
+        throw new AcpProtocolError('Invalid ACP permission request.');
       }
       const content = Array.isArray(tool?.['content'])
         ? tool['content'][0]
@@ -366,6 +534,7 @@ export class ManagedAcpClient {
       const title = tool?.['title'];
       this.options.onPermission({
         id,
+        sessionId,
         toolCallId,
         options,
         ...(typeof title === 'string' ? { title } : {}),

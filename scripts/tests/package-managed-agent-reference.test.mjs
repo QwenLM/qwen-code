@@ -91,8 +91,13 @@ async function fixture(root) {
       "export const SERVE_PROTOCOL_VERSION = 'v1' as const;\n",
     'packages/cli/src/serve/managed-runtime-broker-client.ts':
       'export const MANAGED_RUNTIME_BROKER_PROTOCOL_VERSION = 2 as const;\n',
-    'packages/cli/src/serve/hosted-harness-contract.ts':
-      "const profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ??\n  'hosted-workspace-files/1,hosted-workspace-shell/1'\n).split(',');\n",
+    'packages/cli/src/serve/hosted-harness-contract.ts': await readFile(
+      new URL(
+        '../../packages/cli/src/serve/hosted-harness-contract.ts',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
     'docs/users/managed-agent-reference-deployment.md': 'deploy\n',
     'docs/users/managed-agent-reference-deployment.zh-CN.md': '部署\n',
     'docs/users/hosted-workspace-recovery.md': 'recover\n',
@@ -556,7 +561,7 @@ test('ships systemd units with the documented kill modes', async () => {
   );
   assert.match(
     harness,
-    /^ExecStart=\/usr\/local\/bin\/qwen serve --profile hosted-harness --hostname 127\.0\.0\.1 --port 4170 --no-web$/m,
+    /^ExecStart=\/usr\/local\/bin\/qwen serve --profile hosted-harness --no-web$/m,
   );
   assert.ok(server.endsWith('\n'));
   assert.ok(harness.endsWith('\n'));
@@ -568,10 +573,16 @@ test('bootstrap renders matching credentials and a 32-byte key', () => {
   const secrets = generateSecrets('reference-test');
   assert.match(secrets.digest, /^sha256:[0-9a-f]{64}$/);
   assert.equal(Buffer.from(secrets.credentialKey, 'base64').length, 32);
+  assert.match(secrets.sessionStoreBindingKey, /^[0-9a-f]{64}$/);
   const harness = renderHarnessEnv(secrets);
   assert.ok(harness.includes(secrets.token));
   // The control plane refuses a `;` comment, which a shell stops reading the file at.
   assert.doesNotMatch(harness, /^\s*;/m);
+  assert.match(harness, /^QWEN_HOSTED_HARNESS_INSTANCE_ID=harness$/m);
+  assert.match(
+    harness,
+    /^QWEN_MANAGED_HARNESS_WORK_URL=http:\/\/127\.0\.0\.1:8080$/m,
+  );
   assert.ok(
     harness
       .split('\n')
@@ -583,12 +594,20 @@ test('bootstrap renders matching credentials and a 32-byte key', () => {
   );
   const paths = {
     databasePassword: secrets.databasePassword,
+    sessionStoreBindingKey: secrets.sessionStoreBindingKey,
     applicationConfigPath: '/tmp/application.yml',
     harnessEnvPath: '/tmp/harness.env',
   };
   const server = renderServerEnv(paths);
   assertReadsHarnessCredentials(server, secrets, '/tmp/harness.env');
   assertDerivesSessionStoreWiring(server);
+  assert.ok(
+    server
+      .split('\n')
+      .includes(
+        `QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY=${secrets.sessionStoreBindingKey}`,
+      ),
+  );
   assert.ok(
     server
       .split('\n')
@@ -1012,8 +1031,14 @@ test('leaves the Session Store wiring to the server defaults in the env template
 
 // The server derives the store switch, URL and workspace ID; an explicit
 // workspace ID would conflict with the local-process Broker's derived one.
+// Pull scheduling requires the writer-credential binding key.
 function assertDerivesSessionStoreWiring(env) {
-  assert.doesNotMatch(env, /^QWEN_MANAGED_AGENT_SESSION_STORE_/m);
+  assert.doesNotMatch(
+    env,
+    /^QWEN_MANAGED_AGENT_SESSION_STORE_(ENABLED|BASE_URL)=/m,
+  );
+  assert.match(env, /^QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY=\S+$/m);
+  assert.doesNotMatch(env, /^QWEN_MANAGED_AGENT_HARNESS_BASE_URL=/m);
   assert.doesNotMatch(env, /^QWEN_MANAGED_AGENT_WORKSPACE_ID=/m);
   assert.match(
     env,
@@ -1107,9 +1132,17 @@ test('rejects stale or ambiguous safety defaults', async (context) => {
       name: 'commented lifecycle v2 default',
       file: 'packages/cli/src/serve/hosted-harness-contract.ts',
       contents:
-        "/*\nprocess.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? 'hosted-workspace-files/1,hosted-workspace-shell/1'\n*/\nconst profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? ''\n).split(',');\n",
+        "/*\nprocess.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? 'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'\n*/\nconst profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? ''\n).split(',');\n",
       error:
-        /Hosted lifecycle v2 profiles must default to canonical files and Shell/,
+        /Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell/,
+    },
+    {
+      name: 'legacy lifecycle v2 default omits confined Shell',
+      file: 'packages/cli/src/serve/hosted-harness-contract.ts',
+      contents:
+        "const profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ??\n  'hosted-workspace-files/1,hosted-workspace-shell/1'\n).split(',');\n",
+      error:
+        /Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell/,
     },
     {
       name: 'duplicate public Shell default',

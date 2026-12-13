@@ -8,7 +8,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import * as dotenv from 'dotenv';
-import { getErrorMessage, QWEN_DIR, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { isWorkspaceTrusted } from './trustedFolders.js';
 import {
   DEFAULT_EXCLUDED_ENV_VARS,
@@ -25,7 +27,7 @@ import {
 import { VERIFY_PR_COORDINATE_ENV } from './verify-pr-coordinates.js';
 import { isWithinRoot } from './path-comparison.js';
 import { publishPendingCompileCache } from './compile-cache.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/settings/utils/stderr-line.js';
 import {
   captureEnvironmentBeforeLoad,
   resetEnvironmentSnapshotForTesting,
@@ -727,6 +729,7 @@ function reportRejectedSettingsEnv(
   for (const key of [
     'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
     'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
   ]) {
     const entry = Object.entries(env).find(
       ([candidate, value]) =>

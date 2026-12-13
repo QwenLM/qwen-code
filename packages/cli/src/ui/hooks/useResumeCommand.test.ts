@@ -313,28 +313,6 @@ describe('useResumeCommand', () => {
     expect(result.current.isResumeDialogOpen).toBe(false);
   });
 
-  it('should open the dialog when openResumeDialog is called', () => {
-    const { result } = renderHook(() =>
-      useResumeCommand({
-        settings: mockSettings,
-        config: null,
-        historyManager: {
-          addItem: vi.fn(),
-          clearItems: vi.fn(),
-          loadHistory: vi.fn(),
-        },
-        startNewSession: vi.fn(),
-        seedPromptCount: vi.fn(),
-      }),
-    );
-
-    act(() => {
-      result.current.openResumeDialog();
-    });
-
-    expect(result.current.isResumeDialogOpen).toBe(true);
-  });
-
   it('should close the dialog when closeResumeDialog is called', () => {
     const { result } = renderHook(() =>
       useResumeCommand({

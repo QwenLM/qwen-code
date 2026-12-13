@@ -208,7 +208,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
             status: 'pending',
             request: {
               id,
-              sessionId: conversation.sessionId,
+              sessionId: permission.sessionId ?? conversation.sessionId,
               toolCallId: permission.toolCallId,
               title: permission.title,
               content: permission.text
@@ -229,6 +229,22 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
           },
         ]);
       },
+      onTurnState: (id, state) => {
+        if (
+          active.current !== conversation ||
+          (conversation.sessionId && conversation.sessionId !== id)
+        ) {
+          return;
+        }
+        if (state === 'running') {
+          conversation.prompting = true;
+          setPhase('running');
+        } else {
+          conversation.prompting = false;
+          resetApprovals(conversation);
+          setPhase(state === 'failed' ? 'failed' : 'idle');
+        }
+      },
       onDisconnect: (id) => {
         if (
           active.current === conversation &&
@@ -242,8 +258,10 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
             if (
               active.current === conversation &&
               conversation.generation === generation
-            )
+            ) {
+              conversation.prompting = false;
               report(error);
+            }
           });
         }
       },
@@ -288,8 +306,10 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
         if (
           active.current === conversation &&
           conversation.generation === generation
-        )
+        ) {
+          conversation.prompting = false;
           report(error);
+        }
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

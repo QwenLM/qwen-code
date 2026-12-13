@@ -57,6 +57,7 @@ const isWindows = process.platform === 'win32';
 
 describe(
   'Shell integration tests',
+  { timeout: 10000 },
   () => {
     beforeEach(() => {
       vi.stubEnv(ENV_SHELL_PREFIX, '');
@@ -190,6 +191,7 @@ describe(
 
       it(
         'returns correct stdout for a simple echo command',
+        { timeout: 5000 },
         async () => {
           const ac = new AbortController();
           const cmd = await exec('echo hello', ac.signal);
@@ -200,11 +202,11 @@ describe(
           expect(result.interrupted).toBe(false);
           cmd.cleanup();
         },
-        { timeout: 5000 },
       );
 
       it(
         'updates CWD after cd command',
+        { timeout: 5000 },
         async () => {
           const ac = new AbortController();
           const cmd = await exec('cd /tmp && pwd', ac.signal);
@@ -216,7 +218,6 @@ describe(
           expect(cwd).toMatch(/\/tmp$/);
           cmd.cleanup();
         },
-        { timeout: 5000 },
       );
 
       it.skipIf(!process.env['CLI_TEST_PWSH_EXE'])(
@@ -314,6 +315,7 @@ describe(
 
       it(
         'returns interrupted=true when aborted before exec',
+        { timeout: 5000 },
         async () => {
           const ac = new AbortController();
           ac.abort();
@@ -325,11 +327,11 @@ describe(
           expect(result.stdout).toBe('');
           cmd.cleanup();
         },
-        { timeout: 5000 },
       );
 
       it(
         'handles multi-line output',
+        { timeout: 5000 },
         async () => {
           const ac = new AbortController();
           const cmd = await exec('printf "line1\\nline2\\nline3"', ac.signal);
@@ -339,11 +341,11 @@ describe(
           expect(result.stdout).toBe('line1\nline2\nline3');
           cmd.cleanup();
         },
-        { timeout: 5000 },
       );
 
       it(
         'reports non-zero exit code for failing commands',
+        { timeout: 5000 },
         async () => {
           const ac = new AbortController();
           const cmd = await exec('exit 42', ac.signal);
@@ -353,11 +355,11 @@ describe(
           expect(result.interrupted).toBe(false);
           cmd.cleanup();
         },
-        { timeout: 5000 },
       );
 
       it(
         'preserves output and CWD tracking through a shell prefix',
+        { timeout: 5000 },
         async () => {
           vi.stubEnv(ENV_SHELL_PREFIX, '/bin/bash -c');
           const ac = new AbortController();
@@ -373,11 +375,11 @@ describe(
           expect(getCwd()).toMatch(/\/tmp$/);
           cmd.cleanup();
         },
-        { timeout: 5000 },
       );
 
       it(
         'does not spawn the command when file output preparation fails',
+        { timeout: 5000 },
         async () => {
           const tempRoot = await mkdtemp(
             path.join(os.tmpdir(), 'shell-output-preflight-'),
@@ -421,7 +423,6 @@ describe(
             await rm(tempRoot, { recursive: true, force: true });
           }
         },
-        { timeout: 5000 },
       );
 
       it.skipIf(!process.env['CLI_TEST_PWSH_EXE']).each([false, true])(
@@ -474,6 +475,7 @@ describe(
 
       it(
         'assembles the prefix before applying a spawn transform',
+        { timeout: 5000 },
         async () => {
           vi.stubEnv(ENV_SHELL_PREFIX, '/bin/bash -c');
           const ac = new AbortController();
@@ -490,11 +492,11 @@ describe(
           expect(transformedArgs?.at(-1)).toMatch(/^\/bin\/bash -c /);
           cmd.cleanup();
         },
-        { timeout: 5000 },
       );
 
       it(
         'closes the output fd when spawn throws synchronously',
+        { timeout: 5000 },
         async () => {
           const tempRoot = await mkdtemp(
             path.join(os.tmpdir(), 'shell-spawn-failure-'),
@@ -536,11 +538,11 @@ describe(
             await rm(tempRoot, { recursive: true, force: true });
           }
         },
-        { timeout: 5000 },
       );
 
       it(
         'keeps normal file output mode working',
+        { timeout: 5000 },
         async () => {
           const tempRoot = await mkdtemp(
             path.join(os.tmpdir(), 'shell-file-output-'),
@@ -564,19 +566,18 @@ describe(
             await rm(tempRoot, { recursive: true, force: true });
           }
         },
-        { timeout: 5000 },
       );
     });
 
     describe.skipIf(isWindows)('findSuitableShell', () => {
       it(
         'returns a valid shell path',
+        { timeout: 5000 },
         async () => {
           const shellPath = await findSuitableShell();
           expect(shellPath).toBeTruthy();
           expect(shellPath.startsWith('/')).toBe(true);
         },
-        { timeout: 5000 },
       );
     });
 
@@ -722,6 +723,7 @@ describe(
 
       it.skipIf(isWindows)(
         'recovers an implicit missing CWD to the original directory',
+        { timeout: 5000 },
         async () => {
           const fakePath = '/this/path/does/not/exist/ever';
           setCwd(fakePath);
@@ -737,11 +739,11 @@ describe(
           // the fallback branch.
           expect(getCwd()).not.toBe(fakePath);
         },
-        { timeout: 5000 },
       );
 
       it.skipIf(isWindows)(
         'fails an explicit invalid CWD instead of executing from originalCwd',
+        { timeout: 5000 },
         async () => {
           const original = getCwd();
           const missing = path.join(
@@ -760,11 +762,9 @@ describe(
           expect(result.preSpawnError).toContain(missing);
           expect(getCwd()).toBe(original);
         },
-        { timeout: 5000 },
       );
     });
   },
-  { timeout: 10000 },
 );
 
 describe('runWithCwdOverride', () => {

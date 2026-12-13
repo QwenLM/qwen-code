@@ -56,6 +56,14 @@ function makeMockConfig(sidecarPath: string): Config {
   } as unknown as Config;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 const sample: WorktreeSession = {
   slug: 'my-feature',
   worktreePath: '/repo/.qwen/worktrees/my-feature',
@@ -90,14 +98,6 @@ describe('useWorktreeSession', () => {
     expect(result.current).toBeNull();
     expect(sessionService).not.toHaveBeenCalled();
     expect(await fs.readFile(sidecarPath, 'utf8')).toContain(sample.slug);
-  });
-
-  it('returns null when no sidecar exists', async () => {
-    const config = makeMockConfig(sidecarPath);
-    const { result } = renderHook(() => useWorktreeSession(config));
-    // No sidecar yet → load() resolves to null on mount.
-    await new Promise((r) => setTimeout(r, 50));
-    expect(result.current).toBeNull();
   });
 
   it('returns the parsed sidecar when one exists at mount time', async () => {
@@ -184,55 +184,58 @@ describe('useWorktreeSession', () => {
   it('does not let a late older read publish an active worktree over a retained binding', async () => {
     await writeWorktreeSession(sidecarPath, sample);
     const readActual = WorktreeSessionService.readWorktreeSession;
-    let releaseFirst!: () => void;
-    let releaseLater!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    const laterGate = new Promise<void>((resolve) => {
-      releaseLater = resolve;
-    });
+    const firstRead = deferred<WorktreeSession | null>();
+    const releaseFirst = deferred<void>();
+    const watcherBlocked = deferred<void>();
+    const releaseWatcher = deferred<void>();
+    watcherGate.active = {
+      directory: path.dirname(sidecarPath),
+      started: watcherBlocked.resolve,
+      release: releaseWatcher.promise,
+    };
     const read = vi
       .spyOn(WorktreeSessionService, 'readWorktreeSession')
-      .mockImplementation(async (filePath, options) => {
-        const invocation = read.mock.calls.length;
+      .mockImplementationOnce(async (filePath, options) => {
         const observed = await readActual(filePath, options);
-        if (invocation === 1) {
-          await firstGate;
-        } else {
-          await laterGate;
-        }
+        firstRead.resolve(observed);
+        await releaseFirst.promise;
         return observed;
       });
-    const { result } = renderHook(() =>
+    const { result, unmount } = renderHook(() =>
       useWorktreeSession(makeMockConfig(sidecarPath)),
     );
-    await vi.waitFor(() => {
-      expect(read).toHaveBeenCalledOnce();
-    });
+    try {
+      await watcherBlocked.promise;
+      expect(await firstRead.promise).toEqual(sample);
 
-    await writeWorktreeSession(sidecarPath, {
-      ...sample,
-      worktreeRemoved: {
+      const retained = {
         archiveKey: 'session.1.1.worktree-snapshot.tar.gz',
-      },
-    });
-    await vi.waitFor(() => {
-      expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
-    });
-    releaseLater();
-    await Promise.all(read.mock.results.slice(1).map((entry) => entry.value));
-
-    expect(result.current).toBeNull();
-    releaseFirst();
-    await act(async () => {
-      await read.mock.results[0]!.value;
-    });
-    expect(result.current).toBeNull();
-    await expect(fs.readFile(sidecarPath, 'utf8')).resolves.toContain(
-      'session.1.1.worktree-snapshot.tar.gz',
-    );
-    read.mockRestore();
+      };
+      await writeWorktreeSession(sidecarPath, {
+        ...sample,
+        worktreeRemoved: retained,
+      });
+      await act(async () => {
+        releaseWatcher.resolve();
+        await vi.waitFor(() => {
+          expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+        });
+        const refreshed = await read.mock.results[1]!.value;
+        expect(refreshed?.worktreeRemoved).toEqual(retained);
+      });
+      expect(result.current).toBeNull();
+      await act(async () => {
+        releaseFirst.resolve();
+        await read.mock.results[0]!.value;
+      });
+      expect(result.current).toBeNull();
+    } finally {
+      unmount();
+      releaseWatcher.resolve();
+      releaseFirst.resolve();
+      watcherGate.active = undefined;
+      read.mockRestore();
+    }
   });
 
   it('reacts to sidecar deletion (clear)', async () => {

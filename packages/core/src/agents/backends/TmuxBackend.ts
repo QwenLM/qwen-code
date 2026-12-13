@@ -408,7 +408,7 @@ export class TmuxBackend implements Backend {
   }
 
   getAgentSnapshot(
-    agentId: string,
+    _agentId: string,
     _scrollOffset: number = 0,
   ): AnsiOutput | null {
     // tmux panes are rendered by tmux itself. capture-pane is available

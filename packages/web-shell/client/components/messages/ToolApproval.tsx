@@ -16,7 +16,11 @@ import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { GoalApprovalContent } from './GoalApprovalContent';
 import { PlanExecutionView } from './PlanExecutionView';
 import { isExitPlanApprovalRequest } from '../../utils/todos';
-import { getShadowAwareActiveElement, isEditableTarget } from '../../utils/dom';
+import {
+  getShadowAwareActiveElement,
+  isEditableTarget,
+  isFocusUnclaimed,
+} from '../../utils/dom';
 import {
   getEmptyMcpToolTitleDescription,
   isMachineToolDescription,
@@ -39,6 +43,7 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { MachineText } from '../ui/machine-text';
+import { useLocalOnlyApproval } from '../../utils/local-only-approvals';
 
 interface ToolApprovalProps {
   request: PermissionRequest;
@@ -284,6 +289,9 @@ export function ToolApproval({
   workspaceCwd: workspaceCwdProp,
 }: ToolApprovalProps) {
   const { t } = useI18n();
+  const localOnly = useLocalOnlyApproval(request.id);
+  // After a refusal only a cancel gets through from here; Reject sends one.
+  const onlyCancel = localOnly === 'refused';
   const runtimeWorkspaceCwd = useOptionalWorkspaceRuntime()?.workspaceCwd;
   const workspaceCwd = workspaceCwdProp ?? runtimeWorkspaceCwd;
   const isAgent = isAgentTool(request.toolName);
@@ -344,10 +352,16 @@ export function ToolApproval({
   }, [displayOptions]);
   const hasApprovalMenu = menuOptions.length > 0;
   const showsPlanWorkflow = planTodos.length > 0 && isExitPlanApproval;
-  const safeDefaultIndex = useMemo(
-    () => getSafeDefaultIndex(directOptions, isAgent),
-    [directOptions, isAgent],
+  const focusableOptionIndexes = useMemo(
+    () =>
+      directOptions.flatMap((option, index) =>
+        onlyCancel && !isRejectOption(option) ? [] : [index],
+      ),
+    [directOptions, onlyCancel],
   );
+  const safeDefaultIndex = onlyCancel
+    ? (focusableOptionIndexes[0] ?? -1)
+    : getSafeDefaultIndex(directOptions, isAgent);
   // Prefer the localized label. Known producers give every option a distinct
   // i18n key (plan mode's restore_previous has its own), so this normally
   // localizes everything. The key count is a last-resort guard: if a future
@@ -404,6 +418,10 @@ export function ToolApproval({
     t,
   ]);
   const [selected, setSelected] = useState(safeDefaultIndex);
+  const selectedIndex =
+    onlyCancel && !focusableOptionIndexes.includes(selected)
+      ? safeDefaultIndex
+      : selected;
   const [submissionState, setSubmissionState] = useState<{
     requestId: string;
     status: 'pending' | 'failed';
@@ -411,19 +429,21 @@ export function ToolApproval({
   const submitting =
     submissionState?.requestId === request.id &&
     submissionState.status === 'pending';
+  const actionsDisabled = disabled || (isGoal && submitting);
   const submissionFailed =
     submissionState?.requestId === request.id &&
     submissionState.status === 'failed';
   const requestRef = useRef(request);
   requestRef.current = request;
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
+  const selectedRef = useRef(selectedIndex);
+  selectedRef.current = selectedIndex;
   const submittedRef = useRef(false);
   const safeDefaultIndexRef = useRef(safeDefaultIndex);
   safeDefaultIndexRef.current = safeDefaultIndex;
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const focusedButtonRef = useRef<HTMLButtonElement | null>(null);
   const headingId = useId();
   const questionId = useId();
   const descId = useId();
@@ -484,6 +504,14 @@ export function ToolApproval({
   const confirm = useCallback(
     (optionId: string) => {
       if (disabled || submittedRef.current) return;
+      let choice = optionId;
+      if (onlyCancel) {
+        const option = requestRef.current.options.find(
+          (entry) => entry.id === optionId,
+        );
+        if (!option || !isRejectOption(option)) return;
+        choice = '';
+      }
       submittedRef.current = true;
       const requestId = requestRef.current.id;
       if (isGoal) {
@@ -499,13 +527,13 @@ export function ToolApproval({
         }
       };
       try {
-        const submission = onConfirm(requestId, optionId);
+        const submission = onConfirm(requestId, choice);
         if (submission) void submission.catch(onFailure);
       } catch {
         onFailure();
       }
     },
-    [onConfirm, disabled, isGoal],
+    [onConfirm, disabled, isGoal, onlyCancel],
   );
 
   const focusOption = useCallback((index: number) => {
@@ -555,19 +583,42 @@ export function ToolApproval({
     focusOption(requestChanged ? safeDefaultIndex : selectedRef.current);
   }, [keyboardActive, request.id, focusOption, safeDefaultIndex]);
 
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const focused = focusedButtonRef.current;
+    if (!onlyCancel || actionsDisabled || !panel || !focused?.disabled) return;
+    if (
+      panel.contains(focused) &&
+      (getShadowAwareActiveElement(panel) === focused ||
+        isFocusUnclaimed(panel.getRootNode()))
+    ) {
+      focusOption(selectedRef.current);
+    }
+  }, [onlyCancel, actionsDisabled, focusOption]);
+
+  const selectAndFocus = useCallback(
+    (index: number) => {
+      selectedRef.current = index;
+      setSelected(index);
+      focusOption(index);
+    },
+    [focusOption],
+  );
+
   const moveSelection = useCallback(
     (delta: number) => {
-      const count = directOptions.length;
+      const count = focusableOptionIndexes.length;
       if (count === 0) return;
       // Compute from the ref (kept in sync) so rapid key repeats advance
       // correctly even before React re-renders, and keep the state updater pure
       // (no focus() side effect inside it).
-      const next = (selectedRef.current + delta + count) % count;
-      selectedRef.current = next;
-      setSelected(next);
-      focusOption(next);
+      const current = onlyCancel
+        ? focusableOptionIndexes.indexOf(selectedRef.current)
+        : selectedRef.current;
+      const next = (current + delta + count) % count;
+      selectAndFocus(focusableOptionIndexes[next]);
     },
-    [directOptions.length, focusOption],
+    [focusableOptionIndexes, onlyCancel, selectAndFocus],
   );
 
   // Keyboard handling is scoped to the panel (onKeyDown), so it only fires while
@@ -606,16 +657,12 @@ export function ToolApproval({
         moveSelection(-1);
       } else if (e.key === 'Home') {
         e.preventDefault();
-        selectedRef.current = 0;
-        setSelected(0);
-        focusOption(0);
+        selectAndFocus(focusableOptionIndexes[0] ?? 0);
       } else if (e.key === 'End') {
-        if (count === 0) return;
+        const last = focusableOptionIndexes.at(-1);
+        if (last === undefined) return;
         e.preventDefault();
-        const last = count - 1;
-        selectedRef.current = last;
-        setSelected(last);
-        focusOption(last);
+        selectAndFocus(last);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         if (escapeDismisses) {
@@ -634,9 +681,10 @@ export function ToolApproval({
     },
     [
       directOptions,
+      focusableOptionIndexes,
       moveSelection,
       confirm,
-      focusOption,
+      selectAndFocus,
       escapeDismisses,
       onDismiss,
     ],
@@ -722,13 +770,12 @@ export function ToolApproval({
             ? t('approval.execQuestion', { tool: toolName })
             : t('approval.changeQuestion');
 
-  const actionsDisabled = disabled || (isGoal && submitting);
   const approvalMenuLabel = t('approval.option.approvalScopes');
   function renderOption(
     option: PermissionRequest['options'][number],
     index: number,
   ) {
-    const isSelected = index === selected;
+    const isSelected = index === selectedIndex;
     return (
       <button
         key={option.id}
@@ -742,7 +789,7 @@ export function ToolApproval({
             : styles.optionSecondary
         }`}
         data-web-shell-permission-option
-        disabled={actionsDisabled}
+        disabled={actionsDisabled || (onlyCancel && !isRejectOption(option))}
         data-option-id={option.id}
         tabIndex={isSelected ? 0 : -1}
         role={hasApprovalMenu ? undefined : 'radio'}
@@ -791,6 +838,19 @@ export function ToolApproval({
       ]
         .filter(Boolean)
         .join(' ')}
+      onFocus={(event) => {
+        focusedButtonRef.current =
+          event.target instanceof HTMLButtonElement ? event.target : null;
+      }}
+      onBlur={(event) => {
+        // Keep the reference when disabling the button itself dropped focus.
+        if (
+          event.relatedTarget !== null ||
+          !focusedButtonRef.current?.disabled
+        ) {
+          focusedButtonRef.current = null;
+        }
+      }}
       onKeyDown={handleKeyDown}
     >
       <div className={styles.header}>
@@ -885,6 +945,19 @@ export function ToolApproval({
         {questionText}
       </div>
 
+      {localOnly && (
+        <div
+          className={styles.localOnly}
+          role={localOnly === 'refused' ? 'alert' : undefined}
+        >
+          {t(
+            localOnly === 'refused'
+              ? 'approval.localOnly.refused'
+              : 'approval.localOnly.hint',
+          )}
+        </div>
+      )}
+
       {isGoal && (
         <div className={styles.goalFeedback}>
           {submissionFailed ? (
@@ -932,7 +1005,7 @@ export function ToolApproval({
                 <DropdownMenuTrigger
                   ref={directOptions.length === 0 ? menuTriggerRef : undefined}
                   className={`${styles.option} ${styles.optionPrimary} ${styles.menuTrigger}`}
-                  disabled={actionsDisabled}
+                  disabled={actionsDisabled || onlyCancel}
                   aria-label={approvalMenuLabel}
                 >
                   {!primaryOption && approvalMenuLabel}

@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EditorView } from '@codemirror/view';
 
 const captured = vi.hoisted(() => ({
   props: undefined as unknown,
@@ -221,6 +222,272 @@ describe('ManagedAgentWebShell', () => {
       'GET',
     ]);
     expect(captured.renders).toHaveLength(0);
+  });
+
+  it('adopts an active Turn and surfaces its pending approval after session/load', async () => {
+    let control!: ReadableStreamDefaultController<Uint8Array>;
+    let sessionStream!: ReadableStreamDefaultController<Uint8Array>;
+    const posted: Array<Record<string, unknown>> = [];
+    const encoder = new TextEncoder();
+    const enqueue = (
+      stream: ReadableStreamDefaultController<Uint8Array>,
+      id: number,
+      frame: Record<string, unknown>,
+    ) => {
+      stream.enqueue(
+        encoder.encode(
+          `id: ${id}\ndata: ${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n\n`,
+        ),
+      );
+    };
+    const request = vi.fn<typeof fetch>(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      if (init?.method === 'DELETE') return new Response(null, { status: 202 });
+      if (init?.method === 'GET') {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (headers.has('Acp-Session-Id')) {
+                sessionStream = controller;
+                enqueue(controller, 1, {
+                  method: 'session/request_permission',
+                  id: 'permission-act-1',
+                  params: {
+                    sessionId: 's1',
+                    toolCall: {
+                      toolCallId: 'tool-1',
+                      title: 'write_file',
+                    },
+                    options: [
+                      {
+                        optionId: 'allow',
+                        name: 'Allow once',
+                        kind: 'allow_once',
+                      },
+                    ],
+                  },
+                });
+              } else {
+                control = controller;
+              }
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      const frame = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      posted.push(frame);
+      if (frame['method'] === 'initialize') {
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id: frame['id'],
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+            },
+          },
+          { headers: { 'Acp-Connection-Id': 'conn-adopt' } },
+        );
+      }
+      if (frame['method'] === 'session/load') {
+        enqueue(control, 1, {
+          id: frame['id'],
+          result: { _meta: { qwen: { activeTurn: true } } },
+        });
+      } else if (!frame['method'] && frame['id'] === 'permission-act-1') {
+        enqueue(sessionStream, 2, {
+          method: 'session/update',
+          params: {
+            sessionId: 's1',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              messageId: 'm-adopted',
+              content: { type: 'text', text: 'Adopted Turn finished' },
+            },
+          },
+        });
+        enqueue(sessionStream, 3, {
+          method: 'session/update',
+          params: {
+            sessionId: 's1',
+            update: {
+              sessionUpdate: 'notice',
+              _meta: {
+                qwen: {
+                  adoptedTurnSettled: {
+                    status: 'completed',
+                    stopReason: 'end_turn',
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+
+    await act(async () => {
+      root.render(
+        <ManagedAgentWebShell
+          baseUrl=""
+          acpConversationCwd="/workspaces/ws"
+          fetch={request}
+          getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
+          sessionId="s1"
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector<HTMLButtonElement>('[data-option-id="allow"]'),
+      ).not.toBeNull();
+    });
+    const allowButton = container.querySelector<HTMLButtonElement>(
+      '[data-option-id="allow"]',
+    );
+    expect(allowButton).not.toBeNull();
+    await act(async () => {
+      allowButton?.click();
+    });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Adopted Turn finished');
+    });
+    expect(posted.at(-1)).toEqual({
+      jsonrpc: '2.0',
+      id: 'permission-act-1',
+      result: { outcome: { outcome: 'selected', optionId: 'allow' } },
+    });
+  });
+
+  it('allows submitting a prompt after a failed adopted session stream open', async () => {
+    const encoder = new TextEncoder();
+    const controls = new Map<
+      string,
+      ReadableStreamDefaultController<Uint8Array>
+    >();
+    const sessionStreams = new Map<
+      string,
+      ReadableStreamDefaultController<Uint8Array>
+    >();
+    const posted: Array<Record<string, unknown>> = [];
+    let connectionCount = 0;
+    let sessionGetCount = 0;
+    const enqueue = (
+      stream: ReadableStreamDefaultController<Uint8Array> | undefined,
+      id: number,
+      frame: Record<string, unknown>,
+    ) => {
+      if (!stream) throw new Error('Missing SSE stream');
+      stream.enqueue(
+        encoder.encode(
+          `id: ${id}\ndata: ${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n\n`,
+        ),
+      );
+    };
+    const request = vi.fn<typeof fetch>(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      const connId = headers.get('Acp-Connection-Id') ?? '';
+      if (init?.method === 'DELETE') return new Response(null, { status: 202 });
+      if (init?.method === 'GET') {
+        if (headers.has('Acp-Session-Id')) {
+          sessionGetCount += 1;
+          if (sessionGetCount === 1) {
+            return new Response('session stream failed', { status: 500 });
+          }
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                sessionStreams.set(connId, controller);
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' } },
+          );
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controls.set(connId, controller);
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+      const frame = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      posted.push(frame);
+      if (frame['method'] === 'initialize') {
+        connectionCount += 1;
+        return Response.json(
+          {
+            jsonrpc: '2.0',
+            id: frame['id'],
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+            },
+          },
+          { headers: { 'Acp-Connection-Id': `conn-${connectionCount}` } },
+        );
+      }
+      if (frame['method'] === 'session/load') {
+        enqueue(controls.get(connId), 1, {
+          id: frame['id'],
+          result: { _meta: { qwen: { activeTurn: sessionGetCount === 0 } } },
+        });
+      } else if (frame['method'] === 'session/new') {
+        enqueue(controls.get(connId), 1, {
+          id: frame['id'],
+          result: { sessionId: 's-recovered' },
+        });
+      } else if (frame['method'] === 'session/prompt') {
+        enqueue(sessionStreams.get(connId), 100, {
+          id: frame['id'],
+          result: { stopReason: 'end_turn' },
+        });
+      }
+      return new Response(null, { status: 202 });
+    });
+
+    await act(async () => {
+      root.render(
+        <ManagedAgentWebShell
+          baseUrl=""
+          acpConversationCwd="/workspaces/ws"
+          fetch={request}
+          getHeaders={() => ({ 'X-Test-Actor': 'actor' })}
+          sessionId="s1"
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    });
+    const cmContent = container.querySelector<HTMLElement>('.cm-content');
+    expect(cmContent).not.toBeNull();
+    const view = EditorView.findFromDOM(cmContent!);
+    expect(view).not.toBeNull();
+    await act(async () => {
+      view!.dispatch({
+        changes: {
+          from: 0,
+          to: view!.state.doc.length,
+          insert: 'Follow-up after failed adopt',
+        },
+      });
+    });
+    const submitButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    );
+    expect(submitButton).not.toBeNull();
+    await act(async () => {
+      submitButton?.click();
+    });
+    await vi.waitFor(() => {
+      expect(posted.some((frame) => frame['method'] === 'session/prompt')).toBe(
+        true,
+      );
+    });
   });
 
   it('clears the fallback once the config arrives (resetKeys)', async () => {

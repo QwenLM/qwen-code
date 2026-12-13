@@ -737,7 +737,7 @@ describe('assign-pr-owner: workflow invariants', () => {
     assert.match(assignJob.if, /github\.repository == 'QwenLM\/qwen-code'/);
   });
 
-  it('keeps the privileged pull_request_target trigger and never cancels in flight', () => {
+  it('receives privileged PR events through Qwen Triage and never cancels in flight', () => {
     // pull_request_target is the whole safety case: fork PRs get owners
     // while the checkout stays on the trusted base. Flipping it to
     // pull_request makes the token read-only on fork PRs, and the
@@ -746,17 +746,35 @@ describe('assign-pr-owner: workflow invariants', () => {
     // ready_for_review leaves drafts ownerless after they are marked
     // ready, and cancel-in-progress would kill an in-flight assignment
     // mid-write on a synchronize burst.
-    assert.deepEqual(triggers.pull_request_target.types, [
-      'opened',
-      'synchronize',
-      'reopened',
-      'ready_for_review',
-    ]);
+    const triage = parse(
+      readFileSync(
+        join(repoRoot, '.github', 'workflows', 'qwen-triage.yml'),
+        'utf8',
+      ),
+    );
+    const caller = triage.jobs['assign-pr-owner'];
+    const actions = ['opened', 'synchronize', 'reopened', 'ready_for_review'];
+    assert.ok(Object.hasOwn(triggers, 'workflow_call'));
+    assert.equal(triggers.pull_request_target, undefined);
+    assert.equal(caller.uses, './.github/workflows/assign-pr-owner.yml');
+    assert.equal(caller.permissions['pull-requests'], 'write');
+    assert.match(caller.if, /github\.event_name == 'pull_request_target'/);
+    assert.deepEqual(
+      JSON.parse(caller.if.match(/fromJSON\('([^']+)'\)/)?.[1]),
+      actions,
+    );
+    const callerActions = (triage.on ?? triage[true]).pull_request_target.types;
+    for (const action of actions) {
+      assert.ok(
+        callerActions.includes(action),
+        `Qwen Triage receives ${action}`,
+      );
+    }
     assert.equal(
-      doc.concurrency.group,
+      assignJob.concurrency.group,
       'assign-pr-owner-${{ github.event.pull_request.number || inputs.number }}',
     );
-    assert.equal(doc.concurrency['cancel-in-progress'], false);
+    assert.equal(assignJob.concurrency['cancel-in-progress'], false);
   });
 
   it('scopes the write permission to the job and the token to the step', () => {

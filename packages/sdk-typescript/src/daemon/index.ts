@@ -9,6 +9,11 @@ export type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
+export type {
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionReason,
+  DaemonSessionTitleSuggestionResult,
+} from './titleSuggestionTypes.js';
 export { DaemonAttachmentUploadError } from './DaemonAttachmentUploadError.js';
 export { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 export {
@@ -107,6 +112,7 @@ export {
   type RestoreStandaloneSessionRequest,
 } from './standalone-sessions.js';
 export { DaemonStartupConfigError } from './session-startup-config.js';
+export type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 export {
   asKnownDaemonEvent,
   DAEMON_KNOWN_EVENT_TYPE_VALUES,
@@ -137,6 +143,7 @@ export {
 } from './sse.js';
 export {
   appendLocalUserTranscriptMessage,
+  updateLocalUserTranscriptMessage,
   createDaemonToolPreview,
   createDaemonToolResultPreview,
   createDaemonTranscriptState,
@@ -281,6 +288,7 @@ export {
   isDaemonContentHash,
   requireWorkspaceCwd,
 } from './types.js';
+export type { DaemonStatusRequestOptions } from './query-suffixes.js';
 export type {
   DaemonAgentChangedData,
   DaemonAgentChangedEvent,
@@ -436,6 +444,7 @@ export type {
   DaemonAgentMutationResult,
   DaemonGeneratedAgentContent,
   DaemonWorkspaceGenerationEvent,
+  DaemonWorkspaceGenerationOptions,
   DaemonApprovalMode,
   DaemonApprovalModeResult,
   DaemonGithubSetupGitignoreResult,
@@ -640,6 +649,7 @@ export type {
   DaemonArchiveSessionsResult,
   DaemonBrand,
   DaemonCapabilities,
+  DaemonCapabilitiesPolicy,
   DaemonContextCategoryBreakdown,
   DaemonContextFileScope,
   DaemonContextMemoryDetail,
@@ -678,7 +688,12 @@ export type {
   DaemonSessionMoveResult,
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
+  DaemonSessionPrActivity,
+  DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeStateStatus,
+  DaemonSessionPrReviewDecision,
+  DaemonSessionPrRole,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -747,12 +762,23 @@ export type {
   DaemonSessionCatalogWorkspace,
   DaemonSessionCatalogRequest,
   DaemonSessionCatalogPage,
+  DaemonSessionCatalogNotModified,
   DaemonSessionCatalogError,
   DaemonSessionCatalogResult,
   DaemonSessionListView,
   DaemonSessionSearchMatch,
   DaemonSessionSearchOptions,
   DaemonSessionSearchResult,
+} from './types.js';
+export type {
+  DaemonSessionSearchStreamRequest,
+  DaemonSessionSearchStreamEvent,
+  DaemonSessionSearchStreamHit,
+  DaemonSessionSearchStreamProgress,
+  DaemonSessionSearchStreamWorkspace,
+  DaemonSessionSearchStreamWorkspaceDone,
+} from './stream-event-parsers.js';
+export type {
   DaemonWorkspaceSessionInfo,
   DaemonSessionCatalogVersion,
   DaemonSessionLiveState,
@@ -790,7 +816,6 @@ export type {
   DaemonSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionTasksStatus,
-  DaemonSessionSubSessionTaskStatus,
   DaemonSessionAgentsStatus,
   DaemonAgentTrace,
   DaemonAgentTraceNode,
@@ -825,6 +850,7 @@ export type {
   DaemonStatusReportSection,
   DaemonStatusReportSession,
   DaemonMetricsSeriesBucket,
+  DaemonSlowRouteSummary,
   DaemonUpdateAgentRequest,
   DaemonContentHash,
   DaemonWorkspaceAgentDetail,
@@ -903,6 +929,7 @@ export type {
   DaemonHookEntry,
   DaemonHookEventMeta,
   DaemonHookEventName,
+  DaemonHookHealthStatus,
   DaemonHookMatcherKind,
   DaemonHookSource,
   DaemonHttpHookConfig,
@@ -979,17 +1006,21 @@ export type {
   KnownDaemonSessionArtifactSource,
   KnownDaemonSessionArtifactStatus,
   KnownDaemonSessionArtifactStorage,
+  KnownDaemonSessionArtifactTurnAction,
   DaemonSessionArtifact,
   DaemonSessionArtifactChange,
   DaemonSessionArtifactChangeAction,
   DaemonSessionArtifactInput,
   DaemonSessionArtifactKind,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactPersistenceWarning,
   DaemonSessionArtifactRemovalReason,
   DaemonSessionArtifactRestoreState,
   DaemonSessionArtifactRetention,
   DaemonSessionArtifactsEnvelope,
+  DaemonSessionArtifactTurnAction,
+  DaemonSessionArtifactTurnAttribution,
   DaemonArtifactLibraryMemberError,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonArtifactLibrarySessionMetadata,
@@ -1080,6 +1111,7 @@ export type {
 export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
+  SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
 } from './capabilities.js';
 export type {
@@ -1088,3 +1120,11 @@ export type {
   ServeProtocolVersion,
   ServeProtocolVersions,
 } from './capabilities.js';
+
+export type {
+  DaemonDiskSpaceLevel,
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
+} from './disk-space-types.js';
+
+export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

@@ -34,12 +34,14 @@ import type {
   PeerMentionAttachment,
   AgentListingDeltaAttachment,
   TeamContextAttachment,
+  TeammateMailboxAttachment,
 } from './models/agent-attachments.js';
 export {
   AgentMentionAttachment,
   PeerMentionAttachment,
   AgentListingDeltaAttachment,
   TeamContextAttachment,
+  TeammateMailboxAttachment,
 } from './models/agent-attachments.js';
 import type {
   AutoModeAttachment,
@@ -103,6 +105,7 @@ import type {
   HookStoppedContinuationAttachment,
   HookSystemMessageAttachment,
   HookPermissionDecisionAttachment,
+  AsyncHookResponseAttachment,
 } from './models/hook-attachments.js';
 export {
   HookOutputAttachment,
@@ -114,6 +117,7 @@ export {
   HookStoppedContinuationAttachment,
   HookSystemMessageAttachment,
   HookPermissionDecisionAttachment,
+  AsyncHookResponseAttachment,
 } from './models/hook-attachments.js';
 import type {
   McpInstructionsDeltaAttachment,
@@ -151,6 +155,7 @@ import type { PostCompactRestoredFilesAttachment } from './models/restore-attach
 export { PostCompactRestoredFilesAttachment } from './models/restore-attachments.js';
 import type {
   SkillListingAttachment,
+  SkillListingFingerprint,
   InvokedSkillsAttachment,
 } from './models/skill-attachments.js';
 export {
@@ -161,6 +166,7 @@ import type {
   DateChangeAttachment,
   CriticalSystemReminderAttachment,
   StreamInterruptionAttachment,
+  CodeModeReceiptAttachment,
   TokenUsageAttachment,
   CompactionReminderAttachment,
 } from './models/system-attachments.js';
@@ -168,14 +174,17 @@ export {
   DateChangeAttachment,
   CriticalSystemReminderAttachment,
   StreamInterruptionAttachment,
+  CodeModeReceiptAttachment,
   TokenUsageAttachment,
   CompactionReminderAttachment,
 } from './models/system-attachments.js';
 import type {
+  BackgroundTaskStatusAttachment,
   TaskReminderAttachment,
   TodoReminderAttachment,
 } from './models/task-attachments.js';
 export {
+  BackgroundTaskStatusAttachment,
   TaskReminderAttachment,
   TodoReminderAttachment,
 } from './models/task-attachments.js';
@@ -265,6 +274,7 @@ export type Attachment =
   | DateChangeAttachment
   | CriticalSystemReminderAttachment
   | StreamInterruptionAttachment
+  | CodeModeReceiptAttachment
   | WorkflowKeywordRequestAttachment
   | UltraEffortEnterAttachment
   | UltraEffortExitAttachment
@@ -273,6 +283,7 @@ export type Attachment =
   // ── Queue & Commands ──
   | QueuedCommandAttachment
   // ── Task & Agent ──
+  | BackgroundTaskStatusAttachment
   | TaskReminderAttachment
   | TodoReminderAttachment
   | AgentMentionAttachment
@@ -284,9 +295,11 @@ export type Attachment =
   | McpResourceAttachment
   // ── Hook outputs ──
   | HookOutputAttachment
+  | AsyncHookResponseAttachment
   | HookAttachment
   // ── Agent swarms ──
   | TeamContextAttachment
+  | TeammateMailboxAttachment
   // ── Post-compact restore ──
   | PostCompactRestoredFilesAttachment;
 
@@ -381,18 +394,14 @@ export interface AttachmentToolUseContext {
   loadedNestedMemoryPaths: Set<string>;
 
   /**
-   * Per-agent skill tracking: maps agentId → Set of already-sent skill names.
-   * Used to implement delta logic (only send new/changed skills).
+   * Per-agent skill listing baselines with logical and delivered display digests.
+   * Older attachments only recorded a logical digest.
+   * An unknown digest is announced the next time the skill is visible.
    */
-  sentSkillNames: Map<string, Set<string>>;
-
-  /**
-   * Per-agent fingerprint of the last skill listing actually injected.
-   * Hot reloads clear `sentSkillNames` so the next turn can resend, but most
-   * reload triggers (settings edits, trust changes, plugin reloads) leave the
-   * listing unchanged — re-injecting it would only add noise to the context.
-   */
-  sentSkillListingFingerprints?: Map<string, string>;
+  sentSkillFingerprints: Map<
+    string,
+    Map<string, SkillListingFingerprint | string | undefined>
+  >;
 
   /**
    * Most recent local date observed by getDateChangeAttachments() when no
@@ -512,6 +521,12 @@ export interface AttachmentToolUseContext {
   pendingHookAttachments: HookAttachment[];
 
   /**
+   * Optional pull hook for unread AgentTeam mailbox messages.
+   * Drained by drainHookOutputAttachments() before compression.
+   */
+  drainTeammateMailbox?: () => TeammateMailboxAttachment[];
+
+  /**
    * Files to restore after context compaction.
    * Set to an array by QueryEngine after compression completes.
    * Drained (one-shot) by drainPostCompactRestoreAttachments() on the next turn.
@@ -561,6 +576,8 @@ export interface AttachmentToolUseContext {
 export interface AttachmentExternalContext {
   /** Model selected for model-aware Agent listing descriptions, when known. */
   effectiveModel?: string;
+  /** 本次 query 显式指定的模型，优先级高于 slash command 的模型。 */
+  modelOverride?: string;
 
   /** SDK consumption files whose initial contents form the stable prompt prefix. */
   sdkMemoryFileStates?: ReadonlyArray<{

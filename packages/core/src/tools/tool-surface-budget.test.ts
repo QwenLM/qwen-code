@@ -14,6 +14,10 @@ import type { ArtifactPublisher } from './artifact/publisher.js';
 import { AskUserQuestionTool } from './askUserQuestion.js';
 import { AutofixPrTool } from './autofix-pr.js';
 import { CreateSubSessionTool } from './create-sub-session.js';
+import {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from './sub-session-query.js';
 import { CronCreateTool } from './cron-create.js';
 import { CronDeleteTool } from './cron-delete.js';
 import { CronListTool } from './cron-list.js';
@@ -156,7 +160,6 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ['tool_search', (c) => new ToolSearchTool(c), 1_600],
   ['enter_plan_mode', (c) => new EnterPlanModeTool(c), 1_400],
   ['task_update', (c) => new TaskUpdateTool(c), 1_250],
-  ['notebook_edit', (c) => new NotebookEditTool(c), 1_200],
   ['grep_search (ripgrep)', (c) => new RipGrepTool(c), 1_200],
   ['list_directory', (c) => new LSTool(c), 1_100],
   ['grep_search (fallback)', (c) => new GrepTool(c), 1_050],
@@ -179,6 +182,8 @@ const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['update_goal', (c) => new UpdateGoalTool(c)],
   ['advisor', (c) => new AdvisorTool(c)],
   ['create_sub_session', (c) => new CreateSubSessionTool(c)],
+  ['list_sub_sessions', (c) => new ListSubSessionsTool(c)],
+  ['wait_sub_sessions', (c) => new WaitSubSessionsTool(c)],
   ['autofix_pr', (c) => new AutofixPrTool(c)],
   ['cron_create', (c) => new CronCreateTool(c)],
   ['cron_delete', (c) => new CronDeleteTool(c)],
@@ -188,6 +193,7 @@ const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['loop_wakeup', (c) => new LoopWakeupTool(c)],
   ['lsp', (c) => new LspTool(c)],
   ['monitor', (c) => new MonitorTool(c)],
+  ['notebook_edit', (c) => new NotebookEditTool(c)],
   ['omni_recall_media_memory', (c) => new OmniRecallMediaMemoryTool(c)],
   ['read_mcp_resource', (c) => new ReadMcpResourceTool(c)],
   ['record_artifact', (c) => new RecordArtifactTool(c)],
@@ -266,11 +272,13 @@ describe('trimmed descriptions keep their load-bearing clauses (#12054)', () => 
       'edit',
       (c: Config) => new EditTool(c),
       [
-        'tool to examine the file',
-        'MUST be the exact literal text to replace',
-        'Include enough context to uniquely identify the target',
-        'NEVER escape `old_string` or `new_string`',
-        'The user has the ability to modify the `new_string` content',
+        'with read_file before replacing text',
+        'Use an absolute path',
+        'pass literal old and new text, preserving whitespace and indentation',
+        'include enough context for one exact match',
+        'No match is an error',
+        'Multiple matches are an error unless `replace_all` is true',
+        'The user may modify `new_string`. The response reports any such change.',
       ],
     ],
     [

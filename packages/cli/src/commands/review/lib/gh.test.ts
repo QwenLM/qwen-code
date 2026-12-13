@@ -25,8 +25,13 @@ import {
   ghWithInput,
   ghWithInputRetried,
   ensureAuthenticated,
+  ensureLocalAuth,
+  GH_NOT_AUTHENTICATED_MESSAGE,
+  isGhAuthError,
   isOwnerRepo,
   ghApiAllNested,
+  currentUser,
+  REVIEW_IDENTITY_ENV,
 } from './gh.js';
 
 // The spawn-env pins below read CLICOLOR_FORCE, so stub it to the value that
@@ -44,6 +49,46 @@ afterEach(() => {
 // and every gh child gets GH_HOST from ghEnv(). These tests pin the pure
 // state machine; the spawn-level cells below pin that the env actually
 // reaches `execFileSync`.
+// The fork lane runs the review agent under the read-only job token, and
+// `GET /user` answers 403 to it, so the trusting workflow publishes the account
+// it resolved with CI_BOT_PAT. These cells pin both halves: the published
+// login is adopted without a call, and anything else keeps the old path.
+describe('currentUser with a workflow-resolved identity', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    mockExecFileSync.mockReset();
+  });
+
+  it('adopts the resolved login without calling gh', () => {
+    vi.stubEnv(REVIEW_IDENTITY_ENV, 'qwen-code-review-bot');
+
+    expect(currentUser()).toBe('qwen-code-review-bot');
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it('trims the published login', () => {
+    vi.stubEnv(REVIEW_IDENTITY_ENV, '  qwen-code-review-bot \n');
+
+    expect(currentUser()).toBe('qwen-code-review-bot');
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an empty value', ''],
+    ['blank whitespace', '   '],
+    ['a shell-shaped value', '$(whoami)'],
+    ['a login that starts with a hyphen', '-reviewer'],
+    ['an over-long login', 'a'.repeat(40)],
+    ['a login with a space', 'two words'],
+  ])('falls back to gh for %s', (_label, value) => {
+    vi.stubEnv(REVIEW_IDENTITY_ENV, value);
+    mockExecFileSync.mockReturnValueOnce('lane-user\n');
+
+    expect(currentUser()).toBe('lane-user');
+    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('setGhHost / ghEnv', () => {
   afterEach(() => setGhHost(undefined));
 
@@ -597,5 +642,127 @@ describe('ghApiAllNested() paginates, decodes, and fails closed', () => {
     expect(
       ghApiAllNested('repos/o/r/commits/sha/check-runs', 'check_runs'),
     ).toHaveLength(509);
+  });
+});
+
+describe('ensureLocalAuth() & isGhAuthError()', () => {
+  let atomsWaitSpy: MockInstance<typeof Atomics.wait>;
+
+  beforeEach(() => {
+    mockExecFileSync.mockReset();
+    setGhHost(undefined);
+    vi.stubEnv('GH_HOST', '');
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.stubEnv('GH_ENTERPRISE_TOKEN', '');
+    vi.stubEnv('GITHUB_ENTERPRISE_TOKEN', '');
+    atomsWaitSpy = vi.spyOn(Atomics, 'wait').mockReturnValue('ok');
+  });
+
+  afterEach(() => {
+    atomsWaitSpy.mockRestore();
+    setGhHost(undefined);
+  });
+
+  it('skips spawning gh when GH_TOKEN or GITHUB_TOKEN is set for github.com or *.ghe.com', () => {
+    vi.stubEnv('GH_TOKEN', 'tok_dotcom');
+    expect(() => ensureLocalAuth()).not.toThrow();
+    setGhHost('corp.ghe.com');
+    expect(() => ensureLocalAuth()).not.toThrow();
+    vi.stubEnv('GH_TOKEN', '');
+    vi.stubEnv('GITHUB_TOKEN', 'tok_fallback');
+    setGhHost('www.github.com:443');
+    expect(() => ensureLocalAuth()).not.toThrow();
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it('does not accept GH_TOKEN for a GHES host, and accepts GH_ENTERPRISE_TOKEN without spawning', () => {
+    vi.stubEnv('GH_TOKEN', 'tok_dotcom_only');
+    setGhHost('ghe.example.com');
+    mockExecFileSync.mockReturnValueOnce(Buffer.from(''));
+    expect(() => ensureLocalAuth()).not.toThrow();
+    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
+    expect(mockExecFileSync).toHaveBeenCalledWith(
+      'gh',
+      ['auth', 'token', '--hostname', 'ghe.example.com'],
+      expect.objectContaining({
+        stdio: ['ignore', 'ignore', 'pipe'],
+      }),
+    );
+
+    mockExecFileSync.mockReset();
+    vi.stubEnv('GH_ENTERPRISE_TOKEN', 'tok_ghe');
+    expect(() => ensureLocalAuth()).not.toThrow();
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it('normalizes hostnames for gh auth token while preserving non-default ports and never buffering stdout', () => {
+    setGhHost('GHE.Corp:8443');
+    mockExecFileSync.mockReturnValueOnce(Buffer.from(''));
+    ensureLocalAuth();
+    expect(mockExecFileSync).toHaveBeenCalledWith(
+      'gh',
+      ['auth', 'token', '--hostname', 'ghe.corp:8443'],
+      expect.objectContaining({
+        stdio: ['ignore', 'ignore', 'pipe'],
+        timeout: 10_000,
+        env: expect.objectContaining({
+          CLICOLOR_FORCE: '0',
+          GH_HOST: 'GHE.Corp:8443',
+        }),
+      }),
+    );
+  });
+
+  it('retries once on transient keyring failure, skips retry on ENOENT, and throws clear login message', () => {
+    mockExecFileSync
+      .mockImplementationOnce(() => {
+        throw new Error('keyring locked');
+      })
+      .mockReturnValueOnce(Buffer.from(''));
+    expect(() => ensureLocalAuth()).not.toThrow();
+    expect(mockExecFileSync).toHaveBeenCalledTimes(2);
+    expect(atomsWaitSpy).toHaveBeenCalledTimes(1);
+
+    mockExecFileSync.mockReset();
+    atomsWaitSpy.mockClear();
+    const enoent = new Error('spawn gh ENOENT') as NodeJS.ErrnoException;
+    enoent.code = 'ENOENT';
+    mockExecFileSync.mockImplementation(() => {
+      throw enoent;
+    });
+    expect(() => ensureLocalAuth()).toThrow(GH_NOT_AUTHENTICATED_MESSAGE);
+    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
+    expect(atomsWaitSpy).not.toHaveBeenCalled();
+  });
+
+  it('detects real gh authentication failures without false positives', () => {
+    expect(
+      isGhAuthError(
+        Object.assign(new Error('fail'), {
+          stderr: 'gh: Bad credentials (HTTP 401)',
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isGhAuthError(
+        new Error('To get started with GitHub CLI, please run:  gh auth login'),
+      ),
+    ).toBe(true);
+    expect(
+      isGhAuthError(
+        Object.assign(new Error('fail'), {
+          stderr: 'no oauth token found for ghe.corp',
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isGhAuthError(
+        Object.assign(new Error('fail'), {
+          stderr: 'gh: Not Found (HTTP 404)',
+        }),
+      ),
+    ).toBe(false);
+    expect(isGhAuthError(new Error('gh: HTTP 502: Bad Gateway'))).toBe(false);
   });
 });

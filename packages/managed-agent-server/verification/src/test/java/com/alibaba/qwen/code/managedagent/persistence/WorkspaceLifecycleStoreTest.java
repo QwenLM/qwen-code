@@ -705,9 +705,8 @@ class WorkspaceLifecycleStoreTest {
     @Test
     void releasedBindingWithoutOriginalStopProofCannotComplete() {
         var fixture = fixture();
-        // D3: the stop-proof witness needs the v1 neverInitialized receipt
-        // (v2 refuses it while a binding row exists), so it rides
-        // external-files on protocol 1.
+        // Keep the protocol 1 external-files stop-proof witness independent of
+        // v2 resource verification.
         fixture.externalFiles();
         var binding = fixture.bindings.findOrCreate(new RuntimeProvisionRequest(fixture.scope(), fixture.session));
         fixture.jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'RELEASED' WHERE binding_id = ?", binding.getBindingId());

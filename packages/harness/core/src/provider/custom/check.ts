@@ -5,7 +5,6 @@
  */
 
 import type { SettingsService } from '@qwen-code/resource';
-import { composeAbortSignals } from '../../utils/fetch.js';
 import {
   createCustomModelProvider,
   customModelFromRuntime,
@@ -32,22 +31,12 @@ export async function checkCustomProviderConnection(
     runtime,
     (transports ??= new ModelTransportManager([
       new ChatCompletionsTransport(),
-      new ResponsesTransport(),
+      new ResponsesTransport('developer'),
       new MessagesTransport(),
       new GeminiTransport(),
     ])),
     settingsService,
     'user',
-  );
-  const timeout = new AbortController();
-  const timer = setTimeout(() => {
-    timeout.abort(
-      new DOMException('Custom Provider check timed out', 'TimeoutError'),
-    );
-  }, 30_000);
-  timer.unref?.();
-  const combined = composeAbortSignals(
-    signal ? [signal, timeout.signal] : [timeout.signal],
   );
   try {
     // parser 保证默认模型存在；检查只使用候选配置，不启动偏好存储。
@@ -60,21 +49,25 @@ export async function checkCustomProviderConnection(
       purpose: 'main',
       mainModel: model,
       overrideSelection: { config: { context: { maxOutputTokens: 16 } } },
-      signal: combined.signal,
+      signal,
     });
     const response = await provider.inference({
       resolution,
-      prompt: { messages: [{ role: 'user', content: 'Reply with OK.' }] },
-      control: { signal: combined.signal },
+      prompt: {
+        // 各协议复用正式请求的编码，探测上游能否处理系统提示词。
+        messages: [
+          { role: 'system', content: 'Reply with OK.' },
+          { role: 'user', content: 'Connection check.' },
+        ],
+      },
+      control: { signal },
     });
     // 完整的预算耗尽终态也表示推理已调通；不把异常或未完成的流当作成功。
     await response.completed;
   } catch (error) {
-    if (combined.signal.aborted) throw combined.signal.reason;
+    if (signal?.aborted) throw signal.reason;
     throw redactCheckError(error, runtime.apiKey);
   } finally {
-    clearTimeout(timer);
-    combined.cleanup();
     await provider.stop();
   }
 }

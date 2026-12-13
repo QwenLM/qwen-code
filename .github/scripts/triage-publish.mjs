@@ -665,6 +665,8 @@ export function run({
         repo: { type: 'string' },
         number: { type: 'string' },
         'dry-run': { type: 'boolean' },
+        'validate-only': { type: 'boolean' },
+        'target-kind': { type: 'string' },
       },
       strict: true,
       allowPositionals: false,
@@ -672,6 +674,34 @@ export function run({
   } catch (error) {
     err.write(`${error.message}\n`);
     return 2;
+  }
+  // Validate-only arm: run the same validateDrafts the publish path uses,
+  // with no GitHub reads and no writes. The triage job's draft guard calls
+  // this (materialised from the reviewed commit) so the guard cannot drift
+  // from the publisher's contract. target-kind is supplied by the caller
+  // because there is no --repo/--number preflight to infer it from.
+  if (options.values['validate-only'] === true) {
+    const vdir = options.values.drafts;
+    const kind = options.values['target-kind'];
+    if (!vdir || !['pr', 'issue'].includes(kind)) {
+      err.write(
+        'usage: triage-publish.mjs --validate-only --drafts <dir> --target-kind <pr|issue>\n',
+      );
+      return 2;
+    }
+    try {
+      const actions = validateDrafts({
+        dir: vdir,
+        targetKind: kind,
+        err,
+        githubActions: env.GITHUB_ACTIONS === 'true',
+      });
+      err.write(`validate-only: ${actions.length} action(s) validated\n`);
+      return 0;
+    } catch (error) {
+      err.write(`preflight rejected: ${error.message}\n`);
+      return 2;
+    }
   }
   const dir = options.values.drafts;
   const repo = options.values.repo;

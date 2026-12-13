@@ -4,7 +4,35 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { expect } from 'vitest';
+
+export function processState(pid, procRoot = '/proc') {
+  try {
+    const stat = readFileSync(`${procRoot}/${pid}/stat`, 'utf8');
+    const rparen = stat.lastIndexOf(')');
+    return rparen > -1 ? stat.slice(rparen + 2, rparen + 3) : '';
+  } catch {
+    // Hosts without procfs report the state through ps.
+    const out = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {
+      encoding: 'utf8',
+    });
+    return out.error ? '' : (out.stdout || '').trim().slice(0, 1);
+  }
+}
+
+export function isAlive(pid) {
+  if (!pid || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  // Unreaped zombies still have a PID even though execution has stopped.
+  const state = processState(pid);
+  return state !== 'Z' && state !== 'X';
+}
 
 export function getWorkflowJob(workflow, jobName) {
   const marker = `  ${jobName}:`;

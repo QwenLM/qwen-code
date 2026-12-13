@@ -22,6 +22,7 @@
  */
 
 import { escapePath, unescapePath } from '../utils/paths.js';
+
 import { sanitizeForDisplay } from './peer-message-preview.js';
 import {
   addressLabel,
@@ -222,6 +223,37 @@ function flattenDetail(peer: PeerEntry): string {
 /** Longest detail string carried on a candidate. */
 const MAX_DETAIL_LENGTH = 160;
 
+export interface PeerMentionTelemetry {
+  outcome: 'resolved' | 'ask' | 'not_found';
+  candidateCount: number;
+}
+
+type PeerMentionTelemetrySink = (event: PeerMentionTelemetry) => void;
+
+let telemetrySink: PeerMentionTelemetrySink | undefined;
+
+/**
+ * Installs the reporter for mention outcomes.
+ *
+ * The same shape `setInboundTelemetrySink` uses, and for the same reason: this
+ * module decides the outcome but has no `Config`, and the startup path that has
+ * one never sees a mention. Defaults to a no-op so core stands alone and tests
+ * need no wiring.
+ */
+export function setPeerMentionTelemetrySink(
+  sink: PeerMentionTelemetrySink | undefined,
+): void {
+  telemetrySink = sink;
+}
+
+function report(event: PeerMentionTelemetry): void {
+  try {
+    telemetrySink?.(event);
+  } catch {
+    // Telemetry must never break a prompt.
+  }
+}
+
 /**
  * Resolves parsed tokens against the live listing.
  *
@@ -242,8 +274,10 @@ export function resolvePeerMentions(
     if (match !== undefined && 'peer' in match) {
       const label = mentionableLabelFor(peers, match.peer);
       if (label === undefined) {
+        report({ outcome: 'not_found', candidateCount: 0 });
         continue;
       }
+
       results.push({
         mention,
         status: 'resolved',
@@ -252,6 +286,7 @@ export function resolvePeerMentions(
         candidates: [{ label, detail: '' }],
         total: 1,
       });
+      report({ outcome: 'resolved', candidateCount: 1 });
       continue;
     }
 
@@ -268,6 +303,7 @@ export function resolvePeerMentions(
 
       if (vetted.length === 0) {
         // An ask with nothing to ask about is worse than silence.
+        report({ outcome: 'not_found', candidateCount: 0 });
         continue;
       }
       results.push({
@@ -279,11 +315,13 @@ export function resolvePeerMentions(
         // be named.
         total: match.count,
       });
+      report({ outcome: 'ask', candidateCount: vetted.length });
       continue;
     }
 
     // Not found, or a well-formed address nobody answers at. Either way there
     // is nothing to tell the model that it could act on.
+    report({ outcome: 'not_found', candidateCount: 0 });
   }
 
   return results;

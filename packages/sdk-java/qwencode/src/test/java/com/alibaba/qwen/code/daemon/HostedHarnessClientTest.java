@@ -372,6 +372,36 @@ class HostedHarnessClientTest {
     }
 
     @Test
+    void asksTheHolderToPushUnattachedEventsWithoutClientIdHeader() {
+        AtomicReference<Map<String, Object>> sent = new AtomicReference<>();
+        AtomicReference<String> clientHeader = new AtomicReference<>("unset");
+        server.createContext("/session/" + SESSION_ID + "/events/push", exchange -> {
+            assertEquals("POST", exchange.getRequestMethod());
+            clientHeader.set(exchange.getRequestHeaders().getFirst("X-Qwen-Client-Id"));
+            sent.set(JsonSupport.parseObject(readBody(exchange), "push"));
+            sendControlPlaneSessionJson(exchange, 202,
+                    JsonSupport.encode(Map.of("accepted", true, "promptId", PROMPT_ID)));
+        });
+        try (HostedHarnessClient client = newClient()) {
+            assertThrows(DaemonException.class,
+                    () -> client.pushUnattachedEvents(SESSION_ID, "turn-1", PROMPT_ID, "epoch", 3));
+        }
+        assertNull(sent.get());
+        capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
+                "\"hostedHarness\":{\"features\":[\"holder-channel/1\"],"));
+        try (HostedHarnessClient client = newClient()) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> client.pushUnattachedEvents("not-a-uuid", "turn-1", PROMPT_ID, "epoch", 3));
+            assertThrows(IllegalArgumentException.class,
+                    () -> client.pushUnattachedEvents(SESSION_ID, "", PROMPT_ID, "epoch", 3));
+            client.pushUnattachedEvents(SESSION_ID, "turn-1", PROMPT_ID, "epoch", 3);
+        }
+        assertNull(clientHeader.get());
+        assertEquals(Map.of("turnId", "turn-1", "promptId", PROMPT_ID, "eventEpoch", "epoch", "afterSequence", 3),
+                sent.get());
+    }
+
+    @Test
     void oldHarnessStatusDoesNotProveOriginalRecoveryReady() {
         createSessionRoute();
         server.createContext("/session/" + SESSION_ID + "/status", exchange ->
@@ -882,7 +912,8 @@ class HostedHarnessClientTest {
         capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
                 "\"hostedHarness\":{\"lifecycleProtocolVersion\":1,\"lifecycleV2Profiles\":["
                         + "\"hosted-workspace-shell/1\",\"hosted-workspace-shell/3\","
-                        + "\"hosted-workspace-shell/4\",\"hosted-workspace-files/1\"],"));
+                        + "\"hosted-workspace-shell/4\",\"hosted-workspace-files/1\","
+                        + "\"hosted-workspace-confined-shell/1\"],"));
         createSessionRoute();
         AtomicInteger calls = new AtomicInteger();
         AtomicBoolean wrongPhase = new AtomicBoolean();
@@ -914,22 +945,31 @@ class HostedHarnessClientTest {
             var files = new java.util.LinkedHashMap<>(request);
             files.put("toolProfile", "hosted-workspace-files/1");
             assertEquals("close-2", client.settleLifecycle(session, files).get("operationId"));
+            var confined = new java.util.LinkedHashMap<>(request);
+            confined.put("toolProfile", "hosted-workspace-confined-shell/1");
+            assertEquals("close-2", client.settleLifecycle(session, confined).get("operationId"));
             wrongPhase.set(true);
             // The Harness answered 200 with a mismatched receipt: a
             // post-answer failure, not a pre-send protocol refusal.
             assertThrows(HostedHarnessSettleAnsweredException.class, () -> client.settleLifecycle(session, request));
+            assertThrows(HostedHarnessSettleAnsweredException.class, () -> client.settleLifecycle(session, confined));
             var unsupported = new java.util.LinkedHashMap<>(request);
             unsupported.put("toolProfile", "hosted-workspace-shell/2");
             assertThrows(DaemonProtocolException.class, () -> client.settleLifecycle(session, unsupported));
             unsupported.put("protocolVersion", 3);
             assertThrows(DaemonProtocolException.class, () -> client.settleLifecycle(session, unsupported));
-            assertEquals(5, calls.get());
+            assertEquals(7, calls.get());
         }
     }
 
     @Test
     void oldHarnessDoesNotAdvertiseLifecycleV2() {
+        AtomicInteger lifecycleRequests = new AtomicInteger();
         createSessionRoute();
+        server.createContext("/session/" + SESSION_ID + "/lifecycle", exchange -> {
+            lifecycleRequests.incrementAndGet();
+            sendSessionJson(exchange, 200, "{}");
+        });
         try (HostedHarnessClient client = newClient()) {
             var session = createSession(client);
             assertTrue(client.capabilities().getLifecycleV2Profiles().isEmpty());
@@ -938,6 +978,9 @@ class HostedHarnessClientTest {
             var filesError = assertThrows(DaemonProtocolException.class, () -> client.settleLifecycle(session,
                     Map.of("protocolVersion", 2, "toolProfile", "hosted-workspace-files/1")));
             assertEquals("Hosted lifecycle capability is required", filesError.getMessage());
+            assertThrows(DaemonProtocolException.class, () -> client.settleLifecycle(session,
+                    Map.of("protocolVersion", 2, "toolProfile", "hosted-workspace-confined-shell/1")));
+            assertEquals(0, lifecycleRequests.get());
         }
     }
 
@@ -1239,6 +1282,70 @@ class HostedHarnessClientTest {
         assertEquals("0", lastEventId.get());
         assertEquals(EVENT_EPOCH, eventEpoch.get());
         assertEquals(2, promptCalls.get());
+    }
+
+    // An event-ingest Turn never opens a stream: the terminal event the
+    // control plane recorded retires the marker, so the next prompt is sent
+    // without a status probe (#19232 A0).
+    @Test
+    void anObservedTerminalRetiresTheMarkerWithoutAStatusProbe() {
+        // Hex letters, so the upper-case spelling below differs from it.
+        String firstPrompt = "4a444444-4444-4444-8444-44444444444a";
+        createSessionRoute();
+        AtomicInteger promptCalls = new AtomicInteger();
+        server.createContext("/session/" + SESSION_ID + "/prompt",
+                exchange -> {
+                    String responsePrompt = promptCalls.incrementAndGet() == 1
+                            ? firstPrompt : SECOND_PROMPT_ID;
+                    sendSessionJson(exchange, 202,
+                            "{\"promptId\":\"" + responsePrompt
+                                    + "\",\"lastEventId\":0,"
+                                    + "\"eventEpoch\":\""
+                                    + EVENT_EPOCH + "\"}");
+                });
+        AtomicInteger statusCalls = new AtomicInteger();
+        server.createContext("/session/" + SESSION_ID + "/status",
+                exchange -> {
+                    statusCalls.incrementAndGet();
+                    sendSessionJson(exchange, 200,
+                            "{\"sessionId\":\"" + SESSION_ID
+                                    + "\",\"hasActivePrompt\":true}");
+                });
+        Map<String, Object> block = Map.of("type", "text", "text", "hello");
+        String payloadDigest = SubmitHarnessTurn.computePayloadDigest(
+                List.of(block));
+
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = createSession(client);
+            client.submitTurn(SubmitHarnessTurn.builder()
+                    .session(session)
+                    .promptId(firstPrompt)
+                    .addContent(block)
+                    .payloadDigest(payloadDigest)
+                    .build());
+            assertEquals(firstPrompt, client.activePromptId(SESSION_ID));
+
+            client.observeTerminal(SESSION_ID,
+                    "6666666a-6666-4666-8666-666666666666");
+            assertEquals(firstPrompt, client.activePromptId(SESSION_ID));
+
+            client.observeTerminal(SESSION_ID,
+                    firstPrompt.toUpperCase(java.util.Locale.ROOT));
+            assertNull(client.activePromptId(SESSION_ID));
+
+            PromptReceipt second = client.submitTurn(
+                    SubmitHarnessTurn.builder()
+                            .session(session)
+                            .promptId(SECOND_PROMPT_ID)
+                            .addContent(block)
+                            .payloadDigest(payloadDigest)
+                            .build());
+            assertEquals(SECOND_PROMPT_ID, second.getPromptId());
+            assertEquals(SECOND_PROMPT_ID,
+                    client.activePromptId(SESSION_ID));
+        }
+        assertEquals(2, promptCalls.get());
+        assertEquals(0, statusCalls.get());
     }
 
     @Test
@@ -7640,6 +7747,57 @@ class HostedHarnessClientTest {
             HarnessSessionRef second = createSession(client);
             awaitRetirementNotices(retired, 2);
             assertSame(second, retired.get(1));
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    void retireAttachmentLocallyCancelsHeartbeatOnlyForMatchingClientId()
+            throws Exception {
+        AtomicInteger created = new AtomicInteger();
+        server.createContext("/session", exchange -> {
+            String cid = created.incrementAndGet() == 1 ? CLIENT_ID : "client-2";
+            sendSessionJson(exchange, 200, "{\"sessionId\":\"" + SESSION_ID
+                    + "\",\"workspaceCwd\":\"/control\",\"attached\":true,"
+                    + "\"clientId\":\"" + cid + "\"}");
+        });
+        AtomicInteger heartbeats = new AtomicInteger();
+        server.createContext("/session/" + SESSION_ID + "/heartbeat",
+                exchange -> {
+                    heartbeats.incrementAndGet();
+                    exchange.getResponseHeaders().set(
+                            HostedHarnessClient.BOOT_ID_HEADER, BOOT_ID);
+                    sendJson(exchange, 200, "{\"ok\":true}", false);
+                });
+        HostedHarnessClient client = HostedHarnessClient.builder()
+                .baseUri(baseUri)
+                .bearerToken("harness-token")
+                .capabilityDigest(DIGEST)
+                .heartbeatInterval(Duration.ofMillis(20))
+                .build();
+        List<HarnessSessionRef> retired = new CopyOnWriteArrayList<>();
+        client.onAttachmentRetirement(retired::add);
+        try {
+            Field attachmentsField = HostedHarnessClient.class.getDeclaredField("attachments");
+            attachmentsField.setAccessible(true);
+            Map<?, ?> tracked = (Map<?, ?>) attachmentsField.get(client);
+
+            HarnessSessionRef first = createSession(client);
+            HarnessSessionRef second = createSession(client);
+            client.retireAttachment(null);
+            // Retiring the superseded client id must leave the newer attachment active.
+            client.retireAttachment(first);
+            assertTrue(retired.isEmpty());
+            assertTrue(tracked.containsKey(SESSION_ID));
+
+            // Retiring the active client id removes it locally, stops heartbeats, and notifies listeners.
+            client.retireAttachment(second);
+            assertEquals(List.of(second), retired);
+            assertTrue(tracked.isEmpty());
+            int afterRetire = heartbeats.get();
+            Thread.sleep(80);
+            assertTrue(heartbeats.get() <= afterRetire + 1);
         } finally {
             client.close();
         }

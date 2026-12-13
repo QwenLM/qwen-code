@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
@@ -37,15 +38,27 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
             http.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(), null);
         }
         ExternalStorageRegistry storage = workspace ? dependencies.externalStorage() : null;
+        RuntimeBindingRepository bindings = optionalBindings(dependencies);
         ExternalHttpRuntimeClient client = new ExternalHttpRuntimeClient(
                 URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
                 broker.getExternalRequestTimeout());
         return workspace
                 ? new ExternalWorkspaceProvisioner(client, storage, broker.getExternalProviderId(),
                         broker.getExternalStartupTimeout(), settings.isExternalWorkspaceExecutionConfigured()
-                                ? settings.getManagedExtensions().getCacheDirectory() : null)
+                                ? settings.getManagedExtensions().getCacheDirectory() : null, bindings)
                 : new ExternalRuntimeProvisioner(client, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout());
+                        broker.getExternalStartupTimeout(), bindings);
+    }
+
+    private static RuntimeBindingRepository optionalBindings(RuntimeProviderDependencies dependencies) {
+        if (dependencies == null) {
+            return null;
+        }
+        try {
+            return dependencies.bindings();
+        } catch (IllegalStateException unavailable) {
+            return null;
+        }
     }
 
     @Override
@@ -131,9 +144,8 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                 || externalShell && !"session".equals(runtimeBroker.getBoundSessionIsolationClass())
                 || !("session".equals(runtimeBroker.getBoundSessionIsolationClass())
                         || workspace
-                                && "workspace".equals(runtimeBroker.getBoundSessionIsolationClass()))
-                || runtimeBroker.isSessionCreateWarm()) {
-            throw new IllegalStateException("External Runtime requires session isolation without Session-create warm");
+                                && "workspace".equals(runtimeBroker.getBoundSessionIsolationClass()))) {
+            throw new IllegalStateException("External Runtime requires session isolation");
         }
         if (runtimeBroker.isTrustedLocalRebootRecovery()) {
             throw new IllegalStateException("External Runtime requires"

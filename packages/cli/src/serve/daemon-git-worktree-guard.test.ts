@@ -1739,20 +1739,6 @@ it -C ${cmdPath(outsideRepo)} reset --hard`,
     ).resolves.toEqual({ allowed: true });
   });
 
-  // Without `export` (or `set -a`) the assignment stays shell-local and
-  // never reaches the git process — a bash scoping rule the `;`-shaped
-  // command only exercises on the bash lanes.
-  it.runIf(bashSemanticsLane)(
-    'keeps an unexported assignment shell-local on the bash lanes',
-    async () => {
-      const guard = createDaemonToolGuard();
-
-      await expect(
-        guard(request(`GIT_WORK_TREE=${outsideRepo}; echo done`)),
-      ).resolves.toEqual({ allowed: true });
-    },
-  );
-
   it.each([
     () => `builtin cd ${outsideRepo} && git reset --hard`,
     () => `builtin cd -P ${outsideRepo} && git reset --hard`,

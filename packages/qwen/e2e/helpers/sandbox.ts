@@ -8,10 +8,24 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Only these variables reach the CLI from the developer's or runner's shell,
 // so a local OPENAI_API_KEY or QWEN_* setting cannot change a result.
 const INHERITED_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM'];
+
+/** Sessions recorded with Qwen Code 0.29.2 by `fixtures/generate.ts`, by scenario. */
+export const LEGACY_SESSIONS = {
+  text: '0c0a1b2c-0000-4000-8000-000000000001',
+  'tool-call': '0c0a1b2c-0000-4000-8000-000000000002',
+  'multi-turn': '0c0a1b2c-0000-4000-8000-000000000003',
+  compressed: '0c0a1b2c-0000-4000-8000-000000000004',
+} as const;
+export type LegacyScenario = keyof typeof LEGACY_SESSIONS;
+
+const LEGACY_FIXTURES = fileURLToPath(
+  new URL('../fixtures/sessions/', import.meta.url),
+);
 
 export interface Sandbox {
   readonly root: string;
@@ -20,6 +34,8 @@ export interface Sandbox {
   /** Base environment for the CLI: HOME, XDG, temp and git config all point inside the sandbox. */
   readonly env: Record<string, string>;
   writeUserSettings(settings: Record<string, unknown>): Promise<void>;
+  /** Places a 0.29.2 session where 0.x keeps it for this project; returns its id. */
+  seedLegacySession(scenario: LegacyScenario): Promise<string>;
   cleanup(): Promise<void>;
 }
 
@@ -50,7 +66,7 @@ export async function createSandbox(): Promise<Sandbox> {
 
   execFileSync('git', ['init', '-q'], { cwd: project, env });
 
-  return {
+  const sandbox: Sandbox = {
     root,
     home,
     project,
@@ -63,6 +79,34 @@ export async function createSandbox(): Promise<Sandbox> {
         JSON.stringify(settings, null, 2),
       );
     },
+    async seedLegacySession(scenario) {
+      const id = LEGACY_SESSIONS[scenario];
+      const transcript = await fs.readFile(
+        path.join(LEGACY_FIXTURES, `${scenario}.jsonl`),
+        'utf8',
+      );
+      const dir = legacyChatsDir(sandbox);
+      await fs.mkdir(dir, { recursive: true });
+      // The placeholders sit inside JSON strings, so Windows paths need escaping.
+      const json = (value: string) => JSON.stringify(value).slice(1, -1);
+      await fs.writeFile(
+        path.join(dir, `${id}.jsonl`),
+        transcript
+          .replaceAll('{{PROJECT}}', json(project))
+          .replaceAll('{{HOME}}', json(home))
+          .replaceAll('{{ROOT}}', json(root)),
+      );
+      return id;
+    },
     cleanup: () => fs.rm(root, { recursive: true, force: true }),
   };
+  return sandbox;
+}
+
+/** `~/.qwen/projects/<project>/chats`, as 0.x names it (`sanitizeCwd`). */
+export function legacyChatsDir(sandbox: Sandbox): string {
+  const project = (
+    os.platform() === 'win32' ? sandbox.project.toLowerCase() : sandbox.project
+  ).replace(/[^a-zA-Z0-9]/g, '-');
+  return path.join(sandbox.home, '.qwen', 'projects', project, 'chats');
 }

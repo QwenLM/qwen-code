@@ -272,6 +272,8 @@ export default {
   'toolDisplayName.AutofixPr': 'PR 自動修復',
   'toolDisplayName.LoopWakeup': '循環喚醒',
   'toolDisplayName.CreateSubSession': '建立子會話',
+  'toolDisplayName.ListSubSessions': '列出子會話',
+  'toolDisplayName.WaitSubSessions': '等待子會話',
   'toolDisplayName.ListAgents': '列出 Agent',
   'toolDisplayName.TaskCreate': '建立任務',
   'toolDisplayName.TaskUpdate': '更新任務',
@@ -716,6 +718,9 @@ export default {
   'Stopped because': '停止原因',
   'Version:': '版本：',
   'Status:': '狀態：',
+  'Key:': '鍵：',
+  'Mute:': '靜音：',
+  'Health:': '健康：',
   'Are you sure you want to uninstall extension "{{name}}"?':
     '確定要卸載擴展 "{{name}}" 嗎？',
   'This action cannot be undone.': '此操作無法撤銷。',
@@ -732,7 +737,11 @@ export default {
   'disabled (not approved)': '已禁用（未核准）',
   'disabled (rejected)': '已禁用（已拒絕）',
   'disabled (folder not trusted)': '已禁用（資料夾未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（於設定中持續禁用，修改設定後重載恢復）',
   'disabled (turned off for this session)': '已禁用（本工作階段中已關閉）',
+  'disabled (auto-muted after repeated failures)':
+    '已禁用（連續失敗後本工作階段自動靜音）',
   'View Details': '查看詳情',
   'Update failed:': '更新失敗：',
   'Updating {{name}}...': '正在更新 {{name}}...',
@@ -783,7 +792,12 @@ export default {
   Settings: '設置',
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     '要查看更改，必須重啟 Qwen Code。按 r 退出並立即應用更改。',
-  'Code Mode Only (Experimental)': '僅程式碼模式（實驗性）',
+  'Tool Mode': '工具呼叫模式',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    '直接呼叫工具、每次 exec 使用新的 JavaScript 沙箱，或在主工作階段的多次 exec 呼叫之間保留 JavaScript 變數。 安全模式與精簡模式使用直接呼叫。',
+  Direct: '直接呼叫',
+  'Code Mode': '程式碼模式',
+  'Persistent REPL': '持久化 REPL',
   'Mods (Experimental)': 'Mods（實驗性）',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     '在受信任的本機互動終端、無介面工作階段和 ACP 工作階段中載入已啟用擴充功能的實驗性 Mods。修改後需重新啟動。',
@@ -1049,6 +1063,7 @@ export default {
     '擴展 "{{name}}" 沒有可配置的設置。',
   'Settings for "{{name}}":': '"{{name}}" 的設置：',
   '(workspace)': '（工作區）',
+  '(workspace default)': '（工作區預設）',
   '(user)': '（用戶）',
   '[not set]': '［未設置］',
   '[value stored in keychain]': '［值存儲在鑰匙串中］',
@@ -1514,6 +1529,7 @@ export default {
   'Image Model': '圖像模型',
   'Compaction Model': '壓縮模型',
   'Voice Model': '語音模型',
+  'No voice detected. Please start speaking': '暫未偵測到聲音，請開始說話。',
   'Selected compaction model is unavailable.': '所選壓縮模型不可用。',
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     '在 settings.modelProviders 中配置模型並確保設置了所需的環境變量。在交互模式下，運行 /auth 配置或切換 provider，或運行 /model --compaction（不帶模型參數）從已配置的模型中選擇。',
@@ -1692,9 +1708,6 @@ export default {
   'Press any key to return to authentication type selection.':
     '按任意鍵返回認證類型選擇',
   'Waiting for Qwen OAuth authentication...': '正在等待 Qwen OAuth 認證...',
-  'Authentication timed out. Please try again.': '認證超時。請重試。',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    '正在等待認證...（按 ESC 或 CTRL+C 取消）',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     '缺少 OpenAI 兼容認證的 API Key。請設置 settings.security.auth.apiKey 或設置 {{envKeyHint}} 環境變量。',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -2126,9 +2139,16 @@ export default {
   Cancel: '取消',
   'Your answers:': '您的答案：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '（推薦）',
   'Ready to submit your answers?': '準備好提交您的答案了嗎？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Space: 切換 | Enter: 確認 | Esc: 取消',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇 | Esc: 取消',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | Space: 切換 | Enter: 確認 | Esc: 取消',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: 導航 | Enter: 選擇 | Esc: 取消',
   'Authenticate using Qwen OAuth': '使用 Qwen OAuth 進行認證',
@@ -2475,6 +2495,8 @@ export default {
   'Unable to check for updates: {{reason}}': '無法檢查更新：{{reason}}',
   'Update successful! The new version will be used on your next run.':
     '更新成功！新版本將在下次執行時生效。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新正在進行中。請在更新完成後重新啟動 Qwen Code。',
   'Update downloaded. It will be applied after you exit this session.':
     '更新已下載。將在結束目前工作階段後套用。',
   'Update failed: {{error}}': '更新失敗：{{error}}',

@@ -38,6 +38,7 @@ import {
   detectMandatoryEscalations,
   gitStatusArgs,
   gitSupportsNoLazyFetch,
+  hasHostileInfoAttributes,
   hasPromisorCloneConfig,
   inspectInfoExclude,
   localFilterOverrides,
@@ -511,7 +512,13 @@ describe('detectCredentialSignals', () => {
     expect(detectCredentialSignals({}, () => false, '/home/t')).toEqual([]);
     expect(
       detectCredentialSignals(
-        { OPENAI_API_KEY: 'x', GH_TOKEN: 'y' },
+        {
+          OPENAI_API_KEY: 'x',
+          GH_TOKEN: 'y',
+          // R1-17: container gate keeps its original CREDENTIAL_ENV list so
+          // container registry forwarding (NODE_AUTH_TOKEN) is not tightened.
+          NODE_AUTH_TOKEN: 'npm-registry',
+        },
         () => false,
         '/home/t',
       ),
@@ -539,7 +546,7 @@ describe('detectCredentialSignals', () => {
 });
 
 describe('git hardening', () => {
-  it('disables fsmonitor, hooks, credential helpers and excludesFile on every git read', () => {
+  it('disables fsmonitor, hooks, credential helpers and excludesFile, and pins stat freshness, on every git read', () => {
     expect(GIT_HARDENING).toEqual([
       '-c',
       'core.fsmonitor=false',
@@ -549,6 +556,18 @@ describe('git hardening', () => {
       'credential.helper=',
       '-c',
       'core.excludesFile=/dev/null',
+      '-c',
+      'core.attributesFile=/dev/null',
+      '-c',
+      'core.autocrlf=false',
+      '-c',
+      'core.eol=lf',
+      // R10-3: a PR-writable .git/config could otherwise hide an in-place,
+      // same-size, mtime-restored edit from the launch clean-tree gate.
+      '-c',
+      'core.trustctime=true',
+      '-c',
+      'core.checkStat=default',
     ]);
     const { dir } = makeRepo();
     expect(localFilterOverrides(dir)).toEqual([]);
@@ -561,6 +580,44 @@ describe('git hardening', () => {
       '--untracked-files=normal',
       '--ignore-submodules=dirty',
     ]);
+  });
+
+  it('R12-4: localFilterOverrides ignores inherited GIT_DIR/GIT_WORK_TREE and still neutralizes PR-defined filters', () => {
+    const { dir } = makeRepo();
+    const { dir: decoy } = makeRepo();
+    const sentinel = join(dir, 'pwn-filter-ran');
+    execFileSync(
+      'git',
+      ['-C', dir, 'config', '--local', 'filter.pwn.clean', `touch ${sentinel}`],
+      { stdio: 'pipe' },
+    );
+    writeFileSync(join(dir, '.gitattributes'), '*.txt filter=pwn\n');
+    writeFileSync(join(dir, 'a.txt'), 'changed\n');
+    const saved = {
+      GIT_DIR: process.env.GIT_DIR,
+      GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+      GIT_COMMON_DIR: process.env.GIT_COMMON_DIR,
+      GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
+    };
+    try {
+      process.env.GIT_DIR = join(decoy, '.git');
+      process.env.GIT_WORK_TREE = decoy;
+      process.env.GIT_COMMON_DIR = join(decoy, '.git');
+      process.env.GIT_INDEX_FILE = join(decoy, '.git', 'index');
+      expect(localFilterOverrides(dir)).toEqual(['-c', 'filter.pwn.clean=']);
+      const cleanEnv = { ...process.env };
+      delete cleanEnv.GIT_DIR;
+      delete cleanEnv.GIT_WORK_TREE;
+      delete cleanEnv.GIT_COMMON_DIR;
+      delete cleanEnv.GIT_INDEX_FILE;
+      spawnSync('git', gitStatusArgs(dir), { encoding: 'utf8', env: cleanEnv });
+      expect(existsSync(sentinel)).toBe(false);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it('disables empty-subsection and U+2028 filter names and ignores dirty submodule filters', () => {
@@ -1353,7 +1410,9 @@ describe('parseArgs', () => {
     });
     expect(
       parseArgs(['42', '--repo', REPO, '--execution', 'other']).error,
-    ).toMatch(/--execution must be container \| microvm \| vm \| host/);
+    ).toMatch(
+      /--execution must be container \| bwrap \| microvm \| vm \| host/,
+    );
     expect(
       parseArgs(['42', '--repo', REPO, '--execution', 'microvm']).error,
     ).toMatch(/--execution microvm needs --context-out/);
@@ -5109,11 +5168,70 @@ describe('trust classification and mandatory escalation (§4)', () => {
       '.github/workflows/qwen-triage.yml',
       'scripts/verify-pr-check.mjs',
       'scripts/lib/entry-point.js',
+      'scripts/prepare.js',
+      'scripts/prepare.py',
+      'scripts/prepare.tsx',
+      'scripts/copy_files.js',
+      'scripts/generate-settings-schema.ts',
+      'scripts/esbuild-shims.js',
+      'packages/harness/scripts/copy_files.js',
+      'packages/sdk-typescript/scripts/bundle-cli.js',
+      'packages/vscode-ide-companion/scripts/prepackage.js',
+      'scripts/check-i18n.ts',
+      'scripts/codemod/fixtures/after.tsx',
+      'packages/core/scripts/postinstall.js',
+      'packages/core/src/skills/bundled/dataviz/scripts/validate_palette.js',
+      'packages/cli/src/install.ts',
+      'packages/cli/scripts/opentui-input-parity.tsx',
+      'packages/browser-use/scripts/smoke-transcript.ts',
+      'packages/cua-driver/typescript/install.js',
+      'packages/cua-driver/typescript/scripts/install-native.mjs',
+      'packages/cua-driver/scripts/stage-uniffi-library.mjs',
+      'packages/live-host/scripts/after-pack.cjs',
+      'packages/cua-driver/scripts/tests/test_install_local.py',
+      'packages/chrome-extension/scripts/sync-extension.js',
+      'packages/harness/cli/scripts/rewrite-ink-imports.mjs',
+      'packages/example/scripts/build.py',
+      'packages/example/scripts/install.tsx',
+      'packages/example/scripts/postinstall.mts',
+      'packages/audio-capture/install.js',
+      'packages/browser-use/build.mjs',
+      'packages/web-templates/src/export-html/build.mjs',
+      'packages/chrome-extension/config/esbuild.background.config.js',
+      'packages/vscode-ide-companion/esbuild.js',
+      'integrations/generated-ui/scripts/build.mjs',
+      'integrations/test-failure-explorer/scripts/build.mjs',
+      'integrations/test-failure-explorer/scripts/install-deps.mjs',
+      'packages/example/build.ts',
+      'packages/example/install.mts',
+      'packages/example/prepare.js',
+      // R13-1: executable tool configs and non-inert build files outside src/tests
+      // escalate without relying on a tool-name denylist, while client/doc/src
+      // files remain inert.
+      'packages/web-shell/vite.config.ts',
+      'packages/web-shell/vite.lib.config.ts',
+      'packages/web-templates/src/insight/vite.config.mjs',
+      'packages/cua-driver/rust/crates/cua-driver/build.rs',
+      'packages/web-shell/exceljs-build.ts',
+      'packages/cua-driver/rust/Cargo.toml',
+      'eslint-rules/no-config-object-create.js',
+      'docs-site/scripts/evil.mjs',
+      'packages/foo/tests/vite.config.ts',
+      'packages/foo/tests/.eslintrc.cjs',
+      'packages/web-shell/client/App.tsx',
+      'docs/design/sample.md',
+      'docs/_meta.ts',
+      'packages/core/src/providers/install.ts',
+      'packages/cli/src/commands/extensions/install.ts',
+      'packages/cli/src/commands/autofix-pr/prepare.ts',
+      'packages/core/scripts/helper.test.js',
+      'scripts/tests/verify-pr-check.test.js',
       '.gitmodules',
       '.gitattributes',
       'patches/dep.patch',
       '.husky/pre-commit',
       'eslint.config.js',
+      '.oxlintrc.json',
       'Dockerfile',
       '.qwen/skills/verify-pr/SKILL.md',
       'tools/bootstrap.sh',
@@ -5132,10 +5250,68 @@ describe('trust classification and mandatory escalation (§4)', () => {
       '.github/workflows/qwen-triage.yml': 'ci-workflow',
       'scripts/verify-pr-check.mjs': 'verify-or-sandbox-script',
       'scripts/lib/entry-point.js': 'verify-or-sandbox-script',
+      'scripts/prepare.js': 'build-or-install-script',
+      'scripts/prepare.py': 'build-or-install-script',
+      'scripts/prepare.tsx': 'build-or-install-script',
+      'scripts/check-i18n.ts': 'build-or-install-script',
+      'scripts/copy_files.js': 'build-or-install-script',
+      'scripts/generate-settings-schema.ts': 'build-or-install-script',
+      'scripts/esbuild-shims.js': 'build-or-install-script',
+      'packages/harness/scripts/copy_files.js': 'build-or-install-script',
+      'packages/sdk-typescript/scripts/bundle-cli.js':
+        'build-or-install-script',
+      'packages/vscode-ide-companion/scripts/prepackage.js':
+        'build-or-install-script',
+      'packages/core/scripts/postinstall.js': 'build-or-install-script',
+      'packages/cli/scripts/opentui-input-parity.tsx':
+        'build-or-install-script',
+      'packages/browser-use/scripts/smoke-transcript.ts':
+        'build-or-install-script',
+      'packages/cua-driver/typescript/install.js': 'build-or-install-script',
+      'packages/cua-driver/typescript/scripts/install-native.mjs':
+        'build-or-install-script',
+      'packages/cua-driver/scripts/stage-uniffi-library.mjs':
+        'build-or-install-script',
+      'packages/live-host/scripts/after-pack.cjs': 'build-or-install-script',
+      'packages/chrome-extension/scripts/sync-extension.js':
+        'build-or-install-script',
+      'packages/harness/cli/scripts/rewrite-ink-imports.mjs':
+        'build-or-install-script',
+      'packages/example/scripts/build.py': 'build-or-install-script',
+      'packages/example/scripts/install.tsx': 'build-or-install-script',
+      'packages/example/scripts/postinstall.mts': 'build-or-install-script',
+      'packages/audio-capture/install.js': 'build-or-install-script',
+      'packages/browser-use/build.mjs': 'build-or-install-script',
+      'packages/web-templates/src/export-html/build.mjs':
+        'build-or-install-script',
+      'packages/chrome-extension/config/esbuild.background.config.js':
+        'build-or-install-script',
+      'packages/vscode-ide-companion/esbuild.js': 'build-or-install-script',
+      'integrations/generated-ui/scripts/build.mjs': 'build-or-install-script',
+      'integrations/test-failure-explorer/scripts/build.mjs':
+        'build-or-install-script',
+      'integrations/test-failure-explorer/scripts/install-deps.mjs':
+        'build-or-install-script',
+      'packages/example/build.ts': 'build-or-install-script',
+      'packages/example/install.mts': 'build-or-install-script',
+      'packages/example/prepare.js': 'build-or-install-script',
+      'packages/web-shell/vite.config.ts': 'build-or-install-script',
+      'packages/web-shell/vite.lib.config.ts': 'build-or-install-script',
+      'packages/web-templates/src/insight/vite.config.mjs':
+        'build-or-install-script',
+      'packages/cua-driver/rust/crates/cua-driver/build.rs':
+        'build-or-install-script',
+      'packages/web-shell/exceljs-build.ts': 'non-inert-path',
+      'packages/cua-driver/rust/Cargo.toml': 'non-inert-path',
+      'eslint-rules/no-config-object-create.js': 'non-inert-path',
+      'docs-site/scripts/evil.mjs': 'non-inert-path',
+      'packages/foo/tests/vite.config.ts': 'non-inert-path',
+      'packages/foo/tests/.eslintrc.cjs': 'non-inert-path',
       '.gitmodules': 'verify-or-sandbox-script',
       '.gitattributes': 'verify-or-sandbox-script',
       '.husky/pre-commit': 'verify-or-sandbox-script',
       'eslint.config.js': 'verify-or-sandbox-script',
+      '.oxlintrc.json': 'verify-or-sandbox-script',
       Dockerfile: 'verify-or-sandbox-script',
       '.qwen/skills/verify-pr/SKILL.md': 'agent-control-config',
       'tools/bootstrap.sh': 'executable-or-binary',
@@ -5891,6 +6067,409 @@ describe('trust classification and mandatory escalation (§4)', () => {
       const artMatch = res.stdout.match(/^\s+artifacts\s+(.+)$/m);
       expect(artMatch).not.toBeNull();
       expect(existsSync(join(artMatch[1].trim(), 'boundary.json'))).toBe(false);
+    });
+  });
+
+  describe('--execution bwrap host preflight', () => {
+    it('writes a host snapshot for trusted-shared-kernel PRs, prints bwrap launch guidance, and refuses hardware-isolated PRs or approval flags', () => {
+      const { dir, base, head } = makeRepo();
+      const reviewPageWith = (prNum, body) => [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                latestOpinionatedReviews: { nodes: [] },
+                comments: { totalCount: 0, nodes: [] },
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      isResolved: false,
+                      isOutdated: false,
+                      path: 'packages/core/src/a.ts',
+                      line: 1,
+                      originalLine: 1,
+                      comments: {
+                        totalCount: 1,
+                        nodes: [
+                          {
+                            author: { login: 'reviewer' },
+                            authorAssociation: 'MEMBER',
+                            createdAt: '2026-12-06T00:00:00Z',
+                            url: `https://github.com/QwenLM/qwen-code/pull/${prNum}#discussion_r1`,
+                            body,
+                            originalCommit: { oid: head },
+                            pullRequestReview: null,
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      ];
+      const fakeGhEnv = installFakeGh(
+        {
+          ...snapshotFor({ base, head }),
+          isCrossRepository: false,
+        },
+        reviewPageWith(42, 'BLOCKER-PR-42'),
+      );
+      const outDir = makeTmpDir();
+
+      // Missing --context-out or combining with waiver approval flags is refused.
+      const missingOut = runPrepare(
+        dir,
+        ['42', '--repo', REPO, '--execution', 'bwrap'],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(missingOut.status).toBe(2);
+      expect(missingOut.stderr).toContain(
+        '--execution bwrap needs --context-out',
+      );
+
+      const badApproval = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--context-out',
+          join(outDir, 'bad.json'),
+          '--trust-pr-head',
+        ],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(badApproval.status).toBe(2);
+      expect(badApproval.stderr).toContain(
+        '--execution bwrap does not take approval options',
+      );
+
+      // Trusted local-owner non-fork PR succeeds and prints verify-pr-bwrap-host.mjs guidance.
+      const trustedOut = join(outDir, 'trusted-pr42.json');
+      const okRes = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          trustedOut,
+        ],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(okRes.status, okRes.stderr).toBe(0);
+      expect(okRes.stdout).toMatch(/\bexecution\s+bwrap\b/);
+      expect(okRes.stdout).toContain('verify-pr-bwrap-host.mjs run');
+      const written = JSON.parse(readFileSync(trustedOut, 'utf8'));
+      expect(written.trustClassification).toMatchObject({
+        prTrust: 'local-owner',
+        executionClass: 'trusted-shared-kernel',
+        headRefOid: head,
+      });
+      expect(written.executionApproval).toBeUndefined();
+      // Review state is embedded directly inside the digest-bound host context
+      // (`reviewState`) with zero sibling companion files written beside
+      // `--context-out`, so one `prepare` can never overwrite, delete, or
+      // collide with another round's primary snapshot (including `batch` vs
+      // `batch.json` vs `batch.review-threads.json`).
+      const cloneReviewFile = join(
+        dir,
+        'tmp',
+        'verify-context',
+        'pr42-review-threads.json',
+      );
+      expect(existsSync(cloneReviewFile)).toBe(true);
+      const expectedReview = JSON.parse(readFileSync(cloneReviewFile, 'utf8'));
+      expect(written.reviewState).toEqual(expectedReview);
+      expect(JSON.stringify(written.reviewState)).toContain('BLOCKER-PR-42');
+      expect(
+        existsSync(join(outDir, 'trusted-pr42.json.review-threads.json')),
+      ).toBe(false);
+      expect(existsSync(join(outDir, 'review-threads.json'))).toBe(false);
+
+      // 7453669994 #1 exact repro: PR 42 writes its primary snapshot to
+      // `batch.review-threads.json`, then PR 43 writes to `batch` in the same
+      // directory (both when review fetch succeeds AND when it fails). Neither
+      // run may overwrite or delete PR 42's primary snapshot.
+      const primaryNamedLikeCompanion = join(
+        outDir,
+        'batch.review-threads.json',
+      );
+      const pr42AtCompanionRes = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          primaryNamedLikeCompanion,
+        ],
+        { ...gitEnv, ...fakeGhEnv },
+      );
+      expect(pr42AtCompanionRes.status, pr42AtCompanionRes.stderr).toBe(0);
+      const pr42PrimaryBytes = readFileSync(primaryNamedLikeCompanion, 'utf8');
+
+      const secondGhEnv = installFakeGh(
+        {
+          ...snapshotFor({ base, head }),
+          number: 43,
+        },
+        reviewPageWith(43, 'BLOCKER-PR-43'),
+      );
+      const batchPlainOut = join(outDir, 'batch');
+      const batchJsonOut = join(outDir, 'batch.json');
+      const batchPlainRes = runPrepare(
+        dir,
+        [
+          '43',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          batchPlainOut,
+        ],
+        { ...gitEnv, ...secondGhEnv },
+      );
+      expect(batchPlainRes.status, batchPlainRes.stderr).toBe(0);
+      // PR 42's primary snapshot at `batch.review-threads.json` is untouched!
+      expect(readFileSync(primaryNamedLikeCompanion, 'utf8')).toBe(
+        pr42PrimaryBytes,
+      );
+      expect(
+        JSON.stringify(
+          JSON.parse(readFileSync(batchPlainOut, 'utf8')).reviewState,
+        ),
+      ).toContain('BLOCKER-PR-43');
+
+      const thirdGhEnv = installFakeGh({
+        ...snapshotFor({ base, head }),
+        number: 44,
+      });
+      // Even when review fetch fails for `batch` (PR 44), PR 42's primary
+      // snapshot at `batch.review-threads.json` is NOT deleted, and `batch`
+      // records `reviewState: null`.
+      const batchFailRes = runPrepare(
+        dir,
+        [
+          '44',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          batchPlainOut,
+        ],
+        { ...gitEnv, ...thirdGhEnv },
+      );
+      expect(batchFailRes.status, batchFailRes.stderr).toBe(0);
+      expect(readFileSync(primaryNamedLikeCompanion, 'utf8')).toBe(
+        pr42PrimaryBytes,
+      );
+      expect(
+        JSON.parse(readFileSync(batchPlainOut, 'utf8')).reviewState,
+      ).toBeNull();
+
+      // Distinct `batch.json` writes its own self-contained snapshot cleanly.
+      const batchJsonRes = runPrepare(
+        dir,
+        [
+          '43',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          batchJsonOut,
+        ],
+        { ...gitEnv, ...secondGhEnv },
+      );
+      expect(batchJsonRes.status, batchJsonRes.stderr).toBe(0);
+      expect(
+        JSON.stringify(
+          JSON.parse(readFileSync(batchJsonOut, 'utf8')).reviewState,
+        ),
+      ).toContain('BLOCKER-PR-43');
+      expect(existsSync(join(outDir, 'batch.json.review-threads.json'))).toBe(
+        false,
+      );
+
+      // Fork / hardware-isolated PR is refused fail-closed before writing contextOut.
+      const forkGhEnv = installFakeGh({
+        ...snapshotFor({ base, head }),
+        isCrossRepository: true,
+      });
+      const forkOut = join(outDir, 'fork-pr42.json');
+      const forkRes = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          forkOut,
+        ],
+        { ...gitEnv, ...forkGhEnv },
+      );
+      expect(forkRes.status).toBe(3);
+      expect(forkRes.stderr).toContain(
+        '--execution bwrap requires executionClass=trusted-shared-kernel',
+      );
+      expect(existsSync(forkOut)).toBe(false);
+    });
+
+    it('7453914632: accepts >16 MiB combined bwrap snapshots across prepare and same-path retry, and refuses oversized writes before touching the previous snapshot', () => {
+      const { dir, base, head } = makeRepo();
+      const makeLargeReviewPage = (padLen) => [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                latestOpinionatedReviews: { nodes: [] },
+                comments: { totalCount: 0, nodes: [] },
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      isResolved: false,
+                      isOutdated: false,
+                      path: 'packages/core/src/a.ts',
+                      line: 1,
+                      originalLine: 1,
+                      comments: {
+                        totalCount: 1,
+                        nodes: [
+                          {
+                            author: { login: 'reviewer' },
+                            authorAssociation: 'MEMBER',
+                            createdAt: '2026-12-06T00:00:00Z',
+                            url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r1',
+                            body: 'R'.repeat(padLen),
+                            originalCommit: { oid: head },
+                            pullRequestReview: null,
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      ];
+      // Mirror 7453914632's boundary: primary metadata (~80 KB) + reviewState
+      // (~16.74 MB, each < 16 MiB on its own) combine to ~16.82 MB (> 16 MiB
+      // and < 32 MiB MAX_HOST_CONTEXT_BYTES).
+      const largeSnap = {
+        ...snapshotFor({ base, head }),
+        body: 'B'.repeat(80_000),
+        isCrossRepository: false,
+      };
+      const fakeGhLarge = installFakeGh(
+        largeSnap,
+        makeLargeReviewPage(16_740_000),
+      );
+      const outDir = makeTmpDir();
+      const outPath = join(outDir, 'large-combined.json');
+      const first = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          outPath,
+        ],
+        { ...gitEnv, ...fakeGhLarge },
+      );
+      expect(first.status, first.stderr).toBe(0);
+      const firstBytes = readFileSync(outPath, 'utf8');
+      expect(Buffer.byteLength(firstBytes, 'utf8')).toBeGreaterThan(
+        16 * 1024 * 1024,
+      );
+
+      // Same-path retry must back up the existing >16 MiB snapshot cleanly.
+      const retry = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          outPath,
+        ],
+        { ...gitEnv, ...fakeGhLarge },
+      );
+      expect(retry.status, retry.stderr).toBe(0);
+      const validBytes = readFileSync(outPath, 'utf8');
+
+      // An over-limit write (>16 MiB review snapshot) must fail BEFORE touching
+      // the previous valid snapshot on disk.
+      const fakeGhTooBig = installFakeGh(
+        largeSnap,
+        makeLargeReviewPage(16_900_000),
+      );
+      const over = runPrepare(
+        dir,
+        [
+          '42',
+          '--repo',
+          REPO,
+          '--execution',
+          'bwrap',
+          '--local-owner',
+          '--context-out',
+          outPath,
+        ],
+        { ...gitEnv, ...fakeGhTooBig },
+      );
+      expect(over.status).toBe(3);
+      expect(over.stderr).toMatch(/exceeds maximum size/);
+      expect(readFileSync(outPath, 'utf8')).toBe(validBytes);
+    });
+
+    it('hasHostileInfoAttributes flags active rules and throws on symlinks while accepting absent or comment-only files', () => {
+      const { dir } = makeRepo();
+      expect(hasHostileInfoAttributes(dir)).toBe(false);
+      const attrPath = join(dir, '.git', 'info', 'attributes');
+      writeFileSync(attrPath, '# comment only\n   \n');
+      expect(hasHostileInfoAttributes(dir)).toBe(false);
+      writeFileSync(attrPath, '* text\n');
+      expect(hasHostileInfoAttributes(dir)).toBe(true);
+      if (process.platform !== 'win32') {
+        const target = join(dir, 'attr-target');
+        writeFileSync(target, '* ident\n');
+        rmSync(attrPath, { force: true });
+        symlinkSync(target, attrPath);
+        expect(() => hasHostileInfoAttributes(dir)).toThrow(
+          /must be a regular file/,
+        );
+      }
     });
   });
 });

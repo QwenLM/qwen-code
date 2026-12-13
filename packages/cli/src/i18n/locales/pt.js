@@ -1365,10 +1365,6 @@ export default {
     'Pressione qualquer tecla para retornar à seleção do tipo de autenticação.',
   'Waiting for Qwen OAuth authentication...':
     'Aguardando autenticação Qwen OAuth...',
-  'Authentication timed out. Please try again.':
-    'A autenticação expirou. Tente novamente.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'Aguardando autenticação... (Pressione ESC ou CTRL+C para cancelar)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'API Key ausente para autenticação compatível com OpenAI. Defina settings.security.auth.apiKey ou a variável de ambiente {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1842,9 +1838,16 @@ export default {
   Cancel: 'Cancelar',
   'Your answers:': 'Suas respostas:',
   '(not answered)': '(não respondido)',
+  '(Recommended)': '(Recomendado)',
   'Ready to submit your answers?': 'Pronto para enviar suas respostas?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navegar | ←/→: Alternar abas | Enter: Selecionar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Alternar abas | Space: Alternar | Enter: Confirmar | Esc: Cancelar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Alternar abas | Enter: Selecionar | Esc: Cancelar',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | Space: Alternar | Enter: Confirmar | Esc: Cancelar',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navegar | Enter: Selecionar | Esc: Cancelar',
   'Authenticate using Qwen OAuth': 'Autenticar usando Qwen OAuth',
@@ -2110,6 +2113,7 @@ export default {
 
   // === Same-as-English optimization ===
   '(workspace)': '(espaço de trabalho)',
+  '(workspace default)': '(padrão do espaço de trabalho)',
   'Ref:': 'Referência:',
   Runtime: 'Tempo de execução',
   Status: 'Estado',
@@ -2176,6 +2180,8 @@ export default {
     'Não foi possível verificar atualizações: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Atualização bem-sucedida! A nova versão será usada na próxima execução.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Uma atualização já está em andamento. Reinicie o Qwen Code quando ela terminar.',
   'Update downloaded. It will be applied after you exit this session.':
     'Atualização baixada. Será aplicada após você sair desta sessão.',
   'Update failed: {{error}}': 'Falha na atualização: {{error}}',

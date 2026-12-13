@@ -10,7 +10,15 @@ import { describeLegacyToolName } from './legacy-tool-names.js';
 // over the package name.
 export const FALLBACK_INSTALL = 'npm i -g @qwen-code/qwen-code@0';
 
-export type LegacyArgvResult = { argv: string[] } | { error: string };
+export type LegacyArgvResult =
+  | {
+      argv: string[];
+      /** The last -m / --model value, read with the same option scan. */
+      model?: string;
+      /** The argv itself asks for a headless run (-p, --prompt, stream-json input). */
+      headless: boolean;
+    }
+  | { error: string };
 
 // Root options of this CLI that take a value, so a value such as
 // `--prompt -y` is never read as a flag.
@@ -203,7 +211,9 @@ function rejectLegacyToolNames(
  */
 export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
   const out: string[] = [];
-  let subcommandAllowed = !isExplicitHeadless(argv);
+  const headless = isExplicitHeadless(argv);
+  let subcommandAllowed = !headless;
+  let model: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--') {
@@ -374,16 +384,23 @@ export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
         out.push(...argv.slice(start, i + 1));
         continue;
       }
-      default:
+      default: {
         out.push(arg);
-        if (inline !== undefined || i + 1 >= argv.length) continue;
+        let value = inline;
         if (
-          VALUE_OPTIONS.has(flag) ||
-          (OPTIONAL_VALUE_OPTIONS.has(flag) && !argv[i + 1]!.startsWith('-'))
+          value === undefined &&
+          i + 1 < argv.length &&
+          (VALUE_OPTIONS.has(flag) ||
+            (OPTIONAL_VALUE_OPTIONS.has(flag) && !argv[i + 1]!.startsWith('-')))
         ) {
-          out.push(argv[++i]!);
+          value = argv[++i]!;
+          out.push(value);
         }
+        if ((flag === '-m' || flag === '--model') && value !== undefined) {
+          model = value;
+        }
+      }
     }
   }
-  return { argv: out };
+  return { argv: out, ...(model === undefined ? {} : { model }), headless };
 }

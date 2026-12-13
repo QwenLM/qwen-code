@@ -317,6 +317,8 @@ export default {
   'toolDisplayName.AutofixPr': 'إصلاح PR تلقائيًا',
   'toolDisplayName.LoopWakeup': 'إيقاظ الحلقة',
   'toolDisplayName.CreateSubSession': 'إنشاء جلسة فرعية',
+  'toolDisplayName.ListSubSessions': 'سرد الجلسات الفرعية',
+  'toolDisplayName.WaitSubSessions': 'انتظار الجلسات الفرعية',
   'toolDisplayName.ListAgents': 'سرد الوكلاء',
   'toolDisplayName.TaskCreate': 'إنشاء مهمة',
   'toolDisplayName.TaskUpdate': 'تحديث مهمة',
@@ -798,6 +800,9 @@ export default {
   'Stopped because': 'توقف بسبب',
   'Version:': 'الإصدار:',
   'Status:': 'الحالة:',
+  'Key:': 'المفتاح:',
+  'Mute:': 'الكتم:',
+  'Health:': 'الحالة الصحية:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'هل أنت متأكد أنك تريد إلغاء تثبيت الإضافة "{{name}}"؟',
   'This action cannot be undone.': 'لا يمكن التراجع عن هذا الإجراء.',
@@ -815,7 +820,11 @@ export default {
   'disabled (not approved)': 'معطّل (غير معتمد)',
   'disabled (rejected)': 'معطّل (مرفوض)',
   'disabled (folder not trusted)': 'معطّل (المجلد غير موثوق)',
+  'disabled (persistently disabled in settings)':
+    'معطّل (معطّل بشكل دائم في الإعدادات)',
   'disabled (turned off for this session)': 'معطّل (موقف لهذه الجلسة)',
+  'disabled (auto-muted after repeated failures)':
+    'معطّل (كتم تلقائي بعد إخفاقات متكررة)',
   'View Details': 'عرض التفاصيل',
   'Update failed:': 'فشل التحديث:',
   'Updating {{name}}...': 'جارٍ تحديث {{name}}...',
@@ -841,7 +850,12 @@ export default {
   Settings: 'الإعدادات',
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     'لرؤية التغييرات، يجب إعادة تشغيل Qwen Code. اضغط r للخروج وتطبيق التغييرات الآن.',
-  'Code Mode Only (Experimental)': 'وضع الكود فقط (تجريبي)',
+  'Tool Mode': 'وضع استدعاء الأدوات',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'استدعِ الأدوات مباشرة، أو شغّل كل exec في بيئة JavaScript معزولة جديدة، أو احتفظ بمتغيرات JavaScript بين استدعاءات exec في الجلسة الرئيسية. يستخدم الوضع الآمن والوضع المجرّد استدعاء الأدوات المباشر.',
+  Direct: 'استدعاء مباشر',
+  'Code Mode': 'وضع الكود',
+  'Persistent REPL': 'REPL مستمر',
   'Mods (Experimental)': 'التعديلات Mods (تجريبي)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'تفعيل Mods التجريبية من الإضافات المفعّلة في جلسات الطرفية المحلية الموثوقة والجلسات غير التفاعلية وجلسات ACP. يتطلب إعادة التشغيل.',
@@ -1117,6 +1131,7 @@ export default {
     'لا تحتوي الإضافة "{{name}}" على إعدادات لتهيئتها.',
   'Settings for "{{name}}":': 'إعدادات "{{name}}":',
   '(workspace)': '(مساحة العمل)',
+  '(workspace default)': '(الافتراضي لمساحة العمل)',
   '(user)': '(المستخدم)',
   '[not set]': '[غير مضبوط]',
   '[value stored in keychain]': '[قيمة مخزّنة في سلسلة المفاتيح]',
@@ -1659,6 +1674,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'هيّئ النماذج في settings.modelProviders وتأكّد من ضبط متغيرات البيئة المطلوبة. في الوضع التفاعلي، شغّل /auth لتهيئة المزوّدين أو تبديلهم، أو شغّل /model --compaction دون نموذج للاختيار من النماذج المهيّأة.',
   'Voice Model': 'نموذج الصوت',
+  'No voice detected. Please start speaking':
+    'لم يتم رصد أي صوت. يرجى البدء بالتحدث.',
   'Selected compaction model is unavailable.': 'نموذج الضغط المحدد غير متاح.',
   'Selected voice model is unavailable.': 'نموذج الصوت المحدد غير متاح.',
   'Selected image model is unavailable.': 'نموذج الصور المحدد غير متاح.',
@@ -1916,10 +1933,6 @@ export default {
   'Press any key to return to authentication type selection.':
     'اضغط أي مفتاح للعودة إلى اختيار نوع المصادقة.',
   'Waiting for Qwen OAuth authentication...': 'في انتظار مصادقة Qwen OAuth...',
-  'Authentication timed out. Please try again.':
-    'انتهت مهلة المصادقة. يرجى المحاولة مرة أخرى.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'في انتظار المصادقة... (اضغط ESC أو CTRL+C للإلغاء)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'مفتاح API لمصادقة OpenAI-compatible مفقود. اضبط settings.security.auth.apiKey، أو عيّن متغير البيئة {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -2469,9 +2482,16 @@ export default {
   Cancel: 'إلغاء',
   'Your answers:': 'إجاباتك:',
   '(not answered)': '(لم تتم الإجابة)',
+  '(Recommended)': '(موصى به)',
   'Ready to submit your answers?': 'هل أنت مستعد لإرسال إجاباتك؟',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: تنقل | ←/→: تبديل التبويبات | Enter: اختيار',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: تنقل | ←/→: تبديل التبويبات | Space: تبديل | Enter: تأكيد | Esc: إلغاء',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: تنقل | ←/→: تبديل التبويبات | Enter: اختيار | Esc: إلغاء',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: تنقل | Space: تبديل | Enter: تأكيد | Esc: إلغاء',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: تنقل | Enter: اختيار | Esc: إلغاء',
   'Authenticate using Qwen OAuth': 'المصادقة باستخدام Qwen OAuth',
@@ -2782,6 +2802,8 @@ export default {
     'تعذر التحقق من التحديثات: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'تم التحديث بنجاح! سيُستخدم الإصدار الجديد في التشغيل التالي.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'هناك تحديث قيد التنفيذ بالفعل. أعد تشغيل Qwen Code عند اكتماله.',
   'Update downloaded. It will be applied after you exit this session.':
     'تم تنزيل التحديث. سيتم تطبيقه بعد الخروج من هذه الجلسة.',
   'Update failed: {{error}}': 'فشل التحديث: {{error}}',

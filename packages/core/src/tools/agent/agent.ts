@@ -139,6 +139,7 @@ import {
   appendStopHookBlockingCapWarning,
   formatStopHookBlockingCapWarning,
 } from '../../hooks/stopHookCap.js';
+import { hasEnabledHostHooks } from '../../hooks/sessionHooksManager.js';
 import { toModelVisibleSubagentResult } from '../../agents/subagent-result.js';
 import {
   ApprovalMode,
@@ -349,7 +350,7 @@ function getExecutionBackendError(
     return 'Container execution is not enabled by this host.';
   }
   if (config.getCodeModeOnly?.()) {
-    return 'Container execution cannot be combined with tools.codeModeOnly.';
+    return 'Container execution requires tools.mode to be "direct".';
   }
   if (params.name !== undefined || !isTopLevelSession()) {
     return 'Container execution is available only for top-level regular subagents.';
@@ -360,17 +361,7 @@ function getExecutionBackendError(
   ) {
     return 'Container execution cannot be combined with a fork.';
   }
-  const hookSystem = config.getHookSystem?.();
-  if (
-    !config.getDisableAllHooks?.() &&
-    (hookSystem
-      ?.getRegistry()
-      .getAllHooks()
-      .some((entry) => entry.enabled) ||
-      hookSystem
-        ?.getSessionHooksManager()
-        .getAllSessionHooks(config.getSessionId()).length)
-  ) {
+  if (hasEnabledHostHooks(config)) {
     return 'Container execution cannot be combined with enabled host hooks.';
   }
   return undefined;
@@ -666,10 +657,6 @@ export interface ApprovalModeOverrideOptions {
   externalExecutor?: boolean;
 }
 
-function hasOwn(value: object, key: PropertyKey): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
-
 function applyPersistedCliFlagOverrides(
   override: Config,
   flags: AgentPersistedCliFlags | undefined,
@@ -683,7 +670,7 @@ function applyPersistedCliFlagOverrides(
   if (flags.safeMode !== undefined) {
     ov.isSafeMode = () => flags.safeMode;
   }
-  if (hasOwn(flags, 'sandbox')) {
+  if (Object.hasOwn(flags, 'sandbox')) {
     const sandbox = flags.sandbox ?? undefined;
     ov.getSandbox = () => sandbox;
   }
@@ -902,6 +889,7 @@ function trackPendingToolTimeouts(
  */
 export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
   static readonly Name: string = ToolNames.AGENT;
+  override readonly alwaysListsWhenToUse = true;
 
   override get maxOutputChars(): number {
     return AGENT_TOOL_MAX_OUTPUT_CHARS;

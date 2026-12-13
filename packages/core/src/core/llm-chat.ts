@@ -10,6 +10,8 @@ import {
   measureToolOutput,
   type ToolOutputProvenance,
 } from '../tools/tool-output-size.js';
+import { usageHistory } from '../telemetry/usage-history.js';
+import { recordChatCompressionFanout } from './chat-compression-record.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import { createHash } from 'node:crypto';
@@ -45,6 +47,12 @@ import {
   type HeartbeatInfo,
 } from '../utils/retry.js';
 import { beginRetryWait } from '../utils/retry-wait.js';
+import {
+  buildRequestOverrides,
+  snapshotBoundRoute,
+  type RequestOverrides,
+} from './bound-route.js';
+import { abortableProviderStream } from './abortable-provider-stream.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
   appendPermissionContext,
@@ -203,11 +211,16 @@ import {
   getStartupContextLength,
   markCompressedHistory,
   isSystemReminderContent,
+  buildSessionStartContextBlock,
+  stripTrailingSessionStartContextBlock,
+  projectBundledGeneratedUiSkill,
 } from './environmentContext.js';
 import type { SessionStartSource } from '../hooks/types.js';
+import { createReplRequestNotice } from './repl-request-notice.js';
 import {
   getCustomSystemPrompt,
   getManualPlanExitSystemReminder,
+  QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE,
 } from './prompts.js';
 import {
   isFlushedToolCallPark,
@@ -230,7 +243,6 @@ import { InvalidStreamError } from './invalid-stream-error.js';
 import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
   markApiHistoryPrompt,
-  getApiHistoryPromptId,
   cloneApiHistory,
 } from '../services/session-api-history.js';
 import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
@@ -1790,73 +1802,6 @@ function isDegradedPlaceholderTurn(content: Content): boolean {
   );
 }
 
-async function abortableProviderStream(
-  pending: Promise<AsyncGenerator<GenerateContentResponse>>,
-  signal?: AbortSignal,
-): Promise<AsyncGenerator<GenerateContentResponse>> {
-  if (!signal) return pending;
-
-  const wait = async <T>(operation: Promise<T>): Promise<T> => {
-    let onAbort!: () => void;
-    let abortImmediate: ReturnType<typeof setImmediate> | undefined;
-    const aborted = new Promise<never>((_resolve, reject) => {
-      onAbort = () => {
-        // Let a cooperative provider report its original error this turn.
-        abortImmediate = setImmediate(() => reject(signal.reason));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted) onAbort();
-    });
-    try {
-      const result = await Promise.race([operation, aborted]);
-      signal.throwIfAborted();
-      return result;
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-      clearImmediate(abortImmediate);
-    }
-  };
-
-  let stream: AsyncGenerator<GenerateContentResponse>;
-  try {
-    stream = await wait(pending);
-  } catch (error) {
-    if (signal.aborted) {
-      void pending.then((late) => late.return(undefined)).catch(() => {});
-    }
-    throw error;
-  }
-
-  return (async function* () {
-    let finished = false;
-    try {
-      for (;;) {
-        let next: IteratorResult<GenerateContentResponse>;
-        try {
-          next = await wait(stream.next());
-        } catch (error) {
-          // Iterator failures already own their cleanup; preserve their error.
-          finished = !signal.aborted;
-          throw error;
-        }
-        if (next.done) {
-          finished = true;
-          return;
-        }
-        yield next.value;
-      }
-    } finally {
-      if (!finished) {
-        // A provider's return can queue behind the next() that ignored abort.
-        // Let the chat unwind and release its send lock without waiting for it.
-        const closing = Promise.resolve().then(() => stream.return(undefined));
-        if (signal.aborted) void closing.catch(() => {});
-        else await wait(closing);
-      }
-    }
-  })();
-}
-
 async function* rejectDegradedPlaceholderResponse(
   stream: AsyncGenerator<GenerateContentResponse>,
 ): AsyncGenerator<GenerateContentResponse> {
@@ -2525,36 +2470,6 @@ export function repairOrphanedToolUseTurns(
  * @remarks
  * The session maintains all the turns between user and model.
  */
-const SESSION_START_CONTEXT_SENTINEL_START =
-  '<qwen:session-start-context hidden="true">';
-const SESSION_START_CONTEXT_SENTINEL_END = '</qwen:session-start-context>';
-const SESSION_START_CONTEXT_HEADER = 'SessionStart additional context';
-
-function buildSessionStartContextBlock(extraInstruction: string): string {
-  return `\n\n${SESSION_START_CONTEXT_SENTINEL_START}\n${SESSION_START_CONTEXT_HEADER}:\n${extraInstruction}\n${SESSION_START_CONTEXT_SENTINEL_END}`;
-}
-
-function stripTrailingSessionStartContextBlock(
-  systemInstruction: string,
-): string {
-  const startIndex = systemInstruction.lastIndexOf(
-    `\n\n${SESSION_START_CONTEXT_SENTINEL_START}\n${SESSION_START_CONTEXT_HEADER}:\n`,
-  );
-  if (startIndex === -1) {
-    return systemInstruction;
-  }
-
-  const endIndex = systemInstruction.indexOf(
-    `\n${SESSION_START_CONTEXT_SENTINEL_END}`,
-    startIndex,
-  );
-  if (endIndex === -1) {
-    return systemInstruction;
-  }
-
-  return systemInstruction.slice(0, startIndex);
-}
-
 export class LlmChat {
   private historyReplacementRevision = 0;
 
@@ -2740,23 +2655,12 @@ export class LlmChat {
   private async recordCompression(
     payload: ChatCompressionRecordPayload,
   ): Promise<void> {
-    if (this.compressionObserver) {
-      const compressedHistory = [
-        ...withoutCompactionTranscriptHint(payload.compressedHistory),
-      ];
-      const promptIds = compressedHistory.map(
-        (content) => getApiHistoryPromptId(content) ?? null,
-      );
-      await this.compressionObserver({
-        ...payload,
-        compressedHistory,
-        contextPrefixLength: getStartupContextLength(compressedHistory, {
-          includeCompressed: true,
-        }),
-        ...(promptIds.some(Boolean) ? { promptIds } : {}),
-      });
-    }
-    this.chatRecordingService?.recordChatCompression(payload);
+    await recordChatCompressionFanout(
+      payload,
+      this.compressionObserver,
+      this.chatRecordingService,
+      this.config,
+    );
   }
 
   setCompletedToolCallIds(toolCallIds: readonly string[] | undefined): void {
@@ -2795,6 +2699,7 @@ export class LlmChat {
    * only the chat owning the authoritative session may.
    */
   isForkedChat = false;
+  private ownsCodeModeSession = false;
 
   /**
    * Reset both partial-push markers in lockstep. Every history-mutation
@@ -2864,6 +2769,16 @@ export class LlmChat {
         const provenance = getToolOutputProvenance(part);
         if (provenance) this.injectedToolResults.add(provenance);
       }
+  }
+
+  enableCodeModeSessionOwnership(): void {
+    this.ownsCodeModeSession = true;
+  }
+
+  private markCodeModeCompacted(): void {
+    if (this.ownsCodeModeSession && !this.isForkedChat) {
+      this.config.getCodeModeSession?.()?.markCompacted();
+    }
   }
 
   enableManualPlanExitNotices(): void {
@@ -3041,8 +2956,8 @@ export class LlmChat {
     return this.lastPromptTokenCount;
   }
 
-  /** Reads the active route's prompt count without mutating chat or telemetry state. */
-  peekLastPromptTokenCount(): number {
+  /** Reads the active (or last-requested) route's prompt count without mutating chat or telemetry state. */
+  peekLastPromptTokenCount(useLastRoute = false): number {
     if (
       (this.lastPromptTokenCount === 0 &&
         this.tokenCountsByRouteKey.size === 0) ||
@@ -3052,6 +2967,7 @@ export class LlmChat {
     ) {
       return 0;
     }
+    if (useLastRoute) return this.lastPromptTokenCount;
     const routeKey = this.currentRouteKey();
     return routeKey === this.tokenCountsRouteKey
       ? this.lastPromptTokenCount
@@ -3086,6 +3002,8 @@ export class LlmChat {
     currentUserContent?: Content,
     history = this.history,
   ): Content[] {
+    // Keep the stored history intact so rewinding uses the current setting.
+    history = projectBundledGeneratedUiSkill(history, this.config);
     const curatedHistory = extractCuratedHistory(
       this.config.getAutoMemoryContext?.()
         ? history
@@ -3372,6 +3290,7 @@ export class LlmChat {
         });
       }
       this.setHistory(newHistory, this.completedToolCallIds);
+      if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
       this.config.getFileReadCache().clear();
       try {
@@ -3524,6 +3443,7 @@ export class LlmChat {
       }),
     );
     this.setHistory(newHistory, this.completedToolCallIds);
+    usageHistory(this.config)?.mark('compression');
     this.lastPromptTokenCount = adjustedTokenCount;
     this.lastPromptTokenCountIsEstimated = true;
     this.lastCachedContentTokenCount = 0;
@@ -3549,6 +3469,24 @@ export class LlmChat {
 
   setSystemInstructionResolver(resolver: (model: string) => string): void {
     this.systemInstructionResolver = resolver;
+  }
+
+  scopeInheritedSystemInstructionToModel(): void {
+    const prompt = this.generationConfig.systemInstruction;
+    if (
+      typeof prompt !== 'string' ||
+      !prompt.includes(QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE)
+    ) {
+      return;
+    }
+
+    const unstyledPrompt = prompt.replace(
+      QWEN4_MAX_PLAIN_LANGUAGE_GUIDANCE,
+      '',
+    );
+    this.setSystemInstructionResolver((model) =>
+      model.toLowerCase() === 'qwen4-max' ? prompt : unstyledPrompt,
+    );
   }
 
   private resolveSystemInstruction(model: string): string {
@@ -3730,14 +3668,12 @@ export class LlmChat {
     ) {
       throw new Error(SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE);
     }
-    // Both arms are one call: for a non-exact send `exactRoute` is
-    // undefined, and `resolvedModelIdentity`'s second parameter defaults to
-    // `getContentGeneratorConfig()` — including when passed an explicit
-    // undefined. Keeping a single call site means a future change to how
-    // the request route is identified cannot drift between the arms.
+    const boundRoute = exactRoute ? undefined : snapshotBoundRoute(this.config);
+    const routeConfig =
+      exactRoute?.contentGeneratorConfig ?? boundRoute?.contentGeneratorConfig;
     const requestRouteKey = this.config.getModelRouteIdentity(
       model,
-      exactRoute?.contentGeneratorConfig,
+      routeConfig,
     );
     // Counts recorded for a route other than this request's target must not
     // anchor its admission/clamp/compression decisions (#9454). Comparing
@@ -3748,16 +3684,22 @@ export class LlmChat {
     // route key so a later turn back on that route restores them (#9506).
     this.adoptTokenCountsForRoute(requestRouteKey);
     const requestModalities =
-      exactRoute?.contentGeneratorConfig.modalities ??
-      this.config.getEffectiveInputModalities();
+      routeConfig?.modalities ?? this.config.getEffectiveInputModalities();
 
-    await this.sendPromise;
-
+    const previousSend = this.sendPromise;
     let streamDoneResolver: () => void;
     const streamDonePromise = new Promise<void>((resolve) => {
       streamDoneResolver = resolve;
     });
     this.sendPromise = streamDonePromise;
+    await previousSend;
+
+    const repl =
+      options?.isSessionTurn && !this.isForkedChat && !options.preparedRequest
+        ? this.config.getCodeModeSession?.()
+        : undefined;
+    const { withReplNotice, onModelRequestDispatched } =
+      createReplRequestNotice(repl, options?.onModelRequestDispatched);
 
     // Clear any partial-push marker left over from a prior unretryable
     // break path — the marker is per-send; carrying it across sends
@@ -3788,8 +3730,7 @@ export class LlmChat {
     // defaultOutputCeiling(model) (the model's output limit clipped to
     // OUTPUT_TOKEN_CEILING).
     const cgConfigForThresholds =
-      exactRoute?.contentGeneratorConfig ??
-      this.config.getContentGeneratorConfig();
+      routeConfig ?? this.config.getContentGeneratorConfig();
     const parsedEnvMaxTokensForClamp = parsePositiveIntegerEnvValue(
       process.env['QWEN_CODE_MAX_OUTPUT_TOKENS'],
     );
@@ -3931,7 +3872,11 @@ export class LlmChat {
               : [];
           return estimatePromptTokens(
             this.lastPromptTokenCount > 0 ? [] : this.getHistoryShallow(true),
-            visiblePendingContent,
+            withReplNotice(
+              [visiblePendingContent],
+              compressionInfo?.compressionStatus ===
+                CompressionStatus.COMPRESSED,
+            )[0],
             this.lastPromptTokenCount +
               estimateContentTokens([
                 { role: 'user', parts: unaccountedSnapshots },
@@ -4414,6 +4359,7 @@ export class LlmChat {
               this.getHistoryShallow().length,
             completedToolCallIds: this.completedToolCallIds,
           });
+          this.markCodeModeCompacted();
         }
 
         if (this.manualPlanExitNoticesEnabled) {
@@ -4649,20 +4595,12 @@ export class LlmChat {
         let suppressNextRetryEvent = false;
         let streamYieldedAnyChunk = false;
 
-        // Read per-config overrides; fall back to built-in defaults.
-        const cgConfig =
-          exactRoute?.contentGeneratorConfig ??
-          self.config.getContentGeneratorConfig();
-        const requestOverrides = exactRoute
-          ? {
-              contentGenerator: exactRoute.contentGenerator,
-              contentGeneratorConfig: exactRoute.contentGeneratorConfig,
-              retryAuthType: exactRoute.retryAuthType,
-              retryErrorCodes: exactRoute.retryErrorCodes,
-              allowPersistentRetry:
-                options?.preparedRequest?.allowPersistentRetry === true,
-            }
-          : undefined;
+        const cgConfig = routeConfig ?? self.config.getContentGeneratorConfig();
+        const requestOverrides = buildRequestOverrides(
+          exactRoute,
+          boundRoute,
+          options?.preparedRequest?.allowPersistentRetry === true,
+        );
         const maxRateLimitRetries =
           cgConfig?.maxRetries ?? RATE_LIMIT_RETRY_OPTIONS.maxRetries;
         const retryInitialDelayMs =
@@ -4800,7 +4738,7 @@ export class LlmChat {
             acceptQuietToolResultCompletionOnNextAttempt = false;
             const stream = await self.makeApiCallAndProcessStream(
               model,
-              buildAttemptContents(),
+              withReplNotice(buildAttemptContents()),
               params,
               prompt_id,
               requestOverrides,
@@ -4816,7 +4754,7 @@ export class LlmChat {
               options?.onPreparedRequest,
               promptTokensForClamp,
               false,
-              options?.onModelRequestDispatched,
+              onModelRequestDispatched,
             );
             streamEstablished = true;
 
@@ -5652,6 +5590,7 @@ export class LlmChat {
                   (error as InvalidStreamError).type,
                   delayMs,
                   model,
+                  prompt_id,
                 ),
               );
               yield { type: StreamEventType.RETRY };
@@ -5732,7 +5671,7 @@ export class LlmChat {
               acceptQuietToolResultCompletionOnNextAttempt = false;
               const stream = await self.makeApiCallAndProcessStream(
                 model,
-                attemptState.requestContents,
+                withReplNotice(attemptState.requestContents),
                 attemptState.params,
                 prompt_id,
                 requestOverrides,
@@ -5743,7 +5682,7 @@ export class LlmChat {
                 options?.onPreparedRequest,
                 promptTokensForClamp,
                 retryEvent.isContinuation === true,
-                options?.onModelRequestDispatched,
+                onModelRequestDispatched,
               );
               for await (const chunk of stream) {
                 yield { type: StreamEventType.CHUNK, value: chunk };
@@ -5797,6 +5736,7 @@ export class LlmChat {
                   error.type,
                   delayMs,
                   model,
+                  prompt_id,
                 ),
               );
               yield retryEvent;
@@ -6207,7 +6147,7 @@ export class LlmChat {
                   // session ever served through fallback (#9454).
                   for await (const event of self.makeFallbackStream(
                     resolvedFallbackModel,
-                    fallbackRequestContents,
+                    withReplNotice(fallbackRequestContents),
                     self.prepareRequestParams(
                       resolvedFallbackModel,
                       params,
@@ -6226,7 +6166,7 @@ export class LlmChat {
                     options?.onPreparedRequest,
                     promptTokensForClamp,
                     fallbackConfig,
-                    options?.onModelRequestDispatched,
+                    onModelRequestDispatched,
                   )) {
                     const emittedUserVisibleOutput =
                       event.type !== StreamEventType.CHUNK ||
@@ -6364,6 +6304,7 @@ export class LlmChat {
             model,
             message: parts,
             contextWindowSize:
+              routeConfig?.contextWindowSize ??
               self.config.getContentGeneratorConfig()?.contextWindowSize,
             ...(turnGoalContext ? { goalContext: { ...turnGoalContext } } : {}),
           };
@@ -6434,13 +6375,7 @@ export class LlmChat {
     requestContents: Content[],
     params: SendMessageParameters,
     prompt_id: string,
-    overrides?: {
-      contentGenerator: ContentGenerator;
-      contentGeneratorConfig?: ContentGeneratorConfig;
-      retryAuthType?: string;
-      retryErrorCodes?: readonly number[];
-      allowPersistentRetry?: boolean;
-    },
+    overrides?: RequestOverrides,
     routeKey = this.currentRouteKey(),
     goalContext?: GoalTurnPermit,
     transportContinuationPrefix?: Part[],
@@ -6565,10 +6500,9 @@ export class LlmChat {
       onModelRequestDispatched?.();
       return generator.generateContentStream(request, prompt_id);
     };
-    const cgConfig = this.config.getContentGeneratorConfig();
-    const authType = overrides?.retryAuthType ?? cgConfig?.authType;
+    const authType = overrides?.retryAuthType ?? actualConfig?.authType;
     const extraRetryErrorCodes =
-      overrides?.retryErrorCodes ?? cgConfig?.retryErrorCodes;
+      overrides?.retryErrorCodes ?? actualConfig?.retryErrorCodes;
     // Fallback models never enter persistent retry mode — persistent mode
     // is the caller's explicit opt-in for the primary model only.
     const persistentMode =

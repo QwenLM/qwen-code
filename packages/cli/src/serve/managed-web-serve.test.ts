@@ -158,7 +158,8 @@ describe('dedicated Managed Web gateway', () => {
         ['POST', '/workspace/mcp/initialize'],
         ['POST', '/workspace/mcp/server/restart'],
         ['POST', '/desktop-relay/credential'],
-        ['GET', '/acp'],
+        ['GET', '/acp/extra'],
+        ['PUT', '/acp'],
         ['GET', '/internal/managed-session-store/v1/read'],
         ['GET', '/v1/agents/sessions'],
       ]) {
@@ -211,6 +212,107 @@ describe('dedicated Managed Web gateway', () => {
     ).toBe(200);
     expect(calls[1]?.headers.range).toBe('bytes=0-2');
     expect(calls[1]?.headers['if-match']).toBe('"revision"');
+  });
+
+  it('signs and proxies /acp POST, SSE GET with resume headers, DELETE, and CORS preflight', async () => {
+    let sseDisconnected = false;
+    handler = (req, res) => {
+      if (req.method === 'POST') {
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Acp-Connection-Id', 'conn-42');
+        res.end('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}');
+        return;
+      }
+      if (req.method === 'GET') {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.write('id: 2\ndata: {"jsonrpc":"2.0","id":2,"result":{}}\n\n');
+        res.once('close', () => {
+          sseDisconnected = true;
+        });
+        return;
+      }
+      res.statusCode = 202;
+      res.end();
+    };
+    await start({ allowOrigins: ['https://managed.example'] });
+
+    // Unauthenticated /acp stays refused.
+    expect(
+      (await fetch(`${gateway!.url}/acp`, { method: 'POST' })).status,
+    ).toBe(401);
+
+    // Cross-origin preflight advertises ACP headers.
+    const preflight = await fetch(`${gateway!.url}/acp`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://managed.example',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers':
+          'Authorization, Content-Type, Acp-Connection-Id, Acp-Session-Id, Last-Event-ID',
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain(
+      'Acp-Connection-Id',
+    );
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain(
+      'Acp-Session-Id',
+    );
+    expect(preflight.headers.get('Access-Control-Expose-Headers')).toContain(
+      'Acp-Connection-Id',
+    );
+
+    // POST /acp initialize signs exact bytes and forwards Acp-Connection-Id back.
+    const initBody =
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}';
+    const init = await get('/acp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Qwen-Tenant-Id': 'attacker',
+        'X-Qwen-Actor-Id': 'admin',
+      },
+      body: initBody,
+    });
+    expect(init.status).toBe(200);
+    expect(init.headers.get('Acp-Connection-Id')).toBe('conn-42');
+    expect(calls[0]?.url).toBe('/acp');
+    expect(calls[0]?.headers['x-qwen-tenant-id']).toBe('tenant-a');
+    expect(calls[0]?.headers['x-qwen-actor-id']).toBe('operator-a');
+    expect(calls[0]?.body.toString()).toBe(initBody);
+
+    // GET /acp forwards ACP headers + Last-Event-ID and streams SSE without buffering.
+    const controller = new AbortController();
+    const sse = await get('/acp', {
+      method: 'GET',
+      headers: {
+        Accept: 'text/event-stream',
+        'Acp-Connection-Id': 'conn-42',
+        'Acp-Session-Id': 'sess-1',
+        'Last-Event-ID': '1',
+      },
+      signal: controller.signal,
+    });
+    expect(sse.status).toBe(200);
+    expect(calls[1]?.headers['acp-connection-id']).toBe('conn-42');
+    expect(calls[1]?.headers['acp-session-id']).toBe('sess-1');
+    expect(calls[1]?.headers['last-event-id']).toBe('1');
+    const reader = sse.body!.getReader();
+    const chunk = new TextDecoder().decode((await reader.read()).value);
+    expect(chunk).toContain('id: 2');
+    controller.abort();
+    await reader.cancel().catch(() => {});
+    await vi.waitFor(() => expect(sseDisconnected).toBe(true));
+
+    // DELETE /acp forwards connection ID and signs empty body.
+    const closed = await get('/acp', {
+      method: 'DELETE',
+      headers: { 'Acp-Connection-Id': 'conn-42' },
+    });
+    expect(closed.status).toBe(202);
+    expect(calls[2]?.url).toBe('/acp');
+    expect(calls[2]?.headers['acp-connection-id']).toBe('conn-42');
   });
 
   it('streams SSE without buffering and closes upstream on browser disconnect', async () => {

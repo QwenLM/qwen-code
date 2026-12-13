@@ -241,6 +241,8 @@ describe('repo-hygiene workflow structure', () => {
       'write_file(**/pnpm-workspace.yaml)',
       'write_file(**/.pnpmfile.mjs)',
       'write_file(**/eslint.config.*)',
+      'write_file(**/.oxlintrc.json)',
+      'write_file(**/oxlint.config.*)',
       'write_file(**/vitest.config.*)',
       'write_file(**/vite.config.*)',
       'write_file(**/tsconfig.json)',

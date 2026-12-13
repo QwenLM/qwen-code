@@ -8,6 +8,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ApiError } from '@google/genai';
+import { ClientError } from '../client/clientError.js';
 import { AuthType } from '@qwen-code/resource';
 import { type HttpError, ModelNotFoundError } from './httpErrors.js';
 import { isStaleConnectionError, retryWithBackoff } from './retry.js';
@@ -935,6 +936,48 @@ describe('retryWithBackoff', () => {
 });
 
 describe('isStaleConnectionError', () => {
+  it.each(['ERR_SOCKET_CLOSED', 'UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE'])(
+    'recycles wrapped %s errors',
+    (code) => {
+      const cause = Object.assign(new Error('opaque socket failure'), { code });
+      expect(
+        isStaleConnectionError(
+          new Error('Network attempt failed at response_headers', { cause }),
+        ),
+      ).toBe(true);
+    },
+  );
+  it.each(['UND_ERR_SOCKET', 'ERR_SOCKET_CLOSED'])(
+    'does not let a ClientError wrapper hide %s',
+    (code) => {
+      const cause = Object.assign(new Error('opaque cause'), { code });
+      expect(
+        isStaleConnectionError(
+          new ClientError('Network attempt failed at response_headers', {
+            code: 'network_failure',
+            cause,
+          }),
+        ),
+      ).toBe(true);
+    },
+  );
+  it('recognizes the code even if the runtime has no message', () => {
+    expect(
+      isStaleConnectionError(
+        Object.assign(new Error(''), { code: 'ERR_SOCKET_CLOSED' }),
+      ),
+    ).toBe(true);
+  });
+  it('does not mark deterministic request errors as stale', () => {
+    expect(
+      isStaleConnectionError(
+        Object.assign(new Error('invalid header'), {
+          code: 'ERR_INVALID_CHAR',
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it('recognizes undici mid-stream peer closes so pools get recycled', () => {
     const error = Object.assign(new Error('other side closed'), {
       name: 'SocketError',

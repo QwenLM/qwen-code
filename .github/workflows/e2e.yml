@@ -12,6 +12,30 @@ on:
     branches:
       - 'main'
       - 'feat/e2e/**'
+    # Both push branches share the filter. Keep Markdown outside known
+    # documentation paths eligible because builds and tests read it as input.
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!*.md'
+      - '!packages/*/README.md'
+      - '!packages/managed-agent-server/**'
+      - '!packages/sdk-java/**'
+      - '!packages/sdk-python/**'
+      - '!packages/mobile-shell/**'
+      - '!packages/mobile-mcp/**'
+      - '!packages/cua-driver/**'
+      - '!packages/desktop/**'
+      - '!packages/vscode-ide-companion/**'
+      # Web Shell calls this during the E2E build.
+      - 'packages/vscode-ide-companion/scripts/generate-notices.js'
+      - '!packages/chrome-extension/**'
+      - '!packages/live-host/**'
+      - '!scripts/tests/**'
+      - '!.github/ISSUE_TEMPLATE/**'
+      - '!.github/CODEOWNERS'
+      - '!.github/dependabot.yml'
+      - '!.github/pull_request_template.md'
   schedule:
     - cron: '0 4 * * *' # nightly full regression (~04:00 UTC), guaranteed signal
   workflow_dispatch:

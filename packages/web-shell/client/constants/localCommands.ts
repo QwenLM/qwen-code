@@ -198,11 +198,10 @@ const BUILTIN_COMMAND_DESCRIPTION_KEYS: Record<string, string> = {
  * Skills whose author-written descriptions ship in English — the Qwen Code
  * bundled skills plus this repo's `.qwen/skills` project skills. We re-localize
  * their menu descriptions by name so a zh-CN slash menu isn't a mix of languages.
- * Keyed by skill name because a skill only carries a reliable `source` once a
- * session exists; the skill-tagging step keys off `connection.skills` instead, so
- * this works on the welcome screen too. Display-only — the model still receives
- * the daemon's canonical (English) description. Skills not listed here (a user's
- * own skills, newly added ones) fall back to their authored description.
+ * The caller checks the command's Skill category first, including workspace
+ * Skills shown before a session starts. Display-only — the model still receives
+ * the daemon's canonical (English) description. Skills absent from this map
+ * keep their authored description.
  */
 const SKILL_DESCRIPTION_KEYS: Record<string, string> = {
   // Bundled with Qwen Code (packages/core/src/skills/bundled).
@@ -212,7 +211,6 @@ const SKILL_DESCRIPTION_KEYS: Record<string, string> = {
   'extension-creator': 'skilldesc.extensionCreator',
   'goal-draft': 'skilldesc.goalDraft',
   loop: 'skilldesc.loop',
-  'new-app': 'skilldesc.newApp',
   'qc-helper': 'skilldesc.qcHelper',
   review: 'skilldesc.review',
   simplify: 'skilldesc.simplify',

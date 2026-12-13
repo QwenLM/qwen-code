@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest';
 import {
   safeLiteralReplace,
   normalizeContent,
+  containsControlCharacters,
   stripAnsiAndControl,
 } from './textUtils.js';
 
@@ -146,5 +147,23 @@ describe('stripAnsiAndControl', () => {
 
   it('removes C1 control chars (the range a drifted local copy missed)', () => {
     expect(stripAnsiAndControl('x\u0080y\u0081z')).toBe('xyz');
+  });
+});
+
+describe('containsControlCharacters', () => {
+  it('agrees with whether stripAnsiAndControl changes the text', () => {
+    const texts = ['', 'hello world 123', '[31m;?]8;;', '\u00e9 \ud83d\ude42'];
+    for (let code = 0; code <= 0xffff; code++) {
+      const char = String.fromCharCode(code);
+      texts.push(`a${char}b`, `${char}[31mred`, `${char}]8;;x\u0007y`);
+    }
+    const disagreements = texts.filter(
+      (text) =>
+        containsControlCharacters(text) !==
+        (stripAnsiAndControl(text) !== text),
+    );
+    expect(disagreements).toEqual([]);
+    expect(containsControlCharacters('a\u0085b')).toBe(true);
+    expect(containsControlCharacters('a\u00a0b')).toBe(false);
   });
 });

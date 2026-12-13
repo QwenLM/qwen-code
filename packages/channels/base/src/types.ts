@@ -387,6 +387,7 @@ export interface ChannelUserQuestion {
   options: Array<{
     label: string;
     description: string;
+    recommended?: boolean;
   }>;
   multiSelect: boolean;
 }

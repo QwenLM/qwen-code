@@ -95,11 +95,15 @@ const jobs = [
     name,
   ]),
   ['qwen-pr-safety-precheck', 'precheck', true],
+  // The approval gate posts the required status with CI_BOT_PAT and
+  // statuses: write, and its checkout now runs on the reused ecs-qwen
+  // workspace; it needs the heal+reset pair above its checkout like the other
+  // credential-bearing pool lanes.
+  ['approval-gate', 'gate', true],
   ...[
     'test',
     'flyway-migrations',
     'mysql-integration',
-    'daemon-e2e',
     'hosted-harness-mysql',
     'hosted-failover-e2e',
   ].map((name) => ['sdk-java', name]),

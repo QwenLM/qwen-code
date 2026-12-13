@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSubSessionTaskStatus,
+  DaemonSessionTaskWithWorkflowStatus,
+  SessionAgentRunFrame,
+} from '@qwen-code/sdk/daemon';
+import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import { getTranslator } from '../i18n';
 import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
+  findComposerTaskTab,
   getComposerTaskChipGroups,
+  getRemoteRunChipTasks,
   isComposerTask,
+  sessionTabId,
 } from './composerTasks';
 
 const base = {
@@ -104,6 +112,41 @@ describe('isComposerTask', () => {
     };
     expect(isComposerTask(historical)).toBe(false);
     expect(isComposerTask({ ...historical, isHistorical: false })).toBe(true);
+  });
+});
+
+describe('getRemoteRunChipTasks', () => {
+  it('shows live managed-host frames, including unclaimed runs, under their run IDs', () => {
+    const frame: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'chat',
+      runId: 'run-1',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      status: 'running',
+      activityAt: 100,
+      executionMode: 'managed-host',
+    };
+    const tasks = getRemoteRunChipTasks([
+      frame,
+      { ...frame, runId: 'run-2', status: 'queued', queuePosition: 2 },
+      { ...frame, runId: 'run-3', status: 'awaiting_approval' },
+      { ...frame, runId: 'local', executionMode: undefined },
+      { ...frame, runId: 'done', status: 'completed', recorded: false },
+      { ...frame, runId: 'failed', status: 'failed' },
+      { ...frame, runId: 'cancelled', status: 'cancelled' },
+      { ...frame, runId: 'offline', status: 'offline', retryable: true },
+    ]);
+
+    expect(tasks).toEqual([
+      { kind: 'remote-run', id: 'run-1', label: 'Reviewer', status: 'running' },
+      { kind: 'remote-run', id: 'run-2', label: 'Reviewer', status: 'queued' },
+      {
+        kind: 'remote-run',
+        id: 'run-3',
+        label: 'Reviewer',
+        status: 'awaiting_approval',
+      },
+    ]);
   });
 });
 
@@ -607,5 +650,48 @@ describe('explainDisplayLabel', () => {
     expect(display).not.toMatch(
       /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
     );
+  });
+});
+
+describe('findComposerTaskTab', () => {
+  const session: DaemonSessionSubSessionTaskStatus = {
+    kind: 'session',
+    id: 'child',
+    sessionId: 'child',
+    workspaceCwd: '/ws',
+    label: 'child',
+    status: 'running',
+    startTime: 0,
+    runtimeMs: 0,
+    byPerson: false,
+  };
+  const tab = (id: string): ArtifactPanelTab => ({
+    id,
+    kind: 'session',
+    title: 'child',
+    sessionId: 'child',
+    workspaceCwd: '/ws',
+  });
+
+  it('keeps a session on a linked daemon apart from one with the same id here', () => {
+    const target = {
+      daemonLink: 'devbox',
+      origin: 'https://devbox.example',
+      workspaceGeneration: 'generation-b',
+    };
+    const remote = {
+      ...session,
+      daemonLink: target.daemonLink,
+      workspaceGeneration: target.workspaceGeneration,
+    };
+    const local = tab(sessionTabId(session));
+    const linked = {
+      ...tab(sessionTabId({ ...session, remote: target })),
+      remote: target,
+    };
+    expect(linked.id).not.toBe(local.id);
+    expect(findComposerTaskTab([local], session, 'source')).toBe(local);
+    expect(findComposerTaskTab([local], remote, 'source')).toBeUndefined();
+    expect(findComposerTaskTab([local, linked], remote, 'source')).toBe(linked);
   });
 });

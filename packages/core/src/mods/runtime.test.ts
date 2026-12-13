@@ -5,13 +5,26 @@
  */
 
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Worker } from 'node:worker_threads';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ModRuntime, type ModPromptQueue } from './runtime.js';
+import {
+  MOD_WORKER_CLOSURE,
+  ModRuntime,
+  resolveDevModWorkerEntry,
+  type ModPromptQueue,
+} from './runtime.js';
 import { ModBudget } from './dispatch.js';
 import { ModStore } from './store.js';
 import {
@@ -25,6 +38,7 @@ import {
   type ModOptions,
   type ModQueuedPrompt,
   type ModSessionFacts,
+  type ModSessionMessage,
   type ModWorkerReply,
 } from './types.js';
 import type { ModToolNext } from './tool-events.js';
@@ -545,6 +559,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
             'session.cwd',
             'session.end',
             'session.id',
+            'session.identity',
             'session.model',
             'session.root',
             'session.start',
@@ -569,6 +584,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
             'command.register',
             'session.cwd',
             'session.id',
+            'session.identity',
             'session.model',
             'session.root',
             'session.surface',
@@ -608,6 +624,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
       context: { tokens: 300, window: 1_000, percent: 30 },
       rateLimits: [],
     },
+    identity: { kind: 'api-key', isVerified: false },
     ...changes,
   });
   const createWithFacts = async (
@@ -659,6 +676,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
           surfaces: await $.session.surfaces(),
           surface: await $.session.surface(),
           usage: await $.session.usage({breakdown: 'summary', columns: 80}),
+          identity: await $.session.identity(),
           invalid: await $.session.usage({breakdown: 'detail'}).then(() => 'answered', String),
         })};`),
       ],
@@ -677,6 +695,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
         surfaces: ['terminal'],
         surface: 'terminal',
         usage: current.usage,
+        identity: { kind: 'api-key', isVerified: false },
         invalid: expect.stringContaining(
           'Invalid Mod session.usage arguments.',
         ),
@@ -3037,6 +3056,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
         ],
         merged: { a: 2, ui: { theme: 'dark' } },
       }),
+      messages: async () => [],
     };
     const create = async (
       sources: string[],
@@ -3121,7 +3141,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
           }`,
         ],
         {
-          env: reads.env,
+          ...reads,
           settings: () => ({
             layers: [{ source: 'user', settings }],
             merged: settings,
@@ -3168,7 +3188,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
           ];`),
         ],
         {
-          env: reads.env,
+          ...reads,
           settings: () => {
             const settings = reads.settings();
             return {
@@ -3240,9 +3260,9 @@ describe('ModRuntime with the real QuickJS worker', () => {
     it('rejects environment and settings reads where the host gives none', async () => {
       const probe = command(`
         const { methods, events } = (await $.session.version()).qwen;
-        const wanted = (name) => /^(env|settings|telemetry)\\./.test(name);
+        const wanted = (name) => /^(env|settings|telemetry)\\.|^session\\.messages$/.test(name);
         const results = [methods.filter(wanted), events.filter(wanted)];
-        for (const read of [() => $.env.get('HOME'), () => $.settings.read()])
+        for (const read of [() => $.env.get('HOME'), () => $.settings.read(), () => $.session.messages()])
           try { await read(); results.push('read'); } catch (error) { results.push(String(error)); }
         return results;
       `);
@@ -3250,20 +3270,92 @@ describe('ModRuntime with the real QuickJS worker', () => {
         ['telemetry.log', 'telemetry.mark'],
         ['telemetry.log', 'telemetry.mark'],
         expect.stringContaining(
-          'This host gives Mods no environment or settings.',
+          'This host gives Mods no environment, settings or transcript.',
         ),
         expect.stringContaining(
-          'This host gives Mods no environment or settings.',
+          'This host gives Mods no environment, settings or transcript.',
+        ),
+        expect.stringContaining(
+          'This host gives Mods no environment, settings or transcript.',
         ),
       ]);
       const [methods, events] = await go(await create([probe], reads));
       expect(methods).toEqual([
         'env.get',
+        'session.messages',
         'settings.read',
         'telemetry.log',
         'telemetry.mark',
       ]);
       expect(events).toEqual(methods);
+    });
+
+    it("reads the main conversation through the other plugins' hooks", async () => {
+      const ranges: unknown[] = [];
+      const rows = [
+        { role: 'user', text: 'one', toolUses: [] },
+        { role: 'assistant', text: 'two', toolUses: [] },
+      ];
+      const runtime = await create(
+        [
+          command(`
+            const results = [await $.session.messages(), await $.session.messages({ after: 'gone' })];
+            results.push(await $.session.messages({ agentId: 'agent-1' }));
+            for (const read of [() => $.session.messages({ as: 'api' }), () => $.session.messages({ last: 0 }), () => $.session.messages({ last: 2, after: 'r' })])
+              try { await read(); results.push('read'); } catch (error) { results.push(String(error)); }
+            return results;
+          `),
+          `export function register(on) {
+            on('session.messages', async ($, e, next) =>
+              e.after === undefined && e.agentId === undefined && e.as === undefined ? next({ ...e, last: 1 }) : next(e));
+          }`,
+        ],
+        {
+          ...reads,
+          messages: async (range) => {
+            ranges.push(range);
+            return range.after === 'gone'
+              ? { deny: 'No row gone to read on from.' }
+              : (rows.slice(-(range.last ?? 4096)) as ModSessionMessage[]);
+          },
+        },
+      );
+      expect(await go(runtime)).toEqual([
+        [rows[1]],
+        { deny: 'No row gone to read on from.' },
+        { deny: 'Qwen Code reads no conversation of agent agent-1.' },
+        expect.stringContaining('as: "api" is not supported'),
+        expect.stringContaining('Mod session.messages takes'),
+        expect.stringContaining('Mod session.messages takes'),
+      ]);
+      // The hook's cut reached the host; agentId and as never did.
+      expect(ranges).toEqual([{ last: 1 }, { after: 'gone' }]);
+    });
+
+    it('carries a read as large as the host fits through a hook to the Mod', async () => {
+      // The CLI host keeps each read within MOD_MAX_BYTES - 4096 bytes.
+      const budget = MOD_MAX_BYTES - 4096;
+      const row = (text: string) =>
+        ({ role: 'user', text, toolUses: [] }) as ModSessionMessage;
+      const rows: ModSessionMessage[] = [];
+      while (
+        Buffer.byteLength(JSON.stringify([...rows, row('中'.repeat(8192))])) <=
+        budget
+      )
+        rows.push(row('中'.repeat(8192)));
+      const base = Buffer.byteLength(JSON.stringify([...rows, row('')]));
+      rows.push(row('x'.repeat(budget - base)));
+      expect(Buffer.byteLength(JSON.stringify(rows))).toBe(budget);
+      const runtime = await create(
+        [
+          command('return (await $.session.messages()).length;'),
+          `export function register(on) {
+            on('session.messages', ($, e, next) => next(e));
+          }`,
+        ],
+        { ...reads, messages: async () => rows },
+      );
+      expect(await go(runtime)).toBe(rows.length);
     });
 
     it('keeps room for a transcript line after dropping a telemetry entry', async () => {
@@ -3354,6 +3446,114 @@ describe('ModRuntime with the real QuickJS worker', () => {
       expect(logs).toEqual([
         { text: 'summary '.repeat(1000), to: 'transcript' },
       ]);
+    });
+  });
+
+  describe('resolveDevModWorkerEntry', () => {
+    function scaffoldTree(
+      srcTimeSec: number,
+      distTimeSec: number,
+    ): {
+      root: string;
+      srcRoot: string;
+      distSrcRoot: string;
+    } {
+      const root = mkdtempSync(join(tmpdir(), 'qwen-mod-worker-resolve-'));
+      const srcRoot = join(root, 'src');
+      const distSrcRoot = join(root, 'dist', 'src');
+      for (const rel of MOD_WORKER_CLOSURE) {
+        const srcFile = join(srcRoot, `${rel}.ts`);
+        const distFile = join(distSrcRoot, `${rel}.js`);
+        mkdirSync(join(srcFile, '..'), { recursive: true });
+        mkdirSync(join(distFile, '..'), { recursive: true });
+        writeFileSync(srcFile, 'export {};\n');
+        writeFileSync(distFile, 'export {};\n');
+        utimesSync(srcFile, srcTimeSec, srcTimeSec);
+        utimesSync(distFile, distTimeSec, distTimeSec);
+      }
+      return { root, srcRoot, distSrcRoot };
+    }
+
+    it('reuses built mod-worker.js when the full closure is fresh and coverage is off', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        const entry = resolveDevModWorkerEntry(srcRoot, distSrcRoot, {});
+        expect(entry?.href).toMatch(/\/dist\/src\/mods\/mod-worker\.js$/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to tsx when any source file in the closure is newer than dist', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        utimesSync(join(srcRoot, 'tools/tool-names.ts'), 3000, 3000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to tsx when a transitive closure module is newer than dist', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        utimesSync(join(srcRoot, 'mods/discovery.ts'), 3000, 3000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to tsx when a built sibling file is missing or coverage is enabled', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {
+            QWEN_CI_COVERAGE: '1',
+          }),
+        ).toBeUndefined();
+        rmSync(join(distSrcRoot, 'mods/dispatch.js'));
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to tsx when a source file in the closure is missing', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        rmSync(join(srcRoot, 'mods/types.ts'));
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('re-evaluates freshness on successive resolutions', () => {
+      const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);
+      try {
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {})?.href,
+        ).toMatch(/\/dist\/src\/mods\/mod-worker\.js$/);
+        utimesSync(join(srcRoot, 'mods/dispatch.ts'), 3000, 3000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {}),
+        ).toBeUndefined();
+        utimesSync(join(distSrcRoot, 'mods/dispatch.js'), 4000, 4000);
+        expect(
+          resolveDevModWorkerEntry(srcRoot, distSrcRoot, {})?.href,
+        ).toMatch(/\/dist\/src\/mods\/mod-worker\.js$/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 });

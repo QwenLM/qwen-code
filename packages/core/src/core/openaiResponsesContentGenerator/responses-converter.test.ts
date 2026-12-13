@@ -409,7 +409,7 @@ describe('convertResponsesEventToGemini', () => {
     ]);
   });
 
-  it('returns null on output_item.done for summary-only OpenAI reasoning without encrypted_content', () => {
+  it('emits a signature-only part on output_item.done for summary-only OpenAI reasoning without encrypted_content', () => {
     const state = new ResponsesStreamState();
     expect(
       partsOf(
@@ -426,7 +426,25 @@ describe('convertResponsesEventToGemini', () => {
         'done',
         reasoning('rs_openai_no_enc', 'summary only', null),
       ),
-    ).toBeNull();
+    ).toEqual(
+      expect.objectContaining({
+        candidates: [
+          expect.objectContaining({
+            content: expect.objectContaining({
+              parts: [
+                {
+                  thought: true,
+                  thoughtSignature: JSON.stringify({
+                    id: 'rs_openai_no_enc',
+                    plaintext: true,
+                  }),
+                },
+              ],
+            }),
+          }),
+        ],
+      }),
+    );
   });
 
   it.each(['**Checking the input**', 'Use **grep** first.'])(
@@ -1106,9 +1124,10 @@ describe('convertGeminiContentsToResponsesInput', () => {
       callId: string,
       path: string,
       part: ResponsesApiContentPart,
+      note?: string,
     ) => [
       callItem(callId, 'read_file', { path }),
-      outItem(callId, toolOutput),
+      outItem(callId, note ? `${toolOutput}\n${note}` : toolOutput),
       mediaFollowUp(part),
     ];
 
@@ -1141,24 +1160,21 @@ describe('convertGeminiContentsToResponsesInput', () => {
     );
 
     it.each(supportedImageMimes)(
-      'serializes tool-result %s inlineData inline inside function_call_output.output',
+      'promotes tool-result %s inlineData to a following user message by default',
       (_name, mimeType) => {
         const input = toolResultInput(
           'call_image',
           'image.bin',
           inlineData(mimeType),
         );
-        expect(input).toEqual([
-          callItem('call_image', 'read_file', { path: 'image.bin' }),
-          {
-            type: 'function_call_output',
-            call_id: 'call_image',
-            output: [
-              inText(toolOutput),
-              inImage(`data:${mimeType};base64,${imageData}`),
-            ],
-          } satisfies ResponsesApiFunctionCallOutputItem,
-        ]);
+        expect(input).toEqual(
+          toolResultExpected(
+            'call_image',
+            'image.bin',
+            inImage(`data:${mimeType};base64,${imageData}`),
+            '[Attached image media in following user message]',
+          ),
+        );
       },
     );
 
@@ -1272,8 +1288,27 @@ describe('convertGeminiContentsToResponsesInput', () => {
     ]);
   });
 
-  it('surfaces tool-result image media inline inside function_call_output.output', () => {
+  it('promotes tool-result image media to a following user message by default', () => {
     expect(inputOf(toolResponse({ output: 'see image' }, [png()]))).toEqual([
+      outItem(
+        'call_1',
+        'see image\n[Attached image media in following user message]',
+      ),
+      mediaFollowUp(inImage(PNG_URL)),
+    ]);
+  });
+
+  it('keeps tool-result image media inline when splitToolMedia is false', () => {
+    expect(
+      convertGeminiContentsToResponsesInput(
+        {
+          model: 'gpt-5',
+          contents: [toolResponse({ output: 'see image' }, [png()])],
+        },
+        false,
+        { splitToolMedia: false },
+      ).input,
+    ).toEqual([
       {
         type: 'function_call_output',
         call_id: 'call_1',
@@ -1281,6 +1316,110 @@ describe('convertGeminiContentsToResponsesInput', () => {
       } satisfies ResponsesApiFunctionCallOutputItem,
     ]);
   });
+
+  it('moves an omni degradation disclosure with the media part it describes', () => {
+    const disclosure = '【媒体降质】shot.png：原 4096px → 768px';
+    expect(
+      inputOf(
+        toolResponse({ output: 'Looks like this:' }, [
+          { text: disclosure },
+          png(),
+        ] as FunctionResponsePart[]),
+      ),
+    ).toEqual([
+      outItem(
+        'call_1',
+        'Looks like this:\n[Attached image media in following user message]',
+      ),
+      msgItem('user', [
+        inText('(attached media from previous tool call)'),
+        inText(disclosure),
+        inImage(PNG_URL),
+      ]),
+    ]);
+  });
+
+  it('moves a disclosure once when consecutive media parts follow it', () => {
+    const disclosure = '【媒体降质】shot.png：原 4096px → 768px';
+    expect(
+      inputOf(
+        toolResponse({ output: 'Two shots:' }, [
+          { text: disclosure },
+          png(),
+          { inlineData: { mimeType: 'image/png', data: 'ZGVm' } },
+        ] as FunctionResponsePart[]),
+      ),
+    ).toEqual([
+      outItem(
+        'call_1',
+        'Two shots:\n[Attached image media in following user message]\n[Attached image media in following user message]',
+      ),
+      msgItem('user', [
+        inText('(attached media from previous tool call)'),
+        inText(disclosure),
+        inImage(PNG_URL),
+        inImage('data:image/png;base64,ZGVm'),
+      ]),
+    ]);
+  });
+
+  it('keeps a disclosure that is the whole tool output exactly once', () => {
+    // The cut only matches a disclosure appended after other text. When the
+    // disclosure IS the output, moving it would duplicate it into the media
+    // message; leave it in the output instead.
+    const disclosure = '【媒体降质】shot.png：原 4096px → 768px';
+    expect(
+      inputOf(
+        toolResponse({ output: '' }, [
+          { text: disclosure },
+          png(),
+        ] as FunctionResponsePart[]),
+      ),
+    ).toEqual([
+      outItem(
+        'call_1',
+        `${disclosure}\n[Attached image media in following user message]`,
+      ),
+      mediaFollowUp(inImage(PNG_URL)),
+    ]);
+  });
+
+  it.each([
+    [
+      { inlineData: { mimeType: 'image/heic', data: 'AAA' } },
+      '[Unsupported tool-result media type: image/heic]',
+    ],
+    [
+      {
+        fileData: { mimeType: 'image/heic', fileUri: 'https://example.com/a' },
+      },
+      '[Unsupported tool-result file reference: image/heic]',
+    ],
+  ])(
+    'keeps an unsupported attachment disclosure off later media',
+    (part, notice) => {
+      const disclosure = '【媒体降质】shot.heic：原 4096px → 768px';
+      expect(
+        inputOf(
+          toolResponse({ output: 'Loaded files' }, [
+            { text: disclosure },
+            part,
+            png(),
+          ] as FunctionResponsePart[]),
+        ),
+      ).toEqual([
+        outItem(
+          'call_1',
+          `Loaded files\n${disclosure}\n[Attached image media in following user message]`,
+        ),
+        msgItem('user', [
+          inText('(attached media from previous tool call)'),
+          inText(notice),
+          inImage(PNG_URL),
+        ]),
+      ]);
+    },
+  );
 
   describe('Omni audio, video, fileData, modalities, and tool promotion', () => {
     const ALL_MOD = { image: true, audio: true, video: true };
@@ -1360,7 +1499,7 @@ describe('convertGeminiContentsToResponsesInput', () => {
       ]);
     });
 
-    it('keeps tool-result images inline while promoting audio and video to a trailing user message under DASHSCOPE_RESPONSES_DIALECT', () => {
+    it('promotes all tool media by default and retains only inline images when splitToolMedia is false', () => {
       expect(
         convertWith(
           [
@@ -1382,12 +1521,51 @@ describe('convertGeminiContentsToResponsesInput', () => {
         ),
       ).toEqual([
         callItem('call_mix', 'read_file', { path: 'all' }),
+        outItem(
+          'call_mix',
+          'Loaded files\n[Attached image media in following user message]\n[Attached audio media in following user message]\n[Attached video media in following user message]',
+        ),
+        msgItem('user', [
+          inText('(attached media from previous tool call)'),
+          inImage('data:image/png;base64,PNG'),
+          inAudio('mp3', 'data:audio/mpeg;base64,MP3'),
+          inVideo('data:video/mp4;base64,MP4'),
+        ]),
+      ]);
+
+      const disclosure = '【媒体降质】shot.png：原 4096px → 768px';
+      expect(
+        convertWith(
+          [
+            content('model', fnCall('read_file', { path: 'all' }, 'call_mix')),
+            content('user', {
+              functionResponse: {
+                id: 'call_mix',
+                name: 'read_file',
+                response: { output: 'Loaded files' },
+                parts: [
+                  { text: disclosure },
+                  inline('image/png', 'PNG'),
+                  inline('audio/mpeg', 'MP3'),
+                  inline('video/mp4', 'MP4'),
+                ] as FunctionResponsePart[],
+              },
+            }),
+          ],
+          {
+            modalities: ALL_MOD,
+            dialect: DASHSCOPE_RESPONSES_DIALECT,
+            splitToolMedia: false,
+          },
+        ),
+      ).toEqual([
+        callItem('call_mix', 'read_file', { path: 'all' }),
         {
           type: 'function_call_output',
           call_id: 'call_mix',
           output: [
             inText(
-              'Loaded files\n[Attached audio media in following user message]\n[Attached video media in following user message]',
+              `Loaded files\n${disclosure}\n[Attached audio media in following user message]\n[Attached video media in following user message]`,
             ),
             inImage('data:image/png;base64,PNG'),
           ],
@@ -1433,6 +1611,55 @@ describe('convertGeminiContentsToResponsesInput', () => {
         {
           type: 'custom_tool_call_output',
           call_id: 'call_exec_img',
+          output:
+            'Captured screenshot\n[Attached image media in following user message]',
+        },
+        msgItem('user', [
+          inText('(attached media from previous tool call)'),
+          inImage('data:image/png;base64,PNG'),
+        ]),
+      ]);
+    });
+
+    it('still promotes a custom tool image when splitToolMedia is false', () => {
+      // custom_tool_call_output.output is a string, so the image has no inline
+      // slot and promotion is the only path that delivers it.
+      const input = convertGeminiContentsToResponsesInput(
+        {
+          model: 'qwen3.8-omni-flash',
+          contents: [
+            content(
+              'model',
+              fnCall('exec', { source: 'screenshot' }, 'call_exec_inline'),
+            ),
+            content('user', {
+              functionResponse: {
+                id: 'call_exec_inline',
+                name: 'exec',
+                response: { output: 'Captured screenshot' },
+                parts: [inline('image/png', 'PNG')] as FunctionResponsePart[],
+              },
+            }),
+          ],
+        },
+        true,
+        {
+          modalities: ALL_MOD,
+          dialect: DASHSCOPE_RESPONSES_DIALECT,
+          splitToolMedia: false,
+        },
+      ).input;
+
+      expect(input).toEqual([
+        {
+          type: 'custom_tool_call',
+          call_id: 'call_exec_inline',
+          name: 'exec',
+          input: 'screenshot',
+        },
+        {
+          type: 'custom_tool_call_output',
+          call_id: 'call_exec_inline',
           output:
             'Captured screenshot\n[Attached image media in following user message]',
         },
@@ -1675,7 +1902,7 @@ describe('convertGeminiContentsToResponsesInput', () => {
       ]);
     });
 
-    it('converts tool-result fileData image inline and promotes tool-result fileData audio/video', () => {
+    it('converts tool-result fileData media to the following user message by default', () => {
       expect(
         convertWith(
           [
@@ -1697,18 +1924,13 @@ describe('convertGeminiContentsToResponsesInput', () => {
         ),
       ).toEqual([
         callItem('call_fd', 'read_media', {}),
-        {
-          type: 'function_call_output',
-          call_id: 'call_fd',
-          output: [
-            inText(
-              'Loaded files\n[Attached audio media in following user message]\n[Attached video media in following user message]',
-            ),
-            inImage('https://cdn.example.com/tool.png'),
-          ],
-        },
+        outItem(
+          'call_fd',
+          'Loaded files\n[Attached image media in following user message]\n[Attached audio media in following user message]\n[Attached video media in following user message]',
+        ),
         msgItem('user', [
           inText('(attached media from previous tool call)'),
+          inImage('https://cdn.example.com/tool.png'),
           {
             type: 'input_audio',
             format: 'mp3',
@@ -1719,17 +1941,16 @@ describe('convertGeminiContentsToResponsesInput', () => {
       ]);
     });
 
-    it('preserves plaintext reasoning content on output_item.done when only summary_text deltas were streamed', () => {
+    it('adds only a signature on output_item.done after summary_text deltas were streamed', () => {
       const state = new ResponsesStreamState();
-      expect(
-        partsOf(
-          conv(
-            'response.reasoning_summary_text.delta',
-            { output_index: 0, item_id: 'rs_sum_only', delta: 'brief summary' },
-            state,
-          ),
-        ),
-      ).toEqual([{ text: 'brief summary', thought: true }]);
+      const streamed = conv(
+        'response.reasoning_summary_text.delta',
+        { output_index: 0, item_id: 'rs_sum_only', delta: 'brief summary' },
+        state,
+      );
+      expect(partsOf(streamed)).toEqual([
+        { text: 'brief summary', thought: true },
+      ]);
       const done = outputItem(
         state,
         'done',
@@ -1738,18 +1959,41 @@ describe('convertGeminiContentsToResponsesInput', () => {
       expect(partsOf(done)).toEqual([
         {
           thought: true,
-          text: '**Step 1** full plaintext chain',
           thoughtSignature: JSON.stringify({
             id: 'rs_sum_only',
             plaintext: true,
           }),
         },
       ]);
-      expect(isOpenAIReasoningThoughtPart(partsOf(done)![0]!)).toBe(true);
-      expect(getThoughtSummary(done!)).toEqual({
+      // The done part is intentionally unmarked: the visible thought was
+      // already streamed via summary_text deltas as plain thought parts, so
+      // the done part must not retroactively re-classify that text as raw
+      // OpenAI reasoning (which `getThoughtSummary` renders verbatim).
+      expect(isOpenAIReasoningThoughtPart(partsOf(done)![0]!)).toBe(false);
+      // The signature-only done part carries no text, so its own summary is
+      // null; the turn-level summary comes from the streamed delta and is
+      // parsed as plain thought text, never the server's full plaintext.
+      expect(getThoughtSummary(done!)).toBeNull();
+      expect(getThoughtSummary(streamed!)).toEqual({
         subject: '',
-        description: '**Step 1** full plaintext chain',
+        description: 'brief summary',
       });
+      expect(
+        convertGeminiContentsToResponsesInput(
+          {
+            model: 'qwen3.8-omni-flash',
+            contents: [
+              content('model', {
+                text: 'brief summary',
+                thought: true,
+                thoughtSignature: sigOf(done),
+              }),
+            ],
+          },
+          false,
+          { dialect: DASHSCOPE_RESPONSES_DIALECT },
+        ).input,
+      ).toEqual([plainReasoningItem('rs_sum_only', 'brief summary')]);
     });
   });
 
@@ -1946,6 +2190,89 @@ describe('cleanOrphanedFunctionCalls', () => {
       { type: 'function_call', call_id: 'b', name: 'g', arguments: '{}' },
       { type: 'function_call_output', call_id: 'b', output: 'ok' },
     ]);
+  });
+
+  it('drops the media follow-up of a removed output but keeps a paired one', () => {
+    // Promoted tool media travels in a user message right after the turn's
+    // outputs; when trimming removed the call, that message would otherwise
+    // re-send the image on every request.
+    const followUp = (text: string) =>
+      msgItem('user', [
+        inText('(attached media from previous tool call)'),
+        inImage(`data:image/png;base64,${text}`),
+      ]);
+    const stripped = followUp('ORPHAN');
+    const paired = followUp('KEPT');
+    const items = cleanOrphanedFunctionCalls([
+      msgItem('user', 'hi'),
+      outItem('a', 'orphaned'),
+      stripped,
+      ...pairB(),
+      paired,
+    ]);
+    expect(items).toEqual([msgItem('user', 'hi'), ...pairB(), paired]);
+  });
+
+  it('groups media after parallel tool outputs and drops only orphaned attachments', () => {
+    const image = (data: string) => ({
+      inlineData: { mimeType: 'image/png', data },
+    });
+    const converted = convertGeminiContentsToResponsesInput({
+      model: 'gpt-5',
+      contents: [
+        content(
+          'model',
+          fnCall('read_file', { path: 'a' }, 'call_a'),
+          fnCall('read_file', { path: 'b' }, 'call_b'),
+        ),
+        content(
+          'user',
+          {
+            functionResponse: {
+              id: 'call_a',
+              name: 'read_file',
+              response: { output: 'A' },
+              parts: [image('AAA')],
+            },
+          },
+          {
+            functionResponse: {
+              id: 'call_b',
+              name: 'read_file',
+              response: { output: 'B' },
+              parts: [image('BBB')],
+            },
+          },
+        ),
+      ],
+    }).input;
+    expect(cleanOrphanedFunctionCalls(converted)).toEqual([
+      callItem('call_a', 'read_file', { path: 'a' }),
+      callItem('call_b', 'read_file', { path: 'b' }),
+      outItem('call_a', 'A\n[Attached image media in following user message]'),
+      outItem('call_b', 'B\n[Attached image media in following user message]'),
+      msgItem('user', [
+        inText('(attached media from previous tool call)'),
+        inImage('data:image/png;base64,AAA'),
+        inText('(attached media from previous tool call)'),
+        inImage('data:image/png;base64,BBB'),
+      ]),
+    ]);
+    const withoutCall =
+      (callId: string) => (item: (typeof converted)[number]) =>
+        !(item.type === 'function_call' && item.call_id === callId);
+
+    const keptB = JSON.stringify(
+      cleanOrphanedFunctionCalls(converted.filter(withoutCall('call_a'))),
+    );
+    expect(keptB).not.toContain('AAA');
+    expect(keptB).toContain('BBB');
+
+    const keptA = JSON.stringify(
+      cleanOrphanedFunctionCalls(converted.filter(withoutCall('call_b'))),
+    );
+    expect(keptA).toContain('AAA');
+    expect(keptA).not.toContain('BBB');
   });
 });
 

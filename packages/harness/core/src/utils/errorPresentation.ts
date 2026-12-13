@@ -301,7 +301,7 @@ export function normalizeSdkErrorResult<T extends ErrorResultFields>(
   const errorCode = inferenceError
     ? cancelled
       ? undefined
-      : inferenceError.code
+      : getResultErrorCode(inferenceError)
     : (((typeof result.error_code === 'number' &&
         Number.isFinite(result.error_code)) ||
       (typeof result.error_code === 'string' &&

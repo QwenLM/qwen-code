@@ -23,6 +23,18 @@ import { stripSystemReminderBlocks } from '../core/environmentContext.js';
 
 const debugLogger = createDebugLogger('FOLLOWUP');
 
+/** Upper bound on how many suggestions one generation asks for. */
+export const MAX_SUGGESTION_COUNT = 3;
+
+/**
+ * Builds the generation prompt. `count === 1` is the classic single ghost-text
+ * hint; `count > 1` asks for a short list of alternative next questions.
+ */
+function buildSuggestionPrompt(count: number): string {
+  if (count <= 1) return SUGGESTION_PROMPT;
+  return SUGGESTION_MULTI_PROMPT.replaceAll('{count}', String(count));
+}
+
 /**
  * Prompt for suggestion generation.
  * Instructs the model to predict the user's next input.
@@ -65,6 +77,30 @@ Format: 2-12 words, match the user's style. Or nothing.
 
 Reply with ONLY the suggestion, no quotes or explanation.`;
 
+/** Multi-suggestion variant of {@link SUGGESTION_PROMPT} for `count > 1`. */
+export const SUGGESTION_MULTI_PROMPT = `[SUGGESTION MODE: Offer {count} follow-up questions the user is most likely to ask next.]
+
+FIRST: Read the assistant's most recent message -- its conclusion, the data it
+presented, and any caveats or explicit next-step hints. Then check the user's
+recent messages and original request.
+
+Your job is to predict {count} questions or requests THEY would naturally type
+next -- not what you think they should do.
+
+Write each one as the user's own input: a question (e.g. "哪些测试还没通过？")
+or an imperative request (e.g. "run the tests"). Match the user's language and tone.
+
+Requirements:
+- Exactly {count} options, most likely first.
+- Each option must be actionable on its own and grounded in the conversation: the
+  data already shown, a condition the answer mentioned, or another dimension the
+  user is likely to explore next.
+- Keep each option to a single short sentence.
+- No duplicates, no generic filler ("tell me more", "继续").
+- Do not number them, add markdown, quotes, or explanations.
+
+Reply with ONLY a JSON object: {"suggestions": ["...", "...", "..."]}`;
+
 /**
  * JSON schema for the suggestion response.
  */
@@ -79,6 +115,27 @@ const SUGGESTION_SCHEMA: Record<string, unknown> = {
   },
   required: ['suggestion'],
 };
+
+/**
+ * JSON schema for the multi-suggestion response (`count > 1`). The count is
+ * interpolated per call: a literal `{count}` in `description` would be sent to
+ * the model as-is. It deliberately does not set `maxItems` — a schema
+ * violation raises in `sideQuery`, turning over-long output into
+ * `filterReason: 'error'` instead of a truncation.
+ */
+function buildSuggestionsSchema(count: number): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: {
+      suggestions: {
+        type: 'array',
+        items: { type: 'string' },
+        description: `Up to ${count} distinct follow-up questions the user is likely to type next, most likely first.`,
+      },
+    },
+    required: ['suggestions'],
+  };
+}
 
 /** Minimum assistant turns before generating suggestions */
 const MIN_ASSISTANT_TURNS = 2;
@@ -181,19 +238,42 @@ function compactConversation(history: readonly Content[]): string {
 }
 
 /**
+ * Result of a suggestion generation. `suggestion` carries the single hint and
+ * is set only when `options.count` is 1 (its default); multi-suggestion calls
+ * populate `suggestions` instead and leave `suggestion` null.
+ */
+export interface PromptSuggestionResult {
+  suggestion: string | null;
+  suggestions?: string[];
+  filterReason?: string;
+}
+
+/** `count` clamped to the supported range, with non-finite values defaulting to 1. */
+export function clampSuggestionCount(count: number | undefined): number {
+  if (count === undefined || !Number.isFinite(count)) return 1;
+  return Math.min(MAX_SUGGESTION_COUNT, Math.max(1, Math.floor(count)));
+}
+
+/**
  * Generate a prompt suggestion using an LLM call.
  *
  * @param config - App config (provides BaseLlmClient and model)
  * @param conversationHistory - Full conversation history as Content[]
  * @param abortSignal - Signal to cancel the LLM call (e.g., when user types)
+ * @param options - `count` (1-{@link MAX_SUGGESTION_COUNT}) asks for that many
+ *   alternatives instead of the classic single hint
  * @returns Object with suggestion text and optional filter reason, or null on error/early skip
  */
 export async function generatePromptSuggestion(
   config: Config,
   conversationHistory: Content[],
   abortSignal: AbortSignal,
-  options?: { enableCacheSharing?: boolean; model?: string },
-): Promise<{ suggestion: string | null; filterReason?: string }> {
+  options?: {
+    enableCacheSharing?: boolean;
+    model?: string;
+    count?: number;
+  },
+): Promise<PromptSuggestionResult> {
   if (abortSignal.aborted) return { suggestion: null };
   // Don't suggest in very early conversations
   const modelTurns = conversationHistory.filter(
@@ -202,6 +282,9 @@ export async function generatePromptSuggestion(
   if (modelTurns < MIN_ASSISTANT_TURNS) {
     return { suggestion: null, filterReason: 'early_conversation' };
   }
+
+  const count = clampSuggestionCount(options?.count);
+  const multi = count > 1;
 
   try {
     // Try cache-aware forked query if enabled and params available
@@ -226,21 +309,44 @@ export async function generatePromptSuggestion(
           ? 'session_mismatch'
           : 'false';
     debugLogger.debug(
-      `Generating suggestion: cacheSharing=${cacheSharingState}, model=${model}`,
+      `Generating suggestion: cacheSharing=${cacheSharingState}, model=${model}, count=${count}`,
     );
+    const prompt = buildSuggestionPrompt(count);
     const raw =
       cacheSafe && useCache
-        ? await generateViaForkedQuery(config, cacheSafe, abortSignal, model)
+        ? await generateViaForkedQuery(
+            config,
+            cacheSafe,
+            abortSignal,
+            model,
+            prompt,
+            count,
+          )
         : await generateViaBaseLlm(
             config,
             conversationHistory,
             abortSignal,
             model,
+            prompt,
+            count,
           );
 
     if (abortSignal.aborted) return { suggestion: null };
 
-    const suggestion = typeof raw === 'string' ? raw.trim() : null;
+    if (multi) {
+      const suggestions = filterSuggestions(raw, count);
+      if (suggestions.length === 0) {
+        debugLogger.debug('Suggestion generation returned no usable options');
+        return {
+          suggestion: null,
+          filterReason: raw.length ? 'filtered' : 'empty',
+        };
+      }
+      debugLogger.debug(`Suggestions accepted: ${JSON.stringify(suggestions)}`);
+      return { suggestion: null, suggestions };
+    }
+
+    const suggestion = typeof raw[0] === 'string' ? raw[0].trim() : null;
 
     if (!suggestion) {
       debugLogger.debug('Suggestion generation returned empty result');
@@ -272,35 +378,38 @@ async function generateViaForkedQuery(
   cacheSafeParams: CacheSafeParams,
   abortSignal: AbortSignal,
   model: string,
-): Promise<string | null> {
+  prompt: string,
+  count: number,
+): Promise<string[]> {
   const result = await runForkedAgent({
     config,
-    userMessage: SUGGESTION_PROMPT,
+    userMessage: prompt,
     cacheSafeParams,
-    jsonSchema: SUGGESTION_SCHEMA,
+    jsonSchema: count > 1 ? buildSuggestionsSchema(count) : SUGGESTION_SCHEMA,
     model,
     preserveTools: model === cacheSafeParams.model,
     abortSignal,
   });
 
   if (result.jsonResult) {
-    const raw = result.jsonResult['suggestion'];
-    return typeof raw === 'string' ? raw : null;
+    return extractSuggestionStrings(result.jsonResult);
   }
 
   // Fallback: try parsing text as JSON
   if (result.text) {
     try {
       const parsed = JSON.parse(result.text) as Record<string, unknown>;
-      const raw = parsed['suggestion'];
-      return typeof raw === 'string' ? raw : null;
+      return extractSuggestionStrings(parsed);
     } catch {
-      // Model returned plain text — use it directly
-      return result.text;
+      // The single-suggestion prompt allows plain text. The multi prompt asks
+      // for JSON only, so a prose reply there is not a chip candidate — treat
+      // it as empty rather than turning model prose into a send-verbatim chip
+      // (the base-LLM path has no plain-text fallback for the same reason).
+      return count > 1 ? [] : [result.text];
     }
   }
 
-  return null;
+  return [];
 }
 
 /** Generate via runSideQuery (always reports usage) */
@@ -309,39 +418,139 @@ async function generateViaBaseLlm(
   conversationHistory: Content[],
   abortSignal: AbortSignal,
   model: string,
-): Promise<string | null> {
+  prompt: string,
+  count: number,
+): Promise<string[]> {
   const context = compactConversation(conversationHistory);
-  if (!context) return null;
+  if (!context) return [];
   const contents: Content[] = [
     { role: 'user', parts: [{ text: context }] },
-    { role: 'user', parts: [{ text: SUGGESTION_PROMPT }] },
+    { role: 'user', parts: [{ text: prompt }] },
   ];
 
-  const result = await runSideQuery(config, {
-    purpose: 'prompt-suggestion',
+  const options = {
+    purpose: 'prompt-suggestion' as const,
     contents,
     abortSignal,
     model,
     // Suggestions are best-effort UI hints; if the model is unavailable,
     // the user shouldn't pay 7× the latency for a hint they may ignore.
     maxAttempts: 1,
-  });
-
-  const text = result.text;
-  if (text) {
-    // Try to parse as JSON first (model might return {"suggestion": "..."})
-    try {
-      const parsed = JSON.parse(text) as Record<string, unknown>;
-      const s = parsed['suggestion'];
-      if (typeof s === 'string') return s;
-    } catch {
-      // Not JSON — use raw text as the suggestion
-    }
-    return text;
+  };
+  if (count > 1) {
+    const result = await runSideQuery<Record<string, unknown>>(config, {
+      ...options,
+      schema: buildSuggestionsSchema(count),
+    });
+    return extractSuggestionStrings(result);
   }
+  const { text } = await runSideQuery(config, options);
+  if (!text) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && 'suggestion' in parsed) {
+      if (typeof parsed.suggestion === 'string') return [parsed.suggestion];
+    }
+  } catch {
+    // The single-suggestion prompt allows plain text.
+  }
+  return [text];
+}
 
+/**
+ * Reads either `{suggestion}` or `{suggestions: [...]}` from a parsed model
+ * result. Non-JSON multi responses arrive as one raw string.
+ */
+function extractSuggestionStrings(parsed: unknown): string[] {
+  if (!parsed || typeof parsed !== 'object') return [];
+  const record = parsed as Record<string, unknown>;
+  const list = record['suggestions'];
+  if (Array.isArray(list)) {
+    return list.filter((item): item is string => typeof item === 'string');
+  }
+  const single = record['suggestion'];
+  if (typeof single === 'string') return [single];
+  return [];
+}
+
+/**
+ * De-duplicates and filters generated options for a multi-suggestion request.
+ * Each option becomes a clickable chip and may be sent verbatim, so the strict
+ * single-line ghost-text filter is relaxed only for word-count bounds while
+ * still rejecting non-prompts, slash commands (which must never auto-execute),
+ * control/bidi format characters, markdown syntax, and model meta text.
+ */
+function filterSuggestions(raw: readonly string[], count: number): string[] {
+  const seen = new Set<string>();
+  const accepted: string[] = [];
+  for (const item of raw) {
+    const text = stripSuggestionFormatting(item.trim());
+    if (text.length < 2 || text.length > MAX_MULTI_SUGGESTION_LENGTH) continue;
+    // Reject all C0/C1 control characters, unpaired surrogates (\p{Cs}),
+    // Hangul fillers (U+3164/U+FFA0), and Unicode format/bidi/TAG controls
+    // (including U+061C, bidi overrides/isolates, and U+E0000–U+E007F TAG
+    // smuggling), allowing only ZWNJ/ZWJ (U+200C/D) for Persian/Urdu/emoji.
+    if (/(?:[\p{Cc}\p{Cs}\u3164\uFFA0]|(?![\u200C\u200D])\p{Cf})/u.test(text))
+      continue;
+    // Require at least one letter so bare punctuation/numbers ("...", "42")
+    // never become clickable chips.
+    if (!/\p{L}/u.test(text)) continue;
+    const lower = text.toLowerCase();
+    if (/nothing to suggest|no suggestion|stay silent/.test(lower)) continue;
+    // The multi prompt forbids markdown; reject any markup that survives strip.
+    if (/\*\*|`|^(?:#{1,6}\s|>\s)|^_.*_$/.test(text)) continue;
+    if (getMultiFilterReason(text)) continue;
+    const key = text.normalize('NFC').replace(/\s+/g, ' ');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    accepted.push(text);
+    if (accepted.length >= count) break;
+  }
+  return accepted;
+}
+
+/**
+ * Chip options are sent verbatim on a single click, so they face the
+ * single-hint filter (minus word-count bounds so short CJK questions stay
+ * eligible) plus slash/shell command and label-prefix guards.
+ */
+function getMultiFilterReason(text: string): string | null {
+  if (text.startsWith('/')) return 'slash_command';
+  if (text.startsWith('!')) return 'shell_command';
+  const reason = getFilterReason(text, { skipWordCountBounds: true });
+  if (reason) return reason;
+  if (/^[^\n:：]{1,24}[:：]\s*\S/.test(text)) return 'prefixed_label';
   return null;
 }
+
+/**
+ * Removes the shape-only formatting the multi prompt rules out (list numbers,
+ * quotes, emphasis, backticks) so the chip text is what the user would type.
+ * Only wrappers are removed — the words themselves are left untouched.
+ */
+function stripSuggestionFormatting(text: string): string {
+  let out = text.replace(/^\s*\d+[.)]\s+/, '').trim();
+  out = out.replace(/^(?:[-*•]\s+)/, '');
+  // Only peel an outer wrapper when the inner content does not contain the
+  // closing delimiter — otherwise `"git status" or "git diff"` would lose
+  // its outer quotes and become an unbalanced string.
+  for (;;) {
+    const next = out
+      .replace(/^\*\*([^*]+)\*\*$/, '$1')
+      .replace(/^__((?:(?!__).)+)__$/, '$1')
+      .replace(/^`([^`]+)`$/, '$1')
+      .replace(/^"([^"]+)"$/, '$1')
+      .replace(/^'([^']+)'$/, '$1')
+      .replace(/^“([^”]+)”$/, '$1')
+      .replace(/^「([^」]+)」$/, '$1')
+      .trim();
+    if (next === out) return out;
+    out = next;
+  }
+}
+
+/** Cap per option in multi mode — a chip, not a paragraph. */
+const MAX_MULTI_SUGGESTION_LENGTH = 80;
 
 /** Single-word suggestions allowed through the too_few_words filter */
 const ALLOWED_SINGLE_WORDS = new Set([
@@ -436,9 +645,11 @@ function countSegmentedWords(text: string): number | null {
 /**
  * Returns the filter reason if the suggestion should be suppressed, or null if it passes.
  */
-export function getFilterReason(suggestion: string): string | null {
+export function getFilterReason(
+  suggestion: string,
+  options?: { skipWordCountBounds?: boolean },
+): string | null {
   const lower = suggestion.toLowerCase();
-  const wordCount = suggestion.trim().split(/\s+/).length;
 
   // Reject C0/C1 control bytes and ANSI escapes first. The suggestion is
   // influenceable through conversation history (tool/file/web output) and is
@@ -476,39 +687,41 @@ export function getFilterReason(suggestion: string): string | null {
 
   if (/^\w+:\s/.test(suggestion)) return 'prefixed_label';
 
-  // CJK text has no spaces — skip whitespace-based word count checks
-  // and use character count instead
-  const hasCJK = /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(
-    suggestion,
-  );
-  // Thai, Lao, Khmer and Myanmar are also written without spaces between
-  // words, but their words are longer than CJK characters, so count words
-  // with a dictionary-based segmenter instead of using CJK character bounds.
-  // Only where the whitespace count cannot decide: a suggestion with spaces
-  // (e.g. Thai plus a path or command) keeps the whitespace bounds.
-  const hasSpacelessScript =
-    /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
-      suggestion,
-    );
-  if (hasSpacelessScript && !hasCJK && wordCount < 2) {
-    if (suggestion.startsWith('/')) return null; // slash commands ok
-    if (suggestion.length < 2) return 'too_few_words';
-    const words = countSegmentedWords(suggestion);
-    // Without a segmenter, fall back to a character bound sized for these
-    // scripts' multi-character words.
-    if (words === null ? suggestion.length > 60 : words > 12) {
-      return 'too_many_words';
-    }
-  } else if (!hasCJK) {
-    if (wordCount < 2) {
+  if (!options?.skipWordCountBounds) {
+    const wordCount = suggestion.trim().split(/\s+/).length;
+    // CJK text has no spaces — skip whitespace-based word count checks
+    // and use character count instead
+    const hasCJK =
+      /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(suggestion);
+    // Thai, Lao, Khmer and Myanmar are also written without spaces between
+    // words, but their words are longer than CJK characters, so count words
+    // with a dictionary-based segmenter instead of using CJK character bounds.
+    // Only where the whitespace count cannot decide: a suggestion with spaces
+    // (e.g. Thai plus a path or command) keeps the whitespace bounds.
+    const hasSpacelessScript =
+      /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
+        suggestion,
+      );
+    if (hasSpacelessScript && !hasCJK && wordCount < 2) {
       if (suggestion.startsWith('/')) return null; // slash commands ok
-      if (!ALLOWED_SINGLE_WORDS.has(lower)) return 'too_few_words';
+      if (suggestion.length < 2) return 'too_few_words';
+      const words = countSegmentedWords(suggestion);
+      // Without a segmenter, fall back to a character bound sized for these
+      // scripts' multi-character words.
+      if (words === null ? suggestion.length > 60 : words > 12) {
+        return 'too_many_words';
+      }
+    } else if (!hasCJK) {
+      if (wordCount < 2) {
+        if (suggestion.startsWith('/')) return null; // slash commands ok
+        if (!ALLOWED_SINGLE_WORDS.has(lower)) return 'too_few_words';
+      }
+      if (wordCount > 12) return 'too_many_words';
+    } else {
+      // For CJK: filter if too short (< 2 chars) or too long (> 30 chars)
+      if (suggestion.length < 2) return 'too_few_words';
+      if (suggestion.length > 30) return 'too_many_words';
     }
-    if (wordCount > 12) return 'too_many_words';
-  } else {
-    // For CJK: filter if too short (< 2 chars) or too long (> 30 chars)
-    if (suggestion.length < 2) return 'too_few_words';
-    if (suggestion.length > 30) return 'too_many_words';
   }
   if (suggestion.length >= 100) return 'too_long';
   if (hasSentenceBoundary(suggestion)) return 'multiple_sentences';
